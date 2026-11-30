@@ -11,6 +11,7 @@ members = [
     "crates/dyna-rooms-plugin",
     "crates/dyna-rooms-client",
     "crates/dyna-subscriptions-plugin",
+    "crates/dyna-ui-plugin",
     "crates/dyna-model-pool",
     "crates/dyna-compute-hosts",
     "crates/dyna-compute-hosts-contracts",
@@ -28,6 +29,7 @@ members = [
     "crates/dyna-github-core",
     "crates/dyna-github-plugin",
     "crates/dyna-workflows-core",
+    "crates/dyna-workflows-plugin",
     "crates/dynacho-host",
 ]
 

@@ -119,9 +119,7 @@ fn pre_model_appends_returned_messages_over_service_http() {
             step: 0,
             phase: PreModelPhase::BeforeStep,
             head_system_prompt: None,
-            base_system_prompt: None,
             append: Vec::new(),
-            kv_ops: Vec::new(),
         },
     ));
     assert_eq!(updated.append.len(), 1);

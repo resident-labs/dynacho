@@ -1,16 +1,15 @@
 #![forbid(unsafe_code)]
 
+mod support;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-
 use dyna_checkins_plugin::{
     CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
     TOPIC_TICK as TOPIC_CHECKINS_TICK,
 };
-use dyna_goals_plugin::{
-    DynaGoalsNativePlugin, GoalState, ListGoalsRes, SERVICE as SERVICE_GOALS,
-};
+use dyna_goals_plugin::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
 use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_ops_plugin::{
     DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
@@ -21,28 +20,20 @@ use dyna_responsibilities_plugin::{
     TransferHookPayload,
 };
 use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
-use dyna_rooms_plugin::{
-    DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
-};
+use dyna_rooms_plugin::{DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use dyna_subscriptions_plugin::{
     AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
     SERVICE as SERVICE_SUBS, TickRes,
 };
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
-use nacho_contracts::exec::CodeModeRunRes;
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig, ToolCall, ToolDef};
-use nacho_contracts::services;
-use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvDeleteReq, KvEntry, KvGetReq, KvGetRes,
-    KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
-};
+use nacho_contracts::llm::ToolCall;
+use nacho_contracts::{services, topics};
 use nacho_contracts::timer::{
     CancelOwnerTimersReq, CancelOwnerTimersRes, CancelTimerReq, CancelTimerRes, ScheduleTimerReq,
     ScheduleTimerRes,
 };
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
-use nacho_contracts::topics;
 use nacho_durable_loop::DurableLoopNativePlugin;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
@@ -53,422 +44,7 @@ use session_log::SessionLogNativePlugin;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
-
-const SERVICE_ROOMS: &str = "service.dyna_rooms";
-const SERVICE_CLIENT: &str = "service.dyna_rooms_client";
-
-#[derive(Default)]
-struct MemoryStoragePlugin {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
-    logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
-}
-
-impl MemoryStoragePlugin {
-    fn handle(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
-        match method {
-            "kv_get" => self.kv_get(input),
-            "kv_put" => self.kv_put(input),
-            "kv_delete" => self.kv_delete(input),
-            "kv_list" => self.kv_list(input),
-            "kv_batch" => self.kv_batch(input),
-            "log_append" => self.log_append(input),
-            "log_read" => self.log_read(input),
-            other => Err(KernelError::plugin("unknown_method", other)),
-        }
-    }
-
-    fn kv_get(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvGetReq = input.parse_json()?;
-        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        Payload::json(&KvGetRes { value, version })
-    }
-
-    fn kv_put(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvPutReq = input.parse_json()?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let cur = guard
-            .get(&(req.namespace.clone(), req.key.clone()))
-            .map_or(0, |(_, v)| *v);
-        guard.insert((req.namespace, req.key), (req.value, cur + 1));
-        Payload::json(&Value::Null)
-    }
-
-    fn kv_delete(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvDeleteReq = input.parse_json()?;
-        self.kv
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&(req.namespace, req.key));
-        Payload::json(&Value::Null)
-    }
-
-    fn kv_list(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvListReq = input.parse_json()?;
-        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let entries = guard
-            .iter()
-            .filter(|((ns, k), _)| ns == &req.namespace && k.starts_with(&req.prefix))
-            .map(|((_, k), (v, _))| KvEntry {
-                key: k.clone(),
-                value: v.clone(),
-            })
-            .collect();
-        Payload::json(&KvListRes { entries })
-    }
-
-    fn kv_batch(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvBatchReq = input.parse_json()?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_batch_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return Payload::json(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        Payload::json(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
-    }
-
-    fn log_append(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: LogAppendReq = input.parse_json()?;
-        let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
-        let list = guard.entry(req.stream).or_default();
-        let cur = list.last().map_or(0, |e| e.seq);
-        if let Some(exp) = req.expected_seq
-            && exp != cur
-        {
-            return Err(KernelError::plugin("seq_conflict", "expected_seq mismatch"));
-        }
-        let seq = cur + 1;
-        list.push(LogEntry {
-            seq,
-            data: req.data,
-        });
-        Payload::json(&LogAppendRes { seq })
-    }
-
-    fn log_read(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: LogReadReq = input.parse_json()?;
-        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
-        let mut entries: Vec<LogEntry> = guard
-            .get(&req.stream)
-            .map(|list| {
-                list.iter()
-                    .filter(|e| e.seq > req.after_seq)
-                    .cloned()
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(limit) = req.limit {
-            entries.truncate(limit);
-        }
-        Payload::json(&LogReadRes { entries })
-    }
-}
-
-fn apply_batch_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
-    }
-}
-
-impl PluginInstance for MemoryStoragePlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.storage".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![services::STORAGE.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service(services::STORAGE)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        let res = self.handle(method, input);
-        Box::pin(async move { res })
-    }
-}
-
-#[derive(Default)]
-struct MockLlmPlugin {
-    responses: Mutex<VecDeque<CompleteRes>>,
-    requests: Mutex<Vec<CompleteReq>>,
-}
-
-impl MockLlmPlugin {
-    fn push(&self, content: &str, tool_calls: Vec<ToolCall>) {
-        self.responses
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push_back(CompleteRes {
-                content: content.to_owned(),
-                tool_calls,
-                finish_reason: "stop".to_owned(),
-                usage: None,
-            });
-    }
-
-    fn recorded(&self) -> Vec<CompleteReq> {
-        self.requests
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-}
-
-impl PluginInstance for MockLlmPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.llm".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![services::LLM.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service(services::LLM)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            if method != "complete" {
-                return Err(KernelError::plugin("unknown_method", method));
-            }
-            let req: CompleteReq = input.parse_json()?;
-            self.requests
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(req);
-            let res = self
-                .responses
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .pop_front()
-                .ok_or_else(|| KernelError::plugin("no_completion", "no mock completion queued"))?;
-            Payload::json(&res)
-        })
-    }
-}
-
-#[derive(Default)]
-struct MockCodeModePlugin {
-    entered: Option<Arc<Notify>>,
-    release: Option<Arc<Notify>>,
-}
-
-impl PluginInstance for MockCodeModePlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.codemode".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![services::CODEMODE.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service(services::CODEMODE)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        _input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        let entered = self.entered.clone();
-        let release = self.release.clone();
-        Box::pin(async move {
-            match method {
-                "tool_def" => Payload::json(&ToolDef {
-                    name: "code_exec".to_owned(),
-                    description: "mock code exec".to_owned(),
-                    parameters: json!({"type": "object"}),
-                }),
-                "run" => {
-                    if let Some(notify) = entered {
-                        notify.notify_one();
-                    }
-                    if let Some(gate) = release {
-                        gate.notified().await;
-                    }
-                    Payload::json(&CodeModeRunRes {
-                        stdout: "ok".to_owned(),
-                        stderr: String::new(),
-                        exit_code: 0,
-                        files_modified: Vec::new(),
-                        files_deleted: Vec::new(),
-                        backend_used: "mock".to_owned(),
-                    })
-                }
-                other => Err(KernelError::plugin("unknown_method", other)),
-            }
-        })
-    }
-}
-
-fn mock_model_config() -> ModelConfig {
-    ModelConfig {
-        provider: "mock".to_owned(),
-        model: "mock-model".to_owned(),
-        base_url: None,
-        api_key: None,
-        max_tokens: None,
-        reasoning_effort: None,
-    }
-}
-
-#[derive(Default)]
-struct TestOwnerPlugin {
-    ctx: Mutex<Option<Context>>,
-}
-
-impl PluginInstance for TestOwnerPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "dyna.owner".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![
-                "service.test_owner".to_owned(),
-                "service.test_owner_goals".to_owned(),
-                "service.test_owner_ops".to_owned(),
-                "service.test_owner_subs".to_owned(),
-            ],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service("service.test_owner")?;
-            let _ = ctx.provide_service("service.test_owner_goals")?;
-            let _ = ctx.provide_service("service.test_owner_ops")?;
-            let _ = ctx.provide_service("service.test_owner_subs")?;
-            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            let ctx = self
-                .ctx
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| KernelError::plugin("not_mounted", "owner proxy not mounted"))?;
-            let target = match service {
-                "service.test_owner_goals" => SERVICE_GOALS,
-                "service.test_owner_ops" => SERVICE_OPS,
-                "service.test_owner_subs" => SERVICE_SUBS,
-                _ => SERVICE_ROOMS,
-            };
-            ctx.call_service(target, method, input).await
-        })
-    }
-}
-
-async fn mount_base_kernel(
-    llm: Arc<MockLlmPlugin>,
-    codemode: Arc<MockCodeModePlugin>,
-) -> Result<Kernel, KernelError> {
-    let kernel = Kernel::new();
-    let _ = kernel
-        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
-        .await?;
-    let _ = kernel
-        .register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty())
-        .await?;
-    let _ = kernel.register_plugin(llm, Payload::empty()).await?;
-    let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
-    let _ = kernel
-        .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
-        .await?;
-    let _ = kernel
-        .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
-        .await?;
-    Ok(kernel)
-}
+use support::*;
 
 struct LoopbackHttpPlugin;
 
@@ -709,22 +285,6 @@ impl PluginInstance for TransferVetoPlugin {
     }
 }
 
-async fn call_json<Res: DeserializeOwned>(
-    kernel: &Kernel,
-    service: &str,
-    method: &str,
-    input: Value,
-) -> Result<Res, KernelError> {
-    let target = if service == SERVICE_ROOMS {
-        "service.test_owner"
-    } else {
-        service
-    };
-    let payload = Payload::json(&input)?;
-    let out = kernel.call_service(target, method, payload).await?;
-    out.parse_json()
-}
-
 async fn wait_for_feed_text(
     kernel: &Kernel,
     room_id: &str,
@@ -753,19 +313,6 @@ async fn wait_for_feed_text(
         "timeout",
         format!("timed out waiting for feed text '{needle}'"),
     ))
-}
-
-async fn create_room_ids(kernel: &Kernel) -> Result<(String, String), KernelError> {
-    let created: Value = call_json(kernel, SERVICE_ROOMS, "create_room", json!({"name": "dyna"})).await?;
-    let room_id = created["room"]["id"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing room.id"))?
-        .to_owned();
-    let root_id = created["root_session"]["id"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing root_session.id"))?
-        .to_owned();
-    Ok((room_id, root_id))
 }
 
 async fn start_session_id(
@@ -937,10 +484,11 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 0})).unwrap();
     let first: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
     assert!(first["append"][0]["content"].as_str().unwrap().contains("build"));
-    let batch = json!({"ops": first["kv_ops"]});
-    let applied: KvBatchRes = call_json(&kernel, services::STORAGE, "kv_batch", batch).await.unwrap();
-    assert!(applied.applied);
-    let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
+    assert!(first.get("kv_ops").is_none());
+    let replay: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
+    assert_eq!(replay["append"], first["append"]);
+    let next_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 1})).unwrap();
+    let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, next_req).await.unwrap().parse_json().unwrap();
     assert_eq!(second["append"].as_array().unwrap().len(), 0);
 }
 

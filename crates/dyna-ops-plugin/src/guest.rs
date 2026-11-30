@@ -8,6 +8,7 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
     TOPIC_TRANSFERRED, VERSION,
 };
+use crate::ui;
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -67,7 +68,14 @@ impl NachoPlugin for DynaOpsPlugin {
         let host = WasmHost { ctx };
         let _ = block_on(api::recover_interrupted(&host));
         block_on(register_link_allowlist(&host));
+        block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));
+        Ok(())
+    }
+
+    fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
+        let host = WasmHost { ctx };
+        block_on(ui::unregister_providers(&host));
         Ok(())
     }
 

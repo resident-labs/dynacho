@@ -33,6 +33,8 @@ dyna-rooms-plugin = { path = "../dyna-rooms-plugin" }
 dyna-runtime-podman = { path = "../dyna-runtime-podman", features = ["native"] }
 dyna-sharedfs = { path = "../dyna-sharedfs" }
 dyna-subscriptions-plugin = { path = "../dyna-subscriptions-plugin", features = ["native"] }
+dyna-ui-plugin = { path = "../dyna-ui-plugin", features = ["native"] }
+dyna-workflows-plugin = { path = "../dyna-workflows-plugin" }
 nacho-contracts = { workspace = true }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 nacho-kernel = { workspace = true }

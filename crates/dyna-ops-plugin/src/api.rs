@@ -17,7 +17,7 @@ use crate::integrations::{
     resp_hold_question, resp_release_question, schedule_tick,
 };
 use crate::manifest::{
-    SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
+    ID, SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
     TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
@@ -34,6 +34,7 @@ use crate::store::{
     get_op_rooms, get_question_index, get_replay, get_room_questions, grants_key, is_cas_conflict,
     op_index_key, op_rooms_key, put_op, question_index_key, replay_key, room_questions_key,
 };
+use crate::ui;
 
 pub(crate) struct CallMeta<'a> {
     pub caller: Option<&'a str>,
@@ -41,7 +42,7 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.ops"];
+const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ops"];
 const DECIDE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.ops"];
 const READ_CALLERS: &[&str] = &[
     "dyna.owner",
@@ -66,6 +67,8 @@ pub fn caller_policy() -> CallerPolicy {
             OWNER_CALLERS,
         )
         .allow("question_ask", &["dyna.rooms", "dyna.ops"])
+        .allow("render_ui", &["nacho.ui-registry", ID])
+        .allow("ui_action", &["nacho.ui-registry"])
         .allow_methods(&["link_op", "link_question"], &["dyna.link"])
 }
 
@@ -83,6 +86,12 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     caller_policy()
         .check(meta.caller, meta.method)
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
+    if meta.method == "render_ui" {
+        return encode(&ui::render_ui(host, decode(input)?).await?);
+    }
+    if meta.method == "ui_action" {
+        return encode(&ui::handle_action(host, decode(input)?).await);
+    }
     let caller = meta.caller.unwrap_or_default();
     dispatch_method(host, caller, meta.method, input).await
 }
@@ -397,19 +406,21 @@ async fn finish_submit<H: Host + ?Sized>(
     immediate: bool,
 ) -> Result<OpSubmitRes, HostError> {
     if !immediate {
+        ui::emit_ui_updated(host, "op_submitted").await;
         return Ok(OpSubmitRes {
             operation: created,
             deduplicated: false,
         });
     }
     let ran = run_approved_op(host, &created.room_id, &created.id).await?;
+    ui::emit_ui_updated(host, "op_submitted").await;
     Ok(OpSubmitRes {
         operation: ran,
         deduplicated: false,
     })
 }
 
-async fn handle_op_decide<H: Host + ?Sized>(
+pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     host: &H,
     caller: &str,
     req: OpDecideReq,
@@ -436,9 +447,11 @@ async fn handle_op_decide<H: Host + ?Sized>(
     if req.approve {
         let ran = run_approved_op(host, &idx.room_id, &req.id).await?;
         notify_op_outcome(host, &ran).await;
+        ui::emit_ui_updated(host, "op_decided").await;
         return Ok(OpDecideRes { operation: ran });
     }
     notify_op_outcome(host, &decided).await;
+    ui::emit_ui_updated(host, "op_decided").await;
     Ok(OpDecideRes { operation: decided })
 }
 
@@ -603,7 +616,7 @@ async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
     post_notice(host, &op.room_id, Some(target), &text).await;
 }
 
-async fn handle_op_withdraw<H: Host + ?Sized>(
+pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     host: &H,
     caller: &str,
     req: OpWithdrawReq,
@@ -627,6 +640,7 @@ async fn handle_op_withdraw<H: Host + ?Sized>(
     if actor != snapshot.actor {
         notify_op_outcome(host, &snapshot).await;
     }
+    ui::emit_ui_updated(host, "op_withdrawn").await;
     Ok(OpWithdrawRes {
         operation: snapshot,
     })
@@ -855,6 +869,7 @@ async fn handle_question_ask<H: Host + ?Sized>(
         let label = truncate_label(&question.text, HOLD_LABEL_LIMIT);
         resp_hold_question(host, &session_id, &room_id, &question.id, &label).await?;
     }
+    ui::emit_ui_updated(host, "question_asked").await;
     Ok(QuestionAskRes { question })
 }
 
@@ -931,7 +946,7 @@ async fn commit_new_question<H: Host + ?Sized>(
     Err(cas_exhausted("question_ask"))
 }
 
-async fn handle_question_answer<H: Host + ?Sized>(
+pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
     host: &H,
     req: QuestionAnswerReq,
 ) -> Result<QuestionAnswerRes, HostError> {
@@ -954,6 +969,7 @@ async fn handle_question_answer<H: Host + ?Sized>(
     resp_release_question(host, &answered.session_id, &answered.id).await?;
     let notice = format!("Owner answered question {}: {}", answered.id, answered.answer);
     post_notice(host, &answered.room_id, Some(&answered.session_id), &notice).await;
+    ui::emit_ui_updated(host, "question_answered").await;
     Ok(QuestionAnswerRes { question: answered })
 }
 
@@ -1094,6 +1110,7 @@ async fn handle_transferred<H: Host + ?Sized>(
                 }),
             )
             .await;
+            ui::emit_ui_updated(host, "question_withdrawn").await;
         }
         let _ = resp_release_question(host, &event.to_session_id, &hold.id).await;
     }
@@ -1140,6 +1157,7 @@ async fn handle_session_closed<H: Host + ?Sized>(
     }
     let closed: BTreeSet<String> = event.closed.into_iter().collect();
     let withdrawn_qs = withdraw_questions_for_sessions(host, &event.room_id, &closed).await?;
+    let had_changes = !withdrawn_qs.is_empty();
     for q in withdrawn_qs {
         emit_event(
             host,
@@ -1153,6 +1171,7 @@ async fn handle_session_closed<H: Host + ?Sized>(
         .await;
     }
     let withdrawn_ops = withdraw_hostexec_ops_for_sessions(host, &event.room_id, &closed).await?;
+    let had_changes = had_changes || !withdrawn_ops.is_empty();
     for op_id in withdrawn_ops {
         emit_event(
             host,
@@ -1165,6 +1184,9 @@ async fn handle_session_closed<H: Host + ?Sized>(
             }),
         )
         .await;
+    }
+    if had_changes {
+        ui::emit_ui_updated(host, "session_closed").await;
     }
     Ok(())
 }

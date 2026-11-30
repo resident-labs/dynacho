@@ -10,6 +10,7 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
     TOPIC_TRANSFERRED, VERSION,
 };
+use crate::ui;
 
 pub struct DynaOpsNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -98,6 +99,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::recover_interrupted(&host).await;
             register_link_allowlist(&host).await;
+            ui::register_providers(&host).await;
             schedule_tick(&host).await;
             Ok(())
         })
@@ -108,6 +110,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             let prev = self.ctx.lock().unwrap_or_else(|err| err.into_inner()).take();
             if let Some(ctx) = prev {
                 let host = ContextHost { ctx };
+                ui::unregister_providers(&host).await;
                 cancel_tick(&host).await;
             }
             Ok(())

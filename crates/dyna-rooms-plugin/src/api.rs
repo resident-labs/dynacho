@@ -12,9 +12,10 @@ use crate::models::RoomsConfig;
 use crate::ops::{
     self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
+use crate::pre_model;
 use crate::store;
 use crate::tools::{self, ToolTarget};
-use crate::wake;
+use crate::ui;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
@@ -94,6 +95,14 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "customize_box" => {
             check_caller(meta.caller, "customize_box")?;
             encode(&ops::customize_box(host, decode(input)?).await?)
+        }
+        "ui_action" => {
+            check_caller(meta.caller, "ui_action")?;
+            encode(&ui::handle_action(state, host, decode(input)?).await)
+        }
+        "render_ui" => {
+            check_caller(meta.caller, "render_ui")?;
+            encode(&ui::render_ui(host, decode(input)?).await?)
         }
         _ => Err(HostError::new(
             "unknown_method",
@@ -211,6 +220,8 @@ pub fn caller_policy() -> CallerPolicy {
         )
         .allow("execute_approved", &["dyna.ops"])
         .allow("customize_box", &["dyna.runtime-podman", ID])
+        .allow("render_ui", &["nacho.ui-registry", ID])
+        .allow("ui_action", &["nacho.ui-registry"])
         .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],
@@ -295,7 +306,7 @@ async fn dispatch_link<H: Host + ?Sized>(
         "link_pre_model" => {
             let mut payload: PreModelPayload = decode(env.payload)?;
             payload.session_id = env.session_id;
-            encode(&wake::on_pre_model_bridge(state, host, payload).await?)
+            encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
