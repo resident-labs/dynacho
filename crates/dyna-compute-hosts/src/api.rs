@@ -150,7 +150,6 @@ async fn reserve<H: Host>(
         store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
         reservation
     };
-    emit_updated(host).await?;
     encode(&reservation)
 }
 
@@ -181,7 +180,6 @@ async fn renew<H: Host>(
         store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
         updated
     };
-    emit_updated(host).await?;
     encode(&updated)
 }
 
@@ -202,7 +200,6 @@ async fn release<H: Host>(
         }
         store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
     }
-    emit_updated(host).await?;
     Ok(Value::Null)
 }
 

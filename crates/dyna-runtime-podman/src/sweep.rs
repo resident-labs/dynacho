@@ -54,8 +54,6 @@ pub(crate) async fn on_event<H: Host>(host: &H, gate: &Gate, topic: &str) {
     if topic == TOPIC_SWEEP {
         let _ = sweep_orphans(host, gate).await;
         schedule_sweep(host).await;
-    } else if topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED {
-        let _ = sweep_orphans(host, gate).await;
     }
 }
 
