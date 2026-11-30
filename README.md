@@ -36,6 +36,8 @@ These go to Nacho upstream, not here.
 
 Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), a cancel no longer lost to a status update (#11), prompt caching for Anthropic requests (#12), Stop reaching a thread's remote runtime (#19), a turn that ends early no longer breaking the session's next turn (#20), compacting a long conversation on request (#26) and automatically near the context window (#27), plugins registering slash commands (#25, #28), and the compaction race fix and `/compact` command (#29, #30).
 
+Open: selecting a session as a shell action, so a UI plugin other than ui-sidebar can drive the conversation (#32, #33).
+
 Landed by Ola in his own shape from our PRs and proposals: the pre-model hook and steering a running turn (#5), sending a message while a turn runs (#18), plugin-contributed system prompt sections (#15, #8), cache token usage (#22, #6) and stripping earlier images for a model without vision (#23).
 
 Closed upstream and kept here instead: remote hosts (#3) and Podman boxes per thread (#13, #17) as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`; `prompt-diff` (#16). Atomic storage batches with compare-and-swap (#2, #21) were declined: plugins here take a lock around each read-decide-write instead. Per-plugin caller identity (#4) was closed: plugins here trust their callers. Model switches mid-session (#7), workspace snapshots from a runtime (#14) and the compaction proposal (#24) are closed too.
@@ -64,4 +66,4 @@ As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridg
 
 ## Building
 
-The plugins build against the `main` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main, which has everything above that was merged.
+The plugins build against the `main` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main plus the open upstream PR above.
