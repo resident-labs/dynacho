@@ -33,6 +33,7 @@ use crate::config::{PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
+const REPLACED_NACHO_PLUGINS: [&str; 2] = ["nacho.orchestration", "nacho.swarm"];
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -81,6 +82,9 @@ impl DynachoHost {
     ) -> Result<Self, BootError> {
         let (kernel, rpc) =
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
+        for plugin_id in REPLACED_NACHO_PLUGINS {
+            kernel.unload(plugin_id).await?;
+        }
         let mut mounted_ids = Vec::new();
         mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
         mount_stage_2_core(&kernel, model_pool_db, plugins, &mut mounted_ids).await?;
