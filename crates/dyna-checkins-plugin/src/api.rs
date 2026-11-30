@@ -1,5 +1,6 @@
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
+use dyna_caller::CallerPolicy;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -17,6 +18,10 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
+fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new().allow("tick", &["dyna.rooms", "dyna.owner", "dyna.checkins"])
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     cfg: &CheckinsConfig,
     host: &H,
@@ -31,12 +36,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
     match meta.method {
         "tick" => {
-            if meta.caller.is_none() {
-                return Err(HostError::new(
-                    "forbidden",
-                    "tick requires a known plugin caller_id",
-                ));
-            }
+            caller_policy()
+                .check(meta.caller, "tick")
+                .map_err(|err| HostError::new("forbidden", err.to_string()))?;
             let req: TickReq = if input.is_null() {
                 TickReq::default()
             } else {

@@ -274,6 +274,8 @@ fn tick_rejects_none_caller_and_degrades_without_deps() {
     let host = FakeHost::default();
     let denied = dispatch_tick(&cfg, &host, None).unwrap_err();
     assert_eq!(denied.code, "forbidden");
+    let unallowed = dispatch_tick(&cfg, &host, Some("other.plugin")).unwrap_err();
+    assert_eq!(unallowed.code, "forbidden");
 
     let no_deps: TickRes = decode(dispatch_tick(&cfg, &host, Some("dyna.rooms")).unwrap()).unwrap();
     assert_eq!(
