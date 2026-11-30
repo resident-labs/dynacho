@@ -123,7 +123,6 @@ fn pre_model(host: &FakeHost, phase: Option<&str>) -> Value {
         "session_id": SESSION,
         "turn_id": 7,
         "step": 2,
-        "head_system_prompt": "head",
         "append": [],
     });
     if let Some(phase) = phase {
@@ -312,12 +311,11 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
         "session_id": SESSION,
         "turn_id": 7,
         "step": 2,
-        "head_system_prompt": "head",
         "append": [{ "content": "earlier", "visible": true }],
     });
     let output = block_on(handler::on_pre_model(&host, input)).unwrap();
     assert_eq!(output["turn_id"], json!(7));
-    assert_eq!(output["head_system_prompt"], json!("head"));
+    assert_eq!(output["step"], json!(2));
     assert!(output.get("phase").is_none());
     let messages = appended(&output);
     assert_eq!(messages.len(), 2);
