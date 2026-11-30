@@ -50,7 +50,7 @@ impl NachoPlugin for DynaGoalsPlugin {
         let _ = ctx.subscribe(TOPIC_LINK_READY)?;
         let host = WasmHost { ctx };
         block_on(register_link_allowlist(&host));
-        block_on(restore_missing_holds(&host));
+        block_on(restore_missing_holds(&host, &Gate));
         Ok(())
     }
 
@@ -69,14 +69,14 @@ impl NachoPlugin for DynaGoalsPlugin {
             service,
             method,
         };
-        let output = block_on(api::dispatch(&host, &Gate::default(), meta, value)).map_err(plugin_error)?;
+        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
         let value = request_json(&data).unwrap_or(Value::Null);
         let host = WasmHost { ctx };
-        block_on(api::on_event(&host, &Gate::default(), topic, value));
+        block_on(api::on_event(&host, &Gate, topic, value));
         Ok(())
     }
 }

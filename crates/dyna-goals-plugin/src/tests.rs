@@ -19,6 +19,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     sessions: Mutex<Option<Value>>,
     resp_enabled: Mutex<bool>,
+    holder: Mutex<Option<String>>,
     resp_calls: Mutex<Vec<(String, Value)>>,
     link_calls: Mutex<Vec<(String, Value)>>,
     now: AtomicI64,
@@ -60,7 +61,11 @@ impl FakeHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push((method.to_owned(), input));
-                Ok(json!({ "ok": true }))
+                let holder = self.holder.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                match (method, holder) {
+                    ("holder_of", Some(session)) => Ok(json!({"hold": {"session_id": session}})),
+                    _ => Ok(json!({ "ok": true })),
+                }
             }
             (LINK_SERVICE, _) => {
                 self.link_calls
@@ -448,11 +453,53 @@ fn restoring_holds_re_asserts_a_goal_whose_hold_is_missing() {
     .unwrap();
     host.resp_calls.lock().unwrap().clear();
 
-    block_on(api::restore_missing_holds(&host));
+    block_on(api::restore_missing_holds(&host, &Gate::default()));
 
     let calls = host.resp_calls.lock().unwrap();
     let methods: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
     assert_eq!(methods, ["holder_of", "hold"]);
     assert_eq!(calls[1].1["session_id"], "worker");
     assert_eq!(calls[1].1["id"], "r1:g1");
+}
+
+#[test]
+fn restoring_holds_adopts_the_holders_session_when_it_differs() {
+    let host = FakeHost::with_tree();
+    let _ = call_goals(
+        &host,
+        Some("dyna.owner"),
+        "set",
+        json!({"room_id": "r1", "session": "worker", "text": "ship", "done_when": "ok"}),
+    )
+    .unwrap();
+    *host.holder.lock().unwrap() = Some("lead".to_owned());
+
+    block_on(api::restore_missing_holds(&host, &Gate::default()));
+
+    let listed: ListGoalsRes = decode(
+        call_goals(&host, Some("dyna.owner"), "list", json!({"room_id": "r1", "session": "lead"}))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed.goals.len(), 1);
+    assert_eq!(listed.goals[0].session.as_deref(), Some("lead"));
+}
+
+#[test]
+fn a_replayed_create_re_asserts_the_hold() {
+    let host = FakeHost::with_tree();
+    let create = json!({
+        "room_id": "r1", "session": "worker", "text": "ship", "done_when": "ok", "client_id": "c1"
+    });
+    let first: SetGoalRes =
+        decode(call_goals(&host, Some("dyna.owner"), "set", create.clone()).unwrap()).unwrap();
+    host.resp_calls.lock().unwrap().clear();
+
+    let again: SetGoalRes =
+        decode(call_goals(&host, Some("dyna.owner"), "set", create).unwrap()).unwrap();
+
+    assert_eq!(first.goal.id, again.goal.id);
+    let calls = host.resp_calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert_eq!((calls[0].0.as_str(), calls[0].1["session_id"].as_str()), ("hold", Some("worker")));
 }

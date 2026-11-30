@@ -423,10 +423,8 @@ fn undecodable_hold_record_is_skipped_by_list() {
         json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "ok"}),
     )
     .unwrap();
-    host.kv
-        .lock()
-        .unwrap()
-        .insert(("dyna_resp_holds".to_owned(), "hold:goal:bad".to_owned()), json!("garbage"));
+    let bad_key = ("dyna_resp_holds".to_owned(), "hold:goal:bad".to_owned());
+    host.kv.lock().unwrap().insert(bad_key, json!("garbage"));
     let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
     assert_eq!(listed.holds.len(), 1);
     assert_eq!(listed.holds[0].id, "g1");

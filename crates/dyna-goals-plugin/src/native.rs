@@ -83,7 +83,7 @@ impl PluginInstance for DynaGoalsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             register_link_allowlist(&host).await;
-            restore_missing_holds(&host).await;
+            restore_missing_holds(&host, &self.gate).await;
             Ok(())
         })
     }

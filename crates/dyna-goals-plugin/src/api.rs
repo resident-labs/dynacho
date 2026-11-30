@@ -132,30 +132,36 @@ async fn handle_set<H: Host + ?Sized>(
         client_id,
     });
     let tree = load_room_tree(host, &req.room_id).await?;
-    let outcome = {
+    let (goal, hold_action) = {
         let _hold = gate.hold().await;
         let mut room = get_room_goals(host, &req.room_id).await?;
-        if let Some(origin) = origin.as_ref()
-            && let Some(existing) = room
-                .goals
-                .iter()
-                .find(|g| g.origin.as_ref() == Some(origin))
-        {
-            return Ok(SetGoalRes {
-                goal: existing.clone(),
-            });
+        let hit = origin
+            .as_ref()
+            .and_then(|o| room.goals.iter().find(|g| g.origin.as_ref() == Some(o)))
+            .cloned();
+        if let Some(existing) = hit {
+            let heal = match existing.session.as_deref() {
+                Some(session) if existing.state == GoalState::Active => HoldAction::Hold {
+                    session: session.to_owned(),
+                    goal_id: existing.id.clone(),
+                    label: existing.text.clone(),
+                },
+                _ => HoldAction::None,
+            };
+            (existing, heal)
+        } else {
+            let ctx = OpCtx {
+                tree: tree.as_ref(),
+                actor: &actor,
+                now_ms: host.now_ms(),
+            };
+            let outcome = apply_set(&mut room, &req, &ctx, origin)?;
+            put_room_goals(host, &req.room_id, &room).await?;
+            (outcome.goal, outcome.hold_action)
         }
-        let ctx = OpCtx {
-            tree: tree.as_ref(),
-            actor: &actor,
-            now_ms: host.now_ms(),
-        };
-        let outcome = apply_set(&mut room, &req, &ctx, origin)?;
-        put_room_goals(host, &req.room_id, &room).await?;
-        outcome
     };
-    apply_hold_action(host, &req.room_id, outcome.hold_action).await?;
-    Ok(SetGoalRes { goal: outcome.goal })
+    apply_hold_action(host, &req.room_id, hold_action).await?;
+    Ok(SetGoalRes { goal })
 }
 
 async fn apply_hold_action<H: Host + ?Sized>(
@@ -311,7 +317,7 @@ async fn handle_list<H: Host + ?Sized>(
     Ok(ListGoalsRes { goals })
 }
 
-pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H) {
+pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H, gate: &Gate) {
     let Ok(rooms) = list_room_goals(host).await else {
         return;
     };
@@ -323,11 +329,39 @@ pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H) {
             if goal.state != GoalState::Active {
                 continue;
             }
-            if let Ok(None) = resp_holder(host, &room_id, &goal.id).await {
-                let _ = resp_hold(host, session, &room_id, &goal.id, &goal.text).await;
+            match resp_holder(host, &room_id, &goal.id).await {
+                Ok(None) => {
+                    let _ = resp_hold(host, session, &room_id, &goal.id, &goal.text).await;
+                }
+                Ok(Some(holder)) if holder != session => {
+                    let _ = adopt_holder(host, gate, &room_id, &goal.id, session, &holder).await;
+                }
+                _ => {}
             }
         }
     }
+}
+
+async fn adopt_holder<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    room_id: &str,
+    goal_id: &str,
+    stale_session: &str,
+    holder: &str,
+) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
+    let mut room = get_room_goals(host, room_id).await?;
+    let Some(goal) = room.goals.iter_mut().find(|g| {
+        g.id == goal_id
+            && g.state == GoalState::Active
+            && g.session.as_deref() == Some(stale_session)
+    }) else {
+        return Ok(());
+    };
+    goal.session = Some(holder.to_owned());
+    goal.updated_at_ms = host.now_ms();
+    put_room_goals(host, room_id, &room).await
 }
 
 pub(crate) async fn on_event<H: Host + ?Sized>(
