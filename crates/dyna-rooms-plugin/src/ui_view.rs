@@ -1,0 +1,112 @@
+use dyna_room::types::Principal;
+use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
+
+use crate::host::{Host, HostError};
+use crate::models::FeedEntry;
+use crate::ops::{self, SessionSummary};
+use crate::store::{self, NS_INDEX};
+use crate::ui::{self, Density};
+
+pub(crate) const SLOT: &str = "dyna_rooms_main";
+pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
+const FEED_TAIL: u64 = 50;
+const FEED_TEXT_CHARS: usize = 300;
+
+pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
+    let rooms = ops::list_rooms(host).await?.rooms;
+    let selection = ui::fetch_selection(host).await;
+    let Some(active) = ui::select_active_room(&rooms, selection.active_room_id.as_deref()) else {
+        return Ok(ui::surface(PROVIDER_ID, ui::empty_box()));
+    };
+    let sessions = ops::list_sessions(host, &active.id).await?.sessions;
+    let ordered = ui::order_open_tree(&sessions);
+    let mut children = vec![
+        ui::header_row(active),
+        section(
+            "Sessions",
+            ui::render_session_tree(
+                &active.id,
+                &ordered,
+                selection.active_session_id.as_deref(),
+                Density::Full,
+            ),
+        ),
+    ];
+    let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(&active.id)).await?;
+    if let Some(head) = head {
+        let tail = head.saturating_sub(FEED_TAIL);
+        let mut entries = store::read_feed(host, &active.id, tail, Some(2 * FEED_TAIL as usize)).await?;
+        entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
+        children.push(section("Feed", feed_tail(&entries, &sessions)));
+    }
+    let style = NodeStyle {
+        axis: Axis::Vertical,
+        gap: Some(16),
+        padding_x: Some(24),
+        padding_y: Some(20),
+        flex_grow: Some(1),
+        ..NodeStyle::default()
+    };
+    Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+}
+
+fn section(label: &str, body: UiNode) -> UiNode {
+    UiNode::Column {
+        gap: 6,
+        children: vec![
+            UiNode::Text {
+                value: label.to_owned(),
+                tone: UiTone::Muted,
+                bold: false,
+            },
+            body,
+        ],
+    }
+}
+
+fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
+    let children = entries
+        .iter()
+        .map(|entry| UiNode::Row {
+            gap: 6,
+            children: vec![
+                UiNode::Text {
+                    value: sender_label(&entry.from, sessions),
+                    tone: UiTone::Muted,
+                    bold: true,
+                },
+                UiNode::Box {
+                    style: NodeStyle {
+                        flex_grow: Some(1),
+                        ..NodeStyle::default()
+                    },
+                    children: vec![UiNode::Text {
+                        value: shorten(&entry.post.text),
+                        tone: UiTone::Default,
+                        bold: false,
+                    }],
+                },
+            ],
+        })
+        .collect();
+    UiNode::Column { gap: 4, children }
+}
+
+fn shorten(text: &str) -> String {
+    match text.char_indices().nth(FEED_TEXT_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn sender_label(from: &Principal, sessions: &[SessionSummary]) -> String {
+    match from {
+        Principal::Owner => "owner".to_owned(),
+        Principal::Engine => "engine".to_owned(),
+        Principal::Service { name } => name.clone(),
+        Principal::Session { session } => sessions
+            .iter()
+            .find(|s| &s.session.id == session)
+            .map_or_else(|| session.clone(), |s| s.session.name.clone()),
+    }
+}
