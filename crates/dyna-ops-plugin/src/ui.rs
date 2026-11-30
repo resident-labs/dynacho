@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dyna_room::types::Principal;
 use nacho_contracts::services;
@@ -14,7 +14,7 @@ use crate::domain::is_expired;
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
-use crate::store::{get_op_bucket, get_op_rooms, get_room_questions};
+use crate::store::{get_op_bucket, get_room_questions};
 
 const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_SERVICE: &str = "service.dyna_ui";
@@ -27,12 +27,6 @@ const SLOT_COMPOSER_TOP: &str = "composer_top";
 struct UiSelectionView {
     #[serde(default)]
     active_room_id: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ListRoomsLite {
-    #[serde(default)]
-    rooms: Vec<RoomIdOnly>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -51,11 +45,6 @@ struct SessionNameOnly {
     id: String,
     #[serde(default)]
     name: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct RoomIdOnly {
-    id: String,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
@@ -139,29 +128,16 @@ async fn fetch_active_room<H: Host + ?Sized>(host: &H) -> Option<String> {
     sel.active_room_id.filter(|s| !s.trim().is_empty())
 }
 
-async fn collect_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostError> {
-    if let Some(active) = fetch_active_room(host).await {
-        return Ok(vec![active, String::new()]);
-    }
-    let mut ids: BTreeSet<String> = get_op_rooms(host).await?.value.rooms.into_iter().collect();
-    if let Ok(listed) =
-        call_json::<_, _, ListRoomsLite>(host, ROOMS_SERVICE, "list_rooms", &Value::Null).await
-    {
-        for room in listed.rooms {
-            if !room.id.is_empty() {
-                ids.insert(room.id);
-            }
-        }
-    }
-    let mut out: Vec<String> = ids.into_iter().collect();
-    out.push(String::new());
-    Ok(out)
+async fn collect_room_ids<H: Host + ?Sized>(host: &H) -> Vec<String> {
+    let mut ids: Vec<String> = fetch_active_room(host).await.into_iter().collect();
+    ids.push(String::new());
+    ids
 }
 
 type Pending = (Vec<Operation>, Vec<QuestionRecord>, Vec<String>);
 
 async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pending, HostError> {
-    let room_ids = collect_room_ids(host).await?;
+    let room_ids = collect_room_ids(host).await;
     let now = host.now_ms();
     let mut ops = Vec::new();
     let mut questions = Vec::new();

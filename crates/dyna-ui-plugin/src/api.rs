@@ -4,6 +4,7 @@ use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
+use crate::models::UiSelection;
 use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
 use crate::store;
 
@@ -45,7 +46,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         .check(meta.caller, meta.method)
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
-        "get_selection" => encode(&store::get_selection(host).await?.value),
+        "get_selection" => encode(&resolve_selection(host).await?),
         "ui_action" => encode(&handle_ui_action(host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
@@ -243,15 +244,40 @@ async fn handle_set_depth_filter<H: Host + ?Sized>(
     })
 }
 
-async fn reject_unknown_room<H: Host + ?Sized>(host: &H, room_id: &str) -> Option<UiActionRes> {
-    match host.call(ROOMS_SERVICE, "list_rooms", Value::Null).await {
-        Ok(listed) => {
-            let known = listed
-                .get("rooms")
-                .and_then(Value::as_array)
-                .is_some_and(|rooms| rooms.iter().any(|r| r["id"].as_str() == Some(room_id)));
-            (!known).then(|| invalid_action(&format!("unknown room '{room_id}'")))
+async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostError> {
+    let listed = host.call(ROOMS_SERVICE, "list_rooms", Value::Null).await?;
+    Ok(listed
+        .get("rooms")
+        .and_then(Value::as_array)
+        .map(|rooms| {
+            rooms
+                .iter()
+                .filter_map(|r| r["id"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+async fn resolve_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
+    let current = store::get_selection(host).await?.value;
+    if current.active_room_id.is_some() {
+        return Ok(current);
+    }
+    let Some(first) = list_room_ids(host).await?.into_iter().next() else {
+        return Ok(current);
+    };
+    store::update_selection(host, |sel| {
+        if sel.active_room_id.is_none() {
+            sel.active_room_id = Some(first.clone());
         }
+    })
+    .await
+}
+
+async fn reject_unknown_room<H: Host + ?Sized>(host: &H, room_id: &str) -> Option<UiActionRes> {
+    match list_room_ids(host).await {
+        Ok(ids) => (!ids.iter().any(|id| id == room_id))
+            .then(|| invalid_action(&format!("unknown room '{room_id}'"))),
         Err(err) => Some(invalid_action(&format!(
             "cannot verify room: {}: {}",
             err.code, err.message

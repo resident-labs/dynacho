@@ -96,14 +96,9 @@ async fn fetch_selection<H: Host + ?Sized>(host: &H) -> UiSelectionView {
 
 fn select_active_room<'a>(
     rooms: &'a [RoomSummary],
-    preferred: Option<&str>,
+    active: Option<&str>,
 ) -> Option<&'a RoomSummary> {
-    if let Some(id) = preferred
-        && let Some(found) = rooms.iter().find(|r| r.id == id)
-    {
-        return Some(found);
-    }
-    rooms.first()
+    rooms.iter().find(|r| Some(r.id.as_str()) == active)
 }
 
 fn surface(id: &str, slot: &str, root: UiNode) -> UiSurface {

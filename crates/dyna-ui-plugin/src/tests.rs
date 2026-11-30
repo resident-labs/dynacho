@@ -13,6 +13,7 @@ use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
 use crate::models::UiSelection;
+use crate::store;
 
 #[derive(Default)]
 struct FakeHost {
@@ -411,4 +412,16 @@ fn select_session_also_opens_it_in_the_conversation_sidebar() {
     assert_eq!(name, "service.ui.sidebar.ui_action");
     assert_eq!(input["action_id"], "select_session");
     assert_eq!(input["payload"]["session_id"], "s1");
+}
+
+#[test]
+fn get_selection_defaults_to_first_room_and_persists_it() {
+    let host = FakeHost::default();
+    let first = selection(&host, "dyna.rooms");
+    assert_eq!(first.active_room_id.as_deref(), Some("r1"));
+    let stored = block_on(store::get_selection(&host)).unwrap();
+    assert_eq!(stored.value.active_room_id.as_deref(), Some("r1"));
+    assert_eq!(stored.version, 1);
+    assert_eq!(selection(&host, "dyna.ops").active_room_id.as_deref(), Some("r1"));
+    assert_eq!(block_on(store::get_selection(&host)).unwrap().version, 1);
 }
