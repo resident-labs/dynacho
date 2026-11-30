@@ -5,6 +5,7 @@ use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
 use dyna_checkins_plugin::DynaCheckinsNativePlugin;
 use dyna_ci_plugin::DynaCiNativePlugin;
 use dyna_context_plugin::DynaContextNativePlugin;
+use dyna_github_plugin::DynaGithubNativePlugin;
 use dyna_goals_plugin::DynaGoalsNativePlugin;
 use dyna_images_plugin::DynaImagesNativePlugin;
 use dyna_link_plugin::DynaLinkNativePlugin;
@@ -205,13 +206,20 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaRoomsNativePlugin::new()),
-        json_payload(&plugins.rooms)?,
+        json_payload(&plugins.rooms.to_mount_payload())?,
         mounted,
     )
     .await?;
     register(
         kernel,
         Arc::new(DynaOpsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaGithubNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

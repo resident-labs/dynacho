@@ -28,6 +28,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.ci",
     "dyna.rooms",
     "dyna.ops",
+    "dyna.github",
     "dyna.goals",
     "dyna.checkins",
     "dyna.agents-md",
@@ -373,4 +374,59 @@ async fn send_owner_post(
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, value)
+}
+
+#[test]
+fn api_key_env_resolves_from_environment_and_rejects_inline_or_missing() {
+    let inline = r#"
+[plugins.rooms.model_config]
+provider = "openai"
+model = "test-model"
+base_url = "https://example.invalid/v1"
+api_key = "sk-inline-secret"
+"#;
+    assert!(matches!(
+        HostFileConfig::from_toml_str(inline),
+        Err(ConfigError::InlineApiKeyNotAllowed)
+    ));
+
+    let empty_env = r#"
+[plugins.rooms.model_config]
+provider = "openai"
+model = "test-model"
+api_key_env = "   "
+"#;
+    assert!(matches!(
+        HostFileConfig::from_toml_str(empty_env),
+        Err(ConfigError::InvalidApiKeyEnv)
+    ));
+
+    let valid = r#"
+[plugins.rooms.model_config]
+provider = "openai"
+model = "test-model"
+base_url = "https://example.invalid/v1"
+api_key_env = "E2E_PROVIDER_KEY"
+"#;
+    let file = HostFileConfig::from_toml_str(valid).unwrap();
+    let missing = ResolvedConfig::resolve_with_env(&ServeArgs::default(), file.clone(), None, |_| {
+        None
+    });
+    assert!(matches!(
+        missing,
+        Err(ConfigError::MissingApiKeyEnv(ref name)) if name == "E2E_PROVIDER_KEY"
+    ));
+
+    let resolved = ResolvedConfig::resolve_with_env(&ServeArgs::default(), file, None, |name| {
+        (name == "E2E_PROVIDER_KEY").then(|| "sk-from-env".to_owned())
+    })
+    .unwrap();
+    let mount_cfg = resolved.plugins.rooms.to_mount_payload().model_config.unwrap();
+    assert_eq!(mount_cfg.provider, "openai");
+    assert_eq!(mount_cfg.model, "test-model");
+    assert_eq!(
+        mount_cfg.base_url.as_deref(),
+        Some("https://example.invalid/v1")
+    );
+    assert_eq!(mount_cfg.api_key.as_deref(), Some("sk-from-env"));
 }
