@@ -404,3 +404,53 @@ fn cas_conflict_retries_cleanly_on_hold_and_transfer() {
     assert_eq!(transferred.transferred.len(), 1);
     assert_eq!(host.intercept_calls.load(Ordering::SeqCst), 3);
 }
+
+#[test]
+fn untrusted_none_caller_rejected_for_hold_release_progress() {
+    let host = FakeHost::default();
+    let hold_err = call_op(
+        &host,
+        None,
+        "hold",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "untrusted"}),
+    )
+    .unwrap_err();
+    assert_eq!(hold_err.code, "forbidden");
+
+    let _: HoldRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "owned"}),
+    )
+    .unwrap();
+
+    let prog_err = call_op(
+        &host,
+        None,
+        "progress",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1"}),
+    )
+    .unwrap_err();
+    assert_eq!(prog_err.code, "forbidden");
+
+    let rel_err = call_op(
+        &host,
+        None,
+        "release",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1"}),
+    )
+    .unwrap_err();
+    assert_eq!(rel_err.code, "forbidden");
+
+    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
+    assert_eq!(listed.holds.len(), 1);
+    let moved: TransferRes = call_typed(
+        &host,
+        None,
+        "transfer",
+        json!({"from_session_id": "s1", "to_session_id": "s2"}),
+    )
+    .unwrap();
+    assert_eq!(moved.transferred.len(), 1);
+}

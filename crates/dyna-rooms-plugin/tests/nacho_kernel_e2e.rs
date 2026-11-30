@@ -502,6 +502,48 @@ async fn mount_rooms_kernel(
     Ok((kernel, rooms))
 }
 
+#[derive(Default)]
+struct TestSatellitePlugin {
+    ctx: Mutex<Option<PluginContext>>,
+}
+
+impl PluginInstance for TestSatellitePlugin {
+    fn manifest(&self) -> PluginManifest {
+        PluginManifest {
+            id: "dyna.test_satellite".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec!["service.test_satellite".to_owned()],
+            requires: vec![SERVICE_RESP.to_owned()],
+            optional_requires: Vec::new(),
+            subscriptions: Vec::new(),
+        }
+    }
+
+    fn mount(&self, ctx: PluginContext, _config: Payload) -> BoxFuture<'_, Result<(), KernelError>> {
+        Box::pin(async move {
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "satellite not mounted"))?;
+            ctx.call_service(SERVICE_RESP, method, input).await
+        })
+    }
+}
+
 async fn mount_rooms_with_resp_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -510,6 +552,9 @@ async fn mount_rooms_with_resp_kernel(
     let kernel = mount_base_kernel(llm, codemode).await?;
     let _ = kernel
         .register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
         .await?;
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
     let cfg = Payload::json(&json!({
@@ -777,7 +822,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
 
     let _: Value = call_json(
         &kernel,
-        SERVICE_RESP,
+        "service.test_satellite",
         "hold",
         json!({"session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
     )
@@ -913,7 +958,7 @@ async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
 
     let _: Value = call_json(
         &kernel,
-        SERVICE_RESP,
+        "service.test_satellite",
         "hold",
         json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
     )
@@ -951,7 +996,7 @@ async fn e2e_responsibilities_transfer_veto_blocks_close() {
         .unwrap();
     let _: Value = call_json(
         &kernel,
-        SERVICE_RESP,
+        "service.test_satellite",
         "hold",
         json!({"session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
     )
@@ -1005,7 +1050,7 @@ async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
         .unwrap();
     let _: Value = call_json(
         &kernel,
-        SERVICE_RESP,
+        "service.test_satellite",
         "hold",
         json!({"session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
     )

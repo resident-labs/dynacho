@@ -42,13 +42,14 @@ pub(crate) async fn hold<H: Host + ?Sized>(
     caller: Option<&str>,
     req: HoldReq,
 ) -> Result<HoldRes, HostError> {
+    let caller_id = require_caller(caller)?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
     for _ in 0..MAX_CAS_ATTEMPTS {
         let mut sess_v = get_session_holds(host, &req.session_id).await?;
         let now = host.now_ms();
-        let record = upsert_hold(&mut sess_v.value.holds, caller, &req, now)?;
+        let record = upsert_hold(&mut sess_v.value.holds, caller_id, &req, now)?;
         let op = put_op(NS_SESS, sess_key(&req.session_id), &sess_v.value, Some(sess_v.version))?;
         match commit_batch(host, vec![op]).await {
             Ok(_) => return Ok(HoldRes { hold: record }),
@@ -61,7 +62,7 @@ pub(crate) async fn hold<H: Host + ?Sized>(
 
 fn upsert_hold(
     holds: &mut Vec<HoldRecord>,
-    caller: Option<&str>,
+    caller: &str,
     req: &HoldReq,
     now_ms: i64,
 ) -> Result<HoldRecord, HostError> {
@@ -77,7 +78,7 @@ fn upsert_hold(
     let record = HoldRecord {
         id: req.id.clone(),
         kind: req.kind.clone(),
-        owner_plugin: caller.map(str::to_owned),
+        owner_plugin: Some(caller.to_owned()),
         session_id: req.session_id.clone(),
         label: req.label.clone(),
         created_at_ms: now_ms,
@@ -93,6 +94,7 @@ pub(crate) async fn release<H: Host + ?Sized>(
     caller: Option<&str>,
     req: ReleaseReq,
 ) -> Result<ReleaseRes, HostError> {
+    let caller_id = require_caller(caller)?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -106,7 +108,7 @@ pub(crate) async fn release<H: Host + ?Sized>(
         else {
             return Ok(ReleaseRes { released: false });
         };
-        check_owner(caller, &sess_v.value.holds[idx])?;
+        check_owner(caller_id, &sess_v.value.holds[idx])?;
         sess_v.value.holds.remove(idx);
         let op = put_op(NS_SESS, sess_key(&req.session_id), &sess_v.value, Some(sess_v.version))?;
         match commit_batch(host, vec![op]).await {
@@ -123,6 +125,7 @@ pub(crate) async fn progress<H: Host + ?Sized>(
     caller: Option<&str>,
     req: ProgressReq,
 ) -> Result<ProgressRes, HostError> {
+    let caller_id = require_caller(caller)?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -139,7 +142,7 @@ pub(crate) async fn progress<H: Host + ?Sized>(
                 last_progress_at_ms: 0,
             });
         };
-        check_owner(caller, existing)?;
+        check_owner(caller_id, existing)?;
         let now = host.now_ms();
         existing.last_progress_at_ms = now;
         if let Some(label) = req.label.as_ref() {
@@ -303,15 +306,21 @@ fn sort_holds(holds: &mut [HoldRecord]) {
     holds.sort_by(|a, b| (a.kind.as_str(), a.id.as_str()).cmp(&(b.kind.as_str(), b.id.as_str())));
 }
 
-fn check_owner(caller: Option<&str>, hold: &HoldRecord) -> Result<(), HostError> {
-    if caller == hold.owner_plugin.as_deref() {
+fn require_caller(caller: Option<&str>) -> Result<&str, HostError> {
+    caller.filter(|id| !id.is_empty()).ok_or_else(|| {
+        HostError::new("forbidden", "caller plugin identity required")
+    })
+}
+
+fn check_owner(caller: &str, hold: &HoldRecord) -> Result<(), HostError> {
+    if hold.owner_plugin.as_deref() == Some(caller) {
         return Ok(());
     }
     Err(HostError::new(
         "forbidden",
         format!(
-            "caller {:?} cannot mutate hold ({}, {}) owned by {:?}",
-            caller, hold.kind, hold.id, hold.owner_plugin
+            "caller {caller:?} cannot mutate hold ({}, {}) owned by {:?}",
+            hold.kind, hold.id, hold.owner_plugin
         ),
     ))
 }
