@@ -1,5 +1,5 @@
 use dyna_room::types::Principal;
-use nacho_contracts::ui::{UiNode, UiSurface, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
 
 use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
@@ -20,21 +20,48 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
     let ordered = ui::order_open_tree(&sessions);
-    let mut children = vec![ui::header_row(active)];
+    let mut children = vec![
+        ui::header_row(active),
+        section(
+            "Sessions",
+            ui::render_session_tree(
+                &active.id,
+                &ordered,
+                selection.active_session_id.as_deref(),
+                Density::Full,
+            ),
+        ),
+    ];
     let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(&active.id)).await?;
     if let Some(head) = head {
         let tail = head.saturating_sub(FEED_TAIL);
         let mut entries = store::read_feed(host, &active.id, tail, Some(2 * FEED_TAIL as usize)).await?;
         entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
-        children.push(feed_tail(&entries, &sessions));
+        children.push(section("Feed", feed_tail(&entries, &sessions)));
     }
-    children.push(ui::render_session_tree(
-        &active.id,
-        &ordered,
-        selection.active_session_id.as_deref(),
-        Density::Full,
-    ));
-    Ok(ui::surface(PROVIDER_ID, UiNode::Column { gap: 12, children }))
+    let style = NodeStyle {
+        axis: Axis::Vertical,
+        gap: Some(16),
+        padding_x: Some(24),
+        padding_y: Some(20),
+        flex_grow: Some(1),
+        ..NodeStyle::default()
+    };
+    Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+}
+
+fn section(label: &str, body: UiNode) -> UiNode {
+    UiNode::Column {
+        gap: 6,
+        children: vec![
+            UiNode::Text {
+                value: label.to_owned(),
+                tone: UiTone::Muted,
+                bold: false,
+            },
+            body,
+        ],
+    }
 }
 
 fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
@@ -48,10 +75,16 @@ fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
                     tone: UiTone::Muted,
                     bold: true,
                 },
-                UiNode::Text {
-                    value: shorten(&entry.post.text),
-                    tone: UiTone::Default,
-                    bold: false,
+                UiNode::Box {
+                    style: NodeStyle {
+                        flex_grow: Some(1),
+                        ..NodeStyle::default()
+                    },
+                    children: vec![UiNode::Text {
+                        value: shorten(&entry.post.text),
+                        tone: UiTone::Default,
+                        bold: false,
+                    }],
                 },
             ],
         })
