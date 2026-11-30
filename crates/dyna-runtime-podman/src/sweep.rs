@@ -2,12 +2,11 @@ use std::collections::BTreeSet;
 
 use dyna_compute_hosts_contracts::ListComputeHostsRes;
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes};
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
 
 use crate::api::BoxRecord;
-use crate::host::{Host, HostError, call_json, call_void};
+use crate::host::{Gate, Host, HostError, call_json, call_void};
 use crate::launch;
 use crate::manifest::{
     BOX_KEY_PREFIX, ID, INSTANCE_ID_KEY, NAMESPACE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP,
@@ -15,7 +14,7 @@ use crate::manifest::{
 use crate::podman;
 use crate::store;
 
-pub(crate) async fn ensure_instance_id<H: Host>(host: &H) -> Result<String, HostError> {
+pub(crate) async fn ensure_instance_id<H: Host>(host: &H, gate: &Gate) -> Result<String, HostError> {
     if let Some(existing) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await?
         && !existing.trim().is_empty()
     {
@@ -23,28 +22,14 @@ pub(crate) async fn ensure_instance_id<H: Host>(host: &H) -> Result<String, Host
     }
     let raw = podman::generate_token(host).await?;
     let candidate = format!("inst-{}", &raw[..16.min(raw.len())]);
-    let batch = KvBatchReq {
-        ops: vec![KvBatchOp::Put {
-            namespace: NAMESPACE.to_owned(),
-            key: INSTANCE_ID_KEY.to_owned(),
-            value: json!(candidate),
-            expected_version: Some(0),
-        }],
-    };
-    let res: KvBatchRes =
-        call_json(host, services::STORAGE, "kv_batch", &batch).await?;
-    if res.applied {
-        return Ok(candidate);
-    }
+    let _hold = gate.hold().await;
     if let Some(existing) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await?
         && !existing.trim().is_empty()
     {
         return Ok(existing);
     }
-    Err(HostError::new(
-        "instance_id_conflict",
-        "failed to persist runtime-podman instance id",
-    ))
+    store::put(host, NAMESPACE, INSTANCE_ID_KEY, &candidate).await?;
+    Ok(candidate)
 }
 
 pub(crate) async fn schedule_sweep<H: Host>(host: &H) {
@@ -65,16 +50,16 @@ pub(crate) async fn cancel_sweep<H: Host>(host: &H) {
     let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
 }
 
-pub(crate) async fn on_event<H: Host>(host: &H, topic: &str) {
+pub(crate) async fn on_event<H: Host>(host: &H, gate: &Gate, topic: &str) {
     if topic == TOPIC_SWEEP {
-        let _ = sweep_orphans(host).await;
+        let _ = sweep_orphans(host, gate).await;
         schedule_sweep(host).await;
     } else if topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED {
-        let _ = sweep_orphans(host).await;
+        let _ = sweep_orphans(host, gate).await;
     }
 }
 
-pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
+pub(crate) async fn sweep_orphans<H: Host>(host: &H, gate: &Gate) -> Vec<(String, String)> {
     let Ok(Some(owner_id)) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await else {
         return Vec::new();
     };
@@ -103,7 +88,7 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
             .filter(|c| c.owner_id == owner_id)
             .map(|c| c.container_name.as_str())
             .collect();
-        launch::reconcile_launching_records(host, &host_id, &records, &present).await;
+        launch::reconcile_launching_records(host, gate, &host_id, &records, &present).await;
         for item in containers {
             if item.owner_id != owner_id {
                 continue;

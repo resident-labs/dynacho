@@ -14,7 +14,7 @@ use nacho_contracts::projects::{
 };
 use nacho_contracts::runtime::{ComputeState, ComputeStatus, PullChangesRes};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvDeleteReq, KvGetReq, KvPutReq};
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
@@ -24,7 +24,7 @@ mod launch;
 mod sync_logs;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, SERVICE};
 use crate::native::RuntimePodmanNativePlugin;
 use crate::podman;
@@ -72,7 +72,6 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "reserve") => self.reserve(input),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew") => self.renew(input),
@@ -123,41 +122,6 @@ impl FakeHost {
             .unwrap()
             .remove(&(req.namespace, req.key));
         Ok(Value::Null)
-    }
-
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut store = self.store.lock().unwrap();
-        for op in &req.ops {
-            if let KvBatchOp::Put {
-                namespace,
-                key,
-                expected_version,
-                ..
-            } = op
-            {
-                let exists = store.contains_key(&(namespace.clone(), key.clone()));
-                if *expected_version == Some(0) && exists {
-                    return Ok(json!({ "applied": false }));
-                }
-            }
-        }
-        for op in req.ops {
-            match op {
-                KvBatchOp::Put {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } => {
-                    store.insert((namespace, key), value);
-                }
-                KvBatchOp::Delete { namespace, key, .. } => {
-                    store.remove(&(namespace, key));
-                }
-            }
-        }
-        Ok(json!({ "applied": true }))
     }
 
     fn reserve(&self, input: Value) -> Result<Value, HostError> {
@@ -586,7 +550,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 }
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, None, SERVICE, method, input))
+    block_on(api::dispatch(host, &Gate::default(), None, SERVICE, method, input))
 }
 
 fn turn_input(session_id: &str, base_url: Option<&str>) -> Value {
@@ -1146,40 +1110,6 @@ impl SweepHost {
         }
         self.ps_stdout.lock().unwrap().clone()
     }
-
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input).unwrap();
-        let mut store = self.store.lock().unwrap();
-        for op in &req.ops {
-            if let KvBatchOp::Put {
-                namespace,
-                key,
-                expected_version,
-                ..
-            } = op
-                && *expected_version == Some(0)
-                && store.contains_key(&(namespace.clone(), key.clone()))
-            {
-                return Ok(json!({ "applied": false }));
-            }
-        }
-        for op in req.ops {
-            match op {
-                KvBatchOp::Put {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } => {
-                    store.insert((namespace, key), value);
-                }
-                KvBatchOp::Delete { namespace, key, .. } => {
-                    store.remove(&(namespace, key));
-                }
-            }
-        }
-        Ok(json!({ "applied": true }))
-    }
 }
 
 impl Host for SweepHost {
@@ -1209,7 +1139,21 @@ impl Host for SweepHost {
                     .collect();
                 Ok(json!({ "entries": entries }))
             }
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => {
+                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
+                let key = input["key"].as_str().unwrap_or_default().to_owned();
+                self.store
+                    .lock()
+                    .unwrap()
+                    .insert((ns, key), input["value"].clone());
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_delete") => {
+                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
+                let key = input["key"].as_str().unwrap_or_default().to_owned();
+                self.store.lock().unwrap().remove(&(ns, key));
+                Ok(Value::Null)
+            }
             (services::SHELL_LOCAL, "run") => Ok(json!({
                 "stdout": "0123456789abcdef0123456789abcdef0123456789abcdef\n",
                 "stderr": "",
@@ -1289,7 +1233,7 @@ fn sweep_removes_unknown_labelled_boxes_keeps_known_and_logs() {
     )
     .to_owned();
 
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
 
     let calls = host.exec_calls.lock().unwrap();
     assert!(calls.iter().any(|(_, argv)| {
@@ -1325,7 +1269,7 @@ fn sweep_aborts_when_stored_box_record_fails_to_decode() {
     );
     *host.ps_stdout.lock().unwrap() = "nacho-box-orphan\tses-orphan\tinst-ours\n".to_owned();
 
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
 
     let rm_count = host
         .exec_calls
@@ -1340,7 +1284,7 @@ fn sweep_aborts_when_stored_box_record_fails_to_decode() {
 #[test]
 fn mount_persists_instance_id_once() {
     let host = SweepHost::default();
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
     let first = host
         .store
         .lock()
@@ -1348,7 +1292,7 @@ fn mount_persists_instance_id_once() {
         .get(&("runtime_podman".to_owned(), "instance_id".to_owned()))
         .cloned();
     assert!(first.as_ref().and_then(Value::as_str).is_some_and(|s| s.starts_with("inst-")));
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
     let second = host
         .store
         .lock()

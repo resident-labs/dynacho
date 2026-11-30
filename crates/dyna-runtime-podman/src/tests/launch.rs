@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::{FakeHost, SweepHost, block_on, call, turn_input};
 use crate::api;
+use crate::host::Gate;
 use crate::podman;
 
 const SESSION_AGE_MS: u64 = 20 * 60 * 1000;
@@ -89,7 +90,7 @@ fn sweep_lists_containers_before_records_so_a_new_launch_is_not_reclaimed() {
         launching_record("ses-new", "nacho-box-new", SESSION_AGE_MS),
     ));
 
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
 
     assert!(removed_containers(&host).is_empty());
     assert!(has_record(&host, "ses-new"));
@@ -114,7 +115,7 @@ fn launching_record_with_a_container_is_left_alone_and_one_without_is_cleared_af
     )
     .to_owned();
 
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
 
     assert_eq!(
         removed_containers(&host),
@@ -141,7 +142,7 @@ fn fresh_launching_record_without_a_container_is_kept() {
         ),
     );
 
-    block_on(api::mount(&host)).unwrap();
+    block_on(api::mount(&host, &Gate::default())).unwrap();
 
     assert!(has_record(&host, "ses-fresh"));
 }
@@ -163,8 +164,9 @@ fn a_second_write_ahead_for_the_same_session_conflicts() {
         owner_id: "inst-ours".to_owned(),
         token: "tok".to_owned(),
     };
-    block_on(crate::launch::write_ahead_launching(&host, &plan)).expect("first write-ahead");
-    let err = block_on(crate::launch::write_ahead_launching(&host, &plan)).unwrap_err();
+    let gate = Gate::default();
+    block_on(crate::launch::write_ahead_launching(&host, &gate, &plan)).expect("first write-ahead");
+    let err = block_on(crate::launch::write_ahead_launching(&host, &gate, &plan)).unwrap_err();
     assert_eq!(err.code, "box_launch_conflict");
 }
 
@@ -178,4 +180,21 @@ fn a_wake_that_loses_the_write_ahead_race_does_not_release_the_winners_reservati
     let err = call(&host, "run_turn", turn_input("s-race", None)).expect_err("loses the race");
     assert_eq!(err.code, "box_launch_conflict");
     assert!(host.released.lock().unwrap().is_empty());
+}
+
+#[test]
+fn adopting_a_launching_record_restarts_its_grace_period() {
+    let host = sweep_host(SESSION_AGE_MS);
+    put_record(
+        &host,
+        "ses-adopt",
+        launching_record("ses-adopt", "nacho-box-adopt", 0),
+    );
+    block_on(crate::launch::refresh_launching(&host, &Gate::default(), "ses-adopt")).unwrap();
+    let store = host.store.lock().unwrap();
+    let record = store
+        .get(&("runtime_podman".to_owned(), "box:ses-adopt".to_owned()))
+        .expect("record kept");
+    assert_eq!(record["state"], json!("launching"));
+    assert_eq!(record["launched_at_ms"], json!(SESSION_AGE_MS));
 }

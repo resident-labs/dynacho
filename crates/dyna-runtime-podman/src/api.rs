@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use crate::cancel;
 use crate::client;
 use crate::customizer::{self, BoxCustomization};
-use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+use crate::host::{Gate, Host, HostError, call_json, call_void, decode, encode};
 use crate::launch::{self, BoxState, LaunchPlan};
 use crate::manifest::{
     BOX_KEY_PREFIX, CONFIG_KEY, ID, LOCAL_HOST_ID, NAMESPACE, RUNTIME_ID, SERVICE,
@@ -108,11 +108,11 @@ struct TargetRes {
     ssh_target: Option<String>,
 }
 
-pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn mount<H: Host>(host: &H, gate: &Gate) -> Result<(), HostError> {
     let config = load_config(host).await?;
     register_target(host, &config).await?;
-    let _ = sweep::ensure_instance_id(host).await;
-    let _ = sweep::sweep_orphans(host).await;
+    let _ = sweep::ensure_instance_id(host, gate).await;
+    let _ = sweep::sweep_orphans(host, gate).await;
     sweep::schedule_sweep(host).await;
     Ok(())
 }
@@ -128,6 +128,7 @@ pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     service: &str,
     method: &str,
@@ -139,14 +140,14 @@ pub(crate) async fn dispatch<H: Host>(
     match method {
         "configure" => configure(host, decode(input)?).await,
         "disconnect" => disconnect(host).await,
-        "register_customizer" => customizer::register(host, caller, decode(input)?).await,
-        "unregister_customizer" => customizer::unregister(host, caller, decode(input)?).await,
+        "register_customizer" => customizer::register(host, gate, caller, decode(input)?).await,
+        "unregister_customizer" => customizer::unregister(host, gate, caller, decode(input)?).await,
         "ui_action" => ui_action(host, decode(input)?).await,
-        "run_turn" => run_turn(host, decode(input)?).await,
-        "resume" => resume(host, decode(input)?).await,
+        "run_turn" => run_turn(host, gate, decode(input)?).await,
+        "resume" => resume(host, gate, decode(input)?).await,
         "cancel_turn" => cancel::cancel_turn(host, decode(input)?).await,
         "compute_status" => compute_status(host, decode(input)?).await,
-        "sleep_compute" => sleep_compute(host, decode(input)?).await,
+        "sleep_compute" => sleep_compute(host, gate, decode(input)?).await,
         "pull_changes" => pull_changes(host, decode(input)?).await,
         "remote_git_status" => remote_git_status(host, decode(input)?).await,
         "remote_git_diff" => remote_git_diff(host, decode(input)?).await,
@@ -213,11 +214,16 @@ async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
     })
 }
 
-async fn run_turn<H: Host>(host: &H, mut request: RunTurnReq) -> Result<Value, HostError> {
+async fn run_turn<H: Host>(
+    host: &H,
+    gate: &Gate,
+    mut request: RunTurnReq,
+) -> Result<Value, HostError> {
     let config = load_config(host).await?;
     begin_turn_local(host, &request).await?;
     let record = match ensure_box_ready(
         host,
+        gate,
         &config,
         &request.session_id,
         request.model_config.base_url.as_deref(),
@@ -257,9 +263,9 @@ async fn run_turn<H: Host>(host: &H, mut request: RunTurnReq) -> Result<Value, H
     }
 }
 
-async fn resume<H: Host>(host: &H, request: ResumeReq) -> Result<Value, HostError> {
+async fn resume<H: Host>(host: &H, gate: &Gate, request: ResumeReq) -> Result<Value, HostError> {
     let config = load_config(host).await?;
-    let record = ensure_box_ready(host, &config, &request.session_id, None).await?;
+    let record = ensure_box_ready(host, gate, &config, &request.session_id, None).await?;
     renew_reservation(host, &record.reservation_id).await;
     let url = client::box_endpoint(record.local_port, &request.session_id, "resume");
     let response: TurnRes = client::post_json(host, &record.token, &url, &request).await?;
@@ -312,6 +318,7 @@ async fn compute_status<H: Host>(
 
 async fn sleep_compute<H: Host>(
     host: &H,
+    gate: &Gate,
     request: ComputeSessionReq,
 ) -> Result<Value, HostError> {
     if let Some(mut record) = load_box(host, &request.session_id).await? {
@@ -325,7 +332,7 @@ async fn sleep_compute<H: Host>(
         record.proxy_local_port = None;
         record.proxy_remote_port = None;
         record.extra_forwards.clear();
-        save_box(host, &record).await?;
+        save_box(host, gate, &record).await?;
     }
     emit_updated(host).await?;
     encode(&ComputeStatus {
@@ -396,13 +403,14 @@ async fn remote_git_diff<H: Host>(
 
 async fn ensure_box_ready<H: Host>(
     host: &H,
+    gate: &Gate,
     config: &PodmanRuntimeConfig,
     session_id: &str,
     model_base_url: Option<&str>,
 ) -> Result<BoxRecord, HostError> {
     let existing = load_box(host, session_id).await?;
     let reservation = reserve_host(host, config, existing.as_ref(), session_id).await?;
-    let plan = match plan_launch(host, session_id, existing.as_ref(), &reservation).await {
+    let plan = match plan_launch(host, gate, session_id, existing.as_ref(), &reservation).await {
         Ok(plan) => plan,
         Err(err) => {
             if err.code != "box_launch_conflict" {
@@ -411,15 +419,16 @@ async fn ensure_box_ready<H: Host>(
             return Err(err);
         }
     };
-    let result = launch_box(host, config, existing.as_ref(), &plan, model_base_url).await;
+    let result = launch_box(host, gate, config, existing.as_ref(), &plan, model_base_url).await;
     if result.is_err() && existing.is_none() {
-        launch::clear_launching(host, session_id).await;
+        launch::clear_launching(host, gate, session_id).await;
     }
     result
 }
 
 async fn launch_box<H: Host>(
     host: &H,
+    gate: &Gate,
     config: &PodmanRuntimeConfig,
     existing: Option<&BoxRecord>,
     plan: &LaunchPlan,
@@ -464,6 +473,7 @@ async fn launch_box<H: Host>(
     };
     finalize_wake(
         host,
+        gate,
         existing,
         transport_input,
         &customization,
@@ -474,6 +484,7 @@ async fn launch_box<H: Host>(
 
 async fn plan_launch<H: Host>(
     host: &H,
+    gate: &Gate,
     session_id: &str,
     existing: Option<&BoxRecord>,
     reservation: &HostReservation,
@@ -483,7 +494,7 @@ async fn plan_launch<H: Host>(
         || podman::container_name(session_id),
         |rec| rec.container_name.clone(),
     );
-    let (owner_id, token) = resolve_box_identity(host, existing).await?;
+    let (owner_id, token) = resolve_box_identity(host, gate, existing).await?;
     let plan = LaunchPlan {
         session_id: session_id.to_owned(),
         reservation: reservation.clone(),
@@ -492,17 +503,22 @@ async fn plan_launch<H: Host>(
         owner_id,
         token,
     };
-    if existing.is_none() {
-        launch::write_ahead_launching(host, &plan).await?;
+    match existing {
+        None => launch::write_ahead_launching(host, gate, &plan).await?,
+        Some(rec) if rec.state == BoxState::Launching => {
+            launch::refresh_launching(host, gate, session_id).await?;
+        }
+        Some(_) => {}
     }
     Ok(plan)
 }
 
 async fn resolve_box_identity<H: Host>(
     host: &H,
+    gate: &Gate,
     existing: Option<&BoxRecord>,
 ) -> Result<(String, String), HostError> {
-    let owner_id = sweep::ensure_instance_id(host).await?;
+    let owner_id = sweep::ensure_instance_id(host, gate).await?;
     let token = match existing {
         Some(rec) => rec.token.clone(),
         None => podman::generate_token(host).await?,
@@ -512,6 +528,7 @@ async fn resolve_box_identity<H: Host>(
 
 async fn finalize_wake<H: Host>(
     host: &H,
+    gate: &Gate,
     existing: Option<&BoxRecord>,
     input: TransportInput<'_>,
     customization: &BoxCustomization,
@@ -535,7 +552,7 @@ async fn finalize_wake<H: Host>(
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = save_box(host, &record).await {
+    if let Err(err) = save_box(host, gate, &record).await {
         close_record_tunnel(host, &record).await;
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
         return Err(err);
@@ -544,7 +561,7 @@ async fn finalize_wake<H: Host>(
         match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
             Ok(()) => {
                 record.workspace_bound = true;
-                let _ = save_box(host, &record).await;
+                let _ = save_box(host, gate, &record).await;
             }
             Err(err) => host.log(
                 "warn",
@@ -908,7 +925,8 @@ pub(crate) async fn load_box<H: Host>(
     store::get(host, NAMESPACE, &format!("{BOX_KEY_PREFIX}{session_id}")).await
 }
 
-async fn save_box<H: Host>(host: &H, record: &BoxRecord) -> Result<(), HostError> {
+async fn save_box<H: Host>(host: &H, gate: &Gate, record: &BoxRecord) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
     store::put(
         host,
         NAMESPACE,
