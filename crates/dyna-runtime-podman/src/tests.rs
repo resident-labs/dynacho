@@ -14,7 +14,7 @@ use nacho_contracts::projects::{
 };
 use nacho_contracts::runtime::{ComputeState, ComputeStatus, PullChangesRes};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
+use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvDeleteReq, KvGetReq, KvPutReq};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
@@ -60,6 +60,7 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
             (services::COMPUTE_HOSTS, "reserve") => self.reserve(input),
             (services::COMPUTE_HOSTS, "renew") => self.renew(input),
@@ -110,6 +111,41 @@ impl FakeHost {
             .unwrap()
             .remove(&(req.namespace, req.key));
         Ok(Value::Null)
+    }
+
+    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvBatchReq = decode(input)?;
+        let mut store = self.store.lock().unwrap();
+        for op in &req.ops {
+            if let KvBatchOp::Put {
+                namespace,
+                key,
+                expected_version,
+                ..
+            } = op
+            {
+                let exists = store.contains_key(&(namespace.clone(), key.clone()));
+                if *expected_version == Some(0) && exists {
+                    return Ok(json!({ "applied": false }));
+                }
+            }
+        }
+        for op in req.ops {
+            match op {
+                KvBatchOp::Put {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } => {
+                    store.insert((namespace, key), value);
+                }
+                KvBatchOp::Delete { namespace, key, .. } => {
+                    store.remove(&(namespace, key));
+                }
+            }
+        }
+        Ok(json!({ "applied": true }))
     }
 
     fn reserve(&self, input: Value) -> Result<Value, HostError> {
@@ -1034,4 +1070,230 @@ fn customizer_env_and_mount_validation_rejects_reserved_and_malformed_inputs() {
             "invalid_customization"
         );
     }
+}
+
+#[derive(Default)]
+struct SweepHost {
+    store: Mutex<BTreeMap<(String, String), Value>>,
+    ps_stdout: Mutex<String>,
+    exec_calls: Mutex<Vec<(String, Vec<String>)>>,
+    timer_calls: Mutex<Vec<String>>,
+    logs: Mutex<Vec<String>>,
+}
+
+impl SweepHost {
+    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvBatchReq = decode(input).unwrap();
+        let mut store = self.store.lock().unwrap();
+        for op in &req.ops {
+            if let KvBatchOp::Put {
+                namespace,
+                key,
+                expected_version,
+                ..
+            } = op
+                && *expected_version == Some(0)
+                && store.contains_key(&(namespace.clone(), key.clone()))
+            {
+                return Ok(json!({ "applied": false }));
+            }
+        }
+        for op in req.ops {
+            if let KvBatchOp::Put {
+                namespace,
+                key,
+                value,
+                ..
+            } = op
+            {
+                store.insert((namespace, key), value);
+            }
+        }
+        Ok(json!({ "applied": true }))
+    }
+}
+
+impl Host for SweepHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let out = match (service, method) {
+            (services::STORAGE, "kv_get") => {
+                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
+                let key = input["key"].as_str().unwrap_or_default().to_owned();
+                let value = self.store.lock().unwrap().get(&(ns, key)).cloned();
+                Ok(json!({ "value": value, "version": 1 }))
+            }
+            (services::STORAGE, "kv_list") => {
+                let ns = input["namespace"].as_str().unwrap_or_default();
+                let prefix = input["prefix"].as_str().unwrap_or_default();
+                let entries: Vec<Value> = self
+                    .store
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
+                    .map(|((_, k), v)| json!({ "key": k, "value": v, "version": 1 }))
+                    .collect();
+                Ok(json!({ "entries": entries }))
+            }
+            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::SHELL_LOCAL, "run") => Ok(json!({
+                "stdout": "0123456789abcdef0123456789abcdef0123456789abcdef\n",
+                "stderr": "",
+                "exit_code": 0
+            })),
+            (services::COMPUTE_HOSTS, "list") => Ok(json!({
+                "hosts": [{
+                    "id": "arch",
+                    "plugin_id": "nacho.compute-host-ssh",
+                    "service": "service.compute_host.ssh",
+                    "label": "arch",
+                    "cpu_milli_total": 8000,
+                    "memory_mb_total": 16384,
+                    "reachable": true
+                }]
+            })),
+            (services::COMPUTE_HOSTS, "exec") => {
+                let host_id = input["host_id"].as_str().unwrap_or_default().to_owned();
+                let argv: Vec<String> = serde_json::from_value(input["argv"].clone()).unwrap();
+                let is_ps = argv.get(1).map(String::as_str) == Some("ps");
+                self.exec_calls.lock().unwrap().push((host_id, argv));
+                let stdout = if is_ps {
+                    self.ps_stdout.lock().unwrap().clone()
+                } else {
+                    String::new()
+                };
+                Ok(json!({ "exit_code": 0, "stdout": stdout, "stderr": "" }))
+            }
+            (services::TIMER, m) => {
+                self.timer_calls.lock().unwrap().push(m.to_owned());
+                Ok(Value::Null)
+            }
+            (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
+            _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
+        };
+        Box::pin(async move { out })
+    }
+
+    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn log(&self, level: &str, message: &str) {
+        self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
+}
+
+#[test]
+fn sweep_removes_unknown_labelled_boxes_keeps_known_and_logs() {
+    let host = SweepHost::default();
+    host.store.lock().unwrap().insert(
+        ("runtime_podman".to_owned(), "instance_id".to_owned()),
+        json!("inst-ours"),
+    );
+    host.store.lock().unwrap().insert(
+        ("runtime_podman".to_owned(), "box:ses-known".to_owned()),
+        json!({
+            "session_id": "ses-known",
+            "host_id": "arch",
+            "container_name": "nacho-box-known",
+            "volume_name": "nacho-box-known",
+            "reservation_id": "res-1",
+            "token": "tok",
+            "remote_port": 7420,
+            "local_port": 39000
+        }),
+    );
+    *host.ps_stdout.lock().unwrap() = concat!(
+        "nacho-box-known\tses-known\tinst-ours\n",
+        "nacho-box-orphan\tses-orphan\tinst-ours\n",
+        "nacho-box-other\tses-other\tinst-other\n",
+        "nacho-box-legacy\tses-legacy\t\n",
+    )
+    .to_owned();
+
+    block_on(api::mount(&host)).unwrap();
+
+    let calls = host.exec_calls.lock().unwrap();
+    assert!(calls.iter().any(|(_, argv)| {
+        argv.get(1).map(String::as_str) == Some("ps")
+            && argv.iter().any(|arg| arg == "label=nacho.box.owner=inst-ours")
+    }));
+    let rm_targets: Vec<String> = calls
+        .iter()
+        .filter(|(_, argv)| argv.get(1).map(String::as_str) == Some("rm"))
+        .filter_map(|(_, argv)| argv.last().cloned())
+        .collect();
+    assert_eq!(rm_targets, vec!["nacho-box-orphan".to_owned()]);
+    assert!(
+        host.logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line.contains("nacho-box-orphan") && line.contains("arch"))
+    );
+    assert!(host.timer_calls.lock().unwrap().contains(&"schedule".to_owned()));
+}
+
+#[test]
+fn sweep_aborts_when_stored_box_record_fails_to_decode() {
+    let host = SweepHost::default();
+    host.store.lock().unwrap().insert(
+        ("runtime_podman".to_owned(), "instance_id".to_owned()),
+        json!("inst-ours"),
+    );
+    host.store.lock().unwrap().insert(
+        ("runtime_podman".to_owned(), "box:ses-corrupt".to_owned()),
+        json!({ "not_a_box_record": true }),
+    );
+    *host.ps_stdout.lock().unwrap() = "nacho-box-orphan\tses-orphan\tinst-ours\n".to_owned();
+
+    block_on(api::mount(&host)).unwrap();
+
+    let rm_count = host
+        .exec_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, argv)| argv.get(1).map(String::as_str) == Some("rm"))
+        .count();
+    assert_eq!(rm_count, 0);
+}
+
+#[test]
+fn mount_persists_instance_id_once() {
+    let host = SweepHost::default();
+    block_on(api::mount(&host)).unwrap();
+    let first = host
+        .store
+        .lock()
+        .unwrap()
+        .get(&("runtime_podman".to_owned(), "instance_id".to_owned()))
+        .cloned();
+    assert!(first.as_ref().and_then(Value::as_str).is_some_and(|s| s.starts_with("inst-")));
+    block_on(api::mount(&host)).unwrap();
+    let second = host
+        .store
+        .lock()
+        .unwrap()
+        .get(&("runtime_podman".to_owned(), "instance_id".to_owned()))
+        .cloned();
+    assert_eq!(first, second);
+}
+
+#[test]
+fn unmount_cancels_sweep_timer_and_leaves_boxes_running() {
+    let host = SweepHost::default();
+    block_on(api::unmount(&host)).unwrap();
+    assert!(
+        host.timer_calls
+            .lock()
+            .unwrap()
+            .contains(&"cancel_owner".to_owned())
+    );
+    assert!(host.exec_calls.lock().unwrap().is_empty());
 }

@@ -17,6 +17,8 @@ mod podman;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod sweep;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod sync;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod tunnel;

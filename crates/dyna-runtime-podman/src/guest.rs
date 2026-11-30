@@ -3,7 +3,8 @@ use serde_json::Value;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SWEEP, VERSION};
+use crate::sweep;
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -37,6 +38,10 @@ impl Host for WasmHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        self.ctx.log(level, message);
+    }
 }
 
 impl NachoPlugin for RuntimePodmanPlugin {
@@ -51,6 +56,8 @@ impl NachoPlugin for RuntimePodmanPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.subscribe(TOPIC_SWEEP)?;
+        let _ = ctx.subscribe(nacho_contracts::topics::COMPUTE_HOSTS_UPDATED)?;
         let host = WasmHost { ctx };
         block_on(api::mount(&host)).map_err(plugin_error)
     }
@@ -79,6 +86,12 @@ impl NachoPlugin for RuntimePodmanPlugin {
         ))
         .map_err(plugin_error)?;
         Payload::json(&output)
+    }
+
+    fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
+        let host = WasmHost { ctx };
+        block_on(sweep::on_event(&host, topic));
+        Ok(())
     }
 }
 

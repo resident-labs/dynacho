@@ -1,0 +1,131 @@
+use std::collections::BTreeSet;
+
+use nacho_contracts::compute_hosts::ListComputeHostsRes;
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes};
+use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
+use nacho_contracts::topics;
+use serde_json::json;
+
+use crate::api::BoxRecord;
+use crate::host::{Host, HostError, call_json, call_void};
+use crate::manifest::{
+    BOX_KEY_PREFIX, ID, INSTANCE_ID_KEY, NAMESPACE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP,
+};
+use crate::podman;
+use crate::store;
+
+pub(crate) async fn ensure_instance_id<H: Host>(host: &H) -> Result<String, HostError> {
+    if let Some(existing) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await?
+        && !existing.trim().is_empty()
+    {
+        return Ok(existing);
+    }
+    let raw = podman::generate_token(host).await?;
+    let candidate = format!("inst-{}", &raw[..16.min(raw.len())]);
+    let batch = KvBatchReq {
+        ops: vec![KvBatchOp::Put {
+            namespace: NAMESPACE.to_owned(),
+            key: INSTANCE_ID_KEY.to_owned(),
+            value: json!(candidate),
+            expected_version: Some(0),
+        }],
+    };
+    let res: KvBatchRes =
+        call_json(host, services::STORAGE, "kv_batch", &batch).await?;
+    if res.applied {
+        return Ok(candidate);
+    }
+    if let Some(existing) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await?
+        && !existing.trim().is_empty()
+    {
+        return Ok(existing);
+    }
+    Err(HostError::new(
+        "instance_id_conflict",
+        "failed to persist runtime-podman instance id",
+    ))
+}
+
+pub(crate) async fn schedule_sweep<H: Host>(host: &H) {
+    let req = ScheduleTimerReq {
+        timer_id: Some(SWEEP_TIMER_ID.to_owned()),
+        delay_ms: SWEEP_INTERVAL_MS,
+        topic: TOPIC_SWEEP.to_owned(),
+        payload: json!({}),
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = call_void(host, services::TIMER, "schedule", &req).await;
+}
+
+pub(crate) async fn cancel_sweep<H: Host>(host: &H) {
+    let req = CancelOwnerTimersReq {
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
+}
+
+pub(crate) async fn on_event<H: Host>(host: &H, topic: &str) {
+    if topic == TOPIC_SWEEP {
+        let _ = sweep_orphans(host).await;
+        schedule_sweep(host).await;
+    } else if topic == topics::COMPUTE_HOSTS_UPDATED {
+        let _ = sweep_orphans(host).await;
+    }
+}
+
+pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
+    let Ok(Some(owner_id)) = store::get::<_, String>(host, NAMESPACE, INSTANCE_ID_KEY).await else {
+        return Vec::new();
+    };
+    if owner_id.trim().is_empty() {
+        return Vec::new();
+    }
+    let Ok(records) = store::list::<_, BoxRecord>(host, NAMESPACE, BOX_KEY_PREFIX).await else {
+        return Vec::new();
+    };
+    let mut known_sessions = BTreeSet::new();
+    let mut known_containers = BTreeSet::new();
+    for (_, rec) in records {
+        known_sessions.insert(rec.session_id);
+        known_containers.insert((rec.host_id, rec.container_name));
+    }
+    let Ok(hosts_res) =
+        call_json::<_, _, ListComputeHostsRes>(host, services::COMPUTE_HOSTS, "list", &json!({}))
+            .await
+    else {
+        return Vec::new();
+    };
+    let mut removed = Vec::new();
+    for compute_host in hosts_res.hosts {
+        let Ok(containers) = podman::list_owned_boxes(host, &compute_host.id, &owner_id).await
+        else {
+            continue;
+        };
+        for item in containers {
+            if item.owner_id != owner_id {
+                continue;
+            }
+            let is_known = known_containers
+                .contains(&(compute_host.id.clone(), item.container_name.clone()))
+                || (!item.session_id.is_empty() && known_sessions.contains(&item.session_id));
+            if is_known {
+                continue;
+            }
+            if podman::force_remove(host, &compute_host.id, &item.container_name)
+                .await
+                .is_ok()
+            {
+                host.log(
+                    "info",
+                    &format!(
+                        "reclaimed orphan box {} (owner={}, session={}) on host {}",
+                        item.container_name, owner_id, item.session_id, compute_host.id
+                    ),
+                );
+                removed.push((compute_host.id.clone(), item.container_name));
+            }
+        }
+    }
+    removed
+}

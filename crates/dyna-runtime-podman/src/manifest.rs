@@ -14,8 +14,12 @@ pub(crate) const REQUIRES: [&str; 5] = [
 ];
 pub(crate) const NAMESPACE: &str = "runtime_podman";
 pub(crate) const CONFIG_KEY: &str = "config";
+pub(crate) const INSTANCE_ID_KEY: &str = "instance_id";
 pub(crate) const BOX_KEY_PREFIX: &str = "box:";
 pub(crate) const SSH_PROVIDER_SERVICE: &str = "service.compute_host.ssh";
 pub(crate) const LOCAL_HOST_ID: &str = "local";
 pub(crate) const TUNNEL_DIR: &str = "/tmp/nacho-podman-tunnels";
 pub(crate) const WORKSPACE_PATH: &str = "/box/workspace";
+pub(crate) const TOPIC_SWEEP: &str = "dyna.runtime_podman.sweep";
+pub(crate) const SWEEP_TIMER_ID: &str = "dyna.runtime_podman.sweep";
+pub(crate) const SWEEP_INTERVAL_MS: u64 = 300_000;

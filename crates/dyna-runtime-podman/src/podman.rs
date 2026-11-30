@@ -12,6 +12,7 @@ const PODMAN_TIMEOUT_MS: u64 = 60_000;
 pub(crate) struct RunContainerParams<'a> {
     pub host_id: &'a str,
     pub session_id: &'a str,
+    pub owner_id: &'a str,
     pub container_name: &'a str,
     pub volume_name: &'a str,
     pub image: &'a str,
@@ -226,6 +227,7 @@ async fn run_container_once<H: Host>(
 fn build_run_script(params: &RunContainerParams<'_>) -> String {
     let cpus = format!("{}.{:03}", params.cpu_milli / 1000, params.cpu_milli % 1000);
     let session_label = format!("nacho.session={}", params.session_id);
+    let owner_label = format!("nacho.box.owner={}", params.owner_id);
     let vol_mount = format!("{}:/box", params.volume_name);
     let mut mount_flags = format!("-v {}", shell_quote(&vol_mount));
     for m in params.extra_mounts {
@@ -239,9 +241,10 @@ fn build_run_script(params: &RunContainerParams<'_>) -> String {
         }
     }
     format!(
-        "tmp=$(mktemp) && chmod 600 \"$tmp\" && cat > \"$tmp\" && podman run --init --cgroup-manager=systemd -d --name {} --label nacho.box=1 --label {} --cpus {} --memory {}m --pids-limit {} {mount_flags} -p 127.0.0.1::7420 --network=pasta:--map-host-loopback,169.254.1.2 --env-file \"$tmp\" {} nacho-host-local serve --host 0.0.0.0 --port 7420 --db /box/state/nacho.db; rc=$?; rm -f \"$tmp\"; exit $rc",
+        "tmp=$(mktemp) && chmod 600 \"$tmp\" && cat > \"$tmp\" && podman run --init --cgroup-manager=systemd -d --name {} --label nacho.box=1 --label {} --label {} --cpus {} --memory {}m --pids-limit {} {mount_flags} -p 127.0.0.1::7420 --network=pasta:--map-host-loopback,169.254.1.2 --env-file \"$tmp\" {} nacho-host-local serve --host 0.0.0.0 --port 7420 --db /box/state/nacho.db; rc=$?; rm -f \"$tmp\"; exit $rc",
         shell_quote(params.container_name),
         shell_quote(&session_label),
+        shell_quote(&owner_label),
         cpus,
         params.memory_mb,
         params.pids_limit,
@@ -270,8 +273,65 @@ pub(crate) async fn force_remove<H: Host>(
         "2".to_owned(),
         name.to_owned(),
     ];
-    let _ = host_exec(host, host_id, argv, None).await?;
-    Ok(())
+    let res = host_exec(host, host_id, argv, None).await?;
+    if res.exit_code == 0 {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "podman_rm_failed",
+            format!("podman rm {name} failed: {}", res.stderr.trim()),
+        ))
+    }
+}
+
+pub(crate) struct LabelledBox {
+    pub container_name: String,
+    pub session_id: String,
+    pub owner_id: String,
+}
+
+pub(crate) async fn list_owned_boxes<H: Host>(
+    host: &H,
+    host_id: &str,
+    owner_id: &str,
+) -> Result<Vec<LabelledBox>, HostError> {
+    let argv = vec![
+        "podman".to_owned(),
+        "ps".to_owned(),
+        "-a".to_owned(),
+        "--filter".to_owned(),
+        "label=nacho.box=1".to_owned(),
+        "--filter".to_owned(),
+        format!("label=nacho.box.owner={owner_id}"),
+        "--format".to_owned(),
+        "{{.Names}}\t{{.Label \"nacho.session\"}}\t{{.Label \"nacho.box.owner\"}}".to_owned(),
+    ];
+    let res = host_exec(host, host_id, argv, None).await?;
+    if res.exit_code != 0 {
+        return Err(HostError::new(
+            "podman_ps_failed",
+            format!("podman ps failed on {host_id}: {}", res.stderr.trim()),
+        ));
+    }
+    let mut out = Vec::new();
+    for line in res.stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut parts = trimmed.split('\t');
+        let name = parts.next().unwrap_or_default().trim();
+        let session = parts.next().unwrap_or_default().trim();
+        let owner = parts.next().unwrap_or_default().trim();
+        if !name.is_empty() {
+            out.push(LabelledBox {
+                container_name: name.to_owned(),
+                session_id: session.to_owned(),
+                owner_id: owner.to_owned(),
+            });
+        }
+    }
+    Ok(out)
 }
 
 pub(crate) async fn discover_port<H: Host>(
