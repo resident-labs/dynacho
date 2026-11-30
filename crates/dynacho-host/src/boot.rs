@@ -22,7 +22,6 @@ use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
 use dyna_compute_hosts::ComputeHostsNativePlugin;
-use dyna_ui_plugin::DynaUiNativePlugin;
 use dyna_workflows_plugin::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use rpc_acp::RpcAcpPlugin;
@@ -31,6 +30,7 @@ use thiserror::Error;
 
 use crate::config::{PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
+use crate::wasm_plugins::{load_wasm_dir, report_missing};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
 const REPLACED_NACHO_PLUGINS: [&str; 4] = [
@@ -66,6 +66,7 @@ impl DynachoHost {
         Self::boot_internal(
             Some(config.nacho_db_path.as_path()),
             Some(config.model_pool_db_path.as_path()),
+            Some(config.plugins_dir.as_path()),
             config.safe_mode,
             &config.plugins,
         )
@@ -76,12 +77,21 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         safe_mode: bool,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, None, safe_mode, plugins).await
+        Self::boot_internal(None, None, None, safe_mode, plugins).await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn boot_in_memory_with_plugins_dir(
+        plugins: &PluginsConfig,
+        plugins_dir: &Path,
+    ) -> Result<Self, BootError> {
+        Self::boot_internal(None, None, Some(plugins_dir), false, plugins).await
     }
 
     async fn boot_internal(
         nacho_db: Option<&Path>,
         model_pool_db: Option<&Path>,
+        wasm_dir: Option<&Path>,
         safe_mode: bool,
         plugins: &PluginsConfig,
     ) -> Result<Self, BootError> {
@@ -91,6 +101,9 @@ impl DynachoHost {
             kernel.unload(plugin_id).await?;
         }
         let mut mounted_ids = Vec::new();
+        if let (Some(dir), false) = (wasm_dir, safe_mode) {
+            mounted_ids.extend(load_wasm_dir(&kernel, dir).await);
+        }
         mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
         mount_stage_2_core(&kernel, model_pool_db, plugins, &mut mounted_ids).await?;
         mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
@@ -104,6 +117,9 @@ impl DynachoHost {
             &mut mounted_ids,
         )
         .await?;
+        if let (Some(dir), false) = (wasm_dir, safe_mode) {
+            report_missing(&kernel, dir);
+        }
         Ok(Self {
             kernel,
             rpc,
@@ -226,13 +242,6 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaOpsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
-        Arc::new(DynaUiNativePlugin::new()),
         Payload::empty(),
         mounted,
     )
