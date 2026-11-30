@@ -845,7 +845,6 @@ fn pre_model_payload(
         turn_id,
         step,
         phase: PreModelPhase::BeforeStep,
-        head_system_prompt: None,
         append,
     }
 }

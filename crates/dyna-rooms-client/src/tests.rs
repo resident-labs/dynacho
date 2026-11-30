@@ -118,7 +118,6 @@ fn pre_model_appends_returned_messages_over_service_http() {
             turn_id: 1,
             step: 0,
             phase: PreModelPhase::BeforeStep,
-            head_system_prompt: None,
             append: Vec::new(),
         },
     ));
