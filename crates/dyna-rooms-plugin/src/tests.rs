@@ -1129,3 +1129,4 @@ mod lifecycle;
 mod ui;
 mod ui_view;
 mod room_composer;
+mod feed_tail;
