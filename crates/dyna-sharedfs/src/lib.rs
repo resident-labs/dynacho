@@ -12,6 +12,8 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use api::default_caller_policy;
+pub use dyna_caller::CallerPolicy;
 pub use native::DynaSharedFsNativePlugin;
 pub use types::{
     AssignReq, AssignRes, HeartbeatHostReq, HeartbeatHostRes, HostMountStatus, PathForReq,
