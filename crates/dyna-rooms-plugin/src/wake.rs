@@ -12,6 +12,7 @@ use nacho_contracts::agent::{
     LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes,
 };
 use nacho_contracts::llm::ModelConfig;
+use nacho_contracts::providers::ResolveModelRes;
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
@@ -247,18 +248,28 @@ async fn run_initial_slice<H: Host + ?Sized>(
             prompt,
             step_budget,
         } => {
+            let model_config = state
+                .config
+                .model_config
+                .clone()
+                .unwrap_or_else(default_model_config);
+            let resolved: Option<ResolveModelRes> = call_json(
+                host,
+                services::PROVIDERS,
+                "resolve_model",
+                &json!({"provider_id": &model_config.provider, "model": &model_config.model}),
+            )
+            .await
+            .ok();
             let req = RunTurnReq {
                 session_id: session_id.to_owned(),
                 prompt,
                 images: Vec::new(),
-                model_config: state
-                    .config
-                    .model_config
-                    .clone()
-                    .unwrap_or_else(default_model_config),
+                model_config,
                 max_steps: 12,
                 step_budget,
-                supports_vision: Some(true),
+                supports_vision: resolved.as_ref().map(|r| r.supports_vision),
+                context_window: resolved.and_then(|r| r.context_window),
             };
             let res = execute_run_turn(host, &req).await;
             (turn_id, step_budget, res)
