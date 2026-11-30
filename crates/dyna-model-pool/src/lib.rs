@@ -1,9 +1,12 @@
 pub mod http_client;
+pub mod oauth;
 pub mod quota;
 pub mod refresh;
 pub mod store;
 pub mod vendor;
 
+#[cfg(test)]
+mod oauth_tests;
 #[cfg(test)]
 mod tests;
 
@@ -14,6 +17,8 @@ use std::sync::{Arc, RwLock};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::{Deserialize, Serialize};
+
+use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
 
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaRouter, RouteRequest, RoutingAccountView, now_unix_secs,
@@ -44,6 +49,10 @@ const ADMIN_METHODS: &[&str] = &[
     "set_soft_pin",
     "clear_soft_pin",
     "routing_snapshot",
+    "oauth_start",
+    "oauth_callback",
+    "oauth_status",
+    "oauth_cancel",
 ];
 
 pub fn default_caller_policy() -> CallerPolicy {
@@ -100,10 +109,16 @@ struct RoutingSnapshotReq {
     model: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct AttemptIdReq {
+    attempt_id: String,
+}
+
 pub struct DynaModelPoolPlugin {
     store: Arc<PoolStore>,
     refresh: Arc<RefreshManager>,
     quota: Arc<QuotaRouter>,
+    oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
     caller_policy: CallerPolicy,
 }
@@ -137,10 +152,12 @@ impl DynaModelPoolPlugin {
         quota: Arc<QuotaRouter>,
         vendors: VendorRegistry,
     ) -> Self {
+        let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
         Self {
             store,
             refresh,
             quota,
+            oauth,
             vendors: RwLock::new(vendors),
             caller_policy: default_caller_policy(),
         }
@@ -156,6 +173,10 @@ impl DynaModelPoolPlugin {
 
     pub fn quota(&self) -> &Arc<QuotaRouter> {
         &self.quota
+    }
+
+    pub fn oauth(&self) -> &Arc<OAuthManager> {
+        &self.oauth
     }
 
     pub fn register_vendor(&self, adapter: Arc<dyn VendorAdapter>) -> Result<(), KernelError> {
@@ -180,6 +201,10 @@ impl DynaModelPoolPlugin {
         self.caller_policy.check_kernel(caller, method)?;
         match method {
             "complete" => self.handle_complete(input).await,
+            "oauth_start" => self.handle_oauth_start(input).await,
+            "oauth_callback" => self.handle_oauth_callback(input).await,
+            "oauth_status" => self.handle_oauth_status(input),
+            "oauth_cancel" => self.handle_oauth_cancel(input),
             "list_accounts" => self.handle_list_accounts(input),
             "activate_account" => self.handle_activate_account(input),
             "delete_account" => self.handle_delete_account(input),
@@ -443,6 +468,54 @@ impl DynaModelPoolPlugin {
         Ok(Payload::empty())
     }
 
+    async fn handle_oauth_start(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: StartSignInReq = input.parse_json()?;
+        let adapter = self.adapter_for(req.vendor)?;
+        let res = self
+            .oauth
+            .start_sign_in(req, adapter.as_ref(), now_unix_secs())
+            .await
+            .map_err(oauth_to_kernel_err)?;
+        Payload::json(&res)
+    }
+
+    async fn handle_oauth_callback(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: SubmitCallbackReq = input.parse_json()?;
+        let vendor = self
+            .oauth
+            .attempt_vendor(&req.attempt_id)
+            .map_err(oauth_to_kernel_err)?;
+        let adapter = self.adapter_for(vendor)?;
+        let res = self
+            .oauth
+            .submit_callback(req, adapter.as_ref(), now_unix_secs())
+            .await
+            .map_err(oauth_to_kernel_err)?;
+        if let Some(account_id) = res.account_id.as_deref() {
+            let _ = self.quota.clear_cooldowns(account_id);
+            let _ = self.refresh.reset_backoff(account_id);
+        }
+        Payload::json(&res)
+    }
+
+    fn handle_oauth_status(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: AttemptIdReq = input.parse_json()?;
+        let res = self
+            .oauth
+            .poll_status(&req.attempt_id, now_unix_secs())
+            .map_err(oauth_to_kernel_err)?;
+        Payload::json(&res)
+    }
+
+    fn handle_oauth_cancel(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: AttemptIdReq = input.parse_json()?;
+        let _ = self
+            .oauth
+            .cancel_sign_in(&req.attempt_id)
+            .map_err(oauth_to_kernel_err)?;
+        Ok(Payload::empty())
+    }
+
     fn handle_routing_snapshot(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: RoutingSnapshotReq = input.parse_json()?;
         let views: Vec<RoutingAccountView> = self
@@ -548,6 +621,22 @@ fn quota_to_kernel_err(err: QuotaError) -> KernelError {
         QuotaError::AllSpent { .. } => "quota_spent",
         QuotaError::Store(_) => "store_error",
         QuotaError::LockPoisoned => "lock_poisoned",
+    };
+    KernelError::plugin(code, err.to_string())
+}
+
+fn oauth_to_kernel_err(err: OAuthError) -> KernelError {
+    let code = match &err {
+        OAuthError::InvalidLabel | OAuthError::MissingCode | OAuthError::StateMismatch => "invalid",
+        OAuthError::AttemptNotFound(_) => "not_found",
+        OAuthError::AttemptExpired => "expired",
+        OAuthError::WrongAccount => "wrong_account",
+        OAuthError::AttemptInactive
+        | OAuthError::ReconnectUnavailable(_)
+        | OAuthError::TooManyAttempts => "conflict",
+        OAuthError::Store(_) => "store_error",
+        OAuthError::Vendor(_) => "oauth_error",
+        OAuthError::LockPoisoned => "lock_poisoned",
     };
     KernelError::plugin(code, err.to_string())
 }
