@@ -102,7 +102,6 @@ fn card_rows(card: &UiNode) -> &[UiNode] {
 }
 
 #[tokio::test]
-#[tokio::test]
 async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
