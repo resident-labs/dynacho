@@ -540,7 +540,7 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
     host.shutdown().await;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the dyna-ui wasm build in DYNA_UI_WASM"]
 async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     let wasm = std::env::var("DYNA_UI_WASM").expect("DYNA_UI_WASM");
