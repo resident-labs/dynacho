@@ -9,7 +9,7 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{
-    LoopPhase, ResumeReq, RunTurnReq, TurnRes,
+    LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes,
 };
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::services;
@@ -81,13 +81,13 @@ async fn deliver_local_steers<H: Host + ?Sized>(
     items: &[SteerItem],
 ) {
     for item in items {
-        let req = json!({
-            "session_id": session_id,
-            "prompt": &item.prompt,
-            "images": &item.images,
-            "id": &item.id
-        });
-        let _ = host.call(services::LOOP, "steer", req).await;
+        let req = SteerReq {
+            session_id: session_id.to_owned(),
+            content: item.prompt.clone(),
+            images: item.images.clone(),
+            visible: true,
+        };
+        let _ = call_void(host, services::LOOP, "steer", &req).await;
     }
 }
 
@@ -122,7 +122,6 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             items.push(SteerItem {
                 prompt: render_post(&entry.post),
                 images: Vec::new(),
-                id: Some(entry.id.clone()),
             });
         }
     }
@@ -259,7 +258,7 @@ async fn run_initial_slice<H: Host + ?Sized>(
                     .unwrap_or_else(default_model_config),
                 max_steps: 12,
                 step_budget,
-                supports_vision: true,
+                supports_vision: Some(true),
             };
             let res = execute_run_turn(host, &req).await;
             (turn_id, step_budget, res)

@@ -147,7 +147,7 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
         && parsed.ok
         && let Some(bridge_res) = parsed.result
     {
-        payload.append.extend(bridge_res.append);
+        payload.messages.extend(bridge_res.append);
     }
     payload
 }

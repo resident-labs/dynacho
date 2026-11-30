@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Mutex;
 
-use nacho_contracts::agent::{PreModelPayload, PreModelPhase};
+use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolReq;
@@ -117,12 +117,11 @@ fn pre_model_appends_returned_messages_over_service_http() {
             session_id: "s1".to_owned(),
             turn_id: 1,
             step: 0,
-            phase: PreModelPhase::BeforeStep,
-            append: Vec::new(),
+            messages: Vec::new(),
         },
     ));
-    assert_eq!(updated.append.len(), 1);
-    assert_eq!(updated.append[0].content, "live context");
+    assert_eq!(updated.messages.len(), 1);
+    assert_eq!(updated.messages[0].content, "live context");
     let seen = host.seen.lock().unwrap();
     assert_eq!(seen[0].url, "http://127.0.0.1:9999/link/call");
     let sent: Value = serde_json::from_str(seen[0].body.as_deref().unwrap()).unwrap();

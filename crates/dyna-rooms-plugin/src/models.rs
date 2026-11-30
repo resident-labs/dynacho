@@ -6,7 +6,7 @@ use dyna_room::types::{
     BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
     SessionId, SessionState, Surface,
 };
-use nacho_contracts::agent::{PreModelMessage, PreModelPayload, PreModelPhase};
+use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::llm::{ImageAttachment, ModelConfig};
 use serde::{Deserialize, Serialize};
 
@@ -181,13 +181,12 @@ pub(crate) struct SessionRuntime {
 pub(crate) struct PreModelDelivery {
     pub turn_id: u64,
     pub step: u32,
-    pub phase: PreModelPhase,
     pub append: Vec<PreModelMessage>,
 }
 
 impl PreModelDelivery {
     pub(crate) fn answers(&self, payload: &PreModelPayload) -> bool {
-        self.turn_id == payload.turn_id && self.step == payload.step && self.phase == payload.phase
+        self.turn_id == payload.turn_id && self.step == payload.step
     }
 }
 
@@ -206,8 +205,6 @@ pub(crate) struct SteerItem {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

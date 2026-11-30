@@ -1397,7 +1397,6 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     if req.text.trim().is_empty() {
         return Err(HostError::new("invalid_argument", "steer text cannot be empty"));
     }
-    let steer_id = generate_id("steer")?;
     for _ in 0..MAX_CAS_ATTEMPTS {
         let tree_v = load_tree(host, &req.room_id).await?;
         let target_id = resolve_session_id(&tree_v.value, &req.session_id)
@@ -1414,7 +1413,6 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
         rt_v.value.queued_steers.push(SteerItem {
             prompt: req.text.clone(),
             images: Vec::new(),
-            id: Some(steer_id.clone()),
         });
         let should_steer = rt_v.value.active_turn.is_some() && !sess.has_handler();
         let ops = vec![put_op(

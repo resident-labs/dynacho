@@ -1,4 +1,4 @@
-use nacho_contracts::agent::{PreModelMessage, PreModelPayload, PreModelPhase};
+use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError};
@@ -14,14 +14,11 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     host: &H,
     mut payload: PreModelPayload,
 ) -> Result<PreModelPayload, HostError> {
-    if payload.phase != PreModelPhase::BeforeStep {
-        return Ok(payload);
-    }
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(payload);
     };
     let append = deliver(host, &room_id, &payload, false).await?;
-    payload.append.extend(append);
+    payload.messages.extend(append);
     Ok(payload)
 }
 
@@ -70,9 +67,8 @@ async fn try_deliver<H: Host + ?Sized>(
     }
     let before = serde_json::to_value(&rt_v.value).ok();
     let mut append = Vec::new();
-    if payload.phase == PreModelPhase::BeforeStep
-        && let Some(msg) =
-            diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
+    if let Some(msg) =
+        diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
     {
         append.push(msg);
     }
@@ -88,7 +84,6 @@ async fn try_deliver<H: Host + ?Sized>(
         rt_v.value.last_pre_model = Some(PreModelDelivery {
             turn_id: payload.turn_id,
             step: payload.step,
-            phase: payload.phase,
             append: append.clone(),
         });
     }
