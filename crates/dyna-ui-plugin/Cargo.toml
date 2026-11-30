@@ -3,6 +3,7 @@ name = "dyna-ui-plugin"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+description = "Dyna's UI: the active room and session, and the buttons that change them."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
