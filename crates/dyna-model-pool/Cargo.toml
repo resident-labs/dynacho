@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 rusqlite = { workspace = true }
 serde = { workspace = true }
