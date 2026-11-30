@@ -202,6 +202,27 @@ fn check_session_scope(
     }
 }
 
+pub(crate) fn check_delivery_target(
+    principal: &Principal,
+    wake: &str,
+    deliver_service: Option<&str>,
+    snapshot: Option<&RoomTreeSnapshot>,
+) -> Result<(), HostError> {
+    let has_wake = !wake.trim().is_empty();
+    let has_service = deliver_service.is_some_and(|s| !s.trim().is_empty());
+    if has_wake == has_service {
+        return Err(HostError::new(
+            "invalid_argument",
+            "exactly one of 'wake' or 'deliver_service' must be set",
+        ));
+    }
+    if has_wake {
+        check_wake_target(principal, wake, snapshot)
+    } else {
+        Ok(())
+    }
+}
+
 pub(crate) fn check_wake_target(
     principal: &Principal,
     wake: &str,

@@ -5,15 +5,15 @@ use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    check_scope_authority, check_wake_target, compute_coalesced_delay_ms, compute_missed_catchup,
-    format_digest_notice, format_due_notice, format_event_notice, format_manual_fire_notice,
-    prune_and_check_rate, validate_feed_input, validate_fire_payload, validate_state_value,
-    validate_subscription_shape,
+    check_delivery_target, check_scope_authority, compute_coalesced_delay_ms,
+    compute_missed_catchup, format_digest_notice, format_due_notice, format_event_notice,
+    format_manual_fire_notice, prune_and_check_rate, validate_feed_input, validate_fire_payload,
+    validate_state_value, validate_subscription_shape,
 };
 use crate::host::{Host, HostError, decode, encode};
 use crate::integrations::{
-    cancel_next_timer, emit_fired, is_room_paused, load_room_tree, post_notice,
-    register_link_allowlist, schedule_next_timer,
+    call_deliver_event, call_deliver_lifecycle, cancel_next_timer, emit_fired, is_room_paused,
+    load_room_tree, post_notice, register_link_allowlist, schedule_next_timer,
 };
 use crate::manifest::{
     ID, PAUSED_BACKOFF_MS, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
@@ -33,8 +33,16 @@ use crate::store::{
 use crate::where_filter::{matches_where, parse_clauses};
 
 const OWNER_PLUGINS: &[&str] = &["dyna.owner", "dyna.ui", ID];
-const CRUD_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", ID];
-const LIST_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.context", ID];
+const CRUD_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.workflows", ID];
+const INGEST_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", ID];
+const LIST_CALLERS: &[&str] = &[
+    "dyna.owner",
+    "dyna.ui",
+    "dyna.rooms",
+    "dyna.context",
+    "dyna.workflows",
+    ID,
+];
 const EVENT_CALLERS: &[&str] = &[
     "dyna.owner",
     "dyna.ui",
@@ -54,17 +62,10 @@ pub(crate) struct CallMeta<'a> {
 pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_methods(
-            &[
-                "add",
-                "update",
-                "fire",
-                "set_enabled",
-                "state",
-                "remove",
-                "ingest_feed",
-            ],
+            &["add", "update", "fire", "set_enabled", "state", "remove"],
             CRUD_CALLERS,
         )
+        .allow("ingest_feed", INGEST_CALLERS)
         .allow("list", LIST_CALLERS)
         .allow("deliver_event", EVENT_CALLERS)
         .allow("tick", TICK_CALLERS)
@@ -158,6 +159,16 @@ async fn handle_link<H: Host + ?Sized>(host: &H, env: LinkEnvelope) -> Result<Va
         .and_then(Value::as_str)
         .ok_or_else(|| HostError::new("invalid_argument", "missing 'action' in link payload"))?
         .to_owned();
+    if obj
+        .get("deliver_service")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        return Err(HostError::new(
+            "forbidden",
+            "deliver_service is not allowed via link_subscription",
+        ));
+    }
     obj.insert("room_id".to_owned(), Value::String(env.room_id));
     obj.insert("actor_session".to_owned(), Value::String(env.session_id));
     let payload = Value::Object(obj);
@@ -177,22 +188,23 @@ async fn handle_add<H: Host + ?Sized>(
     caller: Option<&str>,
     mut req: AddReq,
 ) -> Result<AddRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
-    if !matches!(principal, Principal::Owner) {
-        req.is_default = false;
-    }
+    req.wake = req.wake.trim().to_owned();
+    req.deliver_service = req
+        .deliver_service
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
     let every_ms = validate_subscription_shape(&req.on, &req.every, &req.where_clauses)?;
     let snapshot = load_room_tree(host, &req.room_id).await?;
-    check_scope_authority(
-        &principal,
-        req.scope,
-        &req.room_id,
-        &req.session_id,
-        snapshot.as_ref(),
-    )?;
-    check_wake_target(&principal, &req.wake, snapshot.as_ref())?;
+    authorize_add(caller, &mut req, snapshot.as_ref())?;
+    let deliver_owner = if req.deliver_service.is_some() {
+        caller.unwrap_or_default().to_owned()
+    } else {
+        String::new()
+    };
     let now = host.now_ms();
-    let record = commit_new_sub(host, &req, every_ms, now).await?;
+    let record = commit_new_sub(host, &req, &deliver_owner, every_ms, now).await?;
     if record.every_ms > 0 {
         rearm_timer(host, now).await;
     }
@@ -201,9 +213,43 @@ async fn handle_add<H: Host + ?Sized>(
     })
 }
 
+fn authorize_add(
+    caller: Option<&str>,
+    req: &mut AddReq,
+    snapshot: Option<&crate::domain::RoomTreeSnapshot>,
+) -> Result<(), HostError> {
+    let has_actor = req
+        .actor_session
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty());
+    let is_owner_plugin = caller.is_some_and(|c| OWNER_PLUGINS.contains(&c));
+    if !has_actor && !is_owner_plugin {
+        if req.scope != SubscriptionScope::Room
+            || req.room_id.trim().is_empty()
+            || !req.session_id.trim().is_empty()
+            || req.is_default
+            || req.deliver_service.is_none()
+            || !req.wake.is_empty()
+        {
+            return Err(HostError::new(
+                "forbidden",
+                "non-owner plugin without actor_session may only add room-scoped deliver_service subscriptions",
+            ));
+        }
+        return Ok(());
+    }
+    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    if !matches!(principal, Principal::Owner) {
+        req.is_default = false;
+    }
+    check_scope_authority(&principal, req.scope, &req.room_id, &req.session_id, snapshot)?;
+    check_delivery_target(&principal, &req.wake, req.deliver_service.as_deref(), snapshot)
+}
+
 async fn commit_new_sub<H: Host + ?Sized>(
     host: &H,
     req: &AddReq,
+    deliver_owner: &str,
     every_ms: i64,
     now_ms: i64,
 ) -> Result<SubscriptionRecord, HostError> {
@@ -212,7 +258,7 @@ async fn commit_new_sub<H: Host + ?Sized>(
         idx.value.next_seq = idx.value.next_seq.saturating_add(1);
         let id = format!("sub_{}", idx.value.next_seq);
         idx.value.ids.push(id.clone());
-        let record = build_sub_record(id.clone(), req, every_ms, now_ms);
+        let record = build_sub_record(id.clone(), req, deliver_owner, every_ms, now_ms);
         let ops = vec![
             put_op(NS_SUBS, sub_key(&id), &record, Some(0))?,
             put_op(NS_SUB_INDEX, index_key(), &idx.value, Some(idx.version))?,
@@ -229,6 +275,7 @@ async fn commit_new_sub<H: Host + ?Sized>(
 fn build_sub_record(
     id: String,
     req: &AddReq,
+    deliver_owner: &str,
     every_ms: i64,
     now_ms: i64,
 ) -> SubscriptionRecord {
@@ -247,6 +294,8 @@ fn build_sub_record(
         every_ms,
         where_clauses: req.where_clauses.clone(),
         wake: req.wake.clone(),
+        deliver_service: req.deliver_service.clone(),
+        deliver_owner: deliver_owner.to_owned(),
         key: req.key.clone(),
         parent: req.parent.clone(),
         latest: req.latest,
@@ -262,21 +311,37 @@ fn build_sub_record(
 
 async fn load_authorized_sub<H: Host + ?Sized>(
     host: &H,
-    principal: &Principal,
+    caller: Option<&str>,
+    actor_session: Option<&str>,
     id: &str,
-) -> Result<store::Versioned<SubscriptionRecord>, HostError> {
+) -> Result<(store::Versioned<SubscriptionRecord>, Principal), HostError> {
     let sub_v = store::get_sub(host, id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("subscription '{id}' not found")))?;
+    let has_actor = actor_session.is_some_and(|s| !s.trim().is_empty());
+    let is_owner_plugin = caller.is_some_and(|c| OWNER_PLUGINS.contains(&c));
+    if !has_actor && !is_owner_plugin {
+        if let Some(c) = caller
+            && !sub_v.value.deliver_owner.is_empty()
+            && sub_v.value.deliver_owner == c
+        {
+            return Ok((sub_v, Principal::Service { name: c.to_owned() }));
+        }
+        return Err(HostError::new(
+            "forbidden",
+            "actor_session is required for non-owner callers",
+        ));
+    }
+    let principal = resolve_principal(caller, actor_session)?;
     let snapshot = load_room_tree(host, &sub_v.value.room_id).await?;
     check_scope_authority(
-        principal,
+        &principal,
         sub_v.value.scope,
         &sub_v.value.room_id,
         &sub_v.value.session_id,
         snapshot.as_ref(),
     )?;
-    Ok(sub_v)
+    Ok((sub_v, principal))
 }
 
 async fn handle_update<H: Host + ?Sized>(
@@ -284,11 +349,13 @@ async fn handle_update<H: Host + ?Sized>(
     caller: Option<&str>,
     req: UpdateReq,
 ) -> Result<UpdateRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
     let now = host.now_ms();
     for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut sub_v = load_authorized_sub(host, &principal, &req.id).await?;
-        let every_changed = apply_update_fields(&mut sub_v.value, &req, &principal, host).await?;
+        let (mut sub_v, principal) =
+            load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+        let prev_sub = sub_v.value.clone();
+        let every_changed =
+            apply_update_fields(&mut sub_v.value, &req, (&principal, caller), host).await?;
         if every_changed {
             sub_v.value.due_at_ms = if sub_v.value.every_ms > 0 && sub_v.value.is_enabled() {
                 now.saturating_add(sub_v.value.every_ms)
@@ -308,6 +375,10 @@ async fn handle_update<H: Host + ?Sized>(
                 if every_changed {
                     rearm_timer(host, now).await;
                 }
+                if prev_sub.deliver_service != sub_v.value.deliver_service {
+                    call_deliver_lifecycle(host, &prev_sub, "remove").await;
+                }
+                call_deliver_lifecycle(host, &sub_v.value, "update").await;
                 let waiting = store::get_digest(host, &req.id).await?.value.entries.len();
                 return Ok(UpdateRes {
                     subscription: sub_v.value.to_info(waiting),
@@ -323,9 +394,10 @@ async fn handle_update<H: Host + ?Sized>(
 async fn apply_update_fields<H: Host + ?Sized>(
     sub: &mut SubscriptionRecord,
     req: &UpdateReq,
-    principal: &Principal,
+    auth: (&Principal, Option<&str>),
     host: &H,
 ) -> Result<bool, HostError> {
+    let (principal, caller) = auth;
     if let Some(on) = &req.on {
         sub.on = on.clone();
     }
@@ -340,9 +412,19 @@ async fn apply_update_fields<H: Host + ?Sized>(
         sub.where_clauses = clauses.clone();
     }
     if let Some(wake) = &req.wake {
+        sub.wake = wake.trim().to_owned();
+    }
+    if let Some(svc) = &req.deliver_service {
+        apply_deliver_service_update(sub, svc, caller);
+    }
+    if req.wake.is_some() || req.deliver_service.is_some() {
         let snapshot = load_room_tree(host, &sub.room_id).await?;
-        check_wake_target(principal, wake, snapshot.as_ref())?;
-        sub.wake = wake.clone();
+        check_delivery_target(
+            principal,
+            &sub.wake,
+            sub.deliver_service.as_deref(),
+            snapshot.as_ref(),
+        )?;
     }
     if let Some(key) = &req.key {
         sub.key = key.clone();
@@ -357,15 +439,28 @@ async fn apply_update_fields<H: Host + ?Sized>(
     Ok(every_changed)
 }
 
+fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, caller: Option<&str>) {
+    let trimmed = svc.trim();
+    if trimmed.is_empty() {
+        sub.deliver_service = None;
+        sub.deliver_owner.clear();
+        return;
+    }
+    if sub.deliver_service.as_deref() != Some(trimmed) || sub.deliver_owner.is_empty() {
+        sub.deliver_owner = caller.unwrap_or_default().to_owned();
+    }
+    sub.deliver_service = Some(trimmed.to_owned());
+}
+
 async fn handle_set_enabled<H: Host + ?Sized>(
     host: &H,
     caller: Option<&str>,
     req: SetEnabledReq,
 ) -> Result<SetEnabledRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
     let now = host.now_ms();
     for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut sub_v = load_authorized_sub(host, &principal, &req.id).await?;
+        let (mut sub_v, _) =
+            load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
         sub_v.value.status = if req.enabled {
             SubStatus::Enabled
         } else {
@@ -386,6 +481,7 @@ async fn handle_set_enabled<H: Host + ?Sized>(
         match commit_batch(host, ops).await {
             Ok(_) => {
                 rearm_timer(host, now).await;
+                call_deliver_lifecycle(host, &sub_v.value, "set_enabled").await;
                 let waiting = store::get_digest(host, &req.id).await?.value.entries.len();
                 return Ok(SetEnabledRes {
                     subscription: sub_v.value.to_info(waiting),
@@ -403,19 +499,25 @@ async fn handle_fire<H: Host + ?Sized>(
     caller: Option<&str>,
     req: FireReq,
 ) -> Result<FireRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
     let (kind, payload) = validate_fire_payload(req.event.as_ref(), req.data.as_ref())?;
-    let sub_v = load_authorized_sub(host, &principal, &req.id).await?;
+    let (sub_v, _) =
+        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
     let now = host.now_ms();
     let _ = bump_last_fired(host, &req.id, now).await;
-    let notice = format_manual_fire_notice(&sub_v.value.id, kind, payload.as_ref());
-    post_notice(host, &sub_v.value.room_id, Some(&sub_v.value.wake), &notice).await;
+    if sub_v.value.deliver_service.is_some() {
+        let ev = json!({ "type": kind, "payload": payload });
+        call_deliver_event(host, &sub_v.value, &sub_v.value.room_id, ev).await;
+    } else {
+        let notice = format_manual_fire_notice(&sub_v.value.id, kind, payload.as_ref());
+        post_notice(host, &sub_v.value.room_id, Some(&sub_v.value.wake), &notice).await;
+    }
     emit_fired(
         host,
         json!({
             "subscription_id": sub_v.value.id,
             "room_id": sub_v.value.room_id,
             "wake": sub_v.value.wake,
+            "deliver_service": sub_v.value.deliver_service,
             "kind": kind,
             "late_by_ms": 0,
             "missed_slots": 0
@@ -435,8 +537,7 @@ async fn handle_state<H: Host + ?Sized>(
     caller: Option<&str>,
     req: StateReq,
 ) -> Result<StateRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
-    let _ = load_authorized_sub(host, &principal, &req.id).await?;
+    let _ = load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
     let Some(key) = req.key.filter(|k| !k.is_empty()) else {
         if req.value.is_some() {
             return Err(HostError::new(
@@ -561,8 +662,8 @@ async fn handle_remove<H: Host + ?Sized>(
     caller: Option<&str>,
     req: RemoveReq,
 ) -> Result<RemoveRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
-    let sub_v = load_authorized_sub(host, &principal, &req.id).await?;
+    let (sub_v, _) =
+        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
     if sub_v.value.is_default {
         return Err(HostError::new(
             "forbidden",
@@ -570,6 +671,7 @@ async fn handle_remove<H: Host + ?Sized>(
         ));
     }
     delete_subscription(host, &req.id).await?;
+    call_deliver_lifecycle(host, &sub_v.value, "remove").await;
     rearm_timer(host, host.now_ms()).await;
     Ok(RemoveRes {
         id: req.id,
@@ -779,14 +881,24 @@ async fn deliver_immediate_event<H: Host + ?Sized>(
     } else {
         sub.room_id.as_str()
     };
-    let notice = format_event_notice(&sub.id, &req.event_type, &req.summary);
-    post_notice(host, target_room, Some(&sub.wake), &notice).await;
+    if sub.deliver_service.is_some() {
+        let ev = json!({
+            "type": req.event_type,
+            "summary": req.summary,
+            "payload": req.payload,
+        });
+        call_deliver_event(host, sub, target_room, ev).await;
+    } else {
+        let notice = format_event_notice(&sub.id, &req.event_type, &req.summary);
+        post_notice(host, target_room, Some(&sub.wake), &notice).await;
+    }
     emit_fired(
         host,
         json!({
             "subscription_id": sub.id,
             "room_id": target_room,
             "wake": sub.wake,
+            "deliver_service": sub.deliver_service,
             "kind": req.event_type,
             "late_by_ms": 0,
             "missed_slots": 0
@@ -948,24 +1060,40 @@ async fn notify_due_fire<H: Host + ?Sized>(
     late_by_ms: i64,
     missed_slots: u64,
 ) {
-    let (kind, text) = if !sub.on.is_empty() {
-        (
-            "hook.digest",
-            format_digest_notice(&sub.id, entries, late_by_ms, missed_slots),
-        )
+    let is_digest = !sub.on.is_empty();
+    let kind = if is_digest { "hook.digest" } else { "hook.due" };
+    if sub.deliver_service.is_some() {
+        let ev = if is_digest {
+            json!({
+                "type": kind,
+                "entries": entries,
+                "late_by_ms": late_by_ms,
+                "missed_slots": missed_slots,
+            })
+        } else {
+            json!({
+                "type": kind,
+                "every": sub.every,
+                "late_by_ms": late_by_ms,
+                "missed_slots": missed_slots,
+            })
+        };
+        call_deliver_event(host, sub, &sub.room_id, ev).await;
     } else {
-        (
-            "hook.due",
-            format_due_notice(&sub.id, &sub.every, late_by_ms, missed_slots),
-        )
-    };
-    post_notice(host, &sub.room_id, Some(&sub.wake), &text).await;
+        let text = if is_digest {
+            format_digest_notice(&sub.id, entries, late_by_ms, missed_slots)
+        } else {
+            format_due_notice(&sub.id, &sub.every, late_by_ms, missed_slots)
+        };
+        post_notice(host, &sub.room_id, Some(&sub.wake), &text).await;
+    }
     emit_fired(
         host,
         json!({
             "subscription_id": sub.id,
             "room_id": sub.room_id,
             "wake": sub.wake,
+            "deliver_service": sub.deliver_service,
             "kind": kind,
             "late_by_ms": late_by_ms,
             "missed_slots": missed_slots
@@ -1075,9 +1203,10 @@ async fn handle_session_closed<H: Host + ?Sized>(host: &H, ev: SessionClosedEven
         }
         let owned_closed = sub.scope == SubscriptionScope::Session
             && closed_set.contains(sub.session_id.as_str());
-        let wake_closed = closed_set.contains(sub.wake.as_str());
+        let wake_closed = !sub.wake.is_empty() && closed_set.contains(sub.wake.as_str());
         if owned_closed || wake_closed {
             let _ = delete_subscription(host, &sub.id).await;
+            call_deliver_lifecycle(host, &sub, "remove").await;
             removed_any = true;
         }
     }

@@ -436,6 +436,7 @@ const PLANNED_UNMOUNTED_CALLERS: &[(&str, &str)] = &[
     ("nacho.host", "proposed reserved host caller ID in issue-host-caller.md"),
     ("dyna.ui", "planned Dyna UI shell plugin"),
     ("dyna.ui.accounts", "accounts UI plugin waiting on Nacho Settings sections (#23)"),
+    ("dyna.workflows", "planned workflow runner plugin (dynacho-workflows-plan.md)"),
 ];
 
 #[tokio::test]
