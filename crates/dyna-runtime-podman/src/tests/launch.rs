@@ -134,7 +134,11 @@ fn fresh_launching_record_without_a_container_is_kept() {
     put_record(
         &host,
         "ses-fresh",
-        launching_record("ses-fresh", "nacho-box-fresh", SESSION_AGE_MS - 5 * 60 * 1000),
+        launching_record(
+            "ses-fresh",
+            "nacho-box-fresh",
+            SESSION_AGE_MS - 5 * 60 * 1000,
+        ),
     );
 
     block_on(api::mount(&host)).unwrap();
