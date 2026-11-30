@@ -1,12 +1,16 @@
+mod home_card;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
+mod quota_status;
 pub mod refresh;
 pub mod store;
 pub mod vendor;
 
 #[cfg(test)]
 mod oauth_tests;
+#[cfg(test)]
+mod quota_status_tests;
 #[cfg(test)]
 mod tests;
 
@@ -20,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
 
+use crate::quota_status::UsageFetcher;
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaRouter, RouteRequest, RoutingAccountView, now_unix_secs,
 };
@@ -94,6 +99,7 @@ pub struct DynaModelPoolPlugin {
     quota: Arc<QuotaRouter>,
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
+    usage: UsageFetcher,
 }
 
 impl DynaModelPoolPlugin {
@@ -126,11 +132,13 @@ impl DynaModelPoolPlugin {
         vendors: VendorRegistry,
     ) -> Self {
         let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
+        let usage = UsageFetcher::new(Arc::clone(&quota), Arc::clone(&refresh));
         Self {
             store,
             refresh,
             quota,
             oauth,
+            usage,
             vendors: RwLock::new(vendors),
         }
     }
@@ -184,6 +192,9 @@ impl DynaModelPoolPlugin {
             "set_soft_pin" => self.handle_set_soft_pin(input),
             "clear_soft_pin" => self.handle_clear_soft_pin(input),
             "routing_snapshot" => self.handle_routing_snapshot(input),
+            "quota_status" => self.handle_quota_status(input).await,
+            "render_ui" => self.handle_render_ui(input).await,
+            "ui_action" => self.handle_ui_action(input).await,
             other => Err(KernelError::plugin(
                 "unknown_method",
                 format!("unsupported method {SERVICE_NAME}.{other}"),
@@ -195,14 +206,14 @@ impl DynaModelPoolPlugin {
         let req: CompleteReq = input.parse_json()?;
         let vendor = resolve_vendor(&req)?;
         let adapter = self.adapter_for(vendor)?;
-        let res = self.execute_complete(vendor, adapter.as_ref(), req).await?;
+        let res = self.execute_complete(vendor, &adapter, req).await?;
         Payload::json(&res)
     }
 
     async fn execute_complete(
         &self,
         vendor: Vendor,
-        adapter: &dyn VendorAdapter,
+        adapter: &Arc<dyn VendorAdapter>,
         req: CompleteReq,
     ) -> Result<CompleteRes, KernelError> {
         let route = RouteRequest {
@@ -224,23 +235,16 @@ impl DynaModelPoolPlugin {
             };
             let account = selection.account;
             match self
-                .complete_with_refresh(adapter, &account, req.clone())
+                .complete_with_refresh(adapter.as_ref(), &account, req.clone())
                 .await
             {
                 Ok(res) => {
-                    if let Some(session_id) = req.stream_session_id.as_deref() {
-                        let _ = self.quota.bind_session_affinity(
-                            session_id,
-                            vendor,
-                            &account.id,
-                            now_unix_secs(),
-                        );
-                    }
+                    self.record_success(adapter, &account, req.stream_session_id.as_deref());
                     return Ok(res);
                 }
                 Err(err) => {
                     let retryable =
-                        self.handle_complete_error(adapter, &account, &route.model, &err)?;
+                        self.handle_complete_error(adapter.as_ref(), &account, &route.model, &err)?;
                     if !retryable {
                         return Err(vendor_to_kernel_err(err));
                     }
@@ -249,6 +253,24 @@ impl DynaModelPoolPlugin {
                 }
             }
         }
+    }
+
+    fn record_success(
+        &self,
+        adapter: &Arc<dyn VendorAdapter>,
+        account: &AccountRecord,
+        session_id: Option<&str>,
+    ) {
+        if let Some(session_id) = session_id {
+            let _ = self.quota.bind_session_affinity(
+                session_id,
+                account.vendor,
+                &account.id,
+                now_unix_secs(),
+            );
+        }
+        self.usage
+            .refresh_if_stale(Arc::clone(adapter), account.clone());
     }
 
     async fn complete_with_refresh(
@@ -385,6 +407,7 @@ impl DynaModelPoolPlugin {
             .map_err(store_to_kernel_err)?;
         let _ = self.quota.evict_account(&req.account_id);
         let _ = self.refresh.evict_account(&req.account_id);
+        self.usage.forget(&req.account_id);
         Ok(Payload::empty())
     }
 
@@ -513,12 +536,18 @@ impl PluginInstance for DynaModelPoolPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE_NAME)?;
+            home_card::register(&ctx).await;
+            *self.usage.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            let ctx = self.usage.ctx.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some(ctx) = ctx {
+                home_card::unregister(&ctx).await;
+            }
             let _ = self
                 .refresh
                 .begin_shutdown_drain(DEFAULT_SHUTDOWN_DRAIN_TIMEOUT)
@@ -601,13 +630,16 @@ fn oauth_to_kernel_err(err: OAuthError) -> KernelError {
     KernelError::plugin(code, err.to_string())
 }
 
-fn vendor_to_kernel_err(err: VendorError) -> KernelError {
-    let code = match &err {
+fn vendor_error_code(err: &VendorError) -> &'static str {
+    match err {
         VendorError::HttpStatus { .. } => "upstream_http",
         VendorError::InvalidGrant { .. } => "invalid_grant",
         VendorError::Network(_) => "network_error",
         VendorError::NotImplemented(_) => "not_implemented",
         VendorError::Other(_) => "vendor_error",
-    };
-    KernelError::plugin(code, err.to_string())
+    }
+}
+
+fn vendor_to_kernel_err(err: VendorError) -> KernelError {
+    KernelError::plugin(vendor_error_code(&err), err.to_string())
 }
