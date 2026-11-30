@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use dyna_caller::CallerPolicy;
 use dyna_ci_core::{
     BoxRecord, CiStore, Clock, GitHubApi, HostProvider, LifecycleBox, Pool, RunnerImageProblem,
     ScalesetClient, SystemClock,
@@ -117,6 +118,22 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
+pub(crate) fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow_methods(
+            &["enable_repo", "disable_repo", "set_host_ci", "tick"],
+            &["dyna.owner", "dyna.ui", "dyna.rooms", ID],
+        )
+        .allow(
+            "hold_host",
+            &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.nodes", ID],
+        )
+        .allow_any("list_repos")
+        .allow_any("list_hosts")
+        .allow_any("status")
+        .allow_any("problems")
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     state: &CiState,
     host: &H,
@@ -129,9 +146,11 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
+    caller_policy()
+        .check(meta.caller, meta.method)
+        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
         "enable_repo" | "disable_repo" | "set_host_ci" | "hold_host" | "tick" => {
-            ensure_privileged_caller(meta.caller, meta.method)?;
             dispatch_privileged(state, host, meta.method, input).await
         }
         "list_repos" => {
@@ -179,21 +198,6 @@ async fn dispatch_privileged<H: Host + ?Sized>(
             Ok(json!({ "ok": true }))
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
-    }
-}
-
-fn ensure_privileged_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
-    match caller {
-        Some("dyna.owner") | Some("dyna.ui") | Some(ID) => Ok(()),
-        Some(id) if method == "hold_host" && id.starts_with("dyna.") => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for dyna.ci.{method}"),
-        )),
-        None => Err(HostError::new(
-            "forbidden",
-            format!("dyna.ci.{method} requires an authenticated trusted caller"),
-        )),
     }
 }
 

@@ -40,21 +40,23 @@ struct MockHost {
 
 impl MockHost {
     fn new() -> Arc<Self> {
-        let mut st = MockState::default();
-        st.github_token = "tok-v1".to_owned();
-        st.built_image_ref = "dyna-img-ci-runner:abc".to_owned();
-        st.hosts.push(ComputeHost {
-            id: "pve".to_owned(),
-            plugin_id: "test".to_owned(),
-            service: "service.test".to_owned(),
-            label: "pve".to_owned(),
-            cpu_milli_total: 8000,
-            cpu_milli_free: 8000,
-            memory_mb_total: 16384,
-            memory_mb_free: 16384,
-            agents_enabled: true,
-            reachable: true,
-        });
+        let st = MockState {
+            github_token: "tok-v1".to_owned(),
+            built_image_ref: "dyna-img-ci-runner:abc".to_owned(),
+            hosts: vec![ComputeHost {
+                id: "pve".to_owned(),
+                plugin_id: "test".to_owned(),
+                service: "service.test".to_owned(),
+                label: "pve".to_owned(),
+                cpu_milli_total: 8000,
+                cpu_milli_free: 8000,
+                memory_mb_total: 16384,
+                memory_mb_free: 16384,
+                agents_enabled: true,
+                reachable: true,
+            }],
+            ..MockState::default()
+        };
         Arc::new(Self {
             state: Mutex::new(st),
         })

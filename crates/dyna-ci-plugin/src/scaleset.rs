@@ -50,11 +50,14 @@ struct ListenerEntry {
     exited: oneshot::Sender<Result<(), CiError>>,
 }
 
+type JitReplyTx = oneshot::Sender<Result<(i64, String), CiError>>;
+type DeleteReplyTx = oneshot::Sender<Result<(), CiError>>;
+
 #[derive(Default)]
 struct SharedMaps {
     listeners: BTreeMap<String, ListenerEntry>,
-    pending_jit: BTreeMap<String, oneshot::Sender<Result<(i64, String), CiError>>>,
-    pending_del: BTreeMap<String, oneshot::Sender<Result<(), CiError>>>,
+    pending_jit: BTreeMap<String, JitReplyTx>,
+    pending_del: BTreeMap<String, DeleteReplyTx>,
 }
 
 struct RunningHelper {
