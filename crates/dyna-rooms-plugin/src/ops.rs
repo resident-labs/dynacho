@@ -706,8 +706,9 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     input: PostInput,
 ) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
+    let mut appended_seq = None;
     for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_post_message(host, &input, &event_id).await {
+        match try_post_message(host, &input, &event_id, &mut appended_seq).await {
             Ok((res, paused, to_wake, to_steer)) => {
                 if !paused {
                     dispatch_wakes(host, &input.room_id, to_wake, to_steer);
@@ -727,6 +728,7 @@ async fn try_post_message<H: Host + ?Sized>(
     host: &H,
     input: &PostInput,
     event_id: &str,
+    appended_seq: &mut Option<u64>,
 ) -> Result<PostOutcome, HostError> {
     let mut meta_v = load_meta(host, &input.room_id).await?;
     let tree_v = load_tree(host, &input.room_id).await?;
@@ -735,7 +737,7 @@ async fn try_post_message<H: Host + ?Sized>(
     let from_id = input.from.session_id().unwrap_or("");
     let (recipients, mentions, has_mentions) =
         resolve_mentions(&tree, &tree_v.value, from_id, &input.req.mentions)?;
-    let next_seq = meta_v.value.feed_seq + 1;
+    let next_seq = appended_seq.unwrap_or(meta_v.value.feed_seq + 1);
     let mut deliveries = tree.deliveries(&DeliveryInput {
         event_id: event_id.to_owned(),
         seq: next_seq,
@@ -748,8 +750,19 @@ async fn try_post_message<H: Host + ?Sized>(
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
-    let entry = build_feed_entry(event_id, next_seq, input, mentions, host.now_ms());
-    let seq = store::append_feed_reconciling(host, &input.room_id, &mut meta_v, &entry).await?;
+    let seq = match *appended_seq {
+        Some(existing) => {
+            meta_v.value.feed_seq = meta_v.value.feed_seq.max(existing);
+            existing
+        }
+        None => {
+            let entry = build_feed_entry(event_id, next_seq, input, mentions, host.now_ms());
+            let s = store::append_feed_reconciling(host, &input.room_id, &mut meta_v, &entry)
+                .await?;
+            *appended_seq = Some(s);
+            s
+        }
+    };
     for d in &mut deliveries {
         d.seq = seq;
     }

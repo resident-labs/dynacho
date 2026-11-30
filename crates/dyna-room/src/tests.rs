@@ -298,7 +298,6 @@ fn route_escalation_refusal_and_atomicity() {
     let wf_err = receiver(&tree, &endpoints, &Principal::session("wf"), "worker").unwrap_err();
     assert!(wf_err.0.contains("a workflow can message only its parent (lead)."));
 
-    // Atomic route_post: error on second delivery must not mutate first.
     let mut batch = vec![
         mk_delivery(1, "lead", ReplyChannel::none()),
         mk_delivery(2, "other", ReplyChannel::none()),
@@ -436,24 +435,20 @@ fn checkin_failure_settle_and_stuck_turn_parity() {
             ..CheckinSession::default()
         },
     ];
-    // Recovering box does not clear failure_told before FAILURE_SETTLE_MS.
     assert!(plan_failures(&sessions, now).1.is_empty());
     sessions[1].box_changed_ms = now - FAILURE_SETTLE_MS;
     assert_eq!(plan_failures(&sessions, now).1.get("child"), Some(&None));
 
-    // Stuck turn with jobs > 0 still reports blocked ("its turn has run a long time").
     sessions[1].failure.told = None;
     let plans = plan_checkins(&sessions, now);
     assert_eq!(plans.len(), 1);
     assert_eq!(plans[0].children[0].reason, "its turn has run a long time");
     assert!(render_checkin(&plans[0].children).contains("g1"));
 
-    // Escalation waits CHECKIN_ESCALATE_MS.
     sessions[1].report.told = 1;
     sessions[1].report.told_at_ms = now - CHECKIN_ESCALATE_MS + 1_000;
     assert!(plan_checkins(&sessions, now).is_empty());
 
-    // Box failure produces immediate failure notice.
     sessions[1].failure.current = Some(FailureKind::Box);
     sessions[1].box_state = BoxState::Failed;
     sessions[1].failure.reason = "oom".to_owned();

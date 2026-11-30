@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState};
-use nacho_contracts::agent::{LoopPhase, PreModelPayload, RunTurnReq, TurnRes};
+use nacho_contracts::agent::{LoopPhase, PreModelMessage, PreModelPayload, RunTurnReq, TurnRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes, LogAppendReq, LogAppendRes,
@@ -765,4 +765,60 @@ async fn feed_seq_conflict_reconciles_without_bricking_room() {
     assert_eq!(posted.seq, 2);
     let meta = store::get_meta(&host, room_id).await.unwrap().unwrap().value;
     assert_eq!(meta.feed_seq, 2);
+}
+
+#[tokio::test]
+async fn bridge_pre_model_does_not_duplicate_prior_append() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
+    let prior = PreModelMessage {
+        content: "from earlier interceptor".to_owned(),
+        images: Vec::new(),
+    };
+
+    let first = wake::on_pre_model_bridge(
+        &state,
+        &host,
+        PreModelPayload {
+            session_id: worker.session.id.clone(),
+            turn_id: 1,
+            step: 1,
+            append: vec![prior.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.append.len(), 1);
+    assert!(!first.append[0].content.contains("from earlier interceptor"));
+
+    let unchanged = wake::on_pre_model_bridge(
+        &state,
+        &host,
+        PreModelPayload {
+            session_id: worker.session.id.clone(),
+            turn_id: 1,
+            step: 2,
+            append: vec![prior.clone()],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(unchanged.append.is_empty());
+
+    let unknown = wake::on_pre_model_bridge(
+        &state,
+        &host,
+        PreModelPayload {
+            session_id: "ses_unknown".to_owned(),
+            turn_id: 1,
+            step: 1,
+            append: vec![prior],
+        },
+    )
+    .await
+    .unwrap();
+    assert!(unknown.append.is_empty());
 }

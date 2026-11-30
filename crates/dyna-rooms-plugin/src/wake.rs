@@ -77,9 +77,7 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
     payload: PreModelPayload,
 ) -> Result<BridgePreModelRes, HostError> {
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
-        return Ok(BridgePreModelRes {
-            append: payload.append,
-        });
+        return Ok(BridgePreModelRes { append: Vec::new() });
     };
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_pre_model_bridge(host, &room_id, &payload).await {
@@ -97,12 +95,10 @@ async fn try_pre_model_bridge<H: Host + ?Sized>(
     payload: &PreModelPayload,
 ) -> Result<BridgePreModelRes, HostError> {
     let Some(tree_v) = get_tree(host, room_id).await? else {
-        return Ok(BridgePreModelRes {
-            append: payload.append.clone(),
-        });
+        return Ok(BridgePreModelRes { append: Vec::new() });
     };
     let mut rt_v = get_sess(host, &payload.session_id).await?;
-    let mut append = payload.append.clone();
+    let mut append = Vec::new();
     let mut dirty = false;
     if let Some(msg) =
         diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
