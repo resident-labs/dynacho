@@ -7,7 +7,7 @@ use nacho_contracts::agent::{
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SYSTEM_PROMPT};
