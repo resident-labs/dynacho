@@ -26,51 +26,30 @@ use crate::store::{
 };
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
+pub use dyna_caller::CallerPolicy;
+
 pub const PLUGIN_ID: &str = "dyna.model-pool";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const SERVICE_NAME: &str = "service.dyna_model_pool";
 pub const ALLOWED_COMPLETE_CALLER: &str = "nacho.llm";
 
-#[derive(Debug, Clone)]
-pub struct CallerPolicy {
-    pub complete_callers: Vec<String>,
-    pub admin_callers: Vec<String>,
-}
+const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.ui.accounts", "dyna.rooms"];
+const ADMIN_METHODS: &[&str] = &[
+    "list_accounts",
+    "activate_account",
+    "delete_account",
+    "get_preference",
+    "set_preference",
+    "clear_preference",
+    "set_soft_pin",
+    "clear_soft_pin",
+    "routing_snapshot",
+];
 
-impl Default for CallerPolicy {
-    fn default() -> Self {
-        Self {
-            complete_callers: vec![ALLOWED_COMPLETE_CALLER.to_owned()],
-            admin_callers: vec![
-                "nacho.host".to_owned(),
-                "dyna.ui.accounts".to_owned(),
-                "dyna.rooms".to_owned(),
-            ],
-        }
-    }
-}
-
-impl CallerPolicy {
-    pub fn check(&self, caller: Option<&str>, method: &str) -> Result<(), KernelError> {
-        let Some(caller_id) = caller else {
-            return Err(KernelError::plugin(
-                "forbidden",
-                format!("caller identity is required to invoke '{method}'"),
-            ));
-        };
-        let allowed = if method == "complete" {
-            self.complete_callers.iter().any(|c| c == caller_id)
-        } else {
-            self.admin_callers.iter().any(|c| c == caller_id)
-        };
-        if allowed {
-            return Ok(());
-        }
-        Err(KernelError::plugin(
-            "forbidden",
-            format!("caller '{caller_id}' is not permitted to invoke '{method}'"),
-        ))
-    }
+pub fn default_caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow("complete", &[ALLOWED_COMPLETE_CALLER])
+        .allow_methods(ADMIN_METHODS, ADMIN_CALLERS)
 }
 
 #[derive(Debug, Deserialize)]
@@ -163,7 +142,7 @@ impl DynaModelPoolPlugin {
             refresh,
             quota,
             vendors: RwLock::new(vendors),
-            caller_policy: CallerPolicy::default(),
+            caller_policy: default_caller_policy(),
         }
     }
 
@@ -198,7 +177,7 @@ impl DynaModelPoolPlugin {
         if service != SERVICE_NAME {
             return Err(KernelError::ServiceNotFound(service.to_owned()));
         }
-        self.caller_policy.check(caller, method)?;
+        self.caller_policy.check_kernel(caller, method)?;
         match method {
             "complete" => self.handle_complete(input).await,
             "list_accounts" => self.handle_list_accounts(input),

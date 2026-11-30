@@ -1,0 +1,18 @@
+[package]
+name = "dyna-caller"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+native = ["dep:nacho-kernel"]
+guest = ["dep:nacho-sdk"]
+
+[dependencies]
+nacho-kernel = { workspace = true, optional = true }
+nacho-sdk = { workspace = true, optional = true }
+
+[lints]
+workspace = true

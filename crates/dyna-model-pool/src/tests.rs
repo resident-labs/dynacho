@@ -703,6 +703,12 @@ async fn plugin_caller_gate_enforces_complete_caller_and_binds_affinity() {
         .unwrap_err();
     assert!(matches!(denied, KernelError::Plugin { code, .. } if code == "forbidden"));
 
+    let denied_prefix = plugin
+        .invoke_service_from(Some("nacho.llm.extra"), SERVICE_NAME, "complete", payload.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(denied_prefix, KernelError::Plugin { code, .. } if code == "forbidden"));
+
     let ok_payload = plugin
         .invoke_service_from(Some(ALLOWED_COMPLETE_CALLER), SERVICE_NAME, "complete", payload)
         .await
