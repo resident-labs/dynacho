@@ -540,13 +540,20 @@ async fn finalize_wake<H: Host>(
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
         return Err(err);
     }
-    if !record.workspace_bound
-        && client::bind_workspace(host, record.local_port, &record.token, &session_id)
-            .await
-            .is_ok()
-    {
-        record.workspace_bound = true;
-        let _ = save_box(host, &record).await;
+    if !record.workspace_bound {
+        match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
+            Ok(()) => {
+                record.workspace_bound = true;
+                let _ = save_box(host, &record).await;
+            }
+            Err(err) => host.log(
+                "warn",
+                &format!(
+                    "binding the workspace of {session_id} failed: {}: {}",
+                    err.code, err.message
+                ),
+            ),
+        }
     }
     if !customization.plugins.is_empty() {
         let remote_ports: BTreeMap<String, u16> = record
