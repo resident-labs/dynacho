@@ -31,3 +31,15 @@ jobs:
               cargo clippy --manifest-path "$dir/Cargo.toml" --target wasm32-wasip2 -- -D warnings
             fi
           done
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - name: Go Vet & Tests (tools)
+        run: |
+          for mod in tools/*/go.mod; do
+            if [ -f "$mod" ]; then
+              dir="$(dirname "$mod")"
+              echo "=== $dir ==="
+              (cd "$dir" && go vet ./... && go test ./...)
+            fi
+          done
