@@ -1,6 +1,5 @@
-use crate::checkin::{CHECKIN_ROWS, CheckinChild, SessionFailure};
 use crate::types::{
-    BoxState, CheckinState, GoalId, PostCreated, Responsibility, ResponsibilityKind, TurnOutcome,
+    GoalId, PostCreated, Responsibility, ResponsibilityKind, TurnOutcome,
 };
 
 pub fn responsibility_name(item: &Responsibility) -> String {
@@ -187,98 +186,5 @@ pub fn render_turn_ended(outcome: TurnOutcome, final_text: &str, error: &str) ->
         format!("turn failed: {error}")
     } else {
         final_text.to_owned()
-    }
-}
-
-pub fn render_checkin(children: &[CheckinChild]) -> String {
-    let mut lines =
-        vec!["Check-in: these sessions hold open goals and nothing is moving them.".to_owned()];
-    for (idx, child) in children.iter().enumerate() {
-        if idx == CHECKIN_ROWS {
-            lines.push(format!("{} more: session list", children.len() - idx));
-            break;
-        }
-        lines.push(format_checkin_line(child));
-    }
-    lines.push(
-        "Quoted text is the sessions' own words. Progress on the goal clears the stall; a stall that stays goes up the tree."
-            .to_owned(),
-    );
-    lines.join("\n")
-}
-
-fn format_checkin_line(child: &CheckinChild) -> String {
-    let mut name = child.name.clone();
-    if !child.parent.is_empty() {
-        name.push_str(" (under ");
-        name.push_str(&child.parent);
-        name.push(')');
-    }
-    let state = match child.state {
-        CheckinState::Idle => "idle",
-        CheckinState::Blocked => "blocked",
-        CheckinState::Stopped => "stopped",
-    };
-    let mut line = format!("- {name}: {state} for {}", round_minutes(child.idle_ms));
-    if !child.reason.is_empty() {
-        line.push_str(", ");
-        line.push_str(&child.reason);
-    }
-    if child.silent {
-        line.push_str(", last turn ended with no reply");
-    }
-    if child.asking {
-        line.push_str(", has an open question for the owner");
-    }
-    line.push_str(&format!(". {} {:?}", child.goal, clip(&child.text, 100)));
-    if child.open > 0 {
-        line.push_str(&format!(", {} open items", child.open));
-    }
-    line
-}
-
-pub fn render_failures(failures: &[SessionFailure]) -> String {
-    let mut lines = vec!["Sessions failed:".to_owned()];
-    for failure in failures {
-        let mut name = failure.name.clone();
-        if !failure.parent.is_empty() {
-            name.push_str(&format!(" (under {}, which cannot take this)", failure.parent));
-        }
-        let what = match failure.box_state {
-            Some(BoxState::Failed) => "its box failed; session restart discards unpushed work",
-            Some(BoxState::Lost) => {
-                "its box is lost and its turn is not running; the engine is trying to recover it"
-            }
-            _ => "its turn failed; its input is kept, and its next input starts a new turn",
-        };
-        let mut line = format!("- {name}: {what}");
-        if !failure.cause.is_empty() {
-            line.push_str(&format!(" ({})", failure.cause));
-        }
-        if !failure.reason.is_empty() {
-            line.push_str(&format!(". {:?}", clip(&failure.reason, 200)));
-        }
-        lines.push(line);
-    }
-    lines.join("\n")
-}
-
-fn round_minutes(ms: i64) -> String {
-    let minutes = ms / 60_000;
-    if minutes < 120 {
-        format!("{minutes}m")
-    } else {
-        format!("{}h", minutes / 60)
-    }
-}
-
-fn clip(text: &str, max_chars: usize) -> String {
-    let collapsed: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = collapsed.chars().count();
-    if count > max_chars && max_chars > 0 {
-        let prefix: String = collapsed.chars().take(max_chars - 1).collect();
-        format!("{prefix}…")
-    } else {
-        collapsed
     }
 }

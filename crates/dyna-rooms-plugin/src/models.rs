@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
 
-use dyna_room::checkin::{FailureRecord, GoalSnapshot, ReportRecord};
 use dyna_room::route::Endpoint;
 use dyna_room::tree::{Node, Tree};
 use dyna_room::types::{
@@ -55,8 +54,6 @@ pub(crate) struct SessionRecord {
     pub box_want: BoxWant,
     #[serde(default)]
     pub is_workflow: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<GoalSnapshot>,
     #[serde(default)]
     pub created_at_ms: i64,
 }
@@ -136,10 +133,6 @@ pub(crate) struct SessionRuntime {
     pub active_turn: Option<ActiveTurn>,
     #[serde(default)]
     pub replies_owed: Vec<ReplyChannel>,
-    #[serde(default)]
-    pub report: ReportRecord,
-    #[serde(default)]
-    pub failure: FailureRecord,
     #[serde(default)]
     pub last_activity_ms: i64,
     #[serde(default)]

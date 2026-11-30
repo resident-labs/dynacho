@@ -1,17 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::address::{AddressKind, parse_address};
-use crate::checkin::{
-    ActivityStatus, CHECKIN_ESCALATE_MS, CHECKIN_IDLE_MS, CHECKIN_INTERVAL_MS, CHECKIN_STUCK_MS,
-    CheckinSession, FAILURE_SETTLE_MS, FailureRecord, GoalSnapshot, ReportRecord, plan_checkins,
-    plan_failures,
-};
 use crate::deliver::{
     DeliveryInput, Destination, Recipient, final_replies, posts_for_replies,
 };
 use crate::render::{
-    box_update_notice, render_checkin, render_failures, render_post, render_session_started,
-    with_continue, wrap_outside,
+    box_update_notice, render_post, render_session_started, with_continue, wrap_outside,
 };
 use crate::route::{Endpoint, cant_receive, drop_undelivered, receiver, route_post};
 use crate::settle::{
@@ -19,10 +13,9 @@ use crate::settle::{
 };
 use crate::tree::{Node, Tree, TreeError};
 use crate::types::{
-    BoxState, BoxWant, Conversation, Delivery, DeliveryState, FailureKind, PendingReason,
-    PostCreated, PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility,
-    ResponsibilityKind, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, TurnQueue,
-    WaitKind,
+    BoxState, BoxWant, Conversation, Delivery, DeliveryState, PendingReason, PostCreated,
+    PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
+    SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, TurnQueue, WaitKind,
 };
 use crate::waiting::{WaitFact, WorkflowRunState, session_waits};
 
@@ -415,46 +408,6 @@ fn settle_turn_failed_requeue_and_superseded_notices() {
     assert_eq!(notices[1].state, DeliveryState::Pending);
     assert_eq!(notices[2].state, DeliveryState::Read);
     assert_eq!(notices[3].state, DeliveryState::Pending);
-}
-
-#[test]
-fn checkin_failure_settle_and_stuck_turn_parity() {
-    let now = 10_000_000_000i64;
-    let mut sessions = vec![
-        CheckinSession {
-            id: "root".to_owned(), name: "root".to_owned(), box_state: BoxState::Ready,
-            report: ReportRecord { reported_ms: now - CHECKIN_INTERVAL_MS - 1_000, ..ReportRecord::default() },
-            ..CheckinSession::default()
-        },
-        CheckinSession {
-            id: "child".to_owned(), parent: Some("root".to_owned()), name: "child".to_owned(),
-            box_state: BoxState::Ready, box_changed_ms: now - FAILURE_SETTLE_MS + 1_000,
-            activity: ActivityStatus::RunningTurn, last_ms: now - CHECKIN_STUCK_MS, jobs: 1,
-            goal: Some(GoalSnapshot { id: "g1".to_owned(), text: "work".to_owned(), open: 1, total: 1, progress_ms: now - CHECKIN_STUCK_MS, silent: false }),
-            failure: FailureRecord { current: None, told: Some(FailureKind::Box), reason: String::new() },
-            ..CheckinSession::default()
-        },
-    ];
-    assert!(plan_failures(&sessions, now).1.is_empty());
-    sessions[1].box_changed_ms = now - FAILURE_SETTLE_MS;
-    assert_eq!(plan_failures(&sessions, now).1.get("child"), Some(&None));
-
-    sessions[1].failure.told = None;
-    let plans = plan_checkins(&sessions, now);
-    assert_eq!(plans.len(), 1);
-    assert_eq!(plans[0].children[0].reason, "its turn has run a long time");
-    assert!(render_checkin(&plans[0].children).contains("g1"));
-
-    sessions[1].report.told = 1;
-    sessions[1].report.told_at_ms = now - CHECKIN_ESCALATE_MS + 1_000;
-    assert!(plan_checkins(&sessions, now).is_empty());
-
-    sessions[1].failure.current = Some(FailureKind::Box);
-    sessions[1].box_state = BoxState::Failed;
-    sessions[1].failure.reason = "oom".to_owned();
-    let (f_plans, _) = plan_failures(&sessions, now);
-    assert_eq!(f_plans.len(), 1);
-    assert!(render_failures(&f_plans[0].failures).contains("its box failed"));
 }
 
 #[test]

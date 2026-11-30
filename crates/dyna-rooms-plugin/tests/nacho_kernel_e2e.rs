@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dyna_checkins_plugin::{
+    CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
+    TOPIC_TICK as TOPIC_CHECKINS_TICK,
+};
 use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_responsibilities_plugin::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
@@ -1207,4 +1211,128 @@ async fn e2e_rooms_operates_cleanly_without_responsibilities_plugin() {
         .parse_json()
         .unwrap();
     assert!(res["append"][0]["content"].as_str().unwrap().contains("Contacts: you=lead"));
+}
+
+async fn mount_checkins_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    cfg: CheckinsConfig,
+) -> Result<Kernel, KernelError> {
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaCheckinsNativePlugin::new()), Payload::json(&cfg)?)
+        .await?;
+    Ok(kernel)
+}
+
+async fn checkin_status(kernel: &Kernel, session_id: &str) -> Result<StatusRes, KernelError> {
+    call_json(kernel, SERVICE_CHECKINS, "status", json!({"session_id": session_id})).await
+}
+
+#[tokio::test]
+async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let cfg = CheckinsConfig {
+        stall_ms: 15,
+        checkin_interval_ms: 15,
+        escalate_ms: 20,
+        tick_interval_ms: 60_000,
+    };
+    let kernel = mount_checkins_kernel(llm, codemode, cfg).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "hold",
+        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+    )
+    .await
+    .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    assert_eq!(checkin_status(&kernel, &worker_id).await.unwrap().state.told_count, 1);
+
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    assert_eq!(checkin_status(&kernel, &worker_id).await.unwrap().state.told_count, 2);
+    let feed: Vec<Value> =
+        call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+            .await
+            .unwrap();
+    assert!(feed.iter().any(|e| e["post"]["text"].as_str().unwrap_or("").contains("Check-in:")));
+    assert!(feed.iter().any(|e| e["post"]["text"].as_str().unwrap_or("").contains("Stall escalation:")));
+
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "progress",
+        json!({"session_id": &worker_id, "kind": "goal", "id": "g1"}),
+    )
+    .await
+    .unwrap();
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    assert_eq!(checkin_status(&kernel, &worker_id).await.unwrap().state.told_count, 0);
+}
+
+#[tokio::test]
+async fn e2e_checkins_root_escalation_and_paused_room_skip() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let cfg = CheckinsConfig {
+        stall_ms: 15,
+        checkin_interval_ms: 15,
+        escalate_ms: 20,
+        tick_interval_ms: 60_000,
+    };
+    let kernel = mount_checkins_kernel(llm, codemode, cfg).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "hold",
+        json!({"session_id": &root_id, "kind": "goal", "id": "g_root", "label": "lead"}),
+    )
+    .await
+    .unwrap();
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_set_paused",
+        json!({"room_id": &room_id, "paused": true}),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    let paused_st: StatusRes =
+        call_json(&kernel, SERVICE_CHECKINS, "status", json!({"session_id": &root_id}))
+            .await
+            .unwrap();
+    assert_eq!(paused_st.state.told_count, 0);
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_set_paused",
+        json!({"room_id": &room_id, "paused": false}),
+    )
+    .await
+    .unwrap();
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(25)).await;
+    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
+    let feed: Vec<Value> =
+        call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+            .await
+            .unwrap();
+    assert!(feed.iter().any(|e| {
+        e["post"]["text"].as_str().unwrap_or("").contains("Stall escalation:")
+            && e["post"]["mentions"].as_array().is_none_or(Vec::is_empty)
+    }));
 }
