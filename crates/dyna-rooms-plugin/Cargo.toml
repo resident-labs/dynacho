@@ -14,5 +14,10 @@ serde_json = { workspace = true }
 sha2 = { workspace = true }
 tokio = { workspace = true }
 
+[dev-dependencies]
+dyna-rooms-client = { path = "../dyna-rooms-client" }
+nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }
+session-log = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }
+
 [lints]
 workspace = true
