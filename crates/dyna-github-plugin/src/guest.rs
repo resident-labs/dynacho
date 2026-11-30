@@ -5,12 +5,12 @@ use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::{cancel_timers, schedule_tick};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
-use crate::ops::PluginState;
+use crate::ops::{PluginState, reconcile_room_watches};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -18,6 +18,14 @@ struct WasmHost {
 }
 
 impl Host for WasmHost {
+    fn gate(&self) -> &Gate {
+        &Gate
+    }
+
+    fn log(&self, level: &str, message: &str) {
+        self.ctx.log(level, message);
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,
@@ -57,6 +65,7 @@ impl NachoPlugin for DynaGithubGuestPlugin {
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         block_on(schedule_tick(&host, TICK_INTERVAL_MS));
+        block_on(reconcile_room_watches(&host));
         Ok(())
     }
 

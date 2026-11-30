@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dyna_github_core::{PrState, PrSummary, TrackedPr, valid_repo};
@@ -8,10 +9,7 @@ use crate::host::{Host, HostError};
 use crate::integrations::hold_pr;
 use crate::manifest::{KEY_PRS, item_key};
 use crate::ops::{PluginState, Principal};
-use crate::store::{
-    BranchGrant, MAX_CAS_ATTEMPTS, cas_batch, cas_exhausted, load_branches, load_prs, load_repos,
-    put_op,
-};
+use crate::store::{BranchGrant, load_branches, load_prs, load_repos, modify};
 use crate::transport::redact_token;
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -71,7 +69,7 @@ pub(crate) async fn pr_open(
 ) -> Result<PrOpenRes, HostError> {
     let (session_id, room_id) = resolve_open_actor(principal, &req)?;
     validate_open_fields(&req)?;
-    let (repos, _) = load_repos(host.as_ref()).await?;
+    let repos = load_repos(host.as_ref()).await?;
     if !repos.values().any(|r| r.room_id == room_id && r.repo == req.repo) {
         return Err(HostError::new("forbidden", format!("repository {} is not in the room", req.repo)));
     }
@@ -158,7 +156,7 @@ async fn resolve_and_check_head(
     req: &PrOpenReq,
     session_id: &str,
 ) -> Result<(String, bool), HostError> {
-    let (grants, _) = load_branches(host).await?;
+    let grants = load_branches(host).await?;
     let own: Vec<&BranchGrant> = grants
         .iter()
         .filter(|g| g.session_id == session_id)
@@ -282,16 +280,12 @@ async fn record_opened_pr(host: &dyn Host, opened: OpenedPr<'_>) -> String {
 
 async fn save_opened_pr(host: &dyn Host, row: TrackedPr) -> Result<(), HostError> {
     let key = item_key(&row.pr.repo, row.pr.number);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut prs, ver) = load_prs(host).await?;
+    modify(host, KEY_PRS, |prs: &mut BTreeMap<String, TrackedPr>| {
         if prs.contains_key(&key) {
             return Err(HostError::new("conflict", "pull request is already tracked"));
         }
-        prs.insert(key.clone(), row.clone());
-        let op = put_op(KEY_PRS.to_owned(), &prs, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("record_opened_pr"))
+        prs.insert(key.clone(), row);
+        Ok(())
+    })
+    .await
 }
