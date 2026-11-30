@@ -190,9 +190,13 @@ impl WorkflowEngine {
         failed: bool,
     ) {
         let (run_id, sub_id) = ids;
-        let _ =
-            store::update_service_queue(&*host, sub_id, |q| ack_service_event(&mut q.rows, row_id))
-                .await;
+        let acked = store::update_service_queue(&*host, sub_id, |q| {
+            ack_service_event(&mut q.rows, row_id, &self.owner)
+        })
+        .await;
+        if !matches!(acked, Ok(Some(_))) {
+            return;
+        }
         let now = host.now_ms();
         let _ = store::update_run(&*host, run_id, |r| {
             if failed {

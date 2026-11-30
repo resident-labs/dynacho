@@ -340,8 +340,22 @@ fn service_queue_redelivery_poison_cap_and_backoff() {
     assert_eq!(poisoned.claimed.len(), 1);
     assert_eq!(poisoned.claimed[0].row_id, 4);
 
-    assert!(ack_service_event(&mut queue, 4).is_some());
+    assert!(ack_service_event(&mut queue, 4, "host-4").is_some());
     assert!(queue.is_empty());
+}
+
+#[test]
+fn service_queue_ack_requires_the_claiming_owner() {
+    let mut queue = vec![service_row(2, "pr-1")];
+    let _ = claim(&mut queue, "host-1", 0);
+    assert!(ack_service_event(&mut queue, 2, "host-3").is_none());
+    assert_eq!(queue.len(), 1);
+    assert!(ack_service_event(&mut queue, 2, "host-1").is_some());
+    assert!(queue.is_empty());
+}
+
+#[test]
+fn service_restart_backoff_grows_and_caps() {
     assert_eq!(service_restart_backoff_secs(0), 0);
     assert_eq!(service_restart_backoff_secs(1), 60);
     assert_eq!(service_restart_backoff_secs(2), 300);

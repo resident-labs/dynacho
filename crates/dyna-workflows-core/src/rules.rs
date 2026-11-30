@@ -604,8 +604,11 @@ pub fn renew_service_lease(
 pub fn ack_service_event(
     queue: &mut Vec<ServiceEventRow>,
     row_id: i64,
+    owner: &str,
 ) -> Option<ServiceEventRow> {
-    let pos = queue.iter().position(|row| row.row_id == row_id)?;
+    let pos = queue
+        .iter()
+        .position(|row| row.row_id == row_id && row.lease.claimed_by == owner)?;
     Some(queue.remove(pos))
 }
 

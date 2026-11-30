@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_workflows_core::{LEASE_MS, Lease, ServiceEventRow, WorkflowRunRecord, WorkflowState};
@@ -10,6 +10,7 @@ use crate::host::Host;
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE};
 use crate::store;
 use crate::tests::MockHost;
+use crate::workers::TurnSettledEvent;
 
 const HOLD_SCRIPT: &str = "export const meta = { name: 'hold', profiles: ['neon'] };\nserve(async () => { await agent('wait'); });";
 const COUNT_SCRIPT: &str = "export const meta = { name: 'count', profiles: ['neon'] };\nserve(async (ev, k, st) => { const p = (await st.get()) ?? 0; await st.set(p + 1); });";
@@ -192,4 +193,63 @@ async fn handler_past_its_deadline_is_cancelled_and_counted_failed() {
         .value;
     assert_eq!(run.served.failed, 1);
     assert_eq!(run.served.handled, 0);
+}
+
+#[tokio::test]
+async fn late_handler_cannot_ack_a_row_another_owner_took_over() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    let worker: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let hook_worker = Arc::clone(&worker);
+    host.set_worker_hook(move |id, _| {
+        *hook_worker.lock().unwrap() = Some(id.to_owned());
+    });
+    let run_id = start_service(&engine, &host, HOLD_SCRIPT).await;
+    seed_row(&host, row(1, Lease::default(), 0)).await;
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    engine
+        .pump_service_queue(Arc::clone(&host_dyn), "sub_1")
+        .await;
+    for _ in 0..50 {
+        if worker.lock().unwrap().is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    settle().await;
+    let taken = Lease {
+        claimed_by: "other-host".to_owned(),
+        lease_until_ms: host.now_ms() + LEASE_MS,
+    };
+    store::update_service_queue(&*host_dyn, "sub_1", |q| q.rows[0].lease = taken.clone())
+        .await
+        .unwrap();
+    let session_id = worker.lock().unwrap().clone().unwrap();
+    engine
+        .on_session_turn_settled(
+            &*host_dyn,
+            TurnSettledEvent {
+                room_id: "room_1".to_owned(),
+                session_id,
+                turn_id: "t1".to_owned(),
+                outcome: "completed".to_owned(),
+                final_text: "done".to_owned(),
+                error: String::new(),
+                usage: Default::default(),
+            },
+        )
+        .await;
+    settle().await;
+    let rows = queue_rows(&host).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].lease.claimed_by, "other-host");
+    let run = store::get_run(&*host_dyn, &run_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(run.served.handled, 0);
+    assert_eq!(run.served.failed, 0);
+    engine.cancel_all();
+    settle().await;
 }
