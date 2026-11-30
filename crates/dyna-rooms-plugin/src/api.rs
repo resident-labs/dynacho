@@ -186,7 +186,7 @@ const SATELLITE_CALLERS: &[&str] = &[
     ID,
 ];
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("link_tool", &[link::PLUGIN_ID])
         .allow("link_pre_model", &[link::PLUGIN_ID])
@@ -200,7 +200,7 @@ fn caller_policy() -> CallerPolicy {
             ],
         )
         .allow("execute_approved", &["dyna.ops"])
-        .allow("invoke_tool", &["nacho.tools-core", "nacho.durable-loop"])
+        .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],
             SATELLITE_CALLERS,

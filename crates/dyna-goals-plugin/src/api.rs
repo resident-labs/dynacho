@@ -28,7 +28,7 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_methods(
             &["set", "item", "done", "journal"],

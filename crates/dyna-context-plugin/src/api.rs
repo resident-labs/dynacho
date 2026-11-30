@@ -23,12 +23,12 @@ use crate::store;
 const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.owner", "dyna.rooms"];
 const SHOW_CALLERS: &[&str] = &[
     "nacho.host",
-    "nacho.tools-core",
+    "nacho.tools.core",
     "nacho.durable-loop",
     "dyna.rooms",
     "dyna.context",
 ];
-const TOOL_CALLERS: &[&str] = &["nacho.tools-core", "nacho.durable-loop"];
+const TOOL_CALLERS: &[&str] = &["nacho.tools.core", "nacho.durable-loop"];
 
 pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()

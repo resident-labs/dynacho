@@ -51,7 +51,7 @@ const READ_CALLERS: &[&str] = &[
     "dyna.ops",
 ];
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_any("op_submit")
         .allow_methods(&["op_decide", "op_withdraw"], DECIDE_CALLERS)
