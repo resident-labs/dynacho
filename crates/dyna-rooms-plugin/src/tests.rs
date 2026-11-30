@@ -48,6 +48,7 @@ struct FakeHost {
     ops_submit: Option<OpsSubmitFn>,
     ui_room: Mutex<Option<String>>,
     ui_session: Mutex<Option<String>>,
+    shell_calls: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeHost {
@@ -73,6 +74,13 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
+            ("service.ui.shell", _) => {
+                self.shell_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((method.to_owned(), input));
+                Ok(Value::Null)
+            }
             (services::PROVIDERS, "resolve_model") => Ok(json!({
                 "config": {"provider": "mock", "model": "default"},
                 "provider_label": "mock",
@@ -1133,3 +1141,4 @@ mod ui_view;
 mod room_composer;
 mod feed_tail;
 mod room_panel;
+mod session_page;

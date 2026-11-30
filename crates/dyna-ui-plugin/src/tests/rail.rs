@@ -112,28 +112,16 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
 }
 
 #[test]
-fn selecting_a_session_asks_the_shell_to_open_it() {
+fn selecting_a_session_opens_the_session_view_and_never_the_shells_conversation() {
     let host = FakeHost::default();
     act(&host, "ui.select_session", json!({ "session_id": "s1" }));
+    assert_eq!(last_view(&host), "dyna.session");
     let calls = host.shell_calls.lock().unwrap().clone();
-    let (method, input) = calls.last().unwrap();
-    assert_eq!(method, "ui_action");
-    assert_eq!(input["service"], "service.ui.shell");
-    assert_eq!(input["action_id"], "select_session");
-    assert_eq!(input["payload"]["session_id"], "s1");
-}
-
-#[test]
-fn a_refused_select_session_is_an_error() {
-    let host = FakeHost::default();
-    let meta = CallMeta {
-        service: SERVICE,
-        method: "ui_action",
-    };
-    let req = action_req("ui.select_session", json!({ "session_id": "refused" }));
-    let err = block_on(api::dispatch(&host, meta, req)).unwrap_err();
-    assert_eq!(err.code, "select_session");
-    assert_eq!(err.message, "no such session");
+    assert!(
+        calls
+            .iter()
+            .all(|(_, input)| input["action_id"] != "select_session")
+    );
 }
 
 #[test]
@@ -207,6 +195,13 @@ fn tile_and_home_highlights_follow_the_active_view() {
     assert_eq!(
         variant_of(&rooms_open, "dyna.ui.rail.home"),
         ButtonVariant::Icon
+    );
+
+    seed_studio(&host, json!({ "active_view": "dyna.session" }));
+    let session_open = render(&host, "left_rail");
+    assert_eq!(
+        variant_of(&session_open, "dyna.ui.rail.room.r1"),
+        ButtonVariant::Primary
     );
 
     seed_studio(&host, json!({ "active_view": "dyna.home" }));

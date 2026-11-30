@@ -1,4 +1,4 @@
-use dyna_room::types::SessionState;
+use dyna_room::types::{SessionState, Surface};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
     ButtonVariant, NodeStyle, UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
@@ -11,13 +11,14 @@ use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::ui_panel;
+use crate::ui_session;
 use crate::ui_view;
 
-const UI_PLUGIN_ID: &str = "dyna.ui";
-const UI_SERVICE: &str = "service.dyna_ui";
+pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
+pub(crate) const UI_SERVICE: &str = "service.dyna_ui";
 const HEADER_PROVIDER_ID: &str = "dyna.rooms.header-controls";
 const SLOT_HEADER_EXTRA: &str = "header_extra";
-const UI_SHELL: &str = "service.ui.shell";
+pub(crate) const UI_SHELL: &str = "service.ui.shell";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenderSlotReq {
@@ -55,6 +56,7 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
         });
         let _ = call_void(host, UI_SHELL, "register_slot_provider", &provider).await;
     }
+    ui_session::register(host).await;
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
@@ -74,6 +76,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     match req.slot.as_str() {
         SLOT_HEADER_EXTRA => render_header_controls(host).await,
         ui_view::SLOT => ui_view::render(host).await,
+        ui_session::SLOT => ui_session::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms",
@@ -283,7 +286,7 @@ async fn post_text<H: Host + ?Sized>(
         mentions: Vec::new(),
         reply_to: String::new(),
     };
-    encode(&api::owner_post(state, host, req).await?)
+    encode(&api::owner_post(state, host, Surface::Feed, req).await?)
 }
 
 pub(crate) async fn handle_action<H: Host + ?Sized>(
@@ -300,6 +303,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
         },
         "rooms.post_text" => post_text(state, host, req.payload).await,
         "rooms.new_session" => ui_panel::new_session(state, host, req.payload).await,
+        "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         action_id => {
             return UiActionRes {
                 ok: false,

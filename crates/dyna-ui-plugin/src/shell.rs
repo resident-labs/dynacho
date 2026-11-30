@@ -12,6 +12,7 @@ pub(crate) const SLOT_HOME: &str = "dyna_home_main";
 pub(crate) const SLOT_HOME_CARDS: &str = "dyna.home";
 pub(crate) const VIEW_HOME: &str = "dyna.home";
 pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
+pub(crate) const VIEW_SESSION: &str = "dyna.session";
 pub(crate) const VIEW_SETTINGS: &str = "settings";
 pub(crate) const RAIL_PROVIDER_ID: &str = "dyna.ui.rail";
 pub(crate) const HOME_PROVIDER_ID: &str = "dyna.ui.home-view";
