@@ -34,16 +34,17 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 These go to Nacho upstream, not here.
 
-Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), prompt caching for Anthropic requests (#12).
+Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), a cancel no longer lost to a status update (#11), prompt caching for Anthropic requests (#12), and a turn that ends early no longer breaking the session's next turn (#20).
+
+Landed by Ola in his own shape from our PRs and proposals: the pre-model hook and steering a running turn (#5), sending a message while a turn runs (#18), plugin-contributed system prompt sections (#15, #8), cache token usage (#22, #6) and stripping earlier images for a model without vision (#23).
 
 Open:
 - Stop reaches a thread's remote runtime (#19).
-- A turn that ends early no longer breaks the session's next turn (#20).
-- A cancel no longer lost to a status update (#11), a pre-model hook and follow-up messages to a running turn (#5), sending a message while a turn runs (#18), and plugin-contributed system prompt sections (#15); each is being reworked to the smaller shape Ola asked for.
-- Per-plugin caller identity for service calls (#4), on hold until a plugin here shows the need.
-- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7), workspace snapshots from a runtime (#14).
+- Compacting a long conversation on request (#26) and automatically near the context window (#27), from the proposal in #24.
+- Plugins registering slash commands (#25).
+- Proposals: model switches mid-session (#7), workspace snapshots from a runtime (#14), batched storage writes (#21, deferred).
 
-Closed upstream and kept here instead: remote hosts (#3) and Podman boxes per thread (#13, #17) as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`; `prompt-diff` (#16). Atomic storage batches with compare-and-swap (#2) were declined; the fork carries them until the plugins here move off them.
+Closed upstream and kept here instead: remote hosts (#3) and Podman boxes per thread (#13, #17) as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`; `prompt-diff` (#16). Atomic storage batches with compare-and-swap (#2) were declined; the fork carries them until the rooms plugin moves off them. Per-plugin caller identity (#4) was closed: plugins here trust their callers.
 
 Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
 
