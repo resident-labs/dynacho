@@ -1,3 +1,8 @@
+pub mod claude;
+
+#[cfg(test)]
+mod claude_tests;
+
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::Arc;
