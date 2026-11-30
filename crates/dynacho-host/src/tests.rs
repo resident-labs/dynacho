@@ -30,6 +30,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.ops",
     "dyna.github",
     "dyna.subscriptions",
+    "dyna.workflows",
     "dyna.goals",
     "dyna.checkins",
     "dyna.agents-md",
@@ -436,7 +437,6 @@ api_key_env = "E2E_PROVIDER_KEY"
 const PLANNED_UNMOUNTED_CALLERS: &[(&str, &str)] = &[
     ("nacho.host", "proposed reserved host caller ID in issue-host-caller.md"),
     ("dyna.ui.accounts", "accounts UI plugin waiting on Nacho Settings sections (#23)"),
-    ("dyna.workflows", "planned workflow runner plugin (dynacho-workflows-plan.md)"),
 ];
 
 #[tokio::test]
@@ -468,6 +468,8 @@ async fn all_allowlisted_caller_ids_are_mounted_or_explicitly_planned() {
     let policies: Vec<(&str, dyna_caller::CallerPolicy)> = vec![
         ("dyna.checkins", dyna_checkins_plugin::caller_policy()),
         ("dyna.ci", dyna_ci_plugin::caller_policy()),
+        ("dyna.compute-host-ssh", dyna_compute_host_ssh::caller_policy()),
+        ("dyna.compute-hosts", dyna_compute_hosts::caller_policy()),
         ("dyna.context", dyna_context_plugin::caller_policy()),
         ("dyna.github", dyna_github_plugin::caller_policy()),
         ("dyna.goals", dyna_goals_plugin::caller_policy()),
@@ -480,6 +482,7 @@ async fn all_allowlisted_caller_ids_are_mounted_or_explicitly_planned() {
         ("dyna.sharedfs", dyna_sharedfs::caller_policy()),
         ("dyna.subscriptions", dyna_subscriptions_plugin::caller_policy()),
         ("dyna.ui", dyna_ui_plugin::caller_policy()),
+        ("dyna.workflows", dyna_workflows_plugin::caller_policy()),
     ];
 
     let mut unknown = Vec::new();

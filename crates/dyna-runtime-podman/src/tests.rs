@@ -19,6 +19,10 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
+mod cancel;
+mod launch;
+mod sync_logs;
+
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, SERVICE};
@@ -52,6 +56,13 @@ struct FakeHost {
     remote_git_status: Mutex<GitStatusRes>,
     remote_git_diff: Mutex<GitDiffRes>,
     remote_files: Mutex<BTreeMap<String, String>>,
+    record_on_reserve: Mutex<Option<(String, Value)>>,
+    box_unreachable: Mutex<bool>,
+    cancel_status: Mutex<Option<u16>>,
+    fail_mkdir: Mutex<bool>,
+    fail_remote_write: Mutex<Option<String>>,
+    git_ls_files: Mutex<String>,
+    logs: Mutex<Vec<String>>,
 }
 
 impl FakeHost {
@@ -151,6 +162,12 @@ impl FakeHost {
     fn reserve(&self, input: Value) -> Result<Value, HostError> {
         let req: ReserveHostReq = decode(input)?;
         self.reserve_ttls.lock().unwrap().push(req.ttl_secs);
+        if let Some((key, record)) = self.record_on_reserve.lock().unwrap().take() {
+            self.store
+                .lock()
+                .unwrap()
+                .insert(("runtime_podman".to_owned(), key), record);
+        }
         let host_id = req
             .host_id
             .or_else(|| self.reserve_host_override.lock().unwrap().clone())
@@ -279,6 +296,12 @@ impl FakeHost {
                     exit_code: 0,
                 }
             }
+        } else if cmd.contains("git ls-files") {
+            ShellRunRes {
+                stdout: self.git_ls_files.lock().unwrap().clone(),
+                stderr: String::new(),
+                exit_code: 0,
+            }
         } else if cmd.contains("ssh -fN -M") {
             let mut fails = self.fail_tunnel_count.lock().unwrap();
             if *fails > 0 {
@@ -307,6 +330,9 @@ impl FakeHost {
 
     fn http_request(&self, input: Value) -> Result<Value, HostError> {
         let req: HttpRequest = decode(input)?;
+        if *self.box_unreachable.lock().unwrap() {
+            return Err(HostError::new("http", "error sending request"));
+        }
         let url = req.url.clone();
         let req_body = req.body.clone();
         self.http_calls.lock().unwrap().push(req);
@@ -335,6 +361,16 @@ impl FakeHost {
     }
 
     fn mock_box_http(&self, url: &str, req_body: Option<&str>) -> (u16, String) {
+        if url.ends_with("/service/service.loop/cancel_turn")
+            && let Some(status) = *self.cancel_status.lock().unwrap()
+        {
+            return (status, "boom".to_owned());
+        }
+        if url.ends_with("/service/service.shell_local/run") {
+            let exit_code = i32::from(*self.fail_mkdir.lock().unwrap());
+            let body = json!({ "stdout": "", "stderr": "", "exit_code": exit_code }).to_string();
+            return (200, body);
+        }
         if url.ends_with("/service/service.projects/add") {
             let body = json!({ "id": "proj-ws", "name": "workspace", "root_path": "/box/workspace" })
                 .to_string();
@@ -403,6 +439,9 @@ impl FakeHost {
     fn mock_remote_fs_write(&self, req_body: Option<&str>) -> (u16, String) {
         let req: LocalFsWriteReq =
             serde_json::from_str(req_body.unwrap_or("{}")).expect("write req");
+        if self.fail_remote_write.lock().unwrap().as_deref() == Some(req.path.as_str()) {
+            return (500, json!({ "error": "disk full" }).to_string());
+        }
         self.remote_files
             .lock()
             .unwrap()
@@ -516,6 +555,10 @@ impl Host for FakeHost {
         self.emitted_topics.lock().unwrap().push(topic.to_owned());
         Box::pin(async { Ok(()) })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
 }
 
 fn block_on<F: Future>(future: F) -> F::Output {
@@ -617,7 +660,9 @@ fn run_turn_local_binds_workspace_rewrites_proxy_and_syncs_events() {
 
     let urls: Vec<String> = host.http_calls.lock().unwrap().iter().map(|r| r.url.clone()).collect();
     assert!(urls.iter().any(|u| u.ends_with("/status")));
-    assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/add")));
+    let mkdir = urls.iter().position(|u| u.ends_with("/service/service.shell_local/run"));
+    let add = urls.iter().position(|u| u.ends_with("/service/service.projects/add"));
+    assert!(mkdir.is_some() && mkdir < add);
     assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/bind_session")));
     assert!(urls.iter().any(|u| u.ends_with("/events")));
 }
@@ -1079,9 +1124,19 @@ struct SweepHost {
     exec_calls: Mutex<Vec<(String, Vec<String>)>>,
     timer_calls: Mutex<Vec<String>>,
     logs: Mutex<Vec<String>>,
+    clock_ms: Mutex<u64>,
+    records_after_ps: Mutex<Vec<(String, Value)>>,
 }
 
 impl SweepHost {
+    fn ps_output(&self) -> String {
+        let mut store = self.store.lock().unwrap();
+        for (key, value) in self.records_after_ps.lock().unwrap().drain(..) {
+            store.insert(("runtime_podman".to_owned(), key), value);
+        }
+        self.ps_stdout.lock().unwrap().clone()
+    }
+
     fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
         let req: KvBatchReq = decode(input).unwrap();
         let mut store = self.store.lock().unwrap();
@@ -1099,14 +1154,18 @@ impl SweepHost {
             }
         }
         for op in req.ops {
-            if let KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                ..
-            } = op
-            {
-                store.insert((namespace, key), value);
+            match op {
+                KvBatchOp::Put {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } => {
+                    store.insert((namespace, key), value);
+                }
+                KvBatchOp::Delete { namespace, key, .. } => {
+                    store.remove(&(namespace, key));
+                }
             }
         }
         Ok(json!({ "applied": true }))
@@ -1163,7 +1222,7 @@ impl Host for SweepHost {
                 let is_ps = argv.get(1).map(String::as_str) == Some("ps");
                 self.exec_calls.lock().unwrap().push((host_id, argv));
                 let stdout = if is_ps {
-                    self.ps_stdout.lock().unwrap().clone()
+                    self.ps_output()
                 } else {
                     String::new()
                 };
@@ -1185,6 +1244,10 @@ impl Host for SweepHost {
 
     fn log(&self, level: &str, message: &str) {
         self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
+
+    fn now_ms(&self) -> u64 {
+        *self.clock_ms.lock().unwrap()
     }
 }
 

@@ -142,6 +142,18 @@ pub(crate) async fn bind_workspace<H: Host>(
     token: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
+    let mkdir_url = box_endpoint(local_port, session_id, "service/service.shell_local/run");
+    let mkdir_req = ShellRunReq {
+        cwd: "/".to_owned(),
+        command: format!("mkdir -p {WORKSPACE_PATH}"),
+        timeout_ms: Some(10_000),
+        session_id: None,
+        stdin: None,
+    };
+    let made: ShellRunRes = post_json(host, token, &mkdir_url, &mkdir_req).await?;
+    if made.exit_code != 0 {
+        return Err(HostError::new("workspace_mkdir_failed", made.stderr));
+    }
     let add_url = box_endpoint(local_port, session_id, "service/service.projects/add");
     let add_req = AddProjectReq {
         path: WORKSPACE_PATH.to_owned(),

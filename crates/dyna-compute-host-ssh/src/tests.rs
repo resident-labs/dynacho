@@ -399,3 +399,57 @@ fn native_manifest_matches_contract() {
         ]
     );
 }
+
+#[test]
+fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
+    use nacho_kernel::PluginInstance;
+    let plugin = ComputeHostSshNativePlugin::new();
+    let call = |caller: Option<&str>, method: &str| {
+        block_on(plugin.invoke_service_from(
+            caller,
+            crate::manifest::SERVICE,
+            method,
+            nacho_kernel::Payload::empty(),
+        ))
+        .map(|_| ())
+        .unwrap_err()
+    };
+    let denied = |caller: Option<&str>, method: &str| {
+        let err = call(caller, method);
+        assert!(
+            err.to_string().contains("not permitted")
+                || err.to_string().contains("caller identity"),
+            "{caller:?} {method}: {err}"
+        );
+    };
+    let allowed = |caller: &str, method: &str| {
+        assert!(
+            call(Some(caller), method)
+                .to_string()
+                .contains("not mounted"),
+            "{caller} {method}"
+        );
+    };
+    for method in [
+        "add_host",
+        "add_local",
+        "enable_local",
+        "remove_host",
+        "refresh",
+        "list_configs",
+        "get_target",
+        "exec",
+    ] {
+        denied(None, method);
+        denied(Some("evil.plugin"), method);
+    }
+    denied(Some("evil.plugin"), "nonexistent");
+    denied(Some("dyna.runtime-podman"), "exec");
+    denied(Some("dyna.ci"), "get_target");
+    allowed("dyna.compute-hosts", "exec");
+    allowed("dyna.runtime-podman", "get_target");
+    allowed("dyna.sharedfs", "get_target");
+    allowed("dyna.owner", "add_host");
+    allowed("dyna.ui", "refresh");
+    allowed("dyna.owner", "list_configs");
+}

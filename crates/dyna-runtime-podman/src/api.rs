@@ -15,9 +15,11 @@ use serde_json::{Value, json};
 
 use std::collections::BTreeMap;
 
+use crate::cancel;
 use crate::client;
 use crate::customizer::{self, BoxCustomization};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+use crate::launch::{self, BoxState, LaunchPlan};
 use crate::manifest::{
     BOX_KEY_PREFIX, CONFIG_KEY, ID, LOCAL_HOST_ID, NAMESPACE, RUNTIME_ID, SERVICE,
     SSH_PROVIDER_SERVICE,
@@ -94,6 +96,10 @@ pub(crate) struct BoxRecord {
     pub extra_forwards: BTreeMap<String, (u16, u16)>,
     #[serde(default)]
     pub workspace_bound: bool,
+    #[serde(default)]
+    pub state: BoxState,
+    #[serde(default)]
+    pub launched_at_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -138,6 +144,7 @@ pub(crate) async fn dispatch<H: Host>(
         "ui_action" => ui_action(host, decode(input)?).await,
         "run_turn" => run_turn(host, decode(input)?).await,
         "resume" => resume(host, decode(input)?).await,
+        "cancel_turn" => cancel::cancel_turn(host, decode(input)?).await,
         "compute_status" => compute_status(host, decode(input)?).await,
         "sleep_compute" => sleep_compute(host, decode(input)?).await,
         "pull_changes" => pull_changes(host, decode(input)?).await,
@@ -395,34 +402,47 @@ async fn ensure_box_ready<H: Host>(
 ) -> Result<BoxRecord, HostError> {
     let existing = load_box(host, session_id).await?;
     let reservation = reserve_host(host, config, existing.as_ref(), session_id).await?;
-    let ssh_target = match resolve_ssh_target(host, &reservation.host_id).await {
-        Ok(target) => target,
+    let plan = match plan_launch(host, session_id, existing.as_ref(), &reservation).await {
+        Ok(plan) => plan,
         Err(err) => {
-            release_reservation(host, &reservation.reservation_id).await;
+            if err.code != "box_launch_conflict" {
+                release_reservation(host, &reservation.reservation_id).await;
+            }
             return Err(err);
         }
     };
-    let name = existing
-        .as_ref()
-        .map_or_else(|| podman::container_name(session_id), |rec| rec.container_name.clone());
-    let (owner_id, token) =
-        match resolve_box_identity(host, existing.as_ref()).await {
-            Ok(pair) => pair,
-            Err(err) => {
-                release_reservation(host, &reservation.reservation_id).await;
-                return Err(err);
-            }
-        };
+    let result = launch_box(host, config, existing.as_ref(), &plan, model_base_url).await;
+    if result.is_err() && existing.is_none() {
+        launch::clear_launching(host, session_id).await;
+    }
+    result
+}
+
+async fn launch_box<H: Host>(
+    host: &H,
+    config: &PodmanRuntimeConfig,
+    existing: Option<&BoxRecord>,
+    plan: &LaunchPlan,
+    model_base_url: Option<&str>,
+) -> Result<BoxRecord, HostError> {
+    let LaunchPlan {
+        session_id,
+        reservation,
+        ssh_target,
+        name,
+        owner_id,
+        token,
+    } = plan;
     let customization = customizer::collect(host, session_id, &reservation.host_id).await;
     let extra_local_forwards = customizer::extract_local_forwards(&customization);
     let params = RunContainerParams {
         host_id: &reservation.host_id,
         session_id,
-        owner_id: &owner_id,
-        container_name: &name,
-        volume_name: &name,
+        owner_id,
+        container_name: name,
+        volume_name: name,
         image: &config.image,
-        token: &token,
+        token,
         cpu_milli: config.cpu_milli,
         memory_mb: config.memory_mb,
         pids_limit: config.pids_limit,
@@ -434,15 +454,48 @@ async fn ensure_box_ready<H: Host>(
     let transport_input = TransportInput {
         session_id,
         host_id: &reservation.host_id,
-        ssh_target,
-        container_name: &name,
+        ssh_target: ssh_target.clone(),
+        container_name: name,
         reservation_id: &reservation.reservation_id,
-        token: &token,
+        token,
         remote_port,
         loopback_port: model_base_url.and_then(tunnel::parse_loopback_url).map(|(p, _)| p),
         extra_local_forwards: &extra_local_forwards,
     };
-    finalize_wake(host, existing.as_ref(), transport_input, &customization, started_by_us).await
+    finalize_wake(
+        host,
+        existing,
+        transport_input,
+        &customization,
+        started_by_us,
+    )
+    .await
+}
+
+async fn plan_launch<H: Host>(
+    host: &H,
+    session_id: &str,
+    existing: Option<&BoxRecord>,
+    reservation: &HostReservation,
+) -> Result<LaunchPlan, HostError> {
+    let ssh_target = resolve_ssh_target(host, &reservation.host_id).await?;
+    let name = existing.map_or_else(
+        || podman::container_name(session_id),
+        |rec| rec.container_name.clone(),
+    );
+    let (owner_id, token) = resolve_box_identity(host, existing).await?;
+    let plan = LaunchPlan {
+        session_id: session_id.to_owned(),
+        reservation: reservation.clone(),
+        ssh_target,
+        name,
+        owner_id,
+        token,
+    };
+    if existing.is_none() {
+        launch::write_ahead_launching(host, &plan).await?;
+    }
+    Ok(plan)
 }
 
 async fn resolve_box_identity<H: Host>(
@@ -487,13 +540,20 @@ async fn finalize_wake<H: Host>(
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
         return Err(err);
     }
-    if !record.workspace_bound
-        && client::bind_workspace(host, record.local_port, &record.token, &session_id)
-            .await
-            .is_ok()
-    {
-        record.workspace_bound = true;
-        let _ = save_box(host, &record).await;
+    if !record.workspace_bound {
+        match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
+            Ok(()) => {
+                record.workspace_bound = true;
+                let _ = save_box(host, &record).await;
+            }
+            Err(err) => host.log(
+                "warn",
+                &format!(
+                    "binding the workspace of {session_id} failed: {}: {}",
+                    err.code, err.message
+                ),
+            ),
+        }
     }
     if !customization.plugins.is_empty() {
         let remote_ports: BTreeMap<String, u16> = record
@@ -644,6 +704,8 @@ fn build_local_record(input: &TransportInput<'_>, workspace_bound: bool) -> BoxR
         proxy_remote_port: input.loopback_port,
         extra_forwards,
         workspace_bound,
+        state: BoxState::Ready,
+        launched_at_ms: 0,
     }
 }
 
@@ -714,6 +776,8 @@ async fn build_ssh_record<H: Host>(
         proxy_remote_port: ports.proxy_remote_port,
         extra_forwards,
         workspace_bound,
+        state: BoxState::Ready,
+        launched_at_ms: 0,
     })
 }
 
@@ -837,7 +901,10 @@ async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError
         .unwrap_or_default())
 }
 
-async fn load_box<H: Host>(host: &H, session_id: &str) -> Result<Option<BoxRecord>, HostError> {
+pub(crate) async fn load_box<H: Host>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<BoxRecord>, HostError> {
     store::get(host, NAMESPACE, &format!("{BOX_KEY_PREFIX}{session_id}")).await
 }
 
