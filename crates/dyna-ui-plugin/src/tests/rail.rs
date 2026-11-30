@@ -33,10 +33,7 @@ fn last_view(host: &FakeHost) -> String {
 fn rail_starts_with_a_drag_bar_and_has_a_tile_per_room() {
     let host = FakeHost::default();
     let surface = render(&host, "left_rail");
-    let UiNode::Box { children, .. } = &surface.root else {
-        panic!("rail root is not a box");
-    };
-    let UiNode::Box { style, .. } = &children[0] else {
+    let UiNode::Box { style, .. } = &rail_children(&surface)[0] else {
         panic!("rail starts with a window bar");
     };
     assert_eq!(style.window_region, WindowRegion::Drag);
@@ -138,11 +135,19 @@ fn seed_studio(host: &FakeHost, studio: Value) {
     *host.studio.lock().unwrap() = studio;
 }
 
-fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
+fn rail_children(surface: &UiSurface) -> &[UiNode] {
     let UiNode::Box { children, .. } = &surface.root else {
         panic!("rail root is not a box");
     };
+    let UiNode::Box { children, .. } = &children[0] else {
+        panic!("rail is not first");
+    };
     children
+}
+
+fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
+    rail_children(surface)
+        .iter()
         .iter()
         .find_map(|node| match node {
             UiNode::ActionButton { id, variant, .. } if id == button_id => Some(*variant),
@@ -151,24 +156,65 @@ fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
         .unwrap()
 }
 
-#[test]
-fn rail_is_an_empty_box_when_the_sidebar_is_closed() {
-    let host = FakeHost::default();
-    seed_studio(&host, json!({ "sidebar_open": false }));
-    let surface = render(&host, "left_rail");
-    let UiNode::Box { children, .. } = &surface.root else {
+fn sessions_panel_children(host: &FakeHost) -> usize {
+    let UiNode::Box { children, .. } = render(host, "left_rail").root else {
         panic!("rail root is not a box");
     };
-    assert!(children.is_empty());
+    children.len() - 1
+}
+
+fn seed_sessions_slot(host: &FakeHost) {
+    *host.sessions_slot.lock().unwrap() = Some(vec![json!({ "type": "box", "children": [] })]);
+}
+
+#[test]
+fn the_rail_still_draws_when_the_sidebar_is_closed_and_has_no_panel() {
+    let host = FakeHost::default();
+    seed_sessions_slot(&host);
+    seed_studio(
+        &host,
+        json!({ "sidebar_open": false, "active_view": "dyna.rooms" }),
+    );
+    assert_eq!(sessions_panel_children(&host), 0);
+    let rendered = serde_json::to_string(&render(&host, "left_rail")).unwrap();
+    assert!(rendered.contains("ui.select_home"));
+    assert!(rendered.contains("Show sessions"));
+}
+
+#[test]
+fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
+    let host = FakeHost::default();
+    seed_sessions_slot(&host);
+    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    assert_eq!(sessions_panel_children(&host), 1);
+    seed_studio(&host, json!({ "active_view": "dyna.session" }));
+    assert_eq!(sessions_panel_children(&host), 1);
+    seed_studio(&host, json!({ "active_view": "dyna.home" }));
+    assert_eq!(sessions_panel_children(&host), 0);
+    seed_studio(&host, json!({ "active_view": "settings" }));
+    assert_eq!(sessions_panel_children(&host), 0);
+}
+
+#[test]
+fn no_panel_when_the_sessions_slot_has_nothing() {
+    let host = FakeHost::default();
+    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    assert_eq!(sessions_panel_children(&host), 0);
+}
+
+#[test]
+fn the_toggle_button_sends_toggle_sidebar_to_the_shell() {
+    let host = FakeHost::default();
+    let rendered = serde_json::to_string(&render(&host, "left_rail")).unwrap();
+    assert!(rendered.contains("dyna.ui.rail.toggle"));
+    assert!(rendered.contains("\"action_id\":\"toggle_sidebar\""));
+    assert!(rendered.contains("Hide sessions"));
 }
 
 #[test]
 fn a_missing_studio_key_means_an_open_sidebar_and_a_malformed_one_errors() {
     let host = FakeHost::default();
-    let UiNode::Box { children, .. } = render(&host, "left_rail").root else {
-        panic!("rail root is not a box");
-    };
-    assert!(!children.is_empty());
+    assert!(!rail_children(&render(&host, "left_rail")).is_empty());
 
     seed_studio(&host, json!("broken"));
     let meta = CallMeta {

@@ -4,7 +4,6 @@ use crate::host::{Host, HostError};
 use crate::ops::{self, RoomSummary};
 use crate::ui;
 use crate::ui_feed;
-use crate::ui_panel;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
@@ -18,9 +17,6 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         return Ok(ui::surface(PROVIDER_ID, ui::empty_box()));
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
-    let ordered = ui::order_open_tree(&sessions);
-    let tree =
-        ui::render_session_tree(&active.id, &ordered, selection.active_session_id.as_deref());
     let rows = ui_feed::window(host, &active.id)
         .await?
         .iter()
@@ -37,16 +33,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let main = UiNode::Box {
-        style,
-        children: vec![header(active), scroll, composer],
-    };
-    let style = NodeStyle {
-        axis: Axis::Horizontal,
-        flex_grow: Some(1),
-        ..NodeStyle::default()
-    };
-    let children = vec![main, ui_panel::panel(active, tree)];
+    let children = vec![header(active), scroll, composer];
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
 }
 

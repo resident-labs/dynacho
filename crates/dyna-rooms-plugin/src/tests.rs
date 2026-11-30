@@ -1140,5 +1140,5 @@ mod ui;
 mod ui_view;
 mod room_composer;
 mod feed_tail;
-mod room_panel;
+mod sessions_sidebar;
 mod session_page;

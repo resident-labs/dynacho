@@ -14,8 +14,8 @@ mod store;
 mod tools;
 mod ui;
 mod ui_feed;
-mod ui_panel;
 mod ui_session;
+mod ui_sessions;
 mod ui_view;
 mod wake;
 

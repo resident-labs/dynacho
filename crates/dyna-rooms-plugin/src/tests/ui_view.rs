@@ -29,7 +29,7 @@ async fn main_view_renders_header_feed_and_one_row_per_session() {
     let rendered = serde_json::to_string(&surface).unwrap();
     assert!(rendered.contains("hello feed"));
     assert!(rendered.contains("rooms.set_paused"));
-    assert_eq!(rendered.matches("ui.select_session").count(), 2);
+    assert!(!rendered.contains("ui.select_session"));
 }
 
 #[tokio::test]

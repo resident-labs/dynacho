@@ -10,8 +10,8 @@ use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
-use crate::ui_panel;
 use crate::ui_session;
+use crate::ui_sessions;
 use crate::ui_view;
 
 pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
@@ -46,6 +46,7 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
     for (id, slot) in [
         (HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA),
         (ui_view::PROVIDER_ID, ui_view::SLOT),
+        (ui_sessions::PROVIDER_ID, ui_sessions::SLOT),
     ] {
         let provider = json!({
             "id": id,
@@ -77,6 +78,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
         SLOT_HEADER_EXTRA => render_header_controls(host).await,
         ui_view::SLOT => ui_view::render(host).await,
         ui_session::SLOT => ui_session::render(host).await,
+        ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms",
@@ -112,75 +114,6 @@ pub(crate) fn empty_box() -> UiNode {
         style: NodeStyle::default(),
         children: Vec::new(),
     }
-}
-
-fn session_row_items(summary: &SessionSummary) -> Vec<UiNode> {
-    let sess = &summary.session;
-    let mut row_items = vec![
-        UiNode::StatusDot {
-            tone: if summary.busy {
-                UiTone::Success
-            } else {
-                UiTone::Muted
-            },
-            size: Some(8),
-        },
-        UiNode::Text {
-            value: sess.name.clone(),
-            tone: UiTone::Default,
-            bold: summary.depth == 0,
-        },
-    ];
-    if summary.depth == 0 {
-        row_items.push(UiNode::Badge {
-            label: "root".to_owned(),
-            tone: UiTone::Accent,
-        });
-    }
-    if summary.busy {
-        row_items.push(UiNode::Badge {
-            label: "busy".to_owned(),
-            tone: UiTone::Success,
-        });
-    }
-    row_items
-}
-
-pub(crate) fn render_session_tree(
-    room_id: &str,
-    sessions: &[&SessionSummary],
-    active_session_id: Option<&str>,
-) -> UiNode {
-    let children = sessions
-        .iter()
-        .map(|summary| {
-            let sess = &summary.session;
-            let is_active = active_session_id == Some(sess.id.as_str());
-            let row_items = session_row_items(summary);
-            let indent = u16::try_from(summary.depth)
-                .unwrap_or(u16::MAX)
-                .saturating_mul(12)
-                .saturating_add(4);
-            UiNode::Clickable {
-                id: format!("dyna.rooms.select_session.{}", sess.id),
-                style: NodeStyle {
-                    padding_x: Some(indent),
-                    ..Default::default()
-                },
-                active: is_active,
-                service: UI_SERVICE.to_owned(),
-                plugin_id: UI_PLUGIN_ID.to_owned(),
-                action_id: "ui.select_session".to_owned(),
-                payload: json!({ "room_id": room_id, "session_id": sess.id }),
-                children: vec![UiNode::Row {
-                    gap: 6,
-                    children: row_items,
-                }],
-                context_menu: Vec::new(),
-            }
-        })
-        .collect();
-    UiNode::Column { gap: 4, children }
 }
 
 pub(crate) fn order_open_tree(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
@@ -302,7 +235,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
             Err(err) => Err(err),
         },
         "rooms.post_text" => post_text(state, host, req.payload).await,
-        "rooms.new_session" => ui_panel::new_session(state, host, req.payload).await,
+        "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         action_id => {
             return UiActionRes {

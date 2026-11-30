@@ -32,8 +32,54 @@ fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
     *host.ui_session.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(str::to_owned);
 }
 
+async fn render_sidebar(state: &RoomsState, host: &FakeHost) -> UiNode {
+    let value = owner_call(state, host, "render_ui", json!({ "slot": "dyna.sessions" }))
+        .await
+        .unwrap();
+    let surface: UiSurface = decode(value).unwrap();
+    surface.root
+}
+
 #[tokio::test]
-async fn the_view_is_a_horizontal_box_with_the_panel_second() {
+async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    select(&host, room_id, None);
+    let UiNode::Box { style, children } = render_sidebar(&state, &host).await else {
+        panic!("root is not a box");
+    };
+    assert_eq!(style.axis, Axis::Vertical);
+    assert_eq!(children.len(), 3);
+    let UiNode::TextInput {
+        placeholder,
+        submit_action,
+        field_id,
+        ..
+    } = &children[1]
+    else {
+        panic!("second child is not the input");
+    };
+    assert_eq!(placeholder, "New session");
+    assert_eq!(submit_action.as_deref(), Some("rooms.new_session"));
+    assert_eq!(*field_id, format!("dyna.rooms.new-session.{room_id}"));
+    let UiNode::Scroll {
+        children: cards, ..
+    } = &children[2]
+    else {
+        panic!("third child is not the scroll");
+    };
+    assert_eq!(cards.len(), 2);
+    let rendered = serde_json::to_string(&cards).unwrap();
+    assert_eq!(rendered.matches("ui.select_session").count(), 2);
+    assert!(rendered.contains("\"+1\""));
+    assert!(!rendered.contains("Working"));
+}
+
+#[tokio::test]
+async fn the_main_view_no_longer_lists_sessions() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -46,41 +92,22 @@ async fn the_view_is_a_horizontal_box_with_the_panel_second() {
     )
     .await
     .unwrap();
-    let surface: UiSurface = decode(value).unwrap();
-    let UiNode::Box { style, children } = surface.root else {
-        panic!("root is not a box");
-    };
-    assert_eq!(style.axis, Axis::Horizontal);
-    assert_eq!(children.len(), 2);
-    let UiNode::Box {
-        style,
-        children: panel,
-    } = &children[1]
-    else {
-        panic!("second child is not the panel");
-    };
-    assert_eq!(style.width, Some(280));
-    assert_eq!(panel.len(), 2);
-    assert!(matches!(panel[0], UiNode::Scroll { .. }));
-    let tree = serde_json::to_string(&panel[0]).unwrap();
-    assert!(tree.contains("ui.select_session"));
-    let UiNode::TextInput {
-        placeholder,
-        submit_action,
-        field_id,
-        ..
-    } = &panel[1]
-    else {
-        panic!("panel does not end with the input");
-    };
-    assert_eq!(placeholder, "New session");
-    assert_eq!(submit_action.as_deref(), Some("rooms.new_session"));
-    assert_eq!(
-        *field_id,
-        format!("dyna.rooms.new-session.{}", created.room.id)
-    );
-    let main = serde_json::to_string(&children[0]).unwrap();
+    let main = serde_json::to_string(&decode::<UiSurface>(value).unwrap()).unwrap();
     assert!(!main.contains("ui.select_session"));
+}
+
+#[tokio::test]
+async fn no_selected_room_fails_the_sidebar_render() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let err = owner_call(
+        &state,
+        &host,
+        "render_ui",
+        json!({ "slot": "dyna.sessions" }),
+    )
+    .await;
+    assert_eq!(err.unwrap_err().code, "no_room");
 }
 
 #[tokio::test]

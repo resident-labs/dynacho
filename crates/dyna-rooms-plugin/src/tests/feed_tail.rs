@@ -15,9 +15,6 @@ async fn feed_rows(state: &RoomsState, host: &FakeHost) -> Vec<UiNode> {
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
     };
-    let UiNode::Box { children, .. } = &children[0] else {
-        panic!("first child is not the main column");
-    };
     let UiNode::Scroll {
         mode,
         children: rows,

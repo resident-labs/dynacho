@@ -104,9 +104,6 @@ async fn the_composer_sits_below_the_scroll_area() {
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
     };
-    let UiNode::Box { children, .. } = &children[0] else {
-        panic!("first child is not the main column");
-    };
     let UiNode::Scroll {
         id,
         children: scrolled,

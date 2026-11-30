@@ -21,6 +21,7 @@ struct FakeHost {
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     home_slot: Mutex<Option<Vec<Value>>>,
+    sessions_slot: Mutex<Option<Vec<Value>>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
 }
@@ -56,7 +57,12 @@ impl FakeHost {
                 { "session": { "state": "closed" } },
             ] })),
             (crate::shell::UI_SHELL, "render_slot") => {
-                let nodes = self.home_slot.lock().unwrap_or_else(|e| e.into_inner());
+                let slot = if input["slot"] == crate::shell::SLOT_SESSIONS {
+                    &self.sessions_slot
+                } else {
+                    &self.home_slot
+                };
+                let nodes = slot.lock().unwrap_or_else(|e| e.into_inner());
                 nodes
                     .as_ref()
                     .map(|nodes| json!({ "nodes": nodes }))

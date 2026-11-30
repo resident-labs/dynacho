@@ -10,6 +10,7 @@ pub(crate) const SHELL_ID: &str = "nacho.ui.shell";
 pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
 pub(crate) const SLOT_HOME: &str = "dyna_home_main";
 pub(crate) const SLOT_HOME_CARDS: &str = "dyna.home";
+pub(crate) const SLOT_SESSIONS: &str = "dyna.sessions";
 pub(crate) const VIEW_HOME: &str = "dyna.home";
 pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
 pub(crate) const VIEW_SESSION: &str = "dyna.session";
