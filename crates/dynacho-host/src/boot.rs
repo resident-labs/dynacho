@@ -21,6 +21,7 @@ use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
 use dyna_compute_hosts::ComputeHostsNativePlugin;
+use dyna_ui_plugin::DynaUiNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
@@ -214,6 +215,13 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaOpsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaUiNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

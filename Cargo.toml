@@ -11,6 +11,7 @@ members = [
     "crates/dyna-rooms-plugin",
     "crates/dyna-rooms-client",
     "crates/dyna-subscriptions-plugin",
+    "crates/dyna-ui-plugin",
     "crates/dyna-model-pool",
     "crates/dyna-compute-hosts",
     "crates/dyna-compute-hosts-contracts",

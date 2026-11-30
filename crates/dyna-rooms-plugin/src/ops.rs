@@ -17,6 +17,7 @@ use crate::link::{self, LinkMintRes, LinkRevokeRes};
 use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
 use crate::models::{FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SteerItem};
 use crate::resp;
+use crate::ui;
 use crate::store::{
     self, MAX_CAS_ATTEMPTS, NS_INDEX, NS_META, NS_SESS, NS_TREE, cas_exhausted, commit_batch,
     generate_id, get_meta, get_room_ids, get_sess, get_tree, is_cas_conflict, put_op, room_key,
@@ -234,6 +235,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
                     state.config.remote_runtime.as_deref(),
                 )
                 .await;
+                ui::emit_ui_updated(host, "room_created").await;
                 return Ok(res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -413,6 +415,7 @@ async fn start_session_inner<H: Host + ?Sized>(
                 if should_wake {
                     let _ = host.spawn_wake(req.room_id, res.session.id.clone());
                 }
+                ui::emit_ui_updated(host, "session_started").await;
                 return Ok(res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -738,6 +741,7 @@ async fn close_session_inner<H: Host + ?Sized>(
                 if !paused {
                     dispatch_wakes(host, &req.room_id, to_wake, to_steer);
                 }
+                ui::emit_ui_updated(host, "session_closed").await;
                 return Ok(res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -977,6 +981,7 @@ async fn move_session_inner<H: Host + ?Sized>(
                     }
                     resp::hold_child(host, &res.parent, &res.session_id, &name).await?;
                 }
+                ui::emit_ui_updated(host, "session_moved").await;
                 return Ok(res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -1059,6 +1064,7 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
                 if !outcome.paused {
                     dispatch_wakes(host, &input.room_id, outcome.to_wake, outcome.to_steer);
                 }
+                ui::emit_ui_updated(host, "post_created").await;
                 return Ok(outcome.res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -1370,7 +1376,10 @@ pub(crate) async fn set_paused<H: Host + ?Sized>(
             Some(meta_v.version),
         )?];
         match commit_batch(host, ops).await {
-            Ok(_) => return Ok(meta_v.value),
+            Ok(_) => {
+                ui::emit_ui_updated(host, "room_paused").await;
+                return Ok(meta_v.value);
+            }
             Err(err) if is_cas_conflict(&err) => continue,
             Err(err) => return Err(err),
         }

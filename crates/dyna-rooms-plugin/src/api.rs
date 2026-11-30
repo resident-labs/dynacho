@@ -14,6 +14,7 @@ use crate::ops::{
 };
 use crate::store;
 use crate::tools::{self, ToolTarget};
+use crate::ui;
 use crate::wake;
 
 pub(crate) struct RoomsState {
@@ -94,6 +95,10 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "customize_box" => {
             check_caller(meta.caller, "customize_box")?;
             encode(&ops::customize_box(host, decode(input)?).await?)
+        }
+        "render_ui" => {
+            check_caller(meta.caller, "render_ui")?;
+            encode(&ui::render_ui(host, decode(input)?).await?)
         }
         _ => Err(HostError::new(
             "unknown_method",
@@ -211,6 +216,7 @@ pub fn caller_policy() -> CallerPolicy {
         )
         .allow("execute_approved", &["dyna.ops"])
         .allow("customize_box", &["dyna.runtime-podman", ID])
+        .allow("render_ui", &["nacho.ui-registry", ID])
         .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],
