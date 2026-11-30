@@ -1,6 +1,6 @@
 use nacho_contracts::services;
 
-pub(crate) const ID: &str = "nacho.runtime.podman";
+pub(crate) const ID: &str = "dyna.runtime-podman";
 pub(crate) const VERSION: &str = "0.1.0";
 pub(crate) const SERVICE: &str = "service.runtime.podman";
 pub(crate) const RUNTIME_ID: &str = "podman";
