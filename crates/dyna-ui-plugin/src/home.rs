@@ -1,4 +1,4 @@
-use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
 use serde_json::json;
 
 use crate::host::{Host, HostError};
@@ -12,13 +12,23 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         let count = rooms::open_session_count(host, &room.id).await?;
         children.push(room_row(&room, count));
     }
-    let root = UiNode::Column {
-        gap: 8,
+    let root = UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(16),
+            padding_x: Some(24),
+            padding_y: Some(20),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
         children: vec![
-            UiNode::Text {
-                value: "Home".to_owned(),
-                tone: UiTone::Default,
-                bold: true,
+            UiNode::Row {
+                gap: 8,
+                children: vec![UiNode::Text {
+                    value: "Home".to_owned(),
+                    tone: UiTone::Default,
+                    bold: true,
+                }],
             },
             UiNode::Column { gap: 4, children },
         ],

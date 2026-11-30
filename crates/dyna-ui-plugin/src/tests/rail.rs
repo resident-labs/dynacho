@@ -1,6 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::{ButtonVariant, UiNode, UiSurface};
+use nacho_contracts::ui::{ButtonVariant, UiNode, UiSurface, WindowRegion};
 
 fn render(host: &FakeHost, slot: &str) -> UiSurface {
     let meta = CallMeta {
@@ -36,7 +36,15 @@ fn rail_starts_with_window_controls_and_has_a_tile_per_room() {
     let UiNode::Box { children, .. } = &surface.root else {
         panic!("rail root is not a box");
     };
-    assert!(matches!(children[0], UiNode::WindowControls));
+    let UiNode::Box {
+        style,
+        children: bar,
+    } = &children[0]
+    else {
+        panic!("rail starts with a window bar");
+    };
+    assert_eq!(style.window_region, WindowRegion::Drag);
+    assert!(matches!(bar[0], UiNode::WindowControls));
     let rendered = serde_json::to_string(&surface).unwrap();
     assert_eq!(rendered.matches("ui.select_room").count(), 2);
     assert!(rendered.contains("ui.select_home"));

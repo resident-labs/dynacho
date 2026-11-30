@@ -1,5 +1,6 @@
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, UiActionTarget, UiNode, UiSurface,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, UiActionTarget, UiNode,
+    UiSurface, WindowRegion,
 };
 use serde_json::{Value, json};
 
@@ -34,7 +35,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         ButtonVariant::Icon
     };
     let mut children = vec![
-        UiNode::WindowControls,
+        window_bar(),
         button(
             "dyna.ui.rail.home".to_owned(),
             "Home",
@@ -63,6 +64,20 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     ));
     let root = panel(children);
     Ok(shell::surface(RAIL_PROVIDER_ID, root))
+}
+
+fn window_bar() -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Horizontal,
+            height: Some(46),
+            padding_x: Some(1),
+            align: Some(Align::Center),
+            window_region: WindowRegion::Drag,
+            ..NodeStyle::default()
+        },
+        children: vec![UiNode::WindowControls],
+    }
 }
 
 fn panel(children: Vec<UiNode>) -> UiNode {
