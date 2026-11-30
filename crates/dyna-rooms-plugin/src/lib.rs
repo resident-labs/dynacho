@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
-#[allow(dead_code)]
+#[allow(dead_code, unused_imports)]
 mod chat;
 mod fold;
 mod host;
