@@ -13,6 +13,8 @@ use crate::shell::{
 };
 use crate::store;
 
+const RAIL_WIDTH: u16 = 56;
+
 enum Face {
     Icon(&'static str),
     Text(String),
@@ -70,13 +72,12 @@ fn window_bar() -> UiNode {
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
+            width: Some(RAIL_WIDTH),
             height: Some(46),
-            padding_x: Some(1),
-            align: Some(Align::Center),
             window_region: WindowRegion::Drag,
             ..NodeStyle::default()
         },
-        children: vec![UiNode::WindowControls],
+        children: Vec::new(),
     }
 }
 
@@ -85,7 +86,7 @@ fn panel(children: Vec<UiNode>) -> UiNode {
         style: NodeStyle {
             axis: Axis::Vertical,
             gap: Some(8),
-            width: Some(56),
+            width: Some(RAIL_WIDTH),
             padding_y: Some(10),
             full_height: true,
             align: Some(Align::Center),

@@ -30,22 +30,18 @@ fn last_view(host: &FakeHost) -> String {
 }
 
 #[test]
-fn rail_starts_with_window_controls_and_has_a_tile_per_room() {
+fn rail_starts_with_a_drag_bar_and_has_a_tile_per_room() {
     let host = FakeHost::default();
     let surface = render(&host, "left_rail");
     let UiNode::Box { children, .. } = &surface.root else {
         panic!("rail root is not a box");
     };
-    let UiNode::Box {
-        style,
-        children: bar,
-    } = &children[0]
-    else {
+    let UiNode::Box { style, .. } = &children[0] else {
         panic!("rail starts with a window bar");
     };
     assert_eq!(style.window_region, WindowRegion::Drag);
-    assert!(matches!(bar[0], UiNode::WindowControls));
     let rendered = serde_json::to_string(&surface).unwrap();
+    assert!(!rendered.contains("window_controls"));
     assert_eq!(rendered.matches("ui.select_room").count(), 2);
     assert!(rendered.contains("ui.select_home"));
     assert!(rendered.contains("\"DY\""));
