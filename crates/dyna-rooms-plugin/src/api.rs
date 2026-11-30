@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::link::{self, LinkEnvelope};
-use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
+use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
     self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
@@ -84,6 +84,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_link(state, host, meta.caller, meta.method, input).await
         }
         "post_notice" => dispatch_notice(state, host, meta.caller, input).await,
+        "execute_approved" => dispatch_execute_approved(state, host, meta.caller, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
@@ -178,6 +179,7 @@ const SATELLITE_CALLERS: &[&str] = &[
     "dyna.context",
     "dyna.goals",
     "dyna.github",
+    "dyna.ops",
     "dyna.owner",
     "dyna.ui",
     ID,
@@ -187,7 +189,8 @@ fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("link_tool", &[link::PLUGIN_ID])
         .allow("link_pre_model", &[link::PLUGIN_ID])
-        .allow("post_notice", &["dyna.checkins", "dyna.github"])
+        .allow("post_notice", &["dyna.checkins", "dyna.github", "dyna.ops"])
+        .allow("execute_approved", &["dyna.ops"])
         .allow("invoke_tool", &["nacho.tools-core", "nacho.durable-loop"])
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],
@@ -271,6 +274,16 @@ async fn dispatch_notice<H: Host + ?Sized>(
     encode(&ops::post_notice(state, host, decode(input)?).await?)
 }
 
+async fn dispatch_execute_approved<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Option<&str>,
+    input: Value,
+) -> Result<Value, HostError> {
+    check_caller(caller, "execute_approved")?;
+    ops::execute_approved(state, host, decode(input)?).await
+}
+
 async fn dispatch_satellite<H: Host + ?Sized>(
     host: &H,
     caller: Option<&str>,
@@ -302,33 +315,39 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
     action: &str,
     room_id: &str,
     actor: &Principal,
-    details: Value,
+    args: Value,
 ) -> Result<(), HostError> {
     let payload = json!({
-        "action": action,
+        "kind": action,
         "room_id": room_id,
         "actor": actor,
-        "details": details,
-        "approved": false
+        "args": args,
+        "summary": format!("{action} in {room_id}"),
+        "execute_service": SERVICE
     });
-    let response = host
-        .emit_intercept(TOPIC_APPROVAL_CHECK, payload)
-        .await
-        .ok()
-        .flatten();
-    if let Some(value) = response {
-        if value.get("approved").and_then(Value::as_bool) == Some(true) {
-            return Ok(());
-        }
-        if let Some(op_id) = value.get("pending_op_id").and_then(Value::as_str) {
-            return Err(HostError::new(
+    let Ok(value) = host.call(OPS_SERVICE, "op_submit", payload).await else {
+        return Err(HostError::new(
+            "approval_required",
+            format!("action '{action}' requires approval"),
+        ));
+    };
+    let op = value.get("operation");
+    let state = op.and_then(|o| o.get("state")).and_then(Value::as_str);
+    match state {
+        Some("done") => Ok(()),
+        Some("pending") => {
+            let op_id = op
+                .and_then(|o| o.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            Err(HostError::new(
                 "approval_pending",
                 format!("approval pending: {op_id}"),
-            ));
+            ))
         }
+        _ => Err(HostError::new(
+            "approval_required",
+            format!("action '{action}' requires approval"),
+        )),
     }
-    Err(HostError::new(
-        "approval_required",
-        format!("action '{action}' requires approval"),
-    ))
 }

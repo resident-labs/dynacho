@@ -6,7 +6,8 @@ pub const SERVICE: &str = "service.dyna_rooms";
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 1] = [services::STORAGE];
 
-pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
+pub const OPS_SERVICE: &str = "service.dyna_ops";
+pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
 pub const TOPIC_ROOMS_TICK: &str = "dyna.rooms.tick";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;

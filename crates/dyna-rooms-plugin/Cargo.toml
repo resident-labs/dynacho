@@ -18,6 +18,7 @@ tokio = { workspace = true }
 dyna-checkins-plugin = { path = "../dyna-checkins-plugin", features = ["native"] }
 dyna-goals-plugin = { path = "../dyna-goals-plugin", features = ["native"] }
 dyna-link-plugin = { path = "../dyna-link-plugin" }
+dyna-ops-plugin = { path = "../dyna-ops-plugin", features = ["native"] }
 dyna-responsibilities-plugin = { path = "../dyna-responsibilities-plugin", features = ["native"] }
 dyna-rooms-client = { path = "../dyna-rooms-client", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }
