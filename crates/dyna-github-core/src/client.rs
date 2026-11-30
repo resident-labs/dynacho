@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -138,21 +138,71 @@ impl ClientState {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct SharedClientState(Arc<Mutex<ClientState>>);
+
+impl SharedClientState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ClientState> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+
+    pub fn viewer(&self) -> String {
+        self.lock().viewer.clone()
+    }
+
+    pub fn clear_viewer(&self) {
+        self.lock().viewer.clear();
+    }
+
+    pub fn low(&self, now_ms: i64) -> (i64, bool) {
+        let state = self.lock();
+        let mut reset_ms = 0i64;
+        let mut is_low = false;
+        for quota in [&state.rest, &state.graphql] {
+            if !quota.low_at(now_ms) {
+                continue;
+            }
+            is_low = true;
+            reset_ms = reset_ms.max(quota.reset_ms).max(quota.until_ms);
+        }
+        (reset_ms, is_low)
+    }
+
+    pub fn forget_repo(&self, repo: &str) {
+        let prefix = format!("{repo} ");
+        self.lock()
+            .resting
+            .retain(|key, _| !key.starts_with(&prefix));
+    }
+}
+
 pub struct GitHubClient<T: HttpTransport> {
     token: String,
     account_label: String,
     transport: T,
-    state: Mutex<ClientState>,
+    state: SharedClientState,
 }
 
 impl<T: HttpTransport> GitHubClient<T> {
     pub fn new(token: impl Into<String>, transport: T) -> Self {
+        Self::with_state(token, transport, SharedClientState::new())
+    }
+
+    pub fn with_state(token: impl Into<String>, transport: T, state: SharedClientState) -> Self {
         Self {
             token: token.into(),
             account_label: String::new(),
             transport,
-            state: Mutex::new(ClientState::default()),
+            state,
         }
+    }
+
+    pub fn state(&self) -> &SharedClientState {
+        &self.state
     }
 
     pub fn with_account_label(mut self, label: impl Into<String>) -> Self {
@@ -169,28 +219,15 @@ impl<T: HttpTransport> GitHubClient<T> {
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, ClientState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.state.lock()
     }
 
     pub fn viewer(&self) -> String {
-        self.lock_state().viewer.clone()
+        self.state.viewer()
     }
 
     pub fn low(&self) -> (i64, bool) {
-        let now_ms = self.transport.now_ms();
-        let state = self.lock_state();
-        let mut reset_ms = 0i64;
-        let mut is_low = false;
-        for quota in [&state.rest, &state.graphql] {
-            if !quota.low_at(now_ms) {
-                continue;
-            }
-            is_low = true;
-            reset_ms = reset_ms.max(quota.reset_ms).max(quota.until_ms);
-        }
-        (reset_ms, is_low)
+        self.state.low(self.transport.now_ms())
     }
 
     pub fn note_rest_quota(&self, limit: i64, remaining: i64, reset_ms: i64) {
@@ -198,10 +235,7 @@ impl<T: HttpTransport> GitHubClient<T> {
     }
 
     pub fn forget_repo(&self, repo: &str) {
-        let prefix = format!("{repo} ");
-        self.lock_state()
-            .resting
-            .retain(|key, _| !key.starts_with(&prefix));
+        self.state.forget_repo(repo);
     }
 
     fn note_interval(&self, headers: &BTreeMap<String, String>, key: String) {

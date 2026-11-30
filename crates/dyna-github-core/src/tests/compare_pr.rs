@@ -73,7 +73,8 @@ fn said(actor: &str, text: &str) -> GitHubItem {
 
 #[test]
 fn test_compare_finds_each_change() {
-    let cases: [(&str, fn(&mut Observed), Vec<PrChangeKind>); 9] = [
+    type PrChangeCase = (&'static str, fn(&mut Observed), Vec<PrChangeKind>);
+    let cases: [PrChangeCase; 9] = [
         ("nothing", |_| {}, vec![]),
         ("ci failed", |o| o.ci = PrCI::Failure, vec![PrChangeKind::CiFailed]),
         ("ci passed", |o| o.ci = PrCI::Success, vec![PrChangeKind::CiPassed]),

@@ -209,7 +209,8 @@ fn test_news_carries_waiting_metadata_and_spends_no_window() {
         },
         ..TrackedPr::default()
     };
-    let cases: [(Vec<GitHubItem>, fn(&mut Observed)); 5] = [
+    type WaitingCase = (Vec<GitHubItem>, fn(&mut Observed));
+    let cases: [WaitingCase; 5] = [
         (vec![], |o| o.ci = PrCI::Failure),
         (vec![], |o| o.review = PrReview::Approved),
         (vec![said("x", "hi")], |_| {}),

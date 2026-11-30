@@ -20,7 +20,10 @@ pub use ci::{
     CiRule, GqlAuthor, GqlPull, GqlRollup, GqlSuites, agent_wrote, dispatched, login,
     summarize_ci, summarize_contexts, verdict_line,
 };
-pub use client::{BoxFuture, GitHubClient, HttpRequest, HttpResponse, HttpTransport, valid_repo};
+pub use client::{
+    BoxFuture, GitHubClient, HttpRequest, HttpResponse, HttpTransport, SharedClientState,
+    valid_repo,
+};
 pub use compare::{
     CompareContext, MAX_CHECKS, MAX_COMMENTS, Reading, compare_issue, compare_pr, needs_read,
     reopens, sift, within_gap,
@@ -33,7 +36,7 @@ pub use feeds::{
     parse_events, parse_issue_comments, parse_issues, parse_review_comments,
 };
 pub use outside::{OutsideOrigin, wrap_outside};
-pub use poller::{PollStore, Poller, RepoFeedsMap};
+pub use poller::{PollStore, Poller, RepoFeedsMap, SharedPollerState};
 pub use render::{
     render_ci_finished, render_git_main_ci_finished, render_git_main_updated, render_github_item,
     render_issue_changed, render_issue_closed, render_pr_changed, render_pr_closed,

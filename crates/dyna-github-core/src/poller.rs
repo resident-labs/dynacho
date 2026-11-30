@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::client::{BoxFuture, GitHubClient, HttpTransport};
 use crate::compare::{CompareContext, compare_issue, compare_pr, needs_read, reopens};
@@ -45,10 +45,23 @@ pub trait PollStore: Send + Sync {
     ) -> BoxFuture<'a, Result<(), GitHubError>>;
 }
 
+#[derive(Clone, Default)]
+pub struct SharedPollerState(Arc<Mutex<PollerState>>);
+
+impl SharedPollerState {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, PollerState> {
+        self.0.lock().unwrap_or_else(|poison| poison.into_inner())
+    }
+}
+
 pub struct Poller<S: PollStore, T: HttpTransport> {
     store: S,
     github: GitHubClient<T>,
-    state: Mutex<PollerState>,
+    state: SharedPollerState,
 }
 
 #[derive(Default)]
@@ -67,10 +80,14 @@ struct RepoPollInput<'a> {
 
 impl<S: PollStore, T: HttpTransport> Poller<S, T> {
     pub fn new(store: S, github: GitHubClient<T>) -> Self {
+        Self::with_state(store, github, SharedPollerState::new())
+    }
+
+    pub fn with_state(store: S, github: GitHubClient<T>, state: SharedPollerState) -> Self {
         Self {
             store,
             github,
-            state: Mutex::new(PollerState::default()),
+            state,
         }
     }
 
@@ -83,9 +100,7 @@ impl<S: PollStore, T: HttpTransport> Poller<S, T> {
     }
 
     fn lock_state(&self) -> std::sync::MutexGuard<'_, PollerState> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poison| poison.into_inner())
+        self.state.lock()
     }
 
     fn due(&self, repos: &BTreeSet<String>) -> Vec<String> {

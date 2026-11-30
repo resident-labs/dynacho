@@ -255,14 +255,17 @@ fn apply_pass_locked(s: &mut StoreState, pass: GitHubPass, now_ms: i64) {
             continue;
         }
         if let Some(repo_state) = s.repos.get_mut(&head.repo) {
+            let had_head = !repo_state.head.is_empty();
             repo_state.head = head.head.clone();
-            repo_state.unsettled.push(ListedHead {
-                sha: head.head.clone(),
-                seen_at_ms: now_ms,
-            });
-            if repo_state.unsettled.len() > HEADS_KEPT {
-                let drop_count = repo_state.unsettled.len() - HEADS_KEPT;
-                repo_state.unsettled.drain(0..drop_count);
+            if had_head {
+                repo_state.unsettled.push(ListedHead {
+                    sha: head.head.clone(),
+                    seen_at_ms: now_ms,
+                });
+                if repo_state.unsettled.len() > HEADS_KEPT {
+                    let drop_count = repo_state.unsettled.len() - HEADS_KEPT;
+                    repo_state.unsettled.drain(0..drop_count);
+                }
             }
         }
     }
@@ -310,7 +313,7 @@ fn apply_tracked_updates(s: &mut StoreState, pass: &GitHubPass) {
 
 fn apply_room_pr_passes(s: &mut StoreState, pass: &GitHubPass, now_ms: i64) {
     for room_pass in &pass.room_prs {
-        if !reg_valid(s, &pass, &room_pass.repo) {
+        if !reg_valid(s, pass, &room_pass.repo) {
             continue;
         }
         if let Some(watches) = s.room_watches.get_mut(&room_pass.repo) {
