@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, RwLock};
 
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -298,6 +299,8 @@ pub enum StoreError {
 pub struct PoolStore {
     conn: Mutex<Connection>,
     published: RwLock<HashMap<String, AccountRecord>>,
+    db_path: Option<PathBuf>,
+    sidecars_tightened: AtomicBool,
 }
 
 impl PoolStore {
@@ -305,23 +308,35 @@ impl PoolStore {
         let path = path.as_ref();
         prepare_private_file(path)?;
         let conn = Connection::open(path).map_err(sqlite_err)?;
-        let store = Self::from_connection(conn)?;
+        let store = Self::from_connection(conn, Some(path.to_path_buf()))?;
         tighten_wal_sidecars(path)?;
         Ok(store)
     }
 
     pub fn in_memory() -> Result<Self, StoreError> {
         let conn = Connection::open_in_memory().map_err(sqlite_err)?;
-        Self::from_connection(conn)
+        Self::from_connection(conn, None)
     }
 
-    fn from_connection(conn: Connection) -> Result<Self, StoreError> {
+    fn from_connection(conn: Connection, db_path: Option<PathBuf>) -> Result<Self, StoreError> {
         conn.execute_batch(SCHEMA_SQL).map_err(sqlite_err)?;
         let loaded = load_all_accounts(&conn)?;
         Ok(Self {
             conn: Mutex::new(conn),
             published: RwLock::new(loaded),
+            db_path,
+            sidecars_tightened: AtomicBool::new(false),
         })
+    }
+
+    fn ensure_sidecars_private(&self) -> Result<(), StoreError> {
+        let Some(path) = self.db_path.as_deref() else {
+            return Ok(());
+        };
+        if !self.sidecars_tightened.swap(true, Ordering::AcqRel) {
+            tighten_wal_sidecars(path)?;
+        }
+        Ok(())
     }
 
     fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>, StoreError> {
@@ -329,6 +344,7 @@ impl PoolStore {
     }
 
     fn publish_record(&self, record: &AccountRecord) -> Result<(), StoreError> {
+        self.ensure_sidecars_private()?;
         let mut cache = self.published.write().map_err(|_| StoreError::LockPoisoned)?;
         cache.insert(record.id.clone(), record.clone());
         Ok(())
@@ -801,9 +817,10 @@ fn tighten_wal_sidecars(path: &Path) -> Result<(), StoreError> {
         use std::fs::Permissions;
         use std::os::unix::fs::PermissionsExt;
 
-        let base = path.as_os_str().to_string_lossy();
         for suffix in ["-wal", "-shm"] {
-            let sidecar = Path::new(&format!("{base}{suffix}")).to_path_buf();
+            let mut raw = path.as_os_str().to_os_string();
+            raw.push(suffix);
+            let sidecar = PathBuf::from(raw);
             if sidecar.exists() {
                 std::fs::set_permissions(&sidecar, Permissions::from_mode(0o600))
                     .map_err(|e| StoreError::Io(e.to_string()))?;

@@ -52,7 +52,10 @@ impl Default for CallerPolicy {
 impl CallerPolicy {
     pub fn check(&self, caller: Option<&str>, method: &str) -> Result<(), KernelError> {
         let Some(caller_id) = caller else {
-            return Ok(());
+            return Err(KernelError::plugin(
+                "forbidden",
+                format!("caller identity is required to invoke '{method}'"),
+            ));
         };
         let allowed = if method == "complete" {
             self.complete_callers.iter().any(|c| c == caller_id)
@@ -184,16 +187,6 @@ impl DynaModelPoolPlugin {
         Ok(())
     }
 
-    pub async fn invoke_service_from(
-        &self,
-        caller: &str,
-        service: &str,
-        method: &str,
-        input: Payload,
-    ) -> Result<Payload, KernelError> {
-        self.dispatch(Some(caller), service, method, input).await
-    }
-
     async fn dispatch(
         &self,
         caller: Option<&str>,
@@ -243,12 +236,17 @@ impl DynaModelPoolPlugin {
             session_id: req.stream_session_id.clone(),
         };
         let mut tried = HashSet::new();
+        let mut last_err: Option<VendorError> = None;
         loop {
-            let selection = self
-                .quota
-                .select_with_admission(&route, &tried)
-                .await
-                .map_err(quota_to_kernel_err)?;
+            let selection = match self.quota.select_with_admission(&route, &tried).await {
+                Ok(sel) => sel,
+                Err(quota_err) => {
+                    return match last_err {
+                        Some(err) => Err(vendor_to_kernel_err(err)),
+                        None => Err(quota_to_kernel_err(quota_err)),
+                    };
+                }
+            };
             let account = selection.account;
             match self
                 .complete_with_refresh(adapter, &account, req.clone())
@@ -266,10 +264,12 @@ impl DynaModelPoolPlugin {
                     return Ok(res);
                 }
                 Err(err) => {
-                    let retryable = self.handle_complete_error(adapter, &account, &route.model, &err)?;
+                    let retryable =
+                        self.handle_complete_error(adapter, &account, &route.model, &err)?;
                     if !retryable {
                         return Err(vendor_to_kernel_err(err));
                     }
+                    last_err = Some(err);
                     tried.insert(account.id);
                 }
             }
@@ -282,12 +282,31 @@ impl DynaModelPoolPlugin {
         account: &AccountRecord,
         req: CompleteReq,
     ) -> Result<CompleteRes, VendorError> {
-        match adapter.complete(account, req.clone()).await {
+        let now = now_unix_secs();
+        let active = if account.grant.expires_at
+            <= now.saturating_add(self.refresh.fresh_margin_secs())
+        {
+            self.refresh
+                .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
+                .await
+                .unwrap_or_else(|_| account.clone())
+        } else {
+            account.clone()
+        };
+        match adapter.complete(&active, req.clone()).await {
             Ok(res) => Ok(res),
-            Err(err) if matches!(adapter.classify_error(&err), ErrorClassification::Unauthorized) => {
+            Err(err)
+                if matches!(
+                    adapter.classify_error(&err),
+                    ErrorClassification::Unauthorized
+                ) =>
+            {
+                let mode = RefreshMode::ForceIfUnchanged {
+                    expected_updated_at: active.updated_at,
+                };
                 let refreshed = self
                     .refresh
-                    .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now_unix_secs())
+                    .refresh_account(&active.id, adapter, mode, now_unix_secs())
                     .await
                     .map_err(|_| err)?;
                 adapter.complete(&refreshed, req).await
@@ -305,10 +324,21 @@ impl DynaModelPoolPlugin {
     ) -> Result<bool, KernelError> {
         let now = now_unix_secs();
         match adapter.classify_error(err) {
-            ErrorClassification::QuotaRefusal { .. } => {
-                self.quota
-                    .record_quota_refusal(&account.id, account.registration_epoch, now)
-                    .map_err(quota_to_kernel_err)?;
+            ErrorClassification::QuotaRefusal {
+                retry_after,
+                model_scoped,
+            } => {
+                if !model_scoped {
+                    self.quota
+                        .record_quota_refusal(&account.id, account.registration_epoch, now)
+                        .map_err(quota_to_kernel_err)?;
+                }
+                if let Some(dur) = retry_after {
+                    let scope = if model_scoped { Some(model) } else { None };
+                    self.quota
+                        .record_cooldown(&account.id, scope, dur, "quota_refusal")
+                        .map_err(quota_to_kernel_err)?;
+                }
                 Ok(true)
             }
             ErrorClassification::Cooldown {
@@ -378,7 +408,8 @@ impl DynaModelPoolPlugin {
         self.store
             .delete_account(&req.account_id)
             .map_err(store_to_kernel_err)?;
-        let _ = self.quota.clear_cooldowns(&req.account_id);
+        let _ = self.quota.evict_account(&req.account_id);
+        let _ = self.refresh.evict_account(&req.account_id);
         Ok(Payload::empty())
     }
 
@@ -480,6 +511,16 @@ impl PluginInstance for DynaModelPoolPlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move { self.dispatch(None, service, method, input).await })
+    }
+
+    fn invoke_service_from<'a>(
+        &'a self,
+        caller: Option<&'a str>,
+        service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move { self.dispatch(caller, service, method, input).await })
     }
 }
 

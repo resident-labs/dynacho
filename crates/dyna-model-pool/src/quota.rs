@@ -324,6 +324,14 @@ impl QuotaRouter {
         Ok(())
     }
 
+    pub fn evict_account(&self, account_id: &str) -> Result<(), QuotaError> {
+        let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
+        state.readings.remove(account_id);
+        state.cooldowns.retain(|(id, _), _| id != account_id);
+        state.soft_pins.retain(|_, pinned| pinned != account_id);
+        Ok(())
+    }
+
     pub fn set_soft_pin(
         &self,
         session_id: impl Into<String>,
@@ -438,37 +446,33 @@ impl QuotaRouter {
         let mut views = Vec::with_capacity(accounts.len());
         let mut eligible = Vec::new();
         for acc in accounts {
-            if acc.state != AccountState::Active {
-                views.push(RoutingAccountView {
-                    account_id: acc.id,
-                    state: acc.state.as_str().to_owned(),
-                    rank: None,
-                    deadline: None,
-                    reason: acc.quarantine_reason,
-                });
-                continue;
+            if let Some(blocked) = blocked_snapshot_view(&acc, &state, model, now_ms) {
+                views.push(blocked);
+            } else {
+                eligible.push(acc);
             }
-            if let Some(reason) = cooldown_reason(&state, &acc.id, model, now_ms) {
-                views.push(RoutingAccountView {
-                    account_id: acc.id,
-                    state: "cooldown".to_owned(),
-                    rank: None,
-                    deadline: None,
-                    reason: Some(reason),
-                });
-                continue;
-            }
-            eligible.push(acc);
         }
         let ranked = rank_candidates(&eligible, &state, model, now_secs, RoutingPolicy::gates());
-        for (idx, (acc, rank)) in ranked.into_iter().enumerate() {
+        let mut next_rank = 1_usize;
+        for (acc, rank) in ranked {
+            if rank.health == QuotaHealth::Spent {
+                views.push(RoutingAccountView {
+                    account_id: acc.id,
+                    state: "spent".to_owned(),
+                    rank: None,
+                    deadline: rank.recovers_at,
+                    reason: Some("quota_spent".to_owned()),
+                });
+                continue;
+            }
             views.push(RoutingAccountView {
                 account_id: acc.id,
                 state: "eligible".to_owned(),
-                rank: Some(idx + 1),
+                rank: Some(next_rank),
                 deadline: rank.deadline,
                 reason: None,
             });
+            next_rank += 1;
         }
         views.sort_by(|a, b| match (a.rank, b.rank) {
             (Some(ra), Some(rb)) => ra.cmp(&rb),
@@ -519,6 +523,30 @@ impl QuotaRouter {
         }
         Ok(None)
     }
+}
+
+fn blocked_snapshot_view(
+    acc: &AccountRecord,
+    state: &QuotaState,
+    model: &str,
+    now_ms: i64,
+) -> Option<RoutingAccountView> {
+    if acc.state != AccountState::Active {
+        return Some(RoutingAccountView {
+            account_id: acc.id.clone(),
+            state: acc.state.as_str().to_owned(),
+            rank: None,
+            deadline: None,
+            reason: acc.quarantine_reason.clone(),
+        });
+    }
+    cooldown_reason(state, &acc.id, model, now_ms).map(|reason| RoutingAccountView {
+        account_id: acc.id.clone(),
+        state: "cooldown".to_owned(),
+        rank: None,
+        deadline: None,
+        reason: Some(reason),
+    })
 }
 
 fn filter_candidates(

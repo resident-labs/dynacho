@@ -38,6 +38,7 @@ pub enum RefreshMode {
     Scheduled,
     OnDemand,
     Force,
+    ForceIfUnchanged { expected_updated_at: i64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,7 +81,7 @@ pub struct RefreshManager {
     account_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     backoff: StdMutex<HashMap<String, BackoffState>>,
     draining: AtomicBool,
-    in_flight_scheduled: AtomicUsize,
+    in_flight: AtomicUsize,
     idle_notify: Notify,
 }
 
@@ -92,17 +93,21 @@ impl RefreshManager {
             account_locks: StdMutex::new(HashMap::new()),
             backoff: StdMutex::new(HashMap::new()),
             draining: AtomicBool::new(false),
-            in_flight_scheduled: AtomicUsize::new(0),
+            in_flight: AtomicUsize::new(0),
             idle_notify: Notify::new(),
         }
     }
 
-    pub fn is_draining(&self) -> bool {
-        self.draining.load(Ordering::Acquire)
+    pub fn fresh_margin_secs(&self) -> i64 {
+        self.config.fresh_margin_secs
     }
 
-    pub fn in_flight_scheduled(&self) -> usize {
-        self.in_flight_scheduled.load(Ordering::Acquire)
+    pub fn is_draining(&self) -> bool {
+        self.draining.load(Ordering::SeqCst)
+    }
+
+    pub fn in_flight_refreshes(&self) -> usize {
+        self.in_flight.load(Ordering::SeqCst)
     }
 
     pub fn backoff_state(&self, account_id: &str) -> Result<Option<BackoffState>, RefreshError> {
@@ -116,14 +121,24 @@ impl RefreshManager {
         Ok(())
     }
 
+    pub fn evict_account(&self, account_id: &str) -> Result<(), RefreshError> {
+        self.reset_backoff(account_id)?;
+        let mut locks = self
+            .account_locks
+            .lock()
+            .map_err(|_| RefreshError::LockPoisoned)?;
+        locks.remove(account_id);
+        Ok(())
+    }
+
     pub async fn begin_shutdown_drain(&self, timeout: Duration) -> bool {
-        self.draining.store(true, Ordering::Release);
+        self.draining.store(true, Ordering::SeqCst);
         let wait = async {
             loop {
                 let notified = self.idle_notify.notified();
                 tokio::pin!(notified);
                 notified.as_mut().enable();
-                if self.in_flight_scheduled.load(Ordering::Acquire) == 0 {
+                if self.in_flight.load(Ordering::SeqCst) == 0 {
                     return;
                 }
                 notified.await;
@@ -139,11 +154,7 @@ impl RefreshManager {
         mode: RefreshMode,
         now: i64,
     ) -> Result<AccountRecord, RefreshError> {
-        let _drain_guard = if mode == RefreshMode::Scheduled {
-            Some(self.admit_scheduled()?)
-        } else {
-            None
-        };
+        let _drain_guard = self.admit_refresh(mode)?;
         let lock = self.account_lock(account_id)?;
         let _guard = lock.lock().await;
         self.execute_locked_refresh(account_id, adapter, mode, now)
@@ -164,9 +175,7 @@ impl RefreshManager {
         if account.state != AccountState::Active {
             return Err(RefreshError::AccountNotActive(account_id.to_owned()));
         }
-        if mode != RefreshMode::Force
-            && account.grant.expires_at > now.saturating_add(self.config.fresh_margin_secs)
-        {
+        if should_skip_refresh(&account, mode, now, self.config.fresh_margin_secs) {
             return Ok(account);
         }
         if mode == RefreshMode::Scheduled {
@@ -174,7 +183,12 @@ impl RefreshManager {
         }
         match adapter.refresh(&account).await {
             Ok(outcome) => {
-                let saved = self.persist_outcome(&account, outcome.grant, outcome.vendor_meta_json, now)?;
+                let saved = self.persist_outcome(
+                    &account,
+                    outcome.grant,
+                    outcome.vendor_meta_json,
+                    now,
+                )?;
                 self.reset_backoff(account_id)?;
                 Ok(saved)
             }
@@ -197,7 +211,9 @@ impl RefreshManager {
         ) {
             Ok(record) => record,
             Err(err) => {
-                let _ = self.record_backoff(&account.id, now);
+                if !matches!(err, StoreError::EpochMismatch { .. }) {
+                    let _ = self.record_backoff(&account.id, now);
+                }
                 return Err(RefreshError::PersistFailed(err));
             }
         };
@@ -245,13 +261,13 @@ impl RefreshManager {
         Err(RefreshError::Vendor(err))
     }
 
-    fn admit_scheduled(&self) -> Result<ScheduledDrainGuard<'_>, RefreshError> {
-        if self.draining.load(Ordering::Acquire) {
+    fn admit_refresh(&self, mode: RefreshMode) -> Result<InFlightDrainGuard<'_>, RefreshError> {
+        if mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
             return Err(RefreshError::ShuttingDown);
         }
-        self.in_flight_scheduled.fetch_add(1, Ordering::AcqRel);
-        let guard = ScheduledDrainGuard { manager: self };
-        if self.draining.load(Ordering::Acquire) {
+        self.in_flight.fetch_add(1, Ordering::SeqCst);
+        let guard = InFlightDrainGuard { manager: self };
+        if mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
             drop(guard);
             return Err(RefreshError::ShuttingDown);
         }
@@ -301,18 +317,30 @@ impl RefreshManager {
     }
 }
 
-struct ScheduledDrainGuard<'a> {
+fn should_skip_refresh(
+    account: &AccountRecord,
+    mode: RefreshMode,
+    now: i64,
+    fresh_margin_secs: i64,
+) -> bool {
+    match mode {
+        RefreshMode::Force => false,
+        RefreshMode::ForceIfUnchanged { expected_updated_at } => {
+            account.updated_at != expected_updated_at
+        }
+        RefreshMode::Scheduled | RefreshMode::OnDemand => {
+            account.grant.expires_at > now.saturating_add(fresh_margin_secs)
+        }
+    }
+}
+
+struct InFlightDrainGuard<'a> {
     manager: &'a RefreshManager,
 }
 
-impl Drop for ScheduledDrainGuard<'_> {
+impl Drop for InFlightDrainGuard<'_> {
     fn drop(&mut self) {
-        if self
-            .manager
-            .in_flight_scheduled
-            .fetch_sub(1, Ordering::AcqRel)
-            == 1
-        {
+        if self.manager.in_flight.fetch_sub(1, Ordering::SeqCst) == 1 {
             self.manager.idle_notify.notify_waiters();
         }
     }

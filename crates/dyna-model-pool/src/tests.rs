@@ -685,45 +685,32 @@ async fn plugin_caller_gate_enforces_complete_caller_and_binds_affinity() {
     )));
     let plugin = DynaModelPoolPlugin::with_parts(
         Arc::clone(&store),
-        Arc::new(RefreshManager::new(
-            Arc::clone(&store),
-            RefreshConfig::default(),
-        )),
-        Arc::new(QuotaRouter::new(
-            Arc::clone(&store),
-            AdmissionConfig::default(),
-        )),
+        Arc::new(RefreshManager::new(Arc::clone(&store), RefreshConfig::default())),
+        Arc::new(QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default())),
         registry,
     );
-    let req = sample_complete_req(Some("sess-42"));
+    let payload = Payload::json(&sample_complete_req(Some("sess-42"))).unwrap();
+
+    let denied_none = plugin
+        .invoke_service(SERVICE_NAME, "complete", payload.clone())
+        .await
+        .unwrap_err();
+    assert!(matches!(denied_none, KernelError::Plugin { code, .. } if code == "forbidden"));
 
     let denied = plugin
-        .invoke_service_from(
-            "untrusted.plugin",
-            SERVICE_NAME,
-            "complete",
-            Payload::json(&req).unwrap(),
-        )
+        .invoke_service_from(Some("untrusted.plugin"), SERVICE_NAME, "complete", payload.clone())
         .await
         .unwrap_err();
     assert!(matches!(denied, KernelError::Plugin { code, .. } if code == "forbidden"));
 
     let ok_payload = plugin
-        .invoke_service_from(
-            ALLOWED_COMPLETE_CALLER,
-            SERVICE_NAME,
-            "complete",
-            Payload::json(&req).unwrap(),
-        )
+        .invoke_service_from(Some(ALLOWED_COMPLETE_CALLER), SERVICE_NAME, "complete", payload)
         .await
         .unwrap();
     let res: CompleteRes = ok_payload.parse_json().unwrap();
     assert_eq!(res.content, "ok-from-acc-1");
     assert_eq!(
-        store
-            .get_session_affinity("sess-42", Vendor::Claude)
-            .unwrap()
-            .as_deref(),
+        store.get_session_affinity("sess-42", Vendor::Claude).unwrap().as_deref(),
         Some("acc-1")
     );
 }
@@ -744,7 +731,12 @@ async fn secrets_never_appear_in_debug_or_service_list_output() {
     assert!(!debug_text.contains("refresh-acc-sec-v1"));
 
     let list_payload = plugin
-        .invoke_service(SERVICE_NAME, "list_accounts", Payload::empty())
+        .invoke_service_from(
+            Some("nacho.host"),
+            SERVICE_NAME,
+            "list_accounts",
+            Payload::empty(),
+        )
         .await
         .unwrap();
     let list_json = String::from_utf8(list_payload.body.clone()).unwrap();
@@ -752,4 +744,51 @@ async fn secrets_never_appear_in_debug_or_service_list_output() {
     assert!(!list_json.contains("refresh-acc-sec-v1"));
     let summaries: Vec<AccountSummary> = list_payload.parse_json().unwrap();
     assert_eq!(summaries.len(), 1);
+}
+
+#[tokio::test]
+async fn force_if_unchanged_refreshes_non_expired_and_deduplicates() {
+    let store = Arc::new(PoolStore::in_memory().unwrap());
+    stage_and_activate(&store, "acc-401", Vendor::Claude, "u@example.com", 9_000);
+    let initial = store.get_account("acc-401").unwrap().unwrap();
+    let manager = RefreshManager::new(Arc::clone(&store), RefreshConfig::default());
+    let adapter = MockAdapter::rotating(Vendor::Claude, "a-new", "r-new", 12_000);
+
+    let mode = RefreshMode::ForceIfUnchanged {
+        expected_updated_at: initial.updated_at,
+    };
+    let refreshed = manager
+        .refresh_account("acc-401", &adapter, mode, 2_000)
+        .await
+        .unwrap();
+    assert_eq!(refreshed.grant.access_token.expose(), "a-new");
+    assert_eq!(adapter.refresh_calls.load(Ordering::SeqCst), 1);
+
+    let deduped = manager
+        .refresh_account("acc-401", &adapter, mode, 2_000)
+        .await
+        .unwrap();
+    assert_eq!(deduped.grant.access_token.expose(), "a-new");
+    assert_eq!(adapter.refresh_calls.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn routing_snapshot_marks_spent_accounts_as_spent() {
+    let store = Arc::new(PoolStore::in_memory().unwrap());
+    stage_and_activate(&store, "acc-ok", Vendor::Claude, "ok@example.com", 9_000);
+    stage_and_activate(&store, "acc-spent", Vendor::Claude, "s@example.com", 9_000);
+    let router = QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default());
+    router
+        .publish_reading("acc-spent", 1, weekly_reading(2_000, 100.0, 9_000))
+        .unwrap();
+
+    let views = router
+        .routing_snapshot(Vendor::Claude, "claude-sonnet-4", 2_100)
+        .unwrap();
+    let spent = views.iter().find(|v| v.account_id == "acc-spent").unwrap();
+    assert_eq!(spent.state, "spent");
+    assert_eq!(spent.rank, None);
+    let ok = views.iter().find(|v| v.account_id == "acc-ok").unwrap();
+    assert_eq!(ok.state, "eligible");
+    assert_eq!(ok.rank, Some(1));
 }
