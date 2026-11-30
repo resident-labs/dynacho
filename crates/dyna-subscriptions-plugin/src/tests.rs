@@ -109,6 +109,32 @@ impl MockHost {
     }
 }
 
+impl MockHost {
+    fn list_sessions(&self, input: &Value) -> Value {
+        let room_id = input["room_id"].as_str().unwrap_or("");
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .cloned()
+            .unwrap_or_default();
+        json!({ "room_id": room_id, "sessions": sessions })
+    }
+
+    fn get_room(&self, input: &Value) -> Value {
+        let room_id = input["room_id"].as_str().unwrap_or("");
+        let paused = self
+            .paused_rooms
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .copied()
+            .unwrap_or(false);
+        json!({ "id": room_id, "paused": paused })
+    }
+}
+
 impl Host for MockHost {
     fn call<'a>(
         &'a self,
@@ -121,28 +147,8 @@ impl Host for MockHost {
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            (ROOMS_SERVICE, "list_sessions") => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .get(room_id)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok(json!({ "room_id": room_id, "sessions": sessions }))
-            }
-            (ROOMS_SERVICE, "get_room") => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let paused = self
-                    .paused_rooms
-                    .lock()
-                    .unwrap()
-                    .get(room_id)
-                    .copied()
-                    .unwrap_or(false);
-                Ok(json!({ "id": room_id, "paused": paused }))
-            }
+            (ROOMS_SERVICE, "list_sessions") => Ok(self.list_sessions(&input)),
+            (ROOMS_SERVICE, "get_room") => Ok(self.get_room(&input)),
             (ROOMS_SERVICE, "post_notice") => {
                 let room_id = input["room_id"].as_str().unwrap_or("").to_owned();
                 let target = input["target_session_id"].as_str().map(str::to_owned);
