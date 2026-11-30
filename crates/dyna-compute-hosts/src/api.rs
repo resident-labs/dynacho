@@ -15,10 +15,33 @@ use crate::manifest::{
     AGENTS_OVERRIDES_KEY, HOSTS_KEY, ID, LOCAL, NAMESPACE, RESERVATIONS_KEY,
 };
 use crate::store;
+use crate::ui;
 
 const DEFAULT_TTL_SECS: u64 = 300;
+const CHANGING_METHODS: [&str; 6] = [
+    "register",
+    "unregister",
+    "set_agents",
+    "reserve",
+    "renew",
+    "release",
+];
 
 pub(crate) async fn dispatch<H: Host>(
+    host: &H,
+    gate: &Gate,
+    service: &str,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    let output = route(host, gate, service, method, input).await;
+    if output.is_ok() && CHANGING_METHODS.contains(&method) {
+        ui::emit_updated(host).await;
+    }
+    output
+}
+
+async fn route<H: Host>(
     host: &H,
     gate: &Gate,
     service: &str,
@@ -38,6 +61,7 @@ pub(crate) async fn dispatch<H: Host>(
         "release" => release(host, gate, decode(input)?).await,
         "list_reservations" => list_reservations(host).await,
         "exec" => exec(host, decode(input)?).await,
+        "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
         _ => Err(unknown(dyna_compute_hosts_contracts::COMPUTE_HOSTS, method)),
     }
 }
@@ -88,7 +112,7 @@ async fn unregister<H: Host>(
 }
 
 async fn list<H: Host>(host: &H) -> Result<Value, HostError> {
-    let reservations = prune_expired(load_reservations(host).await?, host.now_secs());
+    let reservations = live_reservations(host).await?;
     let hosts = effective_hosts(host, &reservations).await?;
     encode(&ListComputeHostsRes { hosts })
 }
@@ -203,10 +227,17 @@ async fn release<H: Host>(
     Ok(Value::Null)
 }
 
+pub(crate) async fn live_reservations<H: Host>(
+    host: &H,
+) -> Result<BTreeMap<String, HostReservation>, HostError> {
+    Ok(prune_expired(
+        load_reservations(host).await?,
+        host.now_secs(),
+    ))
+}
+
 async fn list_reservations<H: Host>(host: &H) -> Result<Value, HostError> {
-    let reservations = prune_expired(load_reservations(host).await?, host.now_secs())
-        .into_values()
-        .collect();
+    let reservations = live_reservations(host).await?.into_values().collect();
     encode(&ListReservationsRes { reservations })
 }
 
@@ -280,7 +311,7 @@ fn select_host(hosts: &[ComputeHost], request: &ReserveHostReq) -> Result<String
         .ok_or_else(|| HostError::new("no_eligible_host", "no compute host has enough capacity"))
 }
 
-async fn effective_hosts<H: Host>(
+pub(crate) async fn effective_hosts<H: Host>(
     host: &H,
     reservations: &BTreeMap<String, HostReservation>,
 ) -> Result<Vec<ComputeHost>, HostError> {
