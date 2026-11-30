@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::rooms::{self, RoomView};
-use crate::shell::{self, HOME_PROVIDER_ID};
+use crate::shell::{self, HOME_PROVIDER_ID, HOME_SLOT};
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let mut children = Vec::new();
@@ -12,6 +12,18 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         let count = rooms::open_session_count(host, &room.id).await?;
         children.push(room_row(&room, count));
     }
+    let mut sections = vec![
+        UiNode::Row {
+            gap: 8,
+            children: vec![UiNode::Text {
+                value: "Home".to_owned(),
+                tone: UiTone::Default,
+                bold: true,
+            }],
+        },
+        UiNode::Column { gap: 4, children },
+    ];
+    sections.extend(shell::slot_nodes(host, HOME_SLOT).await);
     let root = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,
@@ -21,17 +33,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             flex_grow: Some(1),
             ..NodeStyle::default()
         },
-        children: vec![
-            UiNode::Row {
-                gap: 8,
-                children: vec![UiNode::Text {
-                    value: "Home".to_owned(),
-                    tone: UiTone::Default,
-                    bold: true,
-                }],
-            },
-            UiNode::Column { gap: 4, children },
-        ],
+        children: sections,
     };
     Ok(shell::surface(HOME_PROVIDER_ID, root))
 }
