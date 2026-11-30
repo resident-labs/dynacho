@@ -15,6 +15,7 @@ members = [
     "crates/dyna-ci-egress",
     "crates/dyna-ci-core",
     "crates/dyna-ci-plugin",
+    "crates/dyna-sharedfs",
 ]
 
 [workspace.package]
