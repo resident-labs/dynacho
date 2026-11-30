@@ -1,6 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use dyna_caller::CallerPolicy;
 use dyna_compute_hosts_contracts::{
     ComputeHost, HostExecReq, HostReservation, ListComputeHostsRes, ListReservationsRes,
     RegisterComputeHostReq, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
@@ -18,6 +19,24 @@ use crate::store;
 
 const MAX_CAS_RETRIES: usize = 8;
 const DEFAULT_TTL_SECS: u64 = 300;
+
+const LEASE_CALLERS: &[&str] = &[
+    "dyna.runtime-podman",
+    "dyna.images",
+    "dyna.ci",
+    "dyna.sharedfs",
+];
+const REGISTER_CALLERS: &[&str] = &["dyna.compute-host-ssh"];
+const CONFIGURE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms"];
+
+pub fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow_methods(&["reserve", "renew", "release", "exec"], LEASE_CALLERS)
+        .allow_methods(&["register", "unregister"], REGISTER_CALLERS)
+        .allow("set_agents", CONFIGURE_CALLERS)
+        .allow_any("list")
+        .allow_any("list_reservations")
+}
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,

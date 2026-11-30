@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use dyna_caller::CallerPolicy;
 use dyna_compute_hosts_contracts::{
     ComputeHost, HostExecReq, HostExecRes, RegisterComputeHostReq, UnregisterComputeHostReq,
 };
@@ -90,6 +91,20 @@ pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
         }
     }
     Ok(())
+}
+
+const CONFIGURE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms"];
+const TARGET_CALLERS: &[&str] = &["dyna.runtime-podman", "dyna.sharedfs"];
+
+pub fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow_methods(
+            &["add_host", "add_local", "enable_local", "remove_host", "refresh"],
+            CONFIGURE_CALLERS,
+        )
+        .allow("get_target", TARGET_CALLERS)
+        .allow("exec", &["dyna.compute-hosts"])
+        .allow_any("list_configs")
 }
 
 pub(crate) async fn dispatch<H: Host>(

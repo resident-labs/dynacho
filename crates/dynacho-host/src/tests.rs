@@ -468,6 +468,8 @@ async fn all_allowlisted_caller_ids_are_mounted_or_explicitly_planned() {
     let policies: Vec<(&str, dyna_caller::CallerPolicy)> = vec![
         ("dyna.checkins", dyna_checkins_plugin::caller_policy()),
         ("dyna.ci", dyna_ci_plugin::caller_policy()),
+        ("dyna.compute-host-ssh", dyna_compute_host_ssh::caller_policy()),
+        ("dyna.compute-hosts", dyna_compute_hosts::caller_policy()),
         ("dyna.context", dyna_context_plugin::caller_policy()),
         ("dyna.github", dyna_github_plugin::caller_policy()),
         ("dyna.goals", dyna_goals_plugin::caller_policy()),

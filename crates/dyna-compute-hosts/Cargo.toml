@@ -9,6 +9,7 @@ description = "Compute host registry with atomic capacity reservations and TTL l
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+dyna-caller = { workspace = true }
 dyna-compute-hosts-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
@@ -16,9 +17,12 @@ nacho-kernel = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dyna-caller = { workspace = true, features = ["guest"] }
+
 [features]
 default = []
-native = ["dep:nacho-kernel"]
+native = ["dep:nacho-kernel", "dyna-caller/native"]
 
 [lints]
 workspace = true

@@ -557,3 +557,42 @@ fn native_manifest_matches_contract() {
     );
     assert_eq!(manifest.requires, vec![services::STORAGE.to_owned()]);
 }
+
+#[test]
+fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
+    use nacho_kernel::PluginInstance;
+    let plugin = ComputeHostsNativePlugin::new();
+    let call = |caller: Option<&str>, method: &str| {
+        block_on(plugin.invoke_service_from(caller, dyna_compute_hosts_contracts::COMPUTE_HOSTS, method, nacho_kernel::Payload::empty()))
+            .map(|_| ())
+            .unwrap_err()
+    };
+    let denied = |caller: Option<&str>, method: &str| {
+        let err = call(caller, method);
+        assert!(err.to_string().contains("not permitted") || err.to_string().contains("caller identity"), "{caller:?} {method}: {err}");
+    };
+    let allowed = |caller: &str, method: &str| {
+        // Past the policy the unmounted plugin refuses, which proves the policy let it through.
+        assert!(call(Some(caller), method).to_string().contains("not mounted"), "{caller} {method}");
+    };
+    for method in ["reserve", "renew", "release", "exec", "register", "unregister", "set_agents"] {
+        denied(None, method);
+        denied(Some("evil.plugin"), method);
+    }
+    denied(None, "list");
+    denied(Some("evil.plugin"), "nonexistent");
+    denied(Some("dyna.owner"), "reserve");
+    denied(Some("dyna.runtime-podman"), "register");
+    denied(Some("dyna.compute-host-ssh"), "reserve");
+    for caller in ["dyna.runtime-podman", "dyna.images", "dyna.ci", "dyna.sharedfs"] {
+        for method in ["reserve", "renew", "release", "exec"] {
+            allowed(caller, method);
+        }
+    }
+    for method in ["register", "unregister"] {
+        allowed("dyna.compute-host-ssh", method);
+    }
+    allowed("dyna.owner", "set_agents");
+    allowed("evil.plugin", "list");
+    allowed("evil.plugin", "list_reservations");
+}

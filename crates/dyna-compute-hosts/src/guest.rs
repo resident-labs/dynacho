@@ -61,6 +61,9 @@ impl NachoPlugin for ComputeHostsPlugin {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
+        if service == dyna_compute_hosts_contracts::COMPUTE_HOSTS {
+            dyna_caller::check_sdk(&api::caller_policy(), method, ctx)?;
+        }
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
         let output =
