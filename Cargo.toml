@@ -9,6 +9,8 @@ members = [
     "crates/dyna-rooms-client",
     "crates/dyna-model-pool",
     "crates/dyna-runtime-podman",
+    "crates/dyna-images-core",
+    "crates/dyna-images-plugin",
 ]
 
 [workspace.package]
@@ -35,6 +37,7 @@ dbg_macro = "deny"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-caller = { path = "crates/dyna-caller" }
+dyna-images-core = { path = "crates/dyna-images-core" }
 dyna-room = { path = "crates/dyna-room" }
 futures-util = "0.3"
 getrandom = "0.3"
