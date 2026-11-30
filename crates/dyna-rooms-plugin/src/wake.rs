@@ -29,7 +29,7 @@ use crate::models::{
 };
 use crate::resp::{self, RespHold};
 use crate::store::{
-    self, NS_INDEX, NS_SESS, generate_id, get_kv, get_meta, get_room_ids, get_tree,
+    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree,
     put_kv, room_key, sess_key,
 };
 
@@ -838,6 +838,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
         for id in legacy {
             put_kv(host, NS_INDEX, &room_key(&id), &id).await?;
         }
+        del_kv(host, NS_INDEX, "rooms").await?;
     }
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {

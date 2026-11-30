@@ -1,5 +1,5 @@
 use super::*;
-use crate::ops::ListRoomsRes;
+use crate::ops::{CloseSessionRes, ListRoomsRes};
 
 async fn listed_rooms(state: &RoomsState, host: &FakeHost) -> Vec<String> {
     let listed: ListRoomsRes = decode(owner_call(state, host, "list_rooms", json!({})).await.unwrap()).unwrap();
@@ -40,6 +40,8 @@ async fn a_legacy_rooms_key_is_migrated_to_index_keys_at_startup() {
     wake::reconcile_startup(&state, &host).await.unwrap();
 
     assert_eq!(listed_rooms(&state, &host).await, vec![room_id]);
+    let legacy = (store::NS_INDEX.to_owned(), "rooms".to_owned());
+    assert!(!host.kv.lock().unwrap().contains_key(&legacy));
 }
 
 #[tokio::test]
@@ -99,4 +101,29 @@ async fn a_start_that_failed_after_its_brief_leaves_no_session_and_the_next_star
     let rt = load_session(&state, &host, room_id, &started.session.id).await.unwrap().value;
     assert_eq!(rt.open_deliveries.len(), 1);
     assert_eq!(rt.open_deliveries[0].seq, feed.last().unwrap().seq);
+}
+
+#[tokio::test]
+async fn a_close_retried_after_the_hand_up_went_through_closes_the_session() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    let worker = start_child(&state, &host, room_id, "worker", root_id).await;
+    host.add_resp_hold(root_id, "child", &worker.session.id, "worker");
+    let close = json!({"room_id": room_id, "session_id": &worker.session.id});
+    *host.fail_put.lock().unwrap() = Some(store::NS_TREE.to_owned());
+
+    let failed = owner_call(&state, &host, "owner_close_session", close.clone()).await;
+
+    assert!(failed.is_err());
+    assert!(host.resp_holds.lock().unwrap()[root_id.as_str()].is_empty());
+
+    let closed: CloseSessionRes =
+        decode(owner_call(&state, &host, "owner_close_session", close).await.unwrap()).unwrap();
+
+    assert_eq!(closed.closed, vec![worker.session.id.clone()]);
+    let tree = store::get_tree(&host, room_id).await.unwrap().unwrap();
+    assert_eq!(tree.sessions[&worker.session.id].state, SessionState::Closed);
 }

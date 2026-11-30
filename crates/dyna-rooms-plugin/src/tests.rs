@@ -7,7 +7,7 @@ use nacho_contracts::agent::{
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
     LogEntry, LogReadReq, LogReadRes,
 };
 use nacho_contracts::tools::InvokeToolRes;
@@ -82,6 +82,21 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
+            (services::STORAGE, "kv_delete") => {
+                let req: KvDeleteReq = decode(input)?;
+                self.kv
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
+            (crate::resp::SERVICE, "release") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let kind = input["kind"].as_str().unwrap_or_default();
+                let id = input["id"].as_str().unwrap_or_default();
+                self.clear_resp_hold(sid, kind, id);
+                Ok(json!({ "released": true }))
+            }
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             ("service.dyna_ui", "get_selection") => Ok(json!({
