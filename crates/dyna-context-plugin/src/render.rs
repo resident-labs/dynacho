@@ -123,61 +123,24 @@ pub(crate) fn render_usage(accounts: &[PoolAccountView], truncate: bool) -> Opti
     if accounts.is_empty() {
         return None;
     }
-    let mut active = Vec::new();
-    let mut idle = Vec::new();
-    for account in accounts {
-        let is_idle = account.idle.unwrap_or(false)
-            || (!account.state.is_empty() && !account.state.eq_ignore_ascii_case("active"));
-        let line = format_usage_line(account, is_idle);
-        if is_idle {
-            idle.push(line);
-        } else {
-            active.push(line);
-        }
-    }
-    active.extend(idle);
-    let joined = active.join("\n");
+    let mut ordered: Vec<&PoolAccountView> = accounts.iter().collect();
+    ordered.sort_by_key(|account| account.state != "active");
+    let joined = ordered
+        .iter()
+        .map(|account| {
+            let name = if account.label.is_empty() {
+                account.id.as_str()
+            } else {
+                account.label.as_str()
+            };
+            format!("{name}: {}", account.state)
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     if truncate {
         Some(cap_with_ellipsis(&joined, USAGE_BUDGET))
     } else {
         Some(joined)
-    }
-}
-
-fn format_usage_line(account: &PoolAccountView, is_idle: bool) -> String {
-    let name = if account.label.is_empty() {
-        account.id.as_str()
-    } else {
-        account.label.as_str()
-    };
-    let mut line = if let Some(used) = account.used_percent {
-        let step = ((used.clamp(0.0, 100.0) as u32) / 10) * 10;
-        let window = account.window_label.as_deref().unwrap_or("weekly");
-        match account.elapsed_percent {
-            Some(elapsed) => format!("{name}: {window} {step}% {}", pace_word(used, elapsed)),
-            None => format!("{name}: {window} {step}%"),
-        }
-    } else {
-        let state = if account.state.is_empty() {
-            "active"
-        } else {
-            account.state.as_str()
-        };
-        format!("{name}: {state}")
-    };
-    if is_idle {
-        line.push_str(" (idle)");
-    }
-    line
-}
-
-fn pace_word(used: f64, elapsed: f64) -> &'static str {
-    if used > elapsed + 5.0 {
-        "ahead"
-    } else if used + 5.0 < elapsed {
-        "under"
-    } else {
-        "on"
     }
 }
 

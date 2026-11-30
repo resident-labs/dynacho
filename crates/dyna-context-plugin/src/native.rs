@@ -10,6 +10,8 @@ use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_SYSTEM_PROMPT, VERSION,
 };
+use crate::models::ContextConfig;
+use crate::store;
 
 pub struct DynaContextNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -73,12 +75,18 @@ impl PluginInstance for DynaContextNativePlugin {
     fn mount<'a>(
         &'a self,
         ctx: Context,
-        _config: Payload,
+        config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(TOPIC_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
             let host = ContextHost { ctx: ctx.clone() };
+            if !config.body.is_empty() {
+                let config: ContextConfig = config.parse_json()?;
+                store::save_config(&host, &config)
+                    .await
+                    .map_err(kernel_error)?;
+            }
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             api::register_tools(&host).await;
             Ok(())
