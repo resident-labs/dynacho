@@ -105,13 +105,13 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
 }
 
 fn window_bar(sidebar_open: bool) -> UiNode {
-    let tooltip = if sidebar_open {
-        "Hide sessions"
+    let (id, tooltip) = if sidebar_open {
+        ("dyna.ui.rail.toggle.hide", "Hide sessions")
     } else {
-        "Show sessions"
+        ("dyna.ui.rail.toggle.show", "Show sessions")
     };
     let toggle = button(
-        "dyna.ui.rail.toggle".to_owned(),
+        id.to_owned(),
         tooltip,
         Face::Icon("panel-left"),
         ButtonVariant::Icon,
