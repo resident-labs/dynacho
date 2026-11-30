@@ -9,7 +9,7 @@ pub const NAMESPACE: &str = "dyna.ci";
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 6] = [
     services::STORAGE,
-    services::COMPUTE_HOSTS,
+    dyna_compute_hosts_contracts::COMPUTE_HOSTS,
     services::GITHUB,
     services::HTTP,
     services::TIMER,

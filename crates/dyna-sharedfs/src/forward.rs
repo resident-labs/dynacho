@@ -1,4 +1,4 @@
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 
@@ -75,7 +75,7 @@ pub(crate) async fn remote_socket_exists<H: Host>(
         timeout_ms: Some(REMOTE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &req).await?;
+    let res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req).await?;
     Ok(res.exit_code == 0)
 }
 
@@ -97,7 +97,7 @@ pub(crate) async fn wait_remote_socket<H: Host>(
         timeout_ms: Some(REMOTE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &req).await?;
+    let res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req).await?;
     Ok(res.exit_code == 0)
 }
 
@@ -119,7 +119,7 @@ pub(crate) async fn restart<H: Host>(
         stream_session_id: None,
     };
     let prep_res: HostExecRes =
-        call_json(host, services::COMPUTE_HOSTS, "exec", &prepare).await?;
+        call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &prepare).await?;
     if prep_res.exit_code != 0 {
         return Err(HostError::new(
             "forward_prepare_failed",

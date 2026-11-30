@@ -12,6 +12,9 @@ members = [
     "crates/dyna-rooms-client",
     "crates/dyna-subscriptions-plugin",
     "crates/dyna-model-pool",
+    "crates/dyna-compute-hosts",
+    "crates/dyna-compute-hosts-contracts",
+    "crates/dyna-compute-host-ssh",
     "crates/dyna-runtime-podman",
     "crates/dyna-images-core",
     "crates/dyna-images-plugin",
@@ -51,6 +54,7 @@ dbg_macro = "deny"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-caller = { path = "crates/dyna-caller" }
+dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
 dyna-ci-core = { path = "crates/dyna-ci-core" }
 dyna-github-core = { path = "crates/dyna-github-core" }
 dyna-images-core = { path = "crates/dyna-images-core" }
@@ -58,9 +62,9 @@ dyna-room = { path = "crates/dyna-room" }
 dyna-workflows-core = { path = "crates/dyna-workflows-core" }
 futures-util = "0.3"
 getrandom = "0.3"
-nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
-nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
-nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
+nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
+nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
+nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }

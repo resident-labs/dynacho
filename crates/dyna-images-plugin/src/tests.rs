@@ -3,13 +3,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_images_core::{BuildLease, base64_decode};
-use nacho_contracts::compute_hosts::{ComputeHost, HostExecReq, HostExecRes, ListComputeHostsRes};
+use dyna_compute_hosts_contracts::{ComputeHost, HostExecReq, HostExecRes, ListComputeHostsRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes,
 };
 use nacho_contracts::timer::ScheduleTimerReq;
-use nacho_contracts::topics;
 use serde_json::{Value, json};
 
 use crate::api;
@@ -269,7 +268,7 @@ impl Host for MockHost {
         Box::pin(async move {
             match service {
                 services::STORAGE => self.handle_storage(method, input),
-                services::COMPUTE_HOSTS => self.handle_compute(method, input),
+                dyna_compute_hosts_contracts::COMPUTE_HOSTS => self.handle_compute(method, input),
                 services::TIMER => {
                     if method == "schedule" {
                         let req: ScheduleTimerReq = serde_json::from_value(input).unwrap();
@@ -568,7 +567,7 @@ async fn base_redefinition_invalidates_layer_and_reconcile_rebuilds() {
     )
     .await
     .unwrap();
-    reconcile::on_event(&host, topics::COMPUTE_HOSTS_UPDATED)
+    reconcile::on_event(&host, dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)
         .await
         .unwrap();
     let st1 = call_api(&host, "status", json!({ "scope": "room_a" }))
@@ -740,7 +739,7 @@ async fn manifest_constants_and_cancel_timers_are_wired() {
     assert_eq!(ID, "dyna.images");
     assert_eq!(VERSION, "0.1.0");
     assert_eq!(PROVIDES, [SERVICE]);
-    assert_eq!(REQUIRES, [services::STORAGE, services::COMPUTE_HOSTS]);
+    assert_eq!(REQUIRES, [services::STORAGE, dyna_compute_hosts_contracts::COMPUTE_HOSTS]);
     let host = MockHost::new(100);
     reconcile::cancel_timers(&host).await;
 }

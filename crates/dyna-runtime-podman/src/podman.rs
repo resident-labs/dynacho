@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 
@@ -396,7 +396,7 @@ async fn host_exec<H: Host>(
         timeout_ms: Some(PODMAN_TIMEOUT_MS),
         stream_session_id: None,
     };
-    call_json(host, services::COMPUTE_HOSTS, "exec", &req).await
+    call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req).await
 }
 
 pub(crate) fn shell_quote(arg: &str) -> String {

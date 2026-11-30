@@ -90,7 +90,7 @@ impl PluginInstance for RuntimePodmanNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
-            let _ = ctx.subscribe(nacho_contracts::topics::COMPUTE_HOSTS_UPDATED)?;
+            let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             api::mount(&host).await.map_err(kernel_error)?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);

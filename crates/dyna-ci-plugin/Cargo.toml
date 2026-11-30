@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dyna-caller = { workspace = true, features = ["native"] }
 dyna-ci-core = { workspace = true }
+dyna-compute-hosts-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }

@@ -5,7 +5,7 @@ use dyna_ci_core::{
     BoxSizeName, EgressState, HostDriver, HttpRequest, HttpTransport, RunnerSpec, box_size,
 };
 use nacho_contracts::accounts::AccountCredentialRes;
-use nacho_contracts::compute_hosts::{
+use dyna_compute_hosts_contracts::{
     ComputeHost, HostExecReq, HostExecRes, ListComputeHostsRes, ReleaseHostReq, ReserveHostReq,
 };
 use nacho_contracts::http::{HttpRequest as NachoHttpRequest, HttpResponse as NachoHttpResponse};
@@ -126,7 +126,7 @@ impl MockHost {
                 let workload_json = input.get("workload").and_then(Value::as_str).unwrap_or("");
                 assert_eq!(workload_json, "any");
                 let req: ReserveHostReq = serde_json::from_value(input).unwrap();
-                assert_eq!(req.workload, nacho_contracts::compute_hosts::ReserveWorkload::Any);
+                assert_eq!(req.workload, dyna_compute_hosts_contracts::ReserveWorkload::Any);
                 st.reservations.push(req.reservation_id);
                 Ok(Value::Null)
             }
@@ -167,7 +167,7 @@ impl Host for MockHost {
         Box::pin(async move {
             match service {
                 services::STORAGE => self.handle_storage(method, input),
-                services::COMPUTE_HOSTS => self.handle_compute(method, input),
+                dyna_compute_hosts_contracts::COMPUTE_HOSTS => self.handle_compute(method, input),
                 services::GITHUB => {
                     let tok = self.state.lock().unwrap().github_token.clone();
                     let res = AccountCredentialRes {

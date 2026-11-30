@@ -1,10 +1,9 @@
 use std::collections::BTreeSet;
 
-use nacho_contracts::compute_hosts::ListComputeHostsRes;
+use dyna_compute_hosts_contracts::ListComputeHostsRes;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes};
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use nacho_contracts::topics;
 use serde_json::json;
 
 use crate::api::BoxRecord;
@@ -69,7 +68,7 @@ pub(crate) async fn on_event<H: Host>(host: &H, topic: &str) {
     if topic == TOPIC_SWEEP {
         let _ = sweep_orphans(host).await;
         schedule_sweep(host).await;
-    } else if topic == topics::COMPUTE_HOSTS_UPDATED {
+    } else if topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED {
         let _ = sweep_orphans(host).await;
     }
 }
@@ -91,7 +90,7 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
         known_containers.insert((rec.host_id, rec.container_name));
     }
     let Ok(hosts_res) =
-        call_json::<_, _, ListComputeHostsRes>(host, services::COMPUTE_HOSTS, "list", &json!({}))
+        call_json::<_, _, ListComputeHostsRes>(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list", &json!({}))
             .await
     else {
         return Vec::new();

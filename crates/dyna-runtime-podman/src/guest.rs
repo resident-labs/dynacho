@@ -57,7 +57,7 @@ impl NachoPlugin for RuntimePodmanPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_SWEEP)?;
-        let _ = ctx.subscribe(nacho_contracts::topics::COMPUTE_HOSTS_UPDATED)?;
+        let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
         let host = WasmHost { ctx };
         block_on(api::mount(&host)).map_err(plugin_error)
     }
