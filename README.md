@@ -30,6 +30,8 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.prompt-diff` | Appends a hidden compact diff when plugin-contributed system prompt sections change after turn 1, instead of rewriting the prompt; baseline per thread in `service.storage`, at-most-once if a crash falls between the baseline write and the loop checkpoint. Dual-target `wasm32-wasip2`/native `dyna-prompt-diff-plugin`. | Implemented |
 | `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
 
+A plugin adds a card to Dyna's Home by registering a slot provider for `dyna.home` on `service.ui.shell`; Home draws the cards below the room list, in priority order.
+
 ## Changes to Nacho
 
 These go to Nacho upstream, not here.

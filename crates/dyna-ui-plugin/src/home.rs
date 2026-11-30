@@ -4,7 +4,7 @@ use serde_json::json;
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::rooms::{self, RoomView};
-use crate::shell::{self, HOME_PROVIDER_ID, HOME_SLOT};
+use crate::shell::{self, HOME_PROVIDER_ID, SLOT_HOME_CARDS};
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let mut children = Vec::new();
@@ -23,7 +23,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         },
         UiNode::Column { gap: 4, children },
     ];
-    sections.extend(shell::slot_nodes(host, HOME_SLOT).await);
+    sections.extend(shell::slot_nodes(host, SLOT_HOME_CARDS).await);
     let root = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,
