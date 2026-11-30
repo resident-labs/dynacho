@@ -1,15 +1,16 @@
 use dyna_room::types::Principal;
-use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, ScrollMode, UiNode, UiSurface, UiTone};
 
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::models::FeedEntry;
-use crate::ops::{self, SessionSummary};
+use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::store::{self, NS_INDEX};
 use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
+const SCROLL_ID: &str = "dyna.rooms.main-scroll";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 const FEED_TAIL: u64 = 50;
 const FEED_TEXT_CHARS: usize = 300;
@@ -40,7 +41,32 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
         children.push(section("Feed", feed_tail(&entries, &sessions)));
     }
-    children.push(UiNode::Composer {
+    let scroll = UiNode::Scroll {
+        id: SCROLL_ID.to_owned(),
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(16),
+            padding_x: Some(24),
+            padding_y: Some(20),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        mode: ScrollMode::default(),
+        on_near_start: None,
+        on_near_end: None,
+        children,
+    };
+    let style = NodeStyle {
+        axis: Axis::Vertical,
+        flex_grow: Some(1),
+        ..NodeStyle::default()
+    };
+    let children = vec![scroll, composer(active)];
+    Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+}
+
+fn composer(active: &RoomSummary) -> UiNode {
+    let composer = UiNode::Composer {
         field_id: format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
         placeholder: format!("Message {}", active.name),
         service: SERVICE.to_owned(),
@@ -50,16 +76,16 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         attachment_hint: None,
         bottom_left: Vec::new(),
         bottom_right: Vec::new(),
-    });
+    };
     let style = NodeStyle {
-        axis: Axis::Vertical,
-        gap: Some(16),
         padding_x: Some(24),
-        padding_y: Some(20),
-        flex_grow: Some(1),
+        padding_y: Some(12),
         ..NodeStyle::default()
     };
-    Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+    UiNode::Box {
+        style,
+        children: vec![composer],
+    }
 }
 
 fn section(label: &str, body: UiNode) -> UiNode {

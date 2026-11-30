@@ -1,6 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::{UiActionRes, UiSurface};
+use nacho_contracts::ui::{UiActionRes, UiNode, UiSurface};
 
 async fn post_text(state: &RoomsState, host: &FakeHost, payload: Value) -> UiActionRes {
     let req = json!({
@@ -84,4 +84,46 @@ async fn the_main_view_ends_with_a_composer_for_the_active_room() {
     assert!(rendered.contains("rooms.post_text"));
     assert!(rendered.contains(&format!("dyna.rooms.composer.{}", created.room.id)));
     assert!(rendered.contains(&format!("Message {}", created.room.name)));
+}
+
+#[tokio::test]
+async fn the_composer_sits_below_the_scroll_area() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    select(&host, &created.room.id);
+    let value = owner_call(
+        &state,
+        &host,
+        "render_ui",
+        json!({ "slot": "dyna_rooms_main" }),
+    )
+    .await
+    .unwrap();
+    let surface: UiSurface = decode(value).unwrap();
+    let UiNode::Box { children, .. } = surface.root else {
+        panic!("main view root is not a box");
+    };
+    let UiNode::Scroll {
+        id,
+        children: scrolled,
+        ..
+    } = &children[0]
+    else {
+        panic!("first child is not the scroll area");
+    };
+    assert_eq!(id, "dyna.rooms.main-scroll");
+    assert!(
+        !serde_json::to_string(scrolled)
+            .unwrap()
+            .contains("rooms.post_text")
+    );
+    let UiNode::Box {
+        children: bottom, ..
+    } = &children[1]
+    else {
+        panic!("last child is not the composer box");
+    };
+    assert!(matches!(bottom[0], UiNode::Composer { .. }));
+    assert_eq!(children.len(), 2);
 }
