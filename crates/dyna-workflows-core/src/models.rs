@@ -22,6 +22,8 @@ pub const MIN_WORKFLOW_COUNT: u32 = 0;
 pub const MAX_WORKFLOW_COUNT: u32 = 10_000;
 pub const WORKER_MEMORY_BYTES: u64 = 512 << 20;
 pub const SERVICE_MAX_HANDOVERS: u32 = 3;
+pub const LEASE_MS: i64 = 30_000;
+pub const LEASE_RENEW_MS: i64 = 10_000;
 pub const SERVICE_BACKOFF_SECS: [u64; 3] = [60, 300, 1800];
 pub const STEP_BRANCH_RETENTION_MS: i64 = 14 * 24 * 60 * 60 * 1000;
 
@@ -158,6 +160,41 @@ pub struct ServedStats {
     pub usage: StepUsage,
 }
 
+const fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Lease {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub claimed_by: String,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lease_until_ms: i64,
+}
+
+impl Lease {
+    pub fn is_claimed(&self) -> bool {
+        !self.claimed_by.is_empty()
+    }
+
+    pub fn is_live(&self, now_ms: i64) -> bool {
+        self.is_claimed() && self.lease_until_ms > now_ms
+    }
+
+    pub fn take(&mut self, owner: &str, now_ms: i64) {
+        owner.clone_into(&mut self.claimed_by);
+        self.lease_until_ms = now_ms.saturating_add(LEASE_MS);
+    }
+
+    pub fn renew(&mut self, owner: &str, now_ms: i64) -> bool {
+        if self.claimed_by != owner {
+            return false;
+        }
+        self.lease_until_ms = now_ms.saturating_add(LEASE_MS);
+        true
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceEventRow {
     pub row_id: i64,
@@ -165,8 +202,8 @@ pub struct ServiceEventRow {
     pub event: Value,
     #[serde(default)]
     pub attempts: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub claimed_boot_id: Option<String>,
+    #[serde(flatten)]
+    pub lease: Lease,
     #[serde(default)]
     pub created_at_ms: i64,
 }
@@ -244,6 +281,8 @@ pub struct WorkflowRunRecord {
     pub started_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<i64>,
+    #[serde(flatten)]
+    pub lease: Lease,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

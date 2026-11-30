@@ -5,20 +5,20 @@ use dyna_room::types::Principal;
 use serde_json::json;
 
 use crate::models::{
-    MAX_WORKFLOW_COUNT, MAX_WORKFLOW_TIMEOUT_SECS, STEP_BRANCH_RETENTION_MS, ServiceEventRow,
-    StepKind, StepState, StepUsage, WORKER_MEMORY_BYTES, WorkflowEffective, WorkflowFeature,
-    WorkflowRunRecord, WorkflowSetting, WorkflowSettings, WorkflowStarters, WorkflowState,
-    WorkflowStepRecord,
+    LEASE_MS, Lease, MAX_WORKFLOW_COUNT, MAX_WORKFLOW_TIMEOUT_SECS, STEP_BRANCH_RETENTION_MS,
+    ServiceEventRow, StepKind, StepState, StepUsage, WORKER_MEMORY_BYTES, WorkflowEffective,
+    WorkflowFeature, WorkflowRunRecord, WorkflowSetting, WorkflowSettings, WorkflowStarters,
+    WorkflowState, WorkflowStepRecord,
 };
 use crate::rules::{
-    EnqueueOutcome, PauseState, RuleError, StartContext, StepBranchCandidate,
-    StepBranchExpiryInput, ack_service_event, apply_pause_transition, can_manage_workflow,
-    check_can_manage_workflow, check_can_start, check_feature_allowed, check_profiles_allowed,
-    claim_service_events, effective_timeout_secs, effective_worker_limit, enqueue_service_event,
-    filter_deletable_remote_branches, is_step_branch_name, is_step_paused,
-    render_workflow_context_section, resolve_running_worker, select_expired_step_branches,
-    service_key_counts, service_restart_backoff_secs, settings_changed, settings_over,
-    validate_settings_change,
+    ClaimOutcome, ClaimRequest, EnqueueOutcome, PauseState, RuleError, StartContext,
+    StepBranchCandidate, StepBranchExpiryInput, ack_service_event, apply_pause_transition,
+    can_manage_workflow, check_can_manage_workflow, check_can_start, check_feature_allowed,
+    check_profiles_allowed, claim_service_events, effective_timeout_secs, effective_worker_limit,
+    enqueue_service_event, filter_deletable_remote_branches, is_step_branch_name, is_step_paused,
+    render_workflow_context_section, renew_service_lease, resolve_running_worker,
+    select_expired_step_branches, service_key_counts, service_restart_backoff_secs,
+    settings_changed, settings_over, validate_settings_change,
 };
 
 fn sample_tree() -> Tree {
@@ -257,9 +257,20 @@ fn service_row(id: i64, key: &str) -> ServiceEventRow {
         key: key.to_owned(),
         event: json!({"id": id}),
         attempts: 0,
-        claimed_boot_id: None,
+        lease: Lease::default(),
         created_at_ms: id,
     }
+}
+
+fn claim(queue: &mut Vec<ServiceEventRow>, owner: &str, now_ms: i64) -> ClaimOutcome {
+    claim_service_events(
+        queue,
+        &ClaimRequest {
+            owner,
+            now_ms,
+            limit: 10,
+        },
+    )
 }
 
 #[test]
@@ -275,7 +286,7 @@ fn service_queue_latest_and_key_counts() {
     );
     enqueue_service_event(&mut queue, service_row(3, "pr-2"), false);
 
-    let first = claim_service_events(&mut queue, "boot-1", 10, &[]);
+    let first = claim(&mut queue, "host-1", 0);
     assert_eq!(first.claimed.len(), 2);
     assert_eq!(
         enqueue_service_event(&mut queue, service_row(4, "pr-1"), true),
@@ -287,23 +298,64 @@ fn service_queue_latest_and_key_counts() {
 }
 
 #[test]
+fn live_lease_is_never_redelivered_and_serializes_the_key() {
+    let mut queue = vec![service_row(1, "pr-1"), service_row(2, "pr-1")];
+    let first = claim(&mut queue, "host-1", 0);
+    assert_eq!(first.claimed.len(), 1);
+    let second = claim(&mut queue, "host-2", LEASE_MS - 1);
+    assert!(second.claimed.is_empty());
+    assert_eq!(second.retry_at_ms, Some(LEASE_MS));
+    let own = claim(&mut queue, "host-1", LEASE_MS - 1);
+    assert!(own.claimed.is_empty());
+    assert_eq!(own.retry_at_ms, None);
+}
+
+#[test]
+fn expired_lease_is_reclaimed_and_renewal_keeps_it() {
+    let mut queue = vec![service_row(1, "pr-1")];
+    claim(&mut queue, "host-1", 0);
+    assert!(renew_service_lease(&mut queue, 1, "host-1", LEASE_MS - 1));
+    assert!(!renew_service_lease(&mut queue, 1, "host-2", LEASE_MS - 1));
+    assert!(claim(&mut queue, "host-2", LEASE_MS + 5).claimed.is_empty());
+    let taken = claim(&mut queue, "host-2", 2 * LEASE_MS);
+    assert_eq!(taken.claimed.len(), 1);
+    assert_eq!(taken.claimed[0].attempts, 2);
+    assert_eq!(queue[0].lease.claimed_by, "host-2");
+    assert!(!renew_service_lease(&mut queue, 1, "host-1", 2 * LEASE_MS));
+}
+
+#[test]
 fn service_queue_redelivery_poison_cap_and_backoff() {
     let mut queue = vec![service_row(2, "pr-1"), service_row(3, "pr-2")];
-    let _ = claim_service_events(&mut queue, "boot-1", 10, &[]);
+    let _ = claim(&mut queue, "host-1", 0);
     enqueue_service_event(&mut queue, service_row(4, "pr-1"), true);
 
-    let redeliv1 = claim_service_events(&mut queue, "boot-2", 10, &[]);
+    let redeliv1 = claim(&mut queue, "host-2", LEASE_MS);
     assert_eq!(redeliv1.claimed.len(), 2);
     assert_eq!(redeliv1.claimed[0].attempts, 2);
-    let redeliv2 = claim_service_events(&mut queue, "boot-3", 10, &[]);
+    let redeliv2 = claim(&mut queue, "host-3", 2 * LEASE_MS);
     assert_eq!(redeliv2.claimed[0].attempts, 3);
-    let poisoned = claim_service_events(&mut queue, "boot-4", 10, &[]);
+    let poisoned = claim(&mut queue, "host-4", 3 * LEASE_MS);
     assert_eq!(poisoned.poisoned.len(), 2);
     assert_eq!(poisoned.claimed.len(), 1);
     assert_eq!(poisoned.claimed[0].row_id, 4);
 
-    assert!(ack_service_event(&mut queue, 4).is_some());
+    assert!(ack_service_event(&mut queue, 4, "host-4").is_some());
     assert!(queue.is_empty());
+}
+
+#[test]
+fn service_queue_ack_requires_the_claiming_owner() {
+    let mut queue = vec![service_row(2, "pr-1")];
+    let _ = claim(&mut queue, "host-1", 0);
+    assert!(ack_service_event(&mut queue, 2, "host-3").is_none());
+    assert_eq!(queue.len(), 1);
+    assert!(ack_service_event(&mut queue, 2, "host-1").is_some());
+    assert!(queue.is_empty());
+}
+
+#[test]
+fn service_restart_backoff_grows_and_caps() {
     assert_eq!(service_restart_backoff_secs(0), 0);
     assert_eq!(service_restart_backoff_secs(1), 60);
     assert_eq!(service_restart_backoff_secs(2), 300);
@@ -414,4 +466,18 @@ fn resumed_child_pins_and_extends_parent_step_branch_retention() {
     });
     assert_eq!(at_second.len(), 1);
     assert_eq!(at_second[0].branch, "work-0123456789ab");
+}
+
+#[test]
+fn lease_flattens_into_records_and_defaults_when_absent() {
+    let mut run = WorkflowRunRecord::default();
+    run.lease.take("host-1", 5);
+    let text = serde_json::to_string(&run).expect("serialize");
+    assert!(text.contains("\"claimed_by\":\"host-1\""));
+    let back: WorkflowRunRecord = serde_json::from_str(&text).expect("parse");
+    assert_eq!(back.lease, run.lease);
+    let bare: ServiceEventRow =
+        serde_json::from_value(json!({"row_id": 1, "key": "k", "event": null})).expect("parse");
+    assert!(!bare.lease.is_claimed());
+    assert!(!bare.lease.is_live(0));
 }
