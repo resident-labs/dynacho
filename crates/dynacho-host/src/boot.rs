@@ -1,0 +1,296 @@
+use std::path::Path;
+use std::sync::Arc;
+
+use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
+use dyna_checkins_plugin::DynaCheckinsNativePlugin;
+use dyna_ci_plugin::DynaCiNativePlugin;
+use dyna_context_plugin::DynaContextNativePlugin;
+use dyna_goals_plugin::DynaGoalsNativePlugin;
+use dyna_images_plugin::DynaImagesNativePlugin;
+use dyna_link_plugin::DynaLinkNativePlugin;
+use dyna_model_pool::DynaModelPoolPlugin;
+use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
+use dyna_model_pool::vendor::claude::ClaudeAdapter;
+use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
+use dyna_ops_plugin::DynaOpsNativePlugin;
+use dyna_responsibilities_plugin::DynaResponsibilitiesNativePlugin;
+use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use dyna_runtime_podman::RuntimePodmanNativePlugin;
+use dyna_sharedfs::DynaSharedFsNativePlugin;
+use nacho_compute_host_ssh::ComputeHostSshNativePlugin;
+use nacho_compute_hosts::ComputeHostsNativePlugin;
+use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
+use rpc_acp::RpcAcpPlugin;
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::config::{PluginsConfig, ResolvedConfig};
+use crate::owner_bridge::OwnerBridgePlugin;
+
+const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
+
+#[derive(Debug, Error)]
+pub enum BootError {
+    #[error("failed to prepare data directory: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("kernel error: {0}")]
+    Kernel(#[from] KernelError),
+    #[error("model-pool store error: {0}")]
+    ModelPoolStore(#[from] dyna_model_pool::store::StoreError),
+    #[error("model-pool HTTP client error: {0}")]
+    ModelPoolHttp(#[from] dyna_model_pool::http_client::HttpClientError),
+}
+
+pub struct DynachoHost {
+    pub kernel: Kernel,
+    pub rpc: Arc<RpcAcpPlugin>,
+    pub owner: Arc<OwnerBridgePlugin>,
+    mounted_ids: Vec<String>,
+}
+
+impl DynachoHost {
+    pub async fn boot(config: &ResolvedConfig) -> Result<Self, BootError> {
+        ensure_parent_dir(&config.nacho_db_path)?;
+        ensure_parent_dir(&config.model_pool_db_path)?;
+        Self::boot_internal(
+            Some(config.nacho_db_path.as_path()),
+            Some(config.model_pool_db_path.as_path()),
+            config.safe_mode,
+            &config.plugins,
+        )
+        .await
+    }
+
+    pub async fn boot_in_memory(
+        plugins: &PluginsConfig,
+        safe_mode: bool,
+    ) -> Result<Self, BootError> {
+        Self::boot_internal(None, None, safe_mode, plugins).await
+    }
+
+    async fn boot_internal(
+        nacho_db: Option<&Path>,
+        model_pool_db: Option<&Path>,
+        safe_mode: bool,
+        plugins: &PluginsConfig,
+    ) -> Result<Self, BootError> {
+        let (kernel, rpc) =
+            nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
+        let mut mounted_ids = Vec::new();
+        mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
+        mount_stage_2_core(&kernel, model_pool_db, plugins, &mut mounted_ids).await?;
+        mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
+        mount_stage_4_coordination(&kernel, plugins, &mut mounted_ids).await?;
+        mount_stage_5_prompt_hooks(&kernel, plugins, &mut mounted_ids).await?;
+        let owner = Arc::new(OwnerBridgePlugin::new());
+        register(
+            &kernel,
+            Arc::clone(&owner) as Arc<dyn PluginInstance>,
+            Payload::empty(),
+            &mut mounted_ids,
+        )
+        .await?;
+        Ok(Self {
+            kernel,
+            rpc,
+            owner,
+            mounted_ids,
+        })
+    }
+
+    pub fn mounted_ids(&self) -> &[String] {
+        &self.mounted_ids
+    }
+
+    pub async fn shutdown(&self) {
+        for plugin_id in self.mounted_ids.iter().rev() {
+            let _ = self.kernel.unload(plugin_id).await;
+        }
+    }
+}
+
+async fn mount_stage_1_compute_hosts(
+    kernel: &Kernel,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    register(
+        kernel,
+        Arc::new(ComputeHostsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(ComputeHostSshNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_stage_2_core(
+    kernel: &Kernel,
+    model_pool_db: Option<&Path>,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    let model_pool = build_model_pool(model_pool_db)?;
+    register(kernel, Arc::new(model_pool), Payload::empty(), mounted).await?;
+    register(
+        kernel,
+        Arc::new(DynaResponsibilitiesNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaLinkNativePlugin::new()),
+        json_payload(&plugins.link)?,
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_stage_3_infra(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    register(
+        kernel,
+        Arc::new(DynaSharedFsNativePlugin::new()),
+        json_payload(&plugins.sharedfs)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(RuntimePodmanNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    if let Some(podman_cfg) = plugins.runtime_podman.as_ref() {
+        let payload = json_payload(podman_cfg)?;
+        let _ = kernel
+            .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
+            .await?;
+    }
+    register(
+        kernel,
+        Arc::new(DynaImagesNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaCiNativePlugin::new()),
+        json_payload(&plugins.ci)?,
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_stage_4_coordination(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    register(
+        kernel,
+        Arc::new(DynaRoomsNativePlugin::new()),
+        json_payload(&plugins.rooms)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaOpsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaGoalsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaCheckinsNativePlugin::new()),
+        json_payload(&plugins.checkins)?,
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_stage_5_prompt_hooks(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    register(
+        kernel,
+        Arc::new(DynaAgentsMdNativePlugin::new()),
+        json_payload(&plugins.agents_md)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaContextNativePlugin::new()),
+        json_payload(&plugins.context)?,
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+fn build_model_pool(db_path: Option<&Path>) -> Result<DynaModelPoolPlugin, BootError> {
+    let plugin = match db_path {
+        Some(path) => DynaModelPoolPlugin::open(path)?,
+        None => DynaModelPoolPlugin::in_memory()?,
+    };
+    let http = Arc::new(PoolHttpClient::claude_default()?);
+    let claude_http = Arc::clone(&http);
+    let claude_transport: Arc<dyn HttpTransport> = claude_http;
+    let codex_transport: Arc<dyn CodexTransport> = http;
+    let claude = Arc::new(ClaudeAdapter::with_transport(claude_transport));
+    let codex = Arc::new(CodexAdapter::new(codex_transport));
+    plugin.register_vendor(claude)?;
+    plugin.register_vendor(codex)?;
+    Ok(plugin)
+}
+
+async fn register(
+    kernel: &Kernel,
+    instance: Arc<dyn PluginInstance>,
+    config: Payload,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    let id = kernel.register_plugin(instance, config).await?;
+    mounted.push(id);
+    Ok(())
+}
+
+fn json_payload<T: Serialize>(value: &T) -> Result<Payload, BootError> {
+    Ok(Payload::json(value)?)
+}
+
+fn ensure_parent_dir(path: &Path) -> Result<(), std::io::Error> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    Ok(())
+}
