@@ -71,6 +71,13 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
+            (services::PROVIDERS, "resolve_model") => Ok(json!({
+                "config": {"provider": "mock", "model": "default"},
+                "provider_label": "mock",
+                "supports_vision": false,
+                "context_window": 200000,
+                "ready": true
+            })),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (services::STORAGE, "log_append") => self.log_append(input),
@@ -1282,4 +1289,5 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 }
 
 mod failed_turn_wake;
+mod model_limits;
 mod ui;
