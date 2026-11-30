@@ -4,9 +4,9 @@ use super::*;
 async fn render_ui_gates_caller_and_handles_empty_rooms() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let sidebar_req = json!({ "slot": { "kind": "named", "name": "sidebar_top" } });
+    let sidebar_req = json!({ "slot": "sidebar_top" });
 
-    for bad in [None, Some("nacho.ui.registry"), Some("dyna.owner"), Some("evil")] {
+    for bad in [None, Some("nacho.ui-registry"), Some("dyna.owner"), Some("evil")] {
         let meta = CallMeta {
             caller: bad,
             service: SERVICE,
@@ -19,7 +19,7 @@ async fn render_ui_gates_caller_and_handles_empty_rooms() {
     }
 
     let ok_meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
+        caller: Some("nacho.ui.shell"),
         service: SERVICE,
         method: "render_ui",
     };
@@ -54,8 +54,8 @@ async fn render_ui_renders_sidebar_tree_header_controls_and_emits_ui_updated() {
 
     let meta = |slot| {
         (
-            CallMeta { caller: Some("nacho.ui-registry"), service: SERVICE, method: "render_ui" },
-            json!({ "slot": { "kind": "named", "name": slot } }),
+            CallMeta { caller: Some("nacho.ui.shell"), service: SERVICE, method: "render_ui" },
+            json!({ "slot": slot }),
         )
     };
     let (m1, r1) = meta("sidebar_top");
