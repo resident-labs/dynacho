@@ -1,8 +1,8 @@
-use nacho_contracts::ui::{UiActionReq, UiNode, UiSurface};
+use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode, UiSurface};
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 
 pub(crate) const UI_SHELL: &str = "service.ui.shell";
@@ -61,15 +61,23 @@ pub(crate) async fn unmount<H: Host + ?Sized>(host: &H) {
         .await;
 }
 
-pub(crate) async fn set_view<H: Host + ?Sized>(host: &H, view: &str) -> Result<(), HostError> {
+pub(crate) async fn action<H: Host + ?Sized>(
+    host: &H,
+    action_id: &str,
+    payload: Value,
+) -> Result<UiActionRes, HostError> {
     let req = UiActionReq {
         surface_id: ID.to_owned(),
         plugin_id: SHELL_ID.to_owned(),
         service: UI_SHELL.to_owned(),
-        action_id: "set_view".to_owned(),
-        payload: json!({ "view": view }),
+        action_id: action_id.to_owned(),
+        payload,
     };
-    host.call(UI_SHELL, "ui_action", encode(&req)?).await?;
+    decode(host.call(UI_SHELL, "ui_action", encode(&req)?).await?)
+}
+
+pub(crate) async fn set_view<H: Host + ?Sized>(host: &H, view: &str) -> Result<(), HostError> {
+    action(host, "set_view", json!({ "view": view })).await?;
     Ok(())
 }
 
