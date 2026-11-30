@@ -3,12 +3,12 @@ use dyna_room::types::{Conversation, PostCreated, ReplyChannel};
 use super::*;
 use crate::models::{EntryDelivery, FeedEntry};
 
-fn sess_version(host: &FakeHost, session_id: &str) -> u64 {
+fn stored_session(host: &FakeHost, session_id: &str) -> Option<Value> {
     host.kv
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&(store::NS_SESS.to_owned(), store::sess_key(session_id)))
-        .map_or(0, |(_, version)| *version)
+        .cloned()
 }
 
 fn feed_len(host: &FakeHost, room_id: &str) -> usize {
@@ -40,16 +40,16 @@ async fn a_post_is_one_append_and_writes_no_session_record() {
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let worker_before = sess_version(&host, &worker.session.id);
-    let root_before = sess_version(&host, &created.root_session.id);
+    let worker_before = stored_session(&host, &worker.session.id);
+    let root_before = stored_session(&host, &created.root_session.id);
     let feed_before = feed_len(&host, room_id);
 
     let posted = post_to(&state, &host, room_id, "hello", "@worker").await;
 
     assert_eq!(posted.delivered_to, vec![worker.session.id.clone()]);
     assert_eq!(feed_len(&host, room_id), feed_before + 1);
-    assert_eq!(sess_version(&host, &worker.session.id), worker_before);
-    assert_eq!(sess_version(&host, &created.root_session.id), root_before);
+    assert_eq!(stored_session(&host, &worker.session.id), worker_before);
+    assert_eq!(stored_session(&host, &created.root_session.id), root_before);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert_eq!(feed[0].deliveries.len(), 1);
     assert_eq!(feed[0].deliveries[0].to, Principal::session(&worker.session.id));
@@ -82,12 +82,13 @@ async fn a_second_fold_changes_nothing() {
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
     let _ = post_to(&state, &host, room_id, "one", "@worker").await;
 
-    let first = load_session(&state, &host, room_id, &worker.session.id).await.unwrap();
-    let second = load_session(&state, &host, room_id, &worker.session.id).await.unwrap();
+    let first = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
+    let stored = stored_session(&host, &worker.session.id);
+    let second = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
 
-    assert_eq!(first.version, second.version);
-    assert_eq!(second.value.open_deliveries.len(), 1);
-    assert_eq!(sess_version(&host, &worker.session.id), second.version);
+    assert_eq!(second.open_deliveries.len(), 1);
+    assert_eq!(first.watermark, second.watermark);
+    assert_eq!(stored_session(&host, &worker.session.id), stored);
 }
 
 #[tokio::test]
@@ -160,11 +161,11 @@ async fn a_fold_with_nothing_addressed_to_the_session_does_not_write() {
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
     let _sibling = start_child(&state, &host, room_id, "sibling", &created.root_session.id).await;
     let post = post_to(&state, &host, room_id, "not for worker", "@sibling").await;
-    let before = sess_version(&host, &worker.session.id);
+    let before = stored_session(&host, &worker.session.id);
 
-    let rt = load_session(&state, &host, room_id, &worker.session.id).await.unwrap();
+    let rt = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
 
-    assert!(rt.value.open_deliveries.is_empty());
-    assert_eq!(rt.value.watermark, post.seq);
-    assert_eq!(sess_version(&host, &worker.session.id), before);
+    assert!(rt.open_deliveries.is_empty());
+    assert_eq!(rt.watermark, post.seq);
+    assert_eq!(stored_session(&host, &worker.session.id), before);
 }

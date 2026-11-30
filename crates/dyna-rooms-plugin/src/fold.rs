@@ -1,12 +1,25 @@
 use dyna_room::types::{Delivery, DeliveryState};
+use tokio::sync::OwnedMutexGuard;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError};
 use crate::models::SessionRuntime;
-use crate::store::{self, NS_SESS, Versioned, commit_batch, get_kv, put_op, sess_key};
+use crate::store::{self, NS_SESS, get_kv, put_kv, sess_key};
 
 const FOLD_BATCH: usize = 256;
 const WRITE_AFTER: u64 = 64;
+
+pub(crate) struct Session {
+    pub value: SessionRuntime,
+    id: String,
+    _held: OwnedMutexGuard<()>,
+}
+
+impl Session {
+    pub(crate) async fn save<H: Host + ?Sized>(&self, host: &H) -> Result<(), HostError> {
+        put_kv(host, NS_SESS, &sess_key(&self.id), &self.value).await
+    }
+}
 
 pub(crate) struct Standing {
     pub paused: bool,
@@ -23,9 +36,9 @@ pub(crate) async fn standing<H: Host + ?Sized>(
             paused: false,
             busy: false,
         },
-        |v| Standing {
-            paused: v.value.paused,
-            busy: v.value.active_turn.is_some(),
+        |rt| Standing {
+            paused: rt.paused,
+            busy: rt.active_turn.is_some(),
         },
     ))
 }
@@ -35,17 +48,18 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
-) -> Result<Versioned<SessionRuntime>, HostError> {
-    let gate = state.gate(&sess_key(session_id));
-    let _held = gate.hold().await;
-    let Some(mut found) =
-        get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?
-    else {
-        return Ok(Versioned {
-            value: SessionRuntime::default(),
-            version: 0,
-        });
+) -> Result<Session, HostError> {
+    let held = state.gate(&sess_key(session_id)).hold_owned().await;
+    let value = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
+    let missing = value.is_none();
+    let mut found = Session {
+        value: value.unwrap_or_default(),
+        id: session_id.to_owned(),
+        _held: held,
     };
+    if missing {
+        return Ok(found);
+    }
     let start = found.value.watermark;
     let mut pushed = false;
     loop {
@@ -78,9 +92,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
         found.value.watermark = last_seq;
     }
     if pushed || found.value.watermark - start >= WRITE_AFTER {
-        let op = put_op(NS_SESS, sess_key(session_id), &found.value, Some(found.version))?;
-        let versions = commit_batch(host, vec![op]).await?;
-        found.version = versions.first().copied().unwrap_or(found.version);
+        found.save(host).await?;
     }
     Ok(found)
 }

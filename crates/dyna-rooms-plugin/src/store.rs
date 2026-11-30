@@ -1,36 +1,18 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes, LogAppendReq, LogAppendRes, LogReadReq,
+    KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogReadReq,
     LogReadRes,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{FeedEntry, RoomMeta, RoomTree};
 
 pub(crate) const NS_META: &str = "dyna_rooms_meta";
 pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
 pub(crate) const NS_SESS: &str = "dyna_rooms_sess";
 pub(crate) const NS_INDEX: &str = "dyna_rooms_index";
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retry attempts"),
-    )
-}
-
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
-}
-
 pub(crate) fn room_key(room_id: &str) -> String {
     format!("room:{room_id}")
 }
@@ -68,64 +50,59 @@ pub(crate) async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
     namespace: &str,
     key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: namespace.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(value) => {
-            let parsed = serde_json::from_value(value)
-                .map_err(|error| HostError::new("storage_decode", error.to_string()))?;
-            Ok(Some(Versioned {
-                value: parsed,
-                version: res.version,
-            }))
-        }
-        None => Ok(None),
-    }
+    res.value
+        .map(|value| {
+            serde_json::from_value(value)
+                .map_err(|error| HostError::new("storage_decode", error.to_string()))
+        })
+        .transpose()
 }
 
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
+pub(crate) async fn put_kv<H: Host + ?Sized, T: serde::Serialize>(
     host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<Vec<u64>, HostError> {
-    if ops.is_empty() {
-        return Ok(Vec::new());
-    }
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &KvBatchReq { ops }).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage kv_batch CAS conflict"));
-    }
-    Ok(res.versions)
+    namespace: &str,
+    key: &str,
+    value: &T,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn del_kv<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
 }
 
 pub(crate) async fn get_meta<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-) -> Result<Option<Versioned<RoomMeta>>, HostError> {
+) -> Result<Option<RoomMeta>, HostError> {
     get_kv(host, NS_META, &room_key(room_id)).await
 }
 
 pub(crate) async fn get_tree<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-) -> Result<Option<Versioned<RoomTree>>, HostError> {
+) -> Result<Option<RoomTree>, HostError> {
     get_kv(host, NS_TREE, &room_key(room_id)).await
 }
 
@@ -133,21 +110,16 @@ pub(crate) async fn get_session_room<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<Option<String>, HostError> {
-    Ok(get_kv::<H, String>(host, NS_INDEX, &sess_room_key(session_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_INDEX, &sess_room_key(session_id)).await
 }
 
-pub(crate) async fn get_room_ids<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Versioned<Vec<String>>, HostError> {
-    match get_kv(host, NS_INDEX, "rooms").await? {
-        Some(found) => Ok(found),
-        None => Ok(Versioned {
-            value: Vec::new(),
-            version: 0,
-        }),
-    }
+pub(crate) async fn get_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostError> {
+    let req = KvListReq {
+        namespace: NS_INDEX.to_owned(),
+        prefix: "room:".to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    res.entries.into_iter().map(|entry| decode(entry.value)).collect()
 }
 
 pub(crate) async fn append_post<H: Host + ?Sized>(

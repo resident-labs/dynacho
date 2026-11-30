@@ -7,7 +7,7 @@ use nacho_contracts::agent::{
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes, LogAppendReq, LogAppendRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
     LogEntry, LogReadReq, LogReadRes,
 };
 use nacho_contracts::tools::InvokeToolRes;
@@ -32,7 +32,8 @@ type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
+    fail_put: Mutex<Option<String>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
@@ -79,7 +80,16 @@ impl FakeHost {
                 "ready": true
             })),
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (crate::resp::SERVICE, "release") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let kind = input["kind"].as_str().unwrap_or_default();
+                let id = input["id"].as_str().unwrap_or_default();
+                self.clear_resp_hold(sid, kind, id);
+                Ok(json!({ "released": true }))
+            }
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             ("service.dyna_ui", "get_selection") => Ok(json!({
@@ -94,28 +104,8 @@ impl FakeHost {
                     .push(input);
                 Ok(json!({ "queued": 1 }))
             }
-            (svc, "deliver_post") => {
-                self.handler_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((svc.to_owned(), input));
-                self.handler_results
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(json!({ "delivered": true })))
-            }
-            (crate::resp::SERVICE, "list") => {
-                let sid = input["session_id"].as_str().unwrap_or_default();
-                let holds = self
-                    .resp_holds
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(sid)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok(json!({ "holds": holds }))
-            }
+            (svc, "deliver_post") => self.deliver_post(svc, input),
+            (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
                 Some(hook) => hook(input),
                 None => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
@@ -124,38 +114,72 @@ impl FakeHost {
         }
     }
 
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(req.namespace, req.key));
+        Ok(Value::Null)
+    }
+
+    fn deliver_post(&self, svc: &str, input: Value) -> Result<Value, HostError> {
+        self.handler_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((svc.to_owned(), input));
+        self.handler_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .unwrap_or_else(|| Ok(json!({ "delivered": true })))
+    }
+
+    fn list_resp_holds(&self, input: &Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let holds = self
+            .resp_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(sid)
+            .cloned()
+            .unwrap_or_default();
+        Ok(json!({ "holds": holds }))
+    }
+
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_kv_op(&mut next, op, &mut versions, &mut conflicts);
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        let mut failing = self.fail_put.lock().unwrap_or_else(|e| e.into_inner());
+        if failing.as_deref() == Some(req.namespace.as_str()) {
+            *failing = None;
+            return Err(HostError::new("put_failed", "injected kv_put failure"));
         }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvListReq = decode(input)?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = guard
+            .iter()
+            .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+            .map(|((_, key), value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        encode(&KvListRes { entries })
     }
 
     fn log_append(&self, input: Value) -> Result<Value, HostError> {
@@ -264,49 +288,6 @@ impl Host for FakeHost {
     }
 }
 
-fn apply_kv_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
-    }
-}
-
 async fn owner_call(
     state: &RoomsState,
     host: &FakeHost,
@@ -357,9 +338,7 @@ async fn set_active_turn(state: &RoomsState, host: &FakeHost, room_id: &str, ses
         parked: false,
         steps_completed: 0,
     });
-    let op = store::put_op(store::NS_SESS, store::sess_key(session_id), &rt.value, Some(rt.version))
-        .unwrap();
-    store::commit_batch(host, vec![op]).await.unwrap();
+    rt.save(host).await.unwrap();
 }
 
 async fn setup_room(state: &RoomsState, host: &FakeHost) -> CreateRoomRes {
@@ -472,10 +451,9 @@ async fn post_mentions_chain_of_command_refusal_and_parent_escalation() {
     .await;
     assert!(!refused.ok && refused.summary.contains("chain_refusal"));
 
-    let mut tree_v = store::get_tree(&host, room_id).await.unwrap().unwrap();
-    tree_v.value.sessions.get_mut(&lead.session.id).unwrap().box_state = BoxState::Failed;
-    let op = store::put_op(store::NS_TREE, store::room_key(room_id), &tree_v.value, Some(tree_v.version)).unwrap();
-    store::commit_batch(&host, vec![op]).await.unwrap();
+    let mut room_tree = store::get_tree(&host, room_id).await.unwrap().unwrap();
+    room_tree.sessions.get_mut(&lead.session.id).unwrap().box_state = BoxState::Failed;
+    store::put_kv(&host, store::NS_TREE, &store::room_key(room_id), &room_tree).await.unwrap();
 
     let escalated = tool_call(
         &state,
@@ -873,14 +851,14 @@ async fn handler_service_deliver_post_and_never_wakes() {
 
     host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": true })));
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hi", "mentions": ["@wf-run"]})).await.unwrap();
-    let rt1 = load_session(&state, &host, room_id, &started.session.id).await.unwrap();
-    assert_eq!(rt1.value.open_deliveries[0].state, DeliveryState::Read);
+    let rt1 = load_session(&state, &host, room_id, &started.session.id).await.unwrap().value;
+    assert_eq!(rt1.open_deliveries[0].state, DeliveryState::Read);
     assert_eq!(host.handler_calls.lock().unwrap()[0].1["handler_owner"], "dyna.workflows");
 
     host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": false })));
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "idle", "mentions": ["@wf-run"]})).await.unwrap();
-    let rt2 = load_session(&state, &host, room_id, &started.session.id).await.unwrap();
-    assert_eq!(rt2.value.open_deliveries[1].state, DeliveryState::Pending);
+    let rt2 = load_session(&state, &host, room_id, &started.session.id).await.unwrap().value;
+    assert_eq!(rt2.open_deliveries[1].state, DeliveryState::Pending);
     assert!(host.wakes.lock().unwrap().is_empty());
     wake::wake_session(&state, &host, room_id, &started.session.id).await.unwrap();
     assert!(host.turn_reqs.lock().unwrap().is_empty());
@@ -995,8 +973,8 @@ async fn set_session_paused_parks_and_resumes() {
     set_active_turn(&state, &host, room_id, &sid, "t_park").await;
     let mut rt = load_session(&state, &host, room_id, &sid).await.unwrap();
     rt.value.active_turn.as_mut().unwrap().parked = true;
-    let op = store::put_op(store::NS_SESS, store::sess_key(&sid), &rt.value, Some(rt.version)).unwrap();
-    store::commit_batch(&host, vec![op]).await.unwrap();
+    rt.save(&host).await.unwrap();
+    drop(rt);
 
     let paused: SetSessionPausedRes = decode(
         link_call(&state, &host, "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": true}))
@@ -1032,9 +1010,7 @@ async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &
         parked: false,
         steps_completed: 0,
     });
-    let op = store::put_op(store::NS_SESS, store::sess_key(session_id), &rt.value, Some(rt.version))
-        .unwrap();
-    store::commit_batch(host, vec![op]).await.unwrap();
+    rt.save(host).await.unwrap();
 }
 
 #[tokio::test]
@@ -1149,4 +1125,5 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 mod failed_turn_wake;
 mod model_limits;
 mod fold;
+mod lifecycle;
 mod ui;
