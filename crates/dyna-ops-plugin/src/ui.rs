@@ -17,6 +17,8 @@ use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::store::{get_op_bucket, get_room_questions};
 
+const UI_SERVICE: &str = "service.dyna_ui";
+
 const STATUS_PROVIDER_ID: &str = "dyna.ops.status-pill";
 const COMPOSER_PROVIDER_ID: &str = "dyna.ops.composer-banner";
 const SLOT_STATUS_BAR: &str = "status_bar";
