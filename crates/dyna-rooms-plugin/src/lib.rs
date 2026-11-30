@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod api;
+#[allow(dead_code)]
+mod chat;
 mod fold;
 mod host;
 mod link;
