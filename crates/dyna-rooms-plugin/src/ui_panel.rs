@@ -1,4 +1,4 @@
-use dyna_room::types::Principal;
+use dyna_room::types::{Principal, SessionState};
 use nacho_contracts::ui::{Axis, BorderSide, NodeStyle, ScrollMode, SurfaceBg, UiNode, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -78,10 +78,16 @@ pub(crate) async fn new_session<H: Host + ?Sized>(
     let Some(active) = ui::select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
     };
+    let sessions = ops::list_sessions(host, &active.id).await?.sessions;
+    let parent = sessions
+        .iter()
+        .find(|s| selection.active_session_id.as_deref() == Some(s.session.id.as_str()))
+        .filter(|s| s.session.state != SessionState::Closed)
+        .map(|s| s.session.id.clone());
     let req = decode(json!({
         "room_id": active.id,
         "name": name,
-        "parent": selection.active_session_id,
+        "parent": parent,
     }))?;
     encode(&ops::start_session(state, host, Principal::Owner, req).await?)
 }

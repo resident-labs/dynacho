@@ -117,6 +117,32 @@ async fn a_typed_name_starts_a_session_under_the_selected_parent() {
 }
 
 #[tokio::test]
+async fn a_closed_selected_session_gives_a_session_under_the_root() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({"room_id": room_id, "session_id": &lead.session.id}),
+    )
+    .await
+    .unwrap();
+    select(&host, room_id, Some(&lead.session.id));
+    let res = new_session(&state, &host, json!({ "text": "fresh" })).await;
+    assert!(res.ok, "{:?}", res.message);
+    let listed = sessions(&state, &host, room_id).await;
+    let fresh = listed.iter().find(|s| s.session.name == "fresh").unwrap();
+    assert_eq!(
+        fresh.session.parent.as_deref(),
+        Some(created.root_session.id.as_str())
+    );
+}
+
+#[tokio::test]
 async fn blank_text_starts_nothing() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
