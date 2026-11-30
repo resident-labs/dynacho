@@ -7,7 +7,10 @@ use crate::api;
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::rooms::{self, RoomView};
-use crate::shell::{self, RAIL_PROVIDER_ID, SHELL_ID, UI_SHELL, VIEW_SETTINGS};
+use crate::shell::{
+    self, RAIL_PROVIDER_ID, SHELL_ID, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SETTINGS,
+};
+use crate::store;
 
 enum Face {
     Icon(&'static str),
@@ -17,18 +20,32 @@ enum Face {
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let rooms = rooms::list_rooms(host).await?;
     let selection = api::resolve_selection(host).await?;
+    let studio = store::studio_view(host).await?;
+    if !studio.sidebar_open {
+        let hidden = UiNode::Box {
+            style: NodeStyle::default(),
+            children: Vec::new(),
+        };
+        return Ok(shell::surface(RAIL_PROVIDER_ID, hidden));
+    }
+    let home_variant = if studio.active_view == VIEW_HOME {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Icon
+    };
     let mut children = vec![
         UiNode::WindowControls,
         button(
             "dyna.ui.rail.home".to_owned(),
             "Home",
             Face::Icon("house"),
-            ButtonVariant::Icon,
+            home_variant,
             own_target("ui.select_home", Value::Null),
         ),
     ];
     children.extend(rooms.iter().map(|room| {
-        let active = selection.active_room_id.as_deref() == Some(room.id.as_str());
+        let active = studio.active_view == VIEW_ROOMS
+            && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
     children.push(UiNode::Spacer);
@@ -44,7 +61,12 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             payload: json!({ "view": VIEW_SETTINGS }),
         },
     ));
-    let root = UiNode::Box {
+    let root = panel(children);
+    Ok(shell::surface(RAIL_PROVIDER_ID, root))
+}
+
+fn panel(children: Vec<UiNode>) -> UiNode {
+    UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,
             gap: Some(8),
@@ -57,8 +79,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             ..NodeStyle::default()
         },
         children,
-    };
-    Ok(shell::surface(RAIL_PROVIDER_ID, root))
+    }
 }
 
 fn room_tile(room: &RoomView, active: bool) -> UiNode {

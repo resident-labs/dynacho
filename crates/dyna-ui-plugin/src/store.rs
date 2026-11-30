@@ -1,5 +1,6 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -65,18 +66,41 @@ async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<(), HostError> {
+fn sidebar_open_default() -> bool {
+    true
+}
+
+#[derive(Deserialize)]
+pub(crate) struct StudioView {
+    #[serde(default = "sidebar_open_default")]
+    pub sidebar_open: bool,
+    #[serde(default)]
+    pub active_view: String,
+}
+
+async fn get_studio<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     let req = KvGetReq {
         namespace: NS_STUDIO.to_owned(),
         key: STUDIO_KEY.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    let mut studio = res.value.unwrap_or_else(|| json!({}));
+    Ok(res.value.unwrap_or_else(|| json!({})))
+}
+
+pub(crate) async fn studio_view<H: Host + ?Sized>(host: &H) -> Result<StudioView, HostError> {
+    decode(get_studio(host).await?)
+}
+
+pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let mut studio = get_studio(host).await?;
     let Some(fields) = studio.as_object_mut() else {
-        return Err(HostError::new("studio_state", "ui_state/studio is not an object"));
+        return Err(HostError::new(
+            "studio_state",
+            "ui_state/studio is not an object",
+        ));
     };
     fields.insert("selected_session_id".to_owned(), json!(session_id));
     fields.insert("active_view".to_owned(), json!("chat"));
