@@ -25,10 +25,6 @@ impl HostBridge for RecordingBridge {
                     value: Some(Value::String(format!("ans:{payload}"))),
                     ..Default::default()
                 },
-                "run" => ScriptReply {
-                    value: Some(json!({ "exitCode": 0, "stdout": "ran" })),
-                    ..Default::default()
-                },
                 "post" => ScriptReply {
                     value: Some(Value::Null),
                     ..Default::default()
@@ -48,7 +44,7 @@ impl HostBridge for RecordingBridge {
 }
 
 #[tokio::test]
-async fn quickjs_runs_args_agent_run_parallel_pipeline_post_and_status() {
+async fn quickjs_runs_args_agents_parallel_pipeline_post_and_status() {
     let runtime = QuickJsRuntime::new();
     let bridge = Arc::new(RecordingBridge::default());
     let script = r#"
@@ -58,7 +54,7 @@ status("starting demo");
 log("args", args);
 const parts = await parallel([
   () => agent("a"),
-  () => run("echo hi"),
+  () => agent("b"),
 ]);
 const piped = await pipeline([1, 2], async (x) => x * 10);
 await post("parent", "done");

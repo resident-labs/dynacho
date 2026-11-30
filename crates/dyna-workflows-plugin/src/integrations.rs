@@ -1,12 +1,11 @@
 use std::collections::HashMap;
 
 use dyna_room::tree::{Node, Tree};
-use nacho_contracts::services;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, SHELL_LOCAL_SERVICE, SUBS_SERVICE};
+use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, SUBS_SERVICE};
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RoomSessionRecord {
@@ -56,13 +55,6 @@ pub(crate) struct WorkerSessionSpec<'a> {
     pub parent_session_id: &'a str,
     pub profile: &'a str,
     pub brief: &'a str,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct CommandOutput {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
 }
 
 pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
@@ -280,44 +272,4 @@ pub(crate) async fn sub_state_set<H: Host + ?Sized>(
     });
     let _ = host.call(SUBS_SERVICE, "state", req).await?;
     Ok(())
-}
-
-pub(crate) async fn exec_workspace_command<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    command: &str,
-    cwd: Option<&str>,
-) -> Result<CommandOutput, HostError> {
-    let req = json!({
-        "session_id": session_id,
-        "command": command,
-        "cwd": cwd
-    });
-    let raw = match host.call(services::RUNTIMES, "exec", req.clone()).await {
-        Ok(val) => val,
-        Err(err) if err.code == "service_not_found" => {
-            host.call(SHELL_LOCAL_SERVICE, "exec", req).await?
-        }
-        Err(err) => return Err(err),
-    };
-    let exit_code = raw
-        .get("exit_code")
-        .or_else(|| raw.get("exitCode"))
-        .and_then(Value::as_i64)
-        .unwrap_or(0) as i32;
-    let stdout = raw
-        .get("stdout")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    let stderr = raw
-        .get("stderr")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_owned();
-    Ok(CommandOutput {
-        exit_code,
-        stdout,
-        stderr,
-    })
 }

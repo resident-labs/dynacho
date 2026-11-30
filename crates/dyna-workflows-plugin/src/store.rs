@@ -428,16 +428,6 @@ pub(crate) async fn delete_worker_binding<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn put_merge<H: Host + ?Sized>(
-    host: &H,
-    run_id: &str,
-    record: &WorkflowMergeRecord,
-) -> Result<(), HostError> {
-    let op = put_op(NS_MERGES, merge_key(run_id), record, None)?;
-    commit_batch(host, vec![op]).await?;
-    Ok(())
-}
-
 pub(crate) async fn get_merge<H: Host + ?Sized>(
     host: &H,
     run_id: &str,

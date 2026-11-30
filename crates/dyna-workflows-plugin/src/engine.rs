@@ -19,6 +19,7 @@ use crate::quickjs::QuickJsRuntime;
 use crate::store;
 use crate::workers::{self, StepExecCtx, TurnSettledEvent, fail_reply, ok_reply};
 
+const UNSUPPORTED_OP_REASON: &str = "not supported yet: needs a workspace-bound exec primitive";
 const DEFAULT_BOX_MEMORY_BYTES: u64 = 4 * WORKER_MEMORY_BYTES;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -56,7 +57,6 @@ pub(crate) struct RespTransferredEvent {
 struct ActiveRunHandle {
     vm_cancel: CancelFlag,
     run_cancel: CancelFlag,
-    build_lock: Arc<tokio::sync::Mutex<()>>,
     worker_sem: Arc<Semaphore>,
     boot_id: String,
 }
@@ -90,14 +90,6 @@ impl WorkflowEngine {
 
     pub(crate) fn notify_pause_changed(&self) {
         self.pause_notify.notify_waiters();
-    }
-
-    pub(crate) fn build_lock(&self, run_id: &str) -> Option<Arc<tokio::sync::Mutex<()>>> {
-        self.active_runs
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(run_id)
-            .map(|h| Arc::clone(&h.build_lock))
     }
 
     pub(crate) fn worker_semaphore(&self, run_id: &str) -> Option<Arc<Semaphore>> {
@@ -235,7 +227,6 @@ impl WorkflowEngine {
         let handle = ActiveRunHandle {
             vm_cancel: vm_cancel.clone(),
             run_cancel: run_cancel.clone(),
-            build_lock: Arc::new(tokio::sync::Mutex::new(())),
             worker_sem: Arc::new(Semaphore::new(max_workers.max(1))),
             boot_id: boot_id.to_owned(),
         };
@@ -288,8 +279,7 @@ impl WorkflowEngine {
                     ActiveRunHandle {
                         vm_cancel: vm_cancel.clone(),
                         run_cancel: run_cancel.clone(),
-                        build_lock: Arc::new(tokio::sync::Mutex::new(())),
-                        worker_sem: Arc::new(Semaphore::new(max_workers.max(1))),
+                                    worker_sem: Arc::new(Semaphore::new(max_workers.max(1))),
                         boot_id: id.clone(),
                     },
                 );
@@ -949,10 +939,8 @@ impl HostBridge for RunBridge {
 async fn dispatch_step_op(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {
     match call.op.as_str() {
         "agent" => workers::execute_agent_step(ctx, call).await,
-        "run" => workers::execute_command_step(ctx, call).await,
-        "merge" => workers::execute_merge_step(ctx, call).await,
         "post" => workers::execute_post_step(ctx, call).await,
-        "workflow" => fail_reply(&ctx.step_key, "nested workflow() requires script resolver", ""),
+        "run" | "merge" | "workflow" => fail_reply(&ctx.step_key, UNSUPPORTED_OP_REASON, ""),
         other => fail_reply(&ctx.step_key, &format!("unsupported workflow op '{other}'"), ""),
     }
 }

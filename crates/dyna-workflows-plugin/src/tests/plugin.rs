@@ -97,7 +97,7 @@ async fn wait_for_counter(counter: &AtomicUsize, target: usize) {
 }
 
 #[tokio::test]
-async fn run_completes_agent_and_command_steps_and_manages_hold() {
+async fn run_completes_agent_step_and_manages_hold() {
     let host = MockHost::new();
     let engine = Arc::new(WorkflowEngine::new());
     let engine_hook = Arc::clone(&engine);
@@ -115,8 +115,7 @@ async fn run_completes_agent_and_command_steps_and_manages_hold() {
     let script = r#"
 export const meta = { name: "build", profiles: ["neon"] };
 const a = await agent("check code", { name: "checker" });
-const cmd = await run("echo hi");
-return { a, out: cmd.stdout.trim() };
+return { a };
 "#;
     let started = call_api(
         &engine,
@@ -131,7 +130,6 @@ return { a, out: cmd.stdout.trim() };
     let status = wait_for_run_state(&engine, &host, &run_id, "done").await;
     let parsed: Value = serde_json::from_str(status["run"]["result"].as_str().unwrap()).unwrap();
     assert_eq!(parsed["a"], "done:check code");
-    assert_eq!(parsed["out"], "ok");
     assert!(!host.calls_to(RESP_SERVICE, "hold").is_empty());
     assert!(!host.calls_to(RESP_SERVICE, "release").is_empty());
 }
@@ -589,12 +587,30 @@ async fn link_workflow_rejects_cross_room_status_and_step() {
     assert!(step_err.starts_with("forbidden:"));
 }
 
-#[test]
-fn merge_ref_validation_blocks_injection_and_flag_refs() {
-    assert!(crate::workers::is_safe_git_ref("feature/wf-1.0_ok"));
-    assert!(!crate::workers::is_safe_git_ref(""));
-    assert!(!crate::workers::is_safe_git_ref("--strategy=evil"));
-    assert!(!crate::workers::is_safe_git_ref("main; rm -rf /"));
-    assert!(!crate::workers::is_safe_git_ref("a..b"));
-    assert!(!crate::workers::is_safe_git_ref("branch$(id)"));
+#[tokio::test]
+async fn run_merge_and_nested_workflow_ops_fail_as_unsupported() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    for (name, call) in [
+        ("r", r#"await run("echo hi")"#),
+        ("m", r#"await merge()"#),
+        ("w", r#"await workflow("x", {})"#),
+    ] {
+        let script = format!(
+            "export const meta = {{ name: '{name}', profiles: ['neon'] }};\nreturn {call};"
+        );
+        let started = call_api(
+            &engine,
+            &host,
+            Some("dyna.owner"),
+            "run",
+            json!({ "room_id": "room_1", "script": script }),
+        )
+        .await
+        .unwrap();
+        let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+        let status = wait_for_run_state(&engine, &host, &run_id, "failed").await;
+        let error = status["run"]["error"].as_str().unwrap();
+        assert!(error.contains("not supported yet: needs a workspace-bound exec primitive"), "{name}: {error}");
+    }
 }

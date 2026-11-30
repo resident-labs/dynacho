@@ -4,13 +4,18 @@ pub const ID: &str = "dyna.workflows";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_workflows";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 3] = [services::STORAGE, ROOMS_SERVICE, RESP_SERVICE];
+pub const REQUIRES: [&str; 5] = [
+    services::STORAGE,
+    ROOMS_SERVICE,
+    RESP_SERVICE,
+    SUBS_SERVICE,
+    LINK_SERVICE,
+];
 
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 pub const SUBS_SERVICE: &str = "service.dyna_subscriptions";
 pub const LINK_SERVICE: &str = "service.dyna_link";
-pub const SHELL_LOCAL_SERVICE: &str = "service.shell_local";
 
 pub const ROOMS_PLUGIN_ID: &str = "dyna.rooms";
 pub const SUBS_PLUGIN_ID: &str = "dyna.subscriptions";

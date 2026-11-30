@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use dyna_workflows_core::{
-    CancelFlag, MAX_COMMAND_OUTPUT_BYTES, MAX_STATE_BYTES, MAX_STEP_RESULT_BYTES, ScriptCall,
-    ScriptReply, StepKind, StepState, StepUsage, WorkflowFeature, WorkflowMergeRecord,
-    WorkflowRunRecord, WorkflowStepRecord, check_step_result_size, extract_json_candidates,
-    normalize_lane, step_display_name, truncate_raw_text, truncate_step_detail,
-    truncate_utf8_bytes, unwrap_structured_output_result,
+    CancelFlag, MAX_STATE_BYTES, MAX_STEP_RESULT_BYTES, ScriptCall, ScriptReply, StepKind,
+    StepState, StepUsage, WorkflowFeature, WorkflowRunRecord, WorkflowStepRecord,
+    check_step_result_size, extract_json_candidates, normalize_lane, step_display_name,
+    truncate_raw_text, truncate_step_detail, unwrap_structured_output_result,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::engine::WorkflowEngine;
@@ -228,152 +227,6 @@ async fn finish_agent_step(
     integrations::progress_workflow(&*ctx.host, &run.starter, &run.id).await;
 }
 
-pub(crate) async fn execute_command_step(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {
-    let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
-        return fail_reply(&ctx.step_key, "workflow run not found", "");
-    };
-    let run = run_v.value;
-    if !ctx
-        .engine
-        .feature_allowed(&*ctx.host, &run.room_id, WorkflowFeature::Run)
-        .await
-    {
-        return fail_reply(&ctx.step_key, "run() is disabled by room workflow settings", "");
-    }
-    if ctx
-        .engine
-        .wait_while_paused(&*ctx.host, &ctx.run_id, &ctx.step_key, &ctx.cancel)
-        .await
-    {
-        return fail_reply(&ctx.step_key, "workflow cancelled", "");
-    }
-    let Some(lock) = ctx.engine.build_lock(&ctx.run_id) else {
-        return fail_reply(&ctx.step_key, "workflow run is not active", "");
-    };
-    let _guard = lock.lock().await;
-    let cmd = command_text(&call.payload);
-    let cwd = call.opts.get("cwd").and_then(Value::as_str);
-    let label = step_label(StepKind::Command, call, &cmd);
-    let mut rec = new_step_record(ctx, &run, call, StepKind::Command, (&label, &cmd));
-    let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
-    let reply = run_shell_command(&*ctx.host, &run.session_id, &ctx.step_key, &cmd, cwd).await;
-    apply_reply_to_step(&mut rec, &reply, ctx.host.now_ms());
-    let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
-    integrations::progress_workflow(&*ctx.host, &run.starter, &run.id).await;
-    reply
-}
-
-async fn run_shell_command(
-    host: &dyn Host,
-    session_id: &str,
-    step_key: &str,
-    cmd: &str,
-    cwd: Option<&str>,
-) -> ScriptReply {
-    match integrations::exec_workspace_command(host, session_id, cmd, cwd).await {
-        Ok(out) => {
-            let stdout = truncate_utf8_bytes(&out.stdout, MAX_COMMAND_OUTPUT_BYTES).to_owned();
-            let stderr = truncate_utf8_bytes(&out.stderr, MAX_COMMAND_OUTPUT_BYTES).to_owned();
-            if out.exit_code == 0 {
-                ok_reply(json!({ "exitCode": out.exit_code, "stdout": stdout, "stderr": stderr }))
-            } else {
-                let reason = format!("command exited with code {}", out.exit_code);
-                fail_reply(step_key, &reason, &stderr)
-            }
-        }
-        Err(err) => fail_reply(step_key, &err.message, ""),
-    }
-}
-
-pub(crate) async fn execute_merge_step(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {
-    let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
-        return fail_reply(&ctx.step_key, "workflow run not found", "");
-    };
-    let run = run_v.value;
-    if !ctx
-        .engine
-        .feature_allowed(&*ctx.host, &run.room_id, WorkflowFeature::Merge)
-        .await
-    {
-        return fail_reply(&ctx.step_key, "merge() is disabled by room workflow settings", "");
-    }
-    let branch = call
-        .opts
-        .get("branch")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("{}-merge", run.name));
-    if !is_safe_git_ref(&branch) {
-        return fail_reply(&ctx.step_key, &format!("invalid merge branch '{branch}'"), "");
-    }
-    if ctx
-        .engine
-        .wait_while_paused(&*ctx.host, &ctx.run_id, &ctx.step_key, &ctx.cancel)
-        .await
-    {
-        return fail_reply(&ctx.step_key, "workflow cancelled", "");
-    }
-    let Some(lock) = ctx.engine.build_lock(&ctx.run_id) else {
-        return fail_reply(&ctx.step_key, "workflow run is not active", "");
-    };
-    let _guard = lock.lock().await;
-    run_merge_locked(ctx, &run, call, &branch).await
-}
-
-async fn run_merge_locked(
-    ctx: &StepExecCtx,
-    run: &WorkflowRunRecord,
-    call: &ScriptCall,
-    branch: &str,
-) -> ScriptReply {
-    let cmd = format!("git merge --no-edit -- {branch}");
-    let label = step_label(StepKind::Command, call, &format!("merge {branch}"));
-    let mut rec = new_step_record(ctx, run, call, StepKind::Command, (&label, &cmd));
-    let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
-    let now = ctx.host.now_ms();
-    let reply = match integrations::exec_workspace_command(&*ctx.host, &run.session_id, &cmd, None)
-        .await
-    {
-        Ok(out) if out.exit_code == 0 => {
-            let commit = out.stdout.trim().to_owned();
-            let merge_rec = WorkflowMergeRecord {
-                branch: branch.to_owned(),
-                commit: commit.clone(),
-                merged: Vec::new(),
-                conflicts: Vec::new(),
-                at_ms: now,
-            };
-            let _ = store::put_merge(&*ctx.host, &run.id, &merge_rec).await;
-            ok_reply(json!({ "branch": branch, "commit": commit, "merged": [], "conflicts": [] }))
-        }
-        Ok(out) => fail_reply(&ctx.step_key, &format!("merge failed: {}", out.stderr), &out.stderr),
-        Err(err) => fail_reply(&ctx.step_key, &err.message, ""),
-    };
-    apply_reply_to_step(&mut rec, &reply, ctx.host.now_ms());
-    let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
-    integrations::progress_workflow(&*ctx.host, &run.starter, &run.id).await;
-    reply
-}
-
-pub(crate) fn is_safe_git_ref(branch: &str) -> bool {
-    if branch.is_empty()
-        || branch.len() > 128
-        || branch.starts_with('-')
-        || branch.starts_with('/')
-        || branch.ends_with('/')
-        || branch.ends_with('.')
-        || branch.contains("..")
-        || branch.contains("@{")
-        || branch.contains("//")
-    {
-        return false;
-    }
-    branch
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
-}
-
 pub(crate) async fn execute_post_step(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {
     let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
         return fail_reply(&ctx.step_key, "workflow run not found", "");
@@ -495,20 +348,6 @@ fn make_worker_name(run_id: &str, step_key: &str) -> String {
     let r = store::short_run_suffix(run_id);
     let s: String = step_key.chars().take(8).collect();
     format!("w-{r}-{s}")
-}
-
-fn command_text(payload: &Value) -> String {
-    if let Some(s) = payload.as_str() {
-        return s.to_owned();
-    }
-    if let Some(arr) = payload.as_array() {
-        return arr
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" ");
-    }
-    payload.to_string()
 }
 
 pub(crate) fn ok_reply(value: Value) -> ScriptReply {

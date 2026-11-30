@@ -11,7 +11,7 @@ use nacho_contracts::storage::{
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SHELL_LOCAL_SERVICE, SUBS_SERVICE};
+use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SUBS_SERVICE};
 
 mod plugin;
 mod quickjs;
@@ -40,7 +40,6 @@ pub(crate) struct MockHost {
     next_seq: AtomicU64,
     now_ms: AtomicI64,
     worker_hook: Mutex<Option<WorkerHook>>,
-    shell_output: Mutex<Value>,
 }
 
 impl MockHost {
@@ -53,7 +52,6 @@ impl MockHost {
             next_seq: AtomicU64::new(1),
             now_ms: AtomicI64::new(1_700_000_000_000),
             worker_hook: Mutex::new(None),
-            shell_output: Mutex::new(json!({ "exit_code": 0, "stdout": "ok\n", "stderr": "" })),
         });
         host.add_session("ses_root", "root", None, false);
         host
@@ -288,8 +286,6 @@ impl Host for MockHost {
                 ROOMS_SERVICE => self.handle_rooms(method, input),
                 RESP_SERVICE => Ok(json!({ "ok": true })),
                 SUBS_SERVICE => self.handle_subs(method, input),
-                services::RUNTIMES => Err(HostError::new("service_not_found", "no runtimes")),
-                SHELL_LOCAL_SERVICE => Ok(self.shell_output.lock().unwrap().clone()),
                 _ => Ok(json!({})),
             }
         })
