@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::build::{self, BuildReq};
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{KEY_BUILDS, KEY_DEFS, SERVICE, files_key};
 use crate::podman;
 use crate::reconcile;
-use crate::store::{self, MAX_CAS_ATTEMPTS, PendingTarget};
+use crate::store::{self, PendingTarget};
 
 #[derive(Debug, Deserialize)]
 struct DefineReq {
@@ -131,13 +131,24 @@ pub fn caller_policy() -> CallerPolicy {
         .allow_any("status")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CallMeta<'a> {
+    pub caller: Option<&'a str>,
+    pub service: &'a str,
+    pub method: &'a str,
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
-    service: &str,
-    method: &str,
+    gate: &Gate,
+    meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
+    let CallMeta {
+        caller,
+        service,
+        method,
+    } = meta;
     if service != SERVICE {
         return Err(HostError::new(
             "unknown_service",
@@ -148,14 +159,14 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         .check(caller, method)
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match method {
-        "define" => encode(&define(host, decode(input)?).await?),
-        "remove" => encode(&remove(host, decode(input)?).await?),
+        "define" => encode(&define(host, gate, decode(input)?).await?),
+        "remove" => encode(&remove(host, gate, decode(input)?).await?),
         "get" => encode(&get(host, decode(input)?).await?),
         "list" => encode(&list(host, decode_or_default(input)?).await?),
-        "ensure" => encode(&ensure(host, decode(input)?).await?),
+        "ensure" => encode(&ensure(host, gate, decode(input)?).await?),
         "build" => {
             let req: BuildReq = decode(input)?;
-            encode(&build::build_on_host(host, req).await?)
+            encode(&build::build_on_host(host, gate, req).await?)
         }
         "status" => encode(&status(host, decode_or_default(input)?).await?),
         "prune_host" => encode(&prune_host(host, decode(input)?).await?),
@@ -176,7 +187,11 @@ fn decode_or_default<T: Default + serde::de::DeserializeOwned>(
     }
 }
 
-async fn define<H: Host + ?Sized>(host: &H, req: DefineReq) -> Result<DefineRes, HostError> {
+async fn define<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: DefineReq,
+) -> Result<DefineRes, HostError> {
     let scope = normalize_scope(req.scope.as_deref());
     validate_scope(&scope).map_err(invalid_image)?;
     validate_name(&req.name).map_err(invalid_image)?;
@@ -186,8 +201,9 @@ async fn define<H: Host + ?Sized>(host: &H, req: DefineReq) -> Result<DefineRes,
     let file_paths: Vec<String> = req.files.keys().cloned().collect();
     let bundle = ImageFiles { files: req.files };
     let key = def_key(&scope, &req.name);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut defs, ver) = store::load_defs(host).await?;
+    let tag = {
+        let _hold = gate.hold().await;
+        let mut defs = store::load_defs(host).await?;
         check_scope_limits(&defs, &scope, &req.name, total_bytes).map_err(invalid_image)?;
         let resolved_base =
             resolve_base_tag(&defs, &scope, req.base.as_ref()).map_err(invalid_image)?;
@@ -198,27 +214,23 @@ async fn define<H: Host + ?Sized>(host: &H, req: DefineReq) -> Result<DefineRes,
             tree_id: computed_tree.clone(),
             tag: tag.clone(),
             base: req.base.clone(),
-            files: file_paths.clone(),
+            files: file_paths,
             total_bytes,
             updated_at_secs: host.now_secs(),
         };
-        defs.insert(key.clone(), meta);
+        defs.insert(key, meta);
         refresh_tags(&mut defs)?;
-        let ops = vec![
-            store::put_op(KEY_DEFS.to_owned(), &defs, Some(ver))?,
-            store::put_op(files_key(&scope, &req.name), &bundle, None)?,
-        ];
-        if store::cas_batch(host, ops).await? {
-            reconcile::schedule_reconcile(host, 0).await;
-            return Ok(DefineRes {
-                name: req.name,
-                scope,
-                tree_id: computed_tree,
-                tag,
-            });
-        }
-    }
-    Err(store::cas_exhausted("define"))
+        store::put(host, &files_key(&scope, &req.name), &bundle).await?;
+        store::put(host, KEY_DEFS, &defs).await?;
+        tag
+    };
+    reconcile::schedule_reconcile(host, 0).await;
+    Ok(DefineRes {
+        name: req.name,
+        scope,
+        tree_id: computed_tree,
+        tag,
+    })
 }
 
 fn refresh_tags(defs: &mut BTreeMap<String, ImageMeta>) -> Result<(), HostError> {
@@ -229,31 +241,29 @@ fn refresh_tags(defs: &mut BTreeMap<String, ImageMeta>) -> Result<(), HostError>
     Ok(())
 }
 
-async fn remove<H: Host + ?Sized>(host: &H, req: RemoveReq) -> Result<RemoveRes, HostError> {
+async fn remove<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: RemoveReq,
+) -> Result<RemoveRes, HostError> {
     let scope = normalize_scope(req.scope.as_deref());
     let key = def_key(&scope, &req.name);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut defs, ver) = store::load_defs(host).await?;
-        if defs.remove(&key).is_none() {
-            return Ok(RemoveRes { removed: false });
-        }
-        let (mut builds, builds_ver) = store::load_builds(host).await?;
-        builds.retain(|_, rec| !(rec.scope == scope && rec.name == req.name));
-        let ops = vec![
-            store::put_op(KEY_DEFS.to_owned(), &defs, Some(ver))?,
-            store::delete_op(files_key(&scope, &req.name), None),
-            store::put_op(KEY_BUILDS.to_owned(), &builds, Some(builds_ver))?,
-        ];
-        if store::cas_batch(host, ops).await? {
-            return Ok(RemoveRes { removed: true });
-        }
+    let _hold = gate.hold().await;
+    let mut defs = store::load_defs(host).await?;
+    if defs.remove(&key).is_none() {
+        return Ok(RemoveRes { removed: false });
     }
-    Err(store::cas_exhausted("remove"))
+    store::put(host, KEY_DEFS, &defs).await?;
+    let mut builds = store::load_builds(host).await?;
+    builds.retain(|_, rec| !(rec.scope == scope && rec.name == req.name));
+    store::put(host, KEY_BUILDS, &builds).await?;
+    store::delete(host, &files_key(&scope, &req.name)).await?;
+    Ok(RemoveRes { removed: true })
 }
 
 async fn get<H: Host + ?Sized>(host: &H, req: GetReq) -> Result<GetRes, HostError> {
     let scope = normalize_scope(req.scope.as_deref());
-    let (defs, _) = store::load_defs(host).await?;
+    let defs = store::load_defs(host).await?;
     let Some(mut meta) = defs.get(&def_key(&scope, &req.name)).cloned() else {
         return Ok(GetRes { definition: None });
     };
@@ -264,7 +274,7 @@ async fn get<H: Host + ?Sized>(host: &H, req: GetReq) -> Result<GetRes, HostErro
 }
 
 async fn list<H: Host + ?Sized>(host: &H, req: ListReq) -> Result<ListRes, HostError> {
-    let (defs, _) = store::load_defs(host).await?;
+    let defs = store::load_defs(host).await?;
     let mut images = Vec::new();
     for meta in defs.values() {
         if let Some(filter) = req.scope.as_deref()
@@ -279,9 +289,13 @@ async fn list<H: Host + ?Sized>(host: &H, req: ListReq) -> Result<ListRes, HostE
     Ok(ListRes { images })
 }
 
-async fn ensure<H: Host + ?Sized>(host: &H, req: EnsureReq) -> Result<EnsureRes, HostError> {
+async fn ensure<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: EnsureReq,
+) -> Result<EnsureRes, HostError> {
     let scope = normalize_scope(req.scope.as_deref());
-    let (defs, _) = store::load_defs(host).await?;
+    let defs = store::load_defs(host).await?;
     let Some(meta) = defs.get(&def_key(&scope, &req.name)) else {
         return Err(HostError::new(
             "not_found",
@@ -289,15 +303,15 @@ async fn ensure<H: Host + ?Sized>(host: &H, req: EnsureReq) -> Result<EnsureRes,
         ));
     };
     let wanted_tag = resolve_image_tag(&defs, meta).map_err(invalid_image)?;
-    let (builds, _) = store::load_builds(host).await?;
+    let builds = store::load_builds(host).await?;
     let record = builds.get(&host_build_key(&req.host_id, &scope, &req.name));
-    let (lease, _) = store::load_lease(host, &req.host_id).await?;
+    let lease = store::load_lease(host, &req.host_id).await?;
     let (state, last_error) =
         compute_ensure_state(&wanted_tag, record, lease.as_ref(), host.now_secs());
     if state == EnsureState::Ready {
         if req.verify_on_host && !podman::image_exists(host, &req.host_id, &wanted_tag).await? {
-            let _ = store::clear_build(host, &req.host_id, &scope, &req.name).await;
-            trigger_pending_build(host, &req.host_id, &scope, &req.name).await;
+            let _ = store::clear_build(host, gate, &req.host_id, &scope, &req.name).await;
+            trigger_pending_build(host, gate, &req.host_id, &scope, &req.name).await;
             return Ok(EnsureRes {
                 ready: false,
                 state: EnsureState::Missing,
@@ -313,7 +327,7 @@ async fn ensure<H: Host + ?Sized>(host: &H, req: EnsureReq) -> Result<EnsureRes,
         });
     }
     if state == EnsureState::Missing {
-        trigger_pending_build(host, &req.host_id, &scope, &req.name).await;
+        trigger_pending_build(host, gate, &req.host_id, &scope, &req.name).await;
     }
     Ok(EnsureRes {
         ready: false,
@@ -325,12 +339,14 @@ async fn ensure<H: Host + ?Sized>(host: &H, req: EnsureReq) -> Result<EnsureRes,
 
 async fn trigger_pending_build<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     host_id: &str,
     scope: &str,
     name: &str,
 ) {
     let _ = store::enqueue_pending(
         host,
+        gate,
         PendingTarget {
             host_id: host_id.to_owned(),
             scope: scope.to_owned(),
@@ -342,8 +358,8 @@ async fn trigger_pending_build<H: Host + ?Sized>(
 }
 
 async fn status<H: Host + ?Sized>(host: &H, req: StatusReq) -> Result<StatusRes, HostError> {
-    let (defs, _) = store::load_defs(host).await?;
-    let (builds_map, _) = store::load_builds(host).await?;
+    let defs = store::load_defs(host).await?;
+    let builds_map = store::load_builds(host).await?;
     let now = host.now_secs();
     let mut builds = Vec::new();
     for rec in builds_map.values() {

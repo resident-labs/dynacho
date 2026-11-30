@@ -9,7 +9,7 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::build::{self, BuildReq};
-use crate::host::{Host, HostError, call_json, call_void};
+use crate::host::{Gate, Host, HostError, call_json, call_void};
 use crate::manifest::{ID, RECONCILE_INTERVAL_MS, RECONCILE_TIMER_ID, TOPIC_RECONCILE};
 use crate::store;
 
@@ -33,39 +33,48 @@ pub(crate) async fn cancel_timers<H: Host + ?Sized>(host: &H) {
     let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
 }
 
-pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str) -> Result<(), HostError> {
+pub(crate) async fn on_event<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    topic: &str,
+) -> Result<(), HostError> {
     if topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED {
-        reconcile_all(host).await?;
+        reconcile_all(host, gate).await?;
     } else if topic == TOPIC_RECONCILE {
-        let _ = reconcile_all(host).await;
+        let _ = reconcile_all(host, gate).await;
         schedule_reconcile(host, RECONCILE_INTERVAL_MS).await;
     }
     Ok(())
 }
 
 struct ReconcileSnapshot<'a> {
+    gate: &'a Gate,
     defs: &'a BTreeMap<String, ImageMeta>,
     builds: &'a BTreeMap<String, HostBuildRecord>,
     now_secs: u64,
 }
 
-pub(crate) async fn reconcile_all<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn reconcile_all<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+) -> Result<(), HostError> {
     let hosts = reachable_hosts(host).await?;
     if hosts.is_empty() {
         return Ok(());
     }
     let reachable_ids: BTreeSet<&str> = hosts.iter().map(|h| h.id.as_str()).collect();
-    let (defs, _) = store::load_defs(host).await?;
+    let defs = store::load_defs(host).await?;
     if defs.is_empty() {
         return Ok(());
     }
-    let (builds, _) = store::load_builds(host).await?;
+    let builds = store::load_builds(host).await?;
     let snap = ReconcileSnapshot {
+        gate,
         defs: &defs,
         builds: &builds,
         now_secs: host.now_secs(),
     };
-    let pending = store::take_pending(host).await.unwrap_or_default();
+    let pending = store::take_pending(host, gate).await.unwrap_or_default();
     let mut attempted = BTreeSet::new();
     for target in pending {
         if !reachable_ids.contains(target.host_id.as_str()) {
@@ -94,7 +103,7 @@ async fn build_with_ancestors<H: Host + ?Sized>(
     for step in ancestor_chain(snap.defs, meta) {
         let tuple = (host_id.to_owned(), step.scope.clone(), step.name.clone());
         if attempted.insert(tuple) {
-            maybe_build(host, snap, host_id, step).await;
+            maybe_build(host, snap.gate, snap, host_id, step).await;
         }
     }
 }
@@ -141,6 +150,7 @@ fn ordered_defs(defs: &BTreeMap<String, ImageMeta>) -> Vec<&ImageMeta> {
 
 async fn maybe_build<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     snap: &ReconcileSnapshot<'_>,
     host_id: &str,
     meta: &ImageMeta,
@@ -165,5 +175,5 @@ async fn maybe_build<H: Host + ?Sized>(
         host_id: host_id.to_owned(),
         timeout_ms: None,
     };
-    let _ = build::build_on_host(host, req).await;
+    let _ = build::build_on_host(host, gate, req).await;
 }

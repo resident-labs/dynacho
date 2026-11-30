@@ -6,13 +6,13 @@ use dyna_images_core::{BuildLease, base64_decode};
 use dyna_compute_hosts_contracts::{ComputeHost, HostExecReq, HostExecRes, ListComputeHostsRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use nacho_contracts::timer::ScheduleTimerReq;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{
     BUILD_LOCK_PREFIX, ID, NAMESPACE, PROVIDES, REQUIRES, SERVICE, TOPIC_RECONCILE, VERSION,
     build_lock_key,
@@ -21,7 +21,7 @@ use crate::reconcile;
 
 #[derive(Default)]
 struct MockState {
-    kv: BTreeMap<(String, String), (Value, u64)>,
+    kv: BTreeMap<(String, String), Value>,
     kv_reads: Vec<String>,
     hosts: Vec<ComputeHost>,
     existing_images: BTreeSet<(String, String)>,
@@ -73,15 +73,8 @@ impl MockHost {
     fn put_lease(&self, lease: &BuildLease) {
         let key = build_lock_key(&lease.host_id);
         let mut st = self.state.lock().unwrap();
-        let ver = st
-            .kv
-            .get(&(NAMESPACE.to_owned(), key.clone()))
-            .map_or(0, |(_, v)| *v)
-            + 1;
-        st.kv.insert(
-            (NAMESPACE.to_owned(), key),
-            (serde_json::to_value(lease).unwrap(), ver),
-        );
+        st.kv
+            .insert((NAMESPACE.to_owned(), key), serde_json::to_value(lease).unwrap());
     }
 
     fn handle_storage(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -91,9 +84,9 @@ impl MockHost {
                 let req: KvGetReq = serde_json::from_value(input).unwrap();
                 st.kv_reads.push(req.key.clone());
                 let res = match st.kv.get(&(req.namespace, req.key)) {
-                    Some((val, ver)) => KvGetRes {
+                    Some(val) => KvGetRes {
                         value: Some(val.clone()),
-                        version: *ver,
+                        version: 0,
                     },
                     None => KvGetRes {
                         value: None,
@@ -108,14 +101,23 @@ impl MockHost {
                     .kv
                     .iter()
                     .filter(|((ns, k), _)| ns == &req.namespace && k.starts_with(&req.prefix))
-                    .map(|((_, k), (v, _))| KvEntry {
+                    .map(|((_, k), v)| KvEntry {
                         key: k.clone(),
                         value: v.clone(),
                     })
                     .collect();
                 Ok(serde_json::to_value(KvListRes { entries }).unwrap())
             }
-            "kv_batch" => Ok(serde_json::to_value(apply_batch(&mut st, input)).unwrap()),
+            "kv_put" => {
+                let req: KvPutReq = serde_json::from_value(input).unwrap();
+                st.kv.insert((req.namespace, req.key), req.value);
+                Ok(Value::Null)
+            }
+            "kv_delete" => {
+                let req: KvDeleteReq = serde_json::from_value(input).unwrap();
+                st.kv.remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
             _ => Err(HostError::new("unknown_method", method)),
         }
     }
@@ -137,63 +139,6 @@ impl MockHost {
             }
             _ => Err(HostError::new("unknown_method", method)),
         }
-    }
-}
-
-fn apply_batch(st: &mut MockState, input: Value) -> KvBatchRes {
-    let req: KvBatchReq = serde_json::from_value(input).unwrap();
-    for op in &req.ops {
-        let (ns, key, expected) = match op {
-            KvBatchOp::Put {
-                namespace,
-                key,
-                expected_version,
-                ..
-            }
-            | KvBatchOp::Delete {
-                namespace,
-                key,
-                expected_version,
-            } => (namespace, key, *expected_version),
-        };
-        if let Some(exp) = expected {
-            let actual = st.kv.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-            if actual != exp {
-                return KvBatchRes {
-                    applied: false,
-                    versions: Vec::new(),
-                    conflicts: Vec::new(),
-                };
-            }
-        }
-    }
-    let mut versions = Vec::new();
-    for op in req.ops {
-        match op {
-            KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                ..
-            } => {
-                let next = st
-                    .kv
-                    .get(&(namespace.clone(), key.clone()))
-                    .map_or(0, |(_, v)| *v)
-                    + 1;
-                st.kv.insert((namespace, key), (value, next));
-                versions.push(next);
-            }
-            KvBatchOp::Delete { namespace, key, .. } => {
-                st.kv.remove(&(namespace, key));
-                versions.push(0);
-            }
-        }
-    }
-    KvBatchRes {
-        applied: true,
-        versions,
-        conflicts: Vec::new(),
     }
 }
 
@@ -286,35 +231,44 @@ impl Host for MockHost {
     }
 }
 
+fn meta<'a>(caller: Option<&'a str>, method: &'a str) -> api::CallMeta<'a> {
+    api::CallMeta {
+        caller,
+        service: SERVICE,
+        method,
+    }
+}
+
 async fn call_api(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
-    api::dispatch(host, Some("dyna.ci"), SERVICE, method, input).await
+    let gate = Gate::default();
+    api::dispatch(host, &gate, meta(Some("dyna.ci"), method), input).await
 }
 
 #[tokio::test]
 async fn caller_policy_enforces_explicit_allowlists_and_fails_closed() {
     let host = MockHost::new(1_000);
+    let gate = Gate::default();
     for method in ["define", "remove", "build", "prune_host", "list", "status"] {
-        let err = api::dispatch(&host, None, SERVICE, method, Value::Null)
+        let err = api::dispatch(&host, &gate, meta(None, method), Value::Null)
             .await
             .unwrap_err();
         assert_eq!(err.code, "forbidden");
     }
     for caller in ["evil.plugin", "dyna.other"] {
         for method in ["define", "remove", "build", "prune_host"] {
-            let err = api::dispatch(&host, Some(caller), SERVICE, method, Value::Null)
+            let err = api::dispatch(&host, &gate, meta(Some(caller), method), Value::Null)
                 .await
                 .unwrap_err();
             assert_eq!(err.code, "forbidden");
         }
-        let ok = api::dispatch(&host, Some(caller), SERVICE, "list", Value::Null).await;
+        let ok = api::dispatch(&host, &gate, meta(Some(caller), "list"), Value::Null).await;
         assert!(ok.is_ok());
     }
     for caller in ["dyna.ci", "dyna.rooms", "dyna.runtime-podman"] {
         let res = api::dispatch(
             &host,
-            Some(caller),
-            SERVICE,
-            "remove",
+            &gate,
+            meta(Some(caller), "remove"),
             json!({ "name": "missing" }),
         )
         .await;
@@ -493,7 +447,7 @@ async fn build_noop_when_exists_else_pipes_base64_tar_and_records_errors() {
 }
 
 #[tokio::test]
-async fn per_host_cas_lease_blocks_contention_and_expires_by_ttl() {
+async fn per_host_lease_blocks_contention_and_expires_by_ttl() {
     let host = MockHost::new(1_000);
     let def = call_api(
         &host,
@@ -567,7 +521,8 @@ async fn base_redefinition_invalidates_layer_and_reconcile_rebuilds() {
     )
     .await
     .unwrap();
-    reconcile::on_event(&host, dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)
+    let topic = dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED;
+    reconcile::on_event(&host, &Gate::default(), topic)
         .await
         .unwrap();
     let st1 = call_api(&host, "status", json!({ "scope": "room_a" }))
@@ -593,7 +548,9 @@ async fn base_redefinition_invalidates_layer_and_reconcile_rebuilds() {
     assert_eq!(st2["builds"][0]["current"], false);
     assert_ne!(st2["builds"][0]["wanted_tag"], layer1["tag"]);
 
-    reconcile::on_event(&host, TOPIC_RECONCILE).await.unwrap();
+    reconcile::on_event(&host, &Gate::default(), TOPIC_RECONCILE)
+        .await
+        .unwrap();
     let st3 = call_api(&host, "status", json!({ "scope": "room_a" }))
         .await
         .unwrap();
@@ -715,7 +672,9 @@ async fn ensure_pending_layer_builds_base_before_layer_on_reconcile() {
     .await
     .unwrap();
     assert_eq!(ens["state"], "missing");
-    reconcile::on_event(&host, TOPIC_RECONCILE).await.unwrap();
+    reconcile::on_event(&host, &Gate::default(), TOPIC_RECONCILE)
+        .await
+        .unwrap();
     let build_tags: Vec<String> = host
         .state
         .lock()

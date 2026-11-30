@@ -8,21 +8,20 @@ use dyna_compute_hosts_contracts::{
     ComputeHost, HostExecRes, HostReservation, ListComputeHostsRes, ListReservationsRes,
 };
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq};
+use nacho_contracts::storage::{KvGetReq, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::ID;
 use crate::native::ComputeHostsNativePlugin;
 
 struct FakeHost {
-    store: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    store: Mutex<BTreeMap<(String, String), Value>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     emitted: Mutex<Vec<String>>,
     kernel: Mutex<Option<Value>>,
     now: Mutex<u64>,
-    inject_conflicts: Mutex<usize>,
 }
 
 impl Default for FakeHost {
@@ -33,7 +32,6 @@ impl Default for FakeHost {
             emitted: Mutex::new(Vec::new()),
             kernel: Mutex::new(None),
             now: Mutex::new(1_000),
-            inject_conflicts: Mutex::new(0),
         }
     }
 }
@@ -42,7 +40,7 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::KERNEL_CONTROL, "status") => self.kernel_status(),
             ("service.compute_host.ssh", "exec") => Ok(json!({
                 "stdout": "ok\n",
@@ -56,47 +54,17 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let request: KvGetReq = decode(input)?;
         let store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        let (value, version) = store
-            .get(&(request.namespace, request.key))
-            .cloned()
-            .map_or((None, 0), |(val, ver)| (Some(val), ver));
-        Ok(json!({ "value": value, "version": version }))
+        let value = store.get(&(request.namespace, request.key)).cloned();
+        Ok(json!({ "value": value, "version": 0 }))
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let request: KvBatchReq = decode(input)?;
-        let mut conflicts_left = self.inject_conflicts.lock().unwrap();
-        if *conflicts_left > 0 {
-            *conflicts_left -= 1;
-            return Ok(serde_json::to_value(KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts: vec![KvConflict {
-                    namespace: "compute_hosts".to_owned(),
-                    key: "injected".to_owned(),
-                    expected_version: 0,
-                    actual_version: 1,
-                }],
-            })
-            .expect("serialize"));
-        }
-        drop(conflicts_left);
-        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        if let Some(conflict) = find_cas_conflict(&store, &request.ops) {
-            return Ok(serde_json::to_value(KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts: vec![conflict],
-            })
-            .expect("serialize"));
-        }
-        let versions = apply_cas_ops(&mut store, request.ops);
-        Ok(serde_json::to_value(KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
-        .expect("serialize"))
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let request: KvPutReq = decode(input)?;
+        self.store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((request.namespace, request.key), request.value);
+        Ok(Value::Null)
     }
 
     fn kernel_status(&self) -> Result<Value, HostError> {
@@ -150,67 +118,6 @@ impl Host for FakeHost {
     }
 }
 
-fn find_cas_conflict(
-    store: &BTreeMap<(String, String), (Value, u64)>,
-    ops: &[KvBatchOp],
-) -> Option<KvConflict> {
-    for op in ops {
-        let (ns, key, expected) = match op {
-            KvBatchOp::Put {
-                namespace,
-                key,
-                expected_version,
-                ..
-            }
-            | KvBatchOp::Delete {
-                namespace,
-                key,
-                expected_version,
-            } => (namespace, key, *expected_version),
-        };
-        let actual = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-        if let Some(exp) = expected
-            && exp != actual
-        {
-            return Some(KvConflict {
-                namespace: ns.clone(),
-                key: key.clone(),
-                expected_version: exp,
-                actual_version: actual,
-            });
-        }
-    }
-    None
-}
-
-fn apply_cas_ops(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    ops: Vec<KvBatchOp>,
-) -> Vec<u64> {
-    let mut versions = Vec::with_capacity(ops.len());
-    for op in ops {
-        match op {
-            KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                ..
-            } => {
-                let next = store
-                    .get(&(namespace.clone(), key.clone()))
-                    .map_or(1, |(_, v)| v + 1);
-                store.insert((namespace, key), (value, next));
-                versions.push(next);
-            }
-            KvBatchOp::Delete { namespace, key, .. } => {
-                store.remove(&(namespace, key));
-                versions.push(0);
-            }
-        }
-    }
-    versions
-}
-
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
@@ -226,7 +133,13 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 }
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, method, input))
+    block_on(api::dispatch(
+        host,
+        &Gate::default(),
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+        method,
+        input,
+    ))
 }
 
 fn ok(host: &FakeHost, method: &str, input: Value) -> Value {
@@ -425,29 +338,6 @@ fn list_filters_to_active_plugins_when_kernel_control_present() {
     let listed: ListComputeHostsRes = decode(ok(&host, "list", Value::Null)).expect("list");
     assert_eq!(listed.hosts.len(), 1);
     assert_eq!(listed.hosts[0].id, "local");
-}
-
-#[test]
-fn cas_conflict_retries_and_exhaustion_errors() {
-    let host = FakeHost::default();
-    register(&host, make_host("local", 4000, 8192, true));
-    *host.inject_conflicts.lock().unwrap() = 2;
-    let res: HostReservation = decode(ok(
-        &host,
-        "reserve",
-        json!({ "reservation_id": "r-cas", "host_id": "local", "cpu_milli": 1000, "memory_mb": 1024 }),
-    ))
-    .expect("retried");
-    assert_eq!(res.host_id, "local");
-
-    *host.inject_conflicts.lock().unwrap() = 10;
-    let err = call(
-        &host,
-        "reserve",
-        json!({ "reservation_id": "r-fail", "host_id": "local", "cpu_milli": 1000, "memory_mb": 1024 }),
-    )
-    .expect_err("exhausted");
-    assert_eq!(err.code, "cas_conflict");
 }
 
 #[test]

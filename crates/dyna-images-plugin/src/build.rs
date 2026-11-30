@@ -4,7 +4,7 @@ use dyna_images_core::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::host::{Host, HostError};
+use crate::host::{Gate, Host, HostError};
 use crate::podman::{self, PodmanBuildReq};
 use crate::store;
 
@@ -33,6 +33,7 @@ struct BuildPlan {
 
 pub(crate) async fn build_on_host<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: BuildReq,
 ) -> Result<BuildRes, HostError> {
     let plan = prepare_build_plan(host, &req).await?;
@@ -48,14 +49,14 @@ pub(crate) async fn build_on_host<H: Host + ?Sized>(
         acquired_at_secs: now,
         expires_at_secs: now.saturating_add(ttl),
     };
-    if !store::acquire_host_lease(host, &lease).await? {
+    if !store::acquire_host_lease(host, gate, &lease).await? {
         return Err(HostError::new(
             "host_busy",
             format!("host '{}' already has an active build lease", req.host_id),
         ));
     }
-    let result = run_leased_build(host, &req, &plan).await;
-    let _ = store::release_host_lease(host, &req.host_id, &holder_id).await;
+    let result = run_leased_build(host, gate, &req, &plan).await;
+    let _ = store::release_host_lease(host, gate, &req.host_id, &holder_id).await;
     result
 }
 
@@ -64,7 +65,7 @@ async fn prepare_build_plan<H: Host + ?Sized>(
     req: &BuildReq,
 ) -> Result<BuildPlan, HostError> {
     let scope = normalize_scope(req.scope.as_deref());
-    let (defs, _) = store::load_defs(host).await?;
+    let defs = store::load_defs(host).await?;
     let Some(meta) = defs.get(&def_key(&scope, &req.name)).cloned() else {
         return Err(HostError::new(
             "not_found",
@@ -84,11 +85,12 @@ async fn prepare_build_plan<H: Host + ?Sized>(
 
 async fn run_leased_build<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: &BuildReq,
     plan: &BuildPlan,
 ) -> Result<BuildRes, HostError> {
     if podman::image_exists(host, &req.host_id, &plan.wanted_tag).await? {
-        record_outcome(host, &req.host_id, plan, None).await?;
+        record_outcome(host, gate, &req.host_id, plan, None).await?;
         return Ok(BuildRes {
             image_ref: plan.wanted_tag.clone(),
             built: false,
@@ -114,14 +116,14 @@ async fn run_leased_build<H: Host + ?Sized>(
     };
     match podman::build_image(host, podman_req).await {
         Ok(()) => {
-            record_outcome(host, &req.host_id, plan, None).await?;
+            record_outcome(host, gate, &req.host_id, plan, None).await?;
             Ok(BuildRes {
                 image_ref: plan.wanted_tag.clone(),
                 built: true,
             })
         }
         Err(err) => {
-            let _ = record_outcome(host, &req.host_id, plan, Some(err.message.clone())).await;
+            let _ = record_outcome(host, gate, &req.host_id, plan, Some(err.message.clone())).await;
             Err(err)
         }
     }
@@ -129,12 +131,14 @@ async fn run_leased_build<H: Host + ?Sized>(
 
 async fn record_outcome<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     host_id: &str,
     plan: &BuildPlan,
     last_error: Option<String>,
 ) -> Result<(), HostError> {
     store::record_build(
         host,
+        gate,
         HostBuildRecord {
             host_id: host_id.to_owned(),
             scope: plan.scope.clone(),

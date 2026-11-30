@@ -2,7 +2,7 @@ use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_RECONCILE, VERSION};
 use crate::reconcile;
 
@@ -70,20 +70,18 @@ impl NachoPlugin for DynaImagesGuestPlugin {
         let caller = ctx.caller_id();
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
-        let output = block_on(api::dispatch(
-            &host,
-            caller.as_deref(),
+        let meta = api::CallMeta {
+            caller: caller.as_deref(),
             service,
             method,
-            value,
-        ))
-        .map_err(plugin_error)?;
+        };
+        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
         let host = WasmHost { ctx };
-        let _ = block_on(reconcile::on_event(&host, topic));
+        let _ = block_on(reconcile::on_event(&host, &Gate, topic));
         Ok(())
     }
 }

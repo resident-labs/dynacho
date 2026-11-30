@@ -1,16 +1,15 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Gate, Host, HostError, call_json};
 use crate::manifest::NAMESPACE;
 use crate::tunnel;
 
 const CUSTOMIZERS_KEY: &str = "customizers";
-const MAX_CAS_ATTEMPTS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CustomizerEntry {
@@ -64,6 +63,7 @@ pub(crate) struct BoxCustomization {
 
 pub(crate) async fn register<H: Host>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: RegisterCustomizerReq,
 ) -> Result<Value, HostError> {
@@ -81,45 +81,33 @@ pub(crate) async fn register<H: Host>(
         service: service.to_owned(),
         method: method.to_owned(),
     };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut entries, version) = load_customizers_versioned(host).await?;
-        if entries.contains(&entry) {
-            return Ok(json!({ "registered": true, "caller": caller_id }));
-        }
-        entries.push(entry.clone());
-        if save_customizers_cas(host, &entries, version).await? {
-            return Ok(json!({ "registered": true, "caller": caller_id }));
-        }
+    let _hold = gate.hold().await;
+    let mut entries = load_customizers(host).await?;
+    if !entries.contains(&entry) {
+        entries.push(entry);
+        save_customizers(host, &entries).await?;
     }
-    Err(HostError::new(
-        "cas_conflict",
-        "too many concurrent customizer updates",
-    ))
+    Ok(json!({ "registered": true, "caller": caller_id }))
 }
 
 pub(crate) async fn unregister<H: Host>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: RegisterCustomizerReq,
 ) -> Result<Value, HostError> {
     let caller_id = require_caller(caller)?;
     let service = req.service.trim();
     let method = req.method.trim();
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut entries, version) = load_customizers_versioned(host).await?;
-        let before = entries.len();
-        entries.retain(|e| !(e.caller == caller_id && e.service == service && e.method == method));
-        if entries.len() == before {
-            return Ok(json!({ "unregistered": false }));
-        }
-        if save_customizers_cas(host, &entries, version).await? {
-            return Ok(json!({ "unregistered": true }));
-        }
+    let _hold = gate.hold().await;
+    let mut entries = load_customizers(host).await?;
+    let before = entries.len();
+    entries.retain(|e| !(e.caller == caller_id && e.service == service && e.method == method));
+    if entries.len() == before {
+        return Ok(json!({ "unregistered": false }));
     }
-    Err(HostError::new(
-        "cas_conflict",
-        "too many concurrent customizer updates",
-    ))
+    save_customizers(host, &entries).await?;
+    Ok(json!({ "unregistered": true }))
 }
 
 pub(crate) async fn collect<H: Host>(
@@ -127,9 +115,8 @@ pub(crate) async fn collect<H: Host>(
     session_id: &str,
     host_id: &str,
 ) -> BoxCustomization {
-    let entries = load_customizers_versioned(host)
+    let entries = load_customizers(host)
         .await
-        .map(|(entries, _)| entries)
         .unwrap_or_default();
     let mut merged = BoxCustomization::default();
     let input = json!({ "session_id": session_id, "host_id": host_id });
@@ -242,38 +229,28 @@ fn require_caller(caller: Option<&str>) -> Result<&str, HostError> {
         })
 }
 
-async fn load_customizers_versioned<H: Host>(
-    host: &H,
-) -> Result<(Vec<CustomizerEntry>, u64), HostError> {
+async fn load_customizers<H: Host>(host: &H) -> Result<Vec<CustomizerEntry>, HostError> {
     let req = KvGetReq {
         namespace: NAMESPACE.to_owned(),
         key: CUSTOMIZERS_KEY.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    let entries = match res.value {
+    match res.value {
         Some(val) => {
-            serde_json::from_value(val).map_err(|err| HostError::new("decode", err.to_string()))?
+            serde_json::from_value(val).map_err(|err| HostError::new("decode", err.to_string()))
         }
-        None => Vec::new(),
-    };
-    Ok((entries, res.version))
+        None => Ok(Vec::new()),
+    }
 }
 
-async fn save_customizers_cas<H: Host>(
-    host: &H,
-    entries: &[CustomizerEntry],
-    expected_version: u64,
-) -> Result<bool, HostError> {
+async fn save_customizers<H: Host>(host: &H, entries: &[CustomizerEntry]) -> Result<(), HostError> {
     let value = serde_json::to_value(entries)
         .map_err(|err| HostError::new("encode", err.to_string()))?;
-    let req = KvBatchReq {
-        ops: vec![KvBatchOp::Put {
-            namespace: NAMESPACE.to_owned(),
-            key: CUSTOMIZERS_KEY.to_owned(),
-            value,
-            expected_version: Some(expected_version),
-        }],
+    let req = KvPutReq {
+        namespace: NAMESPACE.to_owned(),
+        key: CUSTOMIZERS_KEY.to_owned(),
+        value,
     };
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
-    Ok(res.applied)
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
 }

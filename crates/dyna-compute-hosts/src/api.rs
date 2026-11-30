@@ -11,13 +11,12 @@ use nacho_contracts::services;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{
     AGENTS_OVERRIDES_KEY, HOSTS_KEY, ID, LOCAL, NAMESPACE, RESERVATIONS_KEY,
 };
 use crate::store;
 
-const MAX_CAS_RETRIES: usize = 8;
 const DEFAULT_TTL_SECS: u64 = 300;
 
 const EXEC_CALLERS: &[&str] = &[
@@ -42,6 +41,7 @@ pub fn caller_policy() -> CallerPolicy {
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
+    gate: &Gate,
     service: &str,
     method: &str,
     input: Value,
@@ -50,13 +50,13 @@ pub(crate) async fn dispatch<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "register" => register(host, decode(input)?).await,
-        "unregister" => unregister(host, decode(input)?).await,
+        "register" => register(host, gate, decode(input)?).await,
+        "unregister" => unregister(host, gate, decode(input)?).await,
         "list" => list(host).await,
-        "set_agents" => set_agents(host, decode(input)?).await,
-        "reserve" => reserve(host, decode(input)?).await,
-        "renew" => renew(host, decode(input)?).await,
-        "release" => release(host, decode(input)?).await,
+        "set_agents" => set_agents(host, gate, decode(input)?).await,
+        "reserve" => reserve(host, gate, decode(input)?).await,
+        "renew" => renew(host, gate, decode(input)?).await,
+        "release" => release(host, gate, decode(input)?).await,
         "list_reservations" => list_reservations(host).await,
         "exec" => exec(host, decode(input)?).await,
         _ => Err(unknown(dyna_compute_hosts_contracts::COMPUTE_HOSTS, method)),
@@ -65,6 +65,7 @@ pub(crate) async fn dispatch<H: Host>(
 
 async fn register<H: Host>(
     host: &H,
+    gate: &Gate,
     request: RegisterComputeHostReq,
 ) -> Result<Value, HostError> {
     let base = request.host;
@@ -77,48 +78,50 @@ async fn register<H: Host>(
             "compute host id, plugin_id, and service must be non-empty",
         ));
     }
-    for _ in 0..MAX_CAS_RETRIES {
-        let overrides = load_overrides(host).await?.0;
-        let (mut hosts, hosts_ver) = load_hosts(host).await?;
-        let mut entry = base.clone();
+    {
+        let _hold = gate.hold().await;
+        let overrides = load_overrides(host).await?;
+        let mut hosts = load_hosts(host).await?;
+        let mut entry = base;
         if let Some(&enabled) = overrides.get(&entry.id) {
             entry.agents_enabled = enabled;
         }
         hosts.insert(entry.id.clone(), entry);
-        let op = store::put_op(NAMESPACE, HOSTS_KEY, &hosts, hosts_ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            emit_updated(host).await?;
-            return Ok(Value::Null);
-        }
+        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
     }
-    Err(cas_conflict("register"))
+    emit_updated(host).await?;
+    Ok(Value::Null)
 }
 
 async fn unregister<H: Host>(
     host: &H,
+    gate: &Gate,
     request: UnregisterComputeHostReq,
 ) -> Result<Value, HostError> {
-    for _ in 0..MAX_CAS_RETRIES {
-        let (mut hosts, hosts_ver) = load_hosts(host).await?;
+    {
+        let _hold = gate.hold().await;
+        let mut hosts = load_hosts(host).await?;
         hosts.remove(&request.id);
-        let op = store::put_op(NAMESPACE, HOSTS_KEY, &hosts, hosts_ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            emit_updated(host).await?;
-            return Ok(Value::Null);
-        }
+        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
     }
-    Err(cas_conflict("unregister"))
+    emit_updated(host).await?;
+    Ok(Value::Null)
 }
 
 async fn list<H: Host>(host: &H) -> Result<Value, HostError> {
-    let reservations = prune_expired(load_reservations(host).await?.0, host.now_secs());
+    let reservations = prune_expired(load_reservations(host).await?, host.now_secs());
     let hosts = effective_hosts(host, &reservations).await?;
     encode(&ListComputeHostsRes { hosts })
 }
 
-async fn set_agents<H: Host>(host: &H, request: SetHostAgentsReq) -> Result<Value, HostError> {
-    for _ in 0..MAX_CAS_RETRIES {
-        let (mut hosts, hosts_ver) = load_hosts(host).await?;
+async fn set_agents<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: SetHostAgentsReq,
+) -> Result<Value, HostError> {
+    {
+        let _hold = gate.hold().await;
+        let mut hosts = load_hosts(host).await?;
         let Some(entry) = hosts.get_mut(&request.host_id) else {
             return Err(HostError::new(
                 "host_not_found",
@@ -126,21 +129,20 @@ async fn set_agents<H: Host>(host: &H, request: SetHostAgentsReq) -> Result<Valu
             ));
         };
         entry.agents_enabled = request.enabled;
-        let (mut overrides, overrides_ver) = load_overrides(host).await?;
+        let mut overrides = load_overrides(host).await?;
         overrides.insert(request.host_id.clone(), request.enabled);
-        let ops = vec![
-            store::put_op(NAMESPACE, HOSTS_KEY, &hosts, hosts_ver)?,
-            store::put_op(NAMESPACE, AGENTS_OVERRIDES_KEY, &overrides, overrides_ver)?,
-        ];
-        if store::cas_batch(host, ops).await? {
-            emit_updated(host).await?;
-            return Ok(Value::Null);
-        }
+        store::put(host, NAMESPACE, AGENTS_OVERRIDES_KEY, &overrides).await?;
+        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
     }
-    Err(cas_conflict("set_agents"))
+    emit_updated(host).await?;
+    Ok(Value::Null)
 }
 
-async fn reserve<H: Host>(host: &H, request: ReserveHostReq) -> Result<Value, HostError> {
+async fn reserve<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: ReserveHostReq,
+) -> Result<Value, HostError> {
     if request.reservation_id.trim().is_empty() || request.cpu_milli == 0 || request.memory_mb == 0
     {
         return Err(HostError::new(
@@ -149,10 +151,10 @@ async fn reserve<H: Host>(host: &H, request: ReserveHostReq) -> Result<Value, Ho
         ));
     }
     let ttl = resolve_ttl(request.ttl_secs)?;
-    for _ in 0..MAX_CAS_RETRIES {
+    let reservation = {
+        let _hold = gate.hold().await;
         let now = host.now_secs();
-        let (raw_res, res_ver) = load_reservations(host).await?;
-        let mut reservations = prune_expired(raw_res, now);
+        let mut reservations = prune_expired(load_reservations(host).await?, now);
         if let Some(existing) = reservations.get(&request.reservation_id) {
             return encode(existing);
         }
@@ -166,16 +168,18 @@ async fn reserve<H: Host>(host: &H, request: ReserveHostReq) -> Result<Value, Ho
             expires_at: now.saturating_add(ttl),
         };
         reservations.insert(request.reservation_id.clone(), reservation.clone());
-        let op = store::put_op(NAMESPACE, RESERVATIONS_KEY, &reservations, res_ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            emit_updated(host).await?;
-            return encode(&reservation);
-        }
-    }
-    Err(cas_conflict("reserve"))
+        store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
+        reservation
+    };
+    emit_updated(host).await?;
+    encode(&reservation)
 }
 
-async fn renew<H: Host>(host: &H, request: RenewHostReq) -> Result<Value, HostError> {
+async fn renew<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: RenewHostReq,
+) -> Result<Value, HostError> {
     if request.reservation_id.trim().is_empty() {
         return Err(HostError::new(
             "invalid_request",
@@ -183,10 +187,10 @@ async fn renew<H: Host>(host: &H, request: RenewHostReq) -> Result<Value, HostEr
         ));
     }
     let ttl = resolve_ttl(request.ttl_secs)?;
-    for _ in 0..MAX_CAS_RETRIES {
+    let updated = {
+        let _hold = gate.hold().await;
         let now = host.now_secs();
-        let (raw_res, res_ver) = load_reservations(host).await?;
-        let mut reservations = prune_expired(raw_res, now);
+        let mut reservations = prune_expired(load_reservations(host).await?, now);
         let Some(entry) = reservations.get_mut(&request.reservation_id) else {
             return Err(HostError::new(
                 "reservation_not_found",
@@ -195,36 +199,36 @@ async fn renew<H: Host>(host: &H, request: RenewHostReq) -> Result<Value, HostEr
         };
         entry.expires_at = now.saturating_add(ttl);
         let updated = entry.clone();
-        let op = store::put_op(NAMESPACE, RESERVATIONS_KEY, &reservations, res_ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            emit_updated(host).await?;
-            return encode(&updated);
-        }
-    }
-    Err(cas_conflict("renew"))
+        store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
+        updated
+    };
+    emit_updated(host).await?;
+    encode(&updated)
 }
 
-async fn release<H: Host>(host: &H, request: ReleaseHostReq) -> Result<Value, HostError> {
-    for _ in 0..MAX_CAS_RETRIES {
+async fn release<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: ReleaseHostReq,
+) -> Result<Value, HostError> {
+    {
+        let _hold = gate.hold().await;
         let now = host.now_secs();
-        let (raw_res, res_ver) = load_reservations(host).await?;
+        let raw_res = load_reservations(host).await?;
         let prev_len = raw_res.len();
         let mut reservations = prune_expired(raw_res, now);
         let removed = reservations.remove(&request.reservation_id).is_some();
         if !removed && reservations.len() == prev_len {
             return Ok(Value::Null);
         }
-        let op = store::put_op(NAMESPACE, RESERVATIONS_KEY, &reservations, res_ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            emit_updated(host).await?;
-            return Ok(Value::Null);
-        }
+        store::put(host, NAMESPACE, RESERVATIONS_KEY, &reservations).await?;
     }
-    Err(cas_conflict("release"))
+    emit_updated(host).await?;
+    Ok(Value::Null)
 }
 
 async fn list_reservations<H: Host>(host: &H) -> Result<Value, HostError> {
-    let reservations = prune_expired(load_reservations(host).await?.0, host.now_secs())
+    let reservations = prune_expired(load_reservations(host).await?, host.now_secs())
         .into_values()
         .collect();
     encode(&ListReservationsRes { reservations })
@@ -328,7 +332,7 @@ async fn effective_hosts<H: Host>(
 }
 
 async fn filtered_hosts<H: Host>(host: &H) -> Result<BTreeMap<String, ComputeHost>, HostError> {
-    let hosts = load_hosts(host).await?.0;
+    let hosts = load_hosts(host).await?;
     let Some(active) = active_plugins(host).await else {
         return Ok(hosts);
     };
@@ -338,23 +342,22 @@ async fn filtered_hosts<H: Host>(host: &H) -> Result<BTreeMap<String, ComputeHos
         .collect())
 }
 
-async fn load_hosts<H: Host>(
-    host: &H,
-) -> Result<(BTreeMap<String, ComputeHost>, u64), HostError> {
-    let (value, version) = store::get_versioned(host, NAMESPACE, HOSTS_KEY).await?;
-    Ok((value.unwrap_or_default(), version))
+async fn load_hosts<H: Host>(host: &H) -> Result<BTreeMap<String, ComputeHost>, HostError> {
+    Ok(store::get(host, NAMESPACE, HOSTS_KEY).await?.unwrap_or_default())
 }
 
 async fn load_reservations<H: Host>(
     host: &H,
-) -> Result<(BTreeMap<String, HostReservation>, u64), HostError> {
-    let (value, version) = store::get_versioned(host, NAMESPACE, RESERVATIONS_KEY).await?;
-    Ok((value.unwrap_or_default(), version))
+) -> Result<BTreeMap<String, HostReservation>, HostError> {
+    Ok(store::get(host, NAMESPACE, RESERVATIONS_KEY)
+        .await?
+        .unwrap_or_default())
 }
 
-async fn load_overrides<H: Host>(host: &H) -> Result<(BTreeMap<String, bool>, u64), HostError> {
-    let (value, version) = store::get_versioned(host, NAMESPACE, AGENTS_OVERRIDES_KEY).await?;
-    Ok((value.unwrap_or_default(), version))
+async fn load_overrides<H: Host>(host: &H) -> Result<BTreeMap<String, bool>, HostError> {
+    Ok(store::get(host, NAMESPACE, AGENTS_OVERRIDES_KEY)
+        .await?
+        .unwrap_or_default())
 }
 
 fn prune_expired(
@@ -419,13 +422,6 @@ async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
         json!({ "kind": "compute_hosts", "plugin_id": ID }),
     )
     .await
-}
-
-fn cas_conflict(method: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("compute-hosts.{method} exceeded CAS retry budget"),
-    )
 }
 
 fn unknown(service: &str, method: &str) -> HostError {

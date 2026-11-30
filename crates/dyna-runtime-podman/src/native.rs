@@ -4,18 +4,20 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SWEEP, VERSION};
 use crate::sweep;
 
 pub struct RuntimePodmanNativePlugin {
     ctx: Mutex<Option<Context>>,
+    gate: Gate,
 }
 
 impl RuntimePodmanNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            gate: Gate::default(),
         }
     }
 
@@ -92,7 +94,7 @@ impl PluginInstance for RuntimePodmanNativePlugin {
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
             let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
-            api::mount(&host).await.map_err(kernel_error)?;
+            api::mount(&host, &self.gate).await.map_err(kernel_error)?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -133,7 +135,12 @@ impl PluginInstance for RuntimePodmanNativePlugin {
             let ctx = self.context()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, caller, service, method, value)
+            let meta = api::CallMeta {
+                caller,
+                service,
+                method,
+            };
+            let output = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
@@ -150,7 +157,7 @@ impl PluginInstance for RuntimePodmanNativePlugin {
                 return Ok(());
             };
             let host = ContextHost { ctx };
-            sweep::on_event(&host, topic).await;
+            sweep::on_event(&host, &self.gate, topic).await;
             Ok(())
         })
     }
