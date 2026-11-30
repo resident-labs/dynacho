@@ -155,9 +155,6 @@ async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pending, HostErro
 
 fn status_text(ops_count: usize, questions_count: usize) -> String {
     let total = ops_count + questions_count;
-    if total == 0 {
-        return "No pending approvals".to_owned();
-    }
     let op_word = if ops_count == 1 {
         "approval"
     } else {
@@ -173,23 +170,24 @@ fn status_text(ops_count: usize, questions_count: usize) -> String {
 
 async fn render_status_pill<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let (ops, questions, _) = collect_pending(host).await?;
-    let total = ops.len() + questions.len();
-    let tone = if total > 0 {
-        UiTone::Warning
-    } else {
-        UiTone::Muted
-    };
+    if ops.is_empty() && questions.is_empty() {
+        let empty = UiNode::Box {
+            style: NodeStyle::default(),
+            children: Vec::new(),
+        };
+        return Ok(surface(STATUS_PROVIDER_ID, empty));
+    }
     let root = UiNode::Row {
         gap: 6,
         children: vec![
             UiNode::StatusDot {
-                tone,
+                tone: UiTone::Warning,
                 size: Some(8),
             },
             UiNode::Text {
                 value: status_text(ops.len(), questions.len()),
-                tone,
-                bold: total > 0,
+                tone: UiTone::Warning,
+                bold: true,
             },
         ],
     };
