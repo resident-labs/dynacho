@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::domain::is_expired;
 use crate::api;
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Gate, Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::store::{get_op_bucket, get_room_questions};
@@ -144,14 +144,14 @@ async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pending, HostErro
     let mut questions = Vec::new();
     for room_id in &room_ids {
         let bucket = get_op_bucket(host, room_id).await?;
-        for op in bucket.value.ops {
+        for op in bucket.ops {
             if op.state == OpState::Pending && !is_expired(&op, now) {
                 ops.push(op);
             }
         }
         if !room_id.is_empty() {
             let rq = get_room_questions(host, room_id).await?;
-            for q in rq.value.questions {
+            for q in rq.questions {
                 if q.state == QuestionState::Pending {
                     questions.push(q);
                 }
@@ -392,20 +392,26 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
     }
 }
 
-pub(crate) async fn handle_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> UiActionRes {
+pub(crate) async fn handle_action<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: UiActionReq,
+) -> UiActionRes {
     let outcome = match req.action_id.as_str() {
         "ops.decide" => match decode(strip_actor_session(req.payload)) {
-            Ok(decide) => api::handle_op_decide(host, ID, decide).await.map(|res| encode(&res)),
+            Ok(decide) => api::handle_op_decide(host, gate, ID, decide)
+                .await
+                .map(|res| encode(&res)),
             Err(err) => Err(err),
         },
         "ops.withdraw" => match decode(strip_actor_session(req.payload)) {
-            Ok(withdraw) => api::handle_op_withdraw(host, ID, withdraw)
+            Ok(withdraw) => api::handle_op_withdraw(host, gate, ID, withdraw)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),
         },
         "ops.question_answer" => match decode(normalize_question_answer_payload(req.payload)) {
-            Ok(answer) => api::handle_question_answer(host, answer)
+            Ok(answer) => api::handle_question_answer(host, gate, answer)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),

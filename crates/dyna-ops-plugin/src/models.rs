@@ -93,6 +93,8 @@ pub struct Operation {
     pub expires_at_ms: i64,
     #[serde(default)]
     pub root_approves: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -106,12 +108,6 @@ pub(crate) struct OpBucket {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct OpIndexEntry {
     pub room_id: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct OpRoomsIndex {
-    #[serde(default)]
-    pub rooms: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +127,8 @@ pub struct QuestionRecord {
     pub answered_at_ms: i64,
     #[serde(default)]
     pub withdrawn_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replay_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -150,11 +148,6 @@ pub(crate) struct QuestionIndexEntry {
 pub(crate) struct RoomGrants {
     #[serde(default)]
     pub ask_owner: BTreeSet<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ReplayRecord {
-    pub id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

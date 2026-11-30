@@ -1,12 +1,12 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
-    OpBucket, OpIndexEntry, OpRoomsIndex, QuestionIndexEntry, ReplayRecord, RoomGrants,
-    RoomQuestions,
+    OpBucket, OpIndexEntry, QuestionIndexEntry, RoomGrants, RoomQuestions,
 };
 
 pub(crate) const NS_ROOM_OPS: &str = "dyna_ops_room";
@@ -15,14 +15,13 @@ pub(crate) const NS_OP_INDEX: &str = "dyna_ops_index";
 pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_GRANTS: &str = "dyna_ops_grants";
-pub(crate) const NS_REPLAYS: &str = "dyna_ops_replays";
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 8;
+const ROOM_PREFIX: &str = "room:";
 
 pub(crate) fn bucket_location(room_id: &str) -> (&'static str, String) {
     if room_id.is_empty() {
         (NS_GLOBAL_OPS, "global".to_owned())
     } else {
-        (NS_ROOM_OPS, format!("room:{room_id}"))
+        (NS_ROOM_OPS, format!("{ROOM_PREFIX}{room_id}"))
     }
 }
 
@@ -30,12 +29,8 @@ pub(crate) fn op_index_key(op_id: &str) -> String {
     format!("op:{op_id}")
 }
 
-pub(crate) fn op_rooms_key() -> String {
-    "rooms".to_owned()
-}
-
 pub(crate) fn room_questions_key(room_id: &str) -> String {
-    format!("room:{room_id}")
+    format!("{ROOM_PREFIX}{room_id}")
 }
 
 pub(crate) fn question_index_key(question_id: &str) -> String {
@@ -43,7 +38,7 @@ pub(crate) fn question_index_key(question_id: &str) -> String {
 }
 
 pub(crate) fn grants_key(room_id: &str) -> String {
-    format!("room:{room_id}")
+    format!("{ROOM_PREFIX}{room_id}")
 }
 
 pub(crate) fn replay_key(
@@ -55,134 +50,162 @@ pub(crate) fn replay_key(
     format!("replay:{method}:{caller_kind}:{caller_id}:{client_id}")
 }
 
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
-}
-
 async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
     namespace: &str,
     key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: namespace.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(v) => Ok(Some(Versioned {
-            value: decode(v)?,
-            version: res.version,
-        })),
-        None => Ok(None),
+    res.value.map(decode).transpose()
+}
+
+async fn put_kv<H: Host + ?Sized, T: Serialize>(
+    host: &H,
+    namespace: &str,
+    key: String,
+    value: &T,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key,
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+async fn list_kv<H: Host + ?Sized, T: DeserializeOwned>(
+    host: &H,
+    namespace: &str,
+) -> Result<Vec<(String, T)>, HostError> {
+    let req = KvListReq {
+        namespace: namespace.to_owned(),
+        prefix: ROOM_PREFIX.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut rooms = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        let Some(room_id) = entry.key.strip_prefix(ROOM_PREFIX) else {
+            continue;
+        };
+        match decode(entry.value) {
+            Ok(value) => rooms.push((room_id.to_owned(), value)),
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable record {namespace}/{}: {}", entry.key, err.message),
+            ),
+        }
     }
+    Ok(rooms)
 }
 
 pub(crate) async fn get_op_bucket<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-) -> Result<Versioned<OpBucket>, HostError> {
+) -> Result<OpBucket, HostError> {
     let (ns, key) = bucket_location(room_id);
-    Ok(get_kv(host, ns, &key).await?.unwrap_or(Versioned {
-        value: OpBucket::default(),
-        version: 0,
-    }))
+    Ok(get_kv(host, ns, &key).await?.unwrap_or_default())
+}
+
+pub(crate) async fn put_op_bucket<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    bucket: &OpBucket,
+) -> Result<(), HostError> {
+    let (ns, key) = bucket_location(room_id);
+    put_kv(host, ns, key, bucket).await
+}
+
+pub(crate) async fn list_op_buckets<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<(String, OpBucket)>, HostError> {
+    let mut buckets: Vec<(String, OpBucket)> = list_kv(host, NS_ROOM_OPS).await?;
+    buckets.push((String::new(), get_op_bucket(host, "").await?));
+    Ok(buckets)
 }
 
 pub(crate) async fn get_op_index<H: Host + ?Sized>(
     host: &H,
     op_id: &str,
 ) -> Result<Option<OpIndexEntry>, HostError> {
-    Ok(get_kv(host, NS_OP_INDEX, &op_index_key(op_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_OP_INDEX, &op_index_key(op_id)).await
 }
 
-pub(crate) async fn get_op_rooms<H: Host + ?Sized>(
+pub(crate) async fn put_op_index<H: Host + ?Sized>(
     host: &H,
-) -> Result<Versioned<OpRoomsIndex>, HostError> {
-    Ok(get_kv(host, NS_OP_INDEX, &op_rooms_key())
-        .await?
-        .unwrap_or(Versioned {
-            value: OpRoomsIndex::default(),
-            version: 0,
-        }))
+    op_id: &str,
+    room_id: &str,
+) -> Result<(), HostError> {
+    let entry = OpIndexEntry {
+        room_id: room_id.to_owned(),
+    };
+    put_kv(host, NS_OP_INDEX, op_index_key(op_id), &entry).await
 }
 
 pub(crate) async fn get_room_questions<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-) -> Result<Versioned<RoomQuestions>, HostError> {
+) -> Result<RoomQuestions, HostError> {
     Ok(get_kv(host, NS_ROOM_QUESTIONS, &room_questions_key(room_id))
         .await?
-        .unwrap_or(Versioned {
-            value: RoomQuestions::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
+}
+
+pub(crate) async fn put_room_questions<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    questions: &RoomQuestions,
+) -> Result<(), HostError> {
+    put_kv(
+        host,
+        NS_ROOM_QUESTIONS,
+        room_questions_key(room_id),
+        questions,
+    )
+    .await
+}
+
+pub(crate) async fn list_room_questions<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<(String, RoomQuestions)>, HostError> {
+    list_kv(host, NS_ROOM_QUESTIONS).await
 }
 
 pub(crate) async fn get_question_index<H: Host + ?Sized>(
     host: &H,
     question_id: &str,
 ) -> Result<Option<QuestionIndexEntry>, HostError> {
-    Ok(get_kv(host, NS_QUESTION_INDEX, &question_index_key(question_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_QUESTION_INDEX, &question_index_key(question_id)).await
+}
+
+pub(crate) async fn put_question_index<H: Host + ?Sized>(
+    host: &H,
+    question_id: &str,
+    room_id: &str,
+) -> Result<(), HostError> {
+    let entry = QuestionIndexEntry {
+        room_id: room_id.to_owned(),
+    };
+    put_kv(host, NS_QUESTION_INDEX, question_index_key(question_id), &entry).await
 }
 
 pub(crate) async fn get_grants<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-) -> Result<Versioned<RoomGrants>, HostError> {
+) -> Result<RoomGrants, HostError> {
     Ok(get_kv(host, NS_GRANTS, &grants_key(room_id))
         .await?
-        .unwrap_or(Versioned {
-            value: RoomGrants::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
 }
 
-pub(crate) async fn get_replay<H: Host + ?Sized>(
+pub(crate) async fn put_grants<H: Host + ?Sized>(
     host: &H,
-    key: &str,
-) -> Result<Option<ReplayRecord>, HostError> {
-    Ok(get_kv(host, NS_REPLAYS, key).await?.map(|v| v.value))
-}
-
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
-    host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<KvBatchRes, HostError> {
-    let req = KvBatchReq { ops };
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage version conflict"));
-    }
-    Ok(res)
-}
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retries"),
-    )
+    room_id: &str,
+    grants: &RoomGrants,
+) -> Result<(), HostError> {
+    put_kv(host, NS_GRANTS, grants_key(room_id), grants).await
 }

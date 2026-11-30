@@ -4,24 +4,22 @@ use std::sync::atomic::{AtomicI64, Ordering};
 
 use dyna_room::types::Principal;
 use nacho_contracts::services;
-use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes,
-};
+use nacho_contracts::storage::{KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SERVICE, TOPIC_SESSION_CLOSED};
 use crate::models::{
     OpBucket, OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
     QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
 };
-use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key, op_rooms_key};
+use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
 
 type ExecFn = Box<dyn Fn(&str, Value) -> Result<Value, HostError> + Send + Sync>;
 
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     now: AtomicI64,
     sessions: Mutex<Vec<Value>>,
     holds: Mutex<Vec<Value>>,
@@ -29,6 +27,7 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
     ui_room: Mutex<Option<String>>,
+    logs: Mutex<Vec<String>>,
 }
 
 impl Default for FakeHost {
@@ -42,6 +41,7 @@ impl Default for FakeHost {
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
             ui_room: Mutex::new(None),
+            logs: Mutex::new(Vec::new()),
         }
     }
 }
@@ -67,7 +67,8 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
             ("service.dyna_ui", "get_selection") => Ok(json!({
                 "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone()
             })),
@@ -105,35 +106,29 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_kv_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+        guard.insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvListReq = decode(input)?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = guard
+            .iter()
+            .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+            .map(|((_, key), value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        encode(&KvListRes { entries })
     }
 }
 
@@ -160,51 +155,12 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
+    fn log(&self, _level: &str, message: &str) {
+        self.logs.lock().unwrap_or_else(|e| e.into_inner()).push(message.to_owned());
+    }
+
     fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
-    }
-}
-
-fn apply_kv_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
     }
 }
 
@@ -219,7 +175,7 @@ fn call(
         service: SERVICE,
         method,
     };
-    block_on(api::dispatch(host, meta, input))
+    block_on(api::dispatch(host, &Gate::default(), meta, input))
 }
 
 #[test]
@@ -571,20 +527,12 @@ fn recover_interrupted_running_and_approved_ops() {
         next_num: 1,
         ops: vec![sub.operation.clone()],
     };
-    host.kv.lock().unwrap().insert(
-        (NS_ROOM_OPS.to_owned(), "room:r1".to_owned()),
-        (encode(&bucket).unwrap(), 5),
-    );
-    host.kv.lock().unwrap().insert(
-        (NS_OP_INDEX.to_owned(), op_index_key(&sub.operation.id)),
-        (json!({"room_id": "r1"}), 1),
-    );
-    host.kv.lock().unwrap().insert(
-        (NS_OP_INDEX.to_owned(), op_rooms_key()),
-        (json!({"rooms": ["r1"]}), 1),
-    );
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:r1".to_owned()), encode(&bucket).unwrap());
 
-    let recovered = block_on(api::recover_interrupted(&host)).unwrap();
+    let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
     assert_eq!(recovered, vec![sub.operation.id.clone()]);
     let got: OpGetRes = decode(
         call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
@@ -679,7 +627,7 @@ fn question_list_ordering_and_withdrawn_filtering() {
     .unwrap();
     let _ = call(&host, Some("dyna.owner"), "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     let _ = call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "w", "meanwhile": "m"})).unwrap();
-    block_on(api::on_event(&host, TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
+    block_on(api::on_event(&host, &Gate::default(), TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
 
     let list: QuestionListRes = decode(
         call(&host, Some("dyna.context"), "question_list", json!({"room_id": "r1"})).unwrap(),
@@ -716,6 +664,99 @@ fn caller_policy_enforces_exact_ids_and_fails_closed() {
     )
     .unwrap();
     assert!(link_list.operations.is_empty());
+}
+
+#[test]
+fn reconcile_indexes_rebuilds_a_missing_op_index() {
+    let host = FakeHost::default();
+    let sub: OpSubmitRes = decode(
+        call(
+            &host,
+            Some("dyna.rooms"),
+            "op_submit",
+            json!({
+                "kind": "session.start",
+                "room_id": "r1",
+                "actor": {"kind": "session", "session": "lead"}
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let index = (NS_OP_INDEX.to_owned(), op_index_key(&sub.operation.id));
+    assert!(host.kv.lock().unwrap().remove(&index).is_some());
+    let missing = call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id}));
+    assert_eq!(missing.unwrap_err().code, "not_found");
+
+    block_on(api::reconcile_indexes(&host)).unwrap();
+
+    let got: OpGetRes = decode(
+        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(got.operation.id, sub.operation.id);
+}
+
+#[test]
+fn global_and_room_named_global_get_distinct_op_ids() {
+    let host = FakeHost::default();
+    let global: OpSubmitRes = decode(
+        call(
+            &host,
+            Some("dyna.owner"),
+            "op_submit",
+            json!({"kind": "host.drain", "room_id": "", "actor": {"kind": "owner"}}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let room: OpSubmitRes = decode(
+        call(
+            &host,
+            Some("dyna.owner"),
+            "op_submit",
+            json!({"kind": "host.drain", "room_id": "global", "actor": {"kind": "owner"}}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_ne!(global.operation.id, room.operation.id);
+}
+
+#[test]
+fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room() {
+    let host = FakeHost::default();
+    let sub: OpSubmitRes = decode(
+        call(
+            &host,
+            Some("dyna.rooms"),
+            "op_submit",
+            json!({
+                "kind": "session.start",
+                "room_id": "room:x",
+                "actor": {"kind": "session", "session": "lead"}
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:bad".to_owned()), json!("garbage"));
+    let index = (NS_OP_INDEX.to_owned(), op_index_key(&sub.operation.id));
+    host.kv.lock().unwrap().remove(&index);
+
+    block_on(api::reconcile_indexes(&host)).unwrap();
+
+    let got: OpGetRes = decode(
+        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(got.operation.room_id, "room:x");
+    let logs = host.logs.lock().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert!(logs[0].contains("room:bad"));
 }
 
 mod ui;
