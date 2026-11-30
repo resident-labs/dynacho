@@ -46,7 +46,9 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 20 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`, `ui`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and 19 of the `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+
+`dyna.ui` is not compiled in: the host loads it from a `.wasm` in its plugins directory (`<data-dir>/plugins`, or `plugins_dir` under `[host]`) at boot, so a new build is swapped into a running host with `service.kernel_control load_plugin_file` and the same file serves the next boot. A host with no such file starts without that UI and says so.
 
 It unloads Nacho's `orchestration` and `swarm` plugins after boot: agents delegate and coordinate through rooms' `session` tool, and Nacho's thread and swarm tools would only report wrong states for sessions that live in rooms.
 
