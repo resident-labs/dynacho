@@ -504,22 +504,20 @@ async fn mount_rooms_kernel(
 
 #[derive(Default)]
 struct TestSatellitePlugin {
-    ctx: Mutex<Option<PluginContext>>,
+    ctx: Mutex<Option<Context>>,
 }
 
 impl PluginInstance for TestSatellitePlugin {
-    fn manifest(&self) -> PluginManifest {
-        PluginManifest {
+    fn describe(&self) -> Manifest {
+        Manifest {
             id: "dyna.test_satellite".to_owned(),
             version: "0.1.0".to_owned(),
             provides: vec!["service.test_satellite".to_owned()],
             requires: vec![SERVICE_RESP.to_owned()],
-            optional_requires: Vec::new(),
-            subscriptions: Vec::new(),
         }
     }
 
-    fn mount(&self, ctx: PluginContext, _config: Payload) -> BoxFuture<'_, Result<(), KernelError>> {
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
