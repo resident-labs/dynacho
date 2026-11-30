@@ -14,6 +14,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta, RoomsState};
+use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::link;
 use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
@@ -163,11 +164,6 @@ impl FakeHost {
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let list = guard.entry(req.stream).or_default();
         let cur = list.last().map_or(0, |e| e.seq);
-        if let Some(exp) = req.expected_seq
-            && exp != cur
-        {
-            return Err(HostError::new("seq_conflict", "log expected_seq mismatch"));
-        }
         let seq = cur + 1;
         list.push(LogEntry {
             seq,
@@ -355,14 +351,12 @@ async fn tool_call(
     .unwrap()
 }
 
-async fn set_active_turn(host: &FakeHost, session_id: &str, turn_id: &str) {
-    let mut rt = store::get_sess(host, session_id).await.unwrap();
+async fn set_active_turn(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str, turn_id: &str) {
+    let mut rt = load_session(state, host, room_id, session_id).await.unwrap();
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: 100,
         start_feed_seq: 0,
-        post_ids: Vec::new(),
-        ended_posts: Vec::new(),
         parked: false,
         steps_completed: 0,
     });
@@ -497,7 +491,7 @@ async fn post_mentions_chain_of_command_refusal_and_parent_escalation() {
     assert!(escalated.ok);
     let post: PostRes = serde_json::from_str(&escalated.output).unwrap();
     assert_eq!(post.delivered_to, vec![created.root_session.id.clone()]);
-    let root_rt = store::get_sess(&host, &created.root_session.id).await.unwrap().value;
+    let root_rt = load_session(&state, &host, room_id, &created.root_session.id).await.unwrap().value;
     assert_eq!(root_rt.open_deliveries[0].meant_for.as_deref(), Some(lead.session.id.as_str()));
     assert_eq!(root_rt.open_deliveries[0].why, "box failed");
 }
@@ -509,7 +503,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    set_active_turn(&host, &worker.session.id, "turn_1").await;
+    set_active_turn(&state, &host, room_id, &worker.session.id, "turn_1").await;
 
     host.add_resp_hold(&worker.session.id, "shell_job", "job1", "cargo test");
     let _ = owner_call(
@@ -532,7 +526,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     assert!(updated.append[0].content.contains("Contacts: you=worker"));
     assert!(updated.append[0].content.contains("cargo test"));
     assert_eq!(updated.append[1].content, "change direction");
-    let rt_after = store::get_sess(&host, &worker.session.id).await.unwrap().value;
+    let rt_after = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
 
     let unchanged = pre_model::on_pre_model_local(
@@ -579,7 +573,7 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
     wake::wake_session(&state, &host, room_id, &lead.session.id).await.unwrap();
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text.contains("waiting for 1 job")));
-    assert!(store::get_sess(&host, &lead.session.id).await.unwrap().value.active_turn.is_none());
+    assert!(load_session(&state, &host, room_id, &lead.session.id).await.unwrap().value.active_turn.is_none());
     host.clear_resp_hold(&lead.session.id, "shell_job", "j1");
     assert!(crate::resp::list_holds(&host, &lead.session.id).await.unwrap().is_empty());
 }
@@ -628,7 +622,7 @@ async fn startup_reconciliation_recovers_orphaned_working_turn_and_rewakes_pendi
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
     let worker = start_child(&state, &host, room_id, "worker", &lead.session.id).await;
-    set_active_turn(&host, &worker.session.id, "orphan_1").await;
+    set_active_turn(&state, &host, room_id, &worker.session.id, "orphan_1").await;
 
     let _ = owner_call(
         &state,
@@ -642,7 +636,7 @@ async fn startup_reconciliation_recovers_orphaned_working_turn_and_rewakes_pendi
 
     let recovered = wake::reconcile_startup(&state, &host).await.unwrap();
     assert_eq!(recovered, 1);
-    assert!(store::get_sess(&host, &worker.session.id).await.unwrap().value.active_turn.is_none());
+    assert!(load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value.active_turn.is_none());
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.post.text.contains("turn failed")));
     assert!(feed.iter().any(|e| e.post.text.contains("Continue your open work until done or blocked")));
@@ -794,51 +788,10 @@ async fn non_owner_move_outside_subtree_refused_and_close_delivers_dropped_notic
     )
     .await
     .unwrap();
-    let lead_rt = store::get_sess(&host, &lead.session.id).await.unwrap().value;
+    let lead_rt = load_session(&state, &host, room_id, &lead.session.id).await.unwrap().value;
     assert_eq!(lead_rt.open_deliveries.len(), 1);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text.contains("undelivered message")));
-}
-
-#[tokio::test]
-async fn feed_seq_conflict_reconciles_without_bricking_room() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-
-    let stale_entry = crate::models::FeedEntry {
-        id: "evt_orphan".to_owned(),
-        seq: 1,
-        from: Principal::Owner,
-        surface: dyna_room::types::Surface::Feed,
-        post: dyna_room::types::PostCreated {
-            text: "orphaned prior append".to_owned(),
-            home: dyna_room::types::Conversation::Feed,
-            mentions: Vec::new(),
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
-        },
-        created_at_ms: 1,
-    };
-    let _ = store::append_feed(&host, room_id, &stale_entry, 0).await.unwrap();
-
-    let posted: PostRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "owner_post",
-            json!({"room_id": room_id, "text": "after orphan"}),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(posted.seq, 2);
-    let meta = store::get_meta(&host, room_id).await.unwrap().unwrap().value;
-    assert_eq!(meta.feed_seq, 2);
 }
 
 fn pre_model_payload(
@@ -1004,13 +957,13 @@ async fn handler_service_deliver_post_and_never_wakes() {
 
     host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": true })));
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hi", "mentions": ["@wf-run"]})).await.unwrap();
-    let rt1 = store::get_sess(&host, &started.session.id).await.unwrap();
+    let rt1 = load_session(&state, &host, room_id, &started.session.id).await.unwrap();
     assert_eq!(rt1.value.open_deliveries[0].state, DeliveryState::Read);
     assert_eq!(host.handler_calls.lock().unwrap()[0].1["handler_owner"], "dyna.workflows");
 
     host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": false })));
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "idle", "mentions": ["@wf-run"]})).await.unwrap();
-    let rt2 = store::get_sess(&host, &started.session.id).await.unwrap();
+    let rt2 = load_session(&state, &host, room_id, &started.session.id).await.unwrap();
     assert_eq!(rt2.value.open_deliveries[1].state, DeliveryState::Pending);
     assert!(host.wakes.lock().unwrap().is_empty());
     wake::wake_session(&state, &host, room_id, &started.session.id).await.unwrap();
@@ -1104,7 +1057,7 @@ async fn step_budget_pause_resume_steer_and_session_events() {
     assert_eq!(settled.1["outcome"], "completed");
     assert_eq!(settled.1["final_text"], "finished");
 
-    set_active_turn(&host, &sid, "t_steer").await;
+    set_active_turn(&state, &host, room_id, &sid, "t_steer").await;
     let steered: SteerSessionRes = decode(
         link_call(&state, &host, Some("dyna.workflows"), "steer_session", json!({"room_id": room_id, "session_id": &sid, "text": "focus"}))
             .await
@@ -1125,8 +1078,8 @@ async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
     let worker = start_child(&state, &host, room_id, "w", &created.root_session.id).await;
     let sid = worker.session.id;
 
-    set_active_turn(&host, &sid, "t_park").await;
-    let mut rt = store::get_sess(&host, &sid).await.unwrap();
+    set_active_turn(&state, &host, room_id, &sid, "t_park").await;
+    let mut rt = load_session(&state, &host, room_id, &sid).await.unwrap();
     rt.value.active_turn.as_mut().unwrap().parked = true;
     let op = store::put_op(store::NS_SESS, store::sess_key(&sid), &rt.value, Some(rt.version)).unwrap();
     store::commit_batch(&host, vec![op]).await.unwrap();
@@ -1157,8 +1110,8 @@ async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
     }
 }
 
-async fn claim_pending_as_orphan(host: &FakeHost, session_id: &str, turn_id: &str) {
-    let mut rt = store::get_sess(host, session_id).await.unwrap();
+async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str, turn_id: &str) {
+    let mut rt = load_session(state, host, room_id, session_id).await.unwrap();
     for d in &mut rt.value.open_deliveries {
         if d.state == DeliveryState::Pending {
             d.state = DeliveryState::Taken;
@@ -1169,8 +1122,6 @@ async fn claim_pending_as_orphan(host: &FakeHost, session_id: &str, turn_id: &st
         turn_id: turn_id.to_owned(),
         started_at_ms: 100,
         start_feed_seq: 0,
-        post_ids: Vec::new(),
-        ended_posts: Vec::new(),
         parked: false,
         steps_completed: 0,
     });
@@ -1190,13 +1141,13 @@ async fn reconcile_startup_recovers_unposted_orphan_requeues_inputs_and_wakes() 
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
         .await
         .unwrap();
-    claim_pending_as_orphan(&host, root_id, "orphan_unposted").await;
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "orphan_unposted").await;
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
     let recovered = wake::reconcile_startup(&state, &host).await.unwrap();
     assert_eq!(recovered, 1);
 
-    let rt = store::get_sess(&host, root_id).await.unwrap().value;
+    let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     assert!(rt.active_turn.is_none());
     assert_eq!(rt.open_deliveries.len(), 2);
     assert!(rt.open_deliveries.iter().all(|d| d.state == DeliveryState::Pending && d.wake && d.turn.is_none()));
@@ -1220,7 +1171,7 @@ async fn reconcile_startup_posted_orphan_marks_read_and_does_not_rewake() {
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
         .await
         .unwrap();
-    claim_pending_as_orphan(&host, root_id, "orphan_posted").await;
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "orphan_posted").await;
     let post_in = PostInput {
         room_id: room_id.clone(),
         from: Principal::session(root_id),
@@ -1238,7 +1189,7 @@ async fn reconcile_startup_posted_orphan_marks_read_and_does_not_rewake() {
     let recovered = wake::reconcile_startup(&state, &host).await.unwrap();
     assert_eq!(recovered, 1);
 
-    let rt = store::get_sess(&host, root_id).await.unwrap().value;
+    let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     assert!(rt.active_turn.is_none());
     assert!(rt.replies_owed.is_empty());
     assert_eq!(rt.open_deliveries.len(), 1);
@@ -1260,7 +1211,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "do work"}))
         .await
         .unwrap();
-    claim_pending_as_orphan(&host, root_id, "orphan_partial").await;
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "orphan_partial").await;
     let post_in = PostInput {
         room_id: room_id.clone(),
         from: Principal::session(root_id),
@@ -1278,7 +1229,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
     let recovered = wake::reconcile_startup(&state, &host).await.unwrap();
     assert_eq!(recovered, 1);
 
-    let rt = store::get_sess(&host, root_id).await.unwrap().value;
+    let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     assert!(rt.active_turn.is_none());
     assert_eq!(rt.replies_owed.len(), 1);
     assert_eq!(rt.replies_owed[0].target, Some(Principal::Owner));
@@ -1290,4 +1241,5 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 
 mod failed_turn_wake;
 mod model_limits;
+mod fold;
 mod ui;

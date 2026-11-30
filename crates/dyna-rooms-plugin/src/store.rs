@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::{FeedEntry, RoomMeta, RoomTree, SessionRuntime};
+use crate::models::{FeedEntry, RoomMeta, RoomTree};
 
 pub(crate) const NS_META: &str = "dyna_rooms_meta";
 pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
@@ -17,10 +17,6 @@ pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
 
 pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
     err.code == "cas_conflict"
-}
-
-fn is_seq_conflict(err: &HostError) -> bool {
-    matches!(err.code.as_str(), "conflict" | "seq_conflict")
 }
 
 pub(crate) fn cas_exhausted(op: &str) -> HostError {
@@ -133,19 +129,6 @@ pub(crate) async fn get_tree<H: Host + ?Sized>(
     get_kv(host, NS_TREE, &room_key(room_id)).await
 }
 
-pub(crate) async fn get_sess<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<Versioned<SessionRuntime>, HostError> {
-    match get_kv(host, NS_SESS, &sess_key(session_id)).await? {
-        Some(found) => Ok(found),
-        None => Ok(Versioned {
-            value: SessionRuntime::default(),
-            version: 0,
-        }),
-    }
-}
-
 pub(crate) async fn get_session_room<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -167,46 +150,18 @@ pub(crate) async fn get_room_ids<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn append_feed<H: Host + ?Sized>(
+pub(crate) async fn append_post<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     entry: &FeedEntry,
-    expected_seq: u64,
 ) -> Result<u64, HostError> {
     let req = LogAppendReq {
         stream: feed_stream(room_id),
         data: encode(entry)?,
-        expected_seq: Some(expected_seq),
+        expected_seq: None,
     };
     let res: LogAppendRes = call_json(host, services::STORAGE, "log_append", &req).await?;
     Ok(res.seq)
-}
-
-pub(crate) async fn append_feed_reconciling<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    meta_v: &mut Versioned<RoomMeta>,
-    entry: &FeedEntry,
-) -> Result<u64, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match append_feed(host, room_id, entry, meta_v.value.feed_seq).await {
-            Ok(seq) => {
-                meta_v.value.feed_seq = seq;
-                return Ok(seq);
-            }
-            Err(err) if is_seq_conflict(&err) => {
-                let tail = read_feed(host, room_id, meta_v.value.feed_seq, None).await?;
-                if let Some(last) = tail.last() {
-                    meta_v.value.feed_seq = last.seq;
-                }
-                if let Some(existing) = tail.iter().find(|e| e.id == entry.id) {
-                    return Ok(existing.seq);
-                }
-            }
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("append_feed"))
 }
 
 pub(crate) async fn read_feed<H: Host + ?Sized>(

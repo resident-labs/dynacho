@@ -9,19 +9,24 @@ async fn worker_host() -> (RoomsState, FakeHost, String, String) {
     (state, host, room_id, worker.session.id)
 }
 
-async fn runtime(host: &FakeHost, session_id: &str) -> crate::models::SessionRuntime {
-    store::get_sess(host, session_id).await.unwrap().value
+async fn runtime(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    session_id: &str,
+) -> crate::models::SessionRuntime {
+    load_session(state, host, room_id, session_id).await.unwrap().value
 }
 
 #[tokio::test]
 async fn local_first_call_returns_context_and_records_delivery() {
-    let (state, host, _, sid) = worker_host().await;
+    let (state, host, room_id, sid) = worker_host().await;
     let out = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
     assert_eq!(out.messages.len(), 1);
     assert!(!out.messages[0].visible);
-    let rt = runtime(&host, &sid).await;
+    let rt = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(rt.last_context, out.messages[0].content);
     let delivery = rt.last_pre_model.unwrap();
     assert_eq!((delivery.turn_id, delivery.step), (1, 1));
@@ -30,24 +35,24 @@ async fn local_first_call_returns_context_and_records_delivery() {
 
 #[tokio::test]
 async fn local_replay_of_same_step_returns_identical_append() {
-    let (state, host, _, sid) = worker_host().await;
+    let (state, host, room_id, sid) = worker_host().await;
     let first = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
-    let before = runtime(&host, &sid).await;
+    let before = runtime(&state, &host, &room_id, &sid).await;
     host.add_resp_hold(&sid, "shell_job", "job1", "cargo test");
     let replay = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
     assert_eq!(replay.messages, first.messages);
-    let after = runtime(&host, &sid).await;
+    let after = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(after.last_context, before.last_context);
     assert_eq!(after.last_pre_model, before.last_pre_model);
 }
 
 #[tokio::test]
 async fn local_new_step_with_unchanged_context_returns_nothing() {
-    let (state, host, _, sid) = worker_host().await;
+    let (state, host, room_id, sid) = worker_host().await;
     let first = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
@@ -55,7 +60,7 @@ async fn local_new_step_with_unchanged_context_returns_nothing() {
         .await
         .unwrap();
     assert!(next.messages.is_empty());
-    let delivery = runtime(&host, &sid).await.last_pre_model.unwrap();
+    let delivery = runtime(&state, &host, &room_id, &sid).await.last_pre_model.unwrap();
     assert_eq!(delivery.append, first.messages);
     assert_eq!(delivery.step, 1);
 }
@@ -63,7 +68,7 @@ async fn local_new_step_with_unchanged_context_returns_nothing() {
 #[tokio::test]
 async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
     let (state, host, room_id, sid) = worker_host().await;
-    set_active_turn(&host, &sid, "turn_1").await;
+    set_active_turn(&state, &host, &room_id, &sid, "turn_1").await;
     owner_call(
         &state,
         &host,
@@ -81,7 +86,7 @@ async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
         .await
         .unwrap();
     assert_eq!(replay.append, first.append);
-    let rt = runtime(&host, &sid).await;
+    let rt = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(rt.open_deliveries[0].state, DeliveryState::Taken);
     let next = pre_model::on_pre_model_bridge(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
         .await
