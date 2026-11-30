@@ -11,7 +11,7 @@ use crate::domain::{
     resolve_decider, resolve_submit_actor, should_run_immediately, sort_questions_for_list,
     truncate_label, validate_client_id, validate_question_text,
 };
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
     emit_event, invoke_execute_approved, load_room_tree, post_notice, register_link_allowlist,
     resp_hold_question, resp_release_question, schedule_tick,
@@ -22,17 +22,15 @@ use crate::manifest::{
 };
 use crate::models::{
     AskOwnerGrantReq, AskOwnerGrantRes, ExecuteApprovedReq, HOLD_LABEL_LIMIT, LinkEnvelope,
-    OpDecideReq, OpDecideRes, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpIndexEntry,
-    OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq,
+    OpDecideReq, OpDecideRes, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq,
     OpWithdrawRes, Operation, QuestionAnswerReq, QuestionAnswerRes, QuestionAskReq,
-    QuestionAskRes, QuestionIndexEntry, QuestionListReq, QuestionListRes, QuestionRecord,
-    QuestionState, ReplayRecord, SessionClosedEvent, TransferredEvent,
+    QuestionAskRes, QuestionListReq, QuestionListRes, QuestionRecord,
+    QuestionState, RoomGrants, SessionClosedEvent, TransferredEvent,
 };
 use crate::store::{
-    MAX_CAS_ATTEMPTS, NS_GRANTS, NS_OP_INDEX, NS_QUESTION_INDEX, NS_REPLAYS, NS_ROOM_QUESTIONS,
-    bucket_location, cas_exhausted, commit_batch, get_grants, get_op_bucket, get_op_index,
-    get_op_rooms, get_question_index, get_replay, get_room_questions, grants_key, is_cas_conflict,
-    op_index_key, op_rooms_key, put_op, question_index_key, replay_key, room_questions_key,
+    get_grants, get_op_bucket, get_op_index, get_question_index, get_room_questions,
+    list_op_buckets, list_room_questions, put_grants, put_op_bucket, put_op_index,
+    put_question_index, put_room_questions, replay_key,
 };
 use crate::ui;
 
@@ -74,6 +72,7 @@ pub fn caller_policy() -> CallerPolicy {
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
@@ -90,32 +89,37 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         return encode(&ui::render_ui(host, decode(input)?).await?);
     }
     if meta.method == "ui_action" {
-        return encode(&ui::handle_action(host, decode(input)?).await);
+        return encode(&ui::handle_action(host, gate, decode(input)?).await);
     }
     let caller = meta.caller.unwrap_or_default();
-    dispatch_method(host, caller, meta.method, input).await
+    dispatch_method(host, gate, caller, meta.method, input).await
 }
 
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: &str,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "op_submit" => encode(&handle_op_submit(host, caller, decode(input)?).await?),
-        "op_decide" => encode(&handle_op_decide(host, caller, decode(input)?).await?),
-        "op_withdraw" => encode(&handle_op_withdraw(host, caller, decode(input)?).await?),
+        "op_submit" => encode(&handle_op_submit(host, gate, caller, decode(input)?).await?),
+        "op_decide" => encode(&handle_op_decide(host, gate, caller, decode(input)?).await?),
+        "op_withdraw" => encode(&handle_op_withdraw(host, gate, caller, decode(input)?).await?),
         "op_list" => encode(&handle_op_list(host, caller, decode_or_default(input)?).await?),
         "op_get" => encode(&handle_op_get(host, caller, decode(input)?).await?),
-        "op_expire" => encode(&handle_op_expire(host, decode_or_default(input)?).await?),
-        "question_ask" => encode(&handle_question_ask(host, decode(input)?).await?),
-        "question_answer" => encode(&handle_question_answer(host, decode(input)?).await?),
+        "op_expire" => encode(&handle_op_expire(host, gate, decode_or_default(input)?).await?),
+        "question_ask" => encode(&handle_question_ask(host, gate, decode(input)?).await?),
+        "question_answer" => encode(&handle_question_answer(host, gate, decode(input)?).await?),
         "question_list" => encode(&handle_question_list(host, decode(input)?).await?),
-        "grant_ask_owner" => encode(&handle_grant_ask_owner(host, decode(input)?, true).await?),
-        "revoke_ask_owner" => encode(&handle_grant_ask_owner(host, decode(input)?, false).await?),
-        "link_op" => handle_link_op(host, decode(input)?).await,
-        "link_question" => handle_link_question(host, decode(input)?).await,
+        "grant_ask_owner" => {
+            encode(&handle_grant_ask_owner(host, gate, decode(input)?, true).await?)
+        }
+        "revoke_ask_owner" => {
+            encode(&handle_grant_ask_owner(host, gate, decode(input)?, false).await?)
+        }
+        "link_op" => handle_link_op(host, gate, decode(input)?).await,
+        "link_question" => handle_link_question(host, gate, decode(input)?).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SERVICE}.{method}"),
@@ -154,12 +158,15 @@ fn stamp_link_payload(env: LinkEnvelope) -> Result<(String, Value), HostError> {
 
 async fn handle_link_op<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     env: LinkEnvelope,
 ) -> Result<Value, HostError> {
     let (action, stamped) = stamp_link_payload(env)?;
     match action.as_str() {
-        "decide" => encode(&handle_op_decide(host, "dyna.rooms", decode(stamped)?).await?),
-        "withdraw" => encode(&handle_op_withdraw(host, "dyna.rooms", decode(stamped)?).await?),
+        "decide" => encode(&handle_op_decide(host, gate, "dyna.rooms", decode(stamped)?).await?),
+        "withdraw" => {
+            encode(&handle_op_withdraw(host, gate, "dyna.rooms", decode(stamped)?).await?)
+        }
         "list" => encode(&handle_op_list(host, "dyna.rooms", decode(stamped)?).await?),
         "get" => encode(&handle_op_get(host, "dyna.rooms", decode(stamped)?).await?),
         other => Err(HostError::new(
@@ -171,11 +178,12 @@ async fn handle_link_op<H: Host + ?Sized>(
 
 async fn handle_link_question<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     env: LinkEnvelope,
 ) -> Result<Value, HostError> {
     let (action, stamped) = stamp_link_payload(env)?;
     match action.as_str() {
-        "ask" => encode(&handle_question_ask(host, decode(stamped)?).await?),
+        "ask" => encode(&handle_question_ask(host, gate, decode(stamped)?).await?),
         "list" => encode(&handle_question_list(host, decode(stamped)?).await?),
         "answer" => Err(HostError::new(
             "forbidden",
@@ -190,7 +198,7 @@ async fn handle_link_question<H: Host + ?Sized>(
 
 fn make_op_id(room_id: &str, num: u64) -> String {
     if room_id.is_empty() {
-        format!("op_global_{num}")
+        format!("op__{num}")
     } else {
         format!("op_{room_id}_{num}")
     }
@@ -206,7 +214,7 @@ struct PreparedSubmit {
     actor: Principal,
     requested_by: String,
     args_sha256: String,
-    replay_storage_key: Option<String>,
+    replay_key: Option<String>,
     immediate: bool,
 }
 
@@ -225,7 +233,7 @@ fn prepare_submit(caller: &str, req: &OpSubmitReq) -> Result<PreparedSubmit, Hos
     }
     let client_id = validate_client_id(req.client_id.as_deref())?;
     let (scope_kind, scope_id) = caller_scope(&actor, caller);
-    let replay_storage_key = client_id.map(|cid| replay_key("op_submit", scope_kind, scope_id, &cid));
+    let replay_key = client_id.map(|cid| replay_key("op_submit", scope_kind, scope_id, &cid));
     let class = req.class.unwrap_or_default();
     Ok(PreparedSubmit {
         room_id,
@@ -234,7 +242,7 @@ fn prepare_submit(caller: &str, req: &OpSubmitReq) -> Result<PreparedSubmit, Hos
         actor,
         requested_by: caller.to_owned(),
         args_sha256: canonical_json_sha256(&req.args),
-        replay_storage_key,
+        replay_key,
     })
 }
 
@@ -274,134 +282,78 @@ fn build_new_operation(
         updated_at_ms: now_ms,
         expires_at_ms,
         root_approves: req.root_approves,
+        replay_key: prep.replay_key.clone(),
     }
-}
-
-async fn find_replayed_op<H: Host + ?Sized>(
-    host: &H,
-    rkey: &str,
-) -> Result<Option<Operation>, HostError> {
-    let Some(replay) = get_replay(host, rkey).await? else {
-        return Ok(None);
-    };
-    let Some(idx) = get_op_index(host, &replay.id).await? else {
-        return Ok(None);
-    };
-    let bucket = get_op_bucket(host, &idx.room_id).await?;
-    Ok(bucket.value.ops.into_iter().find(|op| op.id == replay.id))
-}
-
-async fn try_dedup_pending<H: Host + ?Sized>(
-    host: &H,
-    prep: &PreparedSubmit,
-    bucket_v: &crate::store::Versioned<crate::models::OpBucket>,
-    now: i64,
-    expired_any: bool,
-) -> Option<Operation> {
-    if prep.immediate {
-        return None;
-    }
-    let dkey = DedupKey {
-        room_id: &prep.room_id,
-        requested_by: &prep.requested_by,
-        actor: &prep.actor,
-        kind: &prep.kind,
-        args_sha256: &prep.args_sha256,
-    };
-    let idx = find_live_pending_dedup(&bucket_v.value.ops, &dkey, now)?;
-    let dup = bucket_v.value.ops[idx].clone();
-    if expired_any {
-        let (ns, bkey) = bucket_location(&prep.room_id);
-        if let Ok(op) = put_op(ns, bkey, &bucket_v.value, Some(bucket_v.version)) {
-            let _ = commit_batch(host, vec![op]).await;
-        }
-    }
-    Some(dup)
 }
 
 async fn handle_op_submit<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: &str,
     req: OpSubmitReq,
 ) -> Result<OpSubmitRes, HostError> {
     let prep = prepare_submit(caller, &req)?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        if let Some(ref rkey) = prep.replay_storage_key
-            && let Some(existing) = find_replayed_op(host, rkey).await?
-        {
-            return Ok(OpSubmitRes {
-                operation: existing,
-                deduplicated: true,
-            });
-        }
-        let now = host.now_ms();
-        let expires_at_ms = compute_expires_at(now, req.expires_in_ms)?;
-        let mut bucket_v = get_op_bucket(host, &prep.room_id).await?;
-        let expired_any = !expire_pending_in_bucket(&mut bucket_v.value, now).is_empty();
-        if let Some(dup) = try_dedup_pending(host, &prep, &bucket_v, now, expired_any).await {
-            return Ok(OpSubmitRes {
-                operation: dup,
-                deduplicated: true,
-            });
-        }
-        match commit_new_op(host, &prep, &req, &mut bucket_v, (now, expires_at_ms)).await {
-            Ok(created) => return finish_submit(host, created, prep.immediate).await,
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let now = host.now_ms();
+    let expires_at_ms = compute_expires_at(now, req.expires_in_ms)?;
+    let (operation, deduplicated) = {
+        let _hold = gate.hold().await;
+        submit_locked(host, &prep, &req, (now, expires_at_ms)).await?
+    };
+    if deduplicated {
+        return Ok(OpSubmitRes {
+            operation,
+            deduplicated,
+        });
     }
-    Err(cas_exhausted("op_submit"))
+    finish_submit(host, gate, operation, prep.immediate).await
 }
 
-async fn commit_new_op<H: Host + ?Sized>(
+async fn submit_locked<H: Host + ?Sized>(
     host: &H,
     prep: &PreparedSubmit,
     req: &OpSubmitReq,
-    bucket_v: &mut crate::store::Versioned<crate::models::OpBucket>,
     times: (i64, i64),
-) -> Result<Operation, HostError> {
-    let (ns, bkey) = bucket_location(&prep.room_id);
-    bucket_v.value.next_num += 1;
-    let op_id = make_op_id(&prep.room_id, bucket_v.value.next_num);
-    let created = build_new_operation(op_id.clone(), prep, req, times.0, times.1);
-    bucket_v.value.ops.push(created.clone());
-    let mut ops = vec![
-        put_op(ns, bkey, &bucket_v.value, Some(bucket_v.version))?,
-        put_op(
-            NS_OP_INDEX,
-            op_index_key(&op_id),
-            &OpIndexEntry {
-                room_id: prep.room_id.clone(),
-            },
-            Some(0),
-        )?,
-    ];
-    if !prep.room_id.is_empty() {
-        let mut rooms_v = get_op_rooms(host).await?;
-        if !rooms_v.value.rooms.contains(&prep.room_id) {
-            rooms_v.value.rooms.push(prep.room_id.clone());
-            ops.push(put_op(
-                NS_OP_INDEX,
-                op_rooms_key(),
-                &rooms_v.value,
-                Some(rooms_v.version),
-            )?);
+) -> Result<(Operation, bool), HostError> {
+    let (now, expires_at_ms) = times;
+    let mut bucket = get_op_bucket(host, &prep.room_id).await?;
+    if let Some(key) = prep.replay_key.as_deref()
+        && let Some(existing) = bucket
+            .ops
+            .iter()
+            .find(|op| op.replay_key.as_deref() == Some(key))
+    {
+        put_op_index(host, &existing.id, &prep.room_id).await?;
+        return Ok((existing.clone(), true));
+    }
+    let expired_any = !expire_pending_in_bucket(&mut bucket, now).is_empty();
+    if !prep.immediate {
+        let dkey = DedupKey {
+            room_id: &prep.room_id,
+            requested_by: &prep.requested_by,
+            actor: &prep.actor,
+            kind: &prep.kind,
+            args_sha256: &prep.args_sha256,
+        };
+        if let Some(idx) = find_live_pending_dedup(&bucket.ops, &dkey, now) {
+            let dup = bucket.ops[idx].clone();
+            if expired_any {
+                let _ = put_op_bucket(host, &prep.room_id, &bucket).await;
+            }
+            return Ok((dup, true));
         }
     }
-    if let Some(ref rkey) = prep.replay_storage_key {
-        ops.push(put_op(
-            NS_REPLAYS,
-            rkey.clone(),
-            &ReplayRecord { id: op_id },
-            Some(0),
-        )?);
-    }
-    commit_batch(host, ops).await?;
-    Ok(created)
+    bucket.next_num += 1;
+    let op_id = make_op_id(&prep.room_id, bucket.next_num);
+    let created = build_new_operation(op_id, prep, req, now, expires_at_ms);
+    bucket.ops.push(created.clone());
+    put_op_bucket(host, &prep.room_id, &bucket).await?;
+    put_op_index(host, &created.id, &prep.room_id).await?;
+    Ok((created, false))
 }
 
 async fn finish_submit<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     created: Operation,
     immediate: bool,
 ) -> Result<OpSubmitRes, HostError> {
@@ -412,7 +364,7 @@ async fn finish_submit<H: Host + ?Sized>(
             deduplicated: false,
         });
     }
-    let ran = run_approved_op(host, &created.room_id, &created.id).await?;
+    let ran = run_approved_op(host, gate, &created.room_id, &created.id).await?;
     ui::emit_ui_updated(host, "op_submitted").await;
     Ok(OpSubmitRes {
         operation: ran,
@@ -422,6 +374,7 @@ async fn finish_submit<H: Host + ?Sized>(
 
 pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: &str,
     req: OpDecideReq,
 ) -> Result<OpDecideRes, HostError> {
@@ -430,7 +383,13 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
     let tree = load_room_tree(host, &idx.room_id).await?;
-    let decided = cas_decide_op(host, &idx.room_id, &req, &actor, tree.as_ref()).await?;
+    let decision = Decision {
+        room_id: &idx.room_id,
+        req: &req,
+        actor: &actor,
+        tree: tree.as_ref(),
+    };
+    let decided = decide_op(host, gate, decision).await?;
     emit_event(
         host,
         TOPIC_OP_DECIDED,
@@ -445,7 +404,7 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     )
     .await;
     if req.approve {
-        let ran = run_approved_op(host, &idx.room_id, &req.id).await?;
+        let ran = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
         notify_op_outcome(host, &ran).await;
         ui::emit_ui_updated(host, "op_decided").await;
         return Ok(OpDecideRes { operation: ran });
@@ -455,62 +414,68 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     Ok(OpDecideRes { operation: decided })
 }
 
-async fn cas_decide_op<H: Host + ?Sized>(
+struct Decision<'a> {
+    room_id: &'a str,
+    req: &'a OpDecideReq,
+    actor: &'a Principal,
+    tree: Option<&'a RoomTreeSnapshot>,
+}
+
+async fn decide_op<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    req: &OpDecideReq,
-    actor: &Principal,
-    tree: Option<&RoomTreeSnapshot>,
+    gate: &Gate,
+    decision: Decision<'_>,
 ) -> Result<Operation, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let Some(op) = bucket_v.value.ops.iter_mut().find(|o| o.id == req.id) else {
-            return Err(HostError::new(
-                "not_found",
-                format!("operation '{}' not found", req.id),
-            ));
-        };
-        if !can_decide(op, actor, tree) {
-            return Err(HostError::new("forbidden", "actor cannot decide this operation"));
-        }
-        if op.state != OpState::Pending {
-            return Err(HostError::new("conflict", "operation is not pending"));
-        }
-        let now = host.now_ms();
-        let expired = is_expired(op, now);
-        op.updated_at_ms = now;
-        if expired {
-            op.state = OpState::Expired;
-        } else {
-            op.state = if req.approve {
-                OpState::Approved
-            } else {
-                OpState::Denied
-            };
-            op.decided_by = Some(actor.clone());
-            op.decision_reason = req.reason.clone();
-        }
-        let snapshot = op.clone();
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) if expired => {
-                return Err(HostError::new("conflict", "operation has expired"));
-            }
-            Ok(_) => return Ok(snapshot),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let Decision {
+        room_id,
+        req,
+        actor,
+        tree,
+    } = decision;
+    let _hold = gate.hold().await;
+    let mut bucket = get_op_bucket(host, room_id).await?;
+    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == req.id) else {
+        return Err(HostError::new(
+            "not_found",
+            format!("operation '{}' not found", req.id),
+        ));
+    };
+    if !can_decide(op, actor, tree) {
+        return Err(HostError::new("forbidden", "actor cannot decide this operation"));
     }
-    Err(cas_exhausted("op_decide"))
+    if op.state != OpState::Pending {
+        return Err(HostError::new("conflict", "operation is not pending"));
+    }
+    let now = host.now_ms();
+    let expired = is_expired(op, now);
+    op.updated_at_ms = now;
+    if expired {
+        op.state = OpState::Expired;
+    } else {
+        op.state = if req.approve {
+            OpState::Approved
+        } else {
+            OpState::Denied
+        };
+        op.decided_by = Some(actor.clone());
+        op.decision_reason = req.reason.clone();
+    }
+    let snapshot = op.clone();
+    put_op_bucket(host, room_id, &bucket).await?;
+    if expired {
+        return Err(HostError::new("conflict", "operation has expired"));
+    }
+    Ok(snapshot)
 }
 
 async fn run_approved_op<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     room_id: &str,
     op_id: &str,
 ) -> Result<Operation, HostError> {
-    let running = cas_transition_op(host, room_id, op_id, OpState::Running, None).await?;
+    let running =
+        transition_op(host, gate, (room_id, op_id), (OpState::Running, None)).await?;
     let (final_state, result) = if running.execute_service.is_empty() {
         (
             OpState::Done,
@@ -551,7 +516,8 @@ async fn run_approved_op<H: Host + ?Sized>(
             ),
         }
     };
-    let finished = cas_transition_op(host, room_id, op_id, final_state, Some(result)).await?;
+    let finished =
+        transition_op(host, gate, (room_id, op_id), (final_state, Some(result))).await?;
     emit_event(
         host,
         TOPIC_OP_RAN,
@@ -566,33 +532,27 @@ async fn run_approved_op<H: Host + ?Sized>(
     Ok(finished)
 }
 
-async fn cas_transition_op<H: Host + ?Sized>(
+async fn transition_op<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    op_id: &str,
-    next_state: OpState,
-    result: Option<OpResult>,
+    gate: &Gate,
+    target: (&str, &str),
+    next: (OpState, Option<OpResult>),
 ) -> Result<Operation, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let Some(op) = bucket_v.value.ops.iter_mut().find(|o| o.id == op_id) else {
-            return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
-        };
-        op.state = next_state;
-        op.updated_at_ms = host.now_ms();
-        if let Some(ref res) = result {
-            op.result = Some(res.clone());
-        }
-        let snapshot = op.clone();
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) => return Ok(snapshot),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let (room_id, op_id) = target;
+    let (next_state, result) = next;
+    let _hold = gate.hold().await;
+    let mut bucket = get_op_bucket(host, room_id).await?;
+    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == op_id) else {
+        return Err(HostError::new("not_found", format!("operation '{op_id}' not found")));
+    };
+    op.state = next_state;
+    op.updated_at_ms = host.now_ms();
+    if let Some(res) = result {
+        op.result = Some(res);
     }
-    Err(cas_exhausted("op_transition"))
+    let snapshot = op.clone();
+    put_op_bucket(host, room_id, &bucket).await?;
+    Ok(snapshot)
 }
 
 async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
@@ -618,6 +578,7 @@ async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
 
 pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: &str,
     req: OpWithdrawReq,
 ) -> Result<OpWithdrawRes, HostError> {
@@ -625,7 +586,7 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     let idx = get_op_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
-    let snapshot = cas_withdraw_op(host, &idx.room_id, &req, &actor).await?;
+    let snapshot = withdraw_op(host, gate, &idx.room_id, (&req, &actor)).await?;
     emit_event(
         host,
         TOPIC_OP_DECIDED,
@@ -646,47 +607,43 @@ pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     })
 }
 
-async fn cas_withdraw_op<H: Host + ?Sized>(
+async fn withdraw_op<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     room_id: &str,
-    req: &OpWithdrawReq,
-    actor: &Principal,
+    request: (&OpWithdrawReq, &Principal),
 ) -> Result<Operation, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let Some(op) = bucket_v.value.ops.iter_mut().find(|o| o.id == req.id) else {
-            return Err(HostError::new(
-                "not_found",
-                format!("operation '{}' not found", req.id),
-            ));
-        };
-        if !can_withdraw(op, actor) {
-            return Err(HostError::new("forbidden", "actor cannot withdraw this operation"));
-        }
-        if op.state != OpState::Pending {
-            return Err(HostError::new("conflict", "operation is not pending"));
-        }
-        let now = host.now_ms();
-        let expired = is_expired(op, now);
-        op.updated_at_ms = now;
-        if expired {
-            op.state = OpState::Expired;
-        } else {
-            op.state = OpState::Withdrawn;
-            op.decided_by = Some(actor.clone());
-            op.decision_reason = req.reason.clone();
-        }
-        let snapshot = op.clone();
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) if expired => return Err(HostError::new("conflict", "operation has expired")),
-            Ok(_) => return Ok(snapshot),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let (req, actor) = request;
+    let _hold = gate.hold().await;
+    let mut bucket = get_op_bucket(host, room_id).await?;
+    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == req.id) else {
+        return Err(HostError::new(
+            "not_found",
+            format!("operation '{}' not found", req.id),
+        ));
+    };
+    if !can_withdraw(op, actor) {
+        return Err(HostError::new("forbidden", "actor cannot withdraw this operation"));
     }
-    Err(cas_exhausted("op_withdraw"))
+    if op.state != OpState::Pending {
+        return Err(HostError::new("conflict", "operation is not pending"));
+    }
+    let now = host.now_ms();
+    let expired = is_expired(op, now);
+    op.updated_at_ms = now;
+    if expired {
+        op.state = OpState::Expired;
+    } else {
+        op.state = OpState::Withdrawn;
+        op.decided_by = Some(actor.clone());
+        op.decision_reason = req.reason.clone();
+    }
+    let snapshot = op.clone();
+    put_op_bucket(host, room_id, &bucket).await?;
+    if expired {
+        return Err(HostError::new("conflict", "operation has expired"));
+    }
+    Ok(snapshot)
 }
 
 async fn handle_op_list<H: Host + ?Sized>(
@@ -701,11 +658,10 @@ async fn handle_op_list<H: Host + ?Sized>(
             return Err(HostError::new("forbidden", "global operations are owner-only"));
         }
     }
-    let bucket_v = get_op_bucket(host, room_id).await?;
+    let bucket = get_op_bucket(host, room_id).await?;
     let tree = load_room_tree(host, room_id).await?;
     let now = host.now_ms();
-    let operations = bucket_v
-        .value
+    let operations = bucket
         .ops
         .into_iter()
         .filter(|op| req.all || (op.state == OpState::Pending && !is_expired(op, now)))
@@ -726,9 +682,8 @@ async fn handle_op_get<H: Host + ?Sized>(
     let idx = get_op_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
-    let bucket_v = get_op_bucket(host, &idx.room_id).await?;
-    let mut op = bucket_v
-        .value
+    let bucket = get_op_bucket(host, &idx.room_id).await?;
+    let mut op = bucket
         .ops
         .into_iter()
         .find(|o| o.id == req.id)
@@ -743,75 +698,57 @@ async fn handle_op_get<H: Host + ?Sized>(
 
 pub(crate) async fn handle_op_expire<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: OpExpireReq,
 ) -> Result<OpExpireRes, HostError> {
     let now = req.now_ms.unwrap_or_else(|| host.now_ms());
-    let mut rooms = get_op_rooms(host).await?.value.rooms;
-    rooms.push(String::new());
     let mut expired = Vec::new();
-    for room_id in rooms {
-        let mut ids = expire_bucket(host, &room_id, now).await?;
-        expired.append(&mut ids);
+    for (room_id, _) in list_op_buckets(host).await? {
+        let _hold = gate.hold().await;
+        let mut bucket = get_op_bucket(host, &room_id).await?;
+        let mut ids = expire_pending_in_bucket(&mut bucket, now);
+        if !ids.is_empty() {
+            put_op_bucket(host, &room_id, &bucket).await?;
+            expired.append(&mut ids);
+        }
     }
     Ok(OpExpireRes { expired })
 }
 
-async fn expire_bucket<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    now_ms: i64,
-) -> Result<Vec<String>, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let ids = expire_pending_in_bucket(&mut bucket_v.value, now_ms);
-        if ids.is_empty() {
-            return Ok(ids);
-        }
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) => return Ok(ids),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("op_expire"))
-}
-
 pub(crate) async fn recover_interrupted<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
 ) -> Result<Vec<String>, HostError> {
     let now = host.now_ms();
-    let mut rooms = get_op_rooms(host).await?.value.rooms;
-    rooms.push(String::new());
     let mut recovered = Vec::new();
-    for room_id in rooms {
-        let mut ids = recover_bucket(host, &room_id, now).await?;
-        recovered.append(&mut ids);
+    for (room_id, _) in list_op_buckets(host).await? {
+        let _hold = gate.hold().await;
+        let mut bucket = get_op_bucket(host, &room_id).await?;
+        let mut ids = recover_interrupted_in_bucket(&mut bucket, now);
+        if !ids.is_empty() {
+            put_op_bucket(host, &room_id, &bucket).await?;
+            recovered.append(&mut ids);
+        }
     }
     Ok(recovered)
 }
 
-async fn recover_bucket<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    now_ms: i64,
-) -> Result<Vec<String>, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let ids = recover_interrupted_in_bucket(&mut bucket_v.value, now_ms);
-        if ids.is_empty() {
-            return Ok(ids);
-        }
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) => return Ok(ids),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+pub(crate) async fn reconcile_indexes<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    for (room_id, bucket) in list_op_buckets(host).await? {
+        for op in &bucket.ops {
+            if get_op_index(host, &op.id).await?.is_none() {
+                put_op_index(host, &op.id, &room_id).await?;
+            }
         }
     }
-    Err(cas_exhausted("recover_interrupted"))
+    for (room_id, questions) in list_room_questions(host).await? {
+        for q in &questions.questions {
+            if get_question_index(host, &q.id).await?.is_none() {
+                put_question_index(host, &q.id, &room_id).await?;
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn verify_ask_permission<H: Host + ?Sized>(
@@ -829,7 +766,7 @@ async fn verify_ask_permission<H: Host + ?Sized>(
         }
     }
     let grants = get_grants(host, room_id).await?;
-    if grants.value.ask_owner.contains(session_id) {
+    if grants.ask_owner.contains(session_id) {
         return Ok(());
     }
     Err(HostError::new(
@@ -840,6 +777,7 @@ async fn verify_ask_permission<H: Host + ?Sized>(
 
 async fn handle_question_ask<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: QuestionAskReq,
 ) -> Result<QuestionAskRes, HostError> {
     let session_id = req
@@ -860,6 +798,7 @@ async fn handle_question_ask<H: Host + ?Sized>(
     verify_ask_permission(host, &room_id, &session_id).await?;
     let question = commit_new_question(
         host,
+        gate,
         (&room_id, &session_id),
         (&text, &meanwhile, req.blocked),
         rkey.as_deref(),
@@ -891,70 +830,49 @@ fn new_question_record(
         asked_at_ms: now_ms,
         answered_at_ms: 0,
         withdrawn_at_ms: 0,
+        replay_key: None,
     }
 }
 
 async fn commit_new_question<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     ids: (&str, &str),
     body: (&str, &str, bool),
     rkey: Option<&str>,
 ) -> Result<QuestionRecord, HostError> {
     let room_id = ids.0;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rq_v = get_room_questions(host, room_id).await?;
-        if let Some(key) = rkey
-            && let Some(replay) = get_replay(host, key).await?
-            && let Some(existing) = rq_v.value.questions.iter().find(|q| q.id == replay.id)
-        {
-            return Ok(existing.clone());
-        }
-        rq_v.value.next_num += 1;
-        let qid = make_question_id(room_id, rq_v.value.next_num);
-        let record = new_question_record(qid.clone(), ids, body, host.now_ms());
-        rq_v.value.questions.push(record.clone());
-        let mut ops = vec![
-            put_op(
-                NS_ROOM_QUESTIONS,
-                room_questions_key(room_id),
-                &rq_v.value,
-                Some(rq_v.version),
-            )?,
-            put_op(
-                NS_QUESTION_INDEX,
-                question_index_key(&qid),
-                &QuestionIndexEntry {
-                    room_id: room_id.to_owned(),
-                },
-                Some(0),
-            )?,
-        ];
-        if let Some(key) = rkey {
-            ops.push(put_op(
-                NS_REPLAYS,
-                key.to_owned(),
-                &ReplayRecord { id: qid },
-                Some(0),
-            )?);
-        }
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(record),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let _hold = gate.hold().await;
+    let mut rooms = get_room_questions(host, room_id).await?;
+    if let Some(key) = rkey
+        && let Some(existing) = rooms
+            .questions
+            .iter()
+            .find(|q| q.replay_key.as_deref() == Some(key))
+    {
+        put_question_index(host, &existing.id, room_id).await?;
+        return Ok(existing.clone());
     }
-    Err(cas_exhausted("question_ask"))
+    rooms.next_num += 1;
+    let qid = make_question_id(room_id, rooms.next_num);
+    let mut record = new_question_record(qid, ids, body, host.now_ms());
+    record.replay_key = rkey.map(str::to_owned);
+    rooms.questions.push(record.clone());
+    put_room_questions(host, room_id, &rooms).await?;
+    put_question_index(host, &record.id, room_id).await?;
+    Ok(record)
 }
 
 pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: QuestionAnswerReq,
 ) -> Result<QuestionAnswerRes, HostError> {
     let text = validate_question_text(&req.text, "text")?;
     let idx = get_question_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("question '{}' not found", req.id)))?;
-    let answered = cas_answer_question(host, &idx.room_id, &req.id, &text).await?;
+    let answered = answer_question(host, gate, (&idx.room_id, &req.id), &text).await?;
     emit_event(
         host,
         TOPIC_QUESTION_ANSWERED,
@@ -973,40 +891,30 @@ pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
     Ok(QuestionAnswerRes { question: answered })
 }
 
-async fn cas_answer_question<H: Host + ?Sized>(
+async fn answer_question<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    question_id: &str,
+    gate: &Gate,
+    target: (&str, &str),
     text: &str,
 ) -> Result<QuestionRecord, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rq_v = get_room_questions(host, room_id).await?;
-        let Some(q) = rq_v.value.questions.iter_mut().find(|q| q.id == question_id) else {
-            return Err(HostError::new(
-                "not_found",
-                format!("question '{question_id}' not found"),
-            ));
-        };
-        if q.state != QuestionState::Pending {
-            return Err(HostError::new("conflict", "question is not pending"));
-        }
-        q.state = QuestionState::Answered;
-        q.answer = text.to_owned();
-        q.answered_at_ms = host.now_ms();
-        let snapshot = q.clone();
-        let op = put_op(
-            NS_ROOM_QUESTIONS,
-            room_questions_key(room_id),
-            &rq_v.value,
-            Some(rq_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(snapshot),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let (room_id, question_id) = target;
+    let _hold = gate.hold().await;
+    let mut rooms = get_room_questions(host, room_id).await?;
+    let Some(q) = rooms.questions.iter_mut().find(|q| q.id == question_id) else {
+        return Err(HostError::new(
+            "not_found",
+            format!("question '{question_id}' not found"),
+        ));
+    };
+    if q.state != QuestionState::Pending {
+        return Err(HostError::new("conflict", "question is not pending"));
     }
-    Err(cas_exhausted("question_answer"))
+    q.state = QuestionState::Answered;
+    q.answer = text.to_owned();
+    q.answered_at_ms = host.now_ms();
+    let snapshot = q.clone();
+    put_room_questions(host, room_id, &rooms).await?;
+    Ok(snapshot)
 }
 
 async fn handle_question_list<H: Host + ?Sized>(
@@ -1017,13 +925,14 @@ async fn handle_question_list<H: Host + ?Sized>(
     if room_id.is_empty() {
         return Err(HostError::new("invalid_input", "room_id is required"));
     }
-    let rq_v = get_room_questions(host, room_id).await?;
-    let questions = sort_questions_for_list(&rq_v.value.questions);
+    let rooms = get_room_questions(host, room_id).await?;
+    let questions = sort_questions_for_list(&rooms.questions);
     Ok(QuestionListRes { questions })
 }
 
 async fn handle_grant_ask_owner<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: AskOwnerGrantReq,
     grant: bool,
 ) -> Result<AskOwnerGrantRes, HostError> {
@@ -1035,49 +944,36 @@ async fn handle_grant_ask_owner<H: Host + ?Sized>(
             "room_id and session_id are required",
         ));
     }
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut grants_v = get_grants(host, room_id).await?;
-        if grant {
-            grants_v.value.ask_owner.insert(session_id.to_owned());
-        } else {
-            grants_v.value.ask_owner.remove(session_id);
-        }
-        let op = put_op(
-            NS_GRANTS,
-            grants_key(room_id),
-            &grants_v.value,
-            Some(grants_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => {
-                return Ok(AskOwnerGrantRes {
-                    room_id: room_id.to_owned(),
-                    session_id: session_id.to_owned(),
-                    granted: grant,
-                });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let _hold = gate.hold().await;
+    let mut grants: RoomGrants = get_grants(host, room_id).await?;
+    if grant {
+        grants.ask_owner.insert(session_id.to_owned());
+    } else {
+        grants.ask_owner.remove(session_id);
     }
-    Err(cas_exhausted("ask_owner_grant"))
+    put_grants(host, room_id, &grants).await?;
+    Ok(AskOwnerGrantRes {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+        granted: grant,
+    })
 }
 
-pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str, data: Value) {
+pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &str, data: Value) {
     match topic {
         TOPIC_LINK_READY => register_link_allowlist(host).await,
         TOPIC_TICK => {
-            let _ = handle_op_expire(host, OpExpireReq::default()).await;
+            let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
             schedule_tick(host).await;
         }
         TOPIC_TRANSFERRED => {
             if let Ok(event) = decode::<TransferredEvent>(data) {
-                let _ = handle_transferred(host, event).await;
+                let _ = handle_transferred(host, gate, event).await;
             }
         }
         TOPIC_SESSION_CLOSED => {
             if let Ok(event) = decode::<SessionClosedEvent>(data) {
-                let _ = handle_session_closed(host, event).await;
+                let _ = handle_session_closed(host, gate, event).await;
             }
         }
         _ => {}
@@ -1086,6 +982,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str, data: Valu
 
 async fn handle_transferred<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     event: TransferredEvent,
 ) -> Result<(), HostError> {
     for hold in &event.holds {
@@ -1099,7 +996,8 @@ async fn handle_transferred<H: Host + ?Sized>(
                 None => continue,
             },
         };
-        if let Some(withdrawn) = withdraw_question_by_id(host, &room_id, &hold.id).await? {
+        let target = (room_id.as_str(), hold.id.as_str());
+        if let Some(withdrawn) = withdraw_question_by_id(host, gate, target).await? {
             emit_event(
                 host,
                 TOPIC_QUESTION_WITHDRAWN,
@@ -1119,44 +1017,35 @@ async fn handle_transferred<H: Host + ?Sized>(
 
 async fn withdraw_question_by_id<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    question_id: &str,
+    gate: &Gate,
+    target: (&str, &str),
 ) -> Result<Option<QuestionRecord>, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rq_v = get_room_questions(host, room_id).await?;
-        let Some(q) = rq_v.value.questions.iter_mut().find(|q| q.id == question_id) else {
-            return Ok(None);
-        };
-        if q.state != QuestionState::Pending {
-            return Ok(None);
-        }
-        q.state = QuestionState::Withdrawn;
-        q.withdrawn_at_ms = host.now_ms();
-        let snapshot = q.clone();
-        let op = put_op(
-            NS_ROOM_QUESTIONS,
-            room_questions_key(room_id),
-            &rq_v.value,
-            Some(rq_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(Some(snapshot)),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let (room_id, question_id) = target;
+    let _hold = gate.hold().await;
+    let mut rooms = get_room_questions(host, room_id).await?;
+    let Some(q) = rooms.questions.iter_mut().find(|q| q.id == question_id) else {
+        return Ok(None);
+    };
+    if q.state != QuestionState::Pending {
+        return Ok(None);
     }
-    Err(cas_exhausted("withdraw_question"))
+    q.state = QuestionState::Withdrawn;
+    q.withdrawn_at_ms = host.now_ms();
+    let snapshot = q.clone();
+    put_room_questions(host, room_id, &rooms).await?;
+    Ok(Some(snapshot))
 }
 
 async fn handle_session_closed<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     event: SessionClosedEvent,
 ) -> Result<(), HostError> {
     if event.room_id.is_empty() || event.closed.is_empty() {
         return Ok(());
     }
     let closed: BTreeSet<String> = event.closed.into_iter().collect();
-    let withdrawn_qs = withdraw_questions_for_sessions(host, &event.room_id, &closed).await?;
+    let withdrawn_qs = withdraw_questions_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = !withdrawn_qs.is_empty();
     for q in withdrawn_qs {
         emit_event(
@@ -1170,7 +1059,8 @@ async fn handle_session_closed<H: Host + ?Sized>(
         )
         .await;
     }
-    let withdrawn_ops = withdraw_hostexec_ops_for_sessions(host, &event.room_id, &closed).await?;
+    let withdrawn_ops =
+        withdraw_hostexec_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
     for op_id in withdrawn_ops {
         emit_event(
@@ -1193,65 +1083,47 @@ async fn handle_session_closed<H: Host + ?Sized>(
 
 async fn withdraw_questions_for_sessions<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
 ) -> Result<Vec<QuestionRecord>, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rq_v = get_room_questions(host, room_id).await?;
-        let now = host.now_ms();
-        let mut withdrawn = Vec::new();
-        for q in &mut rq_v.value.questions {
-            if q.state == QuestionState::Pending && closed.contains(&q.session_id) {
-                q.state = QuestionState::Withdrawn;
-                q.withdrawn_at_ms = now;
-                withdrawn.push(q.clone());
-            }
-        }
-        if withdrawn.is_empty() {
-            return Ok(withdrawn);
-        }
-        let op = put_op(
-            NS_ROOM_QUESTIONS,
-            room_questions_key(room_id),
-            &rq_v.value,
-            Some(rq_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(withdrawn),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+    let _hold = gate.hold().await;
+    let mut rooms = get_room_questions(host, room_id).await?;
+    let now = host.now_ms();
+    let mut withdrawn = Vec::new();
+    for q in &mut rooms.questions {
+        if q.state == QuestionState::Pending && closed.contains(&q.session_id) {
+            q.state = QuestionState::Withdrawn;
+            q.withdrawn_at_ms = now;
+            withdrawn.push(q.clone());
         }
     }
-    Err(cas_exhausted("withdraw_closed_questions"))
+    if !withdrawn.is_empty() {
+        put_room_questions(host, room_id, &rooms).await?;
+    }
+    Ok(withdrawn)
 }
 
 async fn withdraw_hostexec_ops_for_sessions<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     room_id: &str,
     closed: &BTreeSet<String>,
 ) -> Result<Vec<String>, HostError> {
-    let (ns, bkey) = bucket_location(room_id);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut bucket_v = get_op_bucket(host, room_id).await?;
-        let now = host.now_ms();
-        let mut withdrawn = Vec::new();
-        for op in &mut bucket_v.value.ops {
-            if op_targets_closed_session(op, closed) {
-                op.state = OpState::Withdrawn;
-                op.updated_at_ms = now;
-                op.decision_reason = "session_closed".to_owned();
-                withdrawn.push(op.id.clone());
-            }
-        }
-        if withdrawn.is_empty() {
-            return Ok(withdrawn);
-        }
-        let batch = vec![put_op(ns, bkey.clone(), &bucket_v.value, Some(bucket_v.version))?];
-        match commit_batch(host, batch).await {
-            Ok(_) => return Ok(withdrawn),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+    let _hold = gate.hold().await;
+    let mut bucket = get_op_bucket(host, room_id).await?;
+    let now = host.now_ms();
+    let mut withdrawn = Vec::new();
+    for op in &mut bucket.ops {
+        if op_targets_closed_session(op, closed) {
+            op.state = OpState::Withdrawn;
+            op.updated_at_ms = now;
+            op.decision_reason = "session_closed".to_owned();
+            withdrawn.push(op.id.clone());
         }
     }
-    Err(cas_exhausted("withdraw_closed_ops"))
+    if !withdrawn.is_empty() {
+        put_op_bucket(host, room_id, &bucket).await?;
+    }
+    Ok(withdrawn)
 }

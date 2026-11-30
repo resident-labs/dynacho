@@ -13,13 +13,14 @@ dyna-room = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
+tokio = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
 [features]
 default = []
-native = ["dep:nacho-kernel"]
+native = ["dep:nacho-kernel", "dep:tokio"]
 
 [lints]
 workspace = true

@@ -27,6 +27,31 @@ impl HostError {
     }
 }
 
+#[cfg(feature = "native")]
+#[derive(Default)]
+pub(crate) struct Gate(tokio::sync::Mutex<()>);
+
+#[cfg(feature = "native")]
+impl Gate {
+    pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+}
+
+#[cfg(not(feature = "native"))]
+#[derive(Default)]
+pub(crate) struct Gate;
+
+#[cfg(not(feature = "native"))]
+pub(crate) struct Held;
+
+#[cfg(not(feature = "native"))]
+impl Gate {
+    pub(crate) async fn hold(&self) -> Held {
+        Held
+    }
+}
+
 pub(crate) trait Host: Send + Sync {
     fn call<'a>(
         &'a self,

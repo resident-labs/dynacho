@@ -4,7 +4,7 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_tick, register_link_allowlist, schedule_tick};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
@@ -14,12 +14,14 @@ use crate::ui;
 
 pub struct DynaOpsNativePlugin {
     ctx: Mutex<Option<Context>>,
+    gate: Gate,
 }
 
 impl DynaOpsNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            gate: Gate::default(),
         }
     }
 
@@ -97,7 +99,8 @@ impl PluginInstance for DynaOpsNativePlugin {
             let _ = ctx.subscribe(TOPIC_TICK)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
-            let _ = api::recover_interrupted(&host).await;
+            let _ = api::reconcile_indexes(&host).await;
+            let _ = api::recover_interrupted(&host, &self.gate).await;
             register_link_allowlist(&host).await;
             ui::register_providers(&host).await;
             schedule_tick(&host).await;
@@ -133,7 +136,7 @@ impl PluginInstance for DynaOpsNativePlugin {
                 service,
                 method,
             };
-            let output = api::dispatch(&host, meta, value)
+            let output = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
@@ -151,7 +154,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             };
             let value = request_json(&data).unwrap_or(Value::Null);
             let host = ContextHost { ctx };
-            api::on_event(&host, topic, value).await;
+            api::on_event(&host, &self.gate, topic, value).await;
             Ok(())
         })
     }
