@@ -292,7 +292,7 @@ impl OAuthManager {
             let duplicate = attempts.values().any(|a| {
                 a.reconnect_account_id.as_deref() == Some(account_id)
                     && a.generation == gen
-                    && a.status == SignInStatus::Pending
+                    && matches!(a.status, SignInStatus::Pending | SignInStatus::Exchanging)
                     && now < a.expires_at
             });
             if duplicate {

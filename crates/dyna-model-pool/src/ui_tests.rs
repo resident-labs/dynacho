@@ -14,7 +14,7 @@ use crate::oauth::{
 use crate::quota::{BalanceState, QuotaReading, QuotaWindow, RouteRequest};
 use crate::refresh::RefreshMode;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
-use crate::ui::UI_SURFACE_ID;
+use crate::ui::{AccountsUi, ActiveSignInView, UI_SURFACE_ID};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError,
@@ -446,4 +446,75 @@ async fn reconnect_clears_cooldown_and_refresh_backoff() {
         .select_account(&req, &std::collections::HashSet::new(), crate::quota::now_unix_secs())
         .unwrap();
     assert_eq!(sel.account.id, acc_id);
+}
+
+#[tokio::test]
+async fn duplicate_reconnect_rejected_while_exchanging() {
+    let plugin = DynaModelPoolPlugin::in_memory().unwrap();
+    let oauth = Arc::new(OAuthManager::new(Arc::clone(plugin.store())));
+    let fast = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
+    let init = oauth
+        .start_sign_in(start_req(Vendor::Claude, "Claude 1", None), &fast, 1_000)
+        .await
+        .unwrap();
+    let acc_id = oauth
+        .submit_callback(
+            SubmitCallbackReq { attempt_id: init.attempt_id, input: "c0".to_owned() },
+            &fast,
+            1_005,
+        )
+        .await
+        .unwrap()
+        .account_id
+        .unwrap();
+
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let gated = Arc::new(MockOAuthAdapter {
+        exchange_gate: Some((Arc::clone(&entered), Arc::clone(&release))),
+        ..MockOAuthAdapter::new(Vendor::Claude, "aria@example.com")
+    });
+    let r1 = oauth
+        .start_sign_in(start_req(Vendor::Claude, "", Some(acc_id.clone())), gated.as_ref(), 1_100)
+        .await
+        .unwrap();
+    let (o1, a1, id1) = (Arc::clone(&oauth), Arc::clone(&gated), r1.attempt_id.clone());
+    let t1 = tokio::spawn(async move {
+        o1.submit_callback(
+            SubmitCallbackReq { attempt_id: id1, input: "c1".to_owned() },
+            a1.as_ref(),
+            1_110,
+        )
+        .await
+    });
+    entered.notified().await;
+
+    let dup = oauth
+        .start_sign_in(start_req(Vendor::Claude, "", Some(acc_id.clone())), &fast, 1_115)
+        .await
+        .unwrap_err();
+    assert_eq!(dup, OAuthError::ReconnectUnavailable(acc_id));
+    release.notify_one();
+    assert_eq!(t1.await.unwrap().unwrap().status, SignInStatus::Connected);
+}
+
+#[test]
+fn ui_active_attempt_guards_ignore_stale_id() {
+    let ui = AccountsUi::new();
+    ui.set_active_attempt(Some(ActiveSignInView {
+        attempt_id: "attempt_new".to_owned(),
+        vendor: Vendor::Claude,
+        auth_url: "https://auth.example.test".to_owned(),
+        reconnect_account_id: None,
+        status_text: "Waiting".to_owned(),
+        error_text: None,
+    }))
+    .unwrap();
+    assert!(!ui.set_active_attempt_error_if("attempt_old", "boom".to_owned()).unwrap());
+    assert!(!ui.clear_active_attempt_if("attempt_old").unwrap());
+    assert!(ui.active_attempt().unwrap().unwrap().error_text.is_none());
+    assert!(ui.set_active_attempt_error_if("attempt_new", "boom".to_owned()).unwrap());
+    assert_eq!(ui.active_attempt().unwrap().unwrap().error_text.as_deref(), Some("boom"));
+    assert!(ui.clear_active_attempt_if("attempt_new").unwrap());
+    assert!(ui.active_attempt().unwrap().is_none());
 }

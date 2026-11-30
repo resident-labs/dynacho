@@ -9,7 +9,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::{Value, json};
 
 use crate::oauth::{
-    DEFAULT_OAUTH_EXPIRY_SECS, OAuthManager, StartSignInReq, SubmitCallbackReq,
+    DEFAULT_OAUTH_EXPIRY_SECS, OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq,
     await_loopback_via_ctx, cancel_loopback_via_ctx, open_url_via_ctx, start_loopback_via_ctx,
 };
 use crate::quota::{QuotaReading, QuotaRouter, now_unix_secs};
@@ -176,6 +176,40 @@ impl AccountsUi {
             .map_err(|_| KernelError::plugin("lock_poisoned", "ui state lock poisoned"))?;
         guard.active_attempt = attempt;
         Ok(())
+    }
+
+    pub(crate) fn clear_active_attempt_if(&self, attempt_id: &str) -> Result<bool, KernelError> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| KernelError::plugin("lock_poisoned", "ui state lock poisoned"))?;
+        if guard
+            .active_attempt
+            .as_ref()
+            .is_some_and(|a| a.attempt_id == attempt_id)
+        {
+            guard.active_attempt = None;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub(crate) fn set_active_attempt_error_if(
+        &self,
+        attempt_id: &str,
+        error_text: String,
+    ) -> Result<bool, KernelError> {
+        let mut guard = self
+            .state
+            .write()
+            .map_err(|_| KernelError::plugin("lock_poisoned", "ui state lock poisoned"))?;
+        if let Some(active) = guard.active_attempt.as_mut()
+            && active.attempt_id == attempt_id
+        {
+            active.error_text = Some(error_text);
+            return Ok(true);
+        }
+        Ok(false)
     }
 
     pub fn active_attempt(&self) -> Result<Option<ActiveSignInView>, KernelError> {
@@ -397,6 +431,7 @@ async fn handle_start_sign_in(
     resolve_adapter: &impl Fn(Vendor) -> Result<Arc<dyn VendorAdapter>, KernelError>,
 ) -> Result<UiActionRes, KernelError> {
     let mut start_req = build_start_sign_in_req(ctx.ui, payload, is_reconnect)?;
+    let adapter = resolve_adapter(start_req.vendor)?;
     let mut started_loopback_id = None;
     if let Some(kctx) = ctx.kernel_ctx
         && let Ok(lb) = start_loopback_via_ctx(kctx, None).await
@@ -405,7 +440,6 @@ async fn handle_start_sign_in(
         start_req.loopback_callback_id = Some(lb.callback_id.clone());
         started_loopback_id = Some(lb.callback_id);
     }
-    let adapter = resolve_adapter(start_req.vendor)?;
     let started = match ctx
         .oauth
         .start_sign_in(start_req, adapter.as_ref(), now_unix_secs())
@@ -456,28 +490,38 @@ fn spawn_loopback_watcher(
         let Ok(res) = await_loopback_via_ctx(&kctx, callback_id, timeout_ms).await else {
             return;
         };
-        let Some(code) = res.params.get("code") else {
+        let Some(code) = res.params.get("code").filter(|c| !c.trim().is_empty()) else {
             return;
         };
-        let input = match res.params.get("state") {
-            Some(state) => format!("{code}#{state}"),
-            None => code.clone(),
+        let Some(state) = res.params.get("state").filter(|s| !s.trim().is_empty()) else {
+            if ui
+                .set_active_attempt_error_if(&attempt_id, OAuthError::StateMismatch.to_string())
+                .unwrap_or(false)
+            {
+                emit_ui_updated(&kctx, "loopback_failed").await;
+            }
+            return;
         };
-        let req = SubmitCallbackReq { attempt_id, input };
+        let req = SubmitCallbackReq {
+            attempt_id: attempt_id.clone(),
+            input: format!("{code}#{state}"),
+        };
         match oauth.submit_callback(req, adapter.as_ref(), now_unix_secs()).await {
             Ok(status) => {
                 if let Some(account_id) = status.account_id.as_deref() {
                     let _ = quota.clear_cooldowns(account_id);
                     let _ = refresh.reset_backoff(account_id);
                 }
-                let _ = ui.set_active_attempt(None);
-                let _ = ui.set_banner(Some("Account connected".to_owned()));
+                if ui.clear_active_attempt_if(&attempt_id).unwrap_or(false) {
+                    let _ = ui.set_banner(Some("Account connected".to_owned()));
+                }
                 emit_ui_updated(&kctx, "loopback_connected").await;
             }
             Err(err) => {
-                if let Ok(Some(mut active)) = ui.active_attempt() {
-                    active.error_text = Some(err.to_string());
-                    let _ = ui.set_active_attempt(Some(active));
+                if ui
+                    .set_active_attempt_error_if(&attempt_id, err.to_string())
+                    .unwrap_or(false)
+                {
                     emit_ui_updated(&kctx, "loopback_failed").await;
                 }
             }
