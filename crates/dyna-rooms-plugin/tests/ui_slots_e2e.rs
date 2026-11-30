@@ -109,6 +109,9 @@ impl PluginInstance for TestUiShellPlugin {
                         .unwrap_or_else(|e| e.into_inner())
                         .push(req);
                 }
+                if method == "ui_action" {
+                    return Payload::json(&json!({ "ok": true }));
+                }
                 return Ok(Payload::empty());
             }
             let ctx = self

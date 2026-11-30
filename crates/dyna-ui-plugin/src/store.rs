@@ -5,12 +5,11 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::UiSelection;
+use crate::shell::{self, UI_SHELL};
 
 pub(crate) const NS_UI: &str = "dyna_ui_state";
 pub(crate) const SELECTION_KEY: &str = "selection";
 pub(crate) const DEPTH_FILTER_KEY: &str = "feed_depth_filter";
-pub(crate) const NS_STUDIO: &str = "ui_state";
-pub(crate) const STUDIO_KEY: &str = "studio";
 
 pub(crate) async fn get_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
     let req = KvGetReq {
@@ -78,37 +77,21 @@ pub(crate) struct StudioView {
     pub active_view: String,
 }
 
-async fn get_studio<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
-    let req = KvGetReq {
-        namespace: NS_STUDIO.to_owned(),
-        key: STUDIO_KEY.to_owned(),
-    };
-    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    Ok(res.value.unwrap_or_else(|| json!({})))
-}
-
 pub(crate) async fn studio_view<H: Host + ?Sized>(host: &H) -> Result<StudioView, HostError> {
-    decode(get_studio(host).await?)
+    decode(host.call(UI_SHELL, "get_state", Value::Null).await?)
 }
 
 pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<(), HostError> {
-    let mut studio = get_studio(host).await?;
-    let Some(fields) = studio.as_object_mut() else {
-        return Err(HostError::new(
-            "studio_state",
-            "ui_state/studio is not an object",
-        ));
-    };
-    fields.insert("selected_session_id".to_owned(), json!(session_id));
-    fields.insert("active_view".to_owned(), json!("chat"));
-    let req = KvPutReq {
-        namespace: NS_STUDIO.to_owned(),
-        key: STUDIO_KEY.to_owned(),
-        value: studio,
-    };
-    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
-    Ok(())
+    let res = shell::action(host, "select_session", json!({ "session_id": session_id })).await?;
+    if res.ok {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "select_session",
+            res.message.unwrap_or_default(),
+        ))
+    }
 }

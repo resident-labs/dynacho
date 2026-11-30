@@ -112,36 +112,28 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
 }
 
 #[test]
-fn opening_a_session_in_the_conversation_writes_only_two_studio_fields() {
+fn selecting_a_session_asks_the_shell_to_open_it() {
     let host = FakeHost::default();
-    host.kv.lock().unwrap().insert(
-        ("ui_state".to_owned(), "studio".to_owned()),
-        json!({
-            "selected_session_id": "old",
-            "sidebar_open": false,
-            "active_view": "settings",
-            "drawer": "files",
-            "theme_mode": "light",
-        }),
-    );
     act(&host, "ui.select_session", json!({ "session_id": "s1" }));
-    let studio = host
-        .kv
-        .lock()
-        .unwrap()
-        .get(&("ui_state".to_owned(), "studio".to_owned()))
-        .cloned()
-        .unwrap();
-    assert_eq!(
-        studio,
-        json!({
-            "selected_session_id": "s1",
-            "sidebar_open": false,
-            "active_view": "chat",
-            "drawer": "files",
-            "theme_mode": "light",
-        })
-    );
+    let calls = host.shell_calls.lock().unwrap().clone();
+    let (method, input) = calls.last().unwrap();
+    assert_eq!(method, "ui_action");
+    assert_eq!(input["service"], "service.ui.shell");
+    assert_eq!(input["action_id"], "select_session");
+    assert_eq!(input["payload"]["session_id"], "s1");
+}
+
+#[test]
+fn a_refused_select_session_is_an_error() {
+    let host = FakeHost::default();
+    let meta = CallMeta {
+        service: SERVICE,
+        method: "ui_action",
+    };
+    let req = action_req("ui.select_session", json!({ "session_id": "refused" }));
+    let err = block_on(api::dispatch(&host, meta, req)).unwrap_err();
+    assert_eq!(err.code, "select_session");
+    assert_eq!(err.message, "no such session");
 }
 
 #[test]
@@ -155,10 +147,7 @@ fn unmount_removes_the_shell_records() {
 }
 
 fn seed_studio(host: &FakeHost, studio: Value) {
-    host.kv
-        .lock()
-        .unwrap()
-        .insert(("ui_state".to_owned(), "studio".to_owned()), studio);
+    *host.studio.lock().unwrap() = studio;
 }
 
 fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {

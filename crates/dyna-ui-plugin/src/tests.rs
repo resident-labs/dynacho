@@ -21,6 +21,7 @@ struct FakeHost {
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     home_slot: Mutex<Option<Vec<Value>>>,
+    studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
 }
 
@@ -60,6 +61,25 @@ impl FakeHost {
                     .as_ref()
                     .map(|nodes| json!({ "nodes": nodes }))
                     .ok_or_else(|| HostError::new("render_failed", "no providers"))
+            }
+            (crate::shell::UI_SHELL, "get_state") => {
+                let studio = self.studio.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(if studio.is_null() {
+                    json!({})
+                } else {
+                    studio.clone()
+                })
+            }
+            (crate::shell::UI_SHELL, "ui_action") => {
+                self.shell_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(("ui_action".to_owned(), input.clone()));
+                let session = input["payload"]["session_id"].as_str();
+                if input["action_id"] == "select_session" && session == Some("refused") {
+                    return Ok(json!({ "ok": false, "message": "no such session" }));
+                }
+                Ok(json!({ "ok": true }))
             }
             (crate::shell::UI_SHELL, m) => {
                 self.shell_calls
