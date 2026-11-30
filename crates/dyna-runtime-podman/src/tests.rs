@@ -1,0 +1,992 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::future::Future;
+use std::sync::Mutex;
+
+use nacho_contracts::agent::TurnRes;
+use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes, HostReservation, ReserveHostReq};
+use nacho_contracts::http::{HttpRequest, HttpResponse, HttpStreamReq};
+use nacho_contracts::projects::{
+    GitChangedFile, GitDiffRes, GitStatusRes, ListProjectsRes, LocalFileEntry, LocalFsListRes,
+    LocalFsReadReq, LocalFsReadRes, LocalFsWriteReq, ProjectInfo, SessionProjectRes, ShellRunReq,
+    ShellRunRes,
+};
+use nacho_contracts::runtime::{ComputeState, ComputeStatus, PullChangesRes};
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
+use nacho_contracts::topics;
+use nacho_contracts::ui::{DiffLine, DiffLineKind};
+use serde_json::{Value, json};
+
+use crate::api;
+use crate::host::{Host, HostError, HostFuture};
+use crate::manifest::{ID, SERVICE};
+use crate::native::RuntimePodmanNativePlugin;
+use crate::podman;
+use crate::tunnel;
+
+#[derive(Default)]
+struct FakeHost {
+    store: Mutex<BTreeMap<(String, String), Value>>,
+    exec_calls: Mutex<Vec<HostExecReq>>,
+    shell_calls: Mutex<Vec<ShellRunReq>>,
+    http_calls: Mutex<Vec<HttpRequest>>,
+    stream_calls: Mutex<Vec<HttpStreamReq>>,
+    reservations: Mutex<BTreeMap<String, HostReservation>>,
+    reserve_ttls: Mutex<Vec<Option<u64>>>,
+    renewed: Mutex<Vec<String>>,
+    released: Mutex<Vec<String>>,
+    appended_events: Mutex<Vec<Value>>,
+    container_running: Mutex<bool>,
+    fail_first_run_125: Mutex<bool>,
+    fail_token: Mutex<bool>,
+    fail_status_count: Mutex<usize>,
+    fail_tunnel_count: Mutex<usize>,
+    inspect_override: Mutex<Option<String>>,
+    ssh_targets: Mutex<BTreeMap<String, String>>,
+    reserve_host_override: Mutex<Option<String>>,
+    emitted_topics: Mutex<Vec<String>>,
+    session_project: Mutex<Option<ProjectInfo>>,
+    local_files: Mutex<BTreeMap<String, String>>,
+    remote_git_status: Mutex<GitStatusRes>,
+    remote_git_diff: Mutex<GitDiffRes>,
+    remote_files: Mutex<BTreeMap<String, String>>,
+}
+
+impl FakeHost {
+    fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            (services::STORAGE, "kv_get") => self.kv_get(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
+            (services::COMPUTE_HOSTS, "reserve") => self.reserve(input),
+            (services::COMPUTE_HOSTS, "renew") => self.renew(input),
+            (services::COMPUTE_HOSTS, "release") => self.release(input),
+            (services::COMPUTE_HOSTS, "exec") => self.compute_exec(input),
+            ("service.compute_host.ssh", "get_target") => self.get_target(input),
+            (services::SHELL_LOCAL, "run") => self.shell_run(input),
+            (services::HTTP, "request") => self.http_request(input),
+            (services::HTTP, "request_stream") => self.http_stream(input),
+            (services::SESSION, "append_event") => {
+                self.appended_events.lock().unwrap().push(input);
+                Ok(Value::Null)
+            }
+            (services::SESSION, "get_events") => Ok(json!({ "events": [] })),
+            (services::PROJECTS, "get_session_project") => self.get_session_project(input),
+            (services::PROJECTS, "list") => self.list_projects(),
+            (services::FS_LOCAL, "list") => self.local_fs_list(),
+            (services::FS_LOCAL, "read") => self.local_fs_read(input),
+            (services::FS_LOCAL, "write") => self.local_fs_write(input),
+            _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
+        }
+    }
+
+    fn kv_get(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvGetReq = decode(input)?;
+        let val = self
+            .store
+            .lock()
+            .unwrap()
+            .get(&(req.namespace, req.key))
+            .cloned();
+        Ok(json!({ "value": val }))
+    }
+
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        self.store
+            .lock()
+            .unwrap()
+            .insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        self.store
+            .lock()
+            .unwrap()
+            .remove(&(req.namespace, req.key));
+        Ok(Value::Null)
+    }
+
+    fn reserve(&self, input: Value) -> Result<Value, HostError> {
+        let req: ReserveHostReq = decode(input)?;
+        self.reserve_ttls.lock().unwrap().push(req.ttl_secs);
+        let host_id = req
+            .host_id
+            .or_else(|| self.reserve_host_override.lock().unwrap().clone())
+            .unwrap_or_else(|| "local".to_owned());
+        let res = HostReservation {
+            reservation_id: req.reservation_id.clone(),
+            host_id,
+            cpu_milli: req.cpu_milli,
+            memory_mb: req.memory_mb,
+            expires_at: 1_000 + req.ttl_secs.unwrap_or(300),
+        };
+        self.reservations
+            .lock()
+            .unwrap()
+            .insert(req.reservation_id, res.clone());
+        Ok(serde_json::to_value(res).expect("serialize"))
+    }
+
+    fn renew(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(id) = input.get("reservation_id").and_then(Value::as_str) {
+            self.renewed.lock().unwrap().push(id.to_owned());
+        }
+        Ok(Value::Null)
+    }
+
+    fn release(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(id) = input.get("reservation_id").and_then(Value::as_str) {
+            self.reservations.lock().unwrap().remove(id);
+            self.released.lock().unwrap().push(id.to_owned());
+        }
+        Ok(Value::Null)
+    }
+
+    fn get_target(&self, input: Value) -> Result<Value, HostError> {
+        let host_id = input
+            .get("host_id")
+            .and_then(Value::as_str)
+            .unwrap_or("local");
+        let target = self.ssh_targets.lock().unwrap().get(host_id).cloned();
+        Ok(json!({ "host_id": host_id, "ssh_target": target }))
+    }
+
+    fn compute_exec(&self, input: Value) -> Result<Value, HostError> {
+        let req: HostExecReq = decode(input)?;
+        let argv = req.argv.clone();
+        self.exec_calls.lock().unwrap().push(req);
+        let res = match argv.first().map(String::as_str) {
+            Some("podman") => self.podman_exec(&argv),
+            Some("sh") => self.sh_exec(),
+            _ => HostExecRes::default(),
+        };
+        Ok(serde_json::to_value(res).expect("serialize"))
+    }
+
+    fn podman_exec(&self, argv: &[String]) -> HostExecRes {
+        match argv.get(1).map(String::as_str) {
+            Some("inspect") => {
+                if let Some(status) = self.inspect_override.lock().unwrap().take() {
+                    return HostExecRes {
+                        stdout: format!("{status}\n"),
+                        stderr: String::new(),
+                        exit_code: 0,
+                    };
+                }
+                if *self.container_running.lock().unwrap() {
+                    HostExecRes {
+                        stdout: "running\n".to_owned(),
+                        stderr: String::new(),
+                        exit_code: 0,
+                    }
+                } else {
+                    HostExecRes {
+                        stdout: String::new(),
+                        stderr: "no such container".to_owned(),
+                        exit_code: 125,
+                    }
+                }
+            }
+            Some("port") => HostExecRes {
+                stdout: "127.0.0.1:41234\n".to_owned(),
+                stderr: String::new(),
+                exit_code: 0,
+            },
+            Some("stop") => {
+                *self.container_running.lock().unwrap() = false;
+                HostExecRes::default()
+            }
+            _ => HostExecRes::default(),
+        }
+    }
+
+    fn sh_exec(&self) -> HostExecRes {
+        let mut fail_once = self.fail_first_run_125.lock().unwrap();
+        if *fail_once {
+            *fail_once = false;
+            HostExecRes {
+                stdout: String::new(),
+                stderr: "Error: container name is in use by removing container".to_owned(),
+                exit_code: 125,
+            }
+        } else {
+            *self.container_running.lock().unwrap() = true;
+            HostExecRes {
+                stdout: "cid123\n".to_owned(),
+                stderr: String::new(),
+                exit_code: 0,
+            }
+        }
+    }
+
+    fn shell_run(&self, input: Value) -> Result<Value, HostError> {
+        let req: ShellRunReq = decode(input)?;
+        let cmd = req.command.clone();
+        self.shell_calls.lock().unwrap().push(req);
+        let res = if cmd.contains("/dev/urandom") {
+            if *self.fail_token.lock().unwrap() {
+                ShellRunRes {
+                    stdout: String::new(),
+                    stderr: "permission denied".to_owned(),
+                    exit_code: 1,
+                }
+            } else {
+                ShellRunRes {
+                    stdout: "0123456789abcdef0123456789abcdef0123456789abcdef\n".to_owned(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                }
+            }
+        } else if cmd.contains("ssh -fN -M") {
+            let mut fails = self.fail_tunnel_count.lock().unwrap();
+            if *fails > 0 {
+                *fails -= 1;
+                ShellRunRes {
+                    stdout: String::new(),
+                    stderr: "bind: Address already in use".to_owned(),
+                    exit_code: 255,
+                }
+            } else {
+                ShellRunRes {
+                    stdout: String::new(),
+                    stderr: String::new(),
+                    exit_code: 0,
+                }
+            }
+        } else {
+            ShellRunRes {
+                stdout: String::new(),
+                stderr: String::new(),
+                exit_code: 0,
+            }
+        };
+        Ok(serde_json::to_value(res).expect("serialize"))
+    }
+
+    fn http_request(&self, input: Value) -> Result<Value, HostError> {
+        let req: HttpRequest = decode(input)?;
+        let url = req.url.clone();
+        let req_body = req.body.clone();
+        self.http_calls.lock().unwrap().push(req);
+        if url.ends_with("/status") && !url.contains("/service/") {
+            let mut fails = self.fail_status_count.lock().unwrap();
+            let status = if *fails > 0 {
+                *fails -= 1;
+                503
+            } else {
+                200
+            };
+            return Ok(serde_json::to_value(HttpResponse {
+                status,
+                headers: BTreeMap::new(),
+                body: json!({}).to_string(),
+            })
+            .expect("serialize"));
+        }
+        let (status, body) = self.mock_box_http(&url, req_body.as_deref());
+        Ok(serde_json::to_value(HttpResponse {
+            status,
+            headers: BTreeMap::new(),
+            body,
+        })
+        .expect("serialize"))
+    }
+
+    fn mock_box_http(&self, url: &str, req_body: Option<&str>) -> (u16, String) {
+        if url.ends_with("/service/service.projects/add") {
+            let body = json!({ "id": "proj-ws", "name": "workspace", "root_path": "/box/workspace" })
+                .to_string();
+            return (200, body);
+        }
+        if url.ends_with("/events") {
+            let body = json!({
+                "events": [
+                    { "seq": 1, "session_id": "s1", "kind": "assistant_message", "payload": { "content": "hi" } }
+                ]
+            })
+            .to_string();
+            return (200, body);
+        }
+        if url.ends_with("/service/service.git_local/status") {
+            let status = self.remote_git_status.lock().unwrap().clone();
+            return (200, serde_json::to_string(&status).expect("serialize"));
+        }
+        if url.ends_with("/service/service.git_local/diff") {
+            let diff = self.remote_git_diff.lock().unwrap().clone();
+            return (200, serde_json::to_string(&diff).expect("serialize"));
+        }
+        if url.ends_with("/service/service.fs_local/list") {
+            return (200, self.mock_remote_fs_list());
+        }
+        if url.ends_with("/service/service.fs_local/read") {
+            return self.mock_remote_fs_read(req_body);
+        }
+        if url.ends_with("/service/service.fs_local/write") {
+            return self.mock_remote_fs_write(req_body);
+        }
+        (200, json!({}).to_string())
+    }
+
+    fn mock_remote_fs_list(&self) -> String {
+        let entries = self
+            .remote_files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, content)| LocalFileEntry {
+                path: path.clone(),
+                size_bytes: content.len() as u64,
+                is_dir: false,
+            })
+            .collect();
+        serde_json::to_string(&LocalFsListRes { entries }).expect("serialize")
+    }
+
+    fn mock_remote_fs_read(&self, req_body: Option<&str>) -> (u16, String) {
+        let req: LocalFsReadReq =
+            serde_json::from_str(req_body.unwrap_or("{}")).expect("read req");
+        match self.remote_files.lock().unwrap().get(&req.path).cloned() {
+            Some(content) => {
+                let total_lines = content.lines().count() as u32;
+                let res = LocalFsReadRes {
+                    content,
+                    total_lines,
+                };
+                (200, serde_json::to_string(&res).expect("serialize"))
+            }
+            None => (404, json!({ "error": "not found" }).to_string()),
+        }
+    }
+
+    fn mock_remote_fs_write(&self, req_body: Option<&str>) -> (u16, String) {
+        let req: LocalFsWriteReq =
+            serde_json::from_str(req_body.unwrap_or("{}")).expect("write req");
+        self.remote_files
+            .lock()
+            .unwrap()
+            .insert(req.path, req.content);
+        (200, json!({ "ok": true }).to_string())
+    }
+
+    fn get_session_project(&self, input: Value) -> Result<Value, HostError> {
+        let session_id = input
+            .get("session_id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let project = self.session_project.lock().unwrap().clone();
+        Ok(
+            serde_json::to_value(SessionProjectRes {
+                session_id,
+                project,
+            })
+            .expect("serialize"),
+        )
+    }
+
+    fn list_projects(&self) -> Result<Value, HostError> {
+        let res = match self.session_project.lock().unwrap().clone() {
+            Some(project) => ListProjectsRes {
+                active_project_id: Some(project.id.clone()),
+                projects: vec![project],
+            },
+            None => ListProjectsRes::default(),
+        };
+        Ok(serde_json::to_value(res).expect("serialize"))
+    }
+
+    fn local_fs_list(&self) -> Result<Value, HostError> {
+        let entries = self
+            .local_files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(path, content)| LocalFileEntry {
+                path: path.clone(),
+                size_bytes: content.len() as u64,
+                is_dir: false,
+            })
+            .collect();
+        Ok(serde_json::to_value(LocalFsListRes { entries }).expect("serialize"))
+    }
+
+    fn local_fs_read(&self, input: Value) -> Result<Value, HostError> {
+        let req: LocalFsReadReq = decode(input)?;
+        let content = self
+            .local_files
+            .lock()
+            .unwrap()
+            .get(&req.path)
+            .cloned()
+            .ok_or_else(|| HostError::new("not_found", req.path))?;
+        let total_lines = content.lines().count() as u32;
+        Ok(serde_json::to_value(LocalFsReadRes {
+            content,
+            total_lines,
+        })
+        .expect("serialize"))
+    }
+
+    fn local_fs_write(&self, input: Value) -> Result<Value, HostError> {
+        let req: LocalFsWriteReq = decode(input)?;
+        self.local_files
+            .lock()
+            .unwrap()
+            .insert(req.path, req.content);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn http_stream(&self, input: Value) -> Result<Value, HostError> {
+        let req: HttpStreamReq = decode(input)?;
+        let sid = req.session_id.clone();
+        self.stream_calls.lock().unwrap().push(req);
+        let done = json!({
+            "type": "done",
+            "turn": {
+                "session_id": sid,
+                "turn_id": 1,
+                "step": 1,
+                "phase": { "phase": "completed", "answer": "all good" },
+                "steps_executed": 1
+            }
+        });
+        Ok(serde_json::to_value(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: format!("data: {done}\n\n"),
+        })
+        .expect("serialize"))
+    }
+}
+
+impl Host for FakeHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let result = self.handle(service, method, input);
+        Box::pin(async move { result })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.emitted_topics.lock().unwrap().push(topic.to_owned());
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> {
+    serde_json::from_value(value).map_err(|error| HostError::new("decode", error.to_string()))
+}
+
+fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
+    block_on(api::dispatch(host, SERVICE, method, input))
+}
+
+fn turn_input(session_id: &str, base_url: Option<&str>) -> Value {
+    let mut model = json!({ "provider": "openai", "model": "gpt-4o" });
+    if let Some(url) = base_url {
+        model["base_url"] = json!(url);
+    }
+    json!({
+        "session_id": session_id,
+        "prompt": "hello",
+        "model_config": model
+    })
+}
+
+fn ssh_host(host_id: &str, target: &str) -> FakeHost {
+    let host = FakeHost::default();
+    host.ssh_targets
+        .lock()
+        .unwrap()
+        .insert(host_id.to_owned(), target.to_owned());
+    *host.reserve_host_override.lock().unwrap() = Some(host_id.to_owned());
+    host
+}
+
+#[test]
+fn container_naming_is_deterministic_and_dns_safe() {
+    let name = podman::container_name("My Session / 42!");
+    assert!(name.starts_with("nacho-box-my-session-42-"));
+    assert_eq!(name, podman::container_name("My Session / 42!"));
+    assert_ne!(name, podman::container_name("My Session / 43!"));
+}
+
+#[test]
+fn loopback_url_rewriting_handles_ipv4_and_localhost() {
+    assert_eq!(
+        tunnel::rewrite_loopback_url("http://127.0.0.1:7791/v1", 7791),
+        Some("http://host.containers.internal:7791/v1".to_owned())
+    );
+    assert_eq!(
+        tunnel::rewrite_loopback_url("http://localhost:7791/v1/chat", 42000),
+        Some("http://host.containers.internal:42000/v1/chat".to_owned())
+    );
+    assert_eq!(
+        tunnel::rewrite_loopback_url("https://api.openai.com/v1", 7791),
+        None
+    );
+}
+
+#[test]
+fn configure_rejects_invalid_image() {
+    let host = FakeHost::default();
+    let dash = call(&host, "configure", json!({ "image": "--privileged" }))
+        .expect_err("leading dash");
+    assert_eq!(dash.code, "invalid_config");
+    let space = call(&host, "configure", json!({ "image": "img evil" }))
+        .expect_err("whitespace");
+    assert_eq!(space.code, "invalid_config");
+}
+
+#[test]
+fn run_turn_local_binds_workspace_rewrites_proxy_and_syncs_events() {
+    let host = FakeHost::default();
+    let res: TurnRes = decode(
+        call(&host, "run_turn", turn_input("s1", Some("http://127.0.0.1:7791/v1")))
+            .expect("run_turn"),
+    )
+    .expect("turn");
+    assert_eq!(res.session_id, "s1");
+
+    let streams = host.stream_calls.lock().unwrap();
+    assert_eq!(streams.len(), 1);
+    assert_eq!(streams[0].protocol, "nacho-turn");
+    assert!(streams[0].url.contains("127.0.0.1:41234/sessions/s1/turn/stream"));
+    assert!(
+        streams[0]
+            .body
+            .as_deref()
+            .unwrap_or_default()
+            .contains("http://host.containers.internal:7791/v1")
+    );
+
+    let urls: Vec<String> = host.http_calls.lock().unwrap().iter().map(|r| r.url.clone()).collect();
+    assert!(urls.iter().any(|u| u.ends_with("/status")));
+    assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/add")));
+    assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/bind_session")));
+    assert!(urls.iter().any(|u| u.ends_with("/events")));
+}
+
+#[test]
+fn stuck_removing_exit_125_triggers_rm_and_retry() {
+    let host = FakeHost::default();
+    *host.fail_first_run_125.lock().unwrap() = true;
+    let _: TurnRes = decode(
+        call(&host, "run_turn", turn_input("s-recover", None)).expect("recovered"),
+    )
+    .expect("turn");
+    let execs = host.exec_calls.lock().unwrap();
+    assert!(execs.iter().any(|e| e.argv.get(1).map(String::as_str) == Some("rm")));
+    assert_eq!(
+        execs.iter().filter(|e| e.argv.first().map(String::as_str) == Some("sh")).count(),
+        2
+    );
+}
+
+#[test]
+fn dead_container_is_force_removed_and_recreated() {
+    let host = FakeHost::default();
+    *host.inspect_override.lock().unwrap() = Some("dead".to_owned());
+    let _: TurnRes = decode(
+        call(&host, "run_turn", turn_input("s-dead", None)).expect("recreated"),
+    )
+    .expect("turn");
+    let execs = host.exec_calls.lock().unwrap();
+    assert!(execs.iter().any(|e| e.argv.get(1).map(String::as_str) == Some("rm")));
+    assert!(execs.iter().any(|e| e.argv.first().map(String::as_str) == Some("sh")));
+}
+
+#[test]
+fn ssh_host_opens_tunnel_with_reverse_proxy_and_sleep_releases() {
+    let host = ssh_host("arch", "aria@arch");
+    let _: TurnRes = decode(
+        call(&host, "run_turn", turn_input("s-ssh", Some("http://127.0.0.1:7791/v1")))
+            .expect("ssh run_turn"),
+    )
+    .expect("turn");
+    let tunnel_cmd = host
+        .shell_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|c| c.command.contains("ssh -fN -M"))
+        .expect("tunnel")
+        .command
+        .clone();
+    assert!(tunnel_cmd.contains("-L 127.0.0.1:"));
+    assert!(tunnel_cmd.contains(":127.0.0.1:7791"));
+
+    let status: ComputeStatus =
+        decode(call(&host, "compute_status", json!({ "session_id": "s-ssh" })).expect("status"))
+            .expect("decode");
+    assert_eq!(status.state, ComputeState::Awake);
+
+    let slept: ComputeStatus =
+        decode(call(&host, "sleep_compute", json!({ "session_id": "s-ssh" })).expect("sleep"))
+            .expect("decode");
+    assert_eq!(slept.state, ComputeState::Sleeping);
+    assert!(host.released.lock().unwrap().contains(&"podman:s-ssh".to_owned()));
+}
+
+#[test]
+fn token_generation_failure_errors_and_releases_reservation() {
+    let host = FakeHost::default();
+    *host.fail_token.lock().unwrap() = true;
+    let err = call(&host, "run_turn", turn_input("s-tok", None)).expect_err("token fail");
+    assert_eq!(err.code, "token_generation_failed");
+    assert!(host.released.lock().unwrap().contains(&"podman:s-tok".to_owned()));
+}
+
+#[test]
+fn readiness_wait_retries_until_http_200() {
+    let host = FakeHost::default();
+    *host.fail_status_count.lock().unwrap() = 2;
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-ready", None)).expect("ready"))
+            .expect("turn");
+    let status_calls = host
+        .http_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.url.ends_with("/status"))
+        .count();
+    assert_eq!(status_calls, 3);
+}
+
+#[test]
+fn tunnel_collision_retries_and_total_failure_cleans_up() {
+    let host = ssh_host("arch", "aria@arch");
+    *host.fail_tunnel_count.lock().unwrap() = 2;
+    let _: TurnRes = decode(
+        call(&host, "run_turn", turn_input("s-retry", None)).expect("retried"),
+    )
+    .expect("turn");
+    let attempts = host
+        .shell_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|c| c.command.contains("ssh -fN -M"))
+        .count();
+    assert_eq!(attempts, 3);
+
+    let broken = ssh_host("arch", "aria@arch");
+    *broken.fail_tunnel_count.lock().unwrap() = 10;
+    let err = call(&broken, "run_turn", turn_input("s-fail", None)).expect_err("tunnel fail");
+    assert_eq!(err.code, "ssh_tunnel_failed");
+    assert!(broken.released.lock().unwrap().contains(&"podman:s-fail".to_owned()));
+    assert!(
+        broken
+            .exec_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| e.argv.get(1).map(String::as_str) == Some("stop"))
+    );
+}
+
+#[test]
+fn compute_status_sets_can_pull_changes_only_when_awake() {
+    let host = FakeHost::default();
+    let none: ComputeStatus =
+        decode(call(&host, "compute_status", json!({ "session_id": "s-cs" })).expect("none"))
+            .expect("decode");
+    assert_eq!(none.state, ComputeState::None);
+    assert!(!none.can_pull_changes);
+
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-cs", None)).expect("wake")).expect("turn");
+    let awake: ComputeStatus =
+        decode(call(&host, "compute_status", json!({ "session_id": "s-cs" })).expect("awake"))
+            .expect("decode");
+    assert_eq!(awake.state, ComputeState::Awake);
+    assert!(awake.can_pull_changes);
+
+    *host.inspect_override.lock().unwrap() = Some("exited".to_owned());
+    let sleeping: ComputeStatus =
+        decode(call(&host, "compute_status", json!({ "session_id": "s-cs" })).expect("sleep"))
+            .expect("decode");
+    assert_eq!(sleeping.state, ComputeState::Sleeping);
+    assert!(!sleeping.can_pull_changes);
+}
+
+#[test]
+fn remote_git_status_and_diff_proxy_to_box_git_local() {
+    let host = FakeHost::default();
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-git", None)).expect("wake")).expect("turn");
+    *host.remote_git_status.lock().unwrap() = GitStatusRes {
+        is_repo: true,
+        branch: Some("main".to_owned()),
+        files: vec![GitChangedFile {
+            path: "src/lib.rs".to_owned(),
+            status: "M".to_owned(),
+            additions: 3,
+            deletions: 1,
+        }],
+        total_additions: 3,
+        total_deletions: 1,
+    };
+    *host.remote_git_diff.lock().unwrap() = GitDiffRes {
+        path: "src/lib.rs".to_owned(),
+        additions: 1,
+        deletions: 0,
+        lines: vec![DiffLine {
+            kind: DiffLineKind::Add,
+            line_no: Some(1),
+            text: "pub fn hi() {}".to_owned(),
+        }],
+    };
+    let status: GitStatusRes =
+        decode(call(&host, "remote_git_status", json!({ "session_id": "s-git" })).expect("st"))
+            .expect("decode");
+    assert!(status.is_repo);
+    assert_eq!(status.files.len(), 1);
+    assert_eq!(status.files[0].path, "src/lib.rs");
+
+    let diff: GitDiffRes = decode(
+        call(
+            &host,
+            "remote_git_diff",
+            json!({ "session_id": "s-git", "path": "src/lib.rs" }),
+        )
+        .expect("diff"),
+    )
+    .expect("decode");
+    assert_eq!(diff.path, "src/lib.rs");
+    assert_eq!(diff.lines.len(), 1);
+
+    let urls: Vec<String> = host.http_calls.lock().unwrap().iter().map(|r| r.url.clone()).collect();
+    assert!(urls.iter().any(|u| u.ends_with("/service/service.git_local/status")));
+    assert!(urls.iter().any(|u| u.ends_with("/service/service.git_local/diff")));
+}
+
+fn bind_local_project(host: &FakeHost) {
+    *host.session_project.lock().unwrap() = Some(ProjectInfo {
+        id: "proj-local".to_owned(),
+        name: "local".to_owned(),
+        root_path: "/tmp/local-project".to_owned(),
+        git_branch: Some("main".to_owned()),
+        changed_count: 0,
+    });
+}
+
+#[test]
+fn pull_changes_git_repo_applies_modified_and_deletes_removed() {
+    let host = FakeHost::default();
+    bind_local_project(&host);
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-pull-git", None)).expect("wake"))
+            .expect("turn");
+    *host.remote_git_status.lock().unwrap() = GitStatusRes {
+        is_repo: true,
+        branch: Some("main".to_owned()),
+        files: vec![
+            GitChangedFile {
+                path: "hello.txt".to_owned(),
+                status: "??".to_owned(),
+                additions: 1,
+                deletions: 0,
+            },
+            GitChangedFile {
+                path: "obsolete.txt".to_owned(),
+                status: "D".to_owned(),
+                additions: 0,
+                deletions: 1,
+            },
+        ],
+        total_additions: 1,
+        total_deletions: 1,
+    };
+    host.remote_files
+        .lock()
+        .unwrap()
+        .insert("hello.txt".to_owned(), "from podman\n".to_owned());
+    host.emitted_topics.lock().unwrap().clear();
+
+    let res: PullChangesRes = decode(
+        call(&host, "pull_changes", json!({ "session_id": "s-pull-git" })).expect("pull"),
+    )
+    .expect("decode");
+    assert_eq!(res.applied_files, vec!["hello.txt".to_owned()]);
+    assert_eq!(res.deleted_files, vec!["obsolete.txt".to_owned()]);
+    assert_eq!(
+        host.local_files.lock().unwrap().get("hello.txt").map(String::as_str),
+        Some("from podman\n")
+    );
+    assert!(
+        host.shell_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c.cwd == "/tmp/local-project" && c.command.contains("rm -f -- 'obsolete.txt'"))
+    );
+    assert!(host.emitted_topics.lock().unwrap().contains(&topics::UI_UPDATED.to_owned()));
+}
+
+#[test]
+fn pull_changes_plain_directory_copies_syncable_files() {
+    let host = FakeHost::default();
+    bind_local_project(&host);
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-pull-plain", None)).expect("wake"))
+            .expect("turn");
+    *host.remote_git_status.lock().unwrap() = GitStatusRes::default();
+    {
+        let mut remote = host.remote_files.lock().unwrap();
+        remote.insert("notes.md".to_owned(), "created in box".to_owned());
+        remote.insert("target/debug/bin".to_owned(), "ignored".to_owned());
+        remote.insert("../escape.txt".to_owned(), "unsafe".to_owned());
+    }
+    host.emitted_topics.lock().unwrap().clear();
+
+    let res: PullChangesRes = decode(
+        call(&host, "pull_changes", json!({ "session_id": "s-pull-plain" })).expect("pull"),
+    )
+    .expect("decode");
+    assert_eq!(res.applied_files, vec!["notes.md".to_owned()]);
+    assert!(res.deleted_files.is_empty());
+    let local = host.local_files.lock().unwrap();
+    assert_eq!(local.get("notes.md").map(String::as_str), Some("created in box"));
+    assert!(!local.contains_key("target/debug/bin"));
+    assert!(!local.contains_key("../escape.txt"));
+    assert!(host.emitted_topics.lock().unwrap().contains(&topics::UI_UPDATED.to_owned()));
+}
+
+#[test]
+fn run_turn_pushes_local_project_files_to_box_workspace() {
+    let host = FakeHost::default();
+    bind_local_project(&host);
+    host.local_files
+        .lock()
+        .unwrap()
+        .insert("README.md".to_owned(), "# Nacho\n".to_owned());
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-push", None)).expect("turn")).expect("turn");
+    assert_eq!(
+        host.remote_files.lock().unwrap().get("README.md").map(String::as_str),
+        Some("# Nacho\n")
+    );
+}
+
+#[test]
+fn pull_changes_requires_awake_box_and_bound_project() {
+    let host = FakeHost::default();
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-err", None)).expect("wake")).expect("turn");
+    let no_proj = call(&host, "pull_changes", json!({ "session_id": "s-err" }))
+        .expect_err("no project");
+    assert_eq!(no_proj.code, "no_project");
+
+    bind_local_project(&host);
+    *host.inspect_override.lock().unwrap() = Some("exited".to_owned());
+    let sleeping = call(&host, "pull_changes", json!({ "session_id": "s-err" }))
+        .expect_err("sleeping");
+    assert_eq!(sleeping.code, "box_not_awake");
+}
+
+fn git_change(path: &str, status: &str) -> GitChangedFile {
+    GitChangedFile {
+        path: path.to_owned(),
+        status: status.to_owned(),
+        additions: 0,
+        deletions: 0,
+    }
+}
+
+#[test]
+fn pull_changes_blocks_dot_git_and_handles_renames_and_staged_deletes() {
+    let host = FakeHost::default();
+    bind_local_project(&host);
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-edge", None)).expect("wake")).expect("turn");
+    *host.remote_git_status.lock().unwrap() = GitStatusRes {
+        is_repo: true,
+        branch: Some("main".to_owned()),
+        files: vec![
+            git_change(".git/HEAD", "D"),
+            git_change(".git", "??"),
+            git_change("old.txt -> new.txt", "R"),
+            git_change("staged_del.txt", "MD"),
+            git_change("added_del.txt", "AD"),
+        ],
+        total_additions: 0,
+        total_deletions: 0,
+    };
+    {
+        let mut remote = host.remote_files.lock().unwrap();
+        remote.insert(".git".to_owned(), "evil".to_owned());
+        remote.insert("new.txt".to_owned(), "renamed content".to_owned());
+    }
+
+    let res: PullChangesRes =
+        decode(call(&host, "pull_changes", json!({ "session_id": "s-edge" })).expect("pull"))
+            .expect("decode");
+    assert_eq!(res.applied_files, vec!["new.txt".to_owned()]);
+    assert_eq!(
+        res.deleted_files,
+        vec![
+            "old.txt".to_owned(),
+            "staged_del.txt".to_owned(),
+            "added_del.txt".to_owned(),
+        ]
+    );
+    let local = host.local_files.lock().unwrap();
+    assert_eq!(local.get("new.txt").map(String::as_str), Some("renamed content"));
+    assert!(!local.contains_key(".git"));
+    let shells = host.shell_calls.lock().unwrap();
+    assert!(!shells.iter().any(|c| c.command.contains(".git/HEAD")));
+    assert!(shells.iter().any(|c| c.command.contains("rm -f -- 'old.txt'")));
+    assert!(shells.iter().any(|c| c.command.contains("rm -f -- 'staged_del.txt'")));
+    assert!(shells.iter().any(|c| c.command.contains("rm -f -- 'added_del.txt'")));
+}
+
+#[test]
+fn run_turn_sets_reservation_ttl_and_renews_lease() {
+    let host = FakeHost::default();
+    let _: TurnRes =
+        decode(call(&host, "run_turn", turn_input("s-lease", None)).expect("turn")).expect("turn");
+    assert_eq!(*host.reserve_ttls.lock().unwrap(), vec![Some(300)]);
+    let renewed = host.renewed.lock().unwrap();
+    assert_eq!(renewed.len(), 2);
+    assert!(renewed.iter().all(|id| id == "podman:s-lease"));
+}
+
+#[test]
+fn native_manifest_matches_contract() {
+    use nacho_kernel::PluginInstance;
+    let plugin = RuntimePodmanNativePlugin::new();
+    let manifest = plugin.describe();
+    assert_eq!(manifest.id, ID);
+    assert_eq!(manifest.provides, vec![SERVICE.to_owned()]);
+    assert_eq!(
+        manifest.requires,
+        vec![
+            services::STORAGE.to_owned(),
+            services::RUNTIMES.to_owned(),
+            services::HTTP.to_owned(),
+            services::COMPUTE_HOSTS.to_owned(),
+            services::SHELL_LOCAL.to_owned(),
+        ]
+    );
+}
