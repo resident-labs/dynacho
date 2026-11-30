@@ -14,13 +14,13 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::link;
-use crate::manifest::{SERVICE, TOPIC_APPROVAL_CHECK};
+use crate::manifest::{OPS_SERVICE, SERVICE};
 use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
 use crate::ops::{CreateRoomRes, ListSessionsRes, MoveSessionRes, PostRes, StartSessionRes};
 use crate::store;
 use crate::wake;
 
-type InterceptorFn = Box<dyn Fn(&str, Value) -> Option<Value> + Send + Sync>;
+type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
@@ -30,7 +30,7 @@ struct FakeHost {
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
     wakes: Mutex<Vec<(String, String)>>,
-    interceptor: Option<InterceptorFn>,
+    ops_submit: Option<OpsSubmitFn>,
 }
 
 impl FakeHost {
@@ -72,6 +72,10 @@ impl FakeHost {
                     .unwrap_or_default();
                 Ok(json!({ "holds": holds }))
             }
+            (OPS_SERVICE, "op_submit") => match &self.ops_submit {
+                Some(hook) => hook(input),
+                None => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
+            },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }
@@ -173,16 +177,12 @@ impl Host for FakeHost {
         Box::pin(async move { res })
     }
 
-    fn emit_intercept<'a>(
+    fn emit<'a>(
         &'a self,
-        topic: &'a str,
-        data: Value,
-    ) -> HostFuture<'a, Result<Option<Value>, HostError>> {
-        let res = match &self.interceptor {
-            Some(hook) => hook(topic, data),
-            None => Some(data),
-        };
-        Box::pin(async move { Ok(res) })
+        _topic: &'a str,
+        _data: Value,
+    ) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async { Ok(()) })
     }
 
     fn now_ms(&self) -> i64 {
@@ -536,8 +536,8 @@ async fn fail_closed_approval_without_dyna_ops_and_stamped_approval() {
     assert_eq!(err.code, "approval_required");
 
     let pending_host = FakeHost {
-        interceptor: Some(Box::new(|topic, _| {
-            (topic == TOPIC_APPROVAL_CHECK).then_some(json!({"pending_op_id": "op_9"}))
+        ops_submit: Some(Box::new(|_| {
+            Ok(json!({"operation": {"id": "op_9", "state": "pending"}}))
         })),
         ..FakeHost::default()
     };
@@ -547,11 +547,8 @@ async fn fail_closed_approval_without_dyna_ops_and_stamped_approval() {
     assert_eq!(pending.code, "approval_pending");
 
     let approved_host = FakeHost {
-        interceptor: Some(Box::new(|topic, mut data| {
-            if topic == TOPIC_APPROVAL_CHECK {
-                data["approved"] = json!(true);
-            }
-            Some(data)
+        ops_submit: Some(Box::new(|_| {
+            Ok(json!({"operation": {"id": "op_10", "state": "done"}}))
         })),
         ..FakeHost::default()
     };

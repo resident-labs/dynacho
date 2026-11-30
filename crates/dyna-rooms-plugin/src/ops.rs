@@ -9,11 +9,12 @@ use dyna_room::types::{
     ReplyKind, SessionId, SessionState, Surface,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::{RoomsState, check_approval};
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, decode, encode};
 use crate::link::{self, LinkMintRes, LinkRevokeRes};
+use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
 use crate::models::{FeedEntry, RoomMeta, RoomTree, SessionRecord};
 use crate::resp;
 use crate::store::{
@@ -45,7 +46,7 @@ pub(crate) struct CreateRoomRes {
     pub root_session: SessionRecord,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StartSessionReq {
     pub room_id: String,
     pub name: String,
@@ -71,7 +72,7 @@ pub(crate) struct StartSessionRes {
     pub depth: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CloseSessionReq {
     pub room_id: String,
     pub session_id: String,
@@ -83,7 +84,7 @@ pub(crate) struct CloseSessionRes {
     pub dropped_deliveries: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct MoveSessionReq {
     pub room_id: String,
     pub session_id: String,
@@ -259,16 +260,70 @@ async fn try_create_room<H: Host + ?Sized>(
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ExecuteApprovedReq {
+    #[allow(dead_code)]
+    pub op_id: String,
+    pub kind: String,
+    pub room_id: String,
+    pub actor: Principal,
+    pub args: Value,
+    pub requested_by: String,
+}
+
+pub(crate) async fn execute_approved<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: ExecuteApprovedReq,
+) -> Result<Value, HostError> {
+    if req.requested_by != ID {
+        return Err(HostError::new(
+            "forbidden",
+            format!("execute_approved requested_by '{}' is not '{ID}'", req.requested_by),
+        ));
+    }
+    match req.kind.as_str() {
+        "session.start" => {
+            let mut parsed: StartSessionReq = decode(req.args)?;
+            parsed.room_id = req.room_id;
+            encode(&start_session_inner(state, host, req.actor, parsed, true).await?)
+        }
+        "session.close" => {
+            let mut parsed: CloseSessionReq = decode(req.args)?;
+            parsed.room_id = req.room_id;
+            encode(&close_session_inner(state, host, req.actor, parsed, true).await?)
+        }
+        "session.move" => {
+            let mut parsed: MoveSessionReq = decode(req.args)?;
+            parsed.room_id = req.room_id;
+            encode(&move_session_inner(state, host, req.actor, parsed, true).await?)
+        }
+        other => Err(HostError::new(
+            "unknown_kind",
+            format!("unsupported approved kind '{other}'"),
+        )),
+    }
+}
+
 pub(crate) async fn start_session<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     caller: Principal,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
+    start_session_inner(state, host, caller, req, false).await
+}
+
+async fn start_session_inner<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: StartSessionReq,
+    pre_approved: bool,
+) -> Result<StartSessionRes, HostError> {
     let initial_meta = load_meta(host, &req.room_id).await?;
-    if !matches!(caller, Principal::Owner) && initial_meta.value.approval_required {
-        check_approval(host, "session.start", &req.room_id, &caller, json!({"name": &req.name}))
-            .await?;
+    if !pre_approved && !matches!(caller, Principal::Owner) && initial_meta.value.approval_required {
+        check_approval(host, "session.start", &req.room_id, &caller, encode(&req)?).await?;
     }
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
@@ -440,19 +495,35 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
 }
 
 pub(crate) async fn close_session<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     caller: Principal,
     req: CloseSessionReq,
 ) -> Result<CloseSessionRes, HostError> {
+    close_session_inner(state, host, caller, req, false).await
+}
+
+async fn close_session_inner<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: CloseSessionReq,
+    pre_approved: bool,
+) -> Result<CloseSessionRes, HostError> {
     let notice_seed = generate_id("evt")?;
-    let mut approved = matches!(caller, Principal::Owner);
+    let mut approved = pre_approved || matches!(caller, Principal::Owner);
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_close_session(host, &caller, &req, &notice_seed, &mut approved).await {
             Ok((res, paused, to_wake, to_steer)) => {
                 for id in &res.closed {
                     let _ = link::revoke_session(host, id).await;
                 }
+                let _ = host
+                    .emit(
+                        TOPIC_SESSION_CLOSED,
+                        json!({ "room_id": &req.room_id, "closed": &res.closed }),
+                    )
+                    .await;
                 if !paused {
                     dispatch_wakes(host, &req.room_id, to_wake, to_steer);
                 }
@@ -496,14 +567,7 @@ async fn try_close_session<H: Host + ?Sized>(
         runtimes.insert(id.clone(), rt);
     }
     if !*approved && (meta_v.value.approval_required || has_active_work) {
-        check_approval(
-            host,
-            "session.close",
-            &req.room_id,
-            caller,
-            json!({ "target": &target_id, "order": &order }),
-        )
-        .await?;
+        check_approval(host, "session.close", &req.room_id, caller, encode(req)?).await?;
         *approved = true;
     }
     hand_up_close_holds(host, &tree_v.value, &order).await?;
@@ -672,21 +736,24 @@ fn engine_delivery(to: &str, seq: u64) -> Delivery {
 }
 
 pub(crate) async fn move_session<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     caller: Principal,
     req: MoveSessionReq,
 ) -> Result<MoveSessionRes, HostError> {
+    move_session_inner(state, host, caller, req, false).await
+}
+
+async fn move_session_inner<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: MoveSessionReq,
+    pre_approved: bool,
+) -> Result<MoveSessionRes, HostError> {
     let initial_meta = load_meta(host, &req.room_id).await?;
-    if !matches!(caller, Principal::Owner) && initial_meta.value.approval_required {
-        check_approval(
-            host,
-            "session.move",
-            &req.room_id,
-            &caller,
-            json!({ "session": &req.session_id, "new_parent": &req.new_parent }),
-        )
-        .await?;
+    if !pre_approved && !matches!(caller, Principal::Owner) && initial_meta.value.approval_required {
+        check_approval(host, "session.move", &req.room_id, &caller, encode(&req)?).await?;
     }
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_move_session(host, &caller, &req).await {

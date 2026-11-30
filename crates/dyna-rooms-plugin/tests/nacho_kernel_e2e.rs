@@ -12,6 +12,10 @@ use dyna_goals_plugin::{
     DynaGoalsNativePlugin, GoalState, ListGoalsRes, SERVICE as SERVICE_GOALS,
 };
 use dyna_link_plugin::DynaLinkNativePlugin;
+use dyna_ops_plugin::{
+    DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
+    QuestionAnswerRes, QuestionListRes, SERVICE as SERVICE_OPS,
+};
 use dyna_responsibilities_plugin::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
     TransferHookPayload,
@@ -392,6 +396,7 @@ impl PluginInstance for TestOwnerPlugin {
             provides: vec![
                 "service.test_owner".to_owned(),
                 "service.test_owner_goals".to_owned(),
+                "service.test_owner_ops".to_owned(),
             ],
             requires: Vec::new(),
         }
@@ -401,6 +406,7 @@ impl PluginInstance for TestOwnerPlugin {
         Box::pin(async move {
             let _ = ctx.provide_service("service.test_owner")?;
             let _ = ctx.provide_service("service.test_owner_goals")?;
+            let _ = ctx.provide_service("service.test_owner_ops")?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -419,10 +425,10 @@ impl PluginInstance for TestOwnerPlugin {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .ok_or_else(|| KernelError::plugin("not_mounted", "owner proxy not mounted"))?;
-            let target = if service == "service.test_owner_goals" {
-                SERVICE_GOALS
-            } else {
-                SERVICE_ROOMS
+            let target = match service {
+                "service.test_owner_goals" => SERVICE_GOALS,
+                "service.test_owner_ops" => SERVICE_OPS,
+                _ => SERVICE_ROOMS,
             };
             ctx.call_service(target, method, input).await
         })
@@ -1474,4 +1480,348 @@ async fn e2e_goals_hold_progress_close_fold_and_done_release() {
         .await
         .unwrap();
     assert!(list_resp_holds(&kernel, &lead_id).await.unwrap().holds.is_empty());
+}
+
+#[derive(Default)]
+struct TestUiPlugin {
+    ctx: Mutex<Option<Context>>,
+}
+
+impl PluginInstance for TestUiPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "dyna.ui".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec!["service.test_ui_ops".to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service("service.test_ui_ops")?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "ui stub not mounted"))?;
+            ctx.call_service(SERVICE_OPS, method, input).await
+        })
+    }
+}
+
+#[derive(Default)]
+struct TestForgerPlugin {
+    ctx: Mutex<Option<Context>>,
+}
+
+impl PluginInstance for TestForgerPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "dyna.test_forger".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec!["service.test_forger".to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service("service.test_forger")?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "forger not mounted"))?;
+            ctx.call_service(SERVICE_OPS, method, input).await
+        })
+    }
+}
+
+async fn create_approval_room_ids(kernel: &Kernel) -> Result<(String, String), KernelError> {
+    let created: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "create_room",
+        json!({"name": "dyna-approval", "approval_required": true}),
+    )
+    .await?;
+    let room_id = created["room"]["id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing room.id"))?
+        .to_owned();
+    let root_id = created["root_session"]["id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing root_session.id"))?
+        .to_owned();
+    Ok((room_id, root_id))
+}
+
+async fn owner_ops_call<T: DeserializeOwned>(
+    kernel: &Kernel,
+    method: &str,
+    input: Value,
+) -> Result<T, KernelError> {
+    call_json(kernel, "service.test_owner_ops", method, input).await
+}
+
+async fn mount_ops_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+) -> Result<Kernel, KernelError> {
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaOpsNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestUiPlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestForgerPlugin::default()), Payload::empty())
+        .await?;
+    Ok(kernel)
+}
+
+async fn call_link_json(
+    kernel: &Kernel,
+    ids: (&str, &str),
+    target: (&str, &str),
+    payload: Value,
+) -> Result<Value, KernelError> {
+    let (room_id, session_id) = ids;
+    let (service, method) = target;
+    let minted: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "mint_bridge_token",
+        json!({"room_id": room_id, "session_id": session_id}),
+    )
+    .await?;
+    let token = minted["token"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing token"))?;
+    let url = minted["url"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing url"))?;
+    let mut headers = BTreeMap::new();
+    headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
+    headers.insert("Content-Type".to_owned(), "application/json".to_owned());
+    let body = json!({ "service": service, "method": method, "payload": payload }).to_string();
+    let res = send_loopback_http(HttpRequest {
+        method: "POST".to_owned(),
+        url: format!("{url}/link/call"),
+        headers,
+        body: Some(body),
+    })
+    .await?;
+    let parsed: Value = serde_json::from_str(&res.body)
+        .map_err(|err| KernelError::plugin("bad_json", err.to_string()))?;
+    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
+        return Err(KernelError::plugin("link_error", parsed.to_string()));
+    }
+    Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn e2e_ops_fail_closed_without_dyna_ops() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let child_a = start_session_id(&kernel, &room_id, "child-a", &lead_id, "").await.unwrap();
+    let child_b = start_session_id(&kernel, &room_id, "child-b", &lead_id, "").await.unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
+
+    let start_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "w"})).await.unwrap();
+    assert!(!start_res.ok && start_res.summary.contains("approval_required"));
+    let move_res = invoke_box_tool(
+        &box_kernel,
+        "x",
+        "session",
+        json!({"action": "move", "session": &child_a, "new_parent": &child_b}),
+    )
+    .await
+    .unwrap();
+    assert!(!move_res.ok && move_res.summary.contains("approval_required"));
+    let close_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "close", "session": &child_a}))
+        .await
+        .unwrap();
+    assert!(!close_res.ok && close_res.summary.contains("approval_required"));
+}
+
+#[tokio::test]
+async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
+
+    let pending = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "worker"}))
+        .await
+        .unwrap();
+    assert!(!pending.ok && pending.summary.contains("approval_pending"));
+    let ops: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
+    assert_eq!(ops.operations.len(), 1);
+    assert_eq!(ops.operations[0].requested_by, "dyna.rooms");
+
+    let approved: OpDecideRes = owner_ops_call(
+        &kernel,
+        "op_decide",
+        json!({"id": &ops.operations[0].id, "approve": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(approved.operation.state, OpState::Done);
+    let sessions: Value = call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    let created = sessions["sessions"].as_array().unwrap().iter().find(|s| s["session"]["name"] == "worker").unwrap();
+    assert_eq!(created["session"]["parent"], lead_id);
+
+    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "denied-w"})).await.unwrap();
+    let ops2: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
+    let denied: OpDecideRes = call_json(
+        &kernel,
+        "service.test_ui_ops",
+        "op_decide",
+        json!({"id": &ops2.operations[0].id, "approve": false, "reason": "no"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(denied.operation.state, OpState::Denied);
+
+    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "withdrawn-w"})).await.unwrap();
+    let ops3: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
+    let withdrawn: OpWithdrawRes = owner_ops_call(&kernel, "op_withdraw", json!({"id": &ops3.operations[0].id}))
+        .await
+        .unwrap();
+    assert_eq!(withdrawn.operation.state, OpState::Withdrawn);
+}
+
+#[tokio::test]
+async fn e2e_ops_anti_forgery_rejects_non_rooms_requested_by() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+
+    let forged: OpSubmitRes = call_json(
+        &kernel,
+        "service.test_forger",
+        "op_submit",
+        json!({
+            "kind": "session.start",
+            "room_id": &room_id,
+            "actor": {"kind": "session", "session": &lead_id},
+            "args": {"room_id": &room_id, "name": "forged-worker"},
+            "execute_service": SERVICE_ROOMS
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(forged.operation.requested_by, "dyna.test_forger");
+
+    let decided: OpDecideRes = owner_ops_call(
+        &kernel,
+        "op_decide",
+        json!({"id": &forged.operation.id, "approve": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(decided.operation.state, OpState::Failed);
+    assert_eq!(decided.operation.result.unwrap().cause, "forbidden");
+
+    let sessions: Value = call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert!(!sessions["sessions"].as_array().unwrap().iter().any(|s| s["session"]["name"] == "forged-worker"));
+}
+
+#[tokio::test]
+async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "").await.unwrap();
+    let _: Value = owner_ops_call(&kernel, "grant_ask_owner", json!({"room_id": &room_id, "session_id": &worker_id}))
+        .await
+        .unwrap();
+
+    let q1 = call_link_json(
+        &kernel,
+        (&room_id, &worker_id),
+        (SERVICE_OPS, "link_question"),
+        json!({"action": "ask", "text": "deploy now?", "meanwhile": "running checks"}),
+    )
+    .await
+    .unwrap();
+    let q1_id = q1["question"]["id"].as_str().unwrap().to_owned();
+    let holds = list_resp_holds(&kernel, &worker_id).await.unwrap();
+    assert!(holds.holds.iter().any(|h| h.kind == "question" && h.id == q1_id));
+
+    let ans: QuestionAnswerRes = owner_ops_call(&kernel, "question_answer", json!({"id": &q1_id, "text": "go ahead"}))
+        .await
+        .unwrap();
+    assert_eq!(ans.question.answer, "go ahead");
+    assert!(list_resp_holds(&kernel, &worker_id).await.unwrap().holds.is_empty());
+    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id})).await.unwrap();
+    assert!(feed.iter().any(|e| e["post"]["text"].as_str().unwrap_or("").contains("go ahead")));
+
+    let _ = call_link_json(
+        &kernel,
+        (&room_id, &worker_id),
+        (SERVICE_OPS, "link_question"),
+        json!({"action": "ask", "text": "second q?", "meanwhile": "cleaning up"}),
+    )
+    .await
+    .unwrap();
+    let _: Value = call_json(&kernel, SERVICE_ROOMS, "owner_close_session", json!({"room_id": &room_id, "session_id": &worker_id}))
+        .await
+        .unwrap();
+    let remaining: QuestionListRes = owner_ops_call(&kernel, "question_list", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert_eq!(remaining.questions.len(), 1);
+    assert_eq!(remaining.questions[0].id, q1_id);
+    assert!(list_resp_holds(&kernel, &lead_id).await.unwrap().holds.iter().all(|h| h.kind != "question"));
 }

@@ -5,6 +5,7 @@ members = [
     "crates/dyna-checkins-plugin",
     "crates/dyna-goals-plugin",
     "crates/dyna-link-plugin",
+    "crates/dyna-ops-plugin",
     "crates/dyna-room",
     "crates/dyna-responsibilities-plugin",
     "crates/dyna-rooms-plugin",

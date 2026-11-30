@@ -31,11 +31,11 @@ pub(crate) trait Host: Send + Sync {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>>;
 
-    fn emit_intercept<'a>(
+    fn emit<'a>(
         &'a self,
         topic: &'a str,
         data: Value,
-    ) -> HostFuture<'a, Result<Option<Value>, HostError>>;
+    ) -> HostFuture<'a, Result<(), HostError>>;
 
     fn now_ms(&self) -> i64 {
         SystemTime::now()

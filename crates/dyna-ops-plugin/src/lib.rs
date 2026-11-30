@@ -1,0 +1,39 @@
+#![forbid(unsafe_code)]
+
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod api;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod domain;
+#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+mod guest;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod host;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod integrations;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod manifest;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod models;
+#[cfg(feature = "native")]
+mod native;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod store;
+#[cfg(test)]
+mod tests;
+
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use manifest::{
+    ID, SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
+    TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use models::{
+    AskOwnerGrantReq, AskOwnerGrantRes, CLIENT_ID_LIMIT, DEFAULT_EXPIRES_IN_MS,
+    ExecuteApprovedReq, OpCard, OpClass, OpDecideReq, OpDecideRes, OpExpireReq, OpExpireRes,
+    OpGetReq, OpGetRes, OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes,
+    OpWithdrawReq, OpWithdrawRes, Operation, QUESTION_ANSWERED_LIST_LIMIT, QUESTION_TEXT_LIMIT,
+    QuestionAnswerReq, QuestionAnswerRes, QuestionAskReq, QuestionAskRes, QuestionListReq,
+    QuestionListRes, QuestionRecord, QuestionState,
+};
+#[cfg(feature = "native")]
+pub use native::DynaOpsNativePlugin;
