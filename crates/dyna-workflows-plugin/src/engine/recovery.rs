@@ -29,7 +29,7 @@ impl WorkflowEngine {
 
     async fn recover_run(self: &Arc<Self>, host: Arc<dyn Host>, run_id: String) {
         let run = match self.claim_run(&*host, &run_id).await {
-            RunClaim::Taken(run) => run,
+            RunClaim::Taken(run) => *run,
             RunClaim::Held { until_ms } => {
                 self.retry_recovery_at(host, run_id, until_ms);
                 return;
@@ -74,7 +74,7 @@ impl WorkflowEngine {
         })
         .await;
         match claimed {
-            Ok(run) if taken => RunClaim::Taken(run),
+            Ok(run) if taken => RunClaim::Taken(Box::new(run)),
             Ok(run)
                 if run.state == WorkflowState::Running && run.lease.claimed_by != self.owner =>
             {
@@ -222,7 +222,7 @@ impl WorkflowEngine {
 }
 
 enum RunClaim {
-    Taken(WorkflowRunRecord),
+    Taken(Box<WorkflowRunRecord>),
     Held { until_ms: i64 },
     Skipped,
 }

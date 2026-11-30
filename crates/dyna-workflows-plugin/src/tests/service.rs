@@ -87,6 +87,8 @@ async fn overlapping_pumps_deliver_a_row_once() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].attempts, 1);
     assert_eq!(rows[0].lease.claimed_by, engine.owner());
+    engine.cancel_all();
+    settle().await;
 }
 
 #[tokio::test]

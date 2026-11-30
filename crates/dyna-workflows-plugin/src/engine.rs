@@ -345,6 +345,7 @@ impl WorkflowEngine {
             depth: 0,
             service_mode,
         };
+        let _stop_vm = CancelOnDrop(vm_cancel.clone());
         let outcome = self.runtime.execute(req, bridge, vm_cancel.clone()).await;
         if vm_cancel.is_cancelled() {
             return;
@@ -556,6 +557,14 @@ impl WorkflowEngine {
 impl Drop for WorkflowEngine {
     fn drop(&mut self) {
         self.cancel_all();
+    }
+}
+
+struct CancelOnDrop(CancelFlag);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
     }
 }
 

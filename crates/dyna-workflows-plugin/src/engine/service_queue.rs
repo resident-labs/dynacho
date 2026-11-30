@@ -8,7 +8,7 @@ use dyna_workflows_core::{
 };
 
 use super::bridge::{RunBridge, RunBridgeMeta};
-use super::{HANDLER_POLL_MS, WorkflowEngine, lease_delay};
+use super::{CancelOnDrop, HANDLER_POLL_MS, WorkflowEngine, lease_delay};
 use crate::host::Host;
 use crate::integrations;
 use crate::store;
@@ -118,6 +118,7 @@ impl WorkflowEngine {
             .map(|h| h.run_cancel.clone())
             .unwrap_or_default();
         let vm_cancel = CancelFlag::new();
+        let _stop_vm = CancelOnDrop(vm_cancel.clone());
         let req = build_service_request(&run, &boot_id, &row);
         let bridge = Arc::new(RunBridge::new(
             Arc::clone(&self),
