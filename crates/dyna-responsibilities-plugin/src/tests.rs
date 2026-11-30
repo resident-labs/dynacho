@@ -52,12 +52,25 @@ impl FakeHost {
         encode(&KvGetRes { value, version })
     }
 
+    fn consume_fail_batch(&self) -> bool {
+        let mut current = self.fail_batches.load(Ordering::SeqCst);
+        while let Some(next) = current.checked_sub(1) {
+            match self.fail_batches.compare_exchange(
+                current,
+                next,
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => current = actual,
+            }
+        }
+        false
+    }
+
     fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
         let req: KvBatchReq = decode(input)?;
-        if self.fail_batches.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| {
-            n.checked_sub(1)
-        }).is_ok()
-        {
+        if self.consume_fail_batch() {
             return encode(&KvBatchRes {
                 applied: false,
                 versions: Vec::new(),

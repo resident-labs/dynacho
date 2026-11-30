@@ -414,9 +414,6 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_settle_active_turn(host, &req, &reply_seed).await {
             Ok(outcome) => {
-                if let Some(parent_id) = outcome.parent.as_deref() {
-                    resp::progress_child(host, parent_id, &req.session_id).await?;
-                }
                 if !outcome.paused {
                     for target in outcome.targets.to_wake {
                         let _ = host.spawn_wake(req.room_id.clone(), target);
@@ -424,6 +421,9 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
                     for target in outcome.targets.to_steer {
                         let _ = host.spawn_steer(req.room_id.clone(), target);
                     }
+                }
+                if let Some(parent_id) = outcome.parent.as_deref() {
+                    let _ = resp::progress_child(host, parent_id, &req.session_id).await;
                 }
                 return Ok(outcome.out);
             }
