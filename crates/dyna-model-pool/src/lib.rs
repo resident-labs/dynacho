@@ -1,3 +1,5 @@
+#[allow(dead_code)]
+mod accounts;
 mod home_card;
 mod signin;
 pub mod http_client;
