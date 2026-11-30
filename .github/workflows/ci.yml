@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - name: Strict Clippy (workspace)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Workspace Tests
+        run: cargo test --workspace
+      - name: Strict Clippy (wasm32-wasip2 guest crates)
+        run: |
+          for dir in crates/*; do
+            if [ -f "$dir/Cargo.toml" ] && grep -q 'crate-type = \[.*"cdylib"' "$dir/Cargo.toml"; then
+              echo "=== $dir ==="
+              cargo clippy --manifest-path "$dir/Cargo.toml" --target wasm32-wasip2 -- -D warnings
+            fi
+          done
