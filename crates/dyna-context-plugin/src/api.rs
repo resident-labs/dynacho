@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{
-    ID, SERVICE, SERVICE_MODEL_POOL, SERVICE_RESPONSIBILITIES, SERVICE_ROOMS, TOOL_CONTEXT_SHOW,
+    ID, SERVICE, SERVICE_MODEL_POOL, SERVICE_RESPONSIBILITIES, SERVICE_ROOMS,
+    SYSTEM_PROMPT_PRIORITY, TOOL_CONTEXT_SHOW,
 };
 use crate::models::{
     ContextConfig, HoldListRes, PoolAccountView, RenderedSection, RoomListSessionsRes,
@@ -159,8 +160,9 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
         .join("\n");
     if !rendered.is_empty() {
         payload.sections.push(SystemPromptSection {
-            plugin_id: ID.to_owned(),
-            text: rendered,
+            id: ID.to_owned(),
+            priority: SYSTEM_PROMPT_PRIORITY,
+            content: rendered,
         });
     }
     encode(&payload)

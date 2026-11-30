@@ -1,20 +1,8 @@
+pub use nacho_contracts::agent::{SystemPromptPayload, SystemPromptSection};
 use serde::{Deserialize, Serialize};
 
 fn default_time_bucket_minutes() -> u32 {
     10
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SystemPromptSection {
-    pub plugin_id: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SystemPromptPayload {
-    pub session_id: String,
-    #[serde(default)]
-    pub sections: Vec<SystemPromptSection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
