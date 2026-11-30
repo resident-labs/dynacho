@@ -8,6 +8,9 @@ use dyna_checkins_plugin::{
     CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
     TOPIC_TICK as TOPIC_CHECKINS_TICK,
 };
+use dyna_goals_plugin::{
+    DynaGoalsNativePlugin, GoalState, ListGoalsRes, SERVICE as SERVICE_GOALS,
+};
 use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_responsibilities_plugin::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
@@ -386,7 +389,10 @@ impl PluginInstance for TestOwnerPlugin {
         Manifest {
             id: "dyna.owner".to_owned(),
             version: "0.1.0".to_owned(),
-            provides: vec!["service.test_owner".to_owned()],
+            provides: vec![
+                "service.test_owner".to_owned(),
+                "service.test_owner_goals".to_owned(),
+            ],
             requires: Vec::new(),
         }
     }
@@ -394,6 +400,7 @@ impl PluginInstance for TestOwnerPlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service("service.test_owner")?;
+            let _ = ctx.provide_service("service.test_owner_goals")?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -401,7 +408,7 @@ impl PluginInstance for TestOwnerPlugin {
 
     fn invoke_service<'a>(
         &'a self,
-        _service: &'a str,
+        service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
@@ -412,7 +419,12 @@ impl PluginInstance for TestOwnerPlugin {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .ok_or_else(|| KernelError::plugin("not_mounted", "owner proxy not mounted"))?;
-            ctx.call_service(SERVICE_ROOMS, method, input).await
+            let target = if service == "service.test_owner_goals" {
+                SERVICE_GOALS
+            } else {
+                SERVICE_ROOMS
+            };
+            ctx.call_service(target, method, input).await
         })
     }
 }
@@ -1391,4 +1403,75 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
         e["post"]["text"].as_str().unwrap_or("").contains("Stall escalation:")
             && e["post"]["mentions"].as_array().is_none_or(Vec::is_empty)
     }));
+}
+
+async fn mount_goals_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+) -> Result<Kernel, KernelError> {
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaGoalsNativePlugin::new()), Payload::empty())
+        .await?;
+    Ok(kernel)
+}
+
+async fn owner_goal_call<T: DeserializeOwned>(
+    kernel: &Kernel,
+    method: &str,
+    input: Value,
+) -> Result<T, KernelError> {
+    call_json(kernel, "service.test_owner_goals", method, input).await
+}
+
+#[tokio::test]
+async fn e2e_goals_hold_progress_close_fold_and_done_release() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_goals_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "").await.unwrap();
+
+    let _: Value = owner_goal_call(
+        &kernel,
+        "set",
+        json!({"room_id": &room_id, "session": &lead_id, "text": "lead goal", "done_when": "shipped"}),
+    )
+    .await
+    .unwrap();
+    let _: Value = owner_goal_call(
+        &kernel,
+        "set",
+        json!({"room_id": &room_id, "session": &worker_id, "text": "worker goal", "done_when": "green"}),
+    )
+    .await
+    .unwrap();
+
+    let before = list_resp_holds(&kernel, &worker_id).await.unwrap();
+    assert_eq!(before.holds.len(), 1);
+    let t0 = before.holds[0].last_progress_at_ms;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    let _: Value = owner_goal_call(&kernel, "item", json!({"room_id": &room_id, "goal": "g2", "text": "write tests"}))
+        .await
+        .unwrap();
+    let after = list_resp_holds(&kernel, &worker_id).await.unwrap();
+    assert!(after.holds[0].last_progress_at_ms >= t0);
+
+    let _: Value = call_json(&kernel, SERVICE_ROOMS, "owner_close_session", json!({"room_id": &room_id, "session_id": &worker_id}))
+        .await
+        .unwrap();
+    let all: ListGoalsRes = owner_goal_call(&kernel, "list", json!({"room_id": &room_id, "all": true}))
+        .await
+        .unwrap();
+    let g1 = all.goals.iter().find(|g| g.id == "g1").unwrap();
+    let g2 = all.goals.iter().find(|g| g.id == "g2").unwrap();
+    assert_eq!((g2.state, g2.folded_goal.as_str()), (GoalState::Dropped, "g1"));
+    assert_eq!(g1.items.len(), 2);
+    assert_eq!(list_resp_holds(&kernel, &lead_id).await.unwrap().holds.len(), 1);
+
+    let _: Value = owner_goal_call(&kernel, "done", json!({"room_id": &room_id, "goal": "g1", "summary": "wrapped", "drop": true}))
+        .await
+        .unwrap();
+    assert!(list_resp_holds(&kernel, &lead_id).await.unwrap().holds.is_empty());
 }
