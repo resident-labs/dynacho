@@ -193,15 +193,19 @@ async fn push_files_to_box<H: Host>(
         "service/service.fs_local/write",
     );
     let mut total_bytes = 0_usize;
-    let mut pushed_any = false;
-    for path in paths {
+    let mut failed: Vec<&str> = Vec::new();
+    let mut skipped: Vec<&str> = Vec::new();
+    for (index, path) in paths.iter().enumerate() {
         let Some(content) = read_local_file(host, project_root, path).await else {
+            failed.push(path);
             continue;
         };
         if content.len() as u64 > MAX_SINGLE_FILE_BYTES {
+            skipped.push(path);
             continue;
         }
         if total_bytes + content.len() > MAX_TOTAL_BYTES {
+            skipped.extend(paths[index..].iter().map(String::as_str));
             break;
         }
         total_bytes += content.len();
@@ -212,12 +216,36 @@ async fn push_files_to_box<H: Host>(
         };
         if client::post_json::<_, _, Value>(host, &record.token, &write_url, &req)
             .await
-            .is_ok()
+            .is_err()
         {
-            pushed_any = true;
+            failed.push(path);
         }
     }
-    pushed_any
+    if !skipped.is_empty() {
+        host.log(
+            "warn",
+            &format!(
+                "workspace sync for {session_id} left out {} file(s) over the size limits, e.g. {}",
+                skipped.len(),
+                first_paths(&skipped)
+            ),
+        );
+    }
+    if !failed.is_empty() {
+        host.log(
+            "warn",
+            &format!(
+                "workspace sync for {session_id} failed for {} file(s), e.g. {}",
+                failed.len(),
+                first_paths(&failed)
+            ),
+        );
+    }
+    failed.is_empty()
+}
+
+fn first_paths(paths: &[&str]) -> String {
+    paths.iter().take(5).copied().collect::<Vec<_>>().join(", ")
 }
 
 async fn collect_project_paths<H: Host>(host: &H, project: &ProjectInfo) -> Vec<String> {
@@ -228,13 +256,25 @@ async fn collect_project_paths<H: Host>(host: &H, project: &ProjectInfo) -> Vec<
     )
     .await
     {
-        let paths: Vec<String> = raw
+        let mut paths: Vec<String> = raw
             .lines()
             .map(str::trim)
             .filter(|p| !p.is_empty() && is_safe_rel(p) && is_syncable_path(p))
-            .take(MAX_TOTAL_FILES)
             .map(str::to_owned)
             .collect();
+        if paths.len() > MAX_TOTAL_FILES {
+            let left_out: Vec<&str> =
+                paths[MAX_TOTAL_FILES..].iter().map(String::as_str).collect();
+            host.log(
+                "warn",
+                &format!(
+                    "workspace sync left out {} file(s) past the {MAX_TOTAL_FILES}-file limit, e.g. {}",
+                    left_out.len(),
+                    first_paths(&left_out)
+                ),
+            );
+            paths.truncate(MAX_TOTAL_FILES);
+        }
         if !paths.is_empty() {
             return paths;
         }
