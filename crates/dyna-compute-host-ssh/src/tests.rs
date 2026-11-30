@@ -69,6 +69,48 @@ impl FakeHost {
             .insert((request.namespace, request.key), request.value);
         Ok(Value::Null)
     }
+
+    fn shell_run(&self, input: Value) -> Result<Value, HostError> {
+        let req: ShellRunReq = decode(input)?;
+        let cmd = req.command.clone();
+        self.shell_commands
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(req);
+        let fail_targets = self
+            .fail_ssh_targets
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if fail_targets.iter().any(|t| cmd.contains(t)) {
+            return Ok(serde_json::to_value(ShellRunRes {
+                stdout: String::new(),
+                stderr: "ssh: connect failed".to_owned(),
+                exit_code: 255,
+            })
+            .expect("serialize"));
+        }
+        if cmd.contains("/proc/meminfo") {
+            let stdout = self
+                .probe_stdout_override
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| "8\nMemTotal: 16777216\nMemAvailable: 12582912\n".to_owned());
+            return Ok(serde_json::to_value(ShellRunRes {
+                stdout,
+                stderr: String::new(),
+                exit_code: 0,
+            })
+            .expect("serialize"));
+        }
+        Ok(serde_json::to_value(ShellRunRes {
+            stdout: "hello\n".to_owned(),
+            stderr: "warn\n".to_owned(),
+            exit_code: 0,
+        })
+        .expect("serialize"))
+    }
 }
 
 impl Host for FakeHost {
