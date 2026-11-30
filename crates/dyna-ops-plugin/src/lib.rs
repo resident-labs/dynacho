@@ -18,6 +18,8 @@ mod models;
 mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod ui;
 #[cfg(test)]
 mod tests;
 

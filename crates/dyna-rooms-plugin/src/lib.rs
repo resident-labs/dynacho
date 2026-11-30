@@ -10,6 +10,7 @@ mod ops;
 mod resp;
 mod store;
 mod tools;
+mod ui;
 mod wake;
 
 #[cfg(test)]

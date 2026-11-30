@@ -28,6 +28,7 @@ struct FakeHost {
     notices: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
+    ui_room: Mutex<Option<String>>,
 }
 
 impl Default for FakeHost {
@@ -40,6 +41,7 @@ impl Default for FakeHost {
             notices: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
+            ui_room: Mutex::new(None),
         }
     }
 }
@@ -66,6 +68,9 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            ("service.dyna_ui", "get_selection") => Ok(json!({
+                "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone()
+            })),
             (ROOMS_SERVICE, "list_sessions") => {
                 let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 Ok(json!({ "sessions": sessions }))
@@ -712,3 +717,5 @@ fn caller_policy_enforces_exact_ids_and_fails_closed() {
     .unwrap();
     assert!(link_list.operations.is_empty());
 }
+
+mod ui;

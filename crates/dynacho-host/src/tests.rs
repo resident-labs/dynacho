@@ -36,6 +36,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.agents-md",
     "dyna.context",
     "dyna.owner",
+    "dyna.ui",
 ];
 
 fn sample_full_toml() -> &'static str {
@@ -435,7 +436,6 @@ api_key_env = "E2E_PROVIDER_KEY"
 
 const PLANNED_UNMOUNTED_CALLERS: &[(&str, &str)] = &[
     ("nacho.host", "proposed reserved host caller ID in issue-host-caller.md"),
-    ("dyna.ui", "planned Dyna UI shell plugin"),
     ("dyna.ui.accounts", "accounts UI plugin waiting on Nacho Settings sections (#23)"),
 ];
 
@@ -481,6 +481,7 @@ async fn all_allowlisted_caller_ids_are_mounted_or_explicitly_planned() {
         ("dyna.rooms", dyna_rooms_plugin::caller_policy()),
         ("dyna.sharedfs", dyna_sharedfs::caller_policy()),
         ("dyna.subscriptions", dyna_subscriptions_plugin::caller_policy()),
+        ("dyna.ui", dyna_ui_plugin::caller_policy()),
         ("dyna.workflows", dyna_workflows_plugin::caller_policy()),
     ];
 

@@ -14,6 +14,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. Dual-target `wasm32-wasip2`/native `dyna-checkins-plugin`. | Implemented |
 | `dyna.goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. Dual-target `wasm32-wasip2`/native `dyna-goals-plugin`. | Implemented |
 | `dyna.ops` | Approval queue, owner questions with `dyna.responsibilities` holds, `ask_owner` grants, and `execute_approved` callbacks. Dual-target `wasm32-wasip2`/native `dyna-ops-plugin`. | Implemented |
+| `dyna.ui` | Selection state for Dyna's UI: active room and session and the feed depth filter, kept in `service.storage`; `ui_action` for `ui.select_room`, `ui.select_session` and `ui.set_depth_filter` from `nacho.ui-registry`. Dual-target `wasm32-wasip2`/native `dyna-ui-plugin`. Each plugin owns its own buttons: rooms contributes `sidebar_top` and `header_extra`, ops `status_bar` and `composer_top`, through `service.ui`, and each handles its own `ui_action`. `nacho.ui-registry` does not check callers yet, so any mounted plugin can drive those owner actions; acceptable while every loaded plugin is first-party. | Implemented |
 | `dyna.subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with single coalesced `service.timer` recovery and `where` filtering. Dual-target `wasm32-wasip2`/native `dyna-subscriptions-plugin`. | Implemented |
 | `dyna.workflows` | Durable QuickJS-backed agent-coordinating scripts (`agent()`, `post()`, `serve()`; `run()`, `merge()` and nested `workflow()` are deferred until a workspace-bound exec primitive exists) with deterministic replay over `service.storage` and at-least-once delivery of service events and runs across hosts (leases expire if a holder dies), live reload, resume, pause/steer, and `dyna.responsibilities` holds. Pure `dyna-workflows-core` and native `dyna-workflows-plugin`. | Implemented |
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | Implemented |
@@ -47,7 +48,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 18 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 19 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `ui`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 ```bash
 dynacho-host serve \
