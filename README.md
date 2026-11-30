@@ -1,2 +1,31 @@
-# nacho-hosts
-Run Nacho threads on your own machines: a runtime plugin, a host daemon and a podman sandbox image
+# dynacho
+
+[Dyna](https://github.com/resident-labs/dyna), rebuilt as plugins for [Nacho](https://github.com/OlaHulleberg/nacho).
+
+Dyna runs teams of agents: a tree of sessions that post to each other, each working in its own box on one of several machines, on pooled model accounts. Here, each of those pieces is a Nacho plugin. What's generic goes to Nacho itself, and only Dyna's own pieces live in this repo.
+
+## Plugins
+
+| Plugin | What it does | Status |
+|---|---|---|
+| `dyna.rooms` | The session tree and posts: who can message whom, waking sessions on a post, replies owed, turn settlement. A pure `dyna-room` crate holds the rules. | In review |
+| `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | In review |
+| `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | Planned |
+| `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
+
+## Changes to Nacho
+
+These go to Nacho upstream, not here:
+
+- Remote hosts (`service.compute_hosts`) and Podman boxes per thread (`runtime-podman`).
+- Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
+- Per-plugin caller identity for service calls (#4).
+- `/turn/stream` scoped to its own session (#1).
+- A pre-model hook that appends context without breaking the prompt cache (#5), messages to a running turn, and `prompt-diff` with compaction.
+- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7).
+
+Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
+
+## Building
+
+The plugins build against the `dynacho-lead-dyna` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main plus the open upstream PRs above.
