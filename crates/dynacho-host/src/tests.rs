@@ -6,7 +6,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use http_body_util::BodyExt;
-use nacho_kernel::PluginState;
+use nacho_kernel::{Payload, PluginState};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 
@@ -229,8 +229,8 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
         );
     }
     assert!(
-        status.plugins.len() >= 40 + EXPECTED_DYNA_AND_COMPUTE_PLUGINS.len(),
-        "expected >= 55 active plugins, got {}",
+        status.plugins.len() >= 38 + EXPECTED_DYNA_AND_COMPUTE_PLUGINS.len(),
+        "expected >= 53 active plugins, got {}",
         status.plugins.len()
     );
 
@@ -248,6 +248,44 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
             "plugin {mounted_id} should be unloaded on shutdown"
         );
     }
+}
+
+#[tokio::test]
+async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+
+    let listed = host
+        .kernel
+        .call_service("service.tools", "list_defs", Payload::empty())
+        .await
+        .unwrap();
+    let defs: Value = listed.parse_json().unwrap();
+    let names: BTreeSet<&str> = defs["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+
+    assert!(names.contains("session"), "tools: {names:?}");
+    for gone in [
+        "delegate_task",
+        "task_status",
+        "task_cancel",
+        "launch_thread",
+        "list_threads",
+        "read_thread",
+        "send_to_thread",
+        "wait_thread",
+        "swarm_add",
+    ] {
+        assert!(!names.contains(gone), "{gone} is still offered");
+    }
+    let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
+    assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
+    host.shutdown().await;
 }
 
 #[tokio::test]

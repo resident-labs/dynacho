@@ -51,6 +51,8 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 `crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 20 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`, `ui`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
+It unloads Nacho's `orchestration` and `swarm` plugins after boot: agents delegate and coordinate through rooms' `session` tool, and Nacho's thread and swarm tools would only report wrong states for sessions that live in rooms.
+
 ```bash
 dynacho-host serve \
   --host 127.0.0.1 \
