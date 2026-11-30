@@ -18,7 +18,7 @@ use crate::manifest::{
 };
 use crate::podman::PodmanHostProvider;
 use crate::scaleset::HelperScalesetClient;
-use crate::store::{self, CiRepoConfig, HostCiConfig, MAX_CAS_ATTEMPTS, PluginCiStore};
+use crate::store::{self, CiRepoConfig, HostCiConfig, PluginCiStore};
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct CiPluginConfig {
@@ -45,6 +45,7 @@ pub(crate) struct CiState {
     pub pool: Arc<Pool>,
     pub github: Arc<DynamicGitHubApi>,
     pub scaleset: Arc<HelperScalesetClient>,
+    write_lock: tokio::sync::Mutex<()>,
 }
 
 impl CiState {
@@ -69,6 +70,7 @@ impl CiState {
             pool,
             github,
             scaleset,
+            write_lock: tokio::sync::Mutex::new(()),
         }
     }
 }
@@ -154,11 +156,11 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_privileged(state, host, meta.method, input).await
         }
         "list_repos" => {
-            let (repos, _) = store::load_repos(host).await?;
+            let repos = store::load_repos(host).await?;
             encode(&json!({ "repos": repos.into_values().collect::<Vec<_>>() }))
         }
         "list_hosts" => {
-            let (hosts, _) = store::load_hosts(host).await?;
+            let hosts = store::load_hosts(host).await?;
             encode(&json!({ "hosts": hosts }))
         }
         "status" => {
@@ -185,9 +187,9 @@ async fn dispatch_privileged<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "enable_repo" => encode(&enable_repo(host, decode(input)?).await?),
-        "disable_repo" => encode(&disable_repo(host, decode(input)?).await?),
-        "set_host_ci" => encode(&set_host_ci(host, decode(input)?).await?),
+        "enable_repo" => encode(&enable_repo(state, host, decode(input)?).await?),
+        "disable_repo" => encode(&disable_repo(state, host, decode(input)?).await?),
+        "set_host_ci" => encode(&set_host_ci(state, host, decode(input)?).await?),
         "hold_host" => hold_host(state, decode(input)?).await,
         "tick" => {
             state
@@ -202,6 +204,7 @@ async fn dispatch_privileged<H: Host + ?Sized>(
 }
 
 async fn enable_repo<H: Host + ?Sized>(
+    state: &CiState,
     host: &H,
     req: EnableRepoReq,
 ) -> Result<CiRepoConfig, HostError> {
@@ -217,31 +220,29 @@ async fn enable_repo<H: Host + ?Sized>(
         max_runners: req.max_runners,
         only_hosts: req.only_hosts,
     };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut repos, ver) = store::load_repos(host).await?;
-        repos.insert(cfg.repo.clone(), cfg.clone());
-        if store::cas_put(host, KEY_REPOS, &repos, ver).await? {
-            return Ok(cfg);
-        }
-    }
-    Err(store::cas_exhausted("enable_repo"))
+    let _write = state.write_lock.lock().await;
+    let mut repos = store::load_repos(host).await?;
+    repos.insert(cfg.repo.clone(), cfg.clone());
+    store::put(host, KEY_REPOS, &repos).await?;
+    Ok(cfg)
 }
 
-async fn disable_repo<H: Host + ?Sized>(host: &H, req: DisableRepoReq) -> Result<Value, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut repos, ver) = store::load_repos(host).await?;
-        let removed = repos.remove(&req.repo).is_some();
-        if !removed {
-            return Ok(json!({ "removed": false }));
-        }
-        if store::cas_put(host, KEY_REPOS, &repos, ver).await? {
-            return Ok(json!({ "removed": true }));
-        }
+async fn disable_repo<H: Host + ?Sized>(
+    state: &CiState,
+    host: &H,
+    req: DisableRepoReq,
+) -> Result<Value, HostError> {
+    let _write = state.write_lock.lock().await;
+    let mut repos = store::load_repos(host).await?;
+    if repos.remove(&req.repo).is_none() {
+        return Ok(json!({ "removed": false }));
     }
-    Err(store::cas_exhausted("disable_repo"))
+    store::put(host, KEY_REPOS, &repos).await?;
+    Ok(json!({ "removed": true }))
 }
 
 async fn set_host_ci<H: Host + ?Sized>(
+    state: &CiState,
     host: &H,
     req: SetHostCiReq,
 ) -> Result<HostCiConfig, HostError> {
@@ -258,14 +259,11 @@ async fn set_host_ci<H: Host + ?Sized>(
         ci_enabled: req.ci_enabled,
         ci_scale: req.ci_scale,
     };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut hosts, ver) = store::load_hosts(host).await?;
-        hosts.insert(req.host_id.clone(), cfg.clone());
-        if store::cas_put(host, KEY_HOSTS, &hosts, ver).await? {
-            return Ok(cfg);
-        }
-    }
-    Err(store::cas_exhausted("set_host_ci"))
+    let _write = state.write_lock.lock().await;
+    let mut hosts = store::load_hosts(host).await?;
+    hosts.insert(req.host_id.clone(), cfg.clone());
+    store::put(host, KEY_HOSTS, &hosts).await?;
+    Ok(cfg)
 }
 
 async fn hold_host(state: &CiState, req: HoldHostReq) -> Result<Value, HostError> {

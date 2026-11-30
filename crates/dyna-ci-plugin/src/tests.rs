@@ -10,7 +10,7 @@ use dyna_compute_hosts_contracts::{
 };
 use nacho_contracts::http::{HttpRequest as NachoHttpRequest, HttpResponse as NachoHttpResponse};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta, CiPluginConfig, CiState};
@@ -21,7 +21,7 @@ use crate::podman::PodmanHostDriver;
 
 #[derive(Default)]
 struct MockState {
-    kv: BTreeMap<(String, String), (Value, u64)>,
+    kv: BTreeMap<(String, String), Value>,
     hosts: Vec<ComputeHost>,
     exec_calls: Vec<HostExecReq>,
     reservations: Vec<String>,
@@ -67,49 +67,13 @@ impl MockHost {
         match method {
             "kv_get" => {
                 let req: KvGetReq = serde_json::from_value(input).unwrap();
-                let res = match st.kv.get(&(req.namespace, req.key)) {
-                    Some((v, ver)) => KvGetRes {
-                        value: Some(v.clone()),
-                        version: *ver,
-                    },
-                    None => KvGetRes {
-                        value: None,
-                        version: 0,
-                    },
-                };
-                Ok(serde_json::to_value(res).unwrap())
+                let value = st.kv.get(&(req.namespace, req.key)).cloned();
+                Ok(serde_json::to_value(KvGetRes { value, version: 0 }).unwrap())
             }
-            "kv_batch" => {
-                let req: KvBatchReq = serde_json::from_value(input).unwrap();
-                let mut versions = Vec::new();
-                for op in req.ops {
-                    if let KvBatchOp::Put {
-                        namespace,
-                        key,
-                        value,
-                        expected_version,
-                    } = op
-                    {
-                        let actual = st.kv.get(&(namespace.clone(), key.clone())).map_or(0, |(_, v)| *v);
-                        if expected_version.is_some_and(|exp| exp != actual) {
-                            return Ok(serde_json::to_value(KvBatchRes {
-                                applied: false,
-                                versions: Vec::new(),
-                                conflicts: Vec::new(),
-                            })
-                            .unwrap());
-                        }
-                        let next = actual + 1;
-                        st.kv.insert((namespace, key), (value, next));
-                        versions.push(next);
-                    }
-                }
-                Ok(serde_json::to_value(KvBatchRes {
-                    applied: true,
-                    versions,
-                    conflicts: Vec::new(),
-                })
-                .unwrap())
+            "kv_put" => {
+                let req: KvPutReq = serde_json::from_value(input).unwrap();
+                st.kv.insert((req.namespace, req.key), req.value);
+                Ok(json!({ "ok": true }))
             }
             _ => Err(HostError::new("unknown_method", method)),
         }
