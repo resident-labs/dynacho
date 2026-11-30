@@ -3,23 +3,26 @@ pub mod oauth;
 pub mod quota;
 pub mod refresh;
 pub mod store;
+pub mod ui;
 pub mod vendor;
 
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod ui_tests;
 
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, RwLock};
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
+use nacho_contracts::ui::{UiActionReq, UiRenderReq};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::{Deserialize, Serialize};
 
 use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
-
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaRouter, RouteRequest, RoutingAccountView, now_unix_secs,
 };
@@ -29,6 +32,7 @@ use crate::refresh::{
 use crate::store::{
     AccountRecord, AccountState, AccountSummary, PoolStore, QuarantineRequest, StoreError, Vendor,
 };
+use crate::ui::{AccountsUi, UiActionContext, handle_ui_action, register_ui_provider};
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
 pub use dyna_caller::CallerPolicy;
@@ -39,6 +43,17 @@ pub const SERVICE_NAME: &str = "service.dyna_model_pool";
 pub const ALLOWED_COMPLETE_CALLER: &str = "nacho.llm";
 
 const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.ui.accounts", "dyna.rooms", "dyna.owner"];
+const UI_CALLERS: &[&str] = &[
+    "nacho.ui.registry",
+    "nacho.ui-registry",
+    "nacho.ui.shell",
+    "nacho.ui.conversation",
+    "nacho.ui.sidebar",
+    "nacho.ui.workbench",
+    "nacho.host",
+    "dyna.ui.accounts",
+    "dyna.rooms",
+];
 const ADMIN_METHODS: &[&str] = &[
     "list_accounts",
     "activate_account",
@@ -54,6 +69,7 @@ const ADMIN_METHODS: &[&str] = &[
     "oauth_status",
     "oauth_cancel",
 ];
+const UI_METHODS: &[&str] = &["render", "render_ui", "ui_action"];
 
 const CONTEXT_CALLERS: &[&str] = &["dyna.context"];
 const CONTEXT_METHODS: &[&str] = &["list_accounts", "routing_snapshot"];
@@ -63,6 +79,7 @@ pub fn default_caller_policy() -> CallerPolicy {
         .allow("complete", &[ALLOWED_COMPLETE_CALLER])
         .allow_methods(ADMIN_METHODS, ADMIN_CALLERS)
         .allow_methods(CONTEXT_METHODS, CONTEXT_CALLERS)
+        .allow_methods(UI_METHODS, UI_CALLERS)
 }
 
 #[derive(Debug, Deserialize)]
@@ -123,7 +140,9 @@ pub struct DynaModelPoolPlugin {
     refresh: Arc<RefreshManager>,
     quota: Arc<QuotaRouter>,
     oauth: Arc<OAuthManager>,
+    ui: Arc<AccountsUi>,
     vendors: RwLock<VendorRegistry>,
+    kernel_ctx: RwLock<Option<Context>>,
     caller_policy: CallerPolicy,
 }
 
@@ -157,12 +176,15 @@ impl DynaModelPoolPlugin {
         vendors: VendorRegistry,
     ) -> Self {
         let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
+        let ui = Arc::new(AccountsUi::new());
         Self {
             store,
             refresh,
             quota,
             oauth,
+            ui,
             vendors: RwLock::new(vendors),
+            kernel_ctx: RwLock::new(None),
             caller_policy: default_caller_policy(),
         }
     }
@@ -181,6 +203,10 @@ impl DynaModelPoolPlugin {
 
     pub fn oauth(&self) -> &Arc<OAuthManager> {
         &self.oauth
+    }
+
+    pub fn ui(&self) -> &Arc<AccountsUi> {
+        &self.ui
     }
 
     pub fn register_vendor(&self, adapter: Arc<dyn VendorAdapter>) -> Result<(), KernelError> {
@@ -205,6 +231,8 @@ impl DynaModelPoolPlugin {
         self.caller_policy.check_kernel(caller, method)?;
         match method {
             "complete" => self.handle_complete(input).await,
+            "render" | "render_ui" => self.handle_render(input),
+            "ui_action" => self.handle_ui_action_rpc(input).await,
             "oauth_start" => self.handle_oauth_start(input).await,
             "oauth_callback" => self.handle_oauth_callback(input).await,
             "oauth_status" => self.handle_oauth_status(input),
@@ -472,6 +500,33 @@ impl DynaModelPoolPlugin {
         Ok(Payload::empty())
     }
 
+    fn handle_render(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: UiRenderReq = if input.body.is_empty() {
+            UiRenderReq::default()
+        } else {
+            input.parse_json()?
+        };
+        let surface = self
+            .ui
+            .render_surface(&self.store, &self.quota, now_unix_secs(), req.slot)?;
+        Payload::json(&surface)
+    }
+
+    async fn handle_ui_action_rpc(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: UiActionReq = input.parse_json()?;
+        let kctx = self.kernel_ctx.read().ok().and_then(|g| g.clone());
+        let action_ctx = UiActionContext {
+            ui: &self.ui,
+            store: &self.store,
+            quota: &self.quota,
+            refresh: &self.refresh,
+            oauth: &self.oauth,
+            kernel_ctx: kctx.as_ref(),
+        };
+        let res = handle_ui_action(&action_ctx, req, |v| self.adapter_for(v)).await?;
+        Payload::json(&res)
+    }
+
     async fn handle_oauth_start(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: StartSignInReq = input.parse_json()?;
         let adapter = self.adapter_for(req.vendor)?;
@@ -547,12 +602,19 @@ impl PluginInstance for DynaModelPoolPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE_NAME)?;
+            if let Ok(mut guard) = self.kernel_ctx.write() {
+                *guard = Some(ctx.clone());
+            }
+            register_ui_provider(&ctx).await;
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            if let Ok(mut guard) = self.kernel_ctx.write() {
+                *guard = None;
+            }
             let _ = self
                 .refresh
                 .begin_shutdown_drain(DEFAULT_SHUTDOWN_DRAIN_TIMEOUT)
