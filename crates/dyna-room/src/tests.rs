@@ -430,5 +430,4 @@ fn render_box_update_outside_sanitization_and_posts() {
         context: String::new(), spoken: false, source: None, hook: "ci".to_owned(),
     };
     assert!(render_post(&hook_post).contains("<outside source=\"subscription ci\">"));
-    let _ = CHECKIN_IDLE_MS;
 }
