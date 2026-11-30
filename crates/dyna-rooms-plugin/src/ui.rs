@@ -6,7 +6,7 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::RoomsState;
+use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
@@ -257,6 +257,34 @@ pub(crate) fn header_row(active: &RoomSummary) -> UiNode {
     }
 }
 
+#[derive(Deserialize)]
+struct PostTextPayload {
+    text: String,
+}
+
+async fn post_text<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    payload: Value,
+) -> Result<Value, HostError> {
+    let PostTextPayload { text } = decode(payload)?;
+    if text.trim().is_empty() {
+        return Ok(Value::Null);
+    }
+    let rooms = ops::list_rooms(host).await?.rooms;
+    let selection = fetch_selection(host).await;
+    let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
+        return Err(HostError::new("no_room", "no room is selected"));
+    };
+    let req = api::OwnerPostReq {
+        room_id: active.id.clone(),
+        text,
+        mentions: Vec::new(),
+        reply_to: String::new(),
+    };
+    encode(&api::owner_post(state, host, req).await?)
+}
+
 pub(crate) async fn handle_action<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -264,9 +292,12 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 ) -> UiActionRes {
     let outcome = match req.action_id.as_str() {
         "rooms.set_paused" => match decode(req.payload) {
-            Ok(paused) => ops::set_paused(state, host, paused).await.map(|res| encode(&res)),
+            Ok(paused) => ops::set_paused(state, host, paused)
+                .await
+                .and_then(|res| encode(&res)),
             Err(err) => Err(err),
         },
+        "rooms.post_text" => post_text(state, host, req.payload).await,
         action_id => {
             return UiActionRes {
                 ok: false,
@@ -275,7 +306,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
             };
         }
     };
-    match outcome.and_then(|data| data) {
+    match outcome {
         Ok(data) => UiActionRes {
             ok: true,
             message: None,

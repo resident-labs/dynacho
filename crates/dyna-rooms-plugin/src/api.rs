@@ -60,16 +60,6 @@ struct SessionRoomRes {
     room_id: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct OwnerPostReq {
-    room_id: String,
-    text: String,
-    #[serde(default)]
-    mentions: Vec<String>,
-    #[serde(default)]
-    reply_to: String,
-}
-
 pub(crate) struct CallMeta<'a> {
     pub service: &'a str,
     pub method: &'a str,
@@ -117,6 +107,35 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
 }
 
+#[derive(Deserialize)]
+pub(crate) struct OwnerPostReq {
+    pub(crate) room_id: String,
+    pub(crate) text: String,
+    #[serde(default)]
+    pub(crate) mentions: Vec<String>,
+    #[serde(default)]
+    pub(crate) reply_to: String,
+}
+
+pub(crate) async fn owner_post<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: OwnerPostReq,
+) -> Result<ops::PostRes, HostError> {
+    let post_input = PostInput {
+        room_id: req.room_id,
+        from: Principal::Owner,
+        surface: Surface::Feed,
+        req: PostReq {
+            text: req.text,
+            mentions: req.mentions,
+            reply_to: req.reply_to,
+            end_turn: false,
+        },
+    };
+    ops::post_message(state, host, post_input).await
+}
+
 async fn dispatch_owner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -125,21 +144,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
-        "owner_post" => {
-            let req: OwnerPostReq = decode(input)?;
-            let post_input = PostInput {
-                room_id: req.room_id,
-                from: Principal::Owner,
-                surface: Surface::Feed,
-                req: PostReq {
-                    text: req.text,
-                    mentions: req.mentions,
-                    reply_to: req.reply_to,
-                    end_turn: false,
-                },
-            };
-            encode(&ops::post_message(state, host, post_input).await?)
-        }
+        "owner_post" => encode(&owner_post(state, host, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
             encode(&ops::start_session(state, host, Principal::Owner, req).await?)

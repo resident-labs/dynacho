@@ -9,7 +9,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | Plugin | What it does | Status |
 |---|---|---|
 | `dyna.link` | Authenticated loopback HTTP bridge (`POST /link/call`) for box-to-kernel service forwarding with bearer tokens, per-service allowlists, and session identity stamping. | Implemented |
-| `dyna.rooms` | The session tree and posts: who can message whom, waking and steering sessions on a post, replies owed, turn settlement. Pure `dyna-room` rules crate, stateless `dyna-rooms-plugin`, and dual-target `wasm32-wasip2`/native `dyna-rooms-client`. | Implemented |
+| `dyna.rooms` | The session tree and posts: who can message whom, waking and steering sessions on a post, replies owed, turn settlement. Pure `dyna-room` rules crate, stateless `dyna-rooms-plugin`, and dual-target `wasm32-wasip2`/native `dyna-rooms-client`. Its Rooms view ends with a composer that posts to the active room as the owner. | Implemented |
 | `dyna.responsibilities` | Single source of truth for open session holds, progress timestamps, and parent hand-up transfers with veto hooks. Dual-target `wasm32-wasip2`/native `dyna-responsibilities-plugin`. | Implemented |
 | `dyna.checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. Dual-target `wasm32-wasip2`/native `dyna-checkins-plugin`. | Implemented |
 | `dyna.goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. Dual-target `wasm32-wasip2`/native `dyna-goals-plugin`. | Implemented |
