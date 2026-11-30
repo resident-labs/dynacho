@@ -4,7 +4,7 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_owner_timers, register_link_allowlist};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
@@ -12,12 +12,14 @@ use crate::manifest::{
 
 pub struct DynaSubscriptionsNativePlugin {
     ctx: Mutex<Option<Context>>,
+    gate: Gate,
 }
 
 impl DynaSubscriptionsNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            gate: Gate::default(),
         }
     }
 
@@ -72,6 +74,10 @@ impl Host for ContextHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
 }
 
 impl PluginInstance for DynaSubscriptionsNativePlugin {
@@ -97,7 +103,8 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             register_link_allowlist(&host).await;
-            let _ = api::reconcile_due(&host, host.now_ms()).await;
+            let _ = api::reconcile_storage(&host, &self.gate).await;
+            let _ = api::reconcile_due(&host, &self.gate, host.now_ms()).await;
             Ok(())
         })
     }
@@ -129,7 +136,7 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
                 service,
                 method,
             };
-            let output = api::dispatch(&host, meta, value)
+            let output = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
@@ -147,7 +154,7 @@ impl PluginInstance for DynaSubscriptionsNativePlugin {
             };
             let value = request_json(&data).unwrap_or(Value::Null);
             let host = ContextHost { ctx };
-            api::on_event(&host, topic, value).await;
+            api::on_event(&host, &self.gate, topic, value).await;
             Ok(())
         })
     }
