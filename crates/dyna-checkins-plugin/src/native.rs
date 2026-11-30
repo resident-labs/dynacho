@@ -15,12 +15,14 @@ struct MountedState {
 
 pub struct DynaCheckinsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
+    tick_lock: tokio::sync::Mutex<()>,
 }
 
 impl DynaCheckinsNativePlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
+            tick_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -129,6 +131,11 @@ impl PluginInstance for DynaCheckinsNativePlugin {
                 service,
                 method,
             };
+            let _tick = if method == "tick" {
+                Some(self.tick_lock.lock().await)
+            } else {
+                None
+            };
             let output = api::dispatch(&cfg, &host, meta, value)
                 .await
                 .map_err(kernel_error)?;
@@ -149,7 +156,10 @@ impl PluginInstance for DynaCheckinsNativePlugin {
                 return Ok(());
             };
             let host = ContextHost { ctx };
-            let _ = api::run_tick(&cfg, &host, TickReq::default()).await;
+            {
+                let _tick = self.tick_lock.lock().await;
+                let _ = api::run_tick(&cfg, &host, TickReq::default()).await;
+            }
             api::schedule_tick(&cfg, &host).await;
             Ok(())
         })
