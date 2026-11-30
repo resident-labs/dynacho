@@ -6,8 +6,8 @@ use dyna_room::types::Principal;
 use crate::host::HostError;
 use crate::models::{
     CLIENT_ID_LIMIT, DoneGoalReq, GOAL_DETAIL_LIMIT, GOAL_ITEM_TEXT_LIMIT, GOAL_JOURNAL_LIMIT,
-    GOAL_LIST_LIMIT, GOAL_TEXT_LIMIT, GoalItem, GoalItemState, GoalJournalEntry, GoalRecord,
-    GoalState, ItemGoalReq, JournalGoalRes, RoomGoals, SetGoalReq,
+    GOAL_LIST_LIMIT, GOAL_TEXT_LIMIT, GoalItem, GoalItemState, GoalJournalEntry, GoalOrigin,
+    GoalRecord, GoalState, ItemGoalReq, JournalGoalRes, RoomGoals, SetGoalReq,
 };
 
 pub(crate) struct RoomTreeSnapshot {
@@ -220,6 +220,7 @@ pub(crate) fn apply_set(
     room: &mut RoomGoals,
     req: &SetGoalReq,
     ctx: &OpCtx<'_>,
+    origin: Option<GoalOrigin>,
 ) -> Result<SetOutcome, HostError> {
     if req.goal.as_deref().is_some_and(|s| !s.trim().is_empty()) {
         return apply_set_edit(room, req, ctx);
@@ -256,6 +257,7 @@ pub(crate) fn apply_set(
         created_at_ms: ctx.now_ms,
         updated_at_ms: ctx.now_ms,
         ended_at_ms: None,
+        origin,
     };
     room.goals.push(goal.clone());
     Ok(SetOutcome {

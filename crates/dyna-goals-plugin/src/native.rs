@@ -3,8 +3,8 @@ use std::sync::Mutex;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
-use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture};
+use crate::api::{self, CallMeta, restore_missing_holds};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::register_link_allowlist;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED, VERSION,
@@ -12,12 +12,14 @@ use crate::manifest::{
 
 pub struct DynaGoalsNativePlugin {
     ctx: Mutex<Option<Context>>,
+    gate: Gate,
 }
 
 impl DynaGoalsNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            gate: Gate::default(),
         }
     }
 
@@ -81,6 +83,7 @@ impl PluginInstance for DynaGoalsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             register_link_allowlist(&host).await;
+            restore_missing_holds(&host).await;
             Ok(())
         })
     }
@@ -108,7 +111,7 @@ impl PluginInstance for DynaGoalsNativePlugin {
                 service,
                 method,
             };
-            let output = api::dispatch(&host, meta, value)
+            let output = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
@@ -126,7 +129,7 @@ impl PluginInstance for DynaGoalsNativePlugin {
             };
             let value = request_json(&data).unwrap_or(Value::Null);
             let host = ContextHost { ctx };
-            api::on_event(&host, topic, value).await;
+            api::on_event(&host, &self.gate, topic, value).await;
             Ok(())
         })
     }

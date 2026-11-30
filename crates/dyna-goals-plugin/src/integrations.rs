@@ -114,3 +114,16 @@ pub(crate) async fn resp_release<H: Host + ?Sized>(
         Err(err) => Err(err),
     }
 }
+
+pub(crate) async fn resp_holder<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    goal_id: &str,
+) -> Result<Option<String>, HostError> {
+    let req = json!({ "kind": "goal", "id": hold_id(room_id, goal_id) });
+    let res = host.call(RESP_SERVICE, "holder_of", req).await?;
+    Ok(res
+        .pointer("/hold/session_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned))
+}

@@ -3,13 +3,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes,
-};
+use nacho_contracts::storage::{KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, TOPIC_TRANSFERRED};
 use crate::models::{
     GOAL_ITEM_TEXT_LIMIT, GoalItemState, GoalState, ItemGoalRes, JournalGoalRes, ListGoalsRes,
@@ -18,7 +16,7 @@ use crate::models::{
 
 #[derive(Default)]
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     sessions: Mutex<Option<Value>>,
     resp_enabled: Mutex<bool>,
     resp_calls: Mutex<Vec<(String, Value)>>,
@@ -46,7 +44,8 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
             (ROOMS_SERVICE, "list_sessions") => self
                 .sessions
                 .lock()
@@ -77,78 +76,29 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+        guard.insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
     }
-}
 
-fn apply_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvListReq = decode(input)?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = guard
+            .iter()
+            .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+            .map(|((_, key), value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        encode(&KvListRes { entries })
     }
 }
 
@@ -176,6 +126,7 @@ fn call_goals(
 ) -> Result<Value, HostError> {
     block_on(api::dispatch(
         host,
+        &Gate::default(),
         CallMeta {
             caller,
             service: SERVICE,
@@ -404,6 +355,7 @@ fn responsibilities_transferred_handles_move_unheld_and_fold() {
     let _ = call_goals(&host, Some("dyna.owner"), "set", json!({"room_id": "r1", "session": "worker", "text": "worker goal", "done_when": "ok"})).unwrap();
     block_on(api::on_event(
         &host,
+        &Gate::default(),
         TOPIC_TRANSFERRED,
         json!({"to_session_id": "lead", "holds": [{"id": "r1:g1", "kind": "goal", "metadata": {"room_id": "r1", "goal_id": "g1"}}]}),
     ));
@@ -414,6 +366,7 @@ fn responsibilities_transferred_handles_move_unheld_and_fold() {
     let _ = call_goals(&host, Some("dyna.owner"), "set", json!({"room_id": "r1", "session": "peer", "text": "peer goal", "done_when": "ok"})).unwrap();
     block_on(api::on_event(
         &host,
+        &Gate::default(),
         TOPIC_TRANSFERRED,
         json!({"to_session_id": "root", "holds": [{"id": "r1:g2", "kind": "goal", "metadata": {"room_id": "r1", "goal_id": "g2"}}]}),
     ));
@@ -427,6 +380,7 @@ fn responsibilities_transferred_handles_move_unheld_and_fold() {
     let _ = call_goals(&host, Some("dyna.owner"), "item", json!({"room_id": "r1", "goal": "g3", "text": "leaf task"})).unwrap();
     block_on(api::on_event(
         &host,
+        &Gate::default(),
         TOPIC_TRANSFERRED,
         json!({"to_session_id": "lead", "holds": [{"id": "r1:g3", "kind": "goal", "metadata": {"room_id": "r1", "goal_id": "g3"}}]}),
     ));
@@ -480,4 +434,25 @@ fn limits_and_clean_degrade_without_optional_services() {
         json!({"room_id": "r1", "goal": "g1", "summary": "finished"}),
     )
     .unwrap();
+}
+
+#[test]
+fn restoring_holds_re_asserts_a_goal_whose_hold_is_missing() {
+    let host = FakeHost::with_tree();
+    let _ = call_goals(
+        &host,
+        Some("dyna.owner"),
+        "set",
+        json!({"room_id": "r1", "session": "worker", "text": "ship", "done_when": "ok"}),
+    )
+    .unwrap();
+    host.resp_calls.lock().unwrap().clear();
+
+    block_on(api::restore_missing_holds(&host));
+
+    let calls = host.resp_calls.lock().unwrap();
+    let methods: Vec<&str> = calls.iter().map(|(m, _)| m.as_str()).collect();
+    assert_eq!(methods, ["holder_of", "hold"]);
+    assert_eq!(calls[1].1["session_id"], "worker");
+    assert_eq!(calls[1].1["id"], "r1:g1");
 }

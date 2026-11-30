@@ -1,8 +1,8 @@
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
-use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::api::{self, CallMeta, restore_missing_holds};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::register_link_allowlist;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED, VERSION,
@@ -50,6 +50,7 @@ impl NachoPlugin for DynaGoalsPlugin {
         let _ = ctx.subscribe(TOPIC_LINK_READY)?;
         let host = WasmHost { ctx };
         block_on(register_link_allowlist(&host));
+        block_on(restore_missing_holds(&host));
         Ok(())
     }
 
@@ -68,14 +69,14 @@ impl NachoPlugin for DynaGoalsPlugin {
             service,
             method,
         };
-        let output = block_on(api::dispatch(&host, meta, value)).map_err(plugin_error)?;
+        let output = block_on(api::dispatch(&host, &Gate::default(), meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
         let value = request_json(&data).unwrap_or(Value::Null);
         let host = WasmHost { ctx };
-        block_on(api::on_event(&host, topic, value));
+        block_on(api::on_event(&host, &Gate::default(), topic, value));
         Ok(())
     }
 }
