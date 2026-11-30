@@ -3,8 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvEntry, KvGetReq, KvGetRes, KvListReq,
-    KvListRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -18,7 +17,7 @@ use crate::models::{AllowRes, EndpointRes, LinkEnvelope, MintTokenRes, RevokeSes
 
 #[derive(Default)]
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     forwarded: Mutex<Vec<(String, String, LinkEnvelope)>>,
 }
 
@@ -27,7 +26,8 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
             _ => {
                 let env: LinkEnvelope = decode(input)?;
                 self.forwarded
@@ -46,11 +46,8 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
     fn kv_list(&self, input: Value) -> Result<Value, HostError> {
@@ -59,7 +56,7 @@ impl FakeHost {
         let entries = guard
             .iter()
             .filter(|((ns, k), _)| ns == &req.namespace && k.starts_with(&req.prefix))
-            .map(|((_, k), (v, _))| KvEntry {
+            .map(|((_, k), v)| KvEntry {
                 key: k.clone(),
                 value: v.clone(),
             })
@@ -67,71 +64,22 @@ impl FakeHost {
         encode(&KvListRes { entries })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((req.namespace, req.key), req.value);
+        Ok(json!({ "ok": true }))
     }
-}
 
-fn apply_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(req.namespace, req.key));
+        Ok(json!({ "ok": true }))
     }
 }
 
@@ -231,6 +179,19 @@ async fn mint_and_revoke_require_dyna_rooms_caller() {
     )
     .unwrap();
     assert_eq!(revoked.revoked, 1);
+    let again: RevokeSessionRes = decode(
+        call_link(
+            &state,
+            &host,
+            Some(ROOMS_PLUGIN_ID),
+            "revoke_session",
+            json!({"session_id": "s1"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(again.revoked, 0);
 }
 
 #[tokio::test]
@@ -375,7 +336,7 @@ async fn plugin_deactivated_removes_owned_allowlist_entries() {
     .await
     .unwrap();
 
-    let removed = api::on_plugin_deactivated(&host, "dyna.rooms").await.unwrap();
+    let removed = api::on_plugin_deactivated(&state, &host, "dyna.rooms").await.unwrap();
     assert_eq!(removed, 1);
     assert!(crate::store::get_allow(&host, "service.dyna_rooms").await.unwrap().is_none());
     assert!(crate::store::get_allow(&host, "service.dyna_goals").await.unwrap().is_some());

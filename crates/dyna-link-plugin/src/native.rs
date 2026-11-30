@@ -163,14 +163,14 @@ impl PluginInstance for DynaLinkNativePlugin {
             if topic != topics::PLUGIN_DEACTIVATED {
                 return Ok(());
             }
-            let Ok((ctx, _)) = self.mounted_pair() else {
+            let Ok((ctx, state)) = self.mounted_pair() else {
                 return Ok(());
             };
             let Ok(event) = data.parse_json::<PluginDeactivatedEvent>() else {
                 return Ok(());
             };
             let host = ContextHost { ctx };
-            let _ = api::on_plugin_deactivated(&host, &event.plugin_id).await;
+            let _ = api::on_plugin_deactivated(&state, &host, &event.plugin_id).await;
             Ok(())
         })
     }

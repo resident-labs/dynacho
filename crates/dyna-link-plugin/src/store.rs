@@ -1,45 +1,33 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::{AllowRecord, SessionTokens, TokenRecord};
+use crate::models::{AllowRecord, TokenRecord};
 
 pub(crate) const NS_TOKENS: &str = "dyna_link_tokens";
 pub(crate) const NS_SESS: &str = "dyna_link_sess";
 pub(crate) const NS_ALLOW: &str = "dyna_link_allow";
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
-
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
-}
 
 pub(crate) fn token_key(hash: &str) -> String {
     format!("tok:{hash}")
 }
 
-pub(crate) fn sess_key(session_id: &str) -> String {
-    format!("sess:{session_id}")
+pub(crate) fn sess_prefix(session_id: &str) -> String {
+    format!("sesstok:{session_id}:")
+}
+
+pub(crate) fn sess_key(session_id: &str, hash: &str) -> String {
+    format!("{}{hash}", sess_prefix(session_id))
 }
 
 pub(crate) fn allow_key(service: &str) -> String {
     format!("svc:{service}")
-}
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retry attempts"),
-    )
 }
 
 pub(crate) fn sha256_hex(raw: &str) -> String {
@@ -67,23 +55,18 @@ pub(crate) async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
     namespace: &str,
     key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: namespace.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(value) => {
-            let parsed = serde_json::from_value(value)
-                .map_err(|err| HostError::new("storage_decode", err.to_string()))?;
-            Ok(Some(Versioned {
-                value: parsed,
-                version: res.version,
-            }))
-        }
-        None => Ok(None),
-    }
+    res.value
+        .map(|value| {
+            serde_json::from_value(value)
+                .map_err(|err| HostError::new("storage_decode", err.to_string()))
+        })
+        .transpose()
 }
 
 pub(crate) async fn list_kv<H: Host + ?Sized>(
@@ -99,70 +82,45 @@ pub(crate) async fn list_kv<H: Host + ?Sized>(
     Ok(res.entries)
 }
 
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) fn delete_op(
-    namespace: &str,
-    key: String,
-    expected_version: Option<u64>,
-) -> KvBatchOp {
-    KvBatchOp::Delete {
-        namespace: namespace.to_owned(),
-        key,
-        expected_version,
-    }
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
+pub(crate) async fn put_kv<H: Host + ?Sized, T: Serialize>(
     host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<Vec<u64>, HostError> {
-    if ops.is_empty() {
-        return Ok(Vec::new());
-    }
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &KvBatchReq { ops }).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage kv_batch CAS conflict"));
-    }
-    Ok(res.versions)
+    namespace: &str,
+    key: &str,
+    value: &T,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn delete_kv<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
 }
 
 pub(crate) async fn get_token_by_raw<H: Host + ?Sized>(
     host: &H,
     raw_token: &str,
-) -> Result<Option<Versioned<TokenRecord>>, HostError> {
+) -> Result<Option<TokenRecord>, HostError> {
     let hash = sha256_hex(raw_token);
     get_kv(host, NS_TOKENS, &token_key(&hash)).await
-}
-
-pub(crate) async fn get_session_tokens<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<Versioned<SessionTokens>, HostError> {
-    match get_kv(host, NS_SESS, &sess_key(session_id)).await? {
-        Some(found) => Ok(found),
-        None => Ok(Versioned {
-            value: SessionTokens::default(),
-            version: 0,
-        }),
-    }
 }
 
 pub(crate) async fn get_allow<H: Host + ?Sized>(
     host: &H,
     service: &str,
-) -> Result<Option<Versioned<AllowRecord>>, HostError> {
+) -> Result<Option<AllowRecord>, HostError> {
     get_kv(host, NS_ALLOW, &allow_key(service)).await
 }
