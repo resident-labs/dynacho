@@ -73,3 +73,21 @@ async fn a_post_writes_the_feed_head() {
         .unwrap();
     assert_eq!(head, Some(res.seq));
 }
+
+#[tokio::test]
+async fn main_view_shortens_a_long_post() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    let text = "é".repeat(1000);
+    let _ = link_call(&state, &host, "post_notice", json!({"room_id": room_id, "text": text}))
+        .await
+        .unwrap();
+
+    let surface: UiSurface = decode(render_main(&state, &host, "dyna_rooms_main").await.unwrap()).unwrap();
+    let rendered = serde_json::to_string(&surface).unwrap();
+    assert!(rendered.contains(&format!("{}…", "é".repeat(300))));
+    assert!(!rendered.contains(&"é".repeat(301)));
+}

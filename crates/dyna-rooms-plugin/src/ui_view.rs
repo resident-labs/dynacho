@@ -10,6 +10,7 @@ use crate::ui::{self, Density};
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
 const FEED_TAIL: u64 = 50;
+const FEED_TEXT_CHARS: usize = 300;
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let rooms = ops::list_rooms(host).await?.rooms;
@@ -48,7 +49,7 @@ fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
                     bold: true,
                 },
                 UiNode::Text {
-                    value: entry.post.text.clone(),
+                    value: shorten(&entry.post.text),
                     tone: UiTone::Default,
                     bold: false,
                 },
@@ -56,6 +57,13 @@ fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
         })
         .collect();
     UiNode::Column { gap: 4, children }
+}
+
+fn shorten(text: &str) -> String {
+    match text.char_indices().nth(FEED_TEXT_CHARS) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_owned(),
+    }
 }
 
 fn sender_label(from: &Principal, sessions: &[SessionSummary]) -> String {
