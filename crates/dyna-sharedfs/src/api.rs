@@ -32,7 +32,7 @@ const CONFIGURE_CALLERS: &[&str] = &[
     "nacho.ui.shell",
 ];
 const RUNTIME_CALLERS: &[&str] = &[
-    "nacho.runtime.podman",
+    "dyna.runtime-podman",
     "nacho.runtime.local",
     "dyna.rooms",
     "dyna.owner",

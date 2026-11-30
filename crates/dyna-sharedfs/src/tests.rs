@@ -611,7 +611,7 @@ async fn caller_policy_rejects_missing_untrusted_and_prefix_callers() {
         "nacho.ui-evil",
         "nacho.ui-web",
         "dyna.rooms.evil",
-        "nacho.runtime.podman-evil",
+        "dyna.runtime-podman-evil",
     ] {
         for (method, body) in &methods[..4] {
             let err = call_checked(&host, Some(untrusted), method, body.clone())
@@ -626,7 +626,7 @@ async fn caller_policy_rejects_missing_untrusted_and_prefix_callers() {
         "dyna.ui",
         "nacho.ui.conversation",
         "nacho.ui.shell",
-        "nacho.runtime.podman",
+        "dyna.runtime-podman",
     ] {
         let err = call_checked(&host, Some(non_rooms), "assign", methods[1].1.clone())
             .await
@@ -671,7 +671,7 @@ async fn caller_policy_allows_configure_and_assign_callers() {
 async fn caller_policy_allows_runtime_and_status_callers() {
     let host = FakeHost::default();
     for runtime in [
-        "nacho.runtime.podman",
+        "dyna.runtime-podman",
         "nacho.runtime.local",
         "dyna.rooms",
         "dyna.owner",
