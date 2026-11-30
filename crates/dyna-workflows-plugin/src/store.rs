@@ -451,16 +451,7 @@ pub(crate) async fn reconcile_runs<H: Host + ?Sized>(
             .entry(run.room_id.clone())
             .or_default()
             .push(run.id.clone());
-        if !run.session_id.is_empty()
-            && get_run_by_session(host, &run.session_id).await?.is_none()
-        {
-            put_session_index(host, &run.session_id, &run.id).await?;
-        }
-        if !run.subscription_id.is_empty()
-            && get_run_by_sub(host, &run.subscription_id).await?.is_none()
-        {
-            put_kv(host, NS_INDEX, sub_index_key(&run.subscription_id), &run.id).await?;
-        }
+        restore_run_indexes(host, run).await?;
     }
     let mut rooms = Vec::with_capacity(by_room.len());
     for (room_id, mut ids) in by_room {
@@ -470,6 +461,26 @@ pub(crate) async fn reconcile_runs<H: Host + ?Sized>(
         rooms.push(room_id);
     }
     put_index_if_changed(host, ROOMS_KEY.to_owned(), &rooms).await?;
+    sweep_dead_worker_bindings(host).await?;
+    Ok(runs)
+}
+
+async fn restore_run_indexes<H: Host + ?Sized>(
+    host: &H,
+    run: &WorkflowRunRecord,
+) -> Result<(), HostError> {
+    if !run.session_id.is_empty() && get_run_by_session(host, &run.session_id).await?.is_none() {
+        put_session_index(host, &run.session_id, &run.id).await?;
+    }
+    if !run.subscription_id.is_empty()
+        && get_run_by_sub(host, &run.subscription_id).await?.is_none()
+    {
+        put_kv(host, NS_INDEX, sub_index_key(&run.subscription_id), &run.id).await?;
+    }
+    Ok(())
+}
+
+async fn sweep_dead_worker_bindings<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
     for entry in list_kv(host, NS_INDEX, WORKER_PREFIX).await? {
         let Ok(binding) = decode::<WorkerBinding>(entry.value) else {
             continue;
@@ -481,5 +492,5 @@ pub(crate) async fn reconcile_runs<H: Host + ?Sized>(
             delete_kv(host, NS_INDEX, entry.key).await?;
         }
     }
-    Ok(runs)
+    Ok(())
 }

@@ -415,7 +415,21 @@ async fn handle_run(
             return Err(err);
         }
     };
-    let attached = store::update_run(&*host, &run.id, |r| {
+    let run = register_started_run(&*host, &run, session_id, copied_steps, &starter).await?;
+    let max_workers = effective_worker_limit(DEFAULT_BOX_MEMORY_BYTES, &effective) as usize;
+    let boot_id = store::generate_id("boot")?;
+    engine.start_run_task(host, run.clone(), max_workers, boot_id);
+    Ok(RunRes { run })
+}
+
+async fn register_started_run(
+    host: &dyn Host,
+    run: &WorkflowRunRecord,
+    session_id: String,
+    copied_steps: Vec<WorkflowStepRecord>,
+    starter: &str,
+) -> Result<WorkflowRunRecord, HostError> {
+    let attached = store::update_run(host, &run.id, |r| {
         r.session_id = session_id.clone();
         Ok(())
     })
@@ -423,22 +437,19 @@ async fn handle_run(
     let run = match attached {
         Ok(run) => run,
         Err(err) => {
-            fail_started_run(&*host, &run, &session_id, &err).await;
+            fail_started_run(host, run, &session_id, &err).await;
             return Err(err);
         }
     };
-    if let Err(err) = store::put_session_index(&*host, &session_id, &run.id).await {
-        fail_started_run(&*host, &run, &session_id, &err).await;
+    if let Err(err) = store::put_session_index(host, &session_id, &run.id).await {
+        fail_started_run(host, &run, &session_id, &err).await;
         return Err(err);
     }
     for step in copied_steps {
-        store::put_step(&*host, &run.id, &step).await?;
+        store::put_step(host, &run.id, &step).await?;
     }
-    integrations::hold_workflow(&*host, &starter, &run.id, &run.name).await;
-    let max_workers = effective_worker_limit(DEFAULT_BOX_MEMORY_BYTES, &effective) as usize;
-    let boot_id = store::generate_id("boot")?;
-    engine.start_run_task(host, run.clone(), max_workers, boot_id);
-    Ok(RunRes { run })
+    integrations::hold_workflow(host, starter, &run.id, &run.name).await;
+    Ok(run)
 }
 
 fn build_start_context(
