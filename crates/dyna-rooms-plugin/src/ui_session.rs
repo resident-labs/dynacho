@@ -157,6 +157,9 @@ fn in_dm(entry: &FeedEntry, session_id: &str) -> bool {
         (Principal::Session { session }, Surface::Feed | Surface::Dm) => {
             session == session_id && entry.post.mentions.is_empty()
         }
+        (Principal::Session { session }, Surface::Session) => {
+            session == session_id && entry.post.mentions == [Principal::Owner]
+        }
         _ => false,
     }
 }
