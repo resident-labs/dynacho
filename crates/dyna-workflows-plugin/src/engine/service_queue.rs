@@ -97,7 +97,11 @@ impl WorkflowEngine {
         run: WorkflowRunRecord,
         dispatch: ServiceDispatch,
     ) {
-        let ServiceDispatch { sub_id, boot_id, row } = dispatch;
+        let ServiceDispatch {
+            sub_id,
+            boot_id,
+            row,
+        } = dispatch;
         let run_cancel = self
             .active_runs
             .lock()
@@ -117,13 +121,15 @@ impl WorkflowEngine {
             },
             (vm_cancel.clone(), run_cancel.clone()),
         ));
-        let exec = self.runtime.execute(req, bridge, vm_cancel.clone());
-        tokio::pin!(exec);
-        let (res, end) = tokio::select! {
-            res = &mut exec => (res, RowEnd::Finished),
-            end = self.guard_row(&*host, (&sub_id, row.row_id), &run_cancel) => {
-                vm_cancel.cancel();
-                ((&mut exec).await, end)
+        let (res, end) = {
+            let exec = self.runtime.execute(req, bridge, vm_cancel.clone());
+            tokio::pin!(exec);
+            tokio::select! {
+                res = &mut exec => (res, RowEnd::Finished),
+                end = self.guard_row(&*host, (&sub_id, row.row_id), &run_cancel) => {
+                    vm_cancel.cancel();
+                    ((&mut exec).await, end)
+                }
             }
         };
         let failed = match (end, res) {
@@ -175,10 +181,9 @@ impl WorkflowEngine {
         failed: bool,
     ) {
         let (run_id, sub_id) = ids;
-        let _ = store::update_service_queue(&*host, sub_id, |q| {
-            ack_service_event(&mut q.rows, row_id)
-        })
-        .await;
+        let _ =
+            store::update_service_queue(&*host, sub_id, |q| ack_service_event(&mut q.rows, row_id))
+                .await;
         let now = host.now_ms();
         let _ = store::update_run(&*host, run_id, |r| {
             if failed {

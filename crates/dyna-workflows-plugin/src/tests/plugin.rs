@@ -422,11 +422,21 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     assert_eq!(ended["run"]["state"], "stopped");
 }
 
-pub(super) async fn wait_for_service_ready(engine: &Arc<WorkflowEngine>, host: &Arc<MockHost>, run_id: &str) {
+pub(super) async fn wait_for_service_ready(
+    engine: &Arc<WorkflowEngine>,
+    host: &Arc<MockHost>,
+    run_id: &str,
+) {
     for _ in 0..40 {
-        let st = call_api(engine, host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
-            .await
-            .unwrap();
+        let st = call_api(
+            engine,
+            host,
+            Some("dyna.owner"),
+            "status",
+            json!({ "run_id": run_id }),
+        )
+        .await
+        .unwrap();
         if st["run"]["served"]["state"] == "serving" {
             return;
         }
@@ -612,6 +622,9 @@ async fn run_merge_and_nested_workflow_ops_fail_as_unsupported() {
         let run_id = started["run"]["id"].as_str().unwrap().to_owned();
         let status = wait_for_run_state(&engine, &host, &run_id, "failed").await;
         let error = status["run"]["error"].as_str().unwrap();
-        assert!(error.contains("not supported yet: needs a workspace-bound exec primitive"), "{name}: {error}");
+        assert!(
+            error.contains("not supported yet: needs a workspace-bound exec primitive"),
+            "{name}: {error}"
+        );
     }
 }

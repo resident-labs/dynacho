@@ -1,9 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use dyna_workflows_core::{
-    LEASE_MS, Lease, ServiceEventRow, WorkflowRunRecord, WorkflowState,
-};
+use dyna_workflows_core::{LEASE_MS, Lease, ServiceEventRow, WorkflowRunRecord, WorkflowState};
 use serde_json::{Value, json};
 
 use super::plugin::{call_api, wait_for_run_state, wait_for_service_ready};
@@ -16,11 +14,7 @@ use crate::tests::MockHost;
 const HOLD_SCRIPT: &str = "export const meta = { name: 'hold', profiles: ['neon'] };\nserve(async () => { await agent('wait'); });";
 const COUNT_SCRIPT: &str = "export const meta = { name: 'count', profiles: ['neon'] };\nserve(async (ev, k, st) => { const p = (await st.get()) ?? 0; await st.set(p + 1); });";
 
-async fn start_service(
-    engine: &Arc<WorkflowEngine>,
-    host: &Arc<MockHost>,
-    script: &str,
-) -> String {
+async fn start_service(engine: &Arc<WorkflowEngine>, host: &Arc<MockHost>, script: &str) -> String {
     let started = call_api(
         engine,
         host,
@@ -58,7 +52,11 @@ async fn seed_row(host: &Arc<MockHost>, row: ServiceEventRow) {
 
 async fn queue_rows(host: &Arc<MockHost>) -> Vec<ServiceEventRow> {
     let host_dyn: Arc<dyn Host> = Arc::clone(host) as Arc<dyn Host>;
-    store::get_service_queue(&*host_dyn, "sub_1").await.unwrap().value.rows
+    store::get_service_queue(&*host_dyn, "sub_1")
+        .await
+        .unwrap()
+        .value
+        .rows
 }
 
 fn worker_starts(host: &MockHost) -> usize {
@@ -102,13 +100,17 @@ async fn live_lease_is_not_redelivered_and_expired_lease_is_reclaimed() {
     };
     seed_row(&host, row(1, live, 1)).await;
     let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    engine
+        .pump_service_queue(Arc::clone(&host_dyn), "sub_1")
+        .await;
     settle().await;
     let rows = queue_rows(&host).await;
     assert_eq!(rows[0].lease.claimed_by, "dead-host");
     assert_eq!(rows[0].attempts, 1);
     host.advance_ms(5_000_001);
-    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    engine
+        .pump_service_queue(Arc::clone(&host_dyn), "sub_1")
+        .await;
     for _ in 0..50 {
         if queue_rows(&host).await.is_empty() {
             break;
@@ -116,7 +118,11 @@ async fn live_lease_is_not_redelivered_and_expired_lease_is_reclaimed() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(queue_rows(&host).await.is_empty());
-    let run = store::get_run(&*host_dyn, &run_id).await.unwrap().unwrap().value;
+    let run = store::get_run(&*host_dyn, &run_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
     assert_eq!(run.served.handled, 1);
 }
 
@@ -141,7 +147,11 @@ async fn dead_runs_claim_expires_and_recovery_drives_it_once() {
     let engine = Arc::new(WorkflowEngine::new());
     engine.mount_recovery(Arc::clone(&host_dyn)).await;
     settle().await;
-    let held = store::get_run(&*host_dyn, "wf_dead").await.unwrap().unwrap().value;
+    let held = store::get_run(&*host_dyn, "wf_dead")
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
     assert_eq!(held.state, WorkflowState::Running);
     assert_eq!(held.lease.claimed_by, "dead-host");
     host.advance_ms(LEASE_MS + 1);
@@ -163,7 +173,9 @@ async fn handler_past_its_deadline_is_cancelled_and_counted_failed() {
     let run_id = start_service(&engine, &host, HOLD_SCRIPT).await;
     seed_row(&host, row(1, Lease::default(), 0)).await;
     let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    engine
+        .pump_service_queue(Arc::clone(&host_dyn), "sub_1")
+        .await;
     for _ in 0..100 {
         if queue_rows(&host).await.is_empty() {
             break;
@@ -171,7 +183,11 @@ async fn handler_past_its_deadline_is_cancelled_and_counted_failed() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     assert!(queue_rows(&host).await.is_empty());
-    let run = store::get_run(&*host_dyn, &run_id).await.unwrap().unwrap().value;
+    let run = store::get_run(&*host_dyn, &run_id)
+        .await
+        .unwrap()
+        .unwrap()
+        .value;
     assert_eq!(run.served.failed, 1);
     assert_eq!(run.served.handled, 0);
 }

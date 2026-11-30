@@ -36,13 +36,20 @@ impl WorkflowEngine {
             }
             RunClaim::Skipped => return,
         };
-        let tree_info = integrations::load_room_tree(&*host, &run.room_id).await.ok();
+        let tree_info = integrations::load_room_tree(&*host, &run.room_id)
+            .await
+            .ok();
         let max_workers = self.effective_max_workers(&*host, &run.room_id).await;
         let boot_id = store::generate_id("boot").unwrap_or_else(|_| "boot_recover".to_owned());
         let (vm_cancel, run_cancel) = self.ensure_active_handle(&run.id, max_workers, &boot_id);
         self.keep_run_lease(Arc::clone(&host), run.id.clone(), run_cancel.clone());
-        self.reconcile_running_steps(Arc::clone(&host), &run, tree_info.as_ref(), run_cancel.clone())
-            .await;
+        self.reconcile_running_steps(
+            Arc::clone(&host),
+            &run,
+            tree_info.as_ref(),
+            run_cancel.clone(),
+        )
+        .await;
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             engine
@@ -68,7 +75,9 @@ impl WorkflowEngine {
         .await;
         match claimed {
             Ok(run) if taken => RunClaim::Taken(run),
-            Ok(run) if run.state == WorkflowState::Running && run.lease.claimed_by != self.owner => {
+            Ok(run)
+                if run.state == WorkflowState::Running && run.lease.claimed_by != self.owner =>
+            {
                 RunClaim::Held {
                     until_ms: run.lease.lease_until_ms,
                 }
@@ -88,7 +97,12 @@ impl WorkflowEngine {
         });
     }
 
-    pub(super) fn keep_run_lease(self: &Arc<Self>, host: Arc<dyn Host>, run_id: String, run_cancel: CancelFlag) {
+    pub(super) fn keep_run_lease(
+        self: &Arc<Self>,
+        host: Arc<dyn Host>,
+        run_id: String,
+        run_cancel: CancelFlag,
+    ) {
         let engine = Arc::downgrade(self);
         tokio::spawn(async move {
             loop {
@@ -161,7 +175,12 @@ impl WorkflowEngine {
                         .is_some_and(|s| s.session.state != "closed" && s.busy)
                 });
             if busy_agent {
-                self.spawn_reattached_step(Arc::clone(&host), run.clone(), step, run_cancel.clone());
+                self.spawn_reattached_step(
+                    Arc::clone(&host),
+                    run.clone(),
+                    step,
+                    run_cancel.clone(),
+                );
                 continue;
             }
             if !step.worker_session_id.is_empty() {

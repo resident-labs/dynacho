@@ -3,11 +3,11 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_workflows_core::{
-    CancelFlag, DEFAULT_WORKFLOW_TIMEOUT_SECS, MAX_FAILED_STEPS_SUMMARY, PauseState,
-    RunReplyInput, ScriptEnd, ScriptReply, ScriptRequest, ScriptRuntime, ServiceMode,
-    ServiceRunState, StepState, StepUsage, WORKER_MEMORY_BYTES, WorkflowEffective,
-    WorkflowFeature, WorkflowRunRecord, WorkflowState, WorkflowStepRecord, effective_worker_limit,
-    format_run_reply, is_step_paused, settings_over,
+    CancelFlag, DEFAULT_WORKFLOW_TIMEOUT_SECS, MAX_FAILED_STEPS_SUMMARY, PauseState, RunReplyInput,
+    ScriptEnd, ScriptReply, ScriptRequest, ScriptRuntime, ServiceMode, ServiceRunState, StepState,
+    StepUsage, WORKER_MEMORY_BYTES, WorkflowEffective, WorkflowFeature, WorkflowRunRecord,
+    WorkflowState, WorkflowStepRecord, effective_worker_limit, format_run_reply, is_step_paused,
+    settings_over,
 };
 use serde::Deserialize;
 use tokio::sync::{Notify, Semaphore, broadcast, mpsc};
@@ -297,7 +297,7 @@ impl WorkflowEngine {
                     ActiveRunHandle {
                         vm_cancel: vm_cancel.clone(),
                         run_cancel: run_cancel.clone(),
-                                    worker_sem: Arc::new(Semaphore::new(max_workers.max(1))),
+                        worker_sem: Arc::new(Semaphore::new(max_workers.max(1))),
                         boot_id: id.clone(),
                     },
                 );

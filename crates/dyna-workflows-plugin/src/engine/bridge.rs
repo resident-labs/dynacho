@@ -1,5 +1,4 @@
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use dyna_workflows_core::{
     BoxFuture, CancelFlag, HostBridge, MAX_STATUS_LINES, ScriptCall, ScriptReply, StatusLine,
@@ -151,7 +150,11 @@ async fn dispatch_step_op(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {
         "agent" => workers::execute_agent_step(ctx, call).await,
         "post" => workers::execute_post_step(ctx, call).await,
         "run" | "merge" | "workflow" => fail_reply(&ctx.step_key, UNSUPPORTED_OP_REASON, ""),
-        other => fail_reply(&ctx.step_key, &format!("unsupported workflow op '{other}'"), ""),
+        other => fail_reply(
+            &ctx.step_key,
+            &format!("unsupported workflow op '{other}'"),
+            "",
+        ),
     }
 }
 

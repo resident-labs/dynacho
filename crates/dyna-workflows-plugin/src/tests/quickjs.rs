@@ -153,7 +153,9 @@ async fn run_body(body: &str) -> Result<ScriptEnd, RuntimeError> {
         depth: 0,
         service_mode: None,
     };
-    QuickJsRuntime::new().execute(req, bridge, CancelFlag::new()).await
+    QuickJsRuntime::new()
+        .execute(req, bridge, CancelFlag::new())
+        .await
 }
 
 fn hit_limit(res: Result<ScriptEnd, RuntimeError>, needles: &[&str]) -> bool {
