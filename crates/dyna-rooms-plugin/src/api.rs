@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use dyna_caller::CallerPolicy;
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
@@ -5,7 +8,7 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::{self, LinkEnvelope};
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
@@ -19,11 +22,27 @@ use crate::ui;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
+    gates: Mutex<HashMap<String, Arc<Gate>>>,
 }
 
 impl RoomsState {
     pub(crate) fn new(config: RoomsConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            gates: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn gate(&self, key: &str) -> Arc<Gate> {
+        let mut gates = self.gates.lock().unwrap_or_else(|err| err.into_inner());
+        Arc::clone(gates.entry(key.to_owned()).or_default())
+    }
+
+    pub(crate) fn drop_gate(&self, key: &str) {
+        self.gates
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .remove(key);
     }
 }
 

@@ -30,8 +30,6 @@ pub(crate) struct RoomMeta {
     #[serde(default)]
     pub approval_required: bool,
     #[serde(default)]
-    pub feed_seq: u64,
-    #[serde(default)]
     pub created_at_ms: i64,
 }
 
@@ -146,10 +144,6 @@ pub(crate) struct ActiveTurn {
     #[serde(default)]
     pub start_feed_seq: u64,
     #[serde(default)]
-    pub post_ids: Vec<String>,
-    #[serde(default)]
-    pub ended_posts: Vec<String>,
-    #[serde(default)]
     pub parked: bool,
     #[serde(default)]
     pub steps_completed: u32,
@@ -157,6 +151,8 @@ pub(crate) struct ActiveTurn {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct SessionRuntime {
+    #[serde(default)]
+    pub watermark: u64,
     #[serde(default)]
     pub open_deliveries: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -198,6 +194,48 @@ pub(crate) struct FeedEntry {
     pub surface: Surface,
     pub post: PostCreated,
     pub created_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deliveries: Vec<EntryDelivery>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub end_turn: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct EntryDelivery {
+    pub to: Principal,
+    pub surface: Surface,
+    pub reply: ReplyChannel,
+    pub wake: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub meant_for: Option<SessionId>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub why: String,
+}
+
+impl EntryDelivery {
+    pub(crate) fn wake(to: &str, surface: Surface, reply: ReplyChannel) -> Self {
+        Self {
+            to: Principal::session(to),
+            surface,
+            reply,
+            wake: true,
+            meant_for: None,
+            why: String::new(),
+        }
+    }
+}
+
+impl From<Delivery> for EntryDelivery {
+    fn from(d: Delivery) -> Self {
+        Self {
+            to: d.to,
+            surface: d.surface,
+            reply: d.reply,
+            wake: d.wake,
+            meant_for: d.meant_for,
+            why: d.why,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,47 +1,49 @@
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 
 use crate::api::RoomsState;
+use crate::fold::load_session;
 use crate::host::{Host, HostError};
 use crate::models::{BridgePreModelRes, PreModelDelivery, RoomTree, SessionRuntime};
 use crate::store::{
-    MAX_CAS_ATTEMPTS, NS_SESS, cas_exhausted, commit_batch, get_sess, get_session_room, get_tree,
+    MAX_CAS_ATTEMPTS, NS_SESS, cas_exhausted, commit_batch, get_session_room, get_tree,
     is_cas_conflict, put_op, sess_key,
 };
 use crate::wake::{claim_pending_steers, render_live_context};
 
 pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     mut payload: PreModelPayload,
 ) -> Result<PreModelPayload, HostError> {
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(payload);
     };
-    let append = deliver(host, &room_id, &payload, false).await?;
+    let append = deliver(state, host, &room_id, &payload, false).await?;
     payload.messages.extend(append);
     Ok(payload)
 }
 
 pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     payload: PreModelPayload,
 ) -> Result<BridgePreModelRes, HostError> {
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(BridgePreModelRes { append: Vec::new() });
     };
-    let append = deliver(host, &room_id, &payload, true).await?;
+    let append = deliver(state, host, &room_id, &payload, true).await?;
     Ok(BridgePreModelRes { append })
 }
 
 async fn deliver<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     room_id: &str,
     payload: &PreModelPayload,
     claim_steers: bool,
 ) -> Result<Vec<PreModelMessage>, HostError> {
     for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_deliver(host, room_id, payload, claim_steers).await {
+        match try_deliver(state, host, room_id, payload, claim_steers).await {
             Ok(append) => return Ok(append),
             Err(err) if is_cas_conflict(&err) => continue,
             Err(err) => return Err(err),
@@ -51,6 +53,7 @@ async fn deliver<H: Host + ?Sized>(
 }
 
 async fn try_deliver<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     room_id: &str,
     payload: &PreModelPayload,
@@ -59,7 +62,7 @@ async fn try_deliver<H: Host + ?Sized>(
     let Some(tree_v) = get_tree(host, room_id).await? else {
         return Ok(Vec::new());
     };
-    let mut rt_v = get_sess(host, &payload.session_id).await?;
+    let mut rt_v = load_session(state, host, room_id, &payload.session_id).await?;
     if let Some(last) = &rt_v.value.last_pre_model
         && last.answers(payload)
     {

@@ -14,7 +14,7 @@ async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_i
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "start"}))
         .await
         .unwrap();
-    claim_pending_as_orphan(&host, root_id, "t1").await;
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "t1").await;
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "late"}))
         .await
         .unwrap();
@@ -37,7 +37,7 @@ async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_i
     .await
     .unwrap();
 
-    let rt = store::get_sess(&host, root_id).await.unwrap().value;
+    let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     let pending: Vec<(bool, bool)> = rt
         .open_deliveries
         .iter()
