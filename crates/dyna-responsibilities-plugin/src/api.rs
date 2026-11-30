@@ -18,14 +18,24 @@ pub fn caller_policy() -> CallerPolicy {
         .allow_any("holder_of")
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CallMeta<'a> {
+    pub caller: Option<&'a str>,
+    pub service: &'a str,
+    pub method: &'a str,
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
-    service: &str,
-    method: &str,
+    meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
+    let CallMeta {
+        caller,
+        service,
+        method,
+    } = meta;
     if service != SERVICE {
         return Err(HostError::new(
             "unknown_service",

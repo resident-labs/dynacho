@@ -3,7 +3,7 @@ use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    self, HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
+    HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
     apply_transfer_goal, ended_goal_error, filter_and_sort_list, recent_journal,
     resolve_goal_index, validate_client_id, validate_non_empty,
 };
@@ -265,31 +265,35 @@ async fn handle_journal<H: Host + ?Sized>(
     };
     let text = validate_non_empty(Some(raw_text), GOAL_DETAIL_LIMIT, "text")?;
     let tree = load_room_tree(host, &req.room_id).await?;
-    append_journal_entry(host, gate, &req, &actor, tree.as_ref(), &text).await
+    let ctx = OpCtx {
+        tree: tree.as_ref(),
+        actor: &actor,
+        now_ms: host.now_ms(),
+    };
+    append_journal_entry(host, gate, &req, &ctx, &text).await
 }
 
 async fn append_journal_entry<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     req: &JournalGoalReq,
-    actor: &Principal,
-    tree: Option<&domain::RoomTreeSnapshot>,
+    ctx: &OpCtx<'_>,
     text: &str,
 ) -> Result<JournalGoalRes, HostError> {
     let (holder, goal_id, journal) = {
         let _hold = gate.hold().await;
         let mut room = get_room_goals(host, &req.room_id).await?;
-        let idx = resolve_goal_index(&room.goals, req.goal.as_deref(), actor)?;
+        let idx = resolve_goal_index(&room.goals, req.goal.as_deref(), ctx.actor)?;
         if room.goals[idx].state != GoalState::Active {
-            return Err(ended_goal_error(&room.goals, &room.goals[idx], actor));
+            return Err(ended_goal_error(&room.goals, &room.goals[idx], ctx.actor));
         }
-        if let Some(t) = tree {
-            t.check_tend(actor, room.goals[idx].session.as_deref())?;
+        if let Some(t) = ctx.tree {
+            t.check_tend(ctx.actor, room.goals[idx].session.as_deref())?;
         }
         let goal_id = room.goals[idx].id.clone();
         let holder = room.goals[idx].session.clone();
         let mut journal = get_journal(host, &req.room_id, &goal_id).await?;
-        let now = host.now_ms();
+        let now = ctx.now_ms;
         journal.entries.push(GoalJournalEntry {
             text: text.to_owned(),
             created_at_ms: now,
@@ -334,7 +338,13 @@ pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H, gate: &Gat
                     let _ = resp_hold(host, session, &room_id, &goal.id, &goal.text).await;
                 }
                 Ok(Some(holder)) if holder != session => {
-                    let _ = adopt_holder(host, gate, &room_id, &goal.id, session, &holder).await;
+                    let adoption = Adoption {
+                        room_id: &room_id,
+                        goal_id: &goal.id,
+                        stale_session: session,
+                        holder: &holder,
+                    };
+                    let _ = adopt_holder(host, gate, &adoption).await;
                 }
                 _ => {}
             }
@@ -342,14 +352,25 @@ pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H, gate: &Gat
     }
 }
 
+#[derive(Clone, Copy)]
+struct Adoption<'a> {
+    room_id: &'a str,
+    goal_id: &'a str,
+    stale_session: &'a str,
+    holder: &'a str,
+}
+
 async fn adopt_holder<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    room_id: &str,
-    goal_id: &str,
-    stale_session: &str,
-    holder: &str,
+    adoption: &Adoption<'_>,
 ) -> Result<(), HostError> {
+    let Adoption {
+        room_id,
+        goal_id,
+        stale_session,
+        holder,
+    } = *adoption;
     let _hold = gate.hold().await;
     let mut room = get_room_goals(host, room_id).await?;
     let Some(goal) = room.goals.iter_mut().find(|g| {

@@ -137,7 +137,12 @@ fn call_op(
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, &Gate::default(), caller, SERVICE, method, input))
+    let meta = api::CallMeta {
+        caller,
+        service: SERVICE,
+        method,
+    };
+    block_on(api::dispatch(host, &Gate::default(), meta, input))
 }
 
 fn call_typed<T: serde::de::DeserializeOwned>(

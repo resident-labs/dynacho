@@ -141,7 +141,12 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
                 input.parse_json()?
             };
             let host = ContextHost { ctx };
-            let out = api::dispatch(&host, &self.gate, caller, service, method, value)
+            let meta = api::CallMeta {
+                caller,
+                service,
+                method,
+            };
+            let out = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&out)

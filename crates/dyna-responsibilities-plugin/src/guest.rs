@@ -97,15 +97,12 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         };
         let caller = ctx.caller_id();
         let host = WasmHost { ctx };
-        let res = block_on(api::dispatch(
-            &host,
-            &Gate,
-            caller.as_deref(),
+        let meta = api::CallMeta {
+            caller: caller.as_deref(),
             service,
             method,
-            value,
-        ))
-            .map_err(plugin_error)?;
+        };
+        let res = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&res)
     }
 }
