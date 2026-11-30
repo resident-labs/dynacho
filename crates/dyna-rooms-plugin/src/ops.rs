@@ -13,12 +13,13 @@ use serde_json::json;
 
 use crate::api::{RoomsState, check_approval};
 use crate::host::{Host, HostError};
-use crate::models::{BridgeTokenRecord, FeedEntry, RoomMeta, RoomTree, SessionRecord};
+use crate::link::{self, LinkMintRes, LinkRevokeRes};
+use crate::models::{FeedEntry, RoomMeta, RoomTree, SessionRecord};
 use crate::resp;
 use crate::store::{
-    self, MAX_CAS_ATTEMPTS, NS_INDEX, NS_META, NS_SESS, NS_TOKENS, NS_TREE, cas_exhausted,
-    commit_batch, generate_id, generate_token, get_meta, get_room_ids, get_sess, get_tree,
-    is_cas_conflict, put_op, room_key, sess_key, sess_room_key, sha256_hex, token_key,
+    self, MAX_CAS_ATTEMPTS, NS_INDEX, NS_META, NS_SESS, NS_TREE, cas_exhausted, commit_batch,
+    generate_id, get_meta, get_room_ids, get_sess, get_tree, is_cas_conflict, put_op, room_key,
+    sess_key, sess_room_key,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -133,15 +134,9 @@ pub(crate) struct MintTokenReq {
     pub session_id: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct MintTokenRes {
-    pub token: String,
-    pub token_hash: String,
-}
-
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RevokeTokenReq {
-    pub token_hash: String,
+    pub session_id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -436,6 +431,9 @@ pub(crate) async fn close_session<H: Host + ?Sized>(
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_close_session(host, &caller, &req, &notice_seed, &mut approved).await {
             Ok((res, paused, to_wake, to_steer)) => {
+                for id in &res.closed {
+                    let _ = link::revoke_session(host, id).await;
+                }
                 if !paused {
                     dispatch_wakes(host, &req.room_id, to_wake, to_steer);
                 }
@@ -944,55 +942,26 @@ pub(crate) async fn mint_bridge_token<H: Host + ?Sized>(
     _state: &RoomsState,
     host: &H,
     req: MintTokenReq,
-) -> Result<MintTokenRes, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let tree_v = load_tree(host, &req.room_id).await?;
-        let Some(sess) = tree_v.value.sessions.get(&req.session_id) else {
-            return Err(HostError::new("not_found", "session not found in room"));
-        };
-        if sess.state == SessionState::Closed {
-            return Err(HostError::new(
-                "session_closed",
-                "cannot mint token for closed session",
-            ));
-        }
-        let token = generate_token()?;
-        let token_hash = sha256_hex(&token);
-        let record = BridgeTokenRecord {
-            room_id: req.room_id.clone(),
-            session_id: req.session_id.clone(),
-            revoked: false,
-        };
-        let ops = vec![put_op(NS_TOKENS, token_key(&token_hash), &record, Some(0))?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(MintTokenRes { token, token_hash }),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+) -> Result<LinkMintRes, HostError> {
+    let tree_v = load_tree(host, &req.room_id).await?;
+    let Some(sess) = tree_v.value.sessions.get(&req.session_id) else {
+        return Err(HostError::new("not_found", "session not found in room"));
+    };
+    if sess.state == SessionState::Closed {
+        return Err(HostError::new(
+            "session_closed",
+            "cannot mint token for closed session",
+        ));
     }
-    Err(cas_exhausted("mint_bridge_token"))
+    link::mint_token(host, &req.room_id, &req.session_id).await
 }
 
 pub(crate) async fn revoke_bridge_token<H: Host + ?Sized>(
     _state: &RoomsState,
     host: &H,
     req: RevokeTokenReq,
-) -> Result<(), HostError> {
-    let key = token_key(&req.token_hash);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(mut found) = store::get_kv::<H, BridgeTokenRecord>(host, NS_TOKENS, &key).await?
-        else {
-            return Err(HostError::new("not_found", "bridge token not found"));
-        };
-        found.value.revoked = true;
-        let ops = vec![put_op(NS_TOKENS, key.clone(), &found.value, Some(found.version))?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("revoke_bridge_token"))
+) -> Result<LinkRevokeRes, HostError> {
+    link::revoke_session(host, &req.session_id).await
 }
 
 pub(crate) async fn get_room<H: Host + ?Sized>(

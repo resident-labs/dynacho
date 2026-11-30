@@ -12,13 +12,11 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta, RoomsState};
-use crate::bridge::{self, BridgeHttpReq};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::link;
 use crate::manifest::{SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
-use crate::ops::{
-    CreateRoomRes, ListSessionsRes, MintTokenRes, MoveSessionRes, PostRes, StartSessionRes,
-};
+use crate::ops::{CreateRoomRes, ListSessionsRes, MoveSessionRes, PostRes, StartSessionRes};
 use crate::store;
 use crate::wake;
 
@@ -284,26 +282,6 @@ async fn tool_call(
         .unwrap(),
     )
     .unwrap()
-}
-
-async fn bridge_post(
-    state: &RoomsState,
-    host: &FakeHost,
-    path: &str,
-    token: Option<&str>,
-    body: Value,
-) -> bridge::BridgeHttpRes {
-    bridge::handle_bridge_request(
-        state,
-        host,
-        BridgeHttpReq {
-            method: "POST".to_owned(),
-            path: path.to_owned(),
-            auth_header: token.map(|t| format!("Bearer {t}")),
-            body: serde_json::to_vec(&body).unwrap(),
-        },
-    )
-    .await
 }
 
 async fn set_active_turn(host: &FakeHost, session_id: &str, turn_id: &str) {
@@ -609,58 +587,72 @@ async fn startup_reconciliation_settles_orphaned_working_turn_and_rewakes_pendin
     assert!(wakes.iter().any(|(_, sid)| sid == &lead.session.id));
 }
 
+async fn link_call(
+    state: &RoomsState,
+    host: &FakeHost,
+    caller: Option<&str>,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    let meta = CallMeta {
+        caller,
+        service: SERVICE,
+        method,
+    };
+    api::dispatch(state, host, meta, input).await
+}
+
 #[tokio::test]
-async fn bridge_token_auth_and_revocation_and_tool_pre_model_forwarding() {
+async fn link_entrypoints_require_dyna_link_caller_and_open_session() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let minted: MintTokenRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "mint_bridge_token",
-            json!({"room_id": room_id, "session_id": &worker.session.id}),
-        )
-        .await
-        .unwrap(),
+    let pre_env = json!({
+        "session_id": &worker.session.id,
+        "room_id": room_id,
+        "payload": {"session_id": "spoofed_other", "turn_id": 1, "step": 0}
+    });
+
+    assert_eq!(
+        link_call(&state, &host, None, "link_pre_model", pre_env.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        link_call(&state, &host, Some("evil.plugin"), "link_tool", pre_env.clone())
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    let pre: BridgePreModelRes = decode(
+        link_call(&state, &host, Some(link::PLUGIN_ID), "link_pre_model", pre_env.clone())
+            .await
+            .unwrap(),
     )
     .unwrap();
-
-    let unauth = bridge_post(&state, &host, "/bridge/tool", None, json!({"tool_name": "post"})).await;
-    assert_eq!(unauth.status, 401);
-
-    let pre = bridge_post(
-        &state,
-        &host,
-        "/bridge/pre_model",
-        Some(&minted.token),
-        json!({"session_id": "spoofed_other", "turn_id": 1, "step": 0}),
-    )
-    .await;
-    assert_eq!(pre.status, 200);
-    let payload: BridgePreModelRes = decode(pre.body).unwrap();
-    assert_eq!(payload.append.len(), 1);
-    assert!(payload.append[0].content.contains("Contacts: you=worker"));
+    assert_eq!(pre.append.len(), 1);
+    assert!(pre.append[0].content.contains("Contacts: you=worker"));
 
     let _ = owner_call(
         &state,
         &host,
-        "revoke_bridge_token",
-        json!({"token_hash": &minted.token_hash}),
+        "owner_close_session",
+        json!({"room_id": room_id, "session_id": &worker.session.id}),
     )
     .await
     .unwrap();
-    let revoked = bridge_post(
-        &state,
-        &host,
-        "/bridge/pre_model",
-        Some(&minted.token),
-        json!({"session_id": "x", "turn_id": 1, "step": 0}),
-    )
-    .await;
-    assert_eq!(revoked.status, 401);
+    assert_eq!(
+        link_call(&state, &host, Some(link::PLUGIN_ID), "link_pre_model", pre_env)
+            .await
+            .unwrap_err()
+            .code,
+        "unauthorized"
+    );
 }
 
 #[tokio::test]

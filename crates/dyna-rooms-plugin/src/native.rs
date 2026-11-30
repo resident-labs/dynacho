@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::agent::PreModelPayload;
@@ -9,8 +8,8 @@ use nacho_kernel::{
 use serde_json::Value;
 
 use crate::api::{self, CallMeta, RoomsState};
-use crate::bridge::{self, BridgeHandle};
 use crate::host::{Host, HostError, HostFuture};
+use crate::link;
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
 use crate::models::RoomsConfig;
 use crate::tools;
@@ -19,7 +18,6 @@ use crate::wake;
 struct MountedState {
     ctx: Context,
     state: Arc<RoomsState>,
-    bridge: Option<BridgeHandle>,
 }
 
 pub struct DynaRoomsNativePlugin {
@@ -31,15 +29,6 @@ impl DynaRoomsNativePlugin {
         Self {
             mounted: Mutex::new(None),
         }
-    }
-
-    pub fn bridge_addr(&self) -> Option<SocketAddr> {
-        self.mounted
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .as_ref()
-            .and_then(|m| m.bridge.as_ref())
-            .map(|b| b.addr)
     }
 
     fn mounted_pair(&self) -> Result<(Context, Arc<RoomsState>), KernelError> {
@@ -146,24 +135,17 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
-            let state = Arc::new(RoomsState::new(cfg.clone()));
+            let _ = ctx.subscribe(link::TOPIC_READY)?;
+            let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
                 state: Arc::clone(&state),
             });
-            let bridge_handle = match cfg.bridge_addr.as_deref() {
-                Some(addr) if !addr.is_empty() => Some(
-                    bridge::spawn_bridge(addr, Arc::clone(&state), Arc::clone(&host))
-                        .await
-                        .map_err(kernel_error)?,
-                ),
-                _ => None,
-            };
             *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedState {
                 ctx,
                 state: Arc::clone(&state),
-                bridge: bridge_handle,
             });
+            link::register_allowlist(&*host).await;
             tools::register_tools(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
             wake::schedule_tick(&*host).await;
@@ -222,7 +204,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
         _data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_ROOMS_TICK {
+            if topic != TOPIC_ROOMS_TICK && topic != link::TOPIC_READY {
                 return Ok(());
             }
             let Ok((ctx, state)) = self.mounted_pair() else {
@@ -232,7 +214,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
-            wake::on_tick(&state, &host).await;
+            if topic == link::TOPIC_READY {
+                link::register_allowlist(&host).await;
+            } else {
+                wake::on_tick(&state, &host).await;
+            }
             Ok(())
         })
     }

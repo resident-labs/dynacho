@@ -57,7 +57,11 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn invoke_tool_forwards_over_service_http_with_bearer() {
     let host = FakeHttpHost {
         status: 200,
-        body: json!({"ok": true, "summary": "post sent", "output": "{}"}).to_string(),
+        body: json!({
+            "ok": true,
+            "result": {"ok": true, "summary": "post sent", "output": "{}"}
+        })
+        .to_string(),
         seen: Mutex::new(Vec::new()),
     };
     let cfg = ClientConfig {
@@ -78,18 +82,26 @@ fn invoke_tool_forwards_over_service_http_with_bearer() {
     .unwrap();
     assert!(res.ok);
     let seen = host.seen.lock().unwrap();
-    assert_eq!(seen[0].url, "http://127.0.0.1:9999/bridge/tool");
+    assert_eq!(seen[0].url, "http://127.0.0.1:9999/link/call");
     assert_eq!(
         seen[0].headers.get("Authorization").map(String::as_str),
         Some("Bearer tok-secret")
     );
+    let sent: Value = serde_json::from_str(seen[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(sent["service"], "service.dyna_rooms");
+    assert_eq!(sent["method"], "link_tool");
+    assert_eq!(sent["payload"]["tool_name"], "post");
 }
 
 #[test]
 fn pre_model_appends_returned_messages_over_service_http() {
     let host = FakeHttpHost {
         status: 200,
-        body: json!({"append": [{"content": "live context"}]}).to_string(),
+        body: json!({
+            "ok": true,
+            "result": {"append": [{"content": "live context"}]}
+        })
+        .to_string(),
         seen: Mutex::new(Vec::new()),
     };
     let cfg = ClientConfig {
@@ -110,4 +122,9 @@ fn pre_model_appends_returned_messages_over_service_http() {
     ));
     assert_eq!(updated.append.len(), 1);
     assert_eq!(updated.append[0].content, "live context");
+    let seen = host.seen.lock().unwrap();
+    assert_eq!(seen[0].url, "http://127.0.0.1:9999/link/call");
+    let sent: Value = serde_json::from_str(seen[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(sent["service"], "service.dyna_rooms");
+    assert_eq!(sent["method"], "link_pre_model");
 }

@@ -5,15 +5,13 @@ use nacho_contracts::storage::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use sha2::{Digest, Sha256};
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::{BridgeTokenRecord, FeedEntry, RoomMeta, RoomTree, SessionRuntime};
+use crate::models::{FeedEntry, RoomMeta, RoomTree, SessionRuntime};
 
 pub(crate) const NS_META: &str = "dyna_rooms_meta";
 pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
 pub(crate) const NS_SESS: &str = "dyna_rooms_sess";
-pub(crate) const NS_TOKENS: &str = "dyna_rooms_tokens";
 pub(crate) const NS_INDEX: &str = "dyna_rooms_index";
 pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
 
@@ -45,28 +43,12 @@ pub(crate) fn sess_key(session_id: &str) -> String {
     format!("sess:{session_id}")
 }
 
-pub(crate) fn token_key(hash: &str) -> String {
-    format!("tok:{hash}")
-}
-
 pub(crate) fn sess_room_key(session_id: &str) -> String {
     format!("sess_room:{session_id}")
 }
 
 pub(crate) fn feed_stream(room_id: &str) -> String {
     format!("dyna.room.{room_id}.feed")
-}
-
-pub(crate) fn sha256_hex(raw: &str) -> String {
-    let digest = Sha256::digest(raw.as_bytes());
-    hex_encode(&digest)
-}
-
-pub(crate) fn generate_token() -> Result<String, HostError> {
-    let mut bytes = [0u8; 32];
-    getrandom::fill(&mut bytes)
-        .map_err(|error| HostError::new("rng_failed", error.to_string()))?;
-    Ok(hex_encode(&bytes))
 }
 
 pub(crate) fn generate_id(prefix: &str) -> Result<String, HostError> {
@@ -162,14 +144,6 @@ pub(crate) async fn get_sess<H: Host + ?Sized>(
             version: 0,
         }),
     }
-}
-
-pub(crate) async fn get_token<H: Host + ?Sized>(
-    host: &H,
-    raw_token: &str,
-) -> Result<Option<Versioned<BridgeTokenRecord>>, HostError> {
-    let hash = sha256_hex(raw_token);
-    get_kv(host, NS_TOKENS, &token_key(&hash)).await
 }
 
 pub(crate) async fn get_session_room<H: Host + ?Sized>(

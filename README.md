@@ -8,6 +8,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 | Plugin | What it does | Status |
 |---|---|---|
+| `dyna.link` | Authenticated loopback HTTP bridge (`POST /link/call`) for box-to-kernel service forwarding with bearer tokens, per-service allowlists, and session identity stamping. | Implemented |
 | `dyna.rooms` | The session tree and posts: who can message whom, waking and steering sessions on a post, replies owed, turn settlement. Pure `dyna-room` rules crate, stateless `dyna-rooms-plugin`, and dual-target `wasm32-wasip2`/native `dyna-rooms-client`. | Implemented |
 | `dyna.responsibilities` | Single source of truth for open session holds, progress timestamps, and parent hand-up transfers with veto hooks. Dual-target `wasm32-wasip2`/native `dyna-responsibilities-plugin`. | Implemented |
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | In review |

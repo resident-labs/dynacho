@@ -1,9 +1,11 @@
-use dyna_room::types::{Principal, Surface};
+use dyna_room::types::{Principal, SessionState, Surface};
+use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
+use crate::link::{self, LinkEnvelope};
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::RoomsConfig;
 use crate::ops::{
@@ -11,6 +13,7 @@ use crate::ops::{
 };
 use crate::store;
 use crate::tools::{self, ToolTarget};
+use crate::wake;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
@@ -66,6 +69,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.caller, meta.method, input).await,
         "invoke_tool" => dispatch_tool(state, host, meta.caller, input).await,
+        "link_tool" | "link_pre_model" => {
+            dispatch_link(state, host, meta.caller, meta.method, input).await
+        }
         "get_room" | "list_sessions" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
@@ -117,8 +123,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "read_feed" => encode(&ops::read_feed(host, decode(input)?).await?),
         "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
         "revoke_bridge_token" => {
-            ops::revoke_bridge_token(state, host, decode(input)?).await?;
-            Ok(Value::Null)
+            encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
@@ -146,6 +151,73 @@ async fn dispatch_tool<H: Host + ?Sized>(
         tool_name: &req.tool_name,
     };
     encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
+}
+
+#[derive(Deserialize)]
+struct LinkToolPayload {
+    tool_name: String,
+    #[serde(default)]
+    arguments: Value,
+}
+
+async fn dispatch_link<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Option<&str>,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    ensure_link_caller(caller)?;
+    let env: LinkEnvelope = decode(input)?;
+    verify_open_session(host, &env.room_id, &env.session_id).await?;
+    match method {
+        "link_tool" => {
+            let req: LinkToolPayload = decode(env.payload)?;
+            let target = ToolTarget {
+                room_id: &env.room_id,
+                session_id: &env.session_id,
+                tool_name: &req.tool_name,
+            };
+            encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
+        }
+        "link_pre_model" => {
+            let mut payload: PreModelPayload = decode(env.payload)?;
+            payload.session_id = env.session_id;
+            encode(&wake::on_pre_model_bridge(state, host, payload).await?)
+        }
+        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+    }
+}
+
+async fn verify_open_session<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let Some(tree_v) = store::get_tree(host, room_id).await? else {
+        return Err(HostError::new("unauthorized", "room not found"));
+    };
+    let Some(sess) = tree_v.value.sessions.get(session_id) else {
+        return Err(HostError::new("unauthorized", "session not found"));
+    };
+    if sess.state == SessionState::Closed {
+        return Err(HostError::new("unauthorized", "session is closed"));
+    }
+    Ok(())
+}
+
+fn ensure_link_caller(caller: Option<&str>) -> Result<(), HostError> {
+    match caller {
+        Some(link::PLUGIN_ID) => Ok(()),
+        Some(other) => Err(HostError::new(
+            "forbidden",
+            format!("caller '{other}' is not authorized for link entrypoint"),
+        )),
+        None => Err(HostError::new(
+            "forbidden",
+            "link entrypoint requires caller 'dyna.link'",
+        )),
+    }
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(

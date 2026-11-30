@@ -5,17 +5,16 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-axum = { workspace = true }
 dyna-room = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-sha2 = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+dyna-link-plugin = { path = "../dyna-link-plugin" }
 dyna-responsibilities-plugin = { path = "../dyna-responsibilities-plugin", features = ["native"] }
 dyna-rooms-client = { path = "../dyna-rooms-client", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }

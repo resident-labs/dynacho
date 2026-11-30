@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_responsibilities_plugin::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
     TransferHookPayload,
@@ -488,18 +489,42 @@ fn parse_loopback_response(raw: &[u8]) -> Result<HttpResponse, KernelError> {
 async fn mount_rooms_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
-    bridge_addr: Option<&str>,
 ) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>), KernelError> {
     let kernel = mount_base_kernel(llm, codemode).await?;
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
-    let cfg = Payload::json(&json!({
-        "bridge_addr": bridge_addr,
-        "model_config": mock_model_config()
-    }))?;
+    let cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
     let _ = kernel
         .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
         .await?;
     Ok((kernel, rooms))
+}
+
+async fn mount_rooms_with_link_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    link_first: bool,
+) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>, Arc<DynaLinkNativePlugin>), KernelError> {
+    let kernel = mount_base_kernel(llm, codemode).await?;
+    let link = Arc::new(DynaLinkNativePlugin::new());
+    let rooms = Arc::new(DynaRoomsNativePlugin::new());
+    let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
+    let rooms_cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
+    if link_first {
+        let _ = kernel
+            .register_plugin(link.clone() as Arc<dyn PluginInstance>, link_cfg)
+            .await?;
+        let _ = kernel
+            .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, rooms_cfg)
+            .await?;
+    } else {
+        let _ = kernel
+            .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, rooms_cfg)
+            .await?;
+        let _ = kernel
+            .register_plugin(link.clone() as Arc<dyn PluginInstance>, link_cfg)
+            .await?;
+    }
+    Ok((kernel, rooms, link))
 }
 
 #[derive(Default)]
@@ -546,7 +571,6 @@ impl PluginInstance for TestSatellitePlugin {
 async fn mount_rooms_with_resp_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
-    bridge_addr: Option<&str>,
 ) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>), KernelError> {
     let kernel = mount_base_kernel(llm, codemode).await?;
     let _ = kernel
@@ -556,10 +580,7 @@ async fn mount_rooms_with_resp_kernel(
         .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
         .await?;
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
-    let cfg = Payload::json(&json!({
-        "bridge_addr": bridge_addr,
-        "model_config": mock_model_config()
-    }))?;
+    let cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
     let _ = kernel
         .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
         .await?;
@@ -681,10 +702,9 @@ async fn start_session_id(
 
 async fn mount_box_client(
     kernel: &Kernel,
-    addr: std::net::SocketAddr,
     room_id: &str,
     session_id: &str,
-) -> Result<(Kernel, String), KernelError> {
+) -> Result<Kernel, KernelError> {
     let minted: Value = call_json(
         kernel,
         SERVICE_ROOMS,
@@ -696,16 +716,16 @@ async fn mount_box_client(
         .as_str()
         .ok_or_else(|| KernelError::plugin("bad_response", "missing token"))?
         .to_owned();
-    let hash = minted["token_hash"]
+    let url = minted["url"]
         .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing token_hash"))?
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing url"))?
         .to_owned();
     let box_kernel = Kernel::new();
     let _ = box_kernel
         .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
         .await?;
     let cfg = Payload::json(&ClientConfig {
-        bridge_url: format!("http://{addr}"),
+        bridge_url: url,
         token,
         room_id: room_id.to_owned(),
         session_id: session_id.to_owned(),
@@ -713,7 +733,7 @@ async fn mount_box_client(
     let _ = box_kernel
         .register_plugin(Arc::new(DynaRoomsClientPlugin::new()), cfg)
         .await?;
-    Ok((box_kernel, hash))
+    Ok(box_kernel)
 }
 
 async fn invoke_box_tool(
@@ -739,9 +759,10 @@ async fn invoke_box_tool(
 async fn e2e_room_tree_durable_loop_turn_and_parent_reply() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode, Some("127.0.0.1:0"))
-        .await
-        .unwrap();
+    let (kernel, _rooms, _link) =
+        mount_rooms_with_link_kernel(Arc::clone(&llm), codemode, true)
+            .await
+            .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
         .await
@@ -753,9 +774,7 @@ async fn e2e_room_tree_durable_loop_turn_and_parent_reply() {
     llm.push("worker finished task", Vec::new());
     llm.push("lead got worker reply", Vec::new());
 
-    let (box_kernel, _) = mount_box_client(&kernel, rooms.bridge_addr().unwrap(), &room_id, &lead_id)
-        .await
-        .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
     let post_res = invoke_box_tool(
         &box_kernel,
         "ignored",
@@ -782,7 +801,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
     });
-    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode, None)
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
@@ -838,17 +857,14 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
 async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, rooms) = mount_rooms_kernel(llm, codemode, Some("127.0.0.1:0"))
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
         .await
         .unwrap();
-    let (box_kernel, token_hash) =
-        mount_box_client(&kernel, rooms.bridge_addr().unwrap(), &room_id, &worker_id)
-            .await
-            .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
 
     let posted = invoke_box_tool(
         &box_kernel,
@@ -878,7 +894,7 @@ async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
         &kernel,
         SERVICE_ROOMS,
         "revoke_bridge_token",
-        json!({"token_hash": token_hash}),
+        json!({"session_id": &worker_id}),
     )
     .await
     .unwrap();
@@ -891,6 +907,77 @@ async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
     .await
     .unwrap();
     assert!(!rejected.ok && rejected.summary.contains("401"));
+}
+
+#[tokio::test]
+async fn e2e_link_mount_order_independence_via_ready_event() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, false)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
+
+    let posted = invoke_box_tool(
+        &box_kernel,
+        &worker_id,
+        "post",
+        json!({"text": "mounted rooms before link"}),
+    )
+    .await
+    .unwrap();
+    assert!(posted.ok);
+    let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 1, "step": 0})).unwrap();
+    let pre: Value = box_kernel
+        .emit(topics::AGENT_PRE_MODEL, hook_req)
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(pre["append"][0]["content"].as_str().unwrap().contains("Contacts: you=worker"));
+}
+
+#[tokio::test]
+async fn e2e_link_subtree_close_revokes_all_descendant_tokens() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
+        .await
+        .unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "")
+        .await
+        .unwrap();
+    let lead_box = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
+    let worker_box = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
+
+    assert!(invoke_box_tool(&lead_box, &lead_id, "session", json!({"action": "list"})).await.unwrap().ok);
+    assert!(invoke_box_tool(&worker_box, &worker_id, "session", json!({"action": "list"})).await.unwrap().ok);
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({"room_id": &room_id, "session_id": &lead_id}),
+    )
+    .await
+    .unwrap();
+
+    let lead_after = invoke_box_tool(&lead_box, &lead_id, "post", json!({"text": "stale"}))
+        .await
+        .unwrap();
+    let worker_after = invoke_box_tool(&worker_box, &worker_id, "post", json!({"text": "stale"}))
+        .await
+        .unwrap();
+    assert!(!lead_after.ok && lead_after.summary.contains("401"));
+    assert!(!worker_after.ok && worker_after.summary.contains("401"));
 }
 
 #[tokio::test]
@@ -931,7 +1018,7 @@ async fn list_resp_holds(kernel: &Kernel, session_id: &str) -> Result<ListRes, K
 async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode, None)
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
@@ -982,7 +1069,7 @@ async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
 async fn e2e_responsibilities_transfer_veto_blocks_close() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode, None)
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode)
         .await
         .unwrap();
     let veto = Arc::new(TransferVetoPlugin {
@@ -1034,7 +1121,7 @@ async fn e2e_responsibilities_transfer_veto_blocks_close() {
 async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode, None)
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
@@ -1088,7 +1175,7 @@ async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
 async fn e2e_rooms_operates_cleanly_without_responsibilities_plugin() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode, None).await.unwrap();
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let lead = start_session_id(&kernel, &room_id, "lead", &root_id, "")
         .await

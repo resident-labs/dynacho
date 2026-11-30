@@ -29,10 +29,20 @@ impl ClientConfig {
     }
 }
 
+const ROOMS_SERVICE: &str = "service.dyna_rooms";
+
 #[derive(Debug, Clone, Deserialize)]
 struct BridgePreModelRes {
     #[serde(default)]
     append: Vec<PreModelMessage>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct LinkCallResponse<T> {
+    ok: bool,
+    result: Option<T>,
+    #[serde(default)]
+    message: Option<String>,
 }
 
 pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H) {
@@ -72,14 +82,18 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
         ));
     }
     let body = json!({
-        "tool_name": req.tool_name,
-        "arguments": req.arguments
+        "service": ROOMS_SERVICE,
+        "method": "link_tool",
+        "payload": {
+            "tool_name": req.tool_name,
+            "arguments": req.arguments
+        }
     });
-    let res = post_bridge(host, cfg, "/bridge/tool", &body).await?;
+    let res = post_link(host, cfg, &body).await?;
     if res.status != 200 {
         return Ok(InvokeToolRes {
             ok: false,
-            summary: format!("bridge error ({})", res.status),
+            summary: format!("link error ({})", res.status),
             output: res.body,
             file_path: None,
             additions: 0,
@@ -88,8 +102,23 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
             exit_code: None,
         });
     }
-    serde_json::from_str(&res.body)
-        .map_err(|err| HostError::new("bridge_decode", err.to_string()))
+    let parsed: LinkCallResponse<InvokeToolRes> = serde_json::from_str(&res.body)
+        .map_err(|err| HostError::new("link_decode", err.to_string()))?;
+    if !parsed.ok {
+        return Ok(InvokeToolRes {
+            ok: false,
+            summary: parsed.message.unwrap_or_else(|| "link call failed".to_owned()),
+            output: res.body,
+            file_path: None,
+            additions: 0,
+            deletions: 0,
+            backend_used: None,
+            exit_code: None,
+        });
+    }
+    parsed
+        .result
+        .ok_or_else(|| HostError::new("link_decode", "missing result in link response"))
 }
 
 pub(crate) async fn on_pre_model<H: Host + ?Sized>(
@@ -100,25 +129,32 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     if !cfg.is_configured() {
         return payload;
     }
-    let Ok(body) = serde_json::to_value(&payload) else {
+    let Ok(payload_val) = serde_json::to_value(&payload) else {
         return payload;
     };
-    let Ok(res) = post_bridge(host, cfg, "/bridge/pre_model", &body).await else {
+    let body = json!({
+        "service": ROOMS_SERVICE,
+        "method": "link_pre_model",
+        "payload": payload_val
+    });
+    let Ok(res) = post_link(host, cfg, &body).await else {
         return payload;
     };
     if res.status != 200 {
         return payload;
     }
-    if let Ok(bridge_res) = serde_json::from_str::<BridgePreModelRes>(&res.body) {
+    if let Ok(parsed) = serde_json::from_str::<LinkCallResponse<BridgePreModelRes>>(&res.body)
+        && parsed.ok
+        && let Some(bridge_res) = parsed.result
+    {
         payload.append.extend(bridge_res.append);
     }
     payload
 }
 
-async fn post_bridge<H: Host + ?Sized>(
+async fn post_link<H: Host + ?Sized>(
     host: &H,
     cfg: &ClientConfig,
-    path: &str,
     body: &Value,
 ) -> Result<HttpResponse, HostError> {
     let base = cfg.bridge_url.trim().trim_end_matches('/');
@@ -129,7 +165,7 @@ async fn post_bridge<H: Host + ?Sized>(
         .map_err(|err| HostError::new("serialize", err.to_string()))?;
     let req = HttpRequest {
         method: "POST".to_owned(),
-        url: format!("{base}{path}"),
+        url: format!("{base}/link/call"),
         headers,
         body: Some(serialized),
     };

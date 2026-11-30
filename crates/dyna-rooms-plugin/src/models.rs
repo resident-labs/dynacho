@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct RoomsConfig {
     #[serde(default)]
-    pub bridge_addr: Option<String>,
-    #[serde(default)]
     pub model_config: Option<ModelConfig>,
 }
 
@@ -148,14 +146,6 @@ pub(crate) struct SessionRuntime {
     pub box_changed_ms: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_context: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct BridgeTokenRecord {
-    pub room_id: RoomId,
-    pub session_id: SessionId,
-    #[serde(default)]
-    pub revoked: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
