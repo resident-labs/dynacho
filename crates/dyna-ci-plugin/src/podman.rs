@@ -6,7 +6,7 @@ use dyna_ci_core::{
     RunnerLayer, RunnerSpec, box_size,
 };
 use nacho_contracts::compute_hosts::{
-    HostExecReq, HostExecRes, ReleaseHostReq, RenewHostReq, ReserveHostReq,
+    HostExecReq, HostExecRes, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
 };
 use nacho_contracts::services;
 use serde::Deserialize;
@@ -83,6 +83,7 @@ impl PodmanHostDriver {
             cpu_milli: (spec.size.cpus as u32) * 1000,
             memory_mb: (spec.size.mem_bytes / (1024 * 1024)) as u64,
             ttl_secs: Some(RESERVATION_TTL_SECS),
+            workload: ReserveWorkload::Any,
         };
         call_void(self.host.as_ref(), services::COMPUTE_HOSTS, "reserve", &req)
             .await

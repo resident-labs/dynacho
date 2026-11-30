@@ -123,7 +123,10 @@ impl MockHost {
             })
             .unwrap()),
             "reserve" => {
+                let workload_json = input.get("workload").and_then(Value::as_str).unwrap_or("");
+                assert_eq!(workload_json, "any");
                 let req: ReserveHostReq = serde_json::from_value(input).unwrap();
+                assert_eq!(req.workload, nacho_contracts::compute_hosts::ReserveWorkload::Any);
                 st.reservations.push(req.reservation_id);
                 Ok(Value::Null)
             }
