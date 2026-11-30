@@ -44,6 +44,10 @@ impl Host for WasmHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        self.ctx.log(level, message);
+    }
 }
 
 #[derive(Default)]

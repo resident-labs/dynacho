@@ -89,8 +89,16 @@ async fn list_kv<H: Host + ?Sized, T: DeserializeOwned>(
     let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
     let mut rooms = Vec::with_capacity(res.entries.len());
     for entry in res.entries {
-        let room_id = entry.key.trim_start_matches(ROOM_PREFIX).to_owned();
-        rooms.push((room_id, decode(entry.value)?));
+        let Some(room_id) = entry.key.strip_prefix(ROOM_PREFIX) else {
+            continue;
+        };
+        match decode(entry.value) {
+            Ok(value) => rooms.push((room_id.to_owned(), value)),
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable record {namespace}/{}: {}", entry.key, err.message),
+            ),
+        }
     }
     Ok(rooms)
 }

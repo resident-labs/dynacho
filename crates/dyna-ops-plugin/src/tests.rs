@@ -27,6 +27,7 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
     ui_room: Mutex<Option<String>>,
+    logs: Mutex<Vec<String>>,
 }
 
 impl Default for FakeHost {
@@ -40,6 +41,7 @@ impl Default for FakeHost {
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
             ui_room: Mutex::new(None),
+            logs: Mutex::new(Vec::new()),
         }
     }
 }
@@ -151,6 +153,10 @@ impl Host for FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
+    }
+
+    fn log(&self, _level: &str, message: &str) {
+        self.logs.lock().unwrap_or_else(|e| e.into_inner()).push(message.to_owned());
     }
 
     fn now_ms(&self) -> i64 {
@@ -715,6 +721,42 @@ fn global_and_room_named_global_get_distinct_op_ids() {
     )
     .unwrap();
     assert_ne!(global.operation.id, room.operation.id);
+}
+
+#[test]
+fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room() {
+    let host = FakeHost::default();
+    let sub: OpSubmitRes = decode(
+        call(
+            &host,
+            Some("dyna.rooms"),
+            "op_submit",
+            json!({
+                "kind": "session.start",
+                "room_id": "room:x",
+                "actor": {"kind": "session", "session": "lead"}
+            }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((NS_ROOM_OPS.to_owned(), "room:bad".to_owned()), json!("garbage"));
+    let index = (NS_OP_INDEX.to_owned(), op_index_key(&sub.operation.id));
+    host.kv.lock().unwrap().remove(&index);
+
+    block_on(api::reconcile_indexes(&host)).unwrap();
+
+    let got: OpGetRes = decode(
+        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(got.operation.room_id, "room:x");
+    let logs = host.logs.lock().unwrap();
+    assert_eq!(logs.len(), 1);
+    assert!(logs[0].contains("room:bad"));
 }
 
 mod ui;
