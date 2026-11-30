@@ -21,7 +21,7 @@ These go to Nacho upstream, not here:
 - Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
 - Per-plugin caller identity for service calls (#4).
 - `/turn/stream` scoped to its own session (#1).
-- A pre-model hook that appends context without breaking the prompt cache (#5), messages to a running turn, and `prompt-diff` with compaction.
+- A pre-model hook that appends context without breaking the prompt cache (#5), follow-up messages to a running turn (#10), a cancel race fix (#11), and `prompt-diff` with compaction.
 - Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7).
 
 Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
