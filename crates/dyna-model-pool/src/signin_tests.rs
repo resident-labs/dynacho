@@ -1,0 +1,129 @@
+use std::sync::Arc;
+
+use nacho_contracts::ui::UiActionRes;
+use nacho_kernel::{Payload, PluginInstance};
+use serde_json::{Value, json};
+
+use crate::home_card;
+use crate::oauth_tests::MockOAuthAdapter;
+use crate::store::Vendor;
+use crate::vendor::VendorAdapter;
+use crate::{DynaModelPoolPlugin, SERVICE_NAME};
+
+fn plugin() -> DynaModelPoolPlugin {
+    let plugin = DynaModelPoolPlugin::in_memory().unwrap();
+    plugin
+        .register_vendor(Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"))
+            as Arc<dyn VendorAdapter>)
+        .unwrap();
+    plugin
+}
+
+async fn act(plugin: &DynaModelPoolPlugin, action_id: &str, payload: Value) -> UiActionRes {
+    let req = json!({
+        "surface_id": "dyna.model-pool.home-card",
+        "plugin_id": "dyna.model-pool",
+        "service": SERVICE_NAME,
+        "action_id": action_id,
+        "payload": payload,
+    });
+    plugin
+        .invoke_service(SERVICE_NAME, "ui_action", Payload::json(&req).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+async fn card(plugin: &DynaModelPoolPlugin) -> String {
+    let out = plugin
+        .invoke_service(
+            SERVICE_NAME,
+            "render_ui",
+            Payload::json(&json!({ "slot": "dyna.home" })).unwrap(),
+        )
+        .await
+        .unwrap();
+    String::from_utf8(out.body.to_vec()).unwrap()
+}
+
+fn state_in(card: &str) -> String {
+    let url = card.split("state=").nth(1).unwrap();
+    url.split(['&', '"']).next().unwrap().to_owned()
+}
+
+#[test]
+fn the_card_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
+    let card = serde_json::to_string(&home_card::surface(&[], &Default::default(), 1_000)).unwrap();
+    assert!(card.contains("Add Claude"));
+    assert!(card.contains("Add ChatGPT"));
+    assert!(card.contains("model_pool.signin_start"));
+    assert!(!card.contains("dyna_pool_callback"));
+}
+
+#[tokio::test]
+async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
+    let plugin = plugin();
+    let res = act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    assert!(res.ok);
+    let card = card(&plugin).await;
+    assert!(card.contains("auth.example.test/authorize"));
+    assert!(card.contains("dyna_pool_callback"));
+    assert!(card.contains("model_pool.signin_finish"));
+    assert!(card.contains("model_pool.signin_cancel"));
+}
+
+#[tokio::test]
+async fn pasting_the_code_adds_the_account_and_clears_the_sign_in() {
+    let plugin = plugin();
+    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let shown = card(&plugin).await;
+    let state = state_in(&shown);
+    let field = shown
+        .split("dyna_pool_callback.")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|attempt| format!("dyna_pool_callback.{attempt}"))
+        .unwrap();
+    let res = act(
+        &plugin,
+        "model_pool.signin_finish",
+        json!({ "fields": { field: format!("code123#{state}") } }),
+    )
+    .await;
+    assert!(res.ok, "{res:?}");
+    let accounts = plugin.store().list_accounts(Some(Vendor::Claude)).unwrap();
+    assert_eq!(accounts.len(), 1);
+    assert_eq!(accounts[0].label, "Claude 1");
+    let after = card(&plugin).await;
+    assert!(!after.contains("dyna_pool_callback"));
+    assert!(after.contains("Claude 1"));
+}
+
+#[tokio::test]
+async fn a_wrong_paste_keeps_the_sign_in_and_says_why() {
+    let plugin = plugin();
+    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let res = act(
+        &plugin,
+        "model_pool.signin_finish",
+        json!({ "text": "code123#not-the-state" }),
+    )
+    .await;
+    assert!(!res.ok);
+    let after = card(&plugin).await;
+    assert!(after.contains("Sign-in failed"));
+    assert!(after.contains("dyna_pool_callback"));
+    assert!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_paste_does_nothing_and_cancel_clears_the_sign_in() {
+    let plugin = plugin();
+    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let res = act(&plugin, "model_pool.signin_finish", json!({ "text": "  " })).await;
+    assert!(res.ok);
+    assert!(card(&plugin).await.contains("dyna_pool_callback"));
+    act(&plugin, "model_pool.signin_cancel", json!({})).await;
+    assert!(!card(&plugin).await.contains("dyna_pool_callback"));
+}

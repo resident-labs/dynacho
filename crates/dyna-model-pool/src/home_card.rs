@@ -6,6 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::quota::now_unix_secs;
+use crate::signin::{self, SignInView};
 use crate::quota_status::{AccountQuota, WindowStatus};
 use crate::store::AccountState;
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
@@ -119,14 +120,15 @@ fn refresh_button() -> UiNode {
     }
 }
 
-pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
-    let children = if accounts.is_empty() {
+pub(crate) fn surface(accounts: &[AccountQuota], view: &SignInView, now: i64) -> UiSurface {
+    let mut children = if accounts.is_empty() {
         vec![text("No model accounts yet".to_owned(), UiTone::Muted, false)]
     } else {
         let mut nodes: Vec<UiNode> = accounts.iter().map(|a| account_node(a, now)).collect();
         nodes.push(refresh_button());
         nodes
     };
+    children.extend(signin::nodes(view));
     UiSurface {
         id: PROVIDER_ID.to_owned(),
         plugin_id: PLUGIN_ID.to_owned(),
@@ -153,11 +155,17 @@ impl DynaModelPoolPlugin {
             ));
         }
         let accounts = self.quota_status(false).await?;
-        Payload::json(&surface(&accounts, now_unix_secs()))
+        Payload::json(&surface(&accounts, &self.signin_view(), now_unix_secs()))
     }
 
     pub(crate) async fn handle_ui_action(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: UiActionReq = input.parse_json()?;
+        if matches!(
+            req.action_id.as_str(),
+            signin::ACTION_START | signin::ACTION_FINISH | signin::ACTION_CANCEL
+        ) {
+            return Ok(self.handle_signin_action(req).await);
+        }
         if req.action_id != ACTION_REFRESH {
             return Payload::json(&UiActionRes {
                 ok: false,

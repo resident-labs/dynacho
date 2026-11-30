@@ -20,7 +20,7 @@ use crate::vendor::{
 };
 use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
-struct MockOAuthAdapter {
+pub(crate) struct MockOAuthAdapter {
     vendor: Vendor,
     identity: String,
     access_token: String,
@@ -29,7 +29,7 @@ struct MockOAuthAdapter {
 }
 
 impl MockOAuthAdapter {
-    fn new(vendor: Vendor, identity: &str) -> Self {
+    pub(crate) fn new(vendor: Vendor, identity: &str) -> Self {
         Self {
             vendor,
             identity: identity.to_owned(),
