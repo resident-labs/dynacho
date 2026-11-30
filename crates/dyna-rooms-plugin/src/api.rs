@@ -2,7 +2,6 @@ use dyna_room::types::{Principal, Surface};
 use nacho_contracts::tools::InvokeToolReq;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
@@ -14,16 +13,12 @@ use crate::store;
 use crate::tools::{self, ToolTarget};
 
 pub(crate) struct RoomsState {
-    pub write_lock: Mutex<()>,
     pub config: RoomsConfig,
 }
 
 impl RoomsState {
     pub(crate) fn new(config: RoomsConfig) -> Self {
-        Self {
-            write_lock: Mutex::new(()),
-            config,
-        }
+        Self { config }
     }
 }
 

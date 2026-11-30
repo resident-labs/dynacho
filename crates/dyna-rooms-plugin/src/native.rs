@@ -1,6 +1,8 @@
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
+use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
@@ -9,10 +11,8 @@ use serde_json::Value;
 use crate::api::{self, CallMeta, RoomsState};
 use crate::bridge::{self, BridgeHandle};
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_AGENT_PRE_MODEL, TOPIC_ROOMS_TICK, VERSION,
-};
-use crate::models::{PreModelPayload, RoomsConfig};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
+use crate::models::RoomsConfig;
 use crate::tools;
 use crate::wake;
 
@@ -144,7 +144,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 config.parse_json().unwrap_or_default()
             };
             let _ = ctx.provide_service(SERVICE)?;
-            let _ = ctx.intercept(TOPIC_AGENT_PRE_MODEL, 0)?;
+            let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let state = Arc::new(RoomsState::new(cfg.clone()));
             let host = Arc::new(ContextHost {
@@ -243,7 +243,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_AGENT_PRE_MODEL {
+            if topic != topics::AGENT_PRE_MODEL {
                 return Ok(InterceptOutcome::Pass(data));
             }
             let Ok((ctx, state)) = self.mounted_pair() else {

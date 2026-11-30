@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+axum = { workspace = true }
 dyna-room = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
@@ -15,7 +16,7 @@ sha2 = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-dyna-rooms-client = { path = "../dyna-rooms-client" }
+dyna-rooms-client = { path = "../dyna-rooms-client", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }
 session-log = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna", features = ["native"] }
 

@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState};
-use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
+use nacho_contracts::agent::{LoopPhase, PreModelPayload, RunTurnReq, TurnRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes, LogAppendReq, LogAppendRes,
@@ -15,7 +15,7 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::bridge::{self, BridgeHttpReq};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{SERVICE, TOPIC_APPROVAL_CHECK};
-use crate::models::{ActiveTurn, BridgePreModelRes, PreModelPayload, RoomsConfig};
+use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
 use crate::ops::{
     CreateRoomRes, ListSessionsRes, MintTokenRes, MoveSessionRes, PostRes, StartSessionRes,
 };
@@ -279,6 +279,7 @@ async fn set_active_turn(host: &FakeHost, session_id: &str, turn_id: &str) {
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: 100,
+        start_feed_seq: 0,
         post_ids: Vec::new(),
         ended_posts: Vec::new(),
     });
@@ -723,4 +724,45 @@ async fn non_owner_move_outside_subtree_refused_and_close_delivers_dropped_notic
     assert_eq!(lead_rt.open_deliveries.len(), 1);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text.contains("undelivered message")));
+}
+
+#[tokio::test]
+async fn feed_seq_conflict_reconciles_without_bricking_room() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+
+    let stale_entry = crate::models::FeedEntry {
+        id: "evt_orphan".to_owned(),
+        seq: 1,
+        from: Principal::Owner,
+        surface: dyna_room::types::Surface::Feed,
+        post: dyna_room::types::PostCreated {
+            text: "orphaned prior append".to_owned(),
+            home: dyna_room::types::Conversation::Feed,
+            mentions: Vec::new(),
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms: 1,
+    };
+    let _ = store::append_feed(&host, room_id, &stale_entry, 0).await.unwrap();
+
+    let posted: PostRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_post",
+            json!({"room_id": room_id, "text": "after orphan"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(posted.seq, 2);
+    let meta = store::get_meta(&host, room_id).await.unwrap().unwrap().value;
+    assert_eq!(meta.feed_seq, 2);
 }

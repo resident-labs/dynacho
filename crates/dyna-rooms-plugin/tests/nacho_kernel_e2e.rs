@@ -8,6 +8,7 @@ use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
 use nacho_contracts::exec::CodeModeRunRes;
+use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig, ToolCall, ToolDef};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -15,16 +16,18 @@ use nacho_contracts::storage::{
     KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
 };
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
+use nacho_contracts::topics;
 use nacho_durable_loop::DurableLoopNativePlugin;
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
 use tokio::sync::Notify;
 
 const SERVICE_ROOMS: &str = "service.dyna_rooms";
 const SERVICE_CLIENT: &str = "service.dyna_rooms_client";
-const TOPIC_PRE_MODEL: &str = "agent.pre_model";
 
 #[derive(Default)]
 struct MemoryStoragePlugin {
@@ -381,6 +384,101 @@ async fn mount_base_kernel(
     Ok(kernel)
 }
 
+struct LoopbackHttpPlugin;
+
+impl PluginInstance for LoopbackHttpPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.http".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::HTTP.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::HTTP)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if method != "request" {
+                return Err(KernelError::plugin("unknown_method", method));
+            }
+            let req: HttpRequest = input.parse_json()?;
+            let res = send_loopback_http(req).await?;
+            Payload::json(&res)
+        })
+    }
+}
+
+async fn send_loopback_http(req: HttpRequest) -> Result<HttpResponse, KernelError> {
+    let rest = req
+        .url
+        .strip_prefix("http://")
+        .ok_or_else(|| KernelError::plugin("bad_url", "expected http:// url"))?;
+    let (host_port, path) = match rest.split_once('/') {
+        Some((hp, tail)) => (hp, format!("/{tail}")),
+        None => (rest, "/".to_owned()),
+    };
+    let body = req.body.unwrap_or_default();
+    let mut head = format!(
+        "{} {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        req.method,
+        body.len()
+    );
+    for (k, v) in &req.headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut stream = TcpStream::connect(host_port)
+        .await
+        .map_err(|err| KernelError::plugin("http_connect", err.to_string()))?;
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
+    stream
+        .write_all(body.as_bytes())
+        .await
+        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|err| KernelError::plugin("http_read", err.to_string()))?;
+    parse_loopback_response(&raw)
+}
+
+fn parse_loopback_response(raw: &[u8]) -> Result<HttpResponse, KernelError> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| KernelError::plugin("http_parse", "malformed response"))?;
+    let head = std::str::from_utf8(&raw[..split])
+        .map_err(|err| KernelError::plugin("http_parse", err.to_string()))?;
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| KernelError::plugin("http_parse", "missing status"))?;
+    let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
+    Ok(HttpResponse {
+        status,
+        headers: BTreeMap::new(),
+        body,
+    })
+}
+
 async fn mount_rooms_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -392,7 +490,9 @@ async fn mount_rooms_kernel(
         "bridge_addr": bridge_addr,
         "model_config": mock_model_config()
     }))?;
-    let _ = kernel.register_plugin(Arc::clone(&rooms), cfg).await?;
+    let _ = kernel
+        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
+        .await?;
     Ok((kernel, rooms))
 }
 
@@ -492,9 +592,14 @@ async fn mount_box_client(
         .ok_or_else(|| KernelError::plugin("bad_response", "missing token_hash"))?
         .to_owned();
     let box_kernel = Kernel::new();
+    let _ = box_kernel
+        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
+        .await?;
     let cfg = Payload::json(&ClientConfig {
-        url: format!("http://{addr}"),
+        bridge_url: format!("http://{addr}"),
         token,
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
     })?;
     let _ = box_kernel
         .register_plugin(Arc::new(DynaRoomsClientPlugin::new()), cfg)
@@ -614,9 +719,9 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     .await
     .unwrap();
     let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 0})).unwrap();
-    let first: Value = kernel.emit(TOPIC_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
+    let first: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
     assert!(first["append"][0]["content"].as_str().unwrap().contains("build"));
-    let second: Value = kernel.emit(TOPIC_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
+    let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
     assert_eq!(second["append"].as_array().unwrap().len(), 0);
 }
 

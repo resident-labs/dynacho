@@ -1,22 +1,27 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::Duration;
 
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::routing::post;
+use axum::{Json, Router};
 use dyna_room::types::SessionState;
+use nacho_contracts::agent::PreModelPayload;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, decode, encode};
-use crate::models::PreModelPayload;
 use crate::store;
 use crate::tools::{self, ToolTarget};
 use crate::wake;
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_HEADER_BYTES: usize = 16 * 1024;
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct BridgeHandle {
     pub addr: SocketAddr,
@@ -33,6 +38,20 @@ pub(crate) struct BridgeHttpReq {
 pub(crate) struct BridgeHttpRes {
     pub status: u16,
     pub body: Value,
+}
+
+struct BridgeState<H> {
+    state: Arc<RoomsState>,
+    host: Arc<H>,
+}
+
+impl<H> Clone for BridgeState<H> {
+    fn clone(&self) -> Self {
+        Self {
+            state: Arc::clone(&self.state),
+            host: Arc::clone(&self.host),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -53,39 +72,70 @@ pub(crate) async fn spawn_bridge<H: Host + 'static>(
     let addr = listener
         .local_addr()
         .map_err(|err| HostError::new("bridge_addr", err.to_string()))?;
-    let (tx, mut rx) = oneshot::channel();
+    let app = Router::new()
+        .route("/bridge/tool", post(tool_route::<H>))
+        .route("/bridge/pre_model", post(pre_model_route::<H>))
+        .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
+        .with_state(BridgeState { state, host });
+    let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
-        loop {
-            tokio::select! {
-                _ = &mut rx => break,
-                accepted = listener.accept() => {
-                    let Ok((stream, _)) = accepted else { break };
-                    let state = Arc::clone(&state);
-                    let host = Arc::clone(&host);
-                    tokio::spawn(async move {
-                        let _ = serve_connection(stream, &state, &*host).await;
-                    });
-                }
-            }
-        }
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = rx.await;
+            })
+            .await;
     });
     Ok(BridgeHandle { addr, _shutdown: tx })
 }
 
-async fn serve_connection<H: Host + ?Sized>(
-    mut stream: TcpStream,
-    state: &RoomsState,
-    host: &H,
-) -> Result<(), HostError> {
-    let req = match read_http_request(&mut stream).await {
-        Ok(req) => req,
-        Err(err) => {
-            write_http_response(&mut stream, 400, &json!({"error": err.message})).await?;
-            return Ok(());
-        }
+async fn tool_route<H: Host + 'static>(
+    State(ctx): State<BridgeState<H>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    dispatch_route(ctx, "/bridge/tool", headers, body).await
+}
+
+async fn pre_model_route<H: Host + 'static>(
+    State(ctx): State<BridgeState<H>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    dispatch_route(ctx, "/bridge/pre_model", headers, body).await
+}
+
+async fn dispatch_route<H: Host + 'static>(
+    ctx: BridgeState<H>,
+    path: &str,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, Json<Value>) {
+    let auth_header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let req = BridgeHttpReq {
+        method: "POST".to_owned(),
+        path: path.to_owned(),
+        auth_header,
+        body: body.to_vec(),
     };
-    let res = handle_bridge_request(state, host, req).await;
-    write_http_response(&mut stream, res.status, &res.body).await
+    match tokio::time::timeout(
+        HANDLER_TIMEOUT,
+        handle_bridge_request(&ctx.state, &*ctx.host, req),
+    )
+    .await
+    {
+        Ok(res) => {
+            let status = StatusCode::from_u16(res.status)
+                .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+            (status, Json(res.body))
+        }
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(json!({"code": "timeout", "error": "bridge request timed out"})),
+        ),
+    }
 }
 
 pub(crate) async fn handle_bridge_request<H: Host + ?Sized>(
@@ -211,115 +261,4 @@ async fn handle_pre_model<H: Host + ?Sized>(
             body: json!({"code": err.code, "error": err.message}),
         },
     }
-}
-
-async fn read_http_request(stream: &mut TcpStream) -> Result<BridgeHttpReq, HostError> {
-    let mut buf = Vec::with_capacity(1024);
-    let header_end = loop {
-        if buf.len() >= MAX_HEADER_BYTES {
-            return Err(HostError::new("bad_request", "headers too large"));
-        }
-        let mut chunk = [0u8; 1024];
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|err| HostError::new("io", err.to_string()))?;
-        if n == 0 {
-            return Err(HostError::new("bad_request", "unexpected EOF"));
-        }
-        buf.extend_from_slice(&chunk[..n]);
-        if let Some(pos) = find_header_end(&buf) {
-            break pos;
-        }
-    };
-    let (method, path, auth_header, content_length) = parse_headers(&buf[..header_end])?;
-    if content_length > MAX_BODY_BYTES {
-        return Err(HostError::new("bad_request", "body too large"));
-    }
-    let body_start = header_end + 4;
-    let mut body = buf[body_start..].to_vec();
-    while body.len() < content_length {
-        let mut chunk = vec![0u8; (content_length - body.len()).min(8192)];
-        let n = stream
-            .read(&mut chunk)
-            .await
-            .map_err(|err| HostError::new("io", err.to_string()))?;
-        if n == 0 {
-            break;
-        }
-        body.extend_from_slice(&chunk[..n]);
-    }
-    body.truncate(content_length);
-    Ok(BridgeHttpReq {
-        method,
-        path,
-        auth_header,
-        body,
-    })
-}
-
-fn find_header_end(buf: &[u8]) -> Option<usize> {
-    buf.windows(4).position(|w| w == b"\r\n\r\n")
-}
-
-fn parse_headers(raw: &[u8]) -> Result<(String, String, Option<String>, usize), HostError> {
-    let text = std::str::from_utf8(raw)
-        .map_err(|_| HostError::new("bad_request", "invalid utf-8 headers"))?;
-    let mut lines = text.split("\r\n");
-    let first = lines
-        .next()
-        .ok_or_else(|| HostError::new("bad_request", "empty request"))?;
-    let mut parts = first.split_whitespace();
-    let method = parts
-        .next()
-        .ok_or_else(|| HostError::new("bad_request", "missing method"))?
-        .to_owned();
-    let path = parts
-        .next()
-        .ok_or_else(|| HostError::new("bad_request", "missing path"))?
-        .to_owned();
-    let mut auth_header = None;
-    let mut content_length = 0usize;
-    for line in lines {
-        if let Some((name, val)) = line.split_once(':') {
-            if name.eq_ignore_ascii_case("authorization") {
-                auth_header = Some(val.trim().to_owned());
-            } else if name.eq_ignore_ascii_case("content-length") {
-                content_length = val
-                    .trim()
-                    .parse()
-                    .map_err(|_| HostError::new("bad_request", "invalid Content-Length"))?;
-            }
-        }
-    }
-    Ok((method, path, auth_header, content_length))
-}
-
-async fn write_http_response(
-    stream: &mut TcpStream,
-    status: u16,
-    body: &Value,
-) -> Result<(), HostError> {
-    let bytes = serde_json::to_vec(body)
-        .map_err(|err| HostError::new("serialize", err.to_string()))?;
-    let reason = match status {
-        200 => "OK",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        _ => "Internal Server Error",
-    };
-    let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        bytes.len()
-    );
-    stream
-        .write_all(head.as_bytes())
-        .await
-        .map_err(|err| HostError::new("io", err.to_string()))?;
-    stream
-        .write_all(&bytes)
-        .await
-        .map_err(|err| HostError::new("io", err.to_string()))
 }

@@ -19,47 +19,14 @@ pub(crate) struct ToolTarget<'a> {
 }
 
 pub(crate) fn tool_defs() -> Vec<ToolDef> {
-    vec![post_tool_def(), session_tool_def()]
-}
-
-fn post_tool_def() -> ToolDef {
-    ToolDef {
-        name: "post".to_owned(),
-        description: "Post a message to the room feed or mention sessions (@name, @parent, @children, @siblings, @root).".to_owned(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "text": { "type": "string" },
-                "mentions": { "type": "array", "items": { "type": "string" } },
-                "reply_to": { "type": "string" },
-                "end_turn": { "type": "boolean" }
-            },
-            "required": ["text"]
-        }),
-    }
-}
-
-fn session_tool_def() -> ToolDef {
-    ToolDef {
-        name: "session".to_owned(),
-        description: "Manage sessions in the room tree: start, close, move, or list.".to_owned(),
-        parameters: json!({
-            "type": "object",
-            "properties": {
-                "action": { "type": "string", "enum": ["start", "close", "move", "list"] },
-                "name": { "type": "string" },
-                "parent": { "type": "string" },
-                "session": { "type": "string" },
-                "new_parent": { "type": "string" },
-                "goal": { "type": "string" },
-                "done_when": { "type": "string" },
-                "brief": { "type": "string" },
-                "profile": { "type": "string" },
-                "host": { "type": "string" }
-            },
-            "required": ["action"]
-        }),
-    }
+    dyna_room::tools::tool_specs()
+        .into_iter()
+        .map(|spec| ToolDef {
+            name: spec.name.to_owned(),
+            description: spec.description.to_owned(),
+            parameters: spec.parameters,
+        })
+        .collect()
 }
 
 pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H) {

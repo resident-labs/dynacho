@@ -72,7 +72,7 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
         id: "to-lead".to_owned(), seq: 2, from: root.clone(),
         post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: vec![lead], context: String::new(), spoken: false, source: None, hook: String::new() },
     };
-    assert!(posts_for_replies(&inputs, &[to_lead.clone()], "root").is_empty());
+    assert!(posts_for_replies(&inputs, std::slice::from_ref(&to_lead), "root").is_empty());
     let to_owner = PostEvent {
         id: "to-owner".to_owned(), seq: 3, from: root.clone(),
         post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new() },
@@ -103,10 +103,10 @@ fn parity_box_update_all_cases_and_cross_room_outside() {
     let goal = Responsibility { kind: ResponsibilityKind::Goal, id: "g1".to_owned() };
 
     assert_eq!(box_update_notice(&[]), "");
-    assert_eq!(box_update_notice(&[goal.clone()]), "");
+    assert_eq!(box_update_notice(std::slice::from_ref(&goal)), "");
     assert_eq!(box_update_notice(&[turn.clone(), wf]), "");
     assert!(box_update_notice(&[unnamed]).contains("a shell job ends"));
-    assert!(box_update_notice(&[term.clone()]).contains("your open terminal ends"));
+    assert!(box_update_notice(std::slice::from_ref(&term)).contains("your open terminal ends"));
     assert!(box_update_notice(&[job.clone(), other.clone(), goal]).contains("job_7f3b and job_9c1d end"));
     assert!(box_update_notice(&[turn, job, other, term]).contains("job_7f3b, job_9c1d, your open terminal and your open turn end"));
     assert!(with_continue("Your box restarted on the current version.", true).contains("Continue the work"));
