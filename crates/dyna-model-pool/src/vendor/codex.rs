@@ -1035,6 +1035,7 @@ fn parse_response_usage(response: &Value) -> Option<TokenUsage> {
     Some(TokenUsage {
         prompt_tokens: u32::try_from(input.unwrap_or(0)).unwrap_or(u32::MAX),
         completion_tokens: u32::try_from(output.unwrap_or(0)).unwrap_or(u32::MAX),
+        ..TokenUsage::default()
     })
 }
 
