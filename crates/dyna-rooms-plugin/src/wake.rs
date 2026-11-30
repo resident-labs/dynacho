@@ -834,12 +834,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
 ) -> Result<usize, HostError> {
-    if let Some(legacy) = get_kv::<H, Vec<String>>(host, NS_INDEX, "rooms").await? {
-        for id in legacy {
-            put_kv(host, NS_INDEX, &room_key(&id), &id).await?;
-        }
-        del_kv(host, NS_INDEX, "rooms").await?;
-    }
+    migrate_legacy_room_index(host).await?;
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {
         let Some(meta) = get_meta(host, &room_id).await? else {
@@ -849,30 +844,52 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
             continue;
         };
         for sess in tree.sessions.values() {
-            if sess.state == SessionState::Closed {
-                clear_closed_runtime(state, host, &sess.id).await?;
-                continue;
-            }
-            if sess.has_handler() {
-                continue;
-            }
-            let rt = load_session(state, host, &room_id, &sess.id).await?.value;
-            if let Some(active) = rt.active_turn {
-                if active.parked {
-                    if !meta.paused && !rt.paused {
-                        let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
-                    }
-                    continue;
-                }
-                if recover_orphaned_turn(state, host, &room_id, &sess.id).await? {
-                    recovered_count += 1;
-                }
-            } else if !meta.paused && !rt.paused && has_pending_wake(&rt) {
-                let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
+            if reconcile_session(state, host, &room_id, meta.paused, sess).await? {
+                recovered_count += 1;
             }
         }
     }
     Ok(recovered_count)
+}
+
+async fn migrate_legacy_room_index<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    if let Some(legacy) = get_kv::<H, Vec<String>>(host, NS_INDEX, "rooms").await? {
+        for id in legacy {
+            put_kv(host, NS_INDEX, &room_key(&id), &id).await?;
+        }
+        del_kv(host, NS_INDEX, "rooms").await?;
+    }
+    Ok(())
+}
+
+async fn reconcile_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    room_paused: bool,
+    sess: &SessionRecord,
+) -> Result<bool, HostError> {
+    if sess.state == SessionState::Closed {
+        clear_closed_runtime(state, host, &sess.id).await?;
+        return Ok(false);
+    }
+    if sess.has_handler() {
+        return Ok(false);
+    }
+    let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    if let Some(active) = rt.active_turn {
+        if active.parked {
+            if !room_paused && !rt.paused {
+                let _ = host.spawn_wake(room_id.to_owned(), sess.id.clone());
+            }
+            return Ok(false);
+        }
+        return recover_orphaned_turn(state, host, room_id, &sess.id).await;
+    }
+    if !room_paused && !rt.paused && has_pending_wake(&rt) {
+        let _ = host.spawn_wake(room_id.to_owned(), sess.id.clone());
+    }
+    Ok(false)
 }
 
 async fn clear_closed_runtime<H: Host + ?Sized>(

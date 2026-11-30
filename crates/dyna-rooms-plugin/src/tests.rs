@@ -82,14 +82,7 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            (services::STORAGE, "kv_delete") => {
-                let req: KvDeleteReq = decode(input)?;
-                self.kv
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&(req.namespace, req.key));
-                Ok(Value::Null)
-            }
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (crate::resp::SERVICE, "release") => {
                 let sid = input["session_id"].as_str().unwrap_or_default();
                 let kind = input["kind"].as_str().unwrap_or_default();
@@ -111,34 +104,47 @@ impl FakeHost {
                     .push(input);
                 Ok(json!({ "queued": 1 }))
             }
-            (svc, "deliver_post") => {
-                self.handler_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((svc.to_owned(), input));
-                self.handler_results
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .pop_front()
-                    .unwrap_or_else(|| Ok(json!({ "delivered": true })))
-            }
-            (crate::resp::SERVICE, "list") => {
-                let sid = input["session_id"].as_str().unwrap_or_default();
-                let holds = self
-                    .resp_holds
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .get(sid)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok(json!({ "holds": holds }))
-            }
+            (svc, "deliver_post") => self.deliver_post(svc, input),
+            (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
                 Some(hook) => hook(input),
                 None => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
             },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
+    }
+
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(req.namespace, req.key));
+        Ok(Value::Null)
+    }
+
+    fn deliver_post(&self, svc: &str, input: Value) -> Result<Value, HostError> {
+        self.handler_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((svc.to_owned(), input));
+        self.handler_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .unwrap_or_else(|| Ok(json!({ "delivered": true })))
+    }
+
+    fn list_resp_holds(&self, input: &Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let holds = self
+            .resp_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(sid)
+            .cloned()
+            .unwrap_or_default();
+        Ok(json!({ "holds": holds }))
     }
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {

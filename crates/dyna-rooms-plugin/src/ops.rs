@@ -698,13 +698,7 @@ async fn close_session_inner<H: Host + ?Sized>(
 ) -> Result<CloseSessionRes, HostError> {
     let tree = load_tree(host, &req.room_id).await?;
     let (_, order) = close_plan(&tree, &caller, &req)?;
-    let mut has_active_work = false;
-    for id in &order {
-        let holds = resp::list_holds(host, id).await?;
-        if standing(host, id).await?.busy || !holds.is_empty() {
-            has_active_work = true;
-        }
-    }
+    let has_active_work = any_active_work(host, &order).await?;
     let meta = load_meta(host, &req.room_id).await?;
     if !pre_approved
         && !matches!(caller, Principal::Owner)
@@ -736,6 +730,20 @@ async fn close_session_inner<H: Host + ?Sized>(
     }
     ui::emit_ui_updated(host, "session_closed").await;
     Ok(res)
+}
+
+async fn any_active_work<H: Host + ?Sized>(
+    host: &H,
+    order: &[SessionId],
+) -> Result<bool, HostError> {
+    let mut has_active_work = false;
+    for id in order {
+        let holds = resp::list_holds(host, id).await?;
+        if standing(host, id).await?.busy || !holds.is_empty() {
+            has_active_work = true;
+        }
+    }
+    Ok(has_active_work)
 }
 
 struct CloseCommit {
