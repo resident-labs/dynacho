@@ -1,18 +1,18 @@
-use nacho_contracts::ui::{ButtonVariant, UiActionReq, UiActionRes, UiNode, UiTone};
+use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use nacho_kernel::{KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::oauth::{SignInStatusRes, StartSignInRes};
 use crate::store::Vendor;
-use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
+use crate::DynaModelPoolPlugin;
 
 pub(crate) const ACTION_START: &str = "model_pool.signin_start";
 pub(crate) const ACTION_FINISH: &str = "model_pool.signin_finish";
 pub(crate) const ACTION_CANCEL: &str = "model_pool.signin_cancel";
 const CALLBACK_FIELD: &str = "dyna_pool_callback";
 
-fn callback_field(attempt_id: &str) -> String {
+pub(crate) fn callback_field(attempt_id: &str) -> String {
     format!("{CALLBACK_FIELD}.{attempt_id}")
 }
 
@@ -42,106 +42,11 @@ struct FinishPayload {
     fields: std::collections::BTreeMap<String, String>,
 }
 
-fn vendor_name(vendor: Vendor) -> &'static str {
+pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "Claude",
         Vendor::Codex => "ChatGPT",
     }
-}
-
-fn button(vendor: Vendor, view: &SignInView) -> UiNode {
-    UiNode::ActionButton {
-        id: format!("dyna.model-pool.signin-start.{}", vendor.as_str()),
-        label: Some(format!("Add {}", vendor_name(vendor))),
-        icon: None,
-        tooltip: None,
-        variant: ButtonVariant::Secondary,
-        service: SERVICE_NAME.to_owned(),
-        plugin_id: PLUGIN_ID.to_owned(),
-        action_id: ACTION_START.to_owned(),
-        payload: json!({ "vendor": vendor.as_str() }),
-        field_ids: Vec::new(),
-        disabled: view.pending.is_some(),
-    }
-}
-
-fn pending_nodes(pending: &PendingSignIn) -> Vec<UiNode> {
-    vec![
-        UiNode::Text {
-            value: format!(
-                "Sign in to {}: open this link, sign in, then paste the address you land on, or the code, below.",
-                vendor_name(pending.vendor)
-            ),
-            tone: UiTone::Default,
-            bold: false,
-        },
-        UiNode::SelectableText {
-            id: "dyna.model-pool.signin-url".to_owned(),
-            value: pending.auth_url.clone(),
-            size: Default::default(),
-            tone: UiTone::Accent,
-        },
-        UiNode::Row {
-            gap: 6,
-            children: vec![
-                UiNode::TextInput {
-                    field_id: callback_field(&pending.attempt_id),
-                    placeholder: "Paste the address or code".to_owned(),
-                    value: String::new(),
-                    icon: None,
-                    shortcut_hint: None,
-                    masked: false,
-                    service: SERVICE_NAME.to_owned(),
-                    plugin_id: PLUGIN_ID.to_owned(),
-                    submit_action: Some(ACTION_FINISH.to_owned()),
-                },
-                UiNode::ActionButton {
-                    id: "dyna.model-pool.signin-finish".to_owned(),
-                    label: Some("Finish".to_owned()),
-                    icon: None,
-                    tooltip: None,
-                    variant: ButtonVariant::Primary,
-                    service: SERVICE_NAME.to_owned(),
-                    plugin_id: PLUGIN_ID.to_owned(),
-                    action_id: ACTION_FINISH.to_owned(),
-                    payload: json!({}),
-                    field_ids: vec![callback_field(&pending.attempt_id)],
-                    disabled: false,
-                },
-                UiNode::ActionButton {
-                    id: "dyna.model-pool.signin-cancel".to_owned(),
-                    label: Some("Cancel".to_owned()),
-                    icon: None,
-                    tooltip: None,
-                    variant: ButtonVariant::Ghost,
-                    service: SERVICE_NAME.to_owned(),
-                    plugin_id: PLUGIN_ID.to_owned(),
-                    action_id: ACTION_CANCEL.to_owned(),
-                    payload: json!({}),
-                    field_ids: Vec::new(),
-                    disabled: false,
-                },
-            ],
-        },
-    ]
-}
-
-pub(crate) fn nodes(view: &SignInView) -> Vec<UiNode> {
-    let mut nodes = vec![UiNode::Row {
-        gap: 6,
-        children: vec![button(Vendor::Claude, view), button(Vendor::Codex, view)],
-    }];
-    if let Some(pending) = &view.pending {
-        nodes.extend(pending_nodes(pending));
-    }
-    if let Some(error) = &view.error {
-        nodes.push(UiNode::Text {
-            value: error.clone(),
-            tone: UiTone::Danger,
-            bold: false,
-        });
-    }
-    nodes
 }
 
 fn outcome(ok: bool, message: Option<String>) -> Payload {

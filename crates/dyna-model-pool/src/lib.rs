@@ -1,4 +1,3 @@
-#[allow(dead_code)]
 mod accounts;
 mod home_card;
 mod signin;
@@ -10,6 +9,8 @@ pub mod refresh;
 pub mod store;
 pub mod vendor;
 
+#[cfg(test)]
+mod accounts_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
@@ -544,6 +545,7 @@ impl PluginInstance for DynaModelPoolPlugin {
         Box::pin(async move {
             ctx.provide_service(SERVICE_NAME)?;
             home_card::register(&ctx).await;
+            accounts::register(&ctx).await;
             *self.usage.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })

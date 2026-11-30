@@ -1,42 +1,49 @@
-use nacho_contracts::providers::ProviderPreset;
-use nacho_contracts::ui::{Align, Axis, BorderSide, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode,
+    UiTone,
+};
 use serde_json::json;
 
+use super::nodes::{self, Action};
+use super::{AccountsView, section_title, settings_group_style};
+use crate::home_card::state_tone;
+use crate::signin::{
+    ACTION_CANCEL, ACTION_FINISH, ACTION_START, PendingSignIn, callback_field, vendor_name,
+};
+use crate::store::{AccountState, AccountSummary, Vendor};
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
-use super::nodes;
-use super::stubs::providers::{self, ProvidersView};
 
-use super::{section_title, settings_group_style};
+const VENDORS: [Vendor; 2] = [Vendor::Claude, Vendor::Codex];
 
-pub(super) fn providers_section(view: &ProvidersView) -> UiNode {
+struct Row {
+    id: String,
+    icon: &'static str,
+    title: String,
+    badge: Option<(String, UiTone)>,
+    subtitle: String,
+    connected: bool,
+    expanded: bool,
+    action_id: &'static str,
+    payload: serde_json::Value,
+    panel: Option<UiNode>,
+}
+
+pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     let mut children = vec![section_title(
-        "Models & Providers",
-        "Connect your model providers and choose your default coding model.",
+        "Accounts",
+        "Sign in to the Claude and ChatGPT accounts your sessions use.",
     )];
-    {
-        let connected: Vec<&ProviderPreset> = view
-            .state
-            .providers
-            .iter()
-            .filter(|provider| providers::ready(provider))
-            .collect();
-        let available: Vec<&ProviderPreset> = view
-            .state
-            .providers
-            .iter()
-            .filter(|provider| !providers::ready(provider))
-            .collect();
-        if !connected.is_empty() {
-            children.push(provider_group(
-                &format!("CONNECTED · {}", connected.len()),
-                view,
-                &connected,
-                true,
-            ));
-        }
-        if !available.is_empty() {
-            children.push(provider_group("AVAILABLE", view, &available, false));
-        }
+    if !view.accounts.is_empty() {
+        let rows: Vec<Row> = view.accounts.iter().map(account_row).collect();
+        children.push(provider_group(
+            &format!("CONNECTED · {}", rows.len()),
+            rows,
+        ));
+    }
+    let rows: Vec<Row> = VENDORS.iter().map(|v| connect_row(view, *v)).collect();
+    children.push(provider_group("AVAILABLE", rows));
+    if let Some(error) = &view.signin.error {
+        children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
     nodes::boxed(
         NodeStyle {
@@ -48,18 +55,114 @@ pub(super) fn providers_section(view: &ProvidersView) -> UiNode {
     )
 }
 
-fn provider_group(
-    heading: &str,
-    view: &ProvidersView,
-    items: &[&ProviderPreset],
-    connected: bool,
-) -> UiNode {
+fn vendor_icon(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "sparkles",
+        Vendor::Codex => "message-circle",
+    }
+}
+
+fn account_row(account: &AccountSummary) -> Row {
+    let subtitle = match account.state {
+        AccountState::SignInExpired => "Sign-in expired — reconnect".to_owned(),
+        AccountState::Quarantined => account
+            .quarantine_reason
+            .clone()
+            .unwrap_or_else(|| "Paused".to_owned()),
+        _ => format!("{} · {}", vendor_name(account.vendor), account.identity),
+    };
+    Row {
+        id: format!("account-{}", account.id),
+        icon: vendor_icon(account.vendor),
+        title: account.label.clone(),
+        badge: Some((account.state.as_str().to_owned(), state_tone(account.state))),
+        subtitle,
+        connected: true,
+        expanded: false,
+        action_id: "",
+        payload: json!({}),
+        panel: None,
+    }
+}
+
+fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
+    let pending = view
+        .signin
+        .pending
+        .as_ref()
+        .filter(|pending| pending.vendor == vendor);
+    Row {
+        id: format!("connect-{}", vendor.as_str()),
+        icon: vendor_icon(vendor),
+        title: vendor_name(vendor).to_owned(),
+        badge: None,
+        subtitle: "Sign in with your account".to_owned(),
+        connected: false,
+        expanded: pending.is_some(),
+        action_id: if pending.is_some() { ACTION_CANCEL } else { ACTION_START },
+        payload: if pending.is_some() { json!({}) } else { json!({ "vendor": vendor.as_str() }) },
+        panel: pending.map(connect_panel),
+    }
+}
+
+fn connect_panel(pending: &PendingSignIn) -> UiNode {
+    let field = callback_field(&pending.attempt_id);
+    let input = nodes::boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![UiNode::TextInput {
+            field_id: field.clone(),
+            placeholder: "Paste the address or code".to_owned(),
+            value: String::new(),
+            icon: Some("key-round".to_owned()),
+            shortcut_hint: None,
+            masked: false,
+            service: SERVICE.to_owned(),
+            plugin_id: ID.to_owned(),
+            submit_action: Some(ACTION_FINISH.to_owned()),
+        }],
+    );
+    let finish = Action::new("signin-finish", SERVICE, ACTION_FINISH)
+        .label("Finish")
+        .variant(ButtonVariant::Primary)
+        .payload(json!({}))
+        .fields(&[&field])
+        .build();
+    nodes::boxed(
+        expanded_panel_style(),
+        vec![
+            nodes::text(
+                format!(
+                    "Open this link, sign in to {}, then paste the address you land on, or the code, below.",
+                    vendor_name(pending.vendor)
+                ),
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+            UiNode::SelectableText {
+                id: "dyna.model-pool.signin-url".to_owned(),
+                value: pending.auth_url.clone(),
+                size: Default::default(),
+                tone: UiTone::Accent,
+            },
+            field_group(
+                "Address or code",
+                None,
+                nodes::row(8, vec![input, finish]),
+            ),
+        ],
+    )
+}
+
+fn provider_group(heading: &str, items: Vec<Row>) -> UiNode {
     let mut rows = Vec::new();
-    for (idx, provider) in items.iter().enumerate() {
+    for (idx, row) in items.into_iter().enumerate() {
         if idx > 0 {
             rows.push(UiNode::Divider);
         }
-        rows.push(provider_row(view, provider, connected));
+        rows.push(provider_row(row));
     }
     let label = nodes::boxed(
         NodeStyle {
@@ -78,15 +181,10 @@ fn provider_group(
     )
 }
 
-fn provider_row(view: &ProvidersView, provider: &ProviderPreset, connected: bool) -> UiNode {
-    let expanded = view
-        .selected
-        .as_ref()
-        .is_some_and(|current| current.id == provider.id);
-    let is_active = connected && view.state.active_provider_id == provider.id;
-    let blocks = vec![provider_row_header(
-        view, provider, connected, is_active, expanded,
-    )];
+fn provider_row(mut row: Row) -> UiNode {
+    let panel = row.panel.take();
+    let mut blocks = vec![provider_row_header(row)];
+    blocks.extend(panel);
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -96,7 +194,7 @@ fn provider_row(view: &ProvidersView, provider: &ProviderPreset, connected: bool
     )
 }
 
-fn provider_icon_tile(provider: &ProviderPreset, connected: bool) -> UiNode {
+fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
     let icon_tone = if connected {
         UiTone::Default
     } else {
@@ -113,51 +211,42 @@ fn provider_icon_tile(provider: &ProviderPreset, connected: bool) -> UiNode {
             justify: Some(Justify::Center),
             ..NodeStyle::default()
         },
-        vec![nodes::icon(
-            provider.icon.as_deref().unwrap_or("sparkles"),
-            15,
-            icon_tone,
-        )],
+        vec![nodes::icon(icon, 15, icon_tone)],
     )
 }
 
-fn provider_row_right(connected: bool, expanded: bool) -> UiNode {
-    let chevron = if expanded {
+fn provider_row_right(row: &Row) -> UiNode {
+    if row.connected {
+        return nodes::row(
+            8,
+            vec![UiNode::StatusDot {
+                tone: row.badge.as_ref().map_or(UiTone::Muted, |(_, tone)| *tone),
+                size: Some(6),
+            }],
+        );
+    }
+    let chevron = if row.expanded {
         "chevron-down"
     } else {
         "chevron-right"
     };
-    let mut right = Vec::new();
-    if connected {
-        right.push(UiNode::StatusDot {
-            tone: UiTone::Success,
-            size: Some(6),
-        });
-    } else {
-        let hint = if expanded { "Cancel" } else { "Connect" };
-        right.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
-    }
-    right.push(nodes::icon(chevron, 14, UiTone::Muted));
-    nodes::row(8, right)
+    let hint = if row.expanded { "Cancel" } else { "Connect" };
+    nodes::row(
+        8,
+        vec![
+            nodes::text(hint, TextSize::Xs, UiTone::Muted),
+            nodes::icon(chevron, 14, UiTone::Muted),
+        ],
+    )
 }
 
-fn provider_row_header(
-    view: &ProvidersView,
-    provider: &ProviderPreset,
-    connected: bool,
-    is_active: bool,
-    expanded: bool,
-) -> UiNode {
-    let icon_tile = provider_icon_tile(provider, connected);
-    let mut title_row = vec![nodes::bold(
-        provider.label.as_str(),
-        TextSize::Sm,
-        UiTone::Default,
-    )];
-    if is_active {
-        title_row.push(nodes::badge("Active", UiTone::Success));
+fn provider_row_header(row: Row) -> UiNode {
+    let icon_tile = provider_icon_tile(row.icon, row.connected);
+    let right = provider_row_right(&row);
+    let mut title_row = vec![nodes::bold(row.title.as_str(), TextSize::Sm, UiTone::Default)];
+    if let Some((label, tone)) = row.badge {
+        title_row.push(nodes::badge(label, tone));
     }
-    let subtitle = provider_row_subtitle(view, provider, connected, is_active);
     let info = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -167,60 +256,36 @@ fn provider_row_header(
         },
         vec![
             nodes::row(8, title_row),
-            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
+            nodes::text(row.subtitle, TextSize::Xs, UiTone::Muted),
         ],
     );
-    let right = provider_row_right(connected, expanded);
+    let style = NodeStyle {
+        axis: Axis::Horizontal,
+        align: Some(Align::Center),
+        justify: Some(Justify::Between),
+        gap: Some(12),
+        padding_x: Some(16),
+        padding_y: Some(13),
+        ..NodeStyle::default()
+    };
+    let children = vec![nodes::row(12, vec![icon_tile, info]), right];
+    if row.connected {
+        return nodes::boxed(style, children);
+    }
     UiNode::Clickable {
-        id: format!("provider-{}", provider.id),
-        style: NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(12),
-            padding_x: Some(16),
-            padding_y: Some(13),
-            ..NodeStyle::default()
-        },
-        active: expanded,
+        id: row.id,
+        style,
+        active: row.expanded,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
-        action_id: "set_provider".to_owned(),
-        payload: json!({ "provider_id": &provider.id }),
-        children: vec![nodes::row(12, vec![icon_tile, info]), right],
+        action_id: row.action_id.to_owned(),
+        payload: row.payload,
+        children,
         context_menu: Vec::new(),
     }
 }
 
-fn provider_row_subtitle(
-    view: &ProvidersView,
-    provider: &ProviderPreset,
-    connected: bool,
-    is_active: bool,
-) -> String {
-    if !connected {
-        return if provider.requires_key {
-            "API key required".to_owned()
-        } else {
-            "Local endpoint".to_owned()
-        };
-    }
-    let mut parts = Vec::new();
-    if is_active && !view.state.active_model.is_empty() {
-        parts.push(
-            providers::split_model_display(&view.state.active_model)
-                .0
-                .to_owned(),
-        );
-    }
-    parts.push(format!("{} models", provider.models.len()));
-    if let Some(masked) = provider.masked_key.as_deref() {
-        parts.push(masked.to_owned());
-    }
-    parts.join(" · ")
-}
-
-pub(super) fn expanded_panel_style() -> NodeStyle {
+fn expanded_panel_style() -> NodeStyle {
     NodeStyle {
         axis: Axis::Vertical,
         gap: Some(14),
