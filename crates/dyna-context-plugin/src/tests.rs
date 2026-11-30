@@ -173,9 +173,9 @@ fn system_prompt_renders_all_sections_with_budgets_and_bucketing() {
             ]
         })),
         accounts: Some(json!([
-            { "id": "a2", "label": "Claude 4", "state": "active", "window_label": "weekly", "used_percent": 18.0, "elapsed_percent": 50.0, "idle": true },
-            { "id": "a1", "label": "Claude 3", "state": "active", "window_label": "weekly", "used_percent": 57.0, "elapsed_percent": 40.0, "idle": false },
-            { "id": "a3", "label": "z.ai 1", "state": "active", "window_label": "5-hour", "used_percent": 22.0, "elapsed_percent": 20.0, "idle": false }
+            { "id": "a2", "label": "Claude 4", "state": "quarantined", "vendor": "claude", "identity": "x", "registration_epoch": 1, "expires_at": 0, "quarantine_reason": null, "updated_at": 0 },
+            { "id": "a1", "label": "Claude 3", "state": "active", "vendor": "claude", "identity": "x", "registration_epoch": 1, "expires_at": 0, "quarantine_reason": null, "updated_at": 0 },
+            { "id": "a3", "label": "z.ai 1", "state": "active", "vendor": "claude", "identity": "x", "registration_epoch": 1, "expires_at": 0, "quarantine_reason": null, "updated_at": 0 }
         ])),
         ..FakeHost::default()
     };
@@ -198,10 +198,10 @@ fn system_prompt_renders_all_sections_with_budgets_and_bucketing() {
     assert!(text.contains("<external_dyna_holds>You still hold: goal g1, pr pr_42.</external_dyna_holds>"));
     assert!(!text.contains("turn t1"));
     assert!(text.contains("neon: taste 10, diagnostics 10, intelligence 10, cost 6; max concurrent 4"));
-    let active_pos = text.find("Claude 3: weekly 50% ahead").unwrap();
-    let on_pos = text.find("z.ai 1: 5-hour 20% on").unwrap();
-    let idle_pos = text.find("Claude 4: weekly 10% under (idle)").unwrap();
-    assert!(active_pos < idle_pos && on_pos < idle_pos);
+    let claude_3 = text.find("Claude 3: active").unwrap();
+    let zai = text.find("z.ai 1: active").unwrap();
+    let claude_4 = text.find("Claude 4: quarantined").unwrap();
+    assert!(claude_3 < claude_4 && zai < claude_4);
     assert!(text.contains("<external_dyna_time>Current time: 2026-11-30 08:30 UTC (02:30 owner time).</external_dyna_time>"));
 }
 

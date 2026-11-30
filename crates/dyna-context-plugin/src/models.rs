@@ -121,12 +121,4 @@ pub(crate) struct PoolAccountView {
     pub label: String,
     #[serde(default)]
     pub state: String,
-    #[serde(default)]
-    pub window_label: Option<String>,
-    #[serde(default)]
-    pub used_percent: Option<f64>,
-    #[serde(default)]
-    pub elapsed_percent: Option<f64>,
-    #[serde(default)]
-    pub idle: Option<bool>,
 }
