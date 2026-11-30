@@ -149,7 +149,7 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
     assert!(sidebar.to_string().contains("ui.select_session"));
 
     let pause = ui_action_req("rooms.set_paused", json!({ "room_id": &room_id, "paused": true }));
-    let paused = registry_call(&kernel, "service.dyna_ui", "ui_action", pause)
+    let paused = registry_call(&kernel, "service.dyna_rooms", "ui_action", pause)
         .await
         .unwrap();
     assert_eq!(paused["ok"], true, "{paused}");
