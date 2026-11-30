@@ -24,6 +24,7 @@ use crate::manifest::{
 };
 use crate::podman::{self, RunContainerParams};
 use crate::store;
+use crate::sweep;
 use crate::sync;
 use crate::tunnel::{self, RetryTunnelParams};
 
@@ -103,10 +104,15 @@ struct TargetRes {
 
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
     let config = load_config(host).await?;
-    register_target(host, &config).await
+    register_target(host, &config).await?;
+    let _ = sweep::ensure_instance_id(host).await;
+    let _ = sweep::sweep_orphans(host).await;
+    sweep::schedule_sweep(host).await;
+    Ok(())
 }
 
 pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
+    sweep::cancel_sweep(host).await;
     let req = UnregisterRuntimeReq {
         id: RUNTIME_ID.to_owned(),
     };
@@ -399,21 +405,20 @@ async fn ensure_box_ready<H: Host>(
     let name = existing
         .as_ref()
         .map_or_else(|| podman::container_name(session_id), |rec| rec.container_name.clone());
-    let token = match existing.as_ref() {
-        Some(rec) => rec.token.clone(),
-        None => match podman::generate_token(host).await {
-            Ok(tok) => tok,
+    let (owner_id, token) =
+        match resolve_box_identity(host, existing.as_ref()).await {
+            Ok(pair) => pair,
             Err(err) => {
                 release_reservation(host, &reservation.reservation_id).await;
                 return Err(err);
             }
-        },
-    };
+        };
     let customization = customizer::collect(host, session_id, &reservation.host_id).await;
     let extra_local_forwards = customizer::extract_local_forwards(&customization);
     let params = RunContainerParams {
         host_id: &reservation.host_id,
         session_id,
+        owner_id: &owner_id,
         container_name: &name,
         volume_name: &name,
         image: &config.image,
@@ -438,6 +443,18 @@ async fn ensure_box_ready<H: Host>(
         extra_local_forwards: &extra_local_forwards,
     };
     finalize_wake(host, existing.as_ref(), transport_input, &customization, started_by_us).await
+}
+
+async fn resolve_box_identity<H: Host>(
+    host: &H,
+    existing: Option<&BoxRecord>,
+) -> Result<(String, String), HostError> {
+    let owner_id = sweep::ensure_instance_id(host).await?;
+    let token = match existing {
+        Some(rec) => rec.token.clone(),
+        None => podman::generate_token(host).await?,
+    };
+    Ok((owner_id, token))
 }
 
 async fn finalize_wake<H: Host>(

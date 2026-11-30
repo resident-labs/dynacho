@@ -5,7 +5,8 @@ use serde_json::Value;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SWEEP, VERSION};
+use crate::sweep;
 
 pub struct RuntimePodmanNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -65,6 +66,10 @@ impl Host for ContextHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
 }
 
 impl PluginInstance for RuntimePodmanNativePlugin {
@@ -84,6 +89,8 @@ impl PluginInstance for RuntimePodmanNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.subscribe(TOPIC_SWEEP)?;
+            let _ = ctx.subscribe(nacho_contracts::topics::COMPUTE_HOSTS_UPDATED)?;
             let host = ContextHost { ctx: ctx.clone() };
             api::mount(&host).await.map_err(kernel_error)?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
@@ -130,6 +137,21 @@ impl PluginInstance for RuntimePodmanNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        _data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let Ok(ctx) = self.context() else {
+                return Ok(());
+            };
+            let host = ContextHost { ctx };
+            sweep::on_event(&host, topic).await;
+            Ok(())
         })
     }
 }
