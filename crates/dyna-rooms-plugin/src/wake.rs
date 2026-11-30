@@ -3,8 +3,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use dyna_room::render::{render_post, render_turn_ended};
 use dyna_room::settle::{PendingChildWork, SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
-    Conversation, Delivery, DeliveryState, HoldKind, PostCreated, PostEvent, Principal,
-    ReplyChannel, SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
+    Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
+    SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
 };
 use dyna_room::waiting::{WaitFact, WorkflowRunState, session_waits};
 use nacho_contracts::agent::{LoopPhase, PreModelMessage, PreModelPayload, RunTurnReq, TurnRes};
@@ -19,6 +19,7 @@ use crate::manifest::{ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK};
 use crate::models::{
     ActiveTurn, BridgePreModelRes, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
+use crate::resp::{self, RespHold};
 use crate::store::{
     self, MAX_CAS_ATTEMPTS, NS_META, NS_SESS, cas_exhausted, commit_batch, generate_id, get_meta,
     get_room_ids, get_sess, get_session_room, get_tree, is_cas_conflict, put_op, room_key,
@@ -136,7 +137,7 @@ async fn diff_live_context<H: Host + ?Sized>(
     session_id: &str,
     rt: &mut SessionRuntime,
 ) -> Result<Option<PreModelMessage>, HostError> {
-    let live = render_live_context(host, room_tree, session_id, rt).await?;
+    let live = render_live_context(host, room_tree, session_id).await?;
     if live.is_empty() || live == rt.last_context {
         return Ok(None);
     }
@@ -236,15 +237,14 @@ async fn render_live_context<H: Host + ?Sized>(
     host: &H,
     room_tree: &RoomTree,
     session_id: &str,
-    rt: &SessionRuntime,
 ) -> Result<String, HostError> {
     let mut sections = Vec::new();
     if let Some(contacts) = format_contacts(room_tree, session_id) {
         sections.push(contacts);
     }
-    if !rt.holds.is_empty() {
-        let holds: Vec<String> = rt
-            .holds
+    let holds = resp::list_holds(host, session_id).await?;
+    if !holds.is_empty() {
+        let labels: Vec<String> = holds
             .iter()
             .map(|h| {
                 if h.label.is_empty() {
@@ -254,7 +254,7 @@ async fn render_live_context<H: Host + ?Sized>(
                 }
             })
             .collect();
-        sections.push(format!("Holds: {}", holds.join(", ")));
+        sections.push(format!("Holds: {}", labels.join(", ")));
     }
     let waits = compute_waits(host, room_tree).await?;
     if let Some(wait) = waits.get(session_id) {
@@ -413,16 +413,19 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     let reply_seed = generate_id("evt")?;
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_settle_active_turn(host, &req, &reply_seed).await {
-            Ok((out, paused, targets)) => {
-                if !paused {
-                    for target in targets.to_wake {
+            Ok(outcome) => {
+                if !outcome.paused {
+                    for target in outcome.targets.to_wake {
                         let _ = host.spawn_wake(req.room_id.clone(), target);
                     }
-                    for target in targets.to_steer {
+                    for target in outcome.targets.to_steer {
                         let _ = host.spawn_steer(req.room_id.clone(), target);
                     }
                 }
-                return Ok(out);
+                if let Some(parent_id) = outcome.parent.as_deref() {
+                    let _ = resp::progress_child(host, parent_id, &req.session_id).await;
+                }
+                return Ok(outcome.out);
             }
             Err(err) if is_cas_conflict(&err) => continue,
             Err(err) => return Err(err),
@@ -431,11 +434,18 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     Err(cas_exhausted("settle_active_turn"))
 }
 
+struct SettleCommit {
+    out: SettleOutput,
+    paused: bool,
+    targets: ReplyTargets,
+    parent: Option<SessionId>,
+}
+
 async fn try_settle_active_turn<H: Host + ?Sized>(
     host: &H,
     req: &SettleRequest,
     reply_seed: &str,
-) -> Result<(SettleOutput, bool, ReplyTargets), HostError> {
+) -> Result<SettleCommit, HostError> {
     let mut meta_v = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
@@ -472,7 +482,17 @@ async fn try_settle_active_turn<H: Host + ?Sized>(
         targets.to_wake.push(req.session_id.clone());
     }
     commit_batch(host, ops).await?;
-    Ok((out, meta_v.value.paused, targets))
+    let parent = tree_v
+        .value
+        .sessions
+        .get(&req.session_id)
+        .and_then(|s| s.parent.clone());
+    Ok(SettleCommit {
+        out,
+        paused: meta_v.value.paused,
+        targets,
+        parent,
+    })
 }
 
 fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'a> {
@@ -526,11 +546,8 @@ async fn build_settle_input<H: Host + ?Sized>(
     };
     let waits = compute_waits(host, room_tree).await?;
     let child_at_work = find_child_at_work(host, room_tree, &meta.req.session_id).await?;
-    let shell_jobs = rt
-        .holds
-        .iter()
-        .filter(|h| matches!(h.kind, HoldKind::ShellJob | HoldKind::Terminal))
-        .count();
+    let holds = resp::list_holds(host, &meta.req.session_id).await?;
+    let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
     Ok(SettleInput {
         session: meta.req.session_id.clone(),
         session_name: meta.sess_name.clone(),
@@ -674,22 +691,15 @@ async fn compute_waits<H: Host + ?Sized>(
             continue;
         }
         let rt = get_sess(host, &sess.id).await?.value;
-        facts.push(wait_fact(sess, &rt));
+        let holds = resp::list_holds(host, &sess.id).await?;
+        facts.push(wait_fact(sess, &rt, &holds));
     }
     Ok(session_waits(&facts))
 }
 
-fn wait_fact(sess: &SessionRecord, rt: &SessionRuntime) -> WaitFact {
-    let jobs = rt
-        .holds
-        .iter()
-        .filter(|h| matches!(h.kind, HoldKind::ShellJob | HoldKind::Terminal))
-        .count();
-    let owner_pending = rt
-        .holds
-        .iter()
-        .filter(|h| matches!(h.kind, HoldKind::OwnerQuestion | HoldKind::OwnerOp))
-        .count();
+fn wait_fact(sess: &SessionRecord, rt: &SessionRuntime, holds: &[RespHold]) -> WaitFact {
+    let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
+    let owner_pending = holds.iter().filter(|h| resp::is_owner_kind(&h.kind)).count();
     let workflow = if sess.is_workflow {
         if rt.active_turn.is_some() {
             WorkflowRunState::Running {

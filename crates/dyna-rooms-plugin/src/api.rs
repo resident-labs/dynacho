@@ -66,8 +66,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.caller, meta.method, input).await,
         "invoke_tool" => dispatch_tool(state, host, meta.caller, input).await,
-        "report_hold" | "clear_hold" | "get_room" | "list_sessions" => {
-            dispatch_satellite(state, host, meta.caller, meta.method, input).await
+        "get_room" | "list_sessions" => {
+            dispatch_satellite(host, meta.caller, meta.method, input).await
         }
         _ => Err(HostError::new(
             "unknown_method",
@@ -149,7 +149,6 @@ async fn dispatch_tool<H: Host + ?Sized>(
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(
-    state: &RoomsState,
     host: &H,
     caller: Option<&str>,
     method: &str,
@@ -157,14 +156,6 @@ async fn dispatch_satellite<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     ensure_satellite_caller(caller)?;
     match method {
-        "report_hold" => {
-            let count = ops::report_hold(state, host, decode(input)?).await?;
-            Ok(json!({ "holds": count }))
-        }
-        "clear_hold" => {
-            let count = ops::clear_hold(state, host, decode(input)?).await?;
-            Ok(json!({ "holds": count }))
-        }
         "get_room" => {
             let req: RoomIdReq = decode(input)?;
             encode(&ops::get_room(host, &req.room_id).await?)

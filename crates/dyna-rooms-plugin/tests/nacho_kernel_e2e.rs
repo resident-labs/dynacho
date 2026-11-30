@@ -4,6 +4,10 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dyna_responsibilities_plugin::{
+    DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
+    TransferHookPayload,
+};
 use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
@@ -18,7 +22,9 @@ use nacho_contracts::storage::{
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_contracts::topics;
 use nacho_durable_loop::DurableLoopNativePlugin;
-use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
@@ -496,6 +502,109 @@ async fn mount_rooms_kernel(
     Ok((kernel, rooms))
 }
 
+#[derive(Default)]
+struct TestSatellitePlugin {
+    ctx: Mutex<Option<Context>>,
+}
+
+impl PluginInstance for TestSatellitePlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "dyna.test_satellite".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec!["service.test_satellite".to_owned()],
+            requires: vec![SERVICE_RESP.to_owned()],
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service("service.test_satellite")?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "satellite not mounted"))?;
+            ctx.call_service(SERVICE_RESP, method, input).await
+        })
+    }
+}
+
+async fn mount_rooms_with_resp_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    bridge_addr: Option<&str>,
+) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>), KernelError> {
+    let kernel = mount_base_kernel(llm, codemode).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
+        .await?;
+    let rooms = Arc::new(DynaRoomsNativePlugin::new());
+    let cfg = Payload::json(&json!({
+        "bridge_addr": bridge_addr,
+        "model_config": mock_model_config()
+    }))?;
+    let _ = kernel
+        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
+        .await?;
+    Ok((kernel, rooms))
+}
+
+struct TransferVetoPlugin {
+    reason: String,
+}
+
+impl PluginInstance for TransferVetoPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.transfer-veto".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.intercept(TOPIC_TRANSFER, 0)?;
+            Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        let reason = self.reason.clone();
+        Box::pin(async move {
+            if topic != TOPIC_TRANSFER {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let mut hook: TransferHookPayload = data.parse_json()?;
+            hook.veto = true;
+            hook.reason = reason;
+            Ok(InterceptOutcome::Halt(Payload::json(&hook)?))
+        })
+    }
+}
+
 async fn call_json<Res: DeserializeOwned>(
     kernel: &Kernel,
     service: &str,
@@ -673,7 +782,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
     });
-    let (kernel, _rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode, None)
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode, None)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
@@ -712,8 +821,8 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
 
     let _: Value = call_json(
         &kernel,
-        SERVICE_ROOMS,
-        "report_hold",
+        "service.test_satellite",
+        "hold",
         json!({"session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
     )
     .await
@@ -812,4 +921,203 @@ async fn e2e_standalone_durable_loop_without_dyna_rooms() {
             answer: "standalone ok".to_owned()
         }
     );
+}
+
+async fn list_resp_holds(kernel: &Kernel, session_id: &str) -> Result<ListRes, KernelError> {
+    call_json(kernel, SERVICE_RESP, "list", json!({"session_id": session_id})).await
+}
+
+#[tokio::test]
+async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(Arc::clone(&llm), codemode, None)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
+        .await
+        .unwrap();
+    llm.push("worker done", Vec::new());
+    llm.push("lead noted", Vec::new());
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "do work")
+        .await
+        .unwrap();
+
+    let before = list_resp_holds(&kernel, &lead_id).await.unwrap();
+    assert_eq!(before.holds.len(), 1);
+    assert_eq!((before.holds[0].kind.as_str(), before.holds[0].id.as_str()), ("child", worker_id.as_str()));
+    assert_eq!(before.holds[0].owner_plugin.as_deref(), Some("dyna.rooms"));
+    let initial_progress = before.holds[0].last_progress_at_ms;
+
+    let _ = wait_for_feed_text(&kernel, &room_id, "worker done").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    let after = list_resp_holds(&kernel, &lead_id).await.unwrap();
+    assert!(after.holds[0].last_progress_at_ms >= initial_progress);
+
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "hold",
+        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+    )
+    .await
+    .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({"room_id": &room_id, "session_id": &worker_id}),
+    )
+    .await
+    .unwrap();
+
+    assert!(list_resp_holds(&kernel, &worker_id).await.unwrap().holds.is_empty());
+    let final_holds = list_resp_holds(&kernel, &lead_id).await.unwrap();
+    assert_eq!(final_holds.holds.len(), 1);
+    assert_eq!((final_holds.holds[0].kind.as_str(), final_holds.holds[0].id.as_str()), ("goal", "g1"));
+}
+
+#[tokio::test]
+async fn e2e_responsibilities_transfer_veto_blocks_close() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode, None)
+        .await
+        .unwrap();
+    let veto = Arc::new(TransferVetoPlugin {
+        reason: "goal requires owner signoff".to_owned(),
+    });
+    let _ = kernel.register_plugin(veto, Payload::empty()).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "hold",
+        json!({"session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
+    )
+    .await
+    .unwrap();
+
+    let err = call_json::<Value>(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({"room_id": &room_id, "session_id": &worker_id}),
+    )
+    .await
+    .unwrap_err();
+    assert!(err.to_string().contains("goal requires owner signoff"));
+
+    let sessions: Value =
+        call_json(&kernel, SERVICE_ROOMS, "list_sessions", json!({"room_id": &room_id}))
+            .await
+            .unwrap();
+    let worker = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["session"]["id"] == worker_id)
+        .unwrap();
+    assert_eq!(worker["session"]["state"], "open");
+    let worker_holds: ListRes =
+        call_json(&kernel, SERVICE_RESP, "list", json!({"session_id": &worker_id}))
+            .await
+            .unwrap();
+    assert_eq!(worker_holds.holds.len(), 1);
+}
+
+#[tokio::test]
+async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode, None)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_a = start_session_id(&kernel, &room_id, "lead-a", &root_id, "")
+        .await
+        .unwrap();
+    let lead_b = start_session_id(&kernel, &room_id, "lead-b", &root_id, "")
+        .await
+        .unwrap();
+    let worker = start_session_id(&kernel, &room_id, "worker", &lead_a, "")
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        "service.test_satellite",
+        "hold",
+        json!({"session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
+    )
+    .await
+    .unwrap();
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_move_session",
+        json!({"room_id": &room_id, "session_id": &worker, "new_parent": &lead_b}),
+    )
+    .await
+    .unwrap();
+
+    let a_holds: ListRes =
+        call_json(&kernel, SERVICE_RESP, "list", json!({"session_id": &lead_a}))
+            .await
+            .unwrap();
+    let b_holds: ListRes =
+        call_json(&kernel, SERVICE_RESP, "list", json!({"session_id": &lead_b}))
+            .await
+            .unwrap();
+    let w_holds: ListRes =
+        call_json(&kernel, SERVICE_RESP, "list", json!({"session_id": &worker}))
+            .await
+            .unwrap();
+    assert!(a_holds.holds.is_empty());
+    assert_eq!(b_holds.holds.len(), 1);
+    assert_eq!((b_holds.holds[0].kind.as_str(), b_holds.holds[0].id.as_str()), ("child", worker.as_str()));
+    assert_eq!(w_holds.holds.len(), 1);
+    assert_eq!((w_holds.holds[0].kind.as_str(), w_holds.holds[0].id.as_str()), ("pr", "42"));
+}
+
+#[tokio::test]
+async fn e2e_rooms_operates_cleanly_without_responsibilities_plugin() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode, None).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead = start_session_id(&kernel, &room_id, "lead", &root_id, "")
+        .await
+        .unwrap();
+    let worker = start_session_id(&kernel, &room_id, "worker", &lead, "")
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_move_session",
+        json!({"room_id": &room_id, "session_id": &worker, "new_parent": &root_id}),
+    )
+    .await
+    .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({"room_id": &room_id, "session_id": &worker}),
+    )
+    .await
+    .unwrap();
+    let hook_req = Payload::json(&json!({"session_id": &lead, "turn_id": 1, "step": 0})).unwrap();
+    let res: Value = kernel
+        .emit(topics::AGENT_PRE_MODEL, hook_req)
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert!(res["append"][0]["content"].as_str().unwrap().contains("Contacts: you=lead"));
 }

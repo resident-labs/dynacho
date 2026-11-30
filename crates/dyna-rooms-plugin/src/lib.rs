@@ -7,6 +7,7 @@ mod manifest;
 mod models;
 mod native;
 mod ops;
+mod resp;
 mod store;
 mod tools;
 mod wake;
