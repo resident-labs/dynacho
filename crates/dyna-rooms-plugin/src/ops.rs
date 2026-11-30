@@ -456,14 +456,16 @@ fn build_close_ops(
     mut runtimes: BTreeMap<SessionId, store::Versioned<crate::models::SessionRuntime>>,
 ) -> Result<(Vec<nacho_contracts::storage::KvBatchOp>, usize, Vec<DroppedNotice>), HostError> {
     let tree = tree_v.value.tree();
+    for id in order {
+        if let Some(rec) = tree_v.value.sessions.get_mut(id) {
+            rec.state = SessionState::Closed;
+        }
+    }
     let endpoints = tree_v.value.endpoints();
     let mut dropped_total = 0usize;
     let mut notices = Vec::new();
     let mut ops = Vec::new();
     for id in order {
-        if let Some(rec) = tree_v.value.sessions.get_mut(id) {
-            rec.state = SessionState::Closed;
-        }
         if let Some(mut rt) = runtimes.remove(id) {
             let dropped = drop_undelivered(
                 &tree,
