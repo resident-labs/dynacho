@@ -14,6 +14,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | In review |
 | `dyna.runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, dual-target `wasm32-wasip2`/native (`crates/dyna-runtime-podman`); lives here while [OlaHulleberg/nacho#13](https://github.com/OlaHulleberg/nacho/pull/13) is a draft proposal upstream. | In review |
 | `dyna.images` | Shared per-host container image definitions, content-addressed tagging, and CAS-leased Podman builds across compute hosts. Pure `dyna-images-core` crate and dual-target `wasm32-wasip2`/native `dyna-images-plugin`. | In review |
+| `dyna.ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) across compute hosts with per-host HTTPS egress proxy, scale-set helper, and per-room image layers. | In review |
 | `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | Planned |
 | `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
 
