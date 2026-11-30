@@ -23,9 +23,9 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let mut children = vec![ui::header_row(active)];
     let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(&active.id)).await?;
     if let Some(head) = head {
-        let entries =
-            store::read_feed(host, &active.id, head.saturating_sub(FEED_TAIL), Some(FEED_TAIL as usize))
-                .await?;
+        let tail = head.saturating_sub(FEED_TAIL);
+        let mut entries = store::read_feed(host, &active.id, tail, Some(2 * FEED_TAIL as usize)).await?;
+        entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
         children.push(feed_tail(&entries, &sessions));
     }
     children.push(ui::render_session_tree(
