@@ -77,11 +77,72 @@ pub fn box_update_notice(held: &[Responsibility]) -> String {
     )
 }
 
+fn sanitize_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '"' | '<' | '>' => {}
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn is_tag_ignorable(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, '\u{200b}'..='\u{200d}' | '\u{feff}')
+}
+
+fn is_outside_tag_at(slice: &str) -> bool {
+    let mut chars = slice.chars().peekable();
+    if chars.next() != Some('<') {
+        return false;
+    }
+    while chars.peek().copied().is_some_and(is_tag_ignorable) {
+        chars.next();
+    }
+    if chars.peek() == Some(&'/') {
+        chars.next();
+    }
+    while chars.peek().copied().is_some_and(is_tag_ignorable) {
+        chars.next();
+    }
+    for expected in "outside".chars() {
+        let Some(actual) = chars.next() else {
+            return false;
+        };
+        if !actual.eq_ignore_ascii_case(&expected) {
+            return false;
+        }
+    }
+    true
+}
+
+fn neutralize_outside_tags(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (idx, ch) in text.char_indices() {
+        if ch == '<' && is_outside_tag_at(&text[idx..]) {
+            out.push('‹');
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
 pub fn wrap_outside(source: &str, author: &str, text: &str) -> String {
-    if author.is_empty() {
-        format!("<outside source=\"{source}\">\n{text}\n</outside>")
+    let src = sanitize_attr(source);
+    let src = if src.is_empty() {
+        "outside".to_owned()
     } else {
-        format!("<outside source=\"{source}\" author=\"{author}\">\n{text}\n</outside>")
+        src
+    };
+    let auth = sanitize_attr(author);
+    let body = neutralize_outside_tags(text);
+    if auth.is_empty() {
+        format!("<outside source=\"{src}\">\n{body}\n</outside>")
+    } else {
+        format!("<outside source=\"{src}\" author=\"{auth}\">\n{body}\n</outside>")
     }
 }
 
@@ -92,9 +153,9 @@ pub fn render_post(post: &PostCreated) -> String {
         } else {
             &src.room_name
         };
-        wrap_outside(&format!("room:{room_label}"), &src.session_name, &post.text)
+        wrap_outside(&format!("room {room_label}"), &src.session_name, &post.text)
     } else if !post.hook.is_empty() {
-        wrap_outside(&format!("subscription:{}", post.hook), "", &post.text)
+        wrap_outside(&format!("subscription {}", post.hook), "", &post.text)
     } else {
         post.text.clone()
     };

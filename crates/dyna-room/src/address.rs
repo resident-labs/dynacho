@@ -104,9 +104,11 @@ impl Tree {
                 }
             }
             AddressKind::Children => {
-                for (id, node) in &self.nodes {
-                    if id != from && node.parent.as_deref() == Some(from) {
-                        result.push(id.clone());
+                if self.nodes.contains_key(from) {
+                    for (id, node) in &self.nodes {
+                        if id != from && node.parent.as_deref() == Some(from) {
+                            result.push(id.clone());
+                        }
                     }
                 }
             }

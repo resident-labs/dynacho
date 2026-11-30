@@ -141,40 +141,46 @@ impl CheckinSession {
             }
             _ => {}
         }
+        match self.activity {
+            ActivityStatus::ServingWorkflow => {
+                return (Some(CheckinState::Idle), "", self.last_ms, false);
+            }
+            ActivityStatus::RunningTurn => {
+                return (
+                    Some(CheckinState::Blocked),
+                    "its turn has run a long time",
+                    self.last_ms,
+                    !stuck(self.last_ms),
+                );
+            }
+            ActivityStatus::PendingOrRetrying | ActivityStatus::BlockedOnQuestion => {
+                return (None, "", 0, true);
+            }
+            ActivityStatus::Idle | ActivityStatus::LastTurnFailed => {}
+        }
         if self.jobs > 0 {
             return (None, "", 0, true);
         }
-        match self.activity {
-            ActivityStatus::ServingWorkflow => (Some(CheckinState::Idle), "", self.last_ms, false),
-            ActivityStatus::RunningTurn => (
+        if let Some(waiting_ms) = self.waiting_op_ms {
+            return (
                 Some(CheckinState::Blocked),
-                "its turn has run a long time",
-                self.last_ms,
-                !stuck(self.last_ms),
-            ),
-            ActivityStatus::PendingOrRetrying | ActivityStatus::BlockedOnQuestion => {
-                (None, "", 0, true)
-            }
-            ActivityStatus::LastTurnFailed => (
+                "it waits on an operation",
+                waiting_ms,
+                false,
+            );
+        }
+        if self.activity == ActivityStatus::LastTurnFailed {
+            return (
                 Some(CheckinState::Blocked),
                 "its last turn failed",
                 self.last_ms,
                 false,
-            ),
-            ActivityStatus::Idle => {
-                if let Some(waiting_ms) = self.waiting_op_ms {
-                    (
-                        Some(CheckinState::Blocked),
-                        "it waits on an operation",
-                        waiting_ms,
-                        false,
-                    )
-                } else if self.box_state == BoxState::Stopped {
-                    (Some(CheckinState::Stopped), "", self.last_ms, false)
-                } else {
-                    (Some(CheckinState::Idle), "", self.last_ms, false)
-                }
-            }
+            );
+        }
+        if self.box_state == BoxState::Stopped {
+            (Some(CheckinState::Stopped), "", self.last_ms, false)
+        } else {
+            (Some(CheckinState::Idle), "", self.last_ms, false)
         }
     }
 }
@@ -348,46 +354,56 @@ pub fn plan_failures(
         {
             continue;
         }
-        let above = ancestors(s, &by_id);
-        if above.is_empty() {
-            continue;
-        }
-        let at = above
-            .iter()
-            .position(|p| p.can_read(now_ms))
-            .unwrap_or(above.len() - 1);
-        let to = above[at];
-        let plan_idx = *index.entry(to.id.as_str()).or_insert_with(|| {
-            let i = plans.len();
-            plans.push(FailurePlan {
-                to: to.id.clone(),
-                failures: Vec::new(),
-                told: HashMap::new(),
-            });
-            i
-        });
-        let parent = if at > 0 {
-            s.parent
-                .as_deref()
-                .and_then(|pid| by_id.get(pid))
-                .map(|p| p.name.clone())
-                .unwrap_or_default()
-        } else {
-            String::new()
-        };
-        plans[plan_idx].failures.push(SessionFailure {
-            session: s.id.clone(),
-            name: s.name.clone(),
-            parent,
-            box_state: (s.failure.current == Some(FailureKind::Box)).then_some(s.box_state),
-            cause: String::new(),
-            reason: s.failure.reason.clone(),
-        });
-        plans[plan_idx]
-            .told
-            .insert(s.id.clone(), s.report.told.max(at + 1));
+        record_failure_plan(s, &by_id, now_ms, &mut plans, &mut index);
     }
     (plans, settled)
+}
+
+fn record_failure_plan<'a>(
+    s: &'a CheckinSession,
+    by_id: &HashMap<&'a str, &'a CheckinSession>,
+    now_ms: i64,
+    plans: &mut Vec<FailurePlan>,
+    index: &mut HashMap<&'a str, usize>,
+) {
+    let above = ancestors(s, by_id);
+    if above.is_empty() {
+        return;
+    }
+    let at = above
+        .iter()
+        .position(|p| p.can_read(now_ms))
+        .unwrap_or(above.len() - 1);
+    let to = above[at];
+    let plan_idx = *index.entry(to.id.as_str()).or_insert_with(|| {
+        let i = plans.len();
+        plans.push(FailurePlan {
+            to: to.id.clone(),
+            failures: Vec::new(),
+            told: HashMap::new(),
+        });
+        i
+    });
+    let parent = if at > 0 {
+        s.parent
+            .as_deref()
+            .and_then(|pid| by_id.get(pid))
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    plans[plan_idx].failures.push(SessionFailure {
+        session: s.id.clone(),
+        name: s.name.clone(),
+        parent,
+        box_state: (s.failure.current == Some(FailureKind::Box)).then_some(s.box_state),
+        cause: String::new(),
+        reason: s.failure.reason.clone(),
+    });
+    plans[plan_idx]
+        .told
+        .insert(s.id.clone(), s.report.told.max(at + 1));
 }
 
 fn ancestors<'a>(

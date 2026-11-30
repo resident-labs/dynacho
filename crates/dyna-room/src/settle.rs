@@ -151,13 +151,23 @@ fn build_waiting_notice(waiting: bool, input: &SettleInput) -> Option<String> {
     if !waiting || !input.ended_posts.is_empty() {
         return None;
     }
-    let wait = input.current_wait.clone().or_else(|| {
-        input.child_at_work.as_ref().map(|c| SessionWaiting {
-            kind: WaitKind::Children,
-            count: c.count,
-            name: c.min_name.clone(),
+    let wait = input
+        .current_wait
+        .clone()
+        .or_else(|| {
+            (input.shell_jobs > 0).then(|| SessionWaiting {
+                kind: WaitKind::Jobs,
+                count: input.shell_jobs,
+                name: String::new(),
+            })
         })
-    })?;
+        .or_else(|| {
+            input.child_at_work.as_ref().map(|c| SessionWaiting {
+                kind: WaitKind::Children,
+                count: c.count,
+                name: c.min_name.clone(),
+            })
+        })?;
     Some(format!(
         "{}'s turn ended; it is waiting for {}.",
         input.session_name,

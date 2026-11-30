@@ -127,12 +127,21 @@ pub fn route_post(
     from: &Principal,
     deliveries: &mut [Delivery],
 ) -> Result<(), ChainError> {
-    for delivery in deliveries {
+    let mut planned = Vec::with_capacity(deliveries.len());
+    for delivery in deliveries.iter() {
         let Principal::Session { session: target } = &delivery.to else {
+            planned.push(None);
             continue;
         };
-        let routed = receiver(tree, endpoints, from, target)?;
-        if routed.to != *target {
+        planned.push(Some(receiver(tree, endpoints, from, target)?));
+    }
+    for (delivery, route) in deliveries.iter_mut().zip(planned) {
+        let Some(routed) = route else {
+            continue;
+        };
+        if let Principal::Session { session: target } = &delivery.to
+            && routed.to != *target
+        {
             delivery.meant_for = Some(target.clone());
             delivery.why = routed.why;
             delivery.to = Principal::session(routed.to);

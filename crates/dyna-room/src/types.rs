@@ -247,31 +247,23 @@ pub struct SessionWaiting {
 impl SessionWaiting {
     pub fn label(&self) -> String {
         match self.kind {
-            WaitKind::Owner => {
-                if self.count == 1 {
-                    "an answer from the owner".to_owned()
-                } else {
-                    format!("{} answers from the owner", self.count)
-                }
-            }
+            WaitKind::Owner => "the owner".to_owned(),
             WaitKind::Jobs => {
                 if self.count == 1 {
-                    "a background job".to_owned()
+                    "1 job".to_owned()
                 } else {
-                    format!("{} background jobs", self.count)
+                    format!("{} jobs", self.count)
                 }
             }
             WaitKind::Children => {
-                if self.count == 1 && !self.name.is_empty() {
-                    self.name.clone()
-                } else if self.count == 1 {
-                    "a child session".to_owned()
+                if self.count == 1 {
+                    format!("child {}", self.name)
                 } else {
-                    format!("{} child sessions", self.count)
+                    format!("{} children", self.count)
                 }
             }
             WaitKind::Workflow => {
-                if !self.name.is_empty() && self.count <= 1 {
+                if self.count == 1 {
                     format!("workflow {}", self.name)
                 } else {
                     format!("{} workflows", self.count)
