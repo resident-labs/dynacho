@@ -71,7 +71,7 @@ pub(crate) async fn dispatch<H: Host>(
 
 async fn configure<H: Host>(host: &H, cfg: SharedFsConfig) -> Result<Value, HostError> {
     validate_config(&cfg)?;
-    store::put_cas(host, NAMESPACE, CONFIG_KEY, &cfg).await?;
+    store::put(host, NAMESPACE, CONFIG_KEY, &cfg).await?;
     encode(&cfg)
 }
 
@@ -101,7 +101,7 @@ async fn assign<H: Host>(host: &H, req: AssignReq) -> Result<Value, HostError> {
     validate_non_empty("session_id", &req.session_id)?;
     validate_folder_id(&req.folder_id)?;
     let key = format!("{ASSIGN_PREFIX}{}", req.session_id);
-    store::put_cas(host, NAMESPACE, &key, &req.folder_id).await?;
+    store::put(host, NAMESPACE, &key, &req.folder_id).await?;
     encode(&AssignRes {
         session_id: req.session_id,
         folder_id: req.folder_id,
@@ -468,7 +468,7 @@ async fn load_config<H: Host>(host: &H) -> Result<SharedFsConfig, HostError> {
 
 async fn save_host_status<H: Host>(host: &H, state: &HostMountStatus) -> Result<(), HostError> {
     let key = format!("{HOST_PREFIX}{}", state.host_id);
-    store::put_cas(host, NAMESPACE, &key, state).await
+    store::put(host, NAMESPACE, &key, state).await
 }
 
 async fn record_host_failure<H: Host>(

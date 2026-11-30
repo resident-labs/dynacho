@@ -1,28 +1,12 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes, KvListReq, KvListRes,
-};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
 
-const MAX_CAS_ATTEMPTS: usize = 4;
-
 pub(crate) async fn get<H, T>(host: &H, namespace: &str, key: &str) -> Result<Option<T>, HostError>
-where
-    H: Host,
-    T: DeserializeOwned,
-{
-    let (value, _) = get_versioned(host, namespace, key).await?;
-    Ok(value)
-}
-
-pub(crate) async fn get_versioned<H, T>(
-    host: &H,
-    namespace: &str,
-    key: &str,
-) -> Result<(Option<T>, u64), HostError>
 where
     H: Host,
     T: DeserializeOwned,
@@ -32,17 +16,15 @@ where
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    let parsed = res
-        .value
+    res.value
         .map(|value| {
             serde_json::from_value(value)
                 .map_err(|error| HostError::new("decode", error.to_string()))
         })
-        .transpose()?;
-    Ok((parsed, res.version))
+        .transpose()
 }
 
-pub(crate) async fn put_cas<H, T>(
+pub(crate) async fn put<H, T>(
     host: &H,
     namespace: &str,
     key: &str,
@@ -52,26 +34,13 @@ where
     H: Host,
     T: Serialize,
 {
-    let encoded = encode(value)?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (_, version) = get_versioned::<H, serde_json::Value>(host, namespace, key).await?;
-        let req = KvBatchReq {
-            ops: vec![KvBatchOp::Put {
-                namespace: namespace.to_owned(),
-                key: key.to_owned(),
-                value: encoded.clone(),
-                expected_version: Some(version),
-            }],
-        };
-        let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
-        if res.applied {
-            return Ok(());
-        }
-    }
-    Err(HostError::new(
-        "cas_conflict",
-        format!("failed to persist {namespace}/{key} after {MAX_CAS_ATTEMPTS} attempts"),
-    ))
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
 }
 
 pub(crate) async fn list_prefix<H, T>(

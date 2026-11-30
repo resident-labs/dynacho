@@ -171,7 +171,7 @@ pub(crate) async fn apply_mount_config<H: Host>(
         )
     })?;
     api::validate_config(&parsed).map_err(kernel_error)?;
-    store::put_cas(host, NAMESPACE, CONFIG_KEY, &parsed)
+    store::put(host, NAMESPACE, CONFIG_KEY, &parsed)
         .await
         .map_err(kernel_error)
 }
