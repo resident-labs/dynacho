@@ -1,3 +1,4 @@
+use nacho_contracts::projects::ProjectInfo;
 use serde_json::{Value, json};
 
 use super::{FakeHost, bind_local_project, call, turn_input};
@@ -95,4 +96,22 @@ fn an_oversized_file_is_skipped_with_a_warning_and_the_push_still_counts() {
     assert!(!remote.contains_key("big.bin"));
     drop(remote);
     assert!(stored(&host, "sync_fp:s-big").is_some());
+}
+
+#[test]
+fn a_session_without_a_bound_project_pushes_nothing_even_when_a_default_exists() {
+    let host = FakeHost::default();
+    *host.default_project.lock().unwrap() = Some(ProjectInfo {
+        id: "proj-default".to_owned(),
+        name: "default".to_owned(),
+        root_path: "/tmp".to_owned(),
+        git_branch: None,
+        changed_count: 0,
+    });
+    host.local_files
+        .lock()
+        .unwrap()
+        .insert("secret.db".to_owned(), "x".to_owned());
+    call(&host, "run_turn", turn_input("s-unbound", None)).expect("turn");
+    assert!(host.remote_files.lock().unwrap().is_empty());
 }
