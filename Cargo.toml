@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/dyna-room",
+    "crates/dyna-rooms-plugin",
+    "crates/dyna-rooms-client",
 ]
 
 [workspace.package]
@@ -25,9 +27,12 @@ todo = "deny"
 dbg_macro = "deny"
 
 [workspace.dependencies]
+dyna-room = { path = "crates/dyna-room" }
+getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
 nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
 serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde_json = { version = "1.0" }
+sha2 = "0.10"
 thiserror = "2.0"
 tokio = { version = "1", features = ["full"] }
