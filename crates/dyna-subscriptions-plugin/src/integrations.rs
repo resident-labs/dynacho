@@ -12,7 +12,7 @@ use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{
     ID, LINK_SERVICE, ROOMS_SERVICE, SERVICE, TIMER_ID, TOPIC_FIRED, TOPIC_TICK,
 };
-use crate::models::{ListSessionsRes, RoomMetaRes};
+use crate::models::{ListSessionsRes, RoomMetaRes, SubscriptionRecord};
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
     err.code == "service_not_found"
@@ -129,4 +129,43 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
 
 pub(crate) async fn emit_fired<H: Host + ?Sized>(host: &H, payload: Value) {
     let _ = host.emit(TOPIC_FIRED, payload).await;
+}
+
+pub(crate) async fn call_deliver_event<H: Host + ?Sized>(
+    host: &H,
+    sub: &SubscriptionRecord,
+    room_id: &str,
+    event: Value,
+) {
+    let Some(svc) = sub.deliver_service.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let req = json!({
+        "subscription_id": sub.id,
+        "room_id": room_id,
+        "key": sub.key,
+        "event": event,
+        "latest": sub.latest,
+        "deliver_owner": sub.deliver_owner,
+    });
+    let _ = host.call(svc, "on_subscription_event", req).await;
+}
+
+pub(crate) async fn call_deliver_lifecycle<H: Host + ?Sized>(
+    host: &H,
+    sub: &SubscriptionRecord,
+    action: &str,
+) {
+    let Some(svc) = sub.deliver_service.as_deref().filter(|s| !s.is_empty()) else {
+        return;
+    };
+    let enabled = action != "remove" && sub.is_enabled();
+    let req = json!({
+        "subscription_id": sub.id,
+        "room_id": sub.room_id,
+        "action": action,
+        "enabled": enabled,
+        "deliver_owner": sub.deliver_owner,
+    });
+    let _ = host.call(svc, "on_subscription_lifecycle", req).await;
 }

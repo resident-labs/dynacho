@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState};
-use nacho_contracts::agent::{LoopPhase, PreModelMessage, PreModelPayload, RunTurnReq, TurnRes};
+use nacho_contracts::agent::{
+    LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes, LogAppendReq, LogAppendRes,
@@ -14,9 +16,12 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::link;
-use crate::manifest::{OPS_SERVICE, SERVICE};
+use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
-use crate::ops::{CreateRoomRes, ListSessionsRes, MoveSessionRes, PostRes, StartSessionRes};
+use crate::ops::{
+    CreateRoomRes, ListSessionsRes, MoveSessionRes, PostRes, SetSessionPausedRes, StartSessionRes,
+    SteerSessionRes,
+};
 use crate::store;
 use crate::wake;
 
@@ -29,7 +34,13 @@ struct FakeHost {
     resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
+    resume_reqs: Mutex<Vec<ResumeReq>>,
+    loop_steers: Mutex<Vec<Value>>,
     wakes: Mutex<Vec<(String, String)>>,
+    steers: Mutex<Vec<(String, String)>>,
+    events: Mutex<Vec<(String, Value)>>,
+    handler_calls: Mutex<Vec<(String, Value)>>,
+    handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
 }
 
@@ -61,6 +72,25 @@ impl FakeHost {
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
+            (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
+            (services::LOOP, "steer") => {
+                self.loop_steers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(input);
+                Ok(json!({ "queued": 1 }))
+            }
+            (svc, "deliver_post") => {
+                self.handler_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((svc.to_owned(), input));
+                self.handler_results
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .pop_front()
+                    .unwrap_or_else(|| Ok(json!({ "delivered": true })))
+            }
             (crate::resp::SERVICE, "list") => {
                 let sid = input["session_id"].as_str().unwrap_or_default();
                 let holds = self
@@ -164,6 +194,21 @@ impl FakeHost {
             .ok_or_else(|| HostError::new("no_turn", "no queued turn response"))??;
         encode(&res)
     }
+
+    fn resume_turn(&self, input: Value) -> Result<Value, HostError> {
+        let req: ResumeReq = decode(input)?;
+        self.resume_reqs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req);
+        let res = self
+            .turn_results
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .pop_front()
+            .ok_or_else(|| HostError::new("no_turn", "no queued turn response"))??;
+        encode(&res)
+    }
 }
 
 impl Host for FakeHost {
@@ -179,9 +224,13 @@ impl Host for FakeHost {
 
     fn emit<'a>(
         &'a self,
-        _topic: &'a str,
-        _data: Value,
+        topic: &'a str,
+        data: Value,
     ) -> HostFuture<'a, Result<(), HostError>> {
+        self.events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
     }
 
@@ -191,6 +240,14 @@ impl Host for FakeHost {
 
     fn spawn_wake(&self, room_id: String, session_id: String) -> bool {
         self.wakes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((room_id, session_id));
+        true
+    }
+
+    fn spawn_steer(&self, room_id: String, session_id: String) -> bool {
+        self.steers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((room_id, session_id));
@@ -292,6 +349,8 @@ async fn set_active_turn(host: &FakeHost, session_id: &str, turn_id: &str) {
         start_feed_seq: 0,
         post_ids: Vec::new(),
         ended_posts: Vec::new(),
+        parked: false,
+        steps_completed: 0,
     });
     let op = store::put_op(store::NS_SESS, store::sess_key(session_id), &rt.value, Some(rt.version))
         .unwrap();
@@ -893,7 +952,7 @@ async fn post_notice_allows_checkins_and_github_and_denies_others() {
             .unwrap_err();
         assert_eq!(err.code, "forbidden");
     }
-    for allowed in [Some("dyna.checkins"), Some("dyna.github")] {
+    for allowed in [Some("dyna.checkins"), Some("dyna.github"), Some("dyna.workflows")] {
         let res: PostRes = decode(
             link_call(&state, &host, allowed, "post_notice", payload.clone())
                 .await
@@ -901,5 +960,196 @@ async fn post_notice_allows_checkins_and_github_and_denies_others() {
         )
         .unwrap();
         assert!(res.seq >= 1);
+    }
+}
+
+#[tokio::test]
+async fn handler_service_deliver_post_and_never_wakes() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+
+    let started: StartSessionRes = decode(
+        link_call(
+            &state,
+            &host,
+            Some("dyna.workflows"),
+            "start_session",
+            json!({
+                "room_id": room_id,
+                "name": "wf-run",
+                "parent": &created.root_session.id,
+                "handler_service": "service.dyna_workflows",
+                "handler_owner": "spoofed.plugin",
+                "parent_only_messaging": true,
+                "brief": "should not wake"
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(started.session.handler_service.as_deref(), Some("service.dyna_workflows"));
+    assert_eq!(started.session.handler_owner.as_deref(), Some("dyna.workflows"));
+    assert!(host.wakes.lock().unwrap().is_empty());
+
+    host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": true })));
+    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hi", "mentions": ["@wf-run"]})).await.unwrap();
+    let rt1 = store::get_sess(&host, &started.session.id).await.unwrap();
+    assert_eq!(rt1.value.open_deliveries[0].state, DeliveryState::Read);
+    assert_eq!(host.handler_calls.lock().unwrap()[0].1["handler_owner"], "dyna.workflows");
+
+    host.handler_results.lock().unwrap().push_back(Ok(json!({ "delivered": false })));
+    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "idle", "mentions": ["@wf-run"]})).await.unwrap();
+    let rt2 = store::get_sess(&host, &started.session.id).await.unwrap();
+    assert_eq!(rt2.value.open_deliveries[1].state, DeliveryState::Pending);
+    assert!(host.wakes.lock().unwrap().is_empty());
+    wake::wake_session(&state, &host, room_id, &started.session.id).await.unwrap();
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn parent_only_messaging_and_isolated_context_behavior() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let sibling = start_child(&state, &host, room_id, "sib", &created.root_session.id).await;
+
+    let worker: StartSessionRes = decode(
+        link_call(
+            &state,
+            &host,
+            Some("dyna.workflows"),
+            "start_session",
+            json!({
+                "room_id": room_id,
+                "name": "worker",
+                "parent": &created.root_session.id,
+                "parent_only_messaging": true,
+                "isolated_context": true
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    host.add_resp_hold(&worker.session.id, "child", "h1", "sub");
+
+    let pre = wake::on_pre_model_local(
+        &state,
+        &host,
+        PreModelPayload {
+            session_id: worker.session.id.clone(),
+            turn_id: 1,
+            step: 0,
+            append: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(pre.append.is_empty());
+
+    let res = tool_call(&state, &host, &worker.session.id, "post", json!({"text": "yo", "mentions": [&sibling.session.name]})).await;
+    assert!(!res.ok);
+    let ok = tool_call(&state, &host, &worker.session.id, "post", json!({"text": "done", "mentions": [&created.root_session.name]})).await;
+    assert!(ok.ok);
+}
+
+#[tokio::test]
+async fn step_budget_pause_resume_steer_and_session_events() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let worker: StartSessionRes = decode(
+        link_call(
+            &state,
+            &host,
+            Some("dyna.workflows"),
+            "start_session",
+            json!({"room_id": room_id, "name": "worker", "parent": &created.root_session.id, "brief": "go", "step_budget": 1}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let sid = worker.session.id;
+
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: sid.clone(),
+        turn_id: 1,
+        step: 1,
+        phase: LoopPhase::PendingModel,
+        steps_executed: 1,
+    }));
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: sid.clone(),
+        turn_id: 1,
+        step: 2,
+        phase: LoopPhase::Completed { answer: "finished".to_owned() },
+        steps_executed: 1,
+    }));
+
+    wake::wake_session(&state, &host, room_id, &sid).await.unwrap();
+    assert_eq!(host.turn_reqs.lock().unwrap()[0].step_budget, Some(1));
+    assert_eq!(host.resume_reqs.lock().unwrap()[0].step_budget, Some(1));
+    let events = host.events.lock().unwrap().clone();
+    assert_eq!(events.iter().filter(|(t, _)| t == TOPIC_SESSION_STEP).count(), 2);
+    let settled = events.iter().find(|(t, _)| t == TOPIC_SESSION_TURN_SETTLED).unwrap();
+    assert_eq!(settled.1["outcome"], "completed");
+    assert_eq!(settled.1["final_text"], "finished");
+
+    set_active_turn(&host, &sid, "t_steer").await;
+    let steered: SteerSessionRes = decode(
+        link_call(&state, &host, Some("dyna.workflows"), "steer_session", json!({"room_id": room_id, "session_id": &sid, "text": "focus"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(steered.queued);
+    wake::steer_local_session(&state, &host, room_id, &sid).await.unwrap();
+    assert_eq!(host.loop_steers.lock().unwrap()[0]["prompt"], "focus");
+}
+
+#[tokio::test]
+async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let worker = start_child(&state, &host, room_id, "w", &created.root_session.id).await;
+    let sid = worker.session.id;
+
+    set_active_turn(&host, &sid, "t_park").await;
+    let mut rt = store::get_sess(&host, &sid).await.unwrap();
+    rt.value.active_turn.as_mut().unwrap().parked = true;
+    let op = store::put_op(store::NS_SESS, store::sess_key(&sid), &rt.value, Some(rt.version)).unwrap();
+    store::commit_batch(&host, vec![op]).await.unwrap();
+
+    let paused: SetSessionPausedRes = decode(
+        link_call(&state, &host, Some("dyna.workflows"), "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": true}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(paused.paused && !paused.resumed);
+    wake::wake_session(&state, &host, room_id, &sid).await.unwrap();
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
+
+    let unpaused: SetSessionPausedRes = decode(
+        link_call(&state, &host, Some("dyna.workflows"), "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": false}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!unpaused.paused && unpaused.resumed);
+
+    for method in ["start_session", "close_session", "steer_session", "set_session_paused"] {
+        for bad in [None, Some("dyna.goals"), Some("evil.plugin")] {
+            let err = link_call(&state, &host, bad, method, json!({})).await.unwrap_err();
+            assert_eq!(err.code, "forbidden");
+        }
     }
 }

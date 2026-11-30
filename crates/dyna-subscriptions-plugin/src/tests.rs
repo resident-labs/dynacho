@@ -30,6 +30,8 @@ struct MockHost {
     timers: Mutex<Vec<ScheduleTimerReq>>,
     cancelled_timers: Mutex<Vec<String>>,
     events: Mutex<Vec<(String, Value)>>,
+    deliver_events: Mutex<Vec<(String, Value)>>,
+    deliver_lifecycle: Mutex<Vec<(String, Value)>>,
 }
 
 impl MockHost {
@@ -197,6 +199,20 @@ impl Host for MockHost {
                 self.cancelled_timers.lock().unwrap().push(req.timer_id);
                 json!({ "cancelled": true })
             }),
+            (svc, "on_subscription_event") if !svc.starts_with("service.missing") => {
+                self.deliver_events
+                    .lock()
+                    .unwrap()
+                    .push((svc.to_owned(), input));
+                Ok(json!({ "ok": true }))
+            }
+            (svc, "on_subscription_lifecycle") if !svc.starts_with("service.missing") => {
+                self.deliver_lifecycle
+                    .lock()
+                    .unwrap()
+                    .push((svc.to_owned(), input));
+                Ok(json!({ "ok": true }))
+            }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         };
         Box::pin(async move { res })
@@ -684,4 +700,113 @@ fn caller_policy_enforces_exact_ids_and_fails_closed() {
     let parsed: AddRes = decode(added).unwrap();
     assert_eq!(parsed.subscription.room_id, "r1");
     assert_eq!(parsed.subscription.session_id, "lead");
+}
+
+#[test]
+fn deliver_service_validation_owner_stamping_and_event_dispatch() {
+    let host = MockHost::new(10_000);
+    setup_room(&host);
+
+    let both = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root", "deliver_service": "service.dyna_workflows"})).unwrap_err();
+    assert_eq!(both.code, "invalid_argument");
+
+    let neither = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"]})).unwrap_err();
+    assert_eq!(neither.code, "invalid_argument");
+
+    let wf_machine = call(&host, Some("dyna.workflows"), "add", json!({"scope": "machine", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"})).unwrap_err();
+    assert_eq!(wf_machine.code, "forbidden");
+
+    let wf_wake = call(&host, Some("dyna.workflows"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root"})).unwrap_err();
+    assert_eq!(wf_wake.code, "forbidden");
+
+    let link_deliver = call(&host, Some("dyna.link"), "link_subscription", json!({"room_id": "r1", "session_id": "root", "payload": {"action": "add", "scope": "room", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"}})).unwrap_err();
+    assert_eq!(link_deliver.code, "forbidden");
+
+    let added: AddRes = decode(
+        call(
+            &host,
+            Some("dyna.workflows"),
+            "add",
+            json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows", "deliver_owner": "spoofed", "key": "pr", "latest": true}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(added.subscription.deliver_service.as_deref(), Some("service.dyna_workflows"));
+    assert_eq!(added.subscription.deliver_owner, "dyna.workflows");
+
+    let _ = call(&host, Some("dyna.github"), "deliver_event", json!({"room_id": "r1", "event_type": "pr.opened", "summary": "PR #1", "payload": {"n": 1}})).unwrap();
+    let _ = call(&host, Some("dyna.workflows"), "fire", json!({"id": &added.subscription.id, "data": {"manual": true}})).unwrap();
+    assert!(host.notices().is_empty());
+
+    let evs = host.deliver_events.lock().unwrap().clone();
+    assert_eq!(evs.len(), 2);
+    assert_eq!(evs[0].0, "service.dyna_workflows");
+    assert_eq!(evs[0].1["deliver_owner"], "dyna.workflows");
+    assert_eq!(evs[0].1["key"], "pr");
+    assert_eq!(evs[0].1["latest"], true);
+    assert_eq!(evs[1].1["event"]["type"], "hook.fired");
+}
+
+#[test]
+fn deliver_service_lifecycle_due_fire_and_missing_service_degradation() {
+    let host = MockHost::new(10_000);
+    setup_room(&host);
+
+    let added: AddRes = decode(
+        call(
+            &host,
+            Some("dyna.workflows"),
+            "add",
+            json!({"scope": "room", "room_id": "r1", "every": "1m", "deliver_service": "service.dyna_workflows"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let id = &added.subscription.id;
+
+    host.set_now(75_000);
+    let tick: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    assert_eq!(tick.fired, 1);
+    assert_eq!(host.deliver_events.lock().unwrap()[0].1["event"]["type"], "hook.due");
+
+    let _ = call(&host, Some("dyna.workflows"), "set_enabled", json!({"id": id, "enabled": false})).unwrap();
+    let _ = call(&host, Some("dyna.workflows"), "update", json!({"id": id, "every": "2m"})).unwrap();
+    let _ = call(&host, Some("dyna.workflows"), "remove", json!({"id": id})).unwrap();
+
+    let lc = host.deliver_lifecycle.lock().unwrap().clone();
+    assert_eq!(lc.len(), 3);
+    assert_eq!((lc[0].1["action"].as_str(), lc[0].1["enabled"].as_bool()), (Some("set_enabled"), Some(false)));
+    assert_eq!(lc[1].1["action"], "update");
+    assert_eq!((lc[2].1["action"].as_str(), lc[2].1["enabled"].as_bool()), (Some("remove"), Some(false)));
+    assert_eq!(lc[2].1["deliver_owner"], "dyna.workflows");
+
+    let missing: AddRes = decode(
+        call(
+            &host,
+            Some("dyna.workflows"),
+            "add",
+            json!({"scope": "room", "room_id": "r1", "on": ["x"], "deliver_service": "service.missing_plugin"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(call(&host, Some("dyna.workflows"), "set_enabled", json!({"id": &missing.subscription.id, "enabled": false})).is_ok());
+    assert!(call(&host, Some("dyna.workflows"), "remove", json!({"id": &missing.subscription.id})).is_ok());
+}
+
+#[test]
+fn workflows_caller_policy_on_subscriptions() {
+    let host = MockHost::new(10_000);
+    setup_room(&host);
+
+    assert!(call(&host, Some("dyna.workflows"), "list", json!({"room_id": "r1"})).is_ok());
+    for denied in ["ingest_feed", "deliver_event", "tick", "link_subscription"] {
+        assert_eq!(
+            call(&host, Some("dyna.workflows"), denied, json!({}))
+                .unwrap_err()
+                .code,
+            "forbidden"
+        );
+    }
 }

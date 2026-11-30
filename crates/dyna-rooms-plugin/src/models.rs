@@ -33,6 +33,14 @@ pub(crate) struct RoomMeta {
     pub created_at_ms: i64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct SessionBehavior {
+    #[serde(default)]
+    pub parent_only_messaging: bool,
+    #[serde(default)]
+    pub isolated_context: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionRecord {
     pub id: SessionId,
@@ -54,11 +62,29 @@ pub(crate) struct SessionRecord {
     pub box_want: BoxWant,
     #[serde(default)]
     pub is_workflow: bool,
+    #[serde(flatten)]
+    pub behavior: SessionBehavior,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step_budget: Option<u32>,
     #[serde(default)]
     pub created_at_ms: i64,
 }
 
 impl SessionRecord {
+    pub(crate) fn is_parent_only(&self) -> bool {
+        self.behavior.parent_only_messaging || self.is_workflow
+    }
+
+    pub(crate) fn has_handler(&self) -> bool {
+        self.handler_service
+            .as_deref()
+            .is_some_and(|s| !s.is_empty())
+    }
+
     pub(crate) fn to_node(&self) -> Node {
         Node {
             id: self.id.clone(),
@@ -76,7 +102,7 @@ impl SessionRecord {
             box_state: self.box_state,
             pending_reason: self.pending_reason,
             box_want: self.box_want,
-            is_workflow: self.is_workflow,
+            is_workflow: self.is_parent_only(),
         }
     }
 }
@@ -123,6 +149,10 @@ pub(crate) struct ActiveTurn {
     pub post_ids: Vec<String>,
     #[serde(default)]
     pub ended_posts: Vec<String>,
+    #[serde(default)]
+    pub parked: bool,
+    #[serde(default)]
+    pub steps_completed: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -139,6 +169,10 @@ pub(crate) struct SessionRuntime {
     pub box_changed_ms: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_context: String,
+    #[serde(default)]
+    pub paused: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub queued_steers: Vec<SteerItem>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
