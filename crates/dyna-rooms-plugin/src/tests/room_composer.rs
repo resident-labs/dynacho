@@ -112,7 +112,7 @@ async fn the_composer_sits_below_the_scroll_area() {
     else {
         panic!("second child is not the scroll area");
     };
-    assert_eq!(id, "dyna.rooms.main-scroll");
+    assert_eq!(*id, format!("dyna.rooms.main-scroll.{}", created.room.id));
     assert!(
         !serde_json::to_string(scrolled)
             .unwrap()

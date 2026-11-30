@@ -10,7 +10,7 @@ use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
-const SCROLL_ID: &str = "dyna.rooms.main-scroll";
+const SCROLL_ID_PREFIX: &str = "dyna.rooms.main-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 const FEED_TAIL: u64 = 50;
 const FEED_TEXT_CHARS: usize = 300;
@@ -39,7 +39,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         children.extend(feed_rows(&entries, &sessions));
     }
     let scroll = UiNode::Scroll {
-        id: SCROLL_ID.to_owned(),
+        id: format!("{SCROLL_ID_PREFIX}{}", active.id),
         style: NodeStyle {
             axis: Axis::Vertical,
             gap: Some(6),
