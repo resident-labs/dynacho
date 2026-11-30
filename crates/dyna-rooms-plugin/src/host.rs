@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -21,12 +22,12 @@ impl HostError {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct Gate(tokio::sync::Mutex<()>);
+#[derive(Clone, Default)]
+pub(crate) struct Gate(Arc<tokio::sync::Mutex<()>>);
 
 impl Gate {
-    pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.0.lock().await
+    pub(crate) async fn hold_owned(&self) -> tokio::sync::OwnedMutexGuard<()> {
+        Arc::clone(&self.0).lock_owned().await
     }
 }
 

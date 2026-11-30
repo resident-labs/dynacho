@@ -23,14 +23,14 @@ use crate::manifest::{
     ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
     TOPIC_SESSION_TURN_SETTLED,
 };
-use crate::fold::{load_session, standing};
+use crate::fold::{Session, load_session, standing};
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
 use crate::resp::{self, RespHold};
 use crate::store::{
-    self, MAX_CAS_ATTEMPTS, NS_SESS, cas_exhausted, commit_batch, generate_id, get_meta,
-    get_room_ids, get_tree, is_cas_conflict, put_op, sess_key,
+    self, NS_INDEX, NS_SESS, generate_id, get_kv, get_meta, get_room_ids, get_tree,
+    put_kv, room_key, sess_key,
 };
 
 pub(crate) struct SettleRequest {
@@ -49,31 +49,18 @@ pub(crate) async fn steer_local_session<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rt_v = load_session(state, host, room_id, session_id).await?;
-        let Some(active) = rt_v.value.active_turn.clone() else {
-            return Ok(());
-        };
-        let items = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id, true).await?;
-        if items.is_empty() {
-            return Ok(());
-        }
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(session_id),
-            &rt_v.value,
-            Some(rt_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                deliver_local_steers(host, session_id, &items).await;
-                return Ok(());
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    let Some(active) = rt.value.active_turn.clone() else {
+        return Ok(());
+    };
+    let items = claim_pending_steers(host, room_id, &mut rt.value, &active.turn_id, true).await?;
+    if items.is_empty() {
+        return Ok(());
     }
-    Err(cas_exhausted("steer_local_session"))
+    rt.save(host).await?;
+    drop(rt);
+    deliver_local_steers(host, session_id, &items).await;
+    Ok(())
 }
 
 async fn deliver_local_steers<H: Host + ?Sized>(
@@ -364,19 +351,19 @@ async fn check_slice_stop<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<SliceStop, HostError> {
-    let Some(meta_v) = get_meta(host, room_id).await? else {
+    let Some(meta) = get_meta(host, room_id).await? else {
         return Ok(SliceStop::Closed);
     };
-    let Some(tree_v) = get_tree(host, room_id).await? else {
+    let Some(tree) = get_tree(host, room_id).await? else {
         return Ok(SliceStop::Closed);
     };
-    let Some(sess) = tree_v.value.sessions.get(session_id) else {
+    let Some(sess) = tree.sessions.get(session_id) else {
         return Ok(SliceStop::Closed);
     };
     if sess.state == SessionState::Closed {
         return Ok(SliceStop::Closed);
     }
-    if meta_v.value.paused || standing(host, session_id).await?.paused {
+    if meta.paused || standing(host, session_id).await?.paused {
         return Ok(SliceStop::Park);
     }
     Ok(SliceStop::Continue)
@@ -390,29 +377,16 @@ async fn park_active_turn<H: Host + ?Sized>(
     steps_completed: u32,
 ) -> Result<(), HostError> {
     let (room_id, session_id) = ids;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rt_v = load_session(state, host, room_id, session_id).await?;
-        let Some(active) = rt_v.value.active_turn.as_mut() else {
-            return Ok(());
-        };
-        if active.turn_id != turn_id {
-            return Ok(());
-        }
-        active.parked = true;
-        active.steps_completed = steps_completed;
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(session_id),
-            &rt_v.value,
-            Some(rt_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    let Some(active) = rt.value.active_turn.as_mut() else {
+        return Ok(());
+    };
+    if active.turn_id != turn_id {
+        return Ok(());
     }
-    Err(cas_exhausted("park_active_turn"))
+    active.parked = true;
+    active.steps_completed = steps_completed;
+    rt.save(host).await
 }
 
 async fn claim_turn<H: Host + ?Sized>(
@@ -422,59 +396,41 @@ async fn claim_turn<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<Option<WakeAction>, HostError> {
     let turn_id = generate_id("turn")?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_claim_turn(state, host, room_id, session_id, &turn_id).await {
-            Ok(claimed) => return Ok(claimed),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("claim_turn"))
-}
-
-async fn try_claim_turn<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    turn_id: &str,
-) -> Result<Option<WakeAction>, HostError> {
-    let Some(meta_v) = get_meta(host, room_id).await? else {
+    let Some(meta) = get_meta(host, room_id).await? else {
         return Ok(None);
     };
-    let Some(tree_v) = get_tree(host, room_id).await? else {
+    let Some(tree) = get_tree(host, room_id).await? else {
         return Ok(None);
     };
-    if meta_v.value.paused {
+    if meta.paused {
         return Ok(None);
     }
-    let Some(sess) = tree_v.value.sessions.get(session_id) else {
+    let Some(sess) = tree.sessions.get(session_id) else {
         return Ok(None);
     };
     if sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(None);
     }
     let step_budget = sess.step_budget.filter(|&n| n > 0);
-    let mut rt_v = load_session(state, host, room_id, session_id).await?;
-    if rt_v.value.paused {
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    if rt.value.paused {
         return Ok(None);
     }
-    if rt_v.value.active_turn.is_some() {
-        return try_unpark_turn(host, session_id, &mut rt_v, step_budget).await;
+    if rt.value.active_turn.is_some() {
+        return try_unpark_turn(host, &mut rt, step_budget).await;
     }
-    if !has_pending_wake(&rt_v.value) {
+    if !has_pending_wake(&rt.value) {
         return Ok(None);
     }
-    claim_fresh_turn(host, (room_id, session_id, turn_id), step_budget, &mut rt_v).await
+    claim_fresh_turn(host, (room_id, &turn_id), step_budget, &mut rt).await
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(
     host: &H,
-    session_id: &str,
-    rt_v: &mut store::Versioned<SessionRuntime>,
+    rt: &mut Session,
     step_budget: Option<u32>,
 ) -> Result<Option<WakeAction>, HostError> {
-    let Some(active) = rt_v.value.active_turn.as_mut() else {
+    let Some(active) = rt.value.active_turn.as_mut() else {
         return Ok(None);
     };
     if !active.parked {
@@ -482,13 +438,7 @@ async fn try_unpark_turn<H: Host + ?Sized>(
     }
     let resumed_id = active.turn_id.clone();
     active.parked = false;
-    let ops = vec![put_op(
-        NS_SESS,
-        sess_key(session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?];
-    commit_batch(host, ops).await?;
+    rt.save(host).await?;
     Ok(Some(WakeAction::Resume {
         turn_id: resumed_id,
         step_budget,
@@ -497,26 +447,20 @@ async fn try_unpark_turn<H: Host + ?Sized>(
 
 async fn claim_fresh_turn<H: Host + ?Sized>(
     host: &H,
-    ids: (&str, &str, &str),
+    ids: (&str, &str),
     step_budget: Option<u32>,
-    rt_v: &mut store::Versioned<SessionRuntime>,
+    rt: &mut Session,
 ) -> Result<Option<WakeAction>, HostError> {
-    let (room_id, session_id, turn_id) = ids;
-    let items = claim_pending_steers(host, room_id, &mut rt_v.value, turn_id, false).await?;
-    rt_v.value.active_turn = Some(ActiveTurn {
+    let (room_id, turn_id) = ids;
+    let items = claim_pending_steers(host, room_id, &mut rt.value, turn_id, false).await?;
+    rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
-        start_feed_seq: rt_v.value.watermark,
+        start_feed_seq: rt.value.watermark,
         parked: false,
         steps_completed: 0,
     });
-    let ops = vec![put_op(
-        NS_SESS,
-        sess_key(session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?];
-    commit_batch(host, ops).await?;
+    rt.save(host).await?;
     let prompt = items
         .into_iter()
         .map(|i| i.prompt)
@@ -560,28 +504,20 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     host: &H,
     req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_settle_active_turn(state, host, &req).await {
-            Ok(outcome) => {
-                if !outcome.paused {
-                    for target in outcome.targets.to_wake {
-                        let _ = host.spawn_wake(req.room_id.clone(), target);
-                    }
-                    for target in outcome.targets.to_steer {
-                        let _ = host.spawn_steer(req.room_id.clone(), target);
-                    }
-                }
-                if let Some(parent_id) = outcome.parent.as_deref() {
-                    let _ = resp::progress_child(host, parent_id, &req.session_id).await;
-                }
-                emit_turn_settled(host, &req).await;
-                return Ok(outcome.out);
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+    let outcome = commit_settle(state, host, &req).await?;
+    if !outcome.paused {
+        for target in outcome.targets.to_wake {
+            let _ = host.spawn_wake(req.room_id.clone(), target);
+        }
+        for target in outcome.targets.to_steer {
+            let _ = host.spawn_steer(req.room_id.clone(), target);
         }
     }
-    Err(cas_exhausted("settle_active_turn"))
+    if let Some(parent_id) = outcome.parent.as_deref() {
+        let _ = resp::progress_child(host, parent_id, &req.session_id).await;
+    }
+    emit_turn_settled(host, &req).await;
+    Ok(outcome.out)
 }
 
 struct SettleCommit {
@@ -591,25 +527,25 @@ struct SettleCommit {
     parent: Option<SessionId>,
 }
 
-async fn try_settle_active_turn<H: Host + ?Sized>(
+async fn commit_settle<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
 ) -> Result<SettleCommit, HostError> {
-    let meta_v = get_meta(host, &req.room_id)
+    let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
-    let tree_v = get_tree(host, &req.room_id)
+    let tree = get_tree(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
-    let mut rt_v = load_session(state, host, &req.room_id, &req.session_id).await?;
-    let active = rt_v.value.active_turn.take();
-    let meta = settle_meta(&tree_v.value, req);
+    let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
+    let active = rt.value.active_turn.take();
+    let settle_meta = settle_meta(&tree, req);
     let settle_in =
-        build_settle_input(host, &tree_v.value, &rt_v.value, active.as_ref(), &meta).await?;
-    let out = settle_turn(&mut rt_v.value.open_deliveries, &settle_in);
-    rt_v.value.replies_owed = out.next_owed.clone();
-    rt_v.value.last_activity_ms = host.now_ms();
+        build_settle_input(host, &tree, &rt.value, active.as_ref(), &settle_meta).await?;
+    let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
+    rt.value.replies_owed = out.next_owed.clone();
+    rt.value.last_activity_ms = host.now_ms();
     let reply_text = out
         .waiting_notice
         .clone()
@@ -623,25 +559,18 @@ async fn try_settle_active_turn<H: Host + ?Sized>(
         after_seq: active.as_ref().map_or(0, |a| a.start_feed_seq),
     };
     let mut targets = deliver_final_replies(host, &batch).await?;
-    let ops = vec![put_op(
-        NS_SESS,
-        sess_key(&req.session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?];
-    if !rt_v.value.paused && has_pending_wake(&rt_v.value) {
+    if !rt.value.paused && has_pending_wake(&rt.value) {
         targets.to_wake.push(req.session_id.clone());
     }
-    filter_handler_targets(&tree_v.value, &mut targets);
-    commit_batch(host, ops).await?;
-    let parent = tree_v
-        .value
+    filter_handler_targets(&tree, &mut targets);
+    rt.save(host).await?;
+    let parent = tree
         .sessions
         .get(&req.session_id)
         .and_then(|s| s.parent.clone());
     Ok(SettleCommit {
         out,
-        paused: meta_v.value.paused,
+        paused: meta.paused,
         targets,
         parent,
     })
@@ -905,23 +834,31 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
 ) -> Result<usize, HostError> {
-    let rooms = get_room_ids(host).await?.value;
+    if let Some(legacy) = get_kv::<H, Vec<String>>(host, NS_INDEX, "rooms").await? {
+        for id in legacy {
+            put_kv(host, NS_INDEX, &room_key(&id), &id).await?;
+        }
+    }
     let mut recovered_count = 0usize;
-    for room_id in rooms {
-        let Some(meta_v) = get_meta(host, &room_id).await? else {
+    for room_id in get_room_ids(host).await? {
+        let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
-        let Some(tree_v) = get_tree(host, &room_id).await? else {
+        let Some(tree) = get_tree(host, &room_id).await? else {
             continue;
         };
-        for sess in tree_v.value.sessions.values() {
-            if sess.state == SessionState::Closed || sess.has_handler() {
+        for sess in tree.sessions.values() {
+            if sess.state == SessionState::Closed {
+                clear_closed_runtime(state, host, &sess.id).await?;
+                continue;
+            }
+            if sess.has_handler() {
                 continue;
             }
             let rt = load_session(state, host, &room_id, &sess.id).await?.value;
             if let Some(active) = rt.active_turn {
                 if active.parked {
-                    if !meta_v.value.paused && !rt.paused {
+                    if !meta.paused && !rt.paused {
                         let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
                     }
                     continue;
@@ -929,12 +866,31 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
                 if recover_orphaned_turn(state, host, &room_id, &sess.id).await? {
                     recovered_count += 1;
                 }
-            } else if !meta_v.value.paused && !rt.paused && has_pending_wake(&rt) {
+            } else if !meta.paused && !rt.paused && has_pending_wake(&rt) {
                 let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
             }
         }
     }
     Ok(recovered_count)
+}
+
+async fn clear_closed_runtime<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let held = state.gate(&sess_key(session_id)).hold_owned().await;
+    let found = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
+    if let Some(mut rt) = found
+        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty())
+    {
+        rt.active_turn = None;
+        rt.open_deliveries.clear();
+        put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
+    }
+    drop(held);
+    state.drop_gate(&sess_key(session_id));
+    Ok(())
 }
 
 struct Orphan<'a> {
@@ -950,57 +906,49 @@ async fn recover_orphaned_turn<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<bool, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_recover_orphaned_turn(state, host, room_id, session_id).await {
-            Ok((recovered, should_wake)) => {
-                if should_wake {
-                    let _ = host.spawn_wake(room_id.to_owned(), session_id.to_owned());
-                }
-                return Ok(recovered);
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let (recovered, should_wake) = commit_recovery(state, host, room_id, session_id).await?;
+    if should_wake {
+        let _ = host.spawn_wake(room_id.to_owned(), session_id.to_owned());
     }
-    Err(cas_exhausted("recover_orphaned_turn"))
+    Ok(recovered)
 }
 
-async fn try_recover_orphaned_turn<H: Host + ?Sized>(
+async fn commit_recovery<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     room_id: &str,
     session_id: &str,
 ) -> Result<(bool, bool), HostError> {
-    let Some(meta_v) = get_meta(host, room_id).await? else {
+    let Some(meta) = get_meta(host, room_id).await? else {
         return Ok((false, false));
     };
-    let mut rt_v = load_session(state, host, room_id, session_id).await?;
-    if !rt_v.value.active_turn.as_ref().is_some_and(|a| !a.parked) {
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    if !rt.value.active_turn.as_ref().is_some_and(|a| !a.parked) {
         return Ok((false, false));
     }
-    let Some(active) = rt_v.value.active_turn.take() else {
+    let Some(active) = rt.value.active_turn.take() else {
         return Ok((false, false));
     };
     let orphan = Orphan {
         room_id,
         session_id,
-        room_paused: meta_v.value.paused,
+        room_paused: meta.paused,
         active: &active,
     };
     let (turn_posts, ended_posts) = load_turn_posts(host, room_id, session_id, Some(&active)).await?;
     if turn_posts.is_empty() {
-        recover_unposted_orphan(host, &mut rt_v, &orphan).await
+        recover_unposted_orphan(host, &mut rt, &orphan).await
     } else {
-        recover_posted_orphan(host, &mut rt_v, &orphan, (turn_posts, ended_posts)).await
+        recover_posted_orphan(host, &mut rt, &orphan, (turn_posts, ended_posts)).await
     }
 }
 
 async fn recover_unposted_orphan<H: Host + ?Sized>(
     host: &H,
-    rt_v: &mut store::Versioned<SessionRuntime>,
+    rt: &mut Session,
     orphan: &Orphan<'_>,
 ) -> Result<(bool, bool), HostError> {
-    for d in &mut rt_v.value.open_deliveries {
+    for d in &mut rt.value.open_deliveries {
         if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(orphan.active.turn_id.as_str()) {
             d.state = DeliveryState::Pending;
             d.turn = None;
@@ -1009,54 +957,42 @@ async fn recover_unposted_orphan<H: Host + ?Sized>(
         }
     }
     append_restart_notice(host, orphan).await?;
-    rt_v.value.last_activity_ms = host.now_ms();
-    let ops = vec![put_op(
-        NS_SESS,
-        sess_key(orphan.session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?];
-    commit_batch(host, ops).await?;
-    Ok((true, !orphan.room_paused && !rt_v.value.paused))
+    rt.value.last_activity_ms = host.now_ms();
+    rt.save(host).await?;
+    Ok((true, !orphan.room_paused && !rt.value.paused))
 }
 
 async fn recover_posted_orphan<H: Host + ?Sized>(
     host: &H,
-    rt_v: &mut store::Versioned<SessionRuntime>,
+    rt: &mut Session,
     orphan: &Orphan<'_>,
     posts: (Vec<PostEvent>, Vec<String>),
 ) -> Result<(bool, bool), HostError> {
     let (turn_posts, ended_posts) = posts;
     let mut turn_inputs = Vec::new();
-    for d in &mut rt_v.value.open_deliveries {
+    for d in &mut rt.value.open_deliveries {
         if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(orphan.active.turn_id.as_str()) {
             d.state = DeliveryState::Read;
             turn_inputs.push(d.clone());
         }
     }
     reconcile_posted_owed(
-        &mut rt_v.value.replies_owed,
+        &mut rt.value.replies_owed,
         &turn_inputs,
         &turn_posts,
         &ended_posts,
         orphan.session_id,
     );
-    let has_pending = has_pending_wake(&rt_v.value);
+    let has_pending = has_pending_wake(&rt.value);
     let holds = resp::list_holds(host, orphan.session_id).await?;
     let needs_notice = ended_posts.is_empty()
-        && (!rt_v.value.replies_owed.is_empty() || has_pending || !holds.is_empty());
+        && (!rt.value.replies_owed.is_empty() || has_pending || !holds.is_empty());
     if needs_notice {
         append_restart_notice(host, orphan).await?;
     }
-    rt_v.value.last_activity_ms = host.now_ms();
-    let ops = vec![put_op(
-        NS_SESS,
-        sess_key(orphan.session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?];
-    commit_batch(host, ops).await?;
-    let should_wake = !orphan.room_paused && !rt_v.value.paused && (needs_notice || has_pending);
+    rt.value.last_activity_ms = host.now_ms();
+    rt.save(host).await?;
+    let should_wake = !orphan.room_paused && !rt.value.paused && (needs_notice || has_pending);
     Ok((true, should_wake))
 }
 
@@ -1161,18 +1097,17 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
 ) -> Result<(), HostError> {
-    let rooms = get_room_ids(host).await?.value;
-    for room_id in rooms {
-        let Some(meta_v) = get_meta(host, &room_id).await? else {
+    for room_id in get_room_ids(host).await? {
+        let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
-        if meta_v.value.paused {
+        if meta.paused {
             continue;
         }
-        let Some(tree_v) = get_tree(host, &room_id).await? else {
+        let Some(tree) = get_tree(host, &room_id).await? else {
             continue;
         };
-        for sess in tree_v.value.sessions.values() {
+        for sess in tree.sessions.values() {
             if sess.state == SessionState::Closed || sess.has_handler() {
                 continue;
             }

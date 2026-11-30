@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
@@ -21,7 +21,7 @@ use crate::ui;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
-    gates: Mutex<HashMap<String, Arc<Gate>>>,
+    gates: Mutex<HashMap<String, Gate>>,
 }
 
 impl RoomsState {
@@ -32,9 +32,9 @@ impl RoomsState {
         }
     }
 
-    pub(crate) fn gate(&self, key: &str) -> Arc<Gate> {
+    pub(crate) fn gate(&self, key: &str) -> Gate {
         let mut gates = self.gates.lock().unwrap_or_else(|err| err.into_inner());
-        Arc::clone(gates.entry(key.to_owned()).or_default())
+        gates.entry(key.to_owned()).or_default().clone()
     }
 
     pub(crate) fn drop_gate(&self, key: &str) {
@@ -246,10 +246,10 @@ async fn verify_open_session<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
-    let Some(tree_v) = store::get_tree(host, room_id).await? else {
+    let Some(room_tree) = store::get_tree(host, room_id).await? else {
         return Err(HostError::new("unauthorized", "room not found"));
     };
-    let Some(sess) = tree_v.value.sessions.get(session_id) else {
+    let Some(sess) = room_tree.sessions.get(session_id) else {
         return Err(HostError::new("unauthorized", "session not found"));
     };
     if sess.state == SessionState::Closed {

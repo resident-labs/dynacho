@@ -9,7 +9,7 @@ use nacho_contracts::exec::CodeModeRunRes;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig, ToolCall, ToolDef};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvDeleteReq, KvEntry, KvGetReq, KvGetRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes,
     KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
 };
 use nacho_durable_loop::DurableLoopNativePlugin;
@@ -35,7 +35,6 @@ impl MemoryStoragePlugin {
             "kv_put" => self.kv_put(input),
             "kv_delete" => self.kv_delete(input),
             "kv_list" => self.kv_list(input),
-            "kv_batch" => self.kv_batch(input),
             "log_append" => self.log_append(input),
             "log_read" => self.log_read(input),
             other => Err(KernelError::plugin("unknown_method", other)),
@@ -85,30 +84,6 @@ impl MemoryStoragePlugin {
         Payload::json(&KvListRes { entries })
     }
 
-    pub fn kv_batch(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: KvBatchReq = input.parse_json()?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_batch_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return Payload::json(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        Payload::json(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
-    }
-
     pub fn log_append(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: LogAppendReq = input.parse_json()?;
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
@@ -143,49 +118,6 @@ impl MemoryStoragePlugin {
             entries.truncate(limit);
         }
         Payload::json(&LogReadRes { entries })
-    }
-}
-
-pub fn apply_batch_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
     }
 }
 
