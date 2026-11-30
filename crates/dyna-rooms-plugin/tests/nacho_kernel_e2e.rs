@@ -937,6 +937,10 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 0})).unwrap();
     let first: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
     assert!(first["append"][0]["content"].as_str().unwrap().contains("build"));
+    // The loop commits the hook's kv_ops; a raw emit does not, so apply them here.
+    let batch = json!({"ops": first["kv_ops"]});
+    let applied: KvBatchRes = call_json(&kernel, services::STORAGE, "kv_batch", batch).await.unwrap();
+    assert!(applied.applied);
     let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
     assert_eq!(second["append"].as_array().unwrap().len(), 0);
 }
