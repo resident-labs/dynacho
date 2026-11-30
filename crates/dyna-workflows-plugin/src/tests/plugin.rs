@@ -706,3 +706,18 @@ async fn reconcile_skips_an_undecodable_run_and_logs_its_key() {
     assert_eq!(runs.len(), 1);
     assert!(host.logs.lock().unwrap().iter().any(|m| m.contains("run:wf_bad")));
 }
+
+#[tokio::test]
+async fn stop_run_leaves_a_finished_run_as_it_ended() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    let mut run = running_run("wf_done", "ses_done", 1);
+    run.state = WorkflowState::Done;
+    store::create_run(&*host_dyn, &run, 0).await.unwrap();
+
+    engine.stop_run(&*host_dyn, "wf_done", true).await.unwrap();
+
+    let after = store::get_run(&*host_dyn, "wf_done").await.unwrap().unwrap();
+    assert_eq!(after.state, WorkflowState::Done);
+}

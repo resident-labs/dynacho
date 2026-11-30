@@ -344,6 +344,23 @@ async fn handle_link(
     }
 }
 
+async fn fail_started_run(
+    host: &dyn Host,
+    run: &dyna_workflows_core::WorkflowRunRecord,
+    session_id: &str,
+    err: &HostError,
+) {
+    let now = host.now_ms();
+    let _ = store::update_run(host, &run.id, |r| {
+        r.state = WorkflowState::Failed;
+        r.error = err.message.clone();
+        r.ended_at_ms = Some(now);
+        Ok(())
+    })
+    .await;
+    let _ = integrations::close_session(host, &run.room_id, session_id).await;
+}
+
 async fn handle_run(
     engine: &Arc<WorkflowEngine>,
     host: Arc<dyn Host>,
@@ -398,12 +415,22 @@ async fn handle_run(
             return Err(err);
         }
     };
-    let run = store::update_run(&*host, &run.id, |r| {
+    let attached = store::update_run(&*host, &run.id, |r| {
         r.session_id = session_id.clone();
         Ok(())
     })
-    .await?;
-    store::put_session_index(&*host, &session_id, &run.id).await?;
+    .await;
+    let run = match attached {
+        Ok(run) => run,
+        Err(err) => {
+            fail_started_run(&*host, &run, &session_id, &err).await;
+            return Err(err);
+        }
+    };
+    if let Err(err) = store::put_session_index(&*host, &session_id, &run.id).await {
+        fail_started_run(&*host, &run, &session_id, &err).await;
+        return Err(err);
+    }
     for step in copied_steps {
         store::put_step(&*host, &run.id, &step).await?;
     }

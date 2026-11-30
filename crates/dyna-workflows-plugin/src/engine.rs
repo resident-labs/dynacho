@@ -442,7 +442,12 @@ impl WorkflowEngine {
                 let _ = store::put_step(host, run_id, &step).await;
             }
         }
+        let mut stopped = false;
         let updated = store::update_run(host, run_id, |r| {
+            if r.state != WorkflowState::Running {
+                return Ok(());
+            }
+            stopped = true;
             r.state = WorkflowState::Stopped;
             r.ended_at_ms = Some(now);
             if !r.subscription_id.is_empty() {
@@ -451,6 +456,9 @@ impl WorkflowEngine {
             Ok(())
         })
         .await?;
+        if !stopped {
+            return Ok(());
+        }
         integrations::release_workflow(host, &updated.starter, &updated.id).await;
         if close_run_session {
             let _ = integrations::close_session(host, &updated.room_id, &updated.session_id).await;
