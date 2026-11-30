@@ -1039,6 +1039,33 @@ struct HandlerDelivery {
     seq: u64,
 }
 
+fn post_entry(
+    event_id: &str,
+    input: &PostInput,
+    mentions: Vec<Principal>,
+    deliveries: Vec<dyna_room::types::Delivery>,
+    created_at_ms: i64,
+) -> FeedEntry {
+    FeedEntry {
+        id: event_id.to_owned(),
+        seq: 0,
+        from: input.from.clone(),
+        surface: input.surface,
+        post: PostCreated {
+            text: input.req.text.clone(),
+            home: Conversation::Feed,
+            mentions,
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms,
+        deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
+        end_turn: input.req.end_turn,
+    }
+}
+
 pub(crate) async fn post_message<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -1064,24 +1091,7 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
-    let entry = FeedEntry {
-        id: event_id.clone(),
-        seq: 0,
-        from: input.from.clone(),
-        surface: input.surface,
-        post: PostCreated {
-            text: input.req.text.clone(),
-            home: Conversation::Feed,
-            mentions,
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
-        },
-        created_at_ms: host.now_ms(),
-        deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
-        end_turn: input.req.end_turn,
-    };
+    let entry = post_entry(&event_id, &input, mentions, deliveries, host.now_ms());
     let seq = store::append_post(host, &input.room_id, &entry).await?;
     let mut to_wake = Vec::new();
     let mut to_steer = Vec::new();
