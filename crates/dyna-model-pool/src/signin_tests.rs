@@ -56,7 +56,7 @@ fn state_in(card: &str) -> String {
 fn the_card_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
     let card = serde_json::to_string(&home_card::surface(&[], &Default::default(), 1_000)).unwrap();
     assert!(card.contains("Add Claude"));
-    assert!(card.contains("Add Codex"));
+    assert!(card.contains("Add ChatGPT"));
     assert!(card.contains("model_pool.signin_start"));
     assert!(!card.contains("dyna_pool_callback"));
 }
@@ -79,10 +79,16 @@ async fn pasting_the_code_adds_the_account_and_clears_the_sign_in() {
     act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
     let shown = card(&plugin).await;
     let state = state_in(&shown);
+    let field = shown
+        .split("dyna_pool_callback.")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|attempt| format!("dyna_pool_callback.{attempt}"))
+        .unwrap();
     let res = act(
         &plugin,
         "model_pool.signin_finish",
-        json!({ "fields": { "dyna_pool_callback": format!("code123#{state}") } }),
+        json!({ "fields": { field: format!("code123#{state}") } }),
     )
     .await;
     assert!(res.ok, "{res:?}");

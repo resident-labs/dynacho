@@ -12,6 +12,10 @@ pub(crate) const ACTION_FINISH: &str = "model_pool.signin_finish";
 pub(crate) const ACTION_CANCEL: &str = "model_pool.signin_cancel";
 const CALLBACK_FIELD: &str = "dyna_pool_callback";
 
+fn callback_field(attempt_id: &str) -> String {
+    format!("{CALLBACK_FIELD}.{attempt_id}")
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSignIn {
     pub attempt_id: String,
@@ -41,7 +45,7 @@ struct FinishPayload {
 fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "Claude",
-        Vendor::Codex => "Codex",
+        Vendor::Codex => "ChatGPT",
     }
 }
 
@@ -81,7 +85,7 @@ fn pending_nodes(pending: &PendingSignIn) -> Vec<UiNode> {
             gap: 6,
             children: vec![
                 UiNode::TextInput {
-                    field_id: CALLBACK_FIELD.to_owned(),
+                    field_id: callback_field(&pending.attempt_id),
                     placeholder: "Paste the address or code".to_owned(),
                     value: String::new(),
                     icon: None,
@@ -101,7 +105,7 @@ fn pending_nodes(pending: &PendingSignIn) -> Vec<UiNode> {
                     plugin_id: PLUGIN_ID.to_owned(),
                     action_id: ACTION_FINISH.to_owned(),
                     payload: json!({}),
-                    field_ids: vec![CALLBACK_FIELD.to_owned()],
+                    field_ids: vec![callback_field(&pending.attempt_id)],
                     disabled: false,
                 },
                 UiNode::ActionButton {
@@ -232,7 +236,7 @@ impl DynaModelPoolPlugin {
         let finish: FinishPayload = serde_json::from_value(payload).unwrap_or_default();
         let input = finish
             .text
-            .or_else(|| finish.fields.get(CALLBACK_FIELD).cloned())
+            .or_else(|| finish.fields.get(&callback_field(&pending.attempt_id)).cloned())
             .unwrap_or_default();
         if input.trim().is_empty() {
             return Ok(());
