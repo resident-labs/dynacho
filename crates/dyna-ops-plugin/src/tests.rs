@@ -627,7 +627,7 @@ fn question_list_ordering_and_withdrawn_filtering() {
     .unwrap();
     let _ = call(&host, Some("dyna.owner"), "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     let _ = call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "w", "meanwhile": "m"})).unwrap();
-    block_on(api::on_event(&host, TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
+    block_on(api::on_event(&host, &Gate::default(), TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
 
     let list: QuestionListRes = decode(
         call(&host, Some("dyna.context"), "question_list", json!({"room_id": "r1"})).unwrap(),
