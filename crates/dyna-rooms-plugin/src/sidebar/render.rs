@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use nacho_contracts::session::SessionMeta;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
     TextSize, UiNode, UiTone, WindowRegion,
@@ -8,34 +7,54 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use super::nodes::{self, Action};
-use super::stubs::StudioState;
 use crate::manifest::{ID, SERVICE};
+use crate::models::SessionRecord;
+use crate::ops::{RoomSummary, SessionSummary};
+use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 
 struct ThreadMeta<'a> {
-    studio: &'a StudioState,
+    room_id: &'a str,
+    selected_session_id: Option<&'a str>,
+    sessions: &'a [&'a SessionSummary],
     child_counts: &'a BTreeMap<String, usize>,
     running_ids: &'a BTreeSet<String>,
-    active_root_id: Option<&'a str>,
 }
 
 struct ThreadListInput<'a> {
-    studio: &'a StudioState,
-    sessions: &'a [SessionMeta],
-    running_ids: &'a BTreeSet<String>,
+    room_id: &'a str,
+    selected_session_id: Option<&'a str>,
+    sessions: &'a [&'a SessionSummary],
 }
 
-fn top_bar() -> UiNode {
+pub(crate) fn sidebar(
+    room: &RoomSummary,
+    selected_session_id: Option<&str>,
+    sessions: &[&SessionSummary],
+) -> UiNode {
+    let list_input = ThreadListInput {
+        room_id: &room.id,
+        selected_session_id,
+        sessions,
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            flex_grow: Some(1),
+            full_height: true,
+            ..NodeStyle::default()
+        },
+        vec![
+            top_bar(&room.name),
+            new_session_input(&room.id),
+            threads(&list_input),
+        ],
+    )
+}
+
+fn top_bar(room_name: &str) -> UiNode {
     let brand = nodes::row(
         8,
-        vec![
-            UiNode::WindowControls,
-            UiNode::Avatar {
-                asset: "nacho-logo".to_owned(),
-                size: Some(18),
-                rounded: Some(5),
-            },
-            nodes::label("Nacho", TextSize::Sm, UiTone::Default, true),
-        ],
+        vec![nodes::label(room_name, TextSize::Sm, UiTone::Default, true)],
     );
     let mut style = nodes::bar_style(46);
     style.padding_x = Some(12);
@@ -66,17 +85,14 @@ fn new_session_input(room_id: &str) -> UiNode {
     )
 }
 
-fn root_ancestor<'a>(session_id: &'a str, sessions: &'a [SessionMeta]) -> &'a str {
+fn root_ancestor<'a>(session_id: &'a str, sessions: &'a [&'a SessionSummary]) -> &'a str {
     let mut current = session_id;
     for _ in 0..8 {
-        let Some(meta) = sessions.iter().find(|item| item.id == current) else {
+        let Some(meta) = sessions.iter().find(|item| item.session.id == current) else {
             break;
         };
-        if !meta.is_subagent() {
-            return &meta.id;
-        }
-        let Some(parent) = meta.parent_session_id.as_deref() else {
-            break;
+        let Some(parent) = meta.session.parent.as_deref() else {
+            return &meta.session.id;
         };
         current = parent;
     }
@@ -84,16 +100,16 @@ fn root_ancestor<'a>(session_id: &'a str, sessions: &'a [SessionMeta]) -> &'a st
 }
 
 fn count_running_subagents(
-    sessions: &[SessionMeta],
+    sessions: &[&SessionSummary],
     running_ids: &BTreeSet<String>,
 ) -> BTreeMap<String, usize> {
     let mut counts = BTreeMap::new();
     for session in sessions {
-        if !session.is_subagent() || !running_ids.contains(&session.id) {
+        if session.session.parent.is_none() || !running_ids.contains(&session.session.id) {
             continue;
         }
-        let target = root_ancestor(&session.id, sessions);
-        if target != session.id {
+        let target = root_ancestor(&session.session.id, sessions);
+        if target != session.session.id {
             *counts.entry(target.to_owned()).or_insert(0) += 1;
         }
     }
@@ -101,7 +117,7 @@ fn count_running_subagents(
 }
 
 fn expand_running_to_roots(
-    sessions: &[SessionMeta],
+    sessions: &[&SessionSummary],
     running_ids: &BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut active = running_ids.clone();
@@ -113,34 +129,32 @@ fn expand_running_to_roots(
 }
 
 fn threads(input: &ThreadListInput<'_>) -> UiNode {
-    let matched: Vec<&SessionMeta> = input
+    let running_ids: BTreeSet<String> = input
         .sessions
         .iter()
-        .filter(|session| !session.is_subagent())
+        .filter(|summary| summary.busy)
+        .map(|summary| summary.session.id.clone())
         .collect();
-    let child_counts = count_running_subagents(input.sessions, input.running_ids);
-    let effective_running = expand_running_to_roots(input.sessions, input.running_ids);
-    let active_root = input
-        .studio
-        .selected_session_id
-        .as_deref()
-        .map(|id| root_ancestor(id, input.sessions));
+    let child_counts = count_running_subagents(input.sessions, &running_ids);
+    let effective_running = expand_running_to_roots(input.sessions, &running_ids);
     let meta = ThreadMeta {
-        studio: input.studio,
+        room_id: input.room_id,
+        selected_session_id: input.selected_session_id,
+        sessions: input.sessions,
         child_counts: &child_counts,
         running_ids: &effective_running,
-        active_root_id: active_root,
     };
-    let children = if matched.is_empty() {
+    let children = if input.sessions.is_empty() {
         empty_threads()
     } else {
-        matched
-            .into_iter()
-            .map(|session| thread_card(&meta, session))
+        input
+            .sessions
+            .iter()
+            .map(|summary| indented(summary.depth, thread_card(&meta, summary)))
             .collect()
     };
     UiNode::Scroll {
-        id: "sidebar-threads".to_owned(),
+        id: format!("dyna.rooms.sessions-scroll.{}", input.room_id),
         style: NodeStyle {
             axis: Axis::Vertical,
             flex_grow: Some(1),
@@ -156,6 +170,21 @@ fn threads(input: &ThreadListInput<'_>) -> UiNode {
     }
 }
 
+fn indented(depth: usize, card: UiNode) -> UiNode {
+    let indent = u16::try_from(depth).unwrap_or(u16::MAX).saturating_mul(12);
+    if indent == 0 {
+        return card;
+    }
+    let spacer = nodes::boxed(
+        NodeStyle {
+            width: Some(indent),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    );
+    nodes::row(0, vec![spacer, card])
+}
+
 fn empty_threads() -> Vec<UiNode> {
     vec![nodes::boxed(
         NodeStyle {
@@ -164,7 +193,7 @@ fn empty_threads() -> Vec<UiNode> {
             ..NodeStyle::default()
         },
         vec![nodes::label(
-            "No threads yet",
+            "No sessions yet",
             TextSize::Xs,
             UiTone::Muted,
             false,
@@ -172,14 +201,13 @@ fn empty_threads() -> Vec<UiNode> {
     )]
 }
 
-fn thread_card(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
-    let selected = meta.studio.active_view == "chat"
-        && (meta.studio.selected_session_id.as_deref() == Some(session.id.as_str())
-            || meta.active_root_id == Some(session.id.as_str()));
-    let group_id = format!("thread-row-{}", session.id);
-    let top_row = thread_card_top(meta, session, &group_id);
+fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
+    let session = &summary.session;
+    let selected = meta.selected_session_id == Some(session.id.as_str());
+    let group_id = format!("dyna.rooms.session-row.{}", session.id);
+    let top_row = thread_card_top(meta, summary, &group_id);
     let title = nodes::label(
-        truncate_label(&session.title, 32),
+        truncate_label(&session.name, 32),
         TextSize::Sm,
         UiTone::Default,
         selected,
@@ -187,30 +215,31 @@ fn thread_card(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
     let mut children = vec![top_row, title];
     children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
-        id: format!("thread-{}", session.id),
+        id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
             axis: Axis::Vertical,
             padding_x: Some(10),
             padding_y: Some(9),
             gap: Some(5),
             radius: Some(9),
+            flex_grow: Some(1),
             hover_group: Some(group_id),
             ..NodeStyle::default()
         },
         active: selected,
-        service: "service.ui.shell".to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: "select_session".to_owned(),
-        payload: json!({ "session_id": &session.id }),
+        service: UI_SERVICE.to_owned(),
+        plugin_id: UI_PLUGIN_ID.to_owned(),
+        action_id: "ui.select_session".to_owned(),
+        payload: json!({ "room_id": meta.room_id, "session_id": &session.id }),
         children,
         context_menu: thread_context_menu(session),
     }
 }
 
-fn thread_context_menu(session: &SessionMeta) -> Vec<DropdownItem> {
+fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     vec![DropdownItem {
         id: format!("ctx-copy-id-{}", session.id),
-        label: "Copy thread ID".to_owned(),
+        label: "Copy session ID".to_owned(),
         subtitle: Some(session.id.clone()),
         icon: Some("copy".to_owned()),
         badge: None,
@@ -228,8 +257,24 @@ fn thread_context_menu(session: &SessionMeta) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionMeta, group_id: &str) -> UiNode {
+fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, group_id: &str) -> UiNode {
+    let session = &summary.session;
     let running = meta.running_ids.contains(&session.id);
+    let state = session.parent.as_deref().map_or_else(
+        || "root".to_owned(),
+        |parent| {
+            meta.sessions
+                .iter()
+                .find(|item| item.session.id == parent)
+                .map_or_else(|| "session".to_owned(), |item| item.session.name.clone())
+        },
+    );
+    let left = nodes::label(
+        truncate_label(&state, 16),
+        TextSize::Xs,
+        UiTone::Muted,
+        false,
+    );
     let mut right_items = Vec::new();
     if running {
         right_items.push(UiNode::Spinner {
@@ -248,11 +293,11 @@ fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionMeta, group_id: &str)
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![UiNode::Spacer, nodes::row(5, right_items)],
+        vec![left, nodes::row(5, right_items)],
     )
 }
 
-fn copy_trigger(session: &SessionMeta, group_id: &str) -> UiNode {
+fn copy_trigger(session: &SessionRecord, group_id: &str) -> UiNode {
     let button = Action::new(
         &format!("thread-copy-{}", session.id),
         "client.clipboard",
@@ -273,7 +318,7 @@ fn copy_trigger(session: &SessionMeta, group_id: &str) -> UiNode {
     )
 }
 
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionMeta) -> Option<UiNode> {
+fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {
     let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
     if child_count == 0 {
         return None;

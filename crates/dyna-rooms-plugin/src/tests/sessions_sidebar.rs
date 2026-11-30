@@ -52,14 +52,22 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
     };
     assert_eq!(style.axis, Axis::Vertical);
     assert_eq!(children.len(), 3);
+    let bar = serde_json::to_string(&children[0]).unwrap();
+    assert!(bar.contains(&created.room.name));
+    let UiNode::Box {
+        children: input, ..
+    } = &children[1]
+    else {
+        panic!("second child is not the input box");
+    };
     let UiNode::TextInput {
         placeholder,
         submit_action,
         field_id,
         ..
-    } = &children[1]
+    } = &input[0]
     else {
-        panic!("second child is not the input");
+        panic!("second child does not hold the input");
     };
     assert_eq!(placeholder, "New session");
     assert_eq!(submit_action.as_deref(), Some("rooms.new_session"));
@@ -73,7 +81,10 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
     assert_eq!(cards.len(), 2);
     let rendered = serde_json::to_string(&cards).unwrap();
     assert_eq!(rendered.matches("ui.select_session").count(), 2);
-    assert!(rendered.contains("\"+1\""));
+    assert!(rendered.contains("\"root\""));
+    assert!(rendered.contains("\"Copy session ID\""));
+    assert!(rendered.contains("client.clipboard"));
+    assert!(!rendered.contains("\"+1\""));
     assert!(!rendered.contains("Working"));
 }
 

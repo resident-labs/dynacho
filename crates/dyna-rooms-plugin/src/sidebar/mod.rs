@@ -1,3 +1,2 @@
 mod nodes;
-mod render;
-mod stubs;
+pub(crate) mod render;

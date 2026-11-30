@@ -10,7 +10,6 @@ mod native;
 mod ops;
 mod pre_model;
 mod resp;
-#[allow(dead_code)]
 mod sidebar;
 mod store;
 mod tools;
