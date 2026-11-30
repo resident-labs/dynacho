@@ -166,7 +166,7 @@ async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostEr
 }
 
 async fn resolve_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
-    let current = store::get_selection(host).await?.value;
+    let current = store::get_selection(host).await?;
     if current.active_room_id.is_some() {
         return Ok(current);
     }

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use crate::store;
 
 #[derive(Default)]
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
 }
@@ -26,70 +26,23 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        for op in req.ops.iter() {
-            let KvBatchOp::Put {
-                namespace,
-                key,
-                expected_version: Some(exp),
-                ..
-            } = op
-            else {
-                continue;
-            };
-            let actual = guard
-                .get(&(namespace.clone(), key.clone()))
-                .map_or(0, |v| v.1);
-            if actual != *exp {
-                return encode(&KvBatchRes {
-                    applied: false,
-                    versions: Vec::new(),
-                    conflicts: vec![KvConflict {
-                        namespace: namespace.clone(),
-                        key: key.clone(),
-                        expected_version: *exp,
-                        actual_version: actual,
-                    }],
-                });
-            }
-        }
-        let mut versions = Vec::new();
-        for op in req.ops {
-            if let KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                ..
-            } = op
-            {
-                let next = guard
-                    .get(&(namespace.clone(), key.clone()))
-                    .map_or(0, |v| v.1)
-                    + 1;
-                guard.insert((namespace, key), (value, next));
-                versions.push(next);
-            }
-        }
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert((req.namespace, req.key), req.value);
+        Ok(json!({ "ok": true }))
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
             (ROOMS_SERVICE, "list_rooms") => {
                 Ok(json!({ "rooms": [{ "id": "r1" }, { "id": "r2" }] }))
             }
@@ -329,8 +282,6 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
     let first = selection(&host, "dyna.rooms");
     assert_eq!(first.active_room_id.as_deref(), Some("r1"));
     let stored = block_on(store::get_selection(&host)).unwrap();
-    assert_eq!(stored.value.active_room_id.as_deref(), Some("r1"));
-    assert_eq!(stored.version, 1);
+    assert_eq!(stored.active_room_id.as_deref(), Some("r1"));
     assert_eq!(selection(&host, "dyna.ops").active_room_id.as_deref(), Some("r1"));
-    assert_eq!(block_on(store::get_selection(&host)).unwrap().version, 1);
 }
