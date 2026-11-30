@@ -26,8 +26,8 @@ pub use manifest::{ID, SERVICE};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::{
     CLIENT_ID_LIMIT, DoneGoalReq, GOAL_DETAIL_LIMIT, GOAL_ITEM_TEXT_LIMIT, GOAL_JOURNAL_LIMIT,
-    GOAL_LIST_LIMIT, GOAL_TEXT_LIMIT, GoalItem, GoalItemState, GoalJournalEntry, GoalRecord,
-    GoalState, ItemGoalReq, ItemGoalRes, JournalGoalReq, JournalGoalRes, ListGoalsReq,
+    GOAL_LIST_LIMIT, GOAL_TEXT_LIMIT, GoalItem, GoalItemState, GoalJournalEntry, GoalOrigin,
+    GoalRecord, GoalState, ItemGoalReq, ItemGoalRes, JournalGoalReq, JournalGoalRes, ListGoalsReq,
     ListGoalsRes, SetGoalReq, SetGoalRes,
 };
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

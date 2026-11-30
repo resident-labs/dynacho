@@ -37,6 +37,12 @@ pub struct GoalItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GoalOrigin {
+    pub caller: String,
+    pub client_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GoalRecord {
     pub id: String,
     pub number: u64,
@@ -59,6 +65,8 @@ pub struct GoalRecord {
     pub updated_at_ms: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<GoalOrigin>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -79,11 +87,6 @@ pub struct GoalJournalEntry {
 pub(crate) struct GoalJournal {
     #[serde(default)]
     pub entries: Vec<GoalJournalEntry>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ReplayRecord {
-    pub goal_id: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

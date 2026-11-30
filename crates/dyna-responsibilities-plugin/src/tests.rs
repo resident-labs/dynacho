@@ -3,23 +3,26 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_TRANSFER, TOPIC_TRANSFERRED, VERSION,
 };
-use crate::models::{HoldRes, ListRes, ProgressRes, ReleaseRes, TransferRes, TransferredEvent};
+use crate::models::{
+    HoldRes, HolderOfRes, ListRes, ProgressRes, ReleaseRes, TransferRes, TransferredEvent,
+};
 
 type InterceptFn = Box<dyn Fn(&str, Value) -> Option<Value> + Send + Sync>;
 
 struct FakeHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     now: AtomicI64,
-    fail_batches: AtomicUsize,
-    intercept_calls: AtomicUsize,
+    put_budget: AtomicUsize,
     emitted: Mutex<Vec<(String, Value)>>,
     interceptor: Option<InterceptFn>,
 }
@@ -29,8 +32,7 @@ impl Default for FakeHost {
         Self {
             kv: Mutex::new(BTreeMap::new()),
             now: AtomicI64::new(1_700_000_000_000),
-            fail_batches: AtomicUsize::new(0),
-            intercept_calls: AtomicUsize::new(0),
+            put_budget: AtomicUsize::new(usize::MAX),
             emitted: Mutex::new(Vec::new()),
             interceptor: None,
         }
@@ -45,63 +47,41 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn consume_fail_batch(&self) -> bool {
-        let mut current = self.fail_batches.load(Ordering::SeqCst);
-        while let Some(next) = current.checked_sub(1) {
-            match self.fail_batches.compare_exchange(
-                current,
-                next,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            ) {
-                Ok(_) => return true,
-                Err(actual) => current = actual,
-            }
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        let left = self.put_budget.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(HostError::new("storage_down", "put refused"));
         }
-        false
-    }
-
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        if self.consume_fail_batch() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts: vec![KvConflict {
-                    namespace: "dyna_resp_sess".to_owned(),
-                    key: "injected".to_owned(),
-                    expected_version: 0,
-                    actual_version: 1,
-                }],
-            });
-        }
+        self.put_budget.store(left - 1, Ordering::SeqCst);
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let mut next = guard.clone();
-        let mut versions = Vec::with_capacity(req.ops.len());
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+        guard.insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        guard.remove(&(req.namespace, req.key));
+        Ok(Value::Null)
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvListReq = decode(input)?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = guard
+            .iter()
+            .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+            .map(|((_, key), value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        encode(&KvListRes { entries })
     }
 }
 
@@ -114,7 +94,9 @@ impl Host for FakeHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         let res = match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         };
         Box::pin(async move { res })
@@ -125,7 +107,6 @@ impl Host for FakeHost {
         topic: &'a str,
         data: Value,
     ) -> HostFuture<'a, Result<Option<Value>, HostError>> {
-        self.intercept_calls.fetch_add(1, Ordering::SeqCst);
         let res = match &self.interceptor {
             Some(hook) => hook(topic, data),
             None => Some(data),
@@ -150,56 +131,18 @@ impl Host for FakeHost {
     }
 }
 
-fn apply_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
-    }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
-    }
-}
-
 fn call_op(
     host: &FakeHost,
     caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, caller, SERVICE, method, input))
+    let meta = api::CallMeta {
+        caller,
+        service: SERVICE,
+        method,
+    };
+    block_on(api::dispatch(host, &Gate::default(), meta, input))
 }
 
 fn call_typed<T: serde::de::DeserializeOwned>(
@@ -375,34 +318,54 @@ fn transfer_veto_refuses_with_zero_mutation() {
 }
 
 #[test]
-fn cas_conflict_retries_cleanly_on_hold_and_transfer() {
+fn a_hold_is_unique_across_sessions_and_the_old_session_can_no_longer_release_it() {
     let host = FakeHost::default();
-    host.fail_batches.store(2, Ordering::SeqCst);
-    let created: HoldRes = decode(
-        call_op(
-            &host,
-            Some("dyna.goals"),
-            "hold",
-            json!({"session_id": "child", "kind": "goal", "id": "g1", "label": "retry"}),
-        )
-        .unwrap(),
+    let _: HoldRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "old", "kind": "goal", "id": "r:g1", "label": "a"}),
     )
     .unwrap();
-    assert_eq!(created.hold.id, "g1");
+    let held: HolderOfRes =
+        call_typed(&host, None, "holder_of", json!({"kind": "goal", "id": "r:g1"})).unwrap();
+    assert_eq!(held.hold.unwrap().session_id, "old");
 
-    host.fail_batches.store(2, Ordering::SeqCst);
-    let transferred: TransferRes = decode(
-        call_op(
-            &host,
-            Some("dyna.rooms"),
-            "transfer",
-            json!({"from_session_id": "child", "to_session_id": "parent"}),
-        )
-        .unwrap(),
+    let _: HoldRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "new", "kind": "goal", "id": "r:g1", "label": "a"}),
     )
     .unwrap();
-    assert_eq!(transferred.transferred.len(), 1);
-    assert_eq!(host.intercept_calls.load(Ordering::SeqCst), 3);
+    let stale: ReleaseRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "release",
+        json!({"session_id": "old", "kind": "goal", "id": "r:g1"}),
+    )
+    .unwrap();
+    assert!(!stale.released);
+    let old: ListRes = call_typed(&host, None, "list", json!({"session_id": "old"})).unwrap();
+    let new: ListRes = call_typed(&host, None, "list", json!({"session_id": "new"})).unwrap();
+    assert!(old.holds.is_empty());
+    assert_eq!(new.holds.len(), 1);
+    let missing: HolderOfRes =
+        call_typed(&host, None, "holder_of", json!({"kind": "goal", "id": "nope"})).unwrap();
+    assert!(missing.hold.is_none());
+}
+
+#[test]
+fn kind_with_a_colon_is_rejected() {
+    let host = FakeHost::default();
+    let err = call_op(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "s1", "kind": "a:b", "id": "g1"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_args");
 }
 
 #[test]
@@ -453,4 +416,49 @@ fn untrusted_none_caller_rejected_for_hold_release_progress() {
     )
     .unwrap();
     assert_eq!(moved.transferred.len(), 1);
+}
+
+#[test]
+fn undecodable_hold_record_is_skipped_by_list() {
+    let host = FakeHost::default();
+    let _: HoldRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "ok"}),
+    )
+    .unwrap();
+    let bad_key = ("dyna_resp_holds".to_owned(), "hold:goal:bad".to_owned());
+    host.kv.lock().unwrap().insert(bad_key, json!("garbage"));
+    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
+    assert_eq!(listed.holds.len(), 1);
+    assert_eq!(listed.holds[0].id, "g1");
+}
+
+#[test]
+fn transfer_that_fails_midway_still_emits_for_the_holds_already_moved() {
+    let host = FakeHost::default();
+    for id in ["g1", "g2"] {
+        let _: HoldRes = call_typed(
+            &host,
+            Some("dyna.goals"),
+            "hold",
+            json!({"session_id": "child", "kind": "goal", "id": id, "label": "x"}),
+        )
+        .unwrap();
+    }
+    host.put_budget.store(1, Ordering::SeqCst);
+    let err = call_op(
+        &host,
+        Some("dyna.rooms"),
+        "transfer",
+        json!({"from_session_id": "child", "to_session_id": "parent"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "storage_down");
+    let emitted = host.emitted.lock().unwrap();
+    assert_eq!(emitted.len(), 1);
+    let evt: TransferredEvent = decode(emitted[0].1.clone()).unwrap();
+    assert_eq!(evt.holds.len(), 1);
+    assert_eq!(evt.holds[0].id, "g1");
 }

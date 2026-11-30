@@ -4,17 +4,19 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 
 pub struct DynaResponsibilitiesNativePlugin {
     ctx: Mutex<Option<Context>>,
+    gate: Gate,
 }
 
 impl DynaResponsibilitiesNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            gate: Gate::default(),
         }
     }
 
@@ -89,6 +91,10 @@ impl Host for ContextHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
 }
 
 impl PluginInstance for DynaResponsibilitiesNativePlugin {
@@ -135,7 +141,12 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
                 input.parse_json()?
             };
             let host = ContextHost { ctx };
-            let out = api::dispatch(&host, caller, service, method, value)
+            let meta = api::CallMeta {
+                caller,
+                service,
+                method,
+            };
+            let out = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&out)

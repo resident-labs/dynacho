@@ -3,24 +3,21 @@ use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    self, HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
+    HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
     apply_transfer_goal, ended_goal_error, filter_and_sort_list, recent_journal,
     resolve_goal_index, validate_client_id, validate_non_empty,
 };
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    load_room_tree, register_link_allowlist, resp_hold, resp_progress, resp_release,
+    load_room_tree, register_link_allowlist, resp_hold, resp_holder, resp_progress, resp_release,
 };
 use crate::manifest::{SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED};
 use crate::models::{
-    DoneGoalReq, GOAL_DETAIL_LIMIT, GoalJournalEntry, GoalState, ItemGoalReq, ItemGoalRes,
-    JournalGoalReq, JournalGoalRes, LinkEnvelope, ListGoalsReq, ListGoalsRes, ReplayRecord,
+    DoneGoalReq, GOAL_DETAIL_LIMIT, GoalJournalEntry, GoalOrigin, GoalState, ItemGoalReq,
+    ItemGoalRes, JournalGoalReq, JournalGoalRes, LinkEnvelope, ListGoalsReq, ListGoalsRes,
     SetGoalReq, SetGoalRes, TransferredEvent, TransferredHold,
 };
-use crate::store::{
-    MAX_CAS_ATTEMPTS, NS_JOURNAL, NS_REPLAYS, NS_ROOM, cas_exhausted, commit_batch, get_journal,
-    get_replay, get_room_goals, is_cas_conflict, journal_key, put_op, replay_key, room_key,
-};
+use crate::store::{get_journal, get_room_goals, list_room_goals, put_journal, put_room_goals};
 
 pub(crate) struct CallMeta<'a> {
     pub caller: Option<&'a str>,
@@ -54,6 +51,7 @@ fn require_room_id(room_id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
@@ -67,15 +65,15 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         .check(meta.caller, meta.method)
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
-        "set" => encode(&handle_set(host, decode(input)?).await?),
-        "item" => encode(&handle_item(host, decode(input)?).await?),
+        "set" => encode(&handle_set(host, gate, decode(input)?).await?),
+        "item" => encode(&handle_item(host, gate, decode(input)?).await?),
         "done" => {
-            handle_done(host, decode(input)?).await?;
+            handle_done(host, gate, decode(input)?).await?;
             Ok(json!({}))
         }
-        "journal" => encode(&handle_journal(host, decode(input)?).await?),
+        "journal" => encode(&handle_journal(host, gate, decode(input)?).await?),
         "list" => encode(&handle_list(host, decode(input)?).await?),
-        "link_goal" => handle_link_goal(host, decode(input)?).await,
+        "link_goal" => handle_link_goal(host, gate, decode(input)?).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -85,6 +83,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 
 async fn handle_link_goal<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     env: LinkEnvelope,
 ) -> Result<Value, HostError> {
     let mut obj = match env.payload {
@@ -104,13 +103,13 @@ async fn handle_link_goal<H: Host + ?Sized>(
     obj.insert("actor_session".to_owned(), Value::String(env.session_id));
     let stamped = Value::Object(obj);
     match action.as_str() {
-        "set" => encode(&handle_set(host, decode(stamped)?).await?),
-        "item" => encode(&handle_item(host, decode(stamped)?).await?),
+        "set" => encode(&handle_set(host, gate, decode(stamped)?).await?),
+        "item" => encode(&handle_item(host, gate, decode(stamped)?).await?),
         "done" => {
-            handle_done(host, decode(stamped)?).await?;
+            handle_done(host, gate, decode(stamped)?).await?;
             Ok(json!({}))
         }
-        "journal" => encode(&handle_journal(host, decode(stamped)?).await?),
+        "journal" => encode(&handle_journal(host, gate, decode(stamped)?).await?),
         "list" => encode(&handle_list(host, decode(stamped)?).await?),
         other => Err(HostError::new(
             "unknown_method",
@@ -121,63 +120,48 @@ async fn handle_link_goal<H: Host + ?Sized>(
 
 async fn handle_set<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: SetGoalReq,
 ) -> Result<SetGoalRes, HostError> {
     require_room_id(&req.room_id)?;
     let client_id = validate_client_id(req.client_id.as_deref())?;
     let actor = actor_principal(req.actor_session.as_deref());
     let is_create = req.goal.as_deref().is_none_or(|s| s.trim().is_empty());
-    let replay_caller = actor.session_id().unwrap_or("owner");
+    let origin = client_id.filter(|_| is_create).map(|client_id| GoalOrigin {
+        caller: actor.session_id().unwrap_or("owner").to_owned(),
+        client_id,
+    });
     let tree = load_room_tree(host, &req.room_id).await?;
-
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_v = get_room_goals(host, &req.room_id).await?;
-        if is_create
-            && let Some(ref cid) = client_id
-            && let Some(replay) = get_replay(host, &req.room_id, replay_caller, cid).await?
-            && let Some(existing) = room_v
-                .value
-                .goals
-                .iter()
-                .find(|g| g.id == replay.value.goal_id)
-        {
-            return Ok(SetGoalRes {
-                goal: existing.clone(),
-            });
-        }
-        let ctx = OpCtx {
-            tree: tree.as_ref(),
-            actor: &actor,
-            now_ms: host.now_ms(),
-        };
-        let outcome = apply_set(&mut room_v.value, &req, &ctx)?;
-        let mut ops = vec![put_op(
-            NS_ROOM,
-            room_key(&req.room_id),
-            &room_v.value,
-            Some(room_v.version),
-        )?];
-        if is_create && let Some(ref cid) = client_id {
-            let rec = ReplayRecord {
-                goal_id: outcome.goal.id.clone(),
+    let (goal, hold_action) = {
+        let _hold = gate.hold().await;
+        let mut room = get_room_goals(host, &req.room_id).await?;
+        let hit = origin
+            .as_ref()
+            .and_then(|o| room.goals.iter().find(|g| g.origin.as_ref() == Some(o)))
+            .cloned();
+        if let Some(existing) = hit {
+            let heal = match existing.session.as_deref() {
+                Some(session) if existing.state == GoalState::Active => HoldAction::Hold {
+                    session: session.to_owned(),
+                    goal_id: existing.id.clone(),
+                    label: existing.text.clone(),
+                },
+                _ => HoldAction::None,
             };
-            ops.push(put_op(
-                NS_REPLAYS,
-                replay_key(&req.room_id, replay_caller, cid),
-                &rec,
-                Some(0),
-            )?);
+            (existing, heal)
+        } else {
+            let ctx = OpCtx {
+                tree: tree.as_ref(),
+                actor: &actor,
+                now_ms: host.now_ms(),
+            };
+            let outcome = apply_set(&mut room, &req, &ctx, origin)?;
+            put_room_goals(host, &req.room_id, &room).await?;
+            (outcome.goal, outcome.hold_action)
         }
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                apply_hold_action(host, &req.room_id, outcome.hold_action).await?;
-                return Ok(SetGoalRes { goal: outcome.goal });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("set"))
+    };
+    apply_hold_action(host, &req.room_id, hold_action).await?;
+    Ok(SetGoalRes { goal })
 }
 
 async fn apply_hold_action<H: Host + ?Sized>(
@@ -211,73 +195,59 @@ async fn apply_hold_action<H: Host + ?Sized>(
 
 async fn handle_item<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: ItemGoalReq,
 ) -> Result<ItemGoalRes, HostError> {
     require_room_id(&req.room_id)?;
     let actor = actor_principal(req.actor_session.as_deref());
     let tree = load_room_tree(host, &req.room_id).await?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_v = get_room_goals(host, &req.room_id).await?;
+    let (item, progress) = {
+        let _hold = gate.hold().await;
+        let mut room = get_room_goals(host, &req.room_id).await?;
         let ctx = OpCtx {
             tree: tree.as_ref(),
             actor: &actor,
             now_ms: host.now_ms(),
         };
-        let (item, progress) = apply_item(&mut room_v.value, &req, &ctx)?;
-        let op = put_op(
-            NS_ROOM,
-            room_key(&req.room_id),
-            &room_v.value,
-            Some(room_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => {
-                if let Some((session, goal_id)) = progress {
-                    resp_progress(host, &session, &req.room_id, &goal_id, None).await?;
-                }
-                return Ok(ItemGoalRes { item });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+        let applied = apply_item(&mut room, &req, &ctx)?;
+        put_room_goals(host, &req.room_id, &room).await?;
+        applied
+    };
+    if let Some((session, goal_id)) = progress {
+        resp_progress(host, &session, &req.room_id, &goal_id, None).await?;
     }
-    Err(cas_exhausted("item"))
+    Ok(ItemGoalRes { item })
 }
 
-async fn handle_done<H: Host + ?Sized>(host: &H, req: DoneGoalReq) -> Result<(), HostError> {
+async fn handle_done<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: DoneGoalReq,
+) -> Result<(), HostError> {
     require_room_id(&req.room_id)?;
     let actor = actor_principal(req.actor_session.as_deref());
     let tree = load_room_tree(host, &req.room_id).await?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_v = get_room_goals(host, &req.room_id).await?;
+    let release = {
+        let _hold = gate.hold().await;
+        let mut room = get_room_goals(host, &req.room_id).await?;
         let ctx = OpCtx {
             tree: tree.as_ref(),
             actor: &actor,
             now_ms: host.now_ms(),
         };
-        let release = apply_done(&mut room_v.value, &req, &ctx)?;
-        let op = put_op(
-            NS_ROOM,
-            room_key(&req.room_id),
-            &room_v.value,
-            Some(room_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => {
-                if let Some((session, goal_id)) = release {
-                    resp_release(host, &session, &req.room_id, &goal_id).await?;
-                }
-                return Ok(());
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+        let release = apply_done(&mut room, &req, &ctx)?;
+        put_room_goals(host, &req.room_id, &room).await?;
+        release
+    };
+    if let Some((session, goal_id)) = release {
+        resp_release(host, &session, &req.room_id, &goal_id).await?;
     }
-    Err(cas_exhausted("done"))
+    Ok(())
 }
 
 async fn handle_journal<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: JournalGoalReq,
 ) -> Result<JournalGoalRes, HostError> {
     require_room_id(&req.room_id)?;
@@ -288,72 +258,55 @@ async fn handle_journal<H: Host + ?Sized>(
         .map(str::trim)
         .filter(|s| !s.is_empty());
     let Some(raw_text) = write_text else {
-        let room_v = get_room_goals(host, &req.room_id).await?;
-        let idx = resolve_goal_index(&room_v.value.goals, req.goal.as_deref(), &actor)?;
-        let goal_id = &room_v.value.goals[idx].id;
-        let journal_v = get_journal(host, &req.room_id, goal_id).await?;
-        return Ok(recent_journal(&journal_v.value.entries));
+        let room = get_room_goals(host, &req.room_id).await?;
+        let idx = resolve_goal_index(&room.goals, req.goal.as_deref(), &actor)?;
+        let journal = get_journal(host, &req.room_id, &room.goals[idx].id).await?;
+        return Ok(recent_journal(&journal.entries));
     };
     let text = validate_non_empty(Some(raw_text), GOAL_DETAIL_LIMIT, "text")?;
     let tree = load_room_tree(host, &req.room_id).await?;
-    append_journal_entry(host, &req, &actor, tree.as_ref(), &text).await
+    let ctx = OpCtx {
+        tree: tree.as_ref(),
+        actor: &actor,
+        now_ms: host.now_ms(),
+    };
+    append_journal_entry(host, gate, &req, &ctx, &text).await
 }
 
 async fn append_journal_entry<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: &JournalGoalReq,
-    actor: &Principal,
-    tree: Option<&domain::RoomTreeSnapshot>,
+    ctx: &OpCtx<'_>,
     text: &str,
 ) -> Result<JournalGoalRes, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_v = get_room_goals(host, &req.room_id).await?;
-        let idx = resolve_goal_index(&room_v.value.goals, req.goal.as_deref(), actor)?;
-        if room_v.value.goals[idx].state != GoalState::Active {
-            return Err(ended_goal_error(
-                &room_v.value.goals,
-                &room_v.value.goals[idx],
-                actor,
-            ));
+    let (holder, goal_id, journal) = {
+        let _hold = gate.hold().await;
+        let mut room = get_room_goals(host, &req.room_id).await?;
+        let idx = resolve_goal_index(&room.goals, req.goal.as_deref(), ctx.actor)?;
+        if room.goals[idx].state != GoalState::Active {
+            return Err(ended_goal_error(&room.goals, &room.goals[idx], ctx.actor));
         }
-        if let Some(t) = tree {
-            t.check_tend(actor, room_v.value.goals[idx].session.as_deref())?;
+        if let Some(t) = ctx.tree {
+            t.check_tend(ctx.actor, room.goals[idx].session.as_deref())?;
         }
-        let goal_id = room_v.value.goals[idx].id.clone();
-        let holder = room_v.value.goals[idx].session.clone();
-        let mut journal_v = get_journal(host, &req.room_id, &goal_id).await?;
-        let now = host.now_ms();
-        journal_v.value.entries.push(GoalJournalEntry {
+        let goal_id = room.goals[idx].id.clone();
+        let holder = room.goals[idx].session.clone();
+        let mut journal = get_journal(host, &req.room_id, &goal_id).await?;
+        let now = ctx.now_ms;
+        journal.entries.push(GoalJournalEntry {
             text: text.to_owned(),
             created_at_ms: now,
         });
-        room_v.value.goals[idx].updated_at_ms = now;
-        let ops = vec![
-            put_op(
-                NS_ROOM,
-                room_key(&req.room_id),
-                &room_v.value,
-                Some(room_v.version),
-            )?,
-            put_op(
-                NS_JOURNAL,
-                journal_key(&req.room_id, &goal_id),
-                &journal_v.value,
-                Some(journal_v.version),
-            )?,
-        ];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                if let Some(session) = holder {
-                    resp_progress(host, &session, &req.room_id, &goal_id, None).await?;
-                }
-                return Ok(recent_journal(&journal_v.value.entries));
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+        put_journal(host, &req.room_id, &goal_id, &journal).await?;
+        room.goals[idx].updated_at_ms = now;
+        put_room_goals(host, &req.room_id, &room).await?;
+        (holder, goal_id, journal)
+    };
+    if let Some(session) = holder {
+        resp_progress(host, &session, &req.room_id, &goal_id, None).await?;
     }
-    Err(cas_exhausted("journal"))
+    Ok(recent_journal(&journal.entries))
 }
 
 async fn handle_list<H: Host + ?Sized>(
@@ -361,19 +314,88 @@ async fn handle_list<H: Host + ?Sized>(
     req: ListGoalsReq,
 ) -> Result<ListGoalsRes, HostError> {
     require_room_id(&req.room_id)?;
-    let room_v = get_room_goals(host, &req.room_id).await?;
+    let room = get_room_goals(host, &req.room_id).await?;
     let tree = load_room_tree(host, &req.room_id).await?;
     let root_id = tree.as_ref().and_then(|t| t.tree.root());
-    let goals = filter_and_sort_list(&room_v.value.goals, req.session.as_deref(), root_id, req.all);
+    let goals = filter_and_sort_list(&room.goals, req.session.as_deref(), root_id, req.all);
     Ok(ListGoalsRes { goals })
 }
 
-pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str, data: Value) {
+pub(crate) async fn restore_missing_holds<H: Host + ?Sized>(host: &H, gate: &Gate) {
+    let Ok(rooms) = list_room_goals(host).await else {
+        return;
+    };
+    for (room_id, room) in rooms {
+        for goal in &room.goals {
+            let Some(session) = goal.session.as_deref() else {
+                continue;
+            };
+            if goal.state != GoalState::Active {
+                continue;
+            }
+            match resp_holder(host, &room_id, &goal.id).await {
+                Ok(None) => {
+                    let _ = resp_hold(host, session, &room_id, &goal.id, &goal.text).await;
+                }
+                Ok(Some(holder)) if holder != session => {
+                    let adoption = Adoption {
+                        room_id: &room_id,
+                        goal_id: &goal.id,
+                        stale_session: session,
+                        holder: &holder,
+                    };
+                    let _ = adopt_holder(host, gate, &adoption).await;
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Adoption<'a> {
+    room_id: &'a str,
+    goal_id: &'a str,
+    stale_session: &'a str,
+    holder: &'a str,
+}
+
+async fn adopt_holder<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    adoption: &Adoption<'_>,
+) -> Result<(), HostError> {
+    let Adoption {
+        room_id,
+        goal_id,
+        stale_session,
+        holder,
+    } = *adoption;
+    let _hold = gate.hold().await;
+    let mut room = get_room_goals(host, room_id).await?;
+    let Some(goal) = room.goals.iter_mut().find(|g| {
+        g.id == goal_id
+            && g.state == GoalState::Active
+            && g.session.as_deref() == Some(stale_session)
+    }) else {
+        return Ok(());
+    };
+    goal.session = Some(holder.to_owned());
+    goal.updated_at_ms = host.now_ms();
+    put_room_goals(host, room_id, &room).await
+}
+
+pub(crate) async fn on_event<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    topic: &str,
+    data: Value,
+) {
     match topic {
         TOPIC_LINK_READY => register_link_allowlist(host).await,
         TOPIC_TRANSFERRED => {
             if let Ok(event) = decode::<TransferredEvent>(data) {
-                let _ = handle_transferred(host, event).await;
+                let _ = handle_transferred(host, gate, event).await;
             }
         }
         _ => {}
@@ -401,50 +423,36 @@ fn parse_goal_hold(hold: &TransferredHold) -> Option<(String, String)> {
 
 pub(crate) async fn handle_transferred<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     event: TransferredEvent,
 ) -> Result<(), HostError> {
     for hold in &event.holds {
         let Some((room_id, goal_id)) = parse_goal_hold(hold) else {
             continue;
         };
-        transfer_single_goal(host, &room_id, &goal_id, &event.to_session_id).await?;
+        transfer_single_goal(host, gate, &room_id, &goal_id, &event.to_session_id).await?;
     }
     Ok(())
 }
 
 async fn transfer_single_goal<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     room_id: &str,
     goal_id: &str,
     to_session: &str,
 ) -> Result<(), HostError> {
     let tree = load_room_tree(host, room_id).await?;
     let to_is_root = tree.as_ref().is_some_and(|t| t.is_root(to_session));
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_v = get_room_goals(host, room_id).await?;
-        let action = apply_transfer_goal(
-            &mut room_v.value,
-            goal_id,
-            to_session,
-            to_is_root,
-            host.now_ms(),
-        );
-        let op = put_op(
-            NS_ROOM,
-            room_key(room_id),
-            &room_v.value,
-            Some(room_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => {
-                apply_transfer_action(host, room_id, action).await?;
-                return Ok(());
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("transfer_goal"))
+    let action = {
+        let _hold = gate.hold().await;
+        let mut room = get_room_goals(host, room_id).await?;
+        let action =
+            apply_transfer_goal(&mut room, goal_id, to_session, to_is_root, host.now_ms());
+        put_room_goals(host, room_id, &room).await?;
+        action
+    };
+    apply_transfer_action(host, room_id, action).await
 }
 
 async fn apply_transfer_action<H: Host + ?Sized>(

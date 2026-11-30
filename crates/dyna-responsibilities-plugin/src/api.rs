@@ -1,31 +1,41 @@
 use dyna_caller::CallerPolicy;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{SERVICE, TOPIC_TRANSFER, TOPIC_TRANSFERRED};
 use crate::models::{
-    HoldRecord, HoldReq, HoldRes, ListReq, ListRes, ProgressReq, ProgressRes, ReleaseReq,
-    ReleaseRes, TransferHookPayload, TransferReq, TransferRes, TransferredEvent,
+    HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes, ListReq, ListRes, ProgressReq,
+    ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload, TransferReq, TransferRes,
+    TransferredEvent,
 };
-use crate::store::{
-    MAX_CAS_ATTEMPTS, NS_SESS, cas_exhausted, commit_batch, get_session_holds, is_cas_conflict,
-    put_op, sess_key,
-};
+use crate::store::{delete_hold, get_hold, list_session_holds, put_hold};
 
 pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_any("hold")
         .allow_any("release")
         .allow_any("progress")
+        .allow_any("holder_of")
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct CallMeta<'a> {
+    pub caller: Option<&'a str>,
+    pub service: &'a str,
+    pub method: &'a str,
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
-    service: &str,
-    method: &str,
+    gate: &Gate,
+    meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
+    let CallMeta {
+        caller,
+        service,
+        method,
+    } = meta;
     if service != SERVICE {
         return Err(HostError::new(
             "unknown_service",
@@ -33,11 +43,12 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         ));
     }
     match method {
-        "hold" => encode(&hold(host, caller, decode(input)?).await?),
-        "release" => encode(&release(host, caller, decode(input)?).await?),
-        "progress" => encode(&progress(host, caller, decode(input)?).await?),
+        "hold" => encode(&hold(host, gate, caller, decode(input)?).await?),
+        "release" => encode(&release(host, gate, caller, decode(input)?).await?),
+        "progress" => encode(&progress(host, gate, caller, decode(input)?).await?),
         "list" => encode(&list(host, decode(input)?).await?),
-        "transfer" => encode(&transfer(host, decode(input)?).await?),
+        "holder_of" => encode(&holder_of(host, decode(input)?).await?),
+        "transfer" => encode(&transfer(host, gate, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {service}.{method}"),
@@ -47,6 +58,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 
 pub(crate) async fn hold<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: HoldReq,
 ) -> Result<HoldRes, HostError> {
@@ -54,51 +66,40 @@ pub(crate) async fn hold<H: Host + ?Sized>(
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut sess_v = get_session_holds(host, &req.session_id).await?;
-        let now = host.now_ms();
-        let record = upsert_hold(&mut sess_v.value.holds, caller_id, &req, now)?;
-        let op = put_op(NS_SESS, sess_key(&req.session_id), &sess_v.value, Some(sess_v.version))?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(HoldRes { hold: record }),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    if req.kind.contains(':') {
+        return Err(HostError::new("invalid_args", "kind cannot contain ':'"));
     }
-    Err(cas_exhausted("hold"))
-}
-
-fn upsert_hold(
-    holds: &mut Vec<HoldRecord>,
-    caller: &str,
-    req: &HoldReq,
-    now_ms: i64,
-) -> Result<HoldRecord, HostError> {
-    if let Some(existing) = holds.iter_mut().find(|h| h.kind == req.kind && h.id == req.id) {
-        check_owner(caller, existing)?;
-        existing.label = req.label.clone();
-        existing.last_progress_at_ms = now_ms;
-        if let Some(metadata) = req.metadata.clone() {
-            existing.metadata = metadata;
+    let _hold = gate.hold().await;
+    let now = host.now_ms();
+    let record = match get_hold(host, &req.kind, &req.id).await? {
+        Some(mut existing) => {
+            check_owner(caller_id, &existing)?;
+            existing.session_id = req.session_id.clone();
+            existing.label = req.label.clone();
+            existing.last_progress_at_ms = now;
+            if let Some(metadata) = req.metadata.clone() {
+                existing.metadata = metadata;
+            }
+            existing
         }
-        return Ok(existing.clone());
-    }
-    let record = HoldRecord {
-        id: req.id.clone(),
-        kind: req.kind.clone(),
-        owner_plugin: caller.to_owned(),
-        session_id: req.session_id.clone(),
-        label: req.label.clone(),
-        created_at_ms: now_ms,
-        last_progress_at_ms: now_ms,
-        metadata: req.metadata.clone().unwrap_or_else(|| json!({})),
+        None => HoldRecord {
+            id: req.id.clone(),
+            kind: req.kind.clone(),
+            owner_plugin: caller_id.to_owned(),
+            session_id: req.session_id.clone(),
+            label: req.label.clone(),
+            created_at_ms: now,
+            last_progress_at_ms: now,
+            metadata: req.metadata.clone().unwrap_or_else(|| json!({})),
+        },
     };
-    holds.push(record.clone());
-    Ok(record)
+    put_hold(host, &record).await?;
+    Ok(HoldRes { hold: record })
 }
 
 pub(crate) async fn release<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: ReleaseReq,
 ) -> Result<ReleaseRes, HostError> {
@@ -106,30 +107,21 @@ pub(crate) async fn release<H: Host + ?Sized>(
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut sess_v = get_session_holds(host, &req.session_id).await?;
-        let Some(idx) = sess_v
-            .value
-            .holds
-            .iter()
-            .position(|h| h.kind == req.kind && h.id == req.id)
-        else {
-            return Ok(ReleaseRes { released: false });
-        };
-        check_owner(caller_id, &sess_v.value.holds[idx])?;
-        sess_v.value.holds.remove(idx);
-        let op = put_op(NS_SESS, sess_key(&req.session_id), &sess_v.value, Some(sess_v.version))?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(ReleaseRes { released: true }),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let _hold = gate.hold().await;
+    let Some(existing) = get_hold(host, &req.kind, &req.id).await? else {
+        return Ok(ReleaseRes { released: false });
+    };
+    if existing.session_id != req.session_id {
+        return Ok(ReleaseRes { released: false });
     }
-    Err(cas_exhausted("release"))
+    check_owner(caller_id, &existing)?;
+    delete_hold(host, &req.kind, &req.id).await?;
+    Ok(ReleaseRes { released: true })
 }
 
 pub(crate) async fn progress<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: ProgressReq,
 ) -> Result<ProgressRes, HostError> {
@@ -137,38 +129,30 @@ pub(crate) async fn progress<H: Host + ?Sized>(
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut sess_v = get_session_holds(host, &req.session_id).await?;
-        let Some(existing) = sess_v
-            .value
-            .holds
-            .iter_mut()
-            .find(|h| h.kind == req.kind && h.id == req.id)
-        else {
-            return Ok(ProgressRes {
-                updated: false,
-                last_progress_at_ms: 0,
-            });
-        };
-        check_owner(caller_id, existing)?;
-        let now = host.now_ms();
-        existing.last_progress_at_ms = now;
-        if let Some(label) = req.label.as_ref() {
-            existing.label = label.clone();
-        }
-        let op = put_op(NS_SESS, sess_key(&req.session_id), &sess_v.value, Some(sess_v.version))?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => {
-                return Ok(ProgressRes {
-                    updated: true,
-                    last_progress_at_ms: now,
-                });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let _hold = gate.hold().await;
+    let Some(mut existing) = get_hold(host, &req.kind, &req.id).await? else {
+        return Ok(ProgressRes {
+            updated: false,
+            last_progress_at_ms: 0,
+        });
+    };
+    if existing.session_id != req.session_id {
+        return Ok(ProgressRes {
+            updated: false,
+            last_progress_at_ms: 0,
+        });
     }
-    Err(cas_exhausted("progress"))
+    check_owner(caller_id, &existing)?;
+    let now = host.now_ms();
+    existing.last_progress_at_ms = now;
+    if let Some(label) = req.label.as_ref() {
+        existing.label = label.clone();
+    }
+    put_hold(host, &existing).await?;
+    Ok(ProgressRes {
+        updated: true,
+        last_progress_at_ms: now,
+    })
 }
 
 pub(crate) async fn list<H: Host + ?Sized>(
@@ -176,22 +160,28 @@ pub(crate) async fn list<H: Host + ?Sized>(
     req: ListReq,
 ) -> Result<ListRes, HostError> {
     require_non_empty(&req.session_id, "session_id")?;
-    let sess_v = get_session_holds(host, &req.session_id).await?;
-    let mut holds: Vec<HoldRecord> = match req.kind.as_deref() {
-        Some(kind) => sess_v
-            .value
-            .holds
-            .into_iter()
-            .filter(|h| h.kind == kind)
-            .collect(),
-        None => sess_v.value.holds,
-    };
+    let mut holds = list_session_holds(host, &req.session_id).await?;
+    if let Some(kind) = req.kind.as_deref() {
+        holds.retain(|h| h.kind == kind);
+    }
     sort_holds(&mut holds);
     Ok(ListRes { holds })
 }
 
+pub(crate) async fn holder_of<H: Host + ?Sized>(
+    host: &H,
+    req: HolderOfReq,
+) -> Result<HolderOfRes, HostError> {
+    require_non_empty(&req.kind, "kind")?;
+    require_non_empty(&req.id, "id")?;
+    Ok(HolderOfRes {
+        hold: get_hold(host, &req.kind, &req.id).await?,
+    })
+}
+
 pub(crate) async fn transfer<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: TransferReq,
 ) -> Result<TransferRes, HostError> {
     require_non_empty(&req.from_session_id, "from_session_id")?;
@@ -201,48 +191,48 @@ pub(crate) async fn transfer<H: Host + ?Sized>(
             transferred: Vec::new(),
         });
     }
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_transfer(host, &req).await {
-            Ok(transferred) => {
-                if !transferred.is_empty() {
-                    emit_transferred(host, &req, &transferred).await;
-                }
-                return Ok(TransferRes { transferred });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let mut matching = list_session_holds(host, &req.from_session_id).await?;
+    if let Some(kinds) = req.kinds.as_deref() {
+        matching.retain(|h| kinds.iter().any(|k| k == &h.kind));
     }
-    Err(cas_exhausted("transfer"))
-}
-
-async fn try_transfer<H: Host + ?Sized>(
-    host: &H,
-    req: &TransferReq,
-) -> Result<Vec<HoldRecord>, HostError> {
-    let mut from_v = get_session_holds(host, &req.from_session_id).await?;
-    let (mut matching, remaining) = partition_holds(from_v.value.holds, req.kinds.as_deref());
     if matching.is_empty() {
-        return Ok(Vec::new());
+        return Ok(TransferRes {
+            transferred: Vec::new(),
+        });
     }
     sort_holds(&mut matching);
-    run_transfer_veto_hook(host, req, &matching).await?;
-    let mut to_v = get_session_holds(host, &req.to_session_id).await?;
-    let now = host.now_ms();
+    run_transfer_veto_hook(host, &req, &matching).await?;
     let mut transferred = Vec::with_capacity(matching.len());
-    for mut hold in matching {
-        hold.session_id = req.to_session_id.clone();
-        hold.last_progress_at_ms = now;
-        merge_transferred_hold(&mut to_v.value.holds, hold.clone());
-        transferred.push(hold);
+    let mut failure = None;
+    {
+        let _hold = gate.hold().await;
+        let now = host.now_ms();
+        for candidate in matching {
+            let current = match get_hold(host, &candidate.kind, &candidate.id).await {
+                Ok(Some(current)) if current.session_id == req.from_session_id => current,
+                Ok(_) => continue,
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
+            };
+            let mut moved = current;
+            moved.session_id = req.to_session_id.clone();
+            moved.last_progress_at_ms = now;
+            if let Err(err) = put_hold(host, &moved).await {
+                failure = Some(err);
+                break;
+            }
+            transferred.push(moved);
+        }
     }
-    from_v.value.holds = remaining;
-    let ops = vec![
-        put_op(NS_SESS, sess_key(&req.from_session_id), &from_v.value, Some(from_v.version))?,
-        put_op(NS_SESS, sess_key(&req.to_session_id), &to_v.value, Some(to_v.version))?,
-    ];
-    commit_batch(host, ops).await?;
-    Ok(transferred)
+    if !transferred.is_empty() {
+        emit_transferred(host, &req, &transferred).await;
+    }
+    if let Some(err) = failure {
+        return Err(err);
+    }
+    Ok(TransferRes { transferred })
 }
 
 async fn run_transfer_veto_hook<H: Host + ?Sized>(
@@ -284,29 +274,6 @@ async fn emit_transferred<H: Host + ?Sized>(
     };
     if let Ok(encoded) = encode(&event) {
         let _ = host.emit(TOPIC_TRANSFERRED, encoded).await;
-    }
-}
-
-fn partition_holds(
-    holds: Vec<HoldRecord>,
-    kinds: Option<&[String]>,
-) -> (Vec<HoldRecord>, Vec<HoldRecord>) {
-    match kinds {
-        None => (holds, Vec::new()),
-        Some(filter) => holds
-            .into_iter()
-            .partition(|h| filter.iter().any(|k| k == &h.kind)),
-    }
-}
-
-fn merge_transferred_hold(target: &mut Vec<HoldRecord>, hold: HoldRecord) {
-    if let Some(existing) = target
-        .iter_mut()
-        .find(|h| h.kind == hold.kind && h.id == hold.id)
-    {
-        *existing = hold;
-    } else {
-        target.push(hold);
     }
 }
 

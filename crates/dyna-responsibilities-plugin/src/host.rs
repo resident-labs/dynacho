@@ -47,6 +47,8 @@ pub(crate) trait Host: Sync {
         data: Value,
     ) -> HostFuture<'a, Result<(), HostError>>;
 
+    fn log(&self, _level: &str, _message: &str) {}
+
     fn now_ms(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -54,6 +56,32 @@ pub(crate) trait Host: Sync {
             .unwrap_or(0)
     }
 }
+
+#[cfg(feature = "native")]
+#[derive(Default)]
+pub(crate) struct Gate(tokio::sync::Mutex<()>);
+
+#[cfg(feature = "native")]
+impl Gate {
+    pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+}
+
+#[cfg(not(feature = "native"))]
+#[derive(Default)]
+pub(crate) struct Gate;
+
+#[cfg(not(feature = "native"))]
+pub(crate) struct Held;
+
+#[cfg(not(feature = "native"))]
+impl Gate {
+    pub(crate) async fn hold(&self) -> Held {
+        Held
+    }
+}
+
 
 pub(crate) async fn call_json<H, Req, Res>(
     host: &H,
