@@ -11,6 +11,7 @@ members = [
     "crates/dyna-runtime-podman",
     "crates/dyna-images-core",
     "crates/dyna-images-plugin",
+    "crates/dyna-ci-egress",
 ]
 
 [workspace.package]
