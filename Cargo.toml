@@ -27,6 +27,7 @@ members = [
     "crates/dyna-github-core",
     "crates/dyna-github-plugin",
     "crates/dyna-workflows-core",
+    "crates/dyna-workflows-plugin",
     "crates/dynacho-host",
 ]
 

@@ -1,0 +1,31 @@
+[package]
+name = "dyna-workflows-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Durable QuickJS-backed workflow runner plugin for dynacho."
+
+[lib]
+name = "dyna_workflows_plugin"
+path = "src/lib.rs"
+
+[dependencies]
+dyna-caller = { workspace = true }
+dyna-room = { workspace = true }
+dyna-workflows-core = { workspace = true }
+getrandom = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+rquickjs = { version = "0.9", features = ["futures", "parallel"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+dyna-responsibilities-plugin = { path = "../dyna-responsibilities-plugin", features = ["native"] }
+dyna-rooms-plugin = { path = "../dyna-rooms-plugin" }
+dyna-subscriptions-plugin = { path = "../dyna-subscriptions-plugin", features = ["native"] }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
+
+[lints]
+workspace = true

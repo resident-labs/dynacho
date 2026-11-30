@@ -15,6 +15,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. Dual-target `wasm32-wasip2`/native `dyna-goals-plugin`. | Implemented |
 | `dyna.ops` | Approval queue, owner questions with `dyna.responsibilities` holds, `ask_owner` grants, and `execute_approved` callbacks. Dual-target `wasm32-wasip2`/native `dyna-ops-plugin`. | Implemented |
 | `dyna.subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with single coalesced `service.timer` recovery and `where` filtering. Dual-target `wasm32-wasip2`/native `dyna-subscriptions-plugin`. | Implemented |
+| `dyna.workflows` | Durable QuickJS-backed agent-coordinating scripts (`agent()`, `run()`, `merge()`, `post()`, `serve()`) with deterministic replay over `service.storage`, live reload, resume, pause/steer, and `dyna.responsibilities` holds. Pure `dyna-workflows-core` and native `dyna-workflows-plugin`. | Implemented |
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | Implemented |
 | `dyna.compute-hosts` | Registry of the machines threads can run on, with atomic capacity reservations and TTL leases over `service.storage` (`service.compute_hosts`). Dual-target `wasm32-wasip2`/native `dyna-compute-hosts`, with shared types in `dyna-compute-hosts-contracts`. | Implemented |
 | `dyna.compute-host-ssh` | SSH and opt-in local provider of compute hosts (`service.compute_host.ssh`), inert until a host is added. Dual-target `wasm32-wasip2`/native `dyna-compute-host-ssh`. | Implemented |
@@ -43,7 +44,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 17 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 18 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 ```bash
 dynacho-host serve \
