@@ -201,14 +201,15 @@ fn system_prompt_renders_all_sections_with_budgets_and_bucketing() {
 
     let payload = encode(&SystemPromptPayload {
         session_id: "ses_root".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
     let out: SystemPromptPayload =
         decode(block_on(api::on_system_prompt(&host, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
-    assert_eq!(out.sections[0].plugin_id, ID);
-    let text = &out.sections[0].text;
+    assert_eq!(out.sections[0].id, ID);
+    let text = &out.sections[0].content;
     assert!(text.contains("<external_dyna_children>"));
     assert!(text.contains("2 more: context_show"));
     assert!(!text.contains("worker-closed"));
@@ -271,14 +272,15 @@ fn degrades_cleanly_when_optional_services_are_absent_and_context_show_is_untrun
     };
     let payload = encode(&SystemPromptPayload {
         session_id: "ses_root".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
     let out: SystemPromptPayload =
         decode(block_on(api::on_system_prompt(&minimal, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
-    assert!(out.sections[0].text.contains("<external_dyna_time>"));
-    assert!(!out.sections[0].text.contains("<external_dyna_children>"));
+    assert!(out.sections[0].content.contains("<external_dyna_time>"));
+    assert!(!out.sections[0].content.contains("<external_dyna_children>"));
 
     let full = FakeHost {
         now: 1_796_027_800,

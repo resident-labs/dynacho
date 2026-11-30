@@ -8,7 +8,7 @@ use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::ID;
+use crate::manifest::{ID, SYSTEM_PROMPT_PRIORITY};
 use crate::models::{AgentsMdConfig, SystemPromptPayload, SystemPromptSection};
 
 pub(crate) const NAMESPACE: &str = "dyna_agents_md";
@@ -57,8 +57,9 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     }
     if !blocks.is_empty() {
         payload.sections.push(SystemPromptSection {
-            plugin_id: ID.to_owned(),
-            text: blocks.join("\n\n"),
+            id: ID.to_owned(),
+            priority: SYSTEM_PROMPT_PRIORITY,
+            content: blocks.join("\n\n"),
         });
     }
     encode(&payload)

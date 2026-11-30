@@ -12,7 +12,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let payload: SystemPromptPayload = decode(input)?;
-    let is_probe = payload.sections.iter().any(|s| s.plugin_id == ID);
+    let is_probe = payload.sections.iter().any(|s| s.id == ID);
     if !is_probe {
         let text = join_sections(&payload.sections);
         let _ = store::save_baseline(host, &payload.session_id, &text).await;
@@ -51,9 +51,11 @@ async fn next_update<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<Str
 async fn assemble<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<String, HostError> {
     let request = SystemPromptPayload {
         session_id: session_id.to_owned(),
+        base: String::new(),
         sections: vec![SystemPromptSection {
-            plugin_id: ID.to_owned(),
-            text: String::new(),
+            id: ID.to_owned(),
+            priority: 0,
+            content: String::new(),
         }],
     };
     let output = host
@@ -66,7 +68,7 @@ async fn assemble<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<String
 fn join_sections(sections: &[SystemPromptSection]) -> String {
     sections
         .iter()
-        .map(|section| section.text.trim())
+        .map(|section| section.content.trim())
         .filter(|text| !text.is_empty())
         .collect::<Vec<_>>()
         .join("\n")

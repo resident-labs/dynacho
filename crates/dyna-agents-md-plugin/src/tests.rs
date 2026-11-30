@@ -153,14 +153,15 @@ fn loads_extra_and_project_paths_deduplicated_and_ignores_missing() {
 
     let payload = encode(&SystemPromptPayload {
         session_id: "s1".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
     let out: SystemPromptPayload =
         decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
-    assert_eq!(out.sections[0].plugin_id, ID);
-    let text = &out.sections[0].text;
+    assert_eq!(out.sections[0].id, ID);
+    let text = &out.sections[0].content;
     assert_eq!(
         text,
         "<project_instructions path=\"/box/pi/AGENTS.md\">\nGlobal rules.\n</project_instructions>\n\n\
@@ -184,13 +185,14 @@ fn empty_mount_payload_preserves_stored_config() {
 
     let payload = encode(&SystemPromptPayload {
         session_id: "s1".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
     let out: SystemPromptPayload =
         decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
-    assert!(out.sections[0].text.contains("Persisted rules."));
+    assert!(out.sections[0].content.contains("Persisted rules."));
 }
 
 #[test]
@@ -209,13 +211,14 @@ fn truncates_large_files_on_utf8_boundary_and_degrades_without_projects() {
 
     let payload = encode(&SystemPromptPayload {
         session_id: "s1".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
     let out: SystemPromptPayload =
         decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
-    assert!(out.sections[0].text.contains("\nh\n</project_instructions>"));
+    assert!(out.sections[0].content.contains("\nh\n</project_instructions>"));
 }
 
 #[test]
@@ -229,6 +232,7 @@ fn a_session_with_no_bound_project_gets_no_project_agents_md_even_when_a_default
 
     let payload = encode(&SystemPromptPayload {
         session_id: "s1".to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     })
     .unwrap();
