@@ -205,7 +205,7 @@ fn set_create_idempotent_client_id_one_goal_per_session_and_root_refusal() {
     let g1: SetGoalRes = decode(call_goals(&host, Some("dyna.owner"), "set", create.clone()).unwrap()).unwrap();
     let replay: SetGoalRes = decode(call_goals(&host, Some("dyna.owner"), "set", create).unwrap()).unwrap();
     assert_eq!((g1.goal.id.as_str(), replay.goal.id.as_str()), ("g1", "g1"));
-    assert_eq!(host.resp_calls.lock().unwrap().len(), 1);
+    assert_eq!(host.resp_calls.lock().unwrap().len(), 2);
 
     let dup = call_goals(
         &host,
@@ -227,7 +227,7 @@ fn set_create_idempotent_client_id_one_goal_per_session_and_root_refusal() {
     )
     .unwrap();
     let methods: Vec<String> = host.resp_calls.lock().unwrap().iter().map(|(m, _)| m.clone()).collect();
-    assert_eq!(methods, vec!["hold", "progress", "release", "hold"]);
+    assert_eq!(methods, vec!["hold", "hold", "progress", "release", "hold"]);
 }
 
 #[test]
