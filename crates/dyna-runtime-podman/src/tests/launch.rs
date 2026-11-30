@@ -198,3 +198,18 @@ fn adopting_a_launching_record_restarts_its_grace_period() {
     assert_eq!(record["state"], json!("launching"));
     assert_eq!(record["launched_at_ms"], json!(SESSION_AGE_MS));
 }
+
+#[test]
+fn an_adopted_launching_record_survives_a_sweep_inside_the_new_grace_window() {
+    let host = sweep_host(SESSION_AGE_MS);
+    put_record(
+        &host,
+        "ses-adopt",
+        launching_record("ses-adopt", "nacho-box-adopt", 0),
+    );
+    block_on(crate::launch::refresh_launching(&host, &Gate::default(), "ses-adopt")).unwrap();
+
+    block_on(api::mount(&host, &Gate::default())).unwrap();
+
+    assert!(has_record(&host, "ses-adopt"));
+}
