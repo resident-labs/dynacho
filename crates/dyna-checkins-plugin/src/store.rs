@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
@@ -33,20 +33,13 @@ pub(crate) async fn save_states<H: Host + ?Sized>(
     host: &H,
     updates: &BTreeMap<String, CheckinState>,
 ) -> Result<(), HostError> {
-    if updates.is_empty() {
-        return Ok(());
+    for (session_id, next_state) in updates {
+        let req = KvPutReq {
+            namespace: NS_SESS.to_owned(),
+            key: sess_key(session_id),
+            value: encode(next_state)?,
+        };
+        call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
     }
-    let ops = updates
-        .iter()
-        .map(|(session_id, next_state)| {
-            Ok(KvBatchOp::Put {
-                namespace: NS_SESS.to_owned(),
-                key: sess_key(session_id),
-                value: encode(next_state)?,
-                expected_version: None,
-            })
-        })
-        .collect::<Result<Vec<_>, HostError>>()?;
-    call_json::<_, _, Value>(host, services::STORAGE, "kv_batch", &KvBatchReq { ops }).await?;
     Ok(())
 }
