@@ -35,7 +35,9 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
             "slot": slot,
             "priority": 10,
         });
-        let _ = host.call(UI_SHELL, "register_slot_provider", provider).await;
+        let _ = host
+            .call(UI_SHELL, "register_slot_provider", provider)
+            .await;
     }
     let _ = set_view(host, VIEW_HOME).await;
 }

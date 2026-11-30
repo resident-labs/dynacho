@@ -2,11 +2,11 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
 
+use crate::home;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
 use crate::rail;
-use crate::home;
 use crate::rooms;
 use crate::shell::{self, SLOT_HOME, SLOT_LEFT_RAIL, VIEW_HOME, VIEW_ROOMS};
 use crate::store;
@@ -156,7 +156,9 @@ async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostEr
         .collect())
 }
 
-pub(crate) async fn resolve_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
+pub(crate) async fn resolve_selection<H: Host + ?Sized>(
+    host: &H,
+) -> Result<UiSelection, HostError> {
     let current = store::get_selection(host).await?;
     if current.active_room_id.is_some() {
         return Ok(current);

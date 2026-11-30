@@ -65,7 +65,6 @@ async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
     Ok(())
 }
 
-/// Replaced by `service.ui.shell select_session` once that exists upstream.
 pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
     host: &H,
     session_id: &str,

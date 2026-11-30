@@ -1,6 +1,5 @@
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, UiActionTarget, UiNode,
-    UiSurface,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, UiActionTarget, UiNode, UiSurface,
 };
 use serde_json::{Value, json};
 
