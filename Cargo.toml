@@ -12,6 +12,7 @@ members = [
     "crates/dyna-images-core",
     "crates/dyna-images-plugin",
     "crates/dyna-ci-egress",
+    "crates/dyna-ci-core",
 ]
 
 [workspace.package]
