@@ -204,6 +204,7 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
     for expected in [
         "dyna.rooms.main-view",
         "dyna.rooms.header-controls",
+        "dyna.rooms.sessions-panel",
         "dyna.ops.status-pill",
         "dyna.ops.composer-banner",
     ] {
@@ -217,10 +218,10 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
         .unwrap();
     assert_eq!(selected["ok"], true);
 
-    let main = registry_call(&kernel, "service.dyna_rooms", "render_ui", render_slot("dyna_rooms_main"))
+    let sessions = registry_call(&kernel, "service.dyna_rooms", "render_ui", render_slot("dyna.sessions"))
         .await
         .unwrap();
-    assert!(main.to_string().contains("ui.select_session"));
+    assert!(sessions.to_string().contains("ui.select_session"));
 
     let pause = ui_action_req("rooms.set_paused", json!({ "room_id": &room_id, "paused": true }));
     let paused = registry_call(&kernel, "service.dyna_rooms", "ui_action", pause)
