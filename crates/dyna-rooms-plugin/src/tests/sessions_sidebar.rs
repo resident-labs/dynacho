@@ -81,11 +81,24 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
     assert_eq!(cards.len(), 2);
     let rendered = serde_json::to_string(&cards).unwrap();
     assert_eq!(rendered.matches("ui.select_session").count(), 2);
-    assert!(rendered.contains("\"root\""));
+    let root_name = format!("\"value\":\"{}\"", created.root_session.name);
+    assert_eq!(rendered.matches(&root_name).count(), 1);
+    assert!(rendered.contains("\"value\":\"idle\""));
     assert!(rendered.contains("\"Copy session ID\""));
     assert!(rendered.contains("client.clipboard"));
     assert!(!rendered.contains("\"+1\""));
     assert!(!rendered.contains("Working"));
+}
+
+fn card_rows(card: &UiNode) -> &[UiNode] {
+    let clickable = match card {
+        UiNode::Row { children, .. } => &children[1],
+        other => other,
+    };
+    let UiNode::Clickable { children, .. } = clickable else {
+        panic!("card is not clickable");
+    };
+    children
 }
 
 #[tokio::test]
@@ -107,14 +120,23 @@ async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
         panic!("third child is not the scroll");
     };
     assert_eq!(cards.len(), 2);
-    let root = serde_json::to_string(&cards[0]).unwrap();
-    let child = serde_json::to_string(&cards[1]).unwrap();
-    assert!(!root.contains("Working"));
-    assert!(!root.contains("spinner"));
-    assert!(root.contains("\"+1\""));
-    assert!(child.contains("Working"));
-    assert!(child.contains("spinner"));
-    assert!(!child.contains("\"+1\""));
+    let root = card_rows(&cards[0]);
+    let child = card_rows(&cards[1]);
+    assert_eq!(root.len(), 2);
+    let top = serde_json::to_string(&root[0]).unwrap();
+    assert!(top.contains(&created.root_session.name));
+    assert!(!top.contains("Working"));
+    assert!(!top.contains("spinner"));
+    let line = serde_json::to_string(&root[1]).unwrap();
+    assert!(line.contains("\"idle\""));
+    assert!(line.contains("\"+1\""));
+    let top = serde_json::to_string(&child[0]).unwrap();
+    assert!(top.contains("lead"));
+    assert!(top.contains("Working"));
+    assert!(top.contains("spinner"));
+    let line = serde_json::to_string(&child[1]).unwrap();
+    assert!(line.contains("\"busy\""));
+    assert!(!line.contains("\"+1\""));
 }
 
 #[tokio::test]

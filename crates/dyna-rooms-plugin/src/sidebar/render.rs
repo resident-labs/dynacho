@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dyna_room::types::SessionState;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
     TextSize, UiNode, UiTone, WindowRegion,
@@ -15,7 +16,6 @@ use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 struct ThreadMeta<'a> {
     room_id: &'a str,
     selected_session_id: Option<&'a str>,
-    sessions: &'a [&'a SessionSummary],
     child_counts: &'a BTreeMap<String, usize>,
     running_ids: &'a BTreeSet<String>,
 }
@@ -101,7 +101,6 @@ fn threads(input: &ThreadListInput<'_>) -> UiNode {
     let meta = ThreadMeta {
         room_id: input.room_id,
         selected_session_id: input.selected_session_id,
-        sessions: input.sessions,
         child_counts: &child_counts,
         running_ids: &running_ids,
     };
@@ -166,15 +165,10 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
     let group_id = format!("dyna.rooms.session-row.{}", session.id);
-    let top_row = thread_card_top(meta, summary, &group_id);
-    let title = nodes::label(
-        truncate_label(&session.name, 32),
-        TextSize::Sm,
-        UiTone::Default,
-        selected,
-    );
-    let mut children = vec![top_row, title];
-    children.extend(thread_card_bottom(meta, session));
+    let children = vec![
+        thread_card_top(meta, session, &group_id, selected),
+        thread_card_bottom(meta, session),
+    ];
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
@@ -218,23 +212,18 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, group_id: &str) -> UiNode {
-    let session = &summary.session;
+fn thread_card_top(
+    meta: &ThreadMeta<'_>,
+    session: &SessionRecord,
+    group_id: &str,
+    selected: bool,
+) -> UiNode {
     let running = meta.running_ids.contains(&session.id);
-    let state = session.parent.as_deref().map_or_else(
-        || "root".to_owned(),
-        |parent| {
-            meta.sessions
-                .iter()
-                .find(|item| item.session.id == parent)
-                .map_or_else(|| "session".to_owned(), |item| item.session.name.clone())
-        },
-    );
-    let left = nodes::label(
-        truncate_label(&state, 16),
-        TextSize::Xs,
-        UiTone::Muted,
-        false,
+    let title = nodes::label(
+        truncate_label(&session.name, 32),
+        TextSize::Sm,
+        UiTone::Default,
+        selected,
     );
     let mut right_items = Vec::new();
     if running {
@@ -254,7 +243,7 @@ fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, group_id: &s
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![left, nodes::row(5, right_items)],
+        vec![title, nodes::row(5, right_items)],
     )
 }
 
@@ -279,21 +268,26 @@ fn copy_trigger(session: &SessionRecord, group_id: &str) -> UiNode {
     )
 }
 
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {
+fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> UiNode {
+    let state = if meta.running_ids.contains(&session.id) {
+        "busy"
+    } else if session.state == SessionState::Closing {
+        "closing"
+    } else {
+        "idle"
+    };
+    let mut right_items = Vec::new();
     let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
-    if child_count == 0 {
-        return None;
-    }
-    let right_items = vec![
-        nodes::icon("bot", 12, UiTone::Warning),
-        nodes::label(
+    if child_count > 0 {
+        right_items.push(nodes::icon("bot", 12, UiTone::Warning));
+        right_items.push(nodes::label(
             format!("+{child_count}"),
             TextSize::Xs,
             UiTone::Warning,
             true,
-        ),
-    ];
-    Some(nodes::boxed(
+        ));
+    }
+    nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
             height: Some(18),
@@ -302,8 +296,11 @@ fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![UiNode::Spacer, nodes::row(5, right_items)],
-    ))
+        vec![
+            nodes::label(state, TextSize::Xs, UiTone::Muted, false),
+            nodes::row(5, right_items),
+        ],
+    )
 }
 
 fn truncate_label(text: &str, max_chars: usize) -> String {

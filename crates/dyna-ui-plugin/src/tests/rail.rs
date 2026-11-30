@@ -205,9 +205,14 @@ fn no_panel_when_the_sessions_slot_has_nothing() {
 fn the_toggle_button_sends_toggle_sidebar_to_the_shell() {
     let host = FakeHost::default();
     let rendered = serde_json::to_string(&render(&host, "left_rail")).unwrap();
-    assert!(rendered.contains("dyna.ui.rail.toggle"));
+    assert!(rendered.contains("dyna.ui.rail.toggle.hide"));
     assert!(rendered.contains("\"action_id\":\"toggle_sidebar\""));
     assert!(rendered.contains("Hide sessions"));
+    seed_studio(&host, json!({ "sidebar_open": false }));
+    let rendered = serde_json::to_string(&render(&host, "left_rail")).unwrap();
+    assert!(rendered.contains("dyna.ui.rail.toggle.show"));
+    assert!(rendered.contains("Show sessions"));
+    assert!(!rendered.contains("dyna.ui.rail.toggle.hide"));
 }
 
 #[test]
