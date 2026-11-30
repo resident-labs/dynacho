@@ -21,6 +21,7 @@ members = [
     "crates/dyna-context-plugin",
     "crates/dyna-agents-md-plugin",
     "crates/dyna-github-core",
+    "crates/dyna-github-plugin",
 ]
 
 [workspace.package]

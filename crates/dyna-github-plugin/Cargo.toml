@@ -1,0 +1,30 @@
+[package]
+name = "dyna-github-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dyna-caller = { workspace = true }
+dyna-github-core = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-sdk = { workspace = true }
+nacho-kernel = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dyna-caller = { workspace = true, features = ["guest"] }
+
+[features]
+default = []
+native = ["dep:nacho-kernel", "dyna-caller/native"]
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

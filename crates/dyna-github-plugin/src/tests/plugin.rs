@@ -1,0 +1,380 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use nacho_contracts::http::HttpResponse;
+use nacho_contracts::topics;
+use serde_json::json;
+
+use crate::api;
+use crate::host::Host;
+use crate::manifest::{SERVICE, TOPIC_TRANSFERRED};
+use crate::ops::{PluginState, PrStatusRes, PrTrackRes, record_branch};
+use crate::store::BranchGrant;
+use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
+
+#[tokio::test]
+async fn test_caller_policy_enforces_exact_allowlists() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    assert_eq!(
+        api::dispatch(&state, Arc::clone(&h), None, (SERVICE, "pr_list"), json!({}))
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        api::dispatch(
+            &state,
+            Arc::clone(&h),
+            Some("untrusted.plugin"),
+            (SERVICE, "register_repo"),
+            json!({ "repo": "owner/repo", "room_id": "r1" })
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert_eq!(
+        api::dispatch(
+            &state,
+            Arc::clone(&h),
+            Some("dyna.owner"),
+            (SERVICE, "link_pr_list"),
+            json!({ "session_id": "s1", "room_id": "r1", "payload": {} })
+        )
+        .await
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert!(
+        api::dispatch(&state, Arc::clone(&h), Some("dyna.link"), (SERVICE, "link_pr_list"), json!({ "session_id": "s1", "room_id": "r1", "payload": {} }))
+            .await
+            .is_ok()
+    );
+    assert!(
+        api::dispatch(&state, h, Some("any.authenticated"), (SERVICE, "poll_status"), json!({}))
+            .await
+            .is_ok()
+    );
+}
+
+#[tokio::test]
+async fn test_responsibilities_lifecycle_hold_progress_release() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 7,
+        rollup: "PENDING".to_owned(),
+        ..MockPull::default()
+    });
+    call_session(
+        &state,
+        &host,
+        ("worker", "room1"),
+        "pr_track",
+        json!({ "repo": "owner/repo", "number": 7 }),
+    )
+    .await
+    .unwrap();
+    assert!(
+        host.holds()
+            .iter()
+            .any(|h| h.action == "hold" && h.kind == "pr" && h.id == "owner/repo#7")
+    );
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    host.edit_pull("owner/repo", 7, |p| p.rollup = "SUCCESS".to_owned());
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    assert!(
+        host.holds()
+            .iter()
+            .any(|h| h.action == "progress" && h.kind == "pr" && h.id == "owner/repo#7")
+    );
+    host.edit_pull("owner/repo", 7, |p| p.state = "MERGED".to_owned());
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    assert!(
+        host.holds()
+            .iter()
+            .any(|h| h.action == "release" && h.kind == "pr" && h.id == "owner/repo#7")
+    );
+}
+
+#[tokio::test]
+async fn test_responsibilities_transferred_updates_holder() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 8,
+        ..MockPull::default()
+    });
+    call_session(
+        &state,
+        &host,
+        ("child", "room1"),
+        "pr_track",
+        json!({ "repo": "owner/repo", "number": 8 }),
+    )
+    .await
+    .unwrap();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    api::on_event(
+        &state,
+        h,
+        TOPIC_TRANSFERRED,
+        json!({
+            "from_session_id": "child",
+            "to_session_id": "parent",
+            "holds": [{ "id": "owner/repo#8", "kind": "pr" }]
+        }),
+    )
+    .await
+    .unwrap();
+    let st: PrStatusRes = serde_json::from_value(
+        call_owner(
+            &state,
+            &host,
+            "pr_status",
+            json!({ "repo": "owner/repo", "number": 8 }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(st.session_id, "parent");
+}
+
+#[tokio::test]
+async fn test_post_notice_delivers_rendered_pr_change() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 9,
+        head: "abc123456789".to_owned(),
+        rollup: "PENDING".to_owned(),
+        ..MockPull::default()
+    });
+    call_session(
+        &state,
+        &host,
+        ("worker", "room1"),
+        "pr_track",
+        json!({ "repo": "owner/repo", "number": 9 }),
+    )
+    .await
+    .unwrap();
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    host.edit_pull("owner/repo", 9, |p| p.rollup = "SUCCESS".to_owned());
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].room_id, "room1");
+    assert_eq!(notices[0].target_session_id, "worker");
+    assert!(notices[0].text.contains("PR owner/repo#9: CI passed."));
+    assert!(notices[0].text.contains("The checks ran on abc123456789."));
+}
+
+#[tokio::test]
+async fn test_token_refreshes_on_401_and_github_updated() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    host.set_token("old-token");
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 10,
+        ..MockPull::default()
+    });
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let attempts_h = Arc::clone(&attempts);
+    let host_h = Arc::clone(&host);
+    host.set_http_hook(Arc::new(move |req| {
+        let auth = req.headers.get("Authorization").map(String::as_str);
+        if auth == Some("Bearer old-token") {
+            attempts_h.fetch_add(1, Ordering::SeqCst);
+            host_h.set_token("fresh-token");
+            return Some(HttpResponse {
+                status: 401,
+                headers: BTreeMap::new(),
+                body: r#"{"message":"old-token rejected"}"#.to_owned(),
+            });
+        }
+        None
+    }));
+    call_owner(
+        &state,
+        &host,
+        "pr_track",
+        json!({ "repo": "owner/repo", "number": 10, "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    assert_eq!(host.cred_fetches(), 2);
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    api::on_event(&state, h, topics::GITHUB_UPDATED, json!({}))
+        .await
+        .unwrap();
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    assert!(host.cred_fetches() >= 3);
+}
+
+async fn seed_spoof_fixture() -> (PluginState, Arc<MockHost>) {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(&state, &host, "register_repo", json!({ "repo": "owner/repo", "room_id": "room1" }))
+        .await
+        .unwrap();
+    record_branch(
+        host.as_ref(),
+        BranchGrant {
+            repo: "owner/repo".to_owned(),
+            session_id: "victim".to_owned(),
+            branch: "victim-branch".to_owned(),
+            recorded_at_ms: 1,
+        },
+    )
+    .await
+    .unwrap();
+    for num in [20, 21] {
+        host.add_pull(MockPull {
+            repo: "owner/repo".to_owned(),
+            number: num,
+            head_repo: "owner/repo".to_owned(),
+            head_branch: "victim-branch".to_owned(),
+            ..MockPull::default()
+        });
+    }
+    host.add_issue(MockIssue { repo: "owner/repo".to_owned(), number: 22, ..MockIssue::default() });
+    call_session(&state, &host, ("victim", "room1"), "pr_track", json!({ "repo": "owner/repo", "number": 20 }))
+        .await
+        .unwrap();
+    call_session(&state, &host, ("victim", "room1"), "issue_track", json!({ "repo": "owner/repo", "number": 22 }))
+        .await
+        .unwrap();
+    (state, host)
+}
+
+#[tokio::test]
+async fn test_link_calls_block_managed_and_subtree_session_spoofing() {
+    let (state, host) = seed_spoof_fixture().await;
+    assert_eq!(
+        call_session(&state, &host, ("attacker", "room1"), "pr_untrack", json!({ "repo": "owner/repo", "number": 20, "managed_sessions": ["victim"] }))
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        call_session(&state, &host, ("attacker", "room1"), "issue_untrack", json!({ "repo": "owner/repo", "number": 22, "managed_sessions": ["victim"] }))
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    assert_eq!(
+        call_session(&state, &host, ("attacker", "room1"), "pr_open", json!({ "repo": "owner/repo", "title": "Spoof", "base": "main", "head": "victim-branch", "subtree_sessions": ["victim"] }))
+            .await
+            .unwrap_err()
+            .code,
+        "forbidden"
+    );
+    let tracked: PrTrackRes = serde_json::from_value(
+        call_session(&state, &host, ("attacker", "room1"), "pr_track", json!({ "repo": "owner/repo", "number": 21, "subtree_sessions": ["victim"] }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(tracked.head_branch.is_empty());
+}
+
+#[tokio::test]
+async fn test_client_quota_state_persists_across_calls() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(&state, &host, "register_repo", json!({ "repo": "owner/repo", "room_id": "room1" }))
+        .await
+        .unwrap();
+    let pulls31_hits = Arc::new(AtomicUsize::new(0));
+    let pulls31_h = Arc::clone(&pulls31_hits);
+    let reset_sec = (host.now_ms() / 1000 + 3600).to_string();
+    host.set_http_hook(Arc::new(move |req| {
+        if req.url.ends_with("/repos/owner/repo/pulls/30") {
+            let mut headers = BTreeMap::new();
+            headers.insert("X-RateLimit-Limit".to_owned(), "5000".to_owned());
+            headers.insert("X-RateLimit-Remaining".to_owned(), "1".to_owned());
+            headers.insert("X-RateLimit-Reset".to_owned(), reset_sec.clone());
+            let body = json!({
+                "number": 30, "state": "open", "draft": false, "title": "Quota test",
+                "html_url": "https://github.com/owner/repo/pull/30", "user": { "login": "alice" },
+                "head": { "sha": "abc123", "ref": "feat", "repo": { "full_name": "owner/repo" } },
+                "base": { "repo": { "full_name": "owner/repo" } }
+            });
+            return Some(HttpResponse { status: 200, headers, body: body.to_string() });
+        }
+        if req.url.ends_with("/repos/owner/repo/pulls/31") {
+            pulls31_h.fetch_add(1, Ordering::SeqCst);
+        }
+        None
+    }));
+    call_owner(&state, &host, "pr_track", json!({ "repo": "owner/repo", "number": 30, "room_id": "room1" }))
+        .await
+        .unwrap();
+    let err = call_session(&state, &host, ("worker", "room1"), "pr_track", json!({ "repo": "owner/repo", "number": 31 }))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "github_quota");
+    assert_eq!(pulls31_hits.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn test_graphql_200_error_redacts_token() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    host.set_token("ghp_secret_graphql_token_999");
+    host.set_http_hook(Arc::new(move |req| {
+        if req.url.ends_with("/graphql") {
+            return Some(HttpResponse {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: r#"{"errors":[{"message":"failed using ghp_secret_graphql_token_999"}]}"#
+                    .to_owned(),
+            });
+        }
+        None
+    }));
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    let (_, client) = state.client(h);
+    let err = client.read("owner/repo", &[40]).await.unwrap_err().to_string();
+    assert!(err.contains("***"), "expected redaction in {err}");
+    assert!(!err.contains("ghp_secret_graphql_token_999"), "token leaked in {err}");
+}
