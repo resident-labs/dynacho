@@ -126,14 +126,30 @@ pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct CallMeta<'a> {
+    pub caller: Option<&'a str>,
+    pub service: &'a str,
+    pub method: &'a str,
+}
+
+#[derive(Clone, Copy)]
+struct WakeCtx<'a> {
+    gate: &'a Gate,
+    existing: Option<&'a BoxRecord>,
+}
+
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
-    service: &str,
-    method: &str,
+    meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
+    let CallMeta {
+        caller,
+        service,
+        method,
+    } = meta;
     if service != SERVICE {
         return Err(unknown(service, method));
     }
@@ -419,7 +435,11 @@ async fn ensure_box_ready<H: Host>(
             return Err(err);
         }
     };
-    let result = launch_box(host, gate, config, existing.as_ref(), &plan, model_base_url).await;
+    let ctx = WakeCtx {
+        gate,
+        existing: existing.as_ref(),
+    };
+    let result = launch_box(host, ctx, config, &plan, model_base_url).await;
     if result.is_err() && existing.is_none() {
         launch::clear_launching(host, gate, session_id).await;
     }
@@ -428,9 +448,8 @@ async fn ensure_box_ready<H: Host>(
 
 async fn launch_box<H: Host>(
     host: &H,
-    gate: &Gate,
+    ctx: WakeCtx<'_>,
     config: &PodmanRuntimeConfig,
-    existing: Option<&BoxRecord>,
     plan: &LaunchPlan,
     model_base_url: Option<&str>,
 ) -> Result<BoxRecord, HostError> {
@@ -471,15 +490,7 @@ async fn launch_box<H: Host>(
         loopback_port: model_base_url.and_then(tunnel::parse_loopback_url).map(|(p, _)| p),
         extra_local_forwards: &extra_local_forwards,
     };
-    finalize_wake(
-        host,
-        gate,
-        existing,
-        transport_input,
-        &customization,
-        started_by_us,
-    )
-    .await
+    finalize_wake(host, ctx, transport_input, &customization, started_by_us).await
 }
 
 async fn plan_launch<H: Host>(
@@ -528,12 +539,12 @@ async fn resolve_box_identity<H: Host>(
 
 async fn finalize_wake<H: Host>(
     host: &H,
-    gate: &Gate,
-    existing: Option<&BoxRecord>,
+    ctx: WakeCtx<'_>,
     input: TransportInput<'_>,
     customization: &BoxCustomization,
     started_by_us: bool,
 ) -> Result<BoxRecord, HostError> {
+    let WakeCtx { gate, existing } = ctx;
     let host_id = input.host_id.to_owned();
     let container_name = input.container_name.to_owned();
     let reservation_id = input.reservation_id.to_owned();

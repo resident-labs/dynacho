@@ -135,7 +135,12 @@ impl PluginInstance for RuntimePodmanNativePlugin {
             let ctx = self.context()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, &self.gate, caller, service, method, value)
+            let meta = api::CallMeta {
+                caller,
+                service,
+                method,
+            };
+            let output = api::dispatch(&host, &self.gate, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)

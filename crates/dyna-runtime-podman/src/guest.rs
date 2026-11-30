@@ -59,7 +59,7 @@ impl NachoPlugin for RuntimePodmanPlugin {
         let _ = ctx.subscribe(TOPIC_SWEEP)?;
         let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
         let host = WasmHost { ctx };
-        block_on(api::mount(&host, &Gate::default())).map_err(plugin_error)
+        block_on(api::mount(&host, &Gate)).map_err(plugin_error)
     }
 
     fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
@@ -77,21 +77,18 @@ impl NachoPlugin for RuntimePodmanPlugin {
         let value = request_json(&input)?;
         let caller = ctx.caller_id();
         let host = WasmHost { ctx };
-        let output = block_on(api::dispatch(
-            &host,
-            &Gate::default(),
-            caller.as_deref(),
+        let meta = api::CallMeta {
+            caller: caller.as_deref(),
             service,
             method,
-            value,
-        ))
-        .map_err(plugin_error)?;
+        };
+        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
         let host = WasmHost { ctx };
-        block_on(sweep::on_event(&host, &Gate::default(), topic));
+        block_on(sweep::on_event(&host, &Gate, topic));
         Ok(())
     }
 }

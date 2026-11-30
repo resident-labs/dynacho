@@ -48,6 +48,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(
 }
 
 struct ReconcileSnapshot<'a> {
+    gate: &'a Gate,
     defs: &'a BTreeMap<String, ImageMeta>,
     builds: &'a BTreeMap<String, HostBuildRecord>,
     now_secs: u64,
@@ -68,6 +69,7 @@ pub(crate) async fn reconcile_all<H: Host + ?Sized>(
     }
     let builds = store::load_builds(host).await?;
     let snap = ReconcileSnapshot {
+        gate,
         defs: &defs,
         builds: &builds,
         now_secs: host.now_secs(),
@@ -81,11 +83,11 @@ pub(crate) async fn reconcile_all<H: Host + ?Sized>(
         let Some(meta) = defs.get(&def_key(&target.scope, &target.name)) else {
             continue;
         };
-        build_with_ancestors(host, gate, &snap, &target.host_id, meta, &mut attempted).await;
+        build_with_ancestors(host, &snap, &target.host_id, meta, &mut attempted).await;
     }
     for meta in ordered_defs(&defs) {
         for compute_host in &hosts {
-            build_with_ancestors(host, gate, &snap, &compute_host.id, meta, &mut attempted).await;
+            build_with_ancestors(host, &snap, &compute_host.id, meta, &mut attempted).await;
         }
     }
     Ok(())
@@ -93,7 +95,6 @@ pub(crate) async fn reconcile_all<H: Host + ?Sized>(
 
 async fn build_with_ancestors<H: Host + ?Sized>(
     host: &H,
-    gate: &Gate,
     snap: &ReconcileSnapshot<'_>,
     host_id: &str,
     meta: &ImageMeta,
@@ -102,7 +103,7 @@ async fn build_with_ancestors<H: Host + ?Sized>(
     for step in ancestor_chain(snap.defs, meta) {
         let tuple = (host_id.to_owned(), step.scope.clone(), step.name.clone());
         if attempted.insert(tuple) {
-            maybe_build(host, gate, snap, host_id, step).await;
+            maybe_build(host, snap.gate, snap, host_id, step).await;
         }
     }
 }

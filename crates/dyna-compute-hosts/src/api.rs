@@ -117,7 +117,8 @@ async fn list<H: Host>(host: &H) -> Result<Value, HostError> {
 async fn set_agents<H: Host>(
     host: &H,
     gate: &Gate,
-    request: SetHostAgentsReq) -> Result<Value, HostError> {
+    request: SetHostAgentsReq,
+) -> Result<Value, HostError> {
     {
         let _hold = gate.hold().await;
         let mut hosts = load_hosts(host).await?;

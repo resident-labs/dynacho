@@ -550,7 +550,12 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 }
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, &Gate::default(), None, SERVICE, method, input))
+    let meta = api::CallMeta {
+        caller: None,
+        service: SERVICE,
+        method,
+    };
+    block_on(api::dispatch(host, &Gate::default(), meta, input))
 }
 
 fn turn_input(session_id: &str, base_url: Option<&str>) -> Value {
@@ -1112,6 +1117,43 @@ impl SweepHost {
     }
 }
 
+impl SweepHost {
+    fn storage_call(&self, method: &str, input: &Value) -> Result<Value, HostError> {
+        let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
+        let key = input["key"].as_str().unwrap_or_default().to_owned();
+        match method {
+            "kv_get" => {
+                let value = self.store.lock().unwrap().get(&(ns, key)).cloned();
+                Ok(json!({ "value": value, "version": 1 }))
+            }
+            "kv_list" => {
+                let prefix = input["prefix"].as_str().unwrap_or_default();
+                let entries: Vec<Value> = self
+                    .store
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|((n, k), _)| *n == ns && k.starts_with(prefix))
+                    .map(|((_, k), v)| json!({ "key": k, "value": v, "version": 1 }))
+                    .collect();
+                Ok(json!({ "entries": entries }))
+            }
+            "kv_put" => {
+                self.store
+                    .lock()
+                    .unwrap()
+                    .insert((ns, key), input["value"].clone());
+                Ok(Value::Null)
+            }
+            "kv_delete" => {
+                self.store.lock().unwrap().remove(&(ns, key));
+                Ok(Value::Null)
+            }
+            _ => Err(HostError::new("unknown", format!("storage.{method}"))),
+        }
+    }
+}
+
 impl Host for SweepHost {
     fn call<'a>(
         &'a self,
@@ -1120,40 +1162,7 @@ impl Host for SweepHost {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
         let out = match (service, method) {
-            (services::STORAGE, "kv_get") => {
-                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
-                let key = input["key"].as_str().unwrap_or_default().to_owned();
-                let value = self.store.lock().unwrap().get(&(ns, key)).cloned();
-                Ok(json!({ "value": value, "version": 1 }))
-            }
-            (services::STORAGE, "kv_list") => {
-                let ns = input["namespace"].as_str().unwrap_or_default();
-                let prefix = input["prefix"].as_str().unwrap_or_default();
-                let entries: Vec<Value> = self
-                    .store
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
-                    .map(|((_, k), v)| json!({ "key": k, "value": v, "version": 1 }))
-                    .collect();
-                Ok(json!({ "entries": entries }))
-            }
-            (services::STORAGE, "kv_put") => {
-                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
-                let key = input["key"].as_str().unwrap_or_default().to_owned();
-                self.store
-                    .lock()
-                    .unwrap()
-                    .insert((ns, key), input["value"].clone());
-                Ok(Value::Null)
-            }
-            (services::STORAGE, "kv_delete") => {
-                let ns = input["namespace"].as_str().unwrap_or_default().to_owned();
-                let key = input["key"].as_str().unwrap_or_default().to_owned();
-                self.store.lock().unwrap().remove(&(ns, key));
-                Ok(Value::Null)
-            }
+            (services::STORAGE, m) => self.storage_call(m, &input),
             (services::SHELL_LOCAL, "run") => Ok(json!({
                 "stdout": "0123456789abcdef0123456789abcdef0123456789abcdef\n",
                 "stderr": "",

@@ -231,9 +231,17 @@ impl Host for MockHost {
     }
 }
 
+fn meta<'a>(caller: Option<&'a str>, method: &'a str) -> api::CallMeta<'a> {
+    api::CallMeta {
+        caller,
+        service: SERVICE,
+        method,
+    }
+}
+
 async fn call_api(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
     let gate = Gate::default();
-    api::dispatch(host, &gate, Some("dyna.ci"), SERVICE, method, input).await
+    api::dispatch(host, &gate, meta(Some("dyna.ci"), method), input).await
 }
 
 #[tokio::test]
@@ -241,28 +249,26 @@ async fn caller_policy_enforces_explicit_allowlists_and_fails_closed() {
     let host = MockHost::new(1_000);
     let gate = Gate::default();
     for method in ["define", "remove", "build", "prune_host", "list", "status"] {
-        let err = api::dispatch(&host, &gate, None, SERVICE, method, Value::Null)
+        let err = api::dispatch(&host, &gate, meta(None, method), Value::Null)
             .await
             .unwrap_err();
         assert_eq!(err.code, "forbidden");
     }
     for caller in ["evil.plugin", "dyna.other"] {
         for method in ["define", "remove", "build", "prune_host"] {
-            let err = api::dispatch(&host, &gate, Some(caller), SERVICE, method, Value::Null)
+            let err = api::dispatch(&host, &gate, meta(Some(caller), method), Value::Null)
                 .await
                 .unwrap_err();
             assert_eq!(err.code, "forbidden");
         }
-        let ok = api::dispatch(&host, &gate, Some(caller), SERVICE, "list", Value::Null).await;
+        let ok = api::dispatch(&host, &gate, meta(Some(caller), "list"), Value::Null).await;
         assert!(ok.is_ok());
     }
     for caller in ["dyna.ci", "dyna.rooms", "dyna.runtime-podman"] {
         let res = api::dispatch(
             &host,
             &gate,
-            Some(caller),
-            SERVICE,
-            "remove",
+            meta(Some(caller), "remove"),
             json!({ "name": "missing" }),
         )
         .await;
