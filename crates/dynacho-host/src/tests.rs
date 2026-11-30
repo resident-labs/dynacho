@@ -69,7 +69,6 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.accounts",
     "nacho.github",
     "nacho.plugin-repos",
-    "nacho.plugin-devtools",
     "nacho.runtime.registry",
     "nacho.runtime.local",
     "nacho.runtime.cloudflare",
@@ -319,12 +318,14 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
         "send_to_thread",
         "wait_thread",
         "swarm_add",
+        "nacho_docs",
     ] {
         assert!(!names.contains(gone), "{gone} is still offered");
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
+    assert!(!ids.contains("nacho.plugin-devtools"));
     host.shutdown().await;
 }
 

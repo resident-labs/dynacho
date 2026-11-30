@@ -52,7 +52,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 `dyna.ui` is not compiled in: the host loads it from a `.wasm` in its plugins directory (`<data-dir>/plugins`, or `plugins_dir` under `[host]`) at boot, so a new build is swapped into a running host with `service.kernel_control load_plugin_file` and the same file serves the next boot. A host with no such file starts without that UI and says so.
 
-It unloads Nacho's `orchestration` and `swarm` plugins after boot: agents delegate and coordinate through rooms' `session` tool, and Nacho's thread and swarm tools would only report wrong states for sessions that live in rooms.
+It unloads Nacho's `orchestration` and `swarm` plugins after boot: agents delegate and coordinate through rooms' `session` tool, and Nacho's thread and swarm tools would only report wrong states for sessions that live in rooms. It also unloads `plugin-devtools`, whose 18 tools are for customizing Nacho itself and only mislead a Dyna session.
 
 ```bash
 dynacho-host serve \
