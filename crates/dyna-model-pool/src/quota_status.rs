@@ -177,11 +177,25 @@ impl UsageFetcher {
         if fresh || !self.claim_attempt(&account.id, now) {
             return;
         }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
         let fetcher = self.clone();
-        tokio::spawn(async move {
+        runtime.spawn(async move {
             fetcher.fetch(adapter.as_ref(), &account).await;
             fetcher.notify_ui().await;
         });
+    }
+
+    pub(crate) fn forget(&self, account_id: &str) {
+        self.errors
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(account_id);
+        self.attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(account_id);
     }
 
     fn claim_attempt(&self, account_id: &str, now: i64) -> bool {

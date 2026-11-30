@@ -407,6 +407,7 @@ impl DynaModelPoolPlugin {
             .map_err(store_to_kernel_err)?;
         let _ = self.quota.evict_account(&req.account_id);
         let _ = self.refresh.evict_account(&req.account_id);
+        self.usage.forget(&req.account_id);
         Ok(Payload::empty())
     }
 
