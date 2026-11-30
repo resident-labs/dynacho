@@ -27,7 +27,7 @@ use dyna_subscriptions_plugin::{
 };
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::llm::{CompleteReq, ToolCall};
+use nacho_contracts::llm::ToolCall;
 use nacho_contracts::{services, topics};
 use nacho_contracts::storage::KvBatchRes;
 use nacho_contracts::timer::{
@@ -42,6 +42,7 @@ use nacho_kernel::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use support::*;
