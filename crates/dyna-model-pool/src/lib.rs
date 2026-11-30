@@ -1,3 +1,4 @@
+pub mod http_client;
 pub mod quota;
 pub mod refresh;
 pub mod store;
