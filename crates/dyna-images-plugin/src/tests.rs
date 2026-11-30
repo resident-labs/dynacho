@@ -288,7 +288,39 @@ impl Host for MockHost {
 }
 
 async fn call_api(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
-    api::dispatch(host, SERVICE, method, input).await
+    api::dispatch(host, Some("dyna.ci"), SERVICE, method, input).await
+}
+
+#[tokio::test]
+async fn caller_policy_enforces_explicit_allowlists_and_fails_closed() {
+    let host = MockHost::new(1_000);
+    for method in ["define", "remove", "build", "prune_host", "list", "status"] {
+        let err = api::dispatch(&host, None, SERVICE, method, Value::Null)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden");
+    }
+    for caller in ["evil.plugin", "dyna.other"] {
+        for method in ["define", "remove", "build", "prune_host"] {
+            let err = api::dispatch(&host, Some(caller), SERVICE, method, Value::Null)
+                .await
+                .unwrap_err();
+            assert_eq!(err.code, "forbidden");
+        }
+        let ok = api::dispatch(&host, Some(caller), SERVICE, "list", Value::Null).await;
+        assert!(ok.is_ok());
+    }
+    for caller in ["dyna.ci", "dyna.rooms", "dyna.runtime-podman"] {
+        let res = api::dispatch(
+            &host,
+            Some(caller),
+            SERVICE,
+            "remove",
+            json!({ "name": "missing" }),
+        )
+        .await;
+        assert!(res.is_ok());
+    }
 }
 
 #[tokio::test]

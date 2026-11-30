@@ -99,17 +99,21 @@ impl PluginInstance for DynaImagesNativePlugin {
         })
     }
 
-    fn invoke_service<'a>(
+    fn invoke_service_from<'a>(
         &'a self,
+        caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let ctx = self.context()?;
+            if service == SERVICE {
+                api::caller_policy().check_kernel(caller, method)?;
+            }
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, service, method, value)
+            let output = api::dispatch(&host, caller, service, method, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use dyna_caller::CallerPolicy;
 use dyna_images_core::{
     BaseImageRef, BuildLease, EnsureState, FileEntry, HostBuildStatus, ImageFiles, ImageMeta,
     ImageSummary, check_scope_limits, compute_ensure_state, def_key, host_build_key, image_tag,
@@ -118,8 +119,21 @@ struct PruneHostRes {
     removed: Vec<String>,
 }
 
+pub(crate) fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow_methods(
+            &["define", "remove", "build", "prune_host"],
+            &["dyna.ci", "dyna.rooms", "dyna.runtime-podman"],
+        )
+        .allow_any("get")
+        .allow_any("list")
+        .allow_any("ensure")
+        .allow_any("status")
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
+    caller: Option<&str>,
     service: &str,
     method: &str,
     input: Value,
@@ -130,6 +144,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {service}.{method}"),
         ));
     }
+    caller_policy()
+        .check(caller, method)
+        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match method {
         "define" => encode(&define(host, decode(input)?).await?),
         "remove" => encode(&remove(host, decode(input)?).await?),
