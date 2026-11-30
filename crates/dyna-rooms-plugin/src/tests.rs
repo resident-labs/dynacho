@@ -451,15 +451,15 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
             session_id: worker.session.id.clone(),
             turn_id: 1,
             step: 1,
-            append_messages: Vec::new(),
+            append: Vec::new(),
         },
     )
     .await
     .unwrap();
-    assert_eq!(updated.append_messages.len(), 2);
-    assert!(updated.append_messages[0].content.contains("Contacts: you=worker"));
-    assert!(updated.append_messages[0].content.contains("cargo test"));
-    assert_eq!(updated.append_messages[1].content, "change direction");
+    assert_eq!(updated.append.len(), 2);
+    assert!(updated.append[0].content.contains("Contacts: you=worker"));
+    assert!(updated.append[0].content.contains("cargo test"));
+    assert_eq!(updated.append[1].content, "change direction");
     let rt_after = store::get_sess(&host, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
 
@@ -470,12 +470,12 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
             session_id: worker.session.id.clone(),
             turn_id: 1,
             step: 2,
-            append_messages: Vec::new(),
+            append: Vec::new(),
         },
     )
     .await
     .unwrap();
-    assert!(unchanged.append_messages.is_empty());
+    assert!(unchanged.append.is_empty());
 }
 
 #[tokio::test]
@@ -629,8 +629,8 @@ async fn bridge_token_auth_and_revocation_and_tool_pre_model_forwarding() {
     .await;
     assert_eq!(pre.status, 200);
     let payload: BridgePreModelRes = decode(pre.body).unwrap();
-    assert_eq!(payload.append_messages.len(), 1);
-    assert!(payload.append_messages[0].content.contains("Contacts: you=worker"));
+    assert_eq!(payload.append.len(), 1);
+    assert!(payload.append[0].content.contains("Contacts: you=worker"));
 
     let _ = owner_call(
         &state,

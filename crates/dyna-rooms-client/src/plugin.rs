@@ -48,7 +48,7 @@ impl ClientConfig {
 #[derive(Debug, Clone, Deserialize)]
 struct BridgePreModelRes {
     #[serde(default)]
-    append_messages: Vec<Value>,
+    append: Vec<Value>,
 }
 
 struct MountedClient {
@@ -201,14 +201,14 @@ impl PluginInstance for DynaRoomsClientPlugin {
             let Ok(bridge_res) = serde_json::from_value::<BridgePreModelRes>(res.body) else {
                 return Ok(InterceptOutcome::Pass(data));
             };
-            if !bridge_res.append_messages.is_empty()
+            if !bridge_res.append.is_empty()
                 && let Value::Object(map) = &mut body
             {
                 let entry = map
-                    .entry("append_messages".to_owned())
+                    .entry("append".to_owned())
                     .or_insert_with(|| Value::Array(Vec::new()));
                 if let Value::Array(list) = entry {
-                    list.extend(bridge_res.append_messages);
+                    list.extend(bridge_res.append);
                 }
             }
             Ok(InterceptOutcome::Pass(Payload::json(&body)?))

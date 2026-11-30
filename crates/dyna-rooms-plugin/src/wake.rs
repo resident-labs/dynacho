@@ -8,7 +8,7 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{WaitFact, WorkflowRunState, session_waits};
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
-use nacho_contracts::llm::{ChatMessage, ModelConfig};
+use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
@@ -17,8 +17,8 @@ use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK};
 use crate::models::{
-    ActiveTurn, BridgePreModelRes, FeedEntry, PreModelPayload, RoomTree, SessionRecord,
-    SessionRuntime, SteerItem,
+    ActiveTurn, BridgePreModelRes, FeedEntry, PreModelMessage, PreModelPayload, RoomTree,
+    SessionRecord, SessionRuntime, SteerItem,
 };
 use crate::store::{
     self, NS_META, NS_SESS, commit_batch, generate_id, get_meta, get_room_ids, get_sess,
@@ -56,7 +56,7 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
             Some(rt_v.version),
         )?];
         commit_batch(host, ops).await?;
-        payload.append_messages.push(msg);
+        payload.append.push(msg);
     }
     Ok(payload)
 }
@@ -68,20 +68,20 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
 ) -> Result<BridgePreModelRes, HostError> {
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(BridgePreModelRes {
-            append_messages: payload.append_messages,
+            append: payload.append,
         });
     };
     let _guard = state.write_lock.lock().await;
     let Some(tree_v) = get_tree(host, &room_id).await? else {
         return Ok(BridgePreModelRes {
-            append_messages: payload.append_messages,
+            append: payload.append,
         });
     };
     let mut rt_v = get_sess(host, &payload.session_id).await?;
-    let mut append_messages = payload.append_messages;
+    let mut append = payload.append;
     let mut dirty = false;
     if let Some(msg) = diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await? {
-        append_messages.push(msg);
+        append.push(msg);
         dirty = true;
     }
     if let Some(active) = rt_v.value.active_turn.clone() {
@@ -89,12 +89,9 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
         if !steers.is_empty() {
             dirty = true;
             for item in steers {
-                append_messages.push(ChatMessage {
-                    role: "user".to_owned(),
+                append.push(PreModelMessage {
                     content: item.prompt,
                     images: item.images,
-                    tool_calls: Vec::new(),
-                    tool_call_id: None,
                 });
             }
         }
@@ -108,7 +105,7 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
         )?];
         commit_batch(host, ops).await?;
     }
-    Ok(BridgePreModelRes { append_messages })
+    Ok(BridgePreModelRes { append })
 }
 
 async fn diff_live_context<H: Host + ?Sized>(
@@ -116,18 +113,15 @@ async fn diff_live_context<H: Host + ?Sized>(
     room_tree: &RoomTree,
     session_id: &str,
     rt: &mut SessionRuntime,
-) -> Result<Option<ChatMessage>, HostError> {
+) -> Result<Option<PreModelMessage>, HostError> {
     let live = render_live_context(host, room_tree, session_id, rt).await?;
     if live.is_empty() || live == rt.last_context {
         return Ok(None);
     }
     rt.last_context = live.clone();
-    Ok(Some(ChatMessage {
-        role: "user".to_owned(),
+    Ok(Some(PreModelMessage {
         content: live,
         images: Vec::new(),
-        tool_calls: Vec::new(),
-        tool_call_id: None,
     }))
 }
 
