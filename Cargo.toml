@@ -13,6 +13,7 @@ members = [
     "crates/dyna-images-plugin",
     "crates/dyna-ci-egress",
     "crates/dyna-ci-core",
+    "crates/dyna-ci-plugin",
 ]
 
 [workspace.package]
@@ -39,6 +40,7 @@ dbg_macro = "deny"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-caller = { path = "crates/dyna-caller" }
+dyna-ci-core = { path = "crates/dyna-ci-core" }
 dyna-images-core = { path = "crates/dyna-images-core" }
 dyna-room = { path = "crates/dyna-room" }
 futures-util = "0.3"
