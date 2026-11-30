@@ -79,7 +79,7 @@ impl MockHost {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap();
         let value = guard.get(&(req.namespace, req.key)).cloned();
-        encode(&KvGetRes { value, version: 0 })
+        encode(&KvGetRes { value })
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {

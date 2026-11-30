@@ -86,11 +86,9 @@ impl MockHost {
                 let res = match st.kv.get(&(req.namespace, req.key)) {
                     Some(val) => KvGetRes {
                         value: Some(val.clone()),
-                        version: 0,
                     },
                     None => KvGetRes {
                         value: None,
-                        version: 0,
                     },
                 };
                 Ok(serde_json::to_value(res).unwrap())

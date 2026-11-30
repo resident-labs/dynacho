@@ -1123,7 +1123,7 @@ impl SweepHost {
         match method {
             "kv_get" => {
                 let value = self.store.lock().unwrap().get(&(ns, key)).cloned();
-                Ok(json!({ "value": value, "version": 1 }))
+                Ok(json!({ "value": value }))
             }
             "kv_list" => {
                 let prefix = input["prefix"].as_str().unwrap_or_default();
@@ -1133,7 +1133,7 @@ impl SweepHost {
                     .unwrap()
                     .iter()
                     .filter(|((n, k), _)| *n == ns && k.starts_with(prefix))
-                    .map(|((_, k), v)| json!({ "key": k, "value": v, "version": 1 }))
+                    .map(|((_, k), v)| json!({ "key": k, "value": v }))
                     .collect();
                 Ok(json!({ "entries": entries }))
             }

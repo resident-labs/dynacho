@@ -44,11 +44,8 @@ impl MemoryStoragePlugin {
     pub fn kv_get(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: KvGetReq = input.parse_json()?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        Payload::json(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).map(|(v, _)| v.clone());
+        Payload::json(&KvGetRes { value })
     }
 
     pub fn kv_put(&self, input: Payload) -> Result<Payload, KernelError> {
@@ -89,11 +86,6 @@ impl MemoryStoragePlugin {
         let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
         let list = guard.entry(req.stream).or_default();
         let cur = list.last().map_or(0, |e| e.seq);
-        if let Some(exp) = req.expected_seq
-            && exp != cur
-        {
-            return Err(KernelError::plugin("seq_conflict", "expected_seq mismatch"));
-        }
         let seq = cur + 1;
         list.push(LogEntry {
             seq,
