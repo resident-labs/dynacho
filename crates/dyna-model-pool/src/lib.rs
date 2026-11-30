@@ -38,7 +38,7 @@ pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const SERVICE_NAME: &str = "service.dyna_model_pool";
 pub const ALLOWED_COMPLETE_CALLER: &str = "nacho.llm";
 
-const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.ui.accounts", "dyna.rooms"];
+const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.ui.accounts", "dyna.rooms", "dyna.owner"];
 const ADMIN_METHODS: &[&str] = &[
     "list_accounts",
     "activate_account",

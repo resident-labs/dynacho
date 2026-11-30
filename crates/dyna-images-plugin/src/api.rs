@@ -123,7 +123,7 @@ pub(crate) fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_methods(
             &["define", "remove", "build", "prune_host"],
-            &["dyna.ci", "dyna.rooms", "dyna.runtime-podman"],
+            &["dyna.ci", "dyna.rooms", "dyna.runtime-podman", "dyna.owner"],
         )
         .allow_any("get")
         .allow_any("list")
