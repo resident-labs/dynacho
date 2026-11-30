@@ -206,10 +206,7 @@ fn removing_every_section_still_reports_what_was_removed() {
     host.set_sections(&[]);
 
     let messages = appended(&pre_model(&host));
-    assert_eq!(
-        messages[0].content,
-        format!("{HEADER}\n- branch: main")
-    );
+    assert_eq!(messages[0].content, format!("{HEADER}\n- branch: main"));
     assert_eq!(host.baseline(SESSION).unwrap().0, "");
 }
 
