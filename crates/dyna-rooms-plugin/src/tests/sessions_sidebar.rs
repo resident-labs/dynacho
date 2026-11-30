@@ -89,6 +89,35 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
 }
 
 #[tokio::test]
+async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    set_active_turn(&state, &host, room_id, &lead.session.id, "turn_1").await;
+    select(&host, room_id, None);
+    let UiNode::Box { children, .. } = render_sidebar(&state, &host).await else {
+        panic!("root is not a box");
+    };
+    let UiNode::Scroll {
+        children: cards, ..
+    } = &children[2]
+    else {
+        panic!("third child is not the scroll");
+    };
+    assert_eq!(cards.len(), 2);
+    let root = serde_json::to_string(&cards[0]).unwrap();
+    let child = serde_json::to_string(&cards[1]).unwrap();
+    assert!(!root.contains("Working"));
+    assert!(!root.contains("spinner"));
+    assert!(root.contains("\"+1\""));
+    assert!(child.contains("Working"));
+    assert!(child.contains("spinner"));
+    assert!(!child.contains("\"+1\""));
+}
+
+#[tokio::test]
 async fn the_sidebar_renders_without_calling_dyna_ui() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

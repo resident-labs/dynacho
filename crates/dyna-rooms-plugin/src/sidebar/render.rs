@@ -85,49 +85,6 @@ fn new_session_input(room_id: &str) -> UiNode {
     )
 }
 
-fn root_ancestor<'a>(session_id: &'a str, sessions: &'a [&'a SessionSummary]) -> &'a str {
-    let mut current = session_id;
-    for _ in 0..8 {
-        let Some(meta) = sessions.iter().find(|item| item.session.id == current) else {
-            break;
-        };
-        let Some(parent) = meta.session.parent.as_deref() else {
-            return &meta.session.id;
-        };
-        current = parent;
-    }
-    current
-}
-
-fn count_running_subagents(
-    sessions: &[&SessionSummary],
-    running_ids: &BTreeSet<String>,
-) -> BTreeMap<String, usize> {
-    let mut counts = BTreeMap::new();
-    for session in sessions {
-        if session.session.parent.is_none() || !running_ids.contains(&session.session.id) {
-            continue;
-        }
-        let target = root_ancestor(&session.session.id, sessions);
-        if target != session.session.id {
-            *counts.entry(target.to_owned()).or_insert(0) += 1;
-        }
-    }
-    counts
-}
-
-fn expand_running_to_roots(
-    sessions: &[&SessionSummary],
-    running_ids: &BTreeSet<String>,
-) -> BTreeSet<String> {
-    let mut active = running_ids.clone();
-    for id in running_ids {
-        let root = root_ancestor(id, sessions);
-        active.insert(root.to_owned());
-    }
-    active
-}
-
 fn threads(input: &ThreadListInput<'_>) -> UiNode {
     let running_ids: BTreeSet<String> = input
         .sessions
@@ -135,14 +92,18 @@ fn threads(input: &ThreadListInput<'_>) -> UiNode {
         .filter(|summary| summary.busy)
         .map(|summary| summary.session.id.clone())
         .collect();
-    let child_counts = count_running_subagents(input.sessions, &running_ids);
-    let effective_running = expand_running_to_roots(input.sessions, &running_ids);
+    let mut child_counts: BTreeMap<String, usize> = BTreeMap::new();
+    for summary in input.sessions.iter().filter(|summary| summary.busy) {
+        if let Some(parent) = summary.session.parent.as_deref() {
+            *child_counts.entry(parent.to_owned()).or_insert(0) += 1;
+        }
+    }
     let meta = ThreadMeta {
         room_id: input.room_id,
         selected_session_id: input.selected_session_id,
         sessions: input.sessions,
         child_counts: &child_counts,
-        running_ids: &effective_running,
+        running_ids: &running_ids,
     };
     let children = if input.sessions.is_empty() {
         empty_threads()
