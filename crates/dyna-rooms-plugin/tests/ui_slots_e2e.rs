@@ -232,5 +232,5 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
     let pill = registry_call(&kernel, "service.dyna_ops", "render_ui", render_slot("status_bar"))
         .await
         .unwrap();
-    assert!(pill.to_string().contains("No pending approvals"));
+    assert!(!pill.to_string().contains("pending"), "{pill}");
 }

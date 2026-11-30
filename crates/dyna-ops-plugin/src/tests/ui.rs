@@ -15,12 +15,14 @@ fn render_ui_rejects_unknown_slot() {
 }
 
 #[test]
-fn render_ui_is_empty_and_muted_when_nothing_pending() {
+fn render_ui_is_empty_when_nothing_pending() {
     let host = FakeHost::default();
     let pill = render(&host, "status_bar").unwrap();
-    let json = serde_json::to_string(&pill).unwrap();
-    assert!(json.contains("No pending approvals"));
     assert_eq!(pill.id, "dyna.ops.status-pill");
+    assert!(matches!(
+        pill.root,
+        nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
+    ));
     let banner = render(&host, "composer_top").unwrap();
     assert!(matches!(
         banner.root,
@@ -109,7 +111,10 @@ fn render_ui_without_selection_shows_only_roomless_pending() {
     }))
     .unwrap();
     let pill = render(&host, "status_bar").unwrap();
-    assert!(serde_json::to_string(&pill).unwrap().contains("No pending approvals"));
+    assert!(matches!(
+        pill.root,
+        nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
+    ));
 }
 
 fn ui_action(host: &FakeHost, action: &str, payload: Value) -> Result<nacho_contracts::ui::UiActionRes, HostError> {
