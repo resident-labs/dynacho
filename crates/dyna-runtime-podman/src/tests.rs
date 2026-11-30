@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 mod cancel;
 mod launch;
+mod sync_logs;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
@@ -58,6 +59,10 @@ struct FakeHost {
     record_on_reserve: Mutex<Option<(String, Value)>>,
     box_unreachable: Mutex<bool>,
     cancel_status: Mutex<Option<u16>>,
+    fail_mkdir: Mutex<bool>,
+    fail_remote_write: Mutex<Option<String>>,
+    git_ls_files: Mutex<String>,
+    logs: Mutex<Vec<String>>,
 }
 
 impl FakeHost {
@@ -291,6 +296,12 @@ impl FakeHost {
                     exit_code: 0,
                 }
             }
+        } else if cmd.contains("git ls-files") {
+            ShellRunRes {
+                stdout: self.git_ls_files.lock().unwrap().clone(),
+                stderr: String::new(),
+                exit_code: 0,
+            }
         } else if cmd.contains("ssh -fN -M") {
             let mut fails = self.fail_tunnel_count.lock().unwrap();
             if *fails > 0 {
@@ -356,7 +367,8 @@ impl FakeHost {
             return (status, "boom".to_owned());
         }
         if url.ends_with("/service/service.shell_local/run") {
-            let body = json!({ "stdout": "", "stderr": "", "exit_code": 0 }).to_string();
+            let exit_code = i32::from(*self.fail_mkdir.lock().unwrap());
+            let body = json!({ "stdout": "", "stderr": "", "exit_code": exit_code }).to_string();
             return (200, body);
         }
         if url.ends_with("/service/service.projects/add") {
@@ -427,6 +439,9 @@ impl FakeHost {
     fn mock_remote_fs_write(&self, req_body: Option<&str>) -> (u16, String) {
         let req: LocalFsWriteReq =
             serde_json::from_str(req_body.unwrap_or("{}")).expect("write req");
+        if self.fail_remote_write.lock().unwrap().as_deref() == Some(req.path.as_str()) {
+            return (500, json!({ "error": "disk full" }).to_string());
+        }
         self.remote_files
             .lock()
             .unwrap()
@@ -539,6 +554,10 @@ impl Host for FakeHost {
     fn emit<'a>(&'a self, topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
         self.emitted_topics.lock().unwrap().push(topic.to_owned());
         Box::pin(async { Ok(()) })
+    }
+
+    fn log(&self, level: &str, message: &str) {
+        self.logs.lock().unwrap().push(format!("{level}:{message}"));
     }
 }
 
