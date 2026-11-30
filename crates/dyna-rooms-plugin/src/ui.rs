@@ -1,15 +1,13 @@
 use dyna_room::types::SessionState;
-use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiActionReq, UiActionRes, UiNode, UiRenderReq, UiSlot, UiSurface,
-    UiTone, UnregisterPluginUiReq,
+    ButtonVariant, NodeStyle, UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::RoomsState;
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
 
@@ -19,6 +17,12 @@ const SIDEBAR_PROVIDER_ID: &str = "dyna.rooms.sidebar-tree";
 const HEADER_PROVIDER_ID: &str = "dyna.rooms.header-controls";
 const SLOT_SIDEBAR_TOP: &str = "sidebar_top";
 const SLOT_HEADER_EXTRA: &str = "header_extra";
+const UI_SHELL: &str = "service.ui.shell";
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RenderSlotReq {
+    slot: String,
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct UiSelectionView {
@@ -29,40 +33,23 @@ struct UiSelectionView {
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
-    let providers = [
-        RegisterUiProviderReq {
-            id: SIDEBAR_PROVIDER_ID.to_owned(),
-            plugin_id: ID.to_owned(),
-            service: SERVICE.to_owned(),
-            slot: UiSlot::Named {
-                name: SLOT_SIDEBAR_TOP.to_owned(),
-            },
-            priority: 10,
-        },
-        RegisterUiProviderReq {
-            id: HEADER_PROVIDER_ID.to_owned(),
-            plugin_id: ID.to_owned(),
-            service: SERVICE.to_owned(),
-            slot: UiSlot::Named {
-                name: SLOT_HEADER_EXTRA.to_owned(),
-            },
-            priority: 10,
-        },
-    ];
-    for provider in providers {
-        if let Ok(payload) = encode(&provider) {
-            let _ = host.call(services::UI, "register_provider", payload).await;
-        }
+    for (id, slot) in [
+        (SIDEBAR_PROVIDER_ID, SLOT_SIDEBAR_TOP),
+        (HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA),
+    ] {
+        let provider = json!({
+            "id": id,
+            "plugin_id": ID,
+            "service": SERVICE,
+            "slot": slot,
+            "priority": 10,
+        });
+        let _ = call_void(host, UI_SHELL, "register_slot_provider", &provider).await;
     }
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
-    let req = UnregisterPluginUiReq {
-        plugin_id: ID.to_owned(),
-    };
-    if let Ok(payload) = encode(&req) {
-        let _ = host.call(services::UI, "unregister_plugin", payload).await;
-    }
+    let _ = call_void(host, UI_SHELL, "unregister_plugin", &json!({ "plugin_id": ID })).await;
 }
 
 pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
@@ -73,15 +60,11 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
 
 pub(crate) async fn render_ui<H: Host + ?Sized>(
     host: &H,
-    req: UiRenderReq,
+    req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
-    match req.slot {
-        Some(UiSlot::Named { ref name }) if name == SLOT_SIDEBAR_TOP => {
-            render_sidebar_tree(host).await
-        }
-        Some(UiSlot::Named { ref name }) if name == SLOT_HEADER_EXTRA => {
-            render_header_controls(host).await
-        }
+    match req.slot.as_str() {
+        SLOT_SIDEBAR_TOP => render_sidebar_tree(host).await,
+        SLOT_HEADER_EXTRA => render_header_controls(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms",
@@ -102,14 +85,11 @@ fn select_active_room<'a>(
     rooms.iter().find(|r| Some(r.id.as_str()) == active)
 }
 
-fn surface(id: &str, slot: &str, root: UiNode) -> UiSurface {
+fn surface(id: &str, root: UiNode) -> UiSurface {
     UiSurface {
         id: id.to_owned(),
         plugin_id: ID.to_owned(),
         service: SERVICE.to_owned(),
-        slot: UiSlot::Named {
-            name: slot.to_owned(),
-        },
         priority: 10,
         root,
     }
@@ -126,7 +106,7 @@ async fn render_sidebar_tree<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Ho
     let rooms = ops::list_rooms(host).await?.rooms;
     let selection = fetch_selection(host).await;
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
-        return Ok(surface(SIDEBAR_PROVIDER_ID, SLOT_SIDEBAR_TOP, empty_box()));
+        return Ok(surface(SIDEBAR_PROVIDER_ID, empty_box()));
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
     let ordered = order_open_tree(&sessions);
@@ -137,7 +117,7 @@ async fn render_sidebar_tree<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Ho
             render_session_tree(&active.id, &ordered, selection.active_session_id.as_deref()),
         ],
     };
-    Ok(surface(SIDEBAR_PROVIDER_ID, SLOT_SIDEBAR_TOP, root))
+    Ok(surface(SIDEBAR_PROVIDER_ID, root))
 }
 
 fn render_room_switcher(rooms: &[RoomSummary], active_room_id: &str) -> UiNode {
@@ -262,7 +242,7 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
     let rooms = ops::list_rooms(host).await?.rooms;
     let selection = fetch_selection(host).await;
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
-        return Ok(surface(HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA, empty_box()));
+        return Ok(surface(HEADER_PROVIDER_ID, empty_box()));
     };
     let (status_label, status_tone, toggle_label) = if active.paused {
         ("Paused", UiTone::Warning, "Resume")
@@ -296,7 +276,7 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
             },
         ],
     };
-    Ok(surface(HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA, root))
+    Ok(surface(HEADER_PROVIDER_ID, root))
 }
 
 pub(crate) async fn handle_action<H: Host + ?Sized>(

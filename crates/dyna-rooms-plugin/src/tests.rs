@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use nacho_contracts::agent::{
-    LoopPhase, PreModelMessage, PreModelPayload, PreModelPhase, ResumeReq, RunTurnReq, TurnRes,
+    LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -535,7 +535,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     )
     .await
     .unwrap();
-    assert!(unchanged.append.is_empty());
+    assert!(unchanged.messages.is_empty());
 }
 
 #[tokio::test]
@@ -838,14 +838,13 @@ fn pre_model_payload(
     session_id: String,
     turn_id: u64,
     step: u32,
-    append: Vec<PreModelMessage>,
+    messages: Vec<PreModelMessage>,
 ) -> PreModelPayload {
     PreModelPayload {
         session_id,
         turn_id,
         step,
-        phase: PreModelPhase::BeforeStep,
-        append,
+        messages,
     }
 }
 
@@ -1046,7 +1045,7 @@ async fn parent_only_messaging_and_isolated_context_behavior() {
     )
     .await
     .unwrap();
-    assert!(pre.append.is_empty());
+    assert!(pre.messages.is_empty());
 
     let res = tool_call(&state, &host, &worker.session.id, "post", json!({"text": "yo", "mentions": [&sibling.session.name]})).await;
     assert!(!res.ok);
@@ -1107,7 +1106,7 @@ async fn step_budget_pause_resume_steer_and_session_events() {
     .unwrap();
     assert!(steered.queued);
     wake::steer_local_session(&state, &host, room_id, &sid).await.unwrap();
-    assert_eq!(host.loop_steers.lock().unwrap()[0]["prompt"], "focus");
+    assert_eq!(host.loop_steers.lock().unwrap()[0]["content"], "focus");
 }
 
 #[tokio::test]

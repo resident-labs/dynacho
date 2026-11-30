@@ -19,14 +19,13 @@ async fn local_first_call_returns_context_and_records_delivery() {
     let out = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
-    assert_eq!(out.append.len(), 1);
-    assert!(!out.append[0].visible);
+    assert_eq!(out.messages.len(), 1);
+    assert!(!out.messages[0].visible);
     let rt = runtime(&host, &sid).await;
-    assert_eq!(rt.last_context, out.append[0].content);
+    assert_eq!(rt.last_context, out.messages[0].content);
     let delivery = rt.last_pre_model.unwrap();
     assert_eq!((delivery.turn_id, delivery.step), (1, 1));
-    assert_eq!(delivery.phase, PreModelPhase::BeforeStep);
-    assert_eq!(delivery.append, out.append);
+    assert_eq!(delivery.append, out.messages);
 }
 
 #[tokio::test]
@@ -40,7 +39,7 @@ async fn local_replay_of_same_step_returns_identical_append() {
     let replay = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
-    assert_eq!(replay.append, first.append);
+    assert_eq!(replay.messages, first.messages);
     let after = runtime(&host, &sid).await;
     assert_eq!(after.last_context, before.last_context);
     assert_eq!(after.last_pre_model, before.last_pre_model);
@@ -55,22 +54,10 @@ async fn local_new_step_with_unchanged_context_returns_nothing() {
     let next = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
         .await
         .unwrap();
-    assert!(next.append.is_empty());
+    assert!(next.messages.is_empty());
     let delivery = runtime(&host, &sid).await.last_pre_model.unwrap();
-    assert_eq!(delivery.append, first.append);
+    assert_eq!(delivery.append, first.messages);
     assert_eq!(delivery.step, 1);
-}
-
-#[tokio::test]
-async fn local_before_finish_is_skipped() {
-    let (state, host, _, sid) = worker_host().await;
-    let mut finish = pre_model_payload(sid.clone(), 1, 1, Vec::new());
-    finish.phase = PreModelPhase::BeforeFinish;
-    let out = pre_model::on_pre_model_local(&state, &host, finish).await.unwrap();
-    assert!(out.append.is_empty());
-    let rt = runtime(&host, &sid).await;
-    assert!(rt.last_pre_model.is_none());
-    assert!(rt.last_context.is_empty());
 }
 
 #[tokio::test]

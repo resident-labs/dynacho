@@ -220,7 +220,7 @@ pub fn caller_policy() -> CallerPolicy {
         )
         .allow("execute_approved", &["dyna.ops"])
         .allow("customize_box", &["dyna.runtime-podman", ID])
-        .allow("render_ui", &["nacho.ui-registry", ID])
+        .allow("render_ui", &["nacho.ui.shell", ID])
         .allow("ui_action", &["nacho.ui-registry"])
         .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
         .allow_methods(

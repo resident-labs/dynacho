@@ -483,13 +483,13 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     .unwrap();
     let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 0})).unwrap();
     let first: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
-    assert!(first["append"][0]["content"].as_str().unwrap().contains("build"));
+    assert!(first["messages"][0]["content"].as_str().unwrap().contains("build"));
     assert!(first.get("kv_ops").is_none());
     let replay: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
-    assert_eq!(replay["append"], first["append"]);
+    assert_eq!(replay["messages"], first["messages"]);
     let next_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 1})).unwrap();
     let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, next_req).await.unwrap().parse_json().unwrap();
-    assert_eq!(second["append"].as_array().unwrap().len(), 0);
+    assert_eq!(second["messages"].as_array().unwrap().len(), 0);
 }
 
 #[tokio::test]
@@ -577,7 +577,7 @@ async fn e2e_link_mount_order_independence_via_ready_event() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert!(pre["append"][0]["content"].as_str().unwrap().contains("Contacts: you=worker"));
+    assert!(pre["messages"][0]["content"].as_str().unwrap().contains("Contacts: you=worker"));
 }
 
 #[tokio::test]
@@ -637,7 +637,7 @@ async fn e2e_standalone_durable_loop_without_dyna_rooms() {
             model_config: mock_model_config(),
             max_steps: 4,
             step_budget: None,
-            supports_vision: true,
+            supports_vision: Some(true),
         }),
     )
     .await
@@ -846,7 +846,7 @@ async fn e2e_rooms_operates_cleanly_without_responsibilities_plugin() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert!(res["append"][0]["content"].as_str().unwrap().contains("Contacts: you=lead"));
+    assert!(res["messages"][0]["content"].as_str().unwrap().contains("Contacts: you=lead"));
 }
 
 async fn mount_checkins_kernel(
