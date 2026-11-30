@@ -519,6 +519,7 @@ impl PluginInstance for TestSatellitePlugin {
 
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            let _ = ctx.provide_service("service.test_satellite")?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })
