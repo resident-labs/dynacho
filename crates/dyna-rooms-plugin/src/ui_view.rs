@@ -5,7 +5,7 @@ use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
 use crate::ops::{self, SessionSummary};
 use crate::store::{self, NS_INDEX};
-use crate::ui::{self, Density};
+use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
@@ -28,7 +28,6 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
                 &active.id,
                 &ordered,
                 selection.active_session_id.as_deref(),
-                Density::Full,
             ),
         ),
     ];

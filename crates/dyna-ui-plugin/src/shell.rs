@@ -40,6 +40,12 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
     let _ = set_view(host, VIEW_HOME).await;
 }
 
+pub(crate) async fn unmount<H: Host + ?Sized>(host: &H) {
+    let _ = host
+        .call(UI_SHELL, "unregister_plugin", json!({ "plugin_id": ID }))
+        .await;
+}
+
 pub(crate) async fn set_view<H: Host + ?Sized>(host: &H, view: &str) -> Result<(), HostError> {
     let req = UiActionReq {
         surface_id: ID.to_owned(),

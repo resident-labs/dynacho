@@ -125,3 +125,13 @@ fn opening_a_session_in_the_conversation_writes_only_two_studio_fields() {
         })
     );
 }
+
+#[test]
+fn unmount_removes_the_shell_records() {
+    let host = FakeHost::default();
+    block_on(crate::shell::unmount(&host));
+    let calls = host.shell_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "unregister_plugin");
+    assert_eq!(calls[0].1["plugin_id"], "dyna.ui");
+}

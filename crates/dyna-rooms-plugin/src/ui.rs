@@ -14,21 +14,13 @@ use crate::ui_view;
 
 const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_SERVICE: &str = "service.dyna_ui";
-const SIDEBAR_PROVIDER_ID: &str = "dyna.rooms.sidebar-tree";
 const HEADER_PROVIDER_ID: &str = "dyna.rooms.header-controls";
-const SLOT_SIDEBAR_TOP: &str = "sidebar_top";
 const SLOT_HEADER_EXTRA: &str = "header_extra";
 const UI_SHELL: &str = "service.ui.shell";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenderSlotReq {
     slot: String,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) enum Density {
-    Compact,
-    Full,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -50,7 +42,6 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
     });
     let _ = call_void(host, UI_SHELL, "register_view", &view).await;
     for (id, slot) in [
-        (SIDEBAR_PROVIDER_ID, SLOT_SIDEBAR_TOP),
         (HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA),
         (ui_view::PROVIDER_ID, ui_view::SLOT),
     ] {
@@ -80,7 +71,6 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
-        SLOT_SIDEBAR_TOP => render_sidebar_tree(host).await,
         SLOT_HEADER_EXTRA => render_header_controls(host).await,
         ui_view::SLOT => ui_view::render(host).await,
         _ => Err(HostError::new(
@@ -120,57 +110,7 @@ pub(crate) fn empty_box() -> UiNode {
     }
 }
 
-async fn render_sidebar_tree<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let rooms = ops::list_rooms(host).await?.rooms;
-    let selection = fetch_selection(host).await;
-    let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
-        return Ok(surface(SIDEBAR_PROVIDER_ID, empty_box()));
-    };
-    let sessions = ops::list_sessions(host, &active.id).await?.sessions;
-    let ordered = order_open_tree(&sessions);
-    let root = UiNode::Column {
-        gap: 8,
-        children: vec![
-            render_room_switcher(&rooms, &active.id),
-            render_session_tree(
-                &active.id,
-                &ordered,
-                selection.active_session_id.as_deref(),
-                Density::Compact,
-            ),
-        ],
-    };
-    Ok(surface(SIDEBAR_PROVIDER_ID, root))
-}
-
-fn render_room_switcher(rooms: &[RoomSummary], active_room_id: &str) -> UiNode {
-    let children = rooms
-        .iter()
-        .map(|room| {
-            let is_active = room.id == active_room_id;
-            UiNode::ActionButton {
-                id: format!("dyna.rooms.select_room.{}", room.id),
-                label: Some(room.name.clone()),
-                icon: None,
-                tooltip: None,
-                variant: if is_active {
-                    ButtonVariant::Primary
-                } else {
-                    ButtonVariant::Secondary
-                },
-                service: UI_SERVICE.to_owned(),
-                plugin_id: UI_PLUGIN_ID.to_owned(),
-                action_id: "ui.select_room".to_owned(),
-                payload: json!({ "room_id": room.id }),
-                field_ids: Vec::new(),
-                disabled: false,
-            }
-        })
-        .collect();
-    UiNode::Row { gap: 4, children }
-}
-
-fn session_row_items(summary: &SessionSummary, density: Density) -> Vec<UiNode> {
+fn session_row_items(summary: &SessionSummary) -> Vec<UiNode> {
     let sess = &summary.session;
     let mut row_items = vec![
         UiNode::StatusDot {
@@ -193,7 +133,7 @@ fn session_row_items(summary: &SessionSummary, density: Density) -> Vec<UiNode> 
             tone: UiTone::Accent,
         });
     }
-    if summary.busy && matches!(density, Density::Full) {
+    if summary.busy {
         row_items.push(UiNode::Badge {
             label: "busy".to_owned(),
             tone: UiTone::Success,
@@ -206,14 +146,13 @@ pub(crate) fn render_session_tree(
     room_id: &str,
     sessions: &[&SessionSummary],
     active_session_id: Option<&str>,
-    density: Density,
 ) -> UiNode {
     let children = sessions
         .iter()
         .map(|summary| {
             let sess = &summary.session;
             let is_active = active_session_id == Some(sess.id.as_str());
-            let row_items = session_row_items(summary, density);
+            let row_items = session_row_items(summary);
             let indent = u16::try_from(summary.depth)
                 .unwrap_or(u16::MAX)
                 .saturating_mul(12)

@@ -91,11 +91,14 @@ impl PluginInstance for DynaUiNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = self
+            let ctx = self
                 .ctx
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
+            if let Some(ctx) = ctx {
+                shell::unmount(&ContextHost { ctx }).await;
+            }
             Ok(())
         })
     }

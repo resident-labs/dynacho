@@ -57,6 +57,11 @@ impl NachoPlugin for DynaUiPlugin {
         Ok(())
     }
 
+    fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
+        block_on(shell::unmount(&WasmHost { ctx }));
+        Ok(())
+    }
+
     fn invoke_service(
         &self,
         ctx: PluginCtx,

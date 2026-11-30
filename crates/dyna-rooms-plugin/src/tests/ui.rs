@@ -4,19 +4,19 @@ use super::*;
 async fn render_ui_handles_empty_rooms() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let sidebar_req = json!({ "slot": "sidebar_top" });
+    let header_req = json!({ "slot": "header_extra" });
 
     let ok_meta = CallMeta {
         service: SERVICE,
         method: "render_ui",
     };
     let empty_surface: nacho_contracts::ui::UiSurface = decode(
-        api::dispatch(&state, &host, ok_meta, sidebar_req)
+        api::dispatch(&state, &host, ok_meta, header_req)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(empty_surface.id, "dyna.rooms.sidebar-tree");
+    assert_eq!(empty_surface.id, "dyna.rooms.header-controls");
     assert!(matches!(
         empty_surface.root,
         nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
@@ -24,7 +24,7 @@ async fn render_ui_handles_empty_rooms() {
 }
 
 #[tokio::test]
-async fn render_ui_renders_sidebar_tree_header_controls_and_emits_ui_updated() {
+async fn render_ui_renders_header_controls_and_emits_ui_updated() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -45,15 +45,6 @@ async fn render_ui_renders_sidebar_tree_header_controls_and_emits_ui_updated() {
             json!({ "slot": slot }),
         )
     };
-    let (m1, r1) = meta("sidebar_top");
-    let sidebar: nacho_contracts::ui::UiSurface =
-        decode(api::dispatch(&state, &host, m1, r1).await.unwrap()).unwrap();
-    let sidebar_json = serde_json::to_string(&sidebar).unwrap();
-    assert!(sidebar_json.contains("ui.select_room"));
-    assert!(sidebar_json.contains("ui.select_session"));
-    assert!(sidebar_json.contains("lead"));
-    assert!(sidebar_json.contains("root"));
-
     let (m2, r2) = meta("header_extra");
     let header: nacho_contracts::ui::UiSurface =
         decode(api::dispatch(&state, &host, m2, r2).await.unwrap()).unwrap();
