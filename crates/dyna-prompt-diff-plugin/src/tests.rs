@@ -28,9 +28,10 @@ impl FakeHost {
     fn set_sections(&self, sections: &[(&str, &str)]) {
         *self.sections.lock().unwrap() = sections
             .iter()
-            .map(|(plugin_id, text)| SystemPromptSection {
-                plugin_id: (*plugin_id).to_owned(),
-                text: (*text).to_owned(),
+            .map(|(id, content)| SystemPromptSection {
+                id: (*id).to_owned(),
+                priority: 0,
+                content: (*content).to_owned(),
             })
             .collect();
     }
@@ -98,7 +99,7 @@ impl Host for FakeHost {
                 return Err(HostError::new("unknown_topic", topic));
             }
             let mut payload: SystemPromptPayload = decode(data)?;
-            if payload.sections.iter().any(|s| s.plugin_id == ID) {
+            if payload.sections.iter().any(|s| s.id == ID) {
                 self.probes.fetch_add(1, Ordering::SeqCst);
             } else {
                 self.emits.fetch_add(1, Ordering::SeqCst);
@@ -113,6 +114,7 @@ impl Host for FakeHost {
 fn emit_prompt(host: &FakeHost) {
     let request = SystemPromptPayload {
         session_id: SESSION.to_owned(),
+        base: String::new(),
         sections: Vec::new(),
     };
     block_on(host.emit_intercept(TOPIC_SYSTEM_PROMPT, encode(&request).unwrap())).unwrap();
@@ -265,14 +267,17 @@ fn the_probe_emission_does_not_overwrite_the_baseline() {
 
     let probe = SystemPromptPayload {
         session_id: SESSION.to_owned(),
+        base: String::new(),
         sections: vec![
             SystemPromptSection {
-                plugin_id: ID.to_owned(),
-                text: String::new(),
+                id: ID.to_owned(),
+                priority: 0,
+                content: String::new(),
             },
             SystemPromptSection {
-                plugin_id: "dyna.context".to_owned(),
-                text: "something else".to_owned(),
+                id: "dyna.context".to_owned(),
+                priority: 0,
+                content: "something else".to_owned(),
             },
         ],
     };
