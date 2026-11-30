@@ -412,3 +412,41 @@ async fn test_mount_reconcile_restores_missing_watch_and_drops_orphans() {
     assert_eq!(watches.keys().collect::<Vec<_>>(), ["owner/watched"]);
     assert_eq!(watches["owner/watched"][0].room, "room1");
 }
+
+#[tokio::test]
+async fn test_watches_follow_the_registered_room() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room2", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+
+    let watches = load_room_watches(&*h).await.unwrap();
+    let rooms: Vec<&str> = watches["owner/repo"].iter().map(|w| w.room.as_str()).collect();
+    assert_eq!(rooms, ["room2"]);
+
+    host.raw_put(
+        "dyna.github",
+        "room_watches",
+        json!({ "owner/repo": [{ "room": "room1", "repo": "owner/repo", "census_at": 0 }] }),
+    );
+    reconcile_room_watches(&*h).await;
+
+    let watches = load_room_watches(&*h).await.unwrap();
+    let rooms: Vec<&str> = watches["owner/repo"].iter().map(|w| w.room.as_str()).collect();
+    assert_eq!(rooms, ["room2"]);
+}

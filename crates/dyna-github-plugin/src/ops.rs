@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use dyna_github_core::{
@@ -379,6 +379,13 @@ pub(crate) async fn pr_track(
     insert_tracked_pr(host.as_ref(), row.clone()).await?;
     if row.pr.state == PrState::Open {
         let _ = hold_pr(host.as_ref(), &owner_session, &row.pr.repo, row.pr.number, &row.pr.url).await;
+        let still_tracked = load_prs(host.as_ref())
+            .await?
+            .get(&item_key(&row.pr.repo, row.pr.number))
+            .is_some_and(|r| r.session_id == owner_session);
+        if !still_tracked {
+            release_hold(host.as_ref(), &owner_session, "pr", &row.pr.repo, row.pr.number).await;
+        }
     }
     Ok(PrTrackRes {
         pr: pr_for(principal.is_session(), &row, &state.viewer()),
@@ -592,6 +599,14 @@ pub(crate) async fn issue_track(
     insert_tracked_issue(host.as_ref(), row.clone()).await?;
     if row.issue.state == IssueState::Open {
         let _ = hold_issue(host.as_ref(), &owner_session, &row.issue.repo, row.issue.number, &row.issue.url).await;
+        let still_tracked = load_issues(host.as_ref())
+            .await?
+            .get(&item_key(&row.issue.repo, row.issue.number))
+            .is_some_and(|r| r.session_id == owner_session);
+        if !still_tracked {
+            let (repo, number) = (&row.issue.repo, row.issue.number);
+            release_hold(host.as_ref(), &owner_session, "issue", repo, number).await;
+        }
     }
     Ok(IssueTrackRes {
         issue: issue_for(principal.is_session(), &row, &state.viewer()),
@@ -731,30 +746,35 @@ pub(crate) async fn register_repo(
         },
     );
     put_kv(host, KEY_REPOS, &repos).await?;
-    if req.pr_events {
-        let mut watches = load_room_watches(host).await?;
-        add_room_watch(&mut watches, &req.room_id, &req.repo);
+    let mut watches = load_room_watches(host).await?;
+    if sync_repo_watches(&mut watches, &req.repo, repos.get(&req.repo)) {
         put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
     }
     Ok(())
 }
 
-fn add_room_watch(
+fn sync_repo_watches(
     watches: &mut BTreeMap<String, Vec<RoomPrWatch>>,
-    room_id: &str,
     repo: &str,
+    reg: Option<&RegisteredRepo>,
 ) -> bool {
+    let Some(reg) = reg.filter(|r| r.pr_events) else {
+        return watches.remove(repo).is_some();
+    };
     let list = watches.entry(repo.to_owned()).or_default();
-    if list.iter().any(|w| w.room == room_id) {
-        return false;
+    let before = list.len();
+    list.retain(|w| w.room == reg.room_id);
+    let mut changed = list.len() != before;
+    if list.is_empty() {
+        list.push(RoomPrWatch {
+            room: reg.room_id.clone(),
+            repo: repo.to_owned(),
+            census_at: 0,
+            rows: BTreeMap::new(),
+        });
+        changed = true;
     }
-    list.push(RoomPrWatch {
-        room: room_id.to_owned(),
-        repo: repo.to_owned(),
-        census_at: 0,
-        rows: BTreeMap::new(),
-    });
-    true
+    changed
 }
 
 pub(crate) async fn unregister_repo(
@@ -783,12 +803,10 @@ pub(crate) async fn reconcile_room_watches(host: &dyn Host) {
         return;
     };
     let mut changed = false;
-    for reg in repos.values().filter(|r| r.pr_events) {
-        changed |= add_room_watch(&mut watches, &reg.room_id, &reg.repo);
+    let names: BTreeSet<String> = repos.keys().chain(watches.keys()).cloned().collect();
+    for repo in &names {
+        changed |= sync_repo_watches(&mut watches, repo, repos.get(repo));
     }
-    let before = watches.len();
-    watches.retain(|repo, _| repos.get(repo).is_some_and(|r| r.pr_events));
-    changed |= watches.len() != before;
     if changed && let Err(err) = put_kv(host, KEY_ROOM_WATCHES, &watches).await {
         host.log("warn", &format!("could not write reconciled room watches: {}", err.message));
     }
