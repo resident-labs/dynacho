@@ -139,7 +139,6 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 goal: args.goal.unwrap_or_default(),
                 done_when: args.done_when.unwrap_or_default(),
                 brief: args.brief.unwrap_or_default(),
-                is_workflow: false,
                 behavior: SessionBehavior::default(),
                 handler_service: None,
                 step_budget: None,

@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::deliver::{DeliveryInput, Destination, Recipient, final_replies, posts_for_replies};
-use crate::render::{box_update_notice, render_post, with_continue};
+use crate::render::{box_update_notice, render_post, responsibility_name, with_continue};
 use crate::tree::{Node, Tree};
 use crate::types::{
     Conversation, CrossRoomSource, Delivery, DeliveryState, PostCreated, PostEvent, Principal,
@@ -99,12 +99,13 @@ fn parity_box_update_all_cases_and_cross_room_outside() {
     let other = Responsibility { kind: ResponsibilityKind::ShellJob, id: "job_9c1d".to_owned() };
     let unnamed = Responsibility { kind: ResponsibilityKind::ShellJob, id: String::new() };
     let term = Responsibility { kind: ResponsibilityKind::Terminal, id: String::new() };
-    let wf = Responsibility { kind: ResponsibilityKind::Workflow, id: "wf".to_owned() };
+    let custom = Responsibility { kind: ResponsibilityKind::Custom("review run".to_owned()), id: "r1".to_owned() };
     let goal = Responsibility { kind: ResponsibilityKind::Goal, id: "g1".to_owned() };
 
+    assert_eq!(responsibility_name(&custom), "review run r1");
     assert_eq!(box_update_notice(&[]), "");
     assert_eq!(box_update_notice(std::slice::from_ref(&goal)), "");
-    assert_eq!(box_update_notice(&[turn.clone(), wf]), "");
+    assert_eq!(box_update_notice(&[turn.clone(), custom]), "");
     assert!(box_update_notice(&[unnamed]).contains("a shell job ends"));
     assert!(box_update_notice(std::slice::from_ref(&term)).contains("your open terminal ends"));
     assert!(box_update_notice(&[job.clone(), other.clone(), goal]).contains("job_7f3b and job_9c1d end"));

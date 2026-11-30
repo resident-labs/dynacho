@@ -62,8 +62,6 @@ pub(crate) struct SessionRecord {
     pub pending_reason: Option<PendingReason>,
     #[serde(default)]
     pub box_want: BoxWant,
-    #[serde(default)]
-    pub is_workflow: bool,
     #[serde(flatten)]
     pub behavior: SessionBehavior,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -77,14 +75,14 @@ pub(crate) struct SessionRecord {
 }
 
 impl SessionRecord {
-    pub(crate) fn is_parent_only(&self) -> bool {
-        self.behavior.parent_only_messaging || self.is_workflow
-    }
-
     pub(crate) fn has_handler(&self) -> bool {
         self.handler_service
             .as_deref()
             .is_some_and(|s| !s.is_empty())
+    }
+
+    pub(crate) fn is_handler_managed(&self) -> bool {
+        self.has_handler() || self.behavior.parent_only_messaging
     }
 
     pub(crate) fn to_node(&self) -> Node {
@@ -104,7 +102,7 @@ impl SessionRecord {
             box_state: self.box_state,
             pending_reason: self.pending_reason,
             box_want: self.box_want,
-            is_workflow: self.is_parent_only(),
+            parent_only_messaging: self.behavior.parent_only_messaging,
         }
     }
 }

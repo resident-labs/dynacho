@@ -17,7 +17,7 @@ use crate::types::{
     PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
     SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, TurnQueue, WaitKind,
 };
-use crate::waiting::{WaitFact, WorkflowRunState, session_waits};
+use crate::waiting::{HandlerRunState, WaitFact, session_waits};
 
 fn node(id: &str, parent: Option<&str>) -> Node {
     Node {
@@ -51,7 +51,12 @@ fn mk_delivery(seq: u64, to: &str, reply: ReplyChannel) -> Delivery {
     }
 }
 
-fn mk_ep(id: &str, parent: Option<&str>, box_state: BoxState, is_workflow: bool) -> Endpoint {
+fn mk_ep(
+    id: &str,
+    parent: Option<&str>,
+    box_state: BoxState,
+    parent_only_messaging: bool,
+) -> Endpoint {
     Endpoint {
         id: id.to_owned(),
         name: id.to_owned(),
@@ -60,7 +65,7 @@ fn mk_ep(id: &str, parent: Option<&str>, box_state: BoxState, is_workflow: bool)
         box_state,
         pending_reason: None,
         box_want: BoxWant::None,
-        is_workflow,
+        parent_only_messaging,
     }
 }
 
@@ -288,8 +293,8 @@ fn route_escalation_refusal_and_atomicity() {
     let escalated = receiver(&tree, &endpoints, &Principal::session("worker"), "lead").unwrap();
     assert_eq!((escalated.to.as_str(), escalated.why.as_str()), ("root", "box failed"));
     assert!(receiver(&tree, &endpoints, &Principal::session("worker"), "other").is_err());
-    let wf_err = receiver(&tree, &endpoints, &Principal::session("wf"), "worker").unwrap_err();
-    assert!(wf_err.0.contains("a workflow can message only its parent (lead)."));
+    let restricted_err = receiver(&tree, &endpoints, &Principal::session("wf"), "worker").unwrap_err();
+    assert!(restricted_err.0.contains("this session can message only its parent (lead)."));
 
     let mut batch = vec![
         mk_delivery(1, "lead", ReplyChannel::none()),
@@ -325,9 +330,9 @@ fn route_pending_reason_and_drop_undelivered() {
 #[test]
 fn waiting_propagates_active_turns_and_labels() {
     let facts = vec![
-        WaitFact { id: "root".to_owned(), parent: None, name: "root".to_owned(), jobs: 0, owner_pending: 0, turn_running: false, workflow: WorkflowRunState::None },
-        WaitFact { id: "lead".to_owned(), parent: Some("root".to_owned()), name: "lead".to_owned(), jobs: 1, owner_pending: 0, turn_running: false, workflow: WorkflowRunState::None },
-        WaitFact { id: "worker".to_owned(), parent: Some("lead".to_owned()), name: "worker".to_owned(), jobs: 0, owner_pending: 0, turn_running: true, workflow: WorkflowRunState::None },
+        WaitFact { id: "root".to_owned(), parent: None, name: "root".to_owned(), jobs: 0, owner_pending: 0, turn_running: false, handler: HandlerRunState::None },
+        WaitFact { id: "lead".to_owned(), parent: Some("root".to_owned()), name: "lead".to_owned(), jobs: 1, owner_pending: 0, turn_running: false, handler: HandlerRunState::None },
+        WaitFact { id: "worker".to_owned(), parent: Some("lead".to_owned()), name: "worker".to_owned(), jobs: 0, owner_pending: 0, turn_running: true, handler: HandlerRunState::None },
     ];
     let waits = session_waits(&facts);
     assert_eq!(waits.get("lead"), Some(&SessionWaiting { kind: WaitKind::Jobs, count: 1, name: String::new() }));
@@ -338,8 +343,8 @@ fn waiting_propagates_active_turns_and_labels() {
     assert_eq!(SessionWaiting { kind: WaitKind::Jobs, count: 3, name: String::new() }.label(), "3 jobs");
     assert_eq!(SessionWaiting { kind: WaitKind::Children, count: 1, name: "sub".to_owned() }.label(), "child sub");
     assert_eq!(SessionWaiting { kind: WaitKind::Children, count: 2, name: String::new() }.label(), "2 children");
-    assert_eq!(SessionWaiting { kind: WaitKind::Workflow, count: 1, name: "ci".to_owned() }.label(), "workflow ci");
-    assert_eq!(SessionWaiting { kind: WaitKind::Workflow, count: 0, name: "ci".to_owned() }.label(), "0 workflows");
+    assert_eq!(SessionWaiting { kind: WaitKind::Handler, count: 1, name: "ci".to_owned() }.label(), "handler ci");
+    assert_eq!(SessionWaiting { kind: WaitKind::Handler, count: 0, name: "ci".to_owned() }.label(), "0 handlers");
 }
 
 #[test]
@@ -357,7 +362,7 @@ fn settle_turn_steer_requeue_waiting_and_replies_owed() {
     let out = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
         outcome: TurnOutcome::Completed, cause: TurnCause::None, final_text: "launched".to_owned(),
-        deferred_retry: false, is_workflow: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: Some(PendingChildWork { count: 1, min_name: "sub".to_owned() }),
         previous_owed: Vec::new(),
@@ -369,7 +374,7 @@ fn settle_turn_steer_requeue_waiting_and_replies_owed() {
     let out2 = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t2".to_owned(),
         outcome: TurnOutcome::Completed, cause: TurnCause::None, final_text: "done".to_owned(),
-        deferred_retry: false, is_workflow: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: None, previous_owed: out.next_owed,
     });
@@ -385,7 +390,7 @@ fn settle_turn_failed_requeue_and_superseded_notices() {
     let _ = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
         outcome: TurnOutcome::Failed, cause: TurnCause::None, final_text: String::new(),
-        deferred_retry: false, is_workflow: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: None, previous_owed: Vec::new(),
     });

@@ -3,16 +3,17 @@ use crate::types::{
 };
 
 pub fn responsibility_name(item: &Responsibility) -> String {
-    let label = match item.kind {
+    let label = match &item.kind {
         ResponsibilityKind::Turn => "turn",
         ResponsibilityKind::ShellJob => "shell job",
         ResponsibilityKind::Terminal => "terminal",
-        ResponsibilityKind::Workflow => "workflow run",
         ResponsibilityKind::Goal => "goal",
         ResponsibilityKind::Pr => "PR",
         ResponsibilityKind::Issue => "issue",
         ResponsibilityKind::Question => "question",
         ResponsibilityKind::Child => "child",
+        ResponsibilityKind::Custom(name) if !name.is_empty() => name.as_str(),
+        ResponsibilityKind::Custom(_) => "hold",
     };
     if item.id.is_empty() {
         label.to_owned()
@@ -46,7 +47,7 @@ pub fn box_update_notice(held: &[Responsibility]) -> String {
     let mut names = Vec::new();
     let mut has_turn = false;
     for item in held {
-        match item.kind {
+        match &item.kind {
             ResponsibilityKind::Turn => has_turn = true,
             ResponsibilityKind::ShellJob => {
                 if item.id.is_empty() {

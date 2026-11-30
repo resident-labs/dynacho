@@ -6,7 +6,7 @@ use dyna_room::types::{
     Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
     SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
 };
-use dyna_room::waiting::{WaitFact, WorkflowRunState, session_waits};
+use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{
     LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
 };
@@ -786,7 +786,7 @@ fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'
         sess_name: sess
             .map(|s| s.name.clone())
             .unwrap_or_else(|| req.session_id.clone()),
-        is_workflow: sess.is_some_and(SessionRecord::is_parent_only),
+        no_reply_posts: sess.is_some_and(SessionRecord::is_handler_managed),
     }
 }
 
@@ -799,7 +799,7 @@ fn has_pending_wake(rt: &SessionRuntime) -> bool {
 struct SettleMeta<'a> {
     req: &'a SettleRequest,
     sess_name: String,
-    is_workflow: bool,
+    no_reply_posts: bool,
 }
 
 async fn build_settle_input<H: Host + ?Sized>(
@@ -840,7 +840,7 @@ async fn build_settle_input<H: Host + ?Sized>(
         cause: meta.req.cause,
         final_text: meta.req.final_text.clone(),
         deferred_retry: false,
-        is_workflow: meta.is_workflow,
+        no_reply_posts: meta.no_reply_posts,
         shell_jobs,
         unread_seqs: HashSet::new(),
         turn_posts,
@@ -984,18 +984,18 @@ async fn compute_waits<H: Host + ?Sized>(
 fn wait_fact(sess: &SessionRecord, rt: &SessionRuntime, holds: &[RespHold]) -> WaitFact {
     let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
     let owner_pending = holds.iter().filter(|h| resp::is_owner_kind(&h.kind)).count();
-    let workflow = if sess.is_parent_only() {
+    let handler = if sess.is_handler_managed() {
         if rt.active_turn.is_some() {
-            WorkflowRunState::Running {
+            HandlerRunState::Running {
                 name: sess.name.clone(),
             }
         } else {
-            WorkflowRunState::Idle {
+            HandlerRunState::Idle {
                 name: sess.name.clone(),
             }
         }
     } else {
-        WorkflowRunState::None
+        HandlerRunState::None
     };
     WaitFact {
         id: sess.id.clone(),
@@ -1004,7 +1004,7 @@ fn wait_fact(sess: &SessionRecord, rt: &SessionRuntime, holds: &[RespHold]) -> W
         jobs,
         owner_pending,
         turn_running: rt.active_turn.is_some(),
-        workflow,
+        handler,
     }
 }
 
