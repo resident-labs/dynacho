@@ -65,21 +65,27 @@ fn resolve_base_inner(
     Ok(image_tag(&found.name, &parent_base_tag, &found.tree_id))
 }
 
-fn lookup_base_def<'a>(
+pub fn lookup_base_def<'a>(
     defs: &'a BTreeMap<String, ImageMeta>,
     scope: &str,
     base_ref: &BaseImageRef,
 ) -> Option<&'a ImageMeta> {
     if let Some(explicit_scope) = base_ref.scope.as_deref() {
-        return defs.get(&def_key(explicit_scope, &base_ref.image_ref_or_name));
-    }
-    defs.get(&def_key(scope, &base_ref.image_ref_or_name)).or_else(|| {
-        if scope != DEFAULT_SCOPE {
-            defs.get(&def_key(DEFAULT_SCOPE, &base_ref.image_ref_or_name))
+        let normalized = if explicit_scope.is_empty() {
+            DEFAULT_SCOPE
         } else {
-            None
-        }
-    })
+            explicit_scope
+        };
+        return defs.get(&def_key(normalized, &base_ref.image_ref_or_name));
+    }
+    defs.get(&def_key(scope, &base_ref.image_ref_or_name))
+        .or_else(|| {
+            if scope != DEFAULT_SCOPE {
+                defs.get(&def_key(DEFAULT_SCOPE, &base_ref.image_ref_or_name))
+            } else {
+                None
+            }
+        })
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

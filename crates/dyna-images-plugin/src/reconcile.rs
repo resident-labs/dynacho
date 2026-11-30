@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_images_core::{
-    HostBuildRecord, ImageMeta, def_key, host_build_key, resolve_image_tag,
+    HostBuildRecord, ImageMeta, def_key, host_build_key, lookup_base_def, resolve_image_tag,
 };
 use nacho_contracts::compute_hosts::{ComputeHost, ListComputeHostsRes};
 use nacho_contracts::services;
@@ -75,20 +75,51 @@ pub(crate) async fn reconcile_all<H: Host + ?Sized>(host: &H) -> Result<(), Host
         let Some(meta) = defs.get(&def_key(&target.scope, &target.name)) else {
             continue;
         };
-        let tuple = (target.host_id.clone(), target.scope.clone(), target.name.clone());
-        if attempted.insert(tuple) {
-            maybe_build(host, &snap, &target.host_id, meta).await;
-        }
+        build_with_ancestors(host, &snap, &target.host_id, meta, &mut attempted).await;
     }
     for meta in ordered_defs(&defs) {
         for compute_host in &hosts {
-            let tuple = (compute_host.id.clone(), meta.scope.clone(), meta.name.clone());
-            if attempted.insert(tuple) {
-                maybe_build(host, &snap, &compute_host.id, meta).await;
-            }
+            build_with_ancestors(host, &snap, &compute_host.id, meta, &mut attempted).await;
         }
     }
     Ok(())
+}
+
+async fn build_with_ancestors<H: Host + ?Sized>(
+    host: &H,
+    snap: &ReconcileSnapshot<'_>,
+    host_id: &str,
+    meta: &ImageMeta,
+    attempted: &mut BTreeSet<(String, String, String)>,
+) {
+    for step in ancestor_chain(snap.defs, meta) {
+        let tuple = (host_id.to_owned(), step.scope.clone(), step.name.clone());
+        if attempted.insert(tuple) {
+            maybe_build(host, snap, host_id, step).await;
+        }
+    }
+}
+
+fn ancestor_chain<'a>(
+    defs: &'a BTreeMap<String, ImageMeta>,
+    leaf: &'a ImageMeta,
+) -> Vec<&'a ImageMeta> {
+    let mut chain = Vec::new();
+    let mut visited = BTreeSet::new();
+    let mut current = Some(leaf);
+    while let Some(meta) = current {
+        let key = def_key(&meta.scope, &meta.name);
+        if !visited.insert(key) {
+            break;
+        }
+        chain.push(meta);
+        current = meta
+            .base
+            .as_ref()
+            .and_then(|base_ref| lookup_base_def(defs, &meta.scope, base_ref));
+    }
+    chain.reverse();
+    chain
 }
 
 async fn reachable_hosts<H: Host + ?Sized>(host: &H) -> Result<Vec<ComputeHost>, HostError> {

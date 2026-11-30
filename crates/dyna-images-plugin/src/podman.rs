@@ -45,7 +45,9 @@ pub(crate) async fn build_image<H: Host + ?Sized>(
     let tar_bytes = build_tar(req.files)
         .map_err(|err| HostError::new("archive_failed", err.to_string()))?;
     let tar_b64 = base64_encode(&tar_bytes);
-    let mut cmd = String::from("base64 -d | podman build");
+    let mut cmd = String::from(
+        "d=$(mktemp -d) && trap 'rm -rf \"$d\"' EXIT && base64 -d | tar -xf - -C \"$d\" && podman build",
+    );
     if let Some((arg_name, arg_val)) = req.build_arg {
         let pair = format!("{arg_name}={arg_val}");
         cmd.push_str(" --build-arg ");
@@ -53,7 +55,7 @@ pub(crate) async fn build_image<H: Host + ?Sized>(
     }
     cmd.push_str(" -t ");
     cmd.push_str(&shell_quote(req.tag));
-    cmd.push_str(" -f Containerfile -");
+    cmd.push_str(" -f \"$d/Containerfile\" \"$d\"");
     let exec_req = HostExecReq {
         host_id: req.host_id.to_owned(),
         argv: vec!["sh".to_owned(), "-c".to_owned(), cmd],

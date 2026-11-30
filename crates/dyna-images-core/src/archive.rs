@@ -53,14 +53,15 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, ImageError> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if cleaned.len() % 4 != 0 {
+    if !cleaned.len().is_multiple_of(4) {
         return Err(ImageError::InvalidEncoding(
             "base64 length must be a multiple of 4".to_owned(),
         ));
     }
     let mut out = Vec::with_capacity((cleaned.len() / 4) * 3);
-    for (idx, chunk) in cleaned.chunks_exact(4).enumerate() {
-        let is_last = idx + 1 == cleaned.len() / 4;
+    let (chunks, _) = cleaned.as_chunks::<4>();
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let is_last = idx + 1 == chunks.len();
         decode_quad(chunk, is_last, &mut out)?;
     }
     Ok(out)

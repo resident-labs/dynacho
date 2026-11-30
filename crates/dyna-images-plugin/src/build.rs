@@ -114,14 +114,6 @@ async fn run_leased_build<H: Host + ?Sized>(
     };
     match podman::build_image(host, podman_req).await {
         Ok(()) => {
-            let prune_prefix = format!("{}:", plan.meta.name);
-            let _ = podman::prune_images(
-                host,
-                &req.host_id,
-                &prune_prefix,
-                std::slice::from_ref(&plan.wanted_tag),
-            )
-            .await;
             record_outcome(host, &req.host_id, plan, None).await?;
             Ok(BuildRes {
                 image_ref: plan.wanted_tag.clone(),

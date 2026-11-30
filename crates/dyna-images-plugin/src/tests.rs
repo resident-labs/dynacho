@@ -219,6 +219,10 @@ fn run_mock_exec(st: &mut MockState, req: &HostExecReq) -> HostExecRes {
                 exit_code: 1,
             };
         }
+        if let Some(tag) = extract_built_tag(&req.argv[2]) {
+            st.existing_images
+                .insert((req.host_id.clone(), format!("localhost/{tag}")));
+        }
         return HostExecRes {
             stdout: "built\n".to_owned(),
             stderr: String::new(),
@@ -390,6 +394,7 @@ async fn ensure_is_non_blocking_and_respects_verify_on_host() {
     assert_eq!(ready["state"], "ready");
     assert!(host.state.lock().unwrap().exec_calls.is_empty());
 
+    host.state.lock().unwrap().existing_images.clear();
     let verified_missing = call_api(
         &host,
         "ensure",
@@ -436,8 +441,9 @@ async fn build_noop_when_exists_else_pipes_base64_tar_and_records_errors() {
         .iter()
         .find(|e| e.host_id == "h2" && e.argv[0] == "sh")
         .unwrap();
-    assert!(build_call.argv[2].contains("base64 -d | podman build"));
+    assert!(build_call.argv[2].contains("base64 -d | tar -xf - -C \"$d\" && podman build"));
     assert!(build_call.argv[2].contains("--build-arg 'DYNA_BASE=dyna-base:1'"));
+    assert!(build_call.argv[2].contains("-f \"$d/Containerfile\" \"$d\""));
     let tar = base64_decode(build_call.stdin.as_deref().unwrap()).unwrap();
     assert_eq!(tar.len() % 512, 0);
     assert!(tar.starts_with(b"Containerfile\0"));
@@ -583,6 +589,117 @@ async fn prune_host_removes_only_stale_matching_tags() {
     assert_eq!(
         pruned["removed"],
         json!(["localhost/dyna-img-ci-runner:old1"])
+    );
+}
+
+fn extract_built_tag(cmd: &str) -> Option<String> {
+    let after = cmd.split(" -t '").nth(1)?;
+    let tag = after.split('\'').next()?;
+    Some(tag.to_owned())
+}
+
+#[tokio::test]
+async fn building_room_layer_preserves_global_and_other_room_tags() {
+    let host = MockHost::new(4_000);
+    let global = call_api(
+        &host,
+        "define",
+        json!({
+            "name": "ci-runner",
+            "files": { "Containerfile": { "content": "FROM alpine:3.20\n" } }
+        }),
+    )
+    .await
+    .unwrap();
+    let room_a = call_api(
+        &host,
+        "define",
+        json!({
+            "name": "ci-runner",
+            "scope": "room_a",
+            "files": { "Containerfile": { "content": "ARG DYNA_CI_BASE\nFROM ${DYNA_CI_BASE}\nRUN echo a\n" } },
+            "base": { "image_ref_or_name": "ci-runner", "build_arg": "DYNA_CI_BASE", "scope": "global" }
+        }),
+    )
+    .await
+    .unwrap();
+    let room_b = call_api(
+        &host,
+        "define",
+        json!({
+            "name": "ci-runner",
+            "scope": "room_b",
+            "files": { "Containerfile": { "content": "ARG DYNA_CI_BASE\nFROM ${DYNA_CI_BASE}\nRUN echo b\n" } },
+            "base": { "image_ref_or_name": "ci-runner", "build_arg": "DYNA_CI_BASE", "scope": "global" }
+        }),
+    )
+    .await
+    .unwrap();
+    call_api(&host, "build", json!({ "name": "ci-runner", "host_id": "h1" }))
+        .await
+        .unwrap();
+    call_api(&host, "build", json!({ "name": "ci-runner", "scope": "room_b", "host_id": "h1" }))
+        .await
+        .unwrap();
+    call_api(&host, "build", json!({ "name": "ci-runner", "scope": "room_a", "host_id": "h1" }))
+        .await
+        .unwrap();
+    let existing = host.state.lock().unwrap().existing_images.clone();
+    for tag in [global["tag"].as_str().unwrap(), room_a["tag"].as_str().unwrap(), room_b["tag"].as_str().unwrap()] {
+        assert!(existing.contains(&("h1".to_owned(), format!("localhost/{tag}"))), "missing {tag}");
+    }
+}
+
+#[tokio::test]
+async fn ensure_pending_layer_builds_base_before_layer_on_reconcile() {
+    let host = MockHost::new(5_000);
+    host.add_host("h1", true);
+    let base = call_api(
+        &host,
+        "define",
+        json!({
+            "name": "ci-runner",
+            "files": { "Containerfile": { "content": "FROM alpine:3.20\n" } }
+        }),
+    )
+    .await
+    .unwrap();
+    let layer = call_api(
+        &host,
+        "define",
+        json!({
+            "name": "ci-runner",
+            "scope": "room_a",
+            "files": { "Containerfile": { "content": "ARG DYNA_CI_BASE\nFROM ${DYNA_CI_BASE}\nRUN true\n" } },
+            "base": { "image_ref_or_name": "ci-runner", "build_arg": "DYNA_CI_BASE", "scope": "" }
+        }),
+    )
+    .await
+    .unwrap();
+    let ens = call_api(
+        &host,
+        "ensure",
+        json!({ "name": "ci-runner", "scope": "room_a", "host_id": "h1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ens["state"], "missing");
+    reconcile::on_event(&host, TOPIC_RECONCILE).await.unwrap();
+    let build_tags: Vec<String> = host
+        .state
+        .lock()
+        .unwrap()
+        .exec_calls
+        .iter()
+        .filter(|e| e.argv.first().map(String::as_str) == Some("sh"))
+        .filter_map(|e| extract_built_tag(&e.argv[2]))
+        .collect();
+    assert_eq!(
+        build_tags,
+        vec![
+            base["tag"].as_str().unwrap().to_owned(),
+            layer["tag"].as_str().unwrap().to_owned(),
+        ]
     );
 }
 

@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::build::{self, BuildReq};
 use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::{KEY_DEFS, SERVICE, files_key};
+use crate::manifest::{KEY_BUILDS, KEY_DEFS, SERVICE, files_key};
 use crate::podman;
 use crate::reconcile;
 use crate::store::{self, MAX_CAS_ATTEMPTS, PendingTarget};
@@ -220,9 +220,12 @@ async fn remove<H: Host + ?Sized>(host: &H, req: RemoveReq) -> Result<RemoveRes,
         if defs.remove(&key).is_none() {
             return Ok(RemoveRes { removed: false });
         }
+        let (mut builds, builds_ver) = store::load_builds(host).await?;
+        builds.retain(|_, rec| !(rec.scope == scope && rec.name == req.name));
         let ops = vec![
             store::put_op(KEY_DEFS.to_owned(), &defs, Some(ver))?,
             store::delete_op(files_key(&scope, &req.name), None),
+            store::put_op(KEY_BUILDS.to_owned(), &builds, Some(builds_ver))?,
         ];
         if store::cas_batch(host, ops).await? {
             return Ok(RemoveRes { removed: true });

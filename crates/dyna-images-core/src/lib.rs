@@ -12,7 +12,7 @@ mod tests;
 
 pub use archive::{base64_decode, base64_encode, build_tar};
 pub use error::ImageError;
-pub use hash::{image_tag, resolve_base_tag, resolve_image_tag, tree_id};
+pub use hash::{image_tag, lookup_base_def, resolve_base_tag, resolve_image_tag, tree_id};
 pub use lease::{can_acquire_lease, compute_ensure_state, is_lease_active, lease_ttl_secs};
 pub use types::{
     BaseImageRef, BuildLease, CONTAINERFILE, DEFAULT_BUILD_TIMEOUT_MS, DEFAULT_SCOPE, EnsureState,
