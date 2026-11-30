@@ -269,6 +269,22 @@ impl QuotaRouter {
         Ok(true)
     }
 
+    pub fn get_reading(
+        &self,
+        account_id: &str,
+        expected_epoch: u64,
+        now_secs: i64,
+    ) -> Result<Option<QuotaReading>, QuotaError> {
+        let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
+        let Some(stored) = state.readings.get(account_id) else {
+            return Ok(None);
+        };
+        if stored.registration_epoch != expected_epoch || !stored.reading.is_current(now_secs) {
+            return Ok(None);
+        }
+        Ok(Some(stored.reading.clone()))
+    }
+
     pub fn record_quota_refusal(
         &self,
         account_id: &str,
