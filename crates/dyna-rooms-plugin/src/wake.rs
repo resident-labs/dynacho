@@ -259,6 +259,7 @@ async fn run_initial_slice<H: Host + ?Sized>(
                     .unwrap_or_else(default_model_config),
                 max_steps: 12,
                 step_budget,
+                supports_vision: true,
             };
             let res = execute_run_turn(host, &req).await;
             (turn_id, step_budget, res)
