@@ -114,9 +114,6 @@ pub struct ListReservationsRes {
     pub reservations: Vec<HostReservation>,
 }
 
-/// Service key of the compute-host registry (`dyna.compute-hosts`).
 pub const COMPUTE_HOSTS: &str = "service.compute_hosts";
-/// Service key of the SSH and local provider (`dyna.compute-host-ssh`).
 pub const COMPUTE_HOST_SSH: &str = "service.compute_host.ssh";
-/// Topic emitted whenever the host registry or its reservations change.
 pub const COMPUTE_HOSTS_UPDATED: &str = "compute_hosts.updated";
