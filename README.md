@@ -31,7 +31,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 These go to Nacho upstream, not here:
 
-- Remote hosts (#3) and Podman boxes per thread (#13) are closed upstream and moved here as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`.
+- Remote hosts (OlaHulleberg/nacho#3) and Podman boxes per thread (OlaHulleberg/nacho#13) are closed upstream and moved here as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`.
 - Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
 - Per-plugin caller identity for service calls (#4).
 - Prompt caching for Anthropic requests (#12).
