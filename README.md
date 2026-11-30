@@ -17,13 +17,13 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 These go to Nacho upstream, not here:
 
-- Remote hosts (`service.compute_hosts`, #3) and Podman boxes per thread (`runtime-podman`, #13).
+- Remote hosts (`service.compute_hosts`, #3) and Podman boxes per thread (`runtime-podman`, #13), both draft proposals for #17.
 - Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
 - Per-plugin caller identity for service calls (#4).
 - Prompt caching for Anthropic requests (#12).
 - `/turn/stream` scoped to its own session (#1).
-- A pre-model hook that appends context without breaking the prompt cache (#5), follow-up messages to a running turn (#10), a cancel race fix (#11), plugin-contributed system prompt sections (#15), `prompt-diff` (#16), and compaction.
-- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7), workspace snapshots from a runtime (#14).
+- A pre-model hook that appends context without breaking the prompt cache (#5), with follow-up messages to a running turn folded in (#10 closed into it), a cancel race fix (#11), plugin-contributed system prompt sections (#15, waiting on #8) with `prompt-diff` to follow (#16 closed until then), and compaction.
+- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7), workspace snapshots from a runtime (#14), compute hosts and a Podman runtime (#17).
 
 Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
 
