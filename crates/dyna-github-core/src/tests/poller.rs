@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::client::GitHubClient;
-use crate::poller::Poller;
+use crate::poller::{PollStore, Poller};
 use crate::tests::fake_github::{FAKE_TOKEN, FakeGitHub, FakePull, InterceptTransport};
 use crate::tests::memory_store::MemoryPollStore;
 use crate::time::HOUR_MS;

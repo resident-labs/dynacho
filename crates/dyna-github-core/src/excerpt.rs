@@ -103,7 +103,7 @@ impl Stripper {
                 HtmlState::Comment => {
                     if let Some(end) = find_subslice(&bytes[i..], b"-->") {
                         i += end + 3;
-                        self.html = HtmlState::Block;
+                        self.html = HtmlState::Normal;
                     } else {
                         return;
                     }
@@ -112,7 +112,7 @@ impl Stripper {
                     let (next_i, next_quote, closed) = scan_tag_tail(bytes, i, quote);
                     if closed {
                         i = next_i;
-                        self.html = HtmlState::Block;
+                        self.html = HtmlState::Normal;
                     } else {
                         self.html = HtmlState::Tag(next_quote);
                         return;
@@ -327,7 +327,12 @@ fn has_comment_close(rest: &[&str]) -> bool {
 
 fn has_tag_close(rest: &[&str], mut quote: Option<u8>) -> bool {
     for line in rest {
-        let (_, next_quote, closed) = scan_tag_tail(line.as_bytes(), 0, quote);
+        let bytes = line.as_bytes();
+        let mut pos = 0;
+        while let Some(next) = skip_blockquote_marker(bytes, pos) {
+            pos = next;
+        }
+        let (_, next_quote, closed) = scan_tag_tail(&bytes[pos..], 0, quote);
         if closed {
             return true;
         }

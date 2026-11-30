@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::client::BoxFuture;
 use crate::error::GitHubError;
-use crate::poller::PollStore;
+use crate::poller::{PollStore, RepoFeedsMap};
 use crate::types::{
     CiFinished, GitHubFeed, GitHubPass, HEADS_KEPT, ListedHead, PrCI, PrChange, PrChangeKind,
     PrChanged, RepoState, RoomPrWatch, TrackedIssue, TrackedPr,
@@ -179,9 +179,7 @@ impl PollStore for MemoryPollStore {
         Box::pin(async move { Ok(out) })
     }
 
-    fn github_feeds<'a>(
-        &'a self,
-    ) -> BoxFuture<'a, Result<BTreeMap<String, BTreeMap<String, GitHubFeed>>, GitHubError>> {
+    fn github_feeds<'a>(&'a self) -> BoxFuture<'a, Result<RepoFeedsMap, GitHubError>> {
         let out = self.state.lock().unwrap().feeds.clone();
         Box::pin(async move { Ok(out) })
     }
@@ -281,7 +279,7 @@ fn apply_tracked_updates(s: &mut StoreState, pass: &GitHubPass) {
     let mut wake_changes = Vec::new();
     for update in &pass.prs {
         let key = (update.pr.repo.clone(), update.pr.number);
-        if let Some(row) = s.tracked_prs.get_mut(&key) {
+        let session_id = if let Some(row) = s.tracked_prs.get_mut(&key) {
             row.pr = update.pr.clone();
             row.head_repo = update.head_repo.clone();
             row.ci_told = update.ci_told.clone();
@@ -290,11 +288,14 @@ fn apply_tracked_updates(s: &mut StoreState, pass: &GitHubPass) {
             row.meta_wake_at = update.meta_wake_at;
             row.meta = update.meta.clone();
             row.baseline = false;
-            if let Some(change) = &update.change {
-                record_ci_finished(s, change, &row.session_id);
-                if !change.kinds.is_empty() {
-                    wake_changes.push(change.clone());
-                }
+            Some(row.session_id.clone())
+        } else {
+            None
+        };
+        if let (Some(session_id), Some(change)) = (session_id, &update.change) {
+            record_ci_finished(s, change, &session_id);
+            if !change.kinds.is_empty() {
+                wake_changes.push(change.clone());
             }
         }
     }

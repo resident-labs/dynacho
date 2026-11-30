@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::ci::{
-    CiRule, GqlAuthor, GqlPull, GqlRollup, GqlSuites, dispatched, summarize_ci,
+    CiRule, GqlAuthor, GqlPull, GqlRollup, GqlSuites, dispatched, null_default, summarize_ci,
 };
 use crate::error::GitHubError;
 use crate::feeds::{
@@ -717,6 +717,7 @@ impl<T: HttpTransport> GitHubClient<T> {
         let mut probe = Probe::default();
         let mut fresh = Vec::new();
         let mut healthy = false;
+        let mut any_paused = false;
         let viewer = self.viewer();
         for feed in &LIST_FEEDS {
             if self.resting_for(&format!("{repo} {}", feed.name)) {
@@ -741,10 +742,18 @@ impl<T: HttpTransport> GitHubClient<T> {
                     fresh.extend(read.fresh);
                 }
                 Err(err) if err.is_cancelled() => return Err(err),
-                Err(err) => probe.degraded.push(format!("{} feed: {err}", feed.name)),
+                Err(err) => {
+                    if err.is_paused() {
+                        any_paused = true;
+                    }
+                    probe.degraded.push(format!("{} feed: {err}", feed.name));
+                }
             }
         }
         if !probe.degraded.is_empty() && probe.gap_from_ms == 0 {
+            if any_paused {
+                return Err(GitHubError::Paused);
+            }
             return Err(GitHubError::Api(probe.degraded.join("; ")));
         }
         self.probe_main(repo, rows, healthy, &mut probe).await?;
@@ -1013,7 +1022,7 @@ struct GqlError {
 
 #[derive(Default, Deserialize)]
 struct GqlResponse {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     data: GqlData,
     #[serde(default)]
     errors: Vec<GqlError>,

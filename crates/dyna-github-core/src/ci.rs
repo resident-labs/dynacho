@@ -1,12 +1,20 @@
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 
 use crate::time::{GHOST_SUITE_AGE_MS, parse_rfc3339_ms};
 use crate::types::{Observed, PrCI, PrMerge, PrReview, PrState, Review};
 
 pub const GHOST_LOGIN: &str = "ghost";
 pub const AGENT_MARKER: &str = "🤖";
+
+pub(crate) fn null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CiRule {
@@ -56,7 +64,7 @@ pub struct GqlContextWorkflowRun {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GqlContextCheckSuite {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub conclusion: String,
     #[serde(rename = "matchingPullRequests", default)]
     pub matching_pull_requests: GqlMatchingPrs,
@@ -72,17 +80,17 @@ pub struct GqlContextNode {
     pub name: String,
     #[serde(default)]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub conclusion: String,
-    #[serde(rename = "detailsUrl", default)]
+    #[serde(rename = "detailsUrl", default, deserialize_with = "null_default")]
     pub details_url: String,
     #[serde(default)]
     pub context: String,
     #[serde(default)]
     pub state: String,
-    #[serde(rename = "targetUrl", default)]
+    #[serde(rename = "targetUrl", default, deserialize_with = "null_default")]
     pub target_url: String,
-    #[serde(rename = "checkSuite", default)]
+    #[serde(rename = "checkSuite", default, deserialize_with = "null_default")]
     pub check_suite: GqlContextCheckSuite,
 }
 
@@ -134,9 +142,9 @@ pub struct GqlSuiteWorkflowRun {
 pub struct GqlSuiteNode {
     #[serde(default)]
     pub status: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub conclusion: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "null_default")]
     pub app: GqlAppSlug,
     #[serde(rename = "createdAt", default)]
     pub created_at: String,
@@ -200,7 +208,7 @@ pub struct GqlCommits {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct GqlReviewNode {
-    #[serde(rename = "fullDatabaseId", default)]
+    #[serde(rename = "fullDatabaseId", default, deserialize_with = "null_default")]
     pub id: String,
     #[serde(default)]
     pub state: String,
@@ -291,10 +299,9 @@ pub fn verdict_line(body: &str) -> Option<(PrReview, &str)> {
     let inner = trimmed.strip_prefix("**Verdict: ")?.strip_suffix("**")?;
     let (review, sha) = if let Some(sha) = inner.strip_prefix("Approved at ") {
         (PrReview::Approved, sha)
-    } else if let Some(sha) = inner.strip_prefix("Changes requested at ") {
-        (PrReview::ChangesRequested, sha)
     } else {
-        return None;
+        let sha = inner.strip_prefix("Changes requested at ")?;
+        (PrReview::ChangesRequested, sha)
     };
     if !(12..=40).contains(&sha.len()) {
         return None;

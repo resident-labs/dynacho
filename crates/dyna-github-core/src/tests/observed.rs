@@ -170,3 +170,15 @@ fn test_own_review_provenance() {
         assert_eq!(own, author == "me");
     }
 }
+
+#[test]
+fn test_gql_pull_deserializes_explicit_null_fields() {
+    let raw = format!(
+        r#"{{"number":7,"state":"OPEN","merged":false,"headRefOid":"{SHA}","commits":{{"nodes":[{{"commit":{{"oid":"{SHA}","checkSuites":{{"totalCount":1,"nodes":[{{"status":"IN_PROGRESS","conclusion":null,"app":null,"createdAt":"2026-11-01T12:00:00Z","checkRuns":{{"totalCount":1}}}}]}},"statusCheckRollup":{{"state":"PENDING","contexts":{{"totalCount":1,"nodes":[{{"__typename":"CheckRun","name":"build","status":"IN_PROGRESS","conclusion":null,"detailsUrl":null,"targetUrl":null,"checkSuite":null}}]}}}}}}}}]}},"reviews":{{"nodes":[{{"fullDatabaseId":null,"state":"COMMENTED","body":"hi","url":"u","author":null,"submittedAt":"2026-11-01T12:00:00Z","lastEditedAt":null}}]}},"comments":{{"nodes":[]}}}}"#
+    );
+    let pull: GqlPull = serde_json::from_str(&raw).unwrap();
+    let seen = pull.observed("me", ymd_ms(2026, 11, 1, 12, 0));
+    assert_eq!(seen.ci, PrCI::Pending);
+    assert_eq!(seen.reviews.len(), 1);
+    assert_eq!(seen.reviews[0].id, 0);
+}

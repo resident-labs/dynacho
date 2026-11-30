@@ -33,7 +33,7 @@ pub use feeds::{
     parse_events, parse_issue_comments, parse_issues, parse_review_comments,
 };
 pub use outside::{OutsideOrigin, wrap_outside};
-pub use poller::{PollStore, Poller};
+pub use poller::{PollStore, Poller, RepoFeedsMap};
 pub use render::{
     render_ci_finished, render_git_main_ci_finished, render_git_main_updated, render_github_item,
     render_issue_changed, render_issue_closed, render_pr_changed, render_pr_closed,

@@ -12,6 +12,13 @@ use crate::types::{
     Observed, PrCI, PrState, RepoHead, RepoState, RoomPrWatch, TrackedIssue, TrackedPr,
 };
 
+pub type RepoFeedsMap = BTreeMap<String, BTreeMap<String, GitHubFeed>>;
+type GroupedTracked = (
+    BTreeSet<String>,
+    BTreeMap<String, Vec<TrackedPr>>,
+    BTreeMap<String, Vec<TrackedIssue>>,
+);
+
 pub trait PollStore: Send + Sync {
     fn tracked_prs<'a>(&'a self) -> BoxFuture<'a, Result<Vec<TrackedPr>, GitHubError>>;
 
@@ -22,9 +29,7 @@ pub trait PollStore: Send + Sync {
         now_ms: i64,
     ) -> BoxFuture<'a, Result<BTreeMap<String, RepoState>, GitHubError>>;
 
-    fn github_feeds<'a>(
-        &'a self,
-    ) -> BoxFuture<'a, Result<BTreeMap<String, BTreeMap<String, GitHubFeed>>, GitHubError>>;
+    fn github_feeds<'a>(&'a self) -> BoxFuture<'a, Result<RepoFeedsMap, GitHubError>>;
 
     fn room_pr_watches<'a>(
         &'a self,
@@ -432,11 +437,7 @@ fn index_tracked(
     heads: &BTreeMap<String, RepoState>,
     pulls: Vec<TrackedPr>,
     issues: Vec<TrackedIssue>,
-) -> (
-    BTreeSet<String>,
-    BTreeMap<String, Vec<TrackedPr>>,
-    BTreeMap<String, Vec<TrackedIssue>>,
-) {
+) -> GroupedTracked {
     let mut repos: BTreeSet<String> = heads.keys().cloned().collect();
     let mut pulls_in: BTreeMap<String, Vec<TrackedPr>> = BTreeMap::new();
     for row in pulls {
