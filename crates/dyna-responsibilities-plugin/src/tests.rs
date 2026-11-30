@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -22,6 +22,7 @@ type InterceptFn = Box<dyn Fn(&str, Value) -> Option<Value> + Send + Sync>;
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     now: AtomicI64,
+    put_budget: AtomicUsize,
     emitted: Mutex<Vec<(String, Value)>>,
     interceptor: Option<InterceptFn>,
 }
@@ -31,6 +32,7 @@ impl Default for FakeHost {
         Self {
             kv: Mutex::new(BTreeMap::new()),
             now: AtomicI64::new(1_700_000_000_000),
+            put_budget: AtomicUsize::new(usize::MAX),
             emitted: Mutex::new(Vec::new()),
             interceptor: None,
         }
@@ -51,6 +53,11 @@ impl FakeHost {
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let req: KvPutReq = decode(input)?;
+        let left = self.put_budget.load(Ordering::SeqCst);
+        if left == 0 {
+            return Err(HostError::new("storage_down", "put refused"));
+        }
+        self.put_budget.store(left - 1, Ordering::SeqCst);
         let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert((req.namespace, req.key), req.value);
         Ok(Value::Null)
@@ -404,4 +411,51 @@ fn untrusted_none_caller_rejected_for_hold_release_progress() {
     )
     .unwrap();
     assert_eq!(moved.transferred.len(), 1);
+}
+
+#[test]
+fn undecodable_hold_record_is_skipped_by_list() {
+    let host = FakeHost::default();
+    let _: HoldRes = call_typed(
+        &host,
+        Some("dyna.goals"),
+        "hold",
+        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "ok"}),
+    )
+    .unwrap();
+    host.kv
+        .lock()
+        .unwrap()
+        .insert(("dyna_resp_holds".to_owned(), "hold:goal:bad".to_owned()), json!("garbage"));
+    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
+    assert_eq!(listed.holds.len(), 1);
+    assert_eq!(listed.holds[0].id, "g1");
+}
+
+#[test]
+fn transfer_that_fails_midway_still_emits_for_the_holds_already_moved() {
+    let host = FakeHost::default();
+    for id in ["g1", "g2"] {
+        let _: HoldRes = call_typed(
+            &host,
+            Some("dyna.goals"),
+            "hold",
+            json!({"session_id": "child", "kind": "goal", "id": id, "label": "x"}),
+        )
+        .unwrap();
+    }
+    host.put_budget.store(1, Ordering::SeqCst);
+    let err = call_op(
+        &host,
+        Some("dyna.rooms"),
+        "transfer",
+        json!({"from_session_id": "child", "to_session_id": "parent"}),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "storage_down");
+    let emitted = host.emitted.lock().unwrap();
+    assert_eq!(emitted.len(), 1);
+    let evt: TransferredEvent = decode(emitted[0].1.clone()).unwrap();
+    assert_eq!(evt.holds.len(), 1);
+    assert_eq!(evt.holds[0].id, "g1");
 }

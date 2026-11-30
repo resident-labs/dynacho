@@ -67,10 +67,13 @@ pub(crate) async fn list_session_holds<H: Host + ?Sized>(
     let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
     let mut holds = Vec::new();
     for entry in res.entries {
-        let hold: HoldRecord = serde_json::from_value(entry.value)
-            .map_err(|err| HostError::new("storage_decode", err.to_string()))?;
-        if hold.session_id == session_id {
-            holds.push(hold);
+        match serde_json::from_value::<HoldRecord>(entry.value) {
+            Ok(hold) if hold.session_id == session_id => holds.push(hold),
+            Ok(_) => {}
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable hold record {}: {err}", entry.key),
+            ),
         }
     }
     Ok(holds)

@@ -193,24 +193,34 @@ pub(crate) async fn transfer<H: Host + ?Sized>(
     sort_holds(&mut matching);
     run_transfer_veto_hook(host, &req, &matching).await?;
     let mut transferred = Vec::with_capacity(matching.len());
+    let mut failure = None;
     {
         let _hold = gate.hold().await;
         let now = host.now_ms();
         for candidate in matching {
-            let Some(mut current) = get_hold(host, &candidate.kind, &candidate.id).await? else {
-                continue;
+            let current = match get_hold(host, &candidate.kind, &candidate.id).await {
+                Ok(Some(current)) if current.session_id == req.from_session_id => current,
+                Ok(_) => continue,
+                Err(err) => {
+                    failure = Some(err);
+                    break;
+                }
             };
-            if current.session_id != req.from_session_id {
-                continue;
+            let mut moved = current;
+            moved.session_id = req.to_session_id.clone();
+            moved.last_progress_at_ms = now;
+            if let Err(err) = put_hold(host, &moved).await {
+                failure = Some(err);
+                break;
             }
-            current.session_id = req.to_session_id.clone();
-            current.last_progress_at_ms = now;
-            put_hold(host, &current).await?;
-            transferred.push(current);
+            transferred.push(moved);
         }
     }
     if !transferred.is_empty() {
         emit_transferred(host, &req, &transferred).await;
+    }
+    if let Some(err) = failure {
+        return Err(err);
     }
     Ok(TransferRes { transferred })
 }

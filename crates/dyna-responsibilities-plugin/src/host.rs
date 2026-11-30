@@ -47,6 +47,8 @@ pub(crate) trait Host: Sync {
         data: Value,
     ) -> HostFuture<'a, Result<(), HostError>>;
 
+    fn log(&self, _level: &str, _message: &str) {}
+
     fn now_ms(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

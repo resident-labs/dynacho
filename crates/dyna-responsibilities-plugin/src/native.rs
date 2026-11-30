@@ -91,6 +91,10 @@ impl Host for ContextHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
 }
 
 impl PluginInstance for DynaResponsibilitiesNativePlugin {

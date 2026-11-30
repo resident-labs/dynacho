@@ -59,6 +59,10 @@ impl Host for WasmHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        self.ctx.log(level, message);
+    }
 }
 
 #[derive(Default)]
@@ -95,7 +99,7 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         let host = WasmHost { ctx };
         let res = block_on(api::dispatch(
             &host,
-            &Gate::default(),
+            &Gate,
             caller.as_deref(),
             service,
             method,
