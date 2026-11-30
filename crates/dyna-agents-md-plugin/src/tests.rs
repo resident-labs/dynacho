@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use nacho_contracts::projects::{
-    GetSessionProjectReq, LocalFsReadReq, LocalFsReadRes, ProjectInfo, SessionProjectRes,
+    GetSessionProjectReq, ListSessionProjectsRes, LocalFsReadReq, LocalFsReadRes, ProjectInfo,
+    SessionProjectRes,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
@@ -18,6 +19,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     files: Mutex<BTreeMap<String, String>>,
     project_root: Option<String>,
+    default_project_root: Option<String>,
     projects_available: bool,
 }
 
@@ -34,6 +36,7 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::PROJECTS, "get_session_project") => self.get_project(input),
+            (services::PROJECTS, "list_session_projects") => self.list_session_projects(),
             (services::FS_LOCAL, "read") => self.read_local(input),
             _ => Err(HostError::new(
                 "service_not_found",
@@ -68,7 +71,8 @@ impl FakeHost {
             return Err(HostError::new("service_not_found", "no projects"));
         }
         let req: GetSessionProjectReq = decode(input)?;
-        let project = self.project_root.as_ref().map(|root| ProjectInfo {
+        let root = self.project_root.as_ref().or(self.default_project_root.as_ref());
+        let project = root.map(|root| ProjectInfo {
             id: "p1".to_owned(),
             name: "demo".to_owned(),
             root_path: root.clone(),
@@ -79,6 +83,18 @@ impl FakeHost {
             session_id: req.session_id,
             project,
         })
+    }
+
+    fn list_session_projects(&self) -> Result<Value, HostError> {
+        if !self.projects_available {
+            return Err(HostError::new("service_not_found", "no projects"));
+        }
+        let assignments = self
+            .project_root
+            .as_ref()
+            .map(|_| BTreeMap::from([("s1".to_owned(), "p1".to_owned())]))
+            .unwrap_or_default();
+        encode(&ListSessionProjectsRes { assignments })
     }
 
     fn read_local(&self, input: Value) -> Result<Value, HostError> {
@@ -200,4 +216,23 @@ fn truncates_large_files_on_utf8_boundary_and_degrades_without_projects() {
         decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
     assert_eq!(out.sections.len(), 1);
     assert!(out.sections[0].text.contains("\nh\n</project_instructions>"));
+}
+
+#[test]
+fn a_session_with_no_bound_project_gets_no_project_agents_md_even_when_a_default_exists() {
+    let host = FakeHost {
+        default_project_root: Some("/work/default".to_owned()),
+        projects_available: true,
+        ..FakeHost::default()
+    };
+    host.add_file("/work/default/AGENTS.md", "Default project rules.");
+
+    let payload = encode(&SystemPromptPayload {
+        session_id: "s1".to_owned(),
+        sections: Vec::new(),
+    })
+    .unwrap();
+    let out: SystemPromptPayload =
+        decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
+    assert!(out.sections.is_empty());
 }

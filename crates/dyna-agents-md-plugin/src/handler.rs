@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use nacho_contracts::projects::{
-    GetSessionProjectReq, LocalFsReadReq, LocalFsReadRes, SessionProjectRes,
+    GetSessionProjectReq, ListSessionProjectsRes, LocalFsReadReq, LocalFsReadRes, SessionProjectRes,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
@@ -100,6 +100,13 @@ async fn collect_paths<H: Host + ?Sized>(
 }
 
 async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+    let bound: ListSessionProjectsRes =
+        call_json(host, services::PROJECTS, "list_session_projects", &Value::Null)
+            .await
+            .ok()?;
+    if !bound.assignments.contains_key(session_id) {
+        return None;
+    }
     let req = GetSessionProjectReq {
         session_id: session_id.to_owned(),
     };
