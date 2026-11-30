@@ -74,6 +74,18 @@ impl CallerPolicy {
         self
     }
 
+    pub fn caller_ids(&self) -> BTreeSet<&str> {
+        let mut ids = BTreeSet::new();
+        for rule in self.rules.values() {
+            if let MethodRule::AllowList(allowed) = rule {
+                for caller in allowed {
+                    ids.insert(caller.as_str());
+                }
+            }
+        }
+        ids
+    }
+
     pub fn check(&self, caller: Option<&str>, method: &str) -> Result<(), CallerDenied> {
         let Some(caller_id) = caller.filter(|c| !c.is_empty()) else {
             return Err(CallerDenied::MissingCaller {

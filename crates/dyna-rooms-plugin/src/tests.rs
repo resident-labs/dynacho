@@ -263,7 +263,7 @@ async fn tool_call(
     arguments: Value,
 ) -> InvokeToolRes {
     let meta = CallMeta {
-        caller: Some("nacho.tools-core"),
+        caller: Some("nacho.tools.core"),
         service: SERVICE,
         method: "invoke_tool",
     };

@@ -12,7 +12,7 @@ use crate::store::{
     put_op, sess_key,
 };
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_any("hold")
         .allow_any("release")

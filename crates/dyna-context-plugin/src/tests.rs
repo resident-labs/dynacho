@@ -169,7 +169,7 @@ fn caller_policy_enforces_every_method_and_excludes_dyna_link() {
     }
     assert!(policy.check(Some("dyna.owner"), "set_profiles").is_ok());
     assert!(policy.check(Some("dyna.rooms"), "set_config").is_ok());
-    assert!(policy.check(Some("nacho.tools-core"), "set_config").is_err());
+    assert!(policy.check(Some("nacho.tools.core"), "set_config").is_err());
     assert!(policy.check(Some("dyna.link"), "show").is_err());
     assert!(policy.check(Some("dyna.context"), "show").is_ok());
     assert!(policy.check(Some("nacho.durable-loop"), "invoke_tool").is_ok());
@@ -323,7 +323,7 @@ fn degrades_cleanly_when_optional_services_are_absent_and_context_show_is_untrun
     let tool_res: InvokeToolRes = decode(
         block_on(api::dispatch(
             &full,
-            Some("nacho.tools-core"),
+            Some("nacho.tools.core"),
             SERVICE,
             "invoke_tool",
             encode(&InvokeToolReq {

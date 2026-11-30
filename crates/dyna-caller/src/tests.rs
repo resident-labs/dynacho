@@ -49,12 +49,12 @@ fn rejects_unknown_methods_by_default() {
 fn allows_exact_match_and_rejects_prefix_or_near_matches() {
     let policy = CallerPolicy::new()
         .allow("complete", &["nacho.llm"])
-        .allow("render_ui", &["nacho.ui-registry", "nacho.ui-shell"])
+        .allow("render_ui", &["nacho.ui-registry", "nacho.ui.shell"])
         .allow_methods(&["list_accounts", "delete_account"], &["nacho.host"]);
 
     assert_eq!(policy.check(Some("nacho.llm"), "complete"), Ok(()));
     assert_eq!(policy.check(Some("nacho.ui-registry"), "render_ui"), Ok(()));
-    assert_eq!(policy.check(Some("nacho.ui-shell"), "render_ui"), Ok(()));
+    assert_eq!(policy.check(Some("nacho.ui.shell"), "render_ui"), Ok(()));
     assert_eq!(policy.check(Some("nacho.host"), "list_accounts"), Ok(()));
     assert_eq!(policy.check(Some("nacho.host"), "delete_account"), Ok(()));
 
@@ -102,4 +102,19 @@ fn allow_any_permits_authenticated_callers_and_guest_helper_formats_errors() {
     let forbidden_err = check_guest(&policy, "complete", Some("other.plugin")).unwrap_err();
     assert!(forbidden_err.contains("other.plugin"));
     assert!(forbidden_err.contains("complete"));
+}
+
+#[test]
+fn caller_ids_lists_every_explicit_allowlist_entry_excluding_allow_any() {
+    let policy = CallerPolicy::new()
+        .allow("complete", &["nacho.llm"])
+        .allow("render_ui", &["nacho.ui-registry", "nacho.ui.shell"])
+        .allow_methods(&["list_accounts", "delete_account"], &["nacho.host"])
+        .allow_any("health");
+
+    let ids: Vec<&str> = policy.caller_ids().into_iter().collect();
+    assert_eq!(
+        ids,
+        vec!["nacho.host", "nacho.llm", "nacho.ui-registry", "nacho.ui.shell"]
+    );
 }

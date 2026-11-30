@@ -41,7 +41,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho.compute-hosts` / `nacho.compute-host-ssh`, and all 14 merged `dyna.*` plugins (`model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho.compute-hosts` / `nacho.compute-host-ssh`, and all 15 merged `dyna.*` plugins (`model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 ```bash
 dynacho-host serve \

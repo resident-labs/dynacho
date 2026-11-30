@@ -15,4 +15,5 @@ mod wake;
 #[cfg(test)]
 mod tests;
 
+pub use api::caller_policy;
 pub use native::DynaRoomsNativePlugin;

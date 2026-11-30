@@ -318,7 +318,7 @@ async fn privileged_methods_fail_closed_on_none_and_untrusted_callers() {
         &state,
         host.as_ref(),
         CallMeta {
-            caller: Some("dyna.nodes"),
+            caller: Some("dyna.rooms"),
             service: SERVICE,
             method: "hold_host",
         },

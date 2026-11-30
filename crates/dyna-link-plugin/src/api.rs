@@ -55,7 +55,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
 }
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("mint_token", &[ROOMS_PLUGIN_ID])
         .allow("revoke_session", &[ROOMS_PLUGIN_ID])

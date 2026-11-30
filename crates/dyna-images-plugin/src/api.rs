@@ -119,7 +119,7 @@ struct PruneHostRes {
     removed: Vec<String>,
 }
 
-pub(crate) fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_methods(
             &["define", "remove", "build", "prune_host"],

@@ -11,5 +11,5 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use api::CiPluginConfig;
+pub use api::{CiPluginConfig, caller_policy};
 pub use native::DynaCiNativePlugin;

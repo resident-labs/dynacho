@@ -11,6 +11,7 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+pub use api::caller_policy;
 pub use manifest::{ID, SERVICE, TOPIC_READY};
 pub use models::{
     AllowReq, AllowRes, EndpointRes, LinkCallReq, LinkConfig, LinkEnvelope, MintTokenReq,

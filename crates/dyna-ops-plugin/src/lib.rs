@@ -35,5 +35,7 @@ pub use models::{
     QuestionAnswerReq, QuestionAnswerRes, QuestionAskReq, QuestionAskRes, QuestionListReq,
     QuestionListRes, QuestionRecord, QuestionState,
 };
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use api::caller_policy;
 #[cfg(feature = "native")]
 pub use native::DynaOpsNativePlugin;

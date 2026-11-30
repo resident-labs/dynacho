@@ -18,6 +18,7 @@ use dyna_responsibilities_plugin::DynaResponsibilitiesNativePlugin;
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use dyna_runtime_podman::RuntimePodmanNativePlugin;
 use dyna_sharedfs::DynaSharedFsNativePlugin;
+use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
 use nacho_compute_host_ssh::ComputeHostSshNativePlugin;
 use nacho_compute_hosts::ComputeHostsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
@@ -220,6 +221,13 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaGithubNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaSubscriptionsNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

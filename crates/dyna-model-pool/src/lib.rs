@@ -65,6 +65,10 @@ pub fn default_caller_policy() -> CallerPolicy {
         .allow_methods(CONTEXT_METHODS, CONTEXT_CALLERS)
 }
 
+pub fn caller_policy() -> CallerPolicy {
+    default_caller_policy()
+}
+
 #[derive(Debug, Deserialize)]
 struct ListAccountsReq {
     #[serde(default)]

@@ -118,7 +118,7 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-pub(crate) fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow_methods(
             &["enable_repo", "disable_repo", "set_host_ci", "tick"],
@@ -126,7 +126,7 @@ pub(crate) fn caller_policy() -> CallerPolicy {
         )
         .allow(
             "hold_host",
-            &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.nodes", ID],
+            &["dyna.owner", "dyna.ui", "dyna.rooms", ID],
         )
         .allow_any("list_repos")
         .allow_any("list_hosts")

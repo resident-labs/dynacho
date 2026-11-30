@@ -20,6 +20,8 @@ mod store;
 mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use api::caller_policy;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, SERVICE, TOPIC_TICK};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::{CheckinState, CheckinsConfig, StatusReq, StatusRes, TickReq, TickRes};

@@ -18,7 +18,7 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-fn caller_policy() -> CallerPolicy {
+pub fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("tick", &["dyna.rooms", "dyna.owner", "dyna.checkins"])
         .allow_any("status")

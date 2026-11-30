@@ -16,6 +16,7 @@ mod where_filter;
 #[cfg(test)]
 mod tests;
 
+pub use api::caller_policy;
 pub use manifest::{ID, SERVICE, TOPIC_FIRED, TOPIC_TICK, VERSION};
 pub use models::{
     AddRes, DeliverEventRes, EventFields, FireRes, IngestFeedRes, ListRes, RemoveRes,
