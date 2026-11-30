@@ -37,6 +37,14 @@ pub(crate) trait Host: Sync {
     fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>>;
 
     fn log(&self, _level: &str, _message: &str) {}
+
+    fn now_ms(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |duration| {
+                u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
+            })
+    }
 }
 
 pub(crate) async fn call_json<H, Req, Res>(
