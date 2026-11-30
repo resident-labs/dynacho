@@ -28,8 +28,7 @@ async fn sessions(
 }
 
 fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.to_owned());
-    *host.ui_session.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(str::to_owned);
+    host.set_selection(Some(room_id), session_id);
 }
 
 async fn render_sidebar(state: &RoomsState, host: &FakeHost) -> UiNode {
@@ -76,6 +75,28 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
     assert_eq!(rendered.matches("ui.select_session").count(), 2);
     assert!(rendered.contains("\"+1\""));
     assert!(!rendered.contains("Working"));
+}
+
+#[tokio::test]
+async fn the_sidebar_renders_without_calling_dyna_ui() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    select(&host, &created.room.id, None);
+    let err = host
+        .handle("service.dyna_ui", "get_selection", Value::Null)
+        .unwrap_err();
+    assert_eq!(err.code, "service_not_found");
+    let UiNode::Box { children, .. } = render_sidebar(&state, &host).await else {
+        panic!("root is not a box");
+    };
+    let UiNode::Scroll {
+        children: cards, ..
+    } = &children[2]
+    else {
+        panic!("third child is not the scroll");
+    };
+    assert_eq!(cards.len(), 1);
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ async fn post_text(state: &RoomsState, host: &FakeHost, payload: Value) -> UiAct
 }
 
 fn select(host: &FakeHost, room_id: &str) {
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.to_owned());
+    host.set_selection(Some(room_id), None);
 }
 
 #[tokio::test]

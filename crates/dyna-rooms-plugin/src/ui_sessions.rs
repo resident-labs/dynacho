@@ -190,7 +190,6 @@ fn card(
     selected: bool,
 ) -> UiNode {
     let session = &summary.session;
-    let group_id = format!("dyna.rooms.session-row.{}", session.id);
     let clickable = UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
@@ -200,7 +199,6 @@ fn card(
             gap: Some(5),
             radius: Some(9),
             flex_grow: Some(1),
-            hover_group: Some(group_id),
             ..NodeStyle::default()
         },
         active: selected,

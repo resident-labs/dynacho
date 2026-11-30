@@ -7,14 +7,17 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, RoomsState};
-use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
+use crate::store;
 use crate::ui_session;
 use crate::ui_sessions;
 use crate::ui_view;
 
 pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
+const UI_STATE_NAMESPACE: &str = "dyna_ui_state";
+const UI_SELECTION_KEY: &str = "selection";
 pub(crate) const UI_SERVICE: &str = "service.dyna_ui";
 const HEADER_PROVIDER_ID: &str = "dyna.rooms.header-controls";
 const SLOT_HEADER_EXTRA: &str = "header_extra";
@@ -87,8 +90,10 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
 }
 
 pub(crate) async fn fetch_selection<H: Host + ?Sized>(host: &H) -> UiSelectionView {
-    call_json::<_, _, UiSelectionView>(host, UI_SERVICE, "get_selection", &Value::Null)
+    store::get_kv::<_, UiSelectionView>(host, UI_STATE_NAMESPACE, UI_SELECTION_KEY)
         .await
+        .ok()
+        .flatten()
         .unwrap_or_default()
 }
 

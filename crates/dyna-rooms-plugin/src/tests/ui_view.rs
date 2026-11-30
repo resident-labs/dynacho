@@ -19,7 +19,7 @@ async fn main_view_renders_header_feed_and_one_row_per_session() {
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let _child = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     let _ = link_call(&state, &host, "post_notice", json!({"room_id": room_id, "text": "hello feed"}))
         .await
         .unwrap();
@@ -38,7 +38,7 @@ async fn main_view_without_a_feed_head_shows_no_feed() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     let _ = link_call(&state, &host, "post_notice", json!({"room_id": room_id, "text": "hello feed"}))
         .await
         .unwrap();
@@ -80,7 +80,7 @@ async fn main_view_shortens_a_long_post() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     let text = "é".repeat(1000);
     let _ = link_call(&state, &host, "post_notice", json!({"room_id": room_id, "text": text}))
         .await
