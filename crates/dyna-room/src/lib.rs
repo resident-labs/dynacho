@@ -11,4 +11,10 @@ pub mod types;
 pub mod waiting;
 
 #[cfg(test)]
+mod parity_checkin_tests;
+#[cfg(test)]
+mod parity_room_tests;
+#[cfg(test)]
+mod parity_settle_tests;
+#[cfg(test)]
 mod tests;
