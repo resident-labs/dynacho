@@ -17,10 +17,6 @@ pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 pub const SUBS_SERVICE: &str = "service.dyna_subscriptions";
 pub const LINK_SERVICE: &str = "service.dyna_link";
 
-pub const ROOMS_PLUGIN_ID: &str = "dyna.rooms";
-pub const SUBS_PLUGIN_ID: &str = "dyna.subscriptions";
-pub const LINK_PLUGIN_ID: &str = "dyna.link";
-
 pub const TOPIC_SESSION_STEP: &str = "session.step";
 pub const TOPIC_SESSION_TURN_SETTLED: &str = "session.turn_settled";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";

@@ -72,6 +72,8 @@ pub(crate) struct StartSessionReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handler_service: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handler_owner: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub step_budget: Option<u32>,
 }
 
@@ -334,7 +336,6 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
             parsed.room_id = req.room_id;
             let ctx = StartCaller {
                 principal: req.actor,
-                plugin: None,
                 pre_approved: true,
             };
             encode(&start_session_inner(state, host, ctx, parsed).await?)
@@ -356,9 +357,8 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
     }
 }
 
-struct StartCaller<'a> {
+struct StartCaller {
     principal: Principal,
-    plugin: Option<&'a str>,
     pre_approved: bool,
 }
 
@@ -366,12 +366,10 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     caller: Principal,
-    handler_caller: Option<&str>,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
     let ctx = StartCaller {
         principal: caller,
-        plugin: handler_caller,
         pre_approved: false,
     };
     start_session_inner(state, host, ctx, req).await
@@ -380,7 +378,7 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
 async fn start_session_inner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: StartCaller<'_>,
+    caller: StartCaller,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
     let initial_meta = load_meta(host, &req.room_id).await?;
@@ -397,7 +395,7 @@ async fn start_session_inner<H: Host + ?Sized>(
         )
         .await?;
     }
-    let handler = resolve_handler_owner(req.handler_service.as_deref(), caller.plugin)?;
+    let handler = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
     let mut brief_seq = None;
@@ -431,7 +429,7 @@ async fn start_session_inner<H: Host + ?Sized>(
 
 fn resolve_handler_owner(
     handler_service: Option<&str>,
-    caller_plugin: Option<&str>,
+    handler_owner: Option<&str>,
 ) -> Result<(Option<String>, Option<String>), HostError> {
     let svc = handler_service
         .map(str::trim)
@@ -440,14 +438,14 @@ fn resolve_handler_owner(
     let Some(svc) = svc else {
         return Ok((None, None));
     };
-    let owner = caller_plugin
+    let owner = handler_owner
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| {
             HostError::new(
                 "forbidden",
-                "handler_service requires a creating caller plugin",
+                "handler_service requires handler_owner",
             )
         })?;
     Ok((Some(svc), Some(owner)))
@@ -551,6 +549,7 @@ pub(crate) async fn register_box_customizer<H: Host + ?Sized>(state: &RoomsState
             &service,
             "register_customizer",
             json!({
+                "plugin_id": crate::manifest::ID,
                 "service": crate::manifest::SERVICE,
                 "method": "customize_box",
             }),
@@ -574,6 +573,7 @@ pub(crate) async fn unregister_box_customizer<H: Host + ?Sized>(state: &RoomsSta
             &service,
             "unregister_customizer",
             json!({
+                "plugin_id": crate::manifest::ID,
                 "service": crate::manifest::SERVICE,
                 "method": "customize_box",
             }),

@@ -8,7 +8,6 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dyna-caller = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
@@ -16,11 +15,10 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dyna-caller = { workspace = true, features = ["guest"] }
 
 [features]
 default = []
-native = ["dep:nacho-kernel", "dyna-caller/native"]
+native = ["dep:nacho-kernel"]
 
 [lints]
 workspace = true

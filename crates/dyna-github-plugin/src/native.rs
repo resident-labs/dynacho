@@ -123,24 +123,20 @@ impl PluginInstance for DynaGithubNativePlugin {
         })
     }
 
-    fn invoke_service_from<'a>(
+    fn invoke_service<'a>(
         &'a self,
-        caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let ctx = self.context()?;
-            if service == SERVICE {
-                api::caller_policy().check_kernel(caller, method)?;
-            }
             let host: Arc<dyn Host> = Arc::new(ContextHost {
                 ctx,
                 gate: Arc::clone(&self.gate),
             });
             let value = request_json(&input)?;
-            let output = api::dispatch(&self.state, host, caller, (service, method), value)
+            let output = api::dispatch(&self.state, host, (service, method), value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)

@@ -1,7 +1,6 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/dyna-caller",
     "crates/dyna-checkins-plugin",
     "crates/dyna-goals-plugin",
     "crates/dyna-link-plugin",
@@ -56,7 +55,6 @@ dbg_macro = "deny"
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
-dyna-caller = { path = "crates/dyna-caller" }
 dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
 dyna-ci-core = { path = "crates/dyna-ci-core" }
 dyna-github-core = { path = "crates/dyna-github-core" }

@@ -93,61 +93,23 @@ fn action_req(action_id: &str, payload: Value) -> Value {
 }
 
 #[test]
-fn caller_policy_gates_ui_action_and_get_selection() {
+fn ui_action_and_get_selection_work() {
     let host = FakeHost::default();
     let req = action_req("ui.select_room", json!({ "room_id": "r1" }));
 
-    for bad_caller in [
-        None,
-        Some("nacho.ui.registry"),
-        Some("dyna.rooms"),
-        Some("evil"),
-    ] {
-        let meta = CallMeta {
-            caller: bad_caller,
-            service: SERVICE,
-            method: "ui_action",
-        };
-        let err = block_on(api::dispatch(&host, meta, req.clone())).unwrap_err();
-        assert_eq!(
-            err.code, "forbidden",
-            "caller {bad_caller:?} should be denied"
-        );
-    }
-
     let ok_meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
         service: SERVICE,
         method: "ui_action",
     };
     let res: UiActionRes = decode(block_on(api::dispatch(&host, ok_meta, req)).unwrap()).unwrap();
     assert!(res.ok);
 
-    let denied_sel = CallMeta {
-        caller: Some("nacho.ui-registry"),
-        service: SERVICE,
-        method: "get_selection",
-    };
-    assert_eq!(
-        block_on(api::dispatch(&host, denied_sel, Value::Null))
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-
-    let allowed_sel = CallMeta {
-        caller: Some("dyna.rooms"),
-        service: SERVICE,
-        method: "get_selection",
-    };
-    let sel: UiSelection =
-        decode(block_on(api::dispatch(&host, allowed_sel, Value::Null)).unwrap()).unwrap();
+    let sel = selection(&host);
     assert_eq!(sel.active_room_id.as_deref(), Some("r1"));
 }
 
-fn selection(host: &FakeHost, caller: &'static str) -> UiSelection {
+fn selection(host: &FakeHost) -> UiSelection {
     let meta = CallMeta {
-        caller: Some(caller),
         service: SERVICE,
         method: "get_selection",
     };
@@ -158,7 +120,6 @@ fn selection(host: &FakeHost, caller: &'static str) -> UiSelection {
 fn navigation_actions_persist_selection_and_emit_ui_updated() {
     let host = FakeHost::default();
     let ui_meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
         service: SERVICE,
         method: "ui_action",
     };
@@ -166,7 +127,7 @@ fn navigation_actions_persist_selection_and_emit_ui_updated() {
     let _: UiActionRes = decode(
         block_on(api::dispatch(
             &host,
-            CallMeta { ..ui_meta },
+            ui_meta,
             action_req(
                 "ui.select_session",
                 json!({ "room_id": "r1", "session_id": "s1" }),
@@ -178,14 +139,14 @@ fn navigation_actions_persist_selection_and_emit_ui_updated() {
     let _: UiActionRes = decode(
         block_on(api::dispatch(
             &host,
-            CallMeta { ..ui_meta },
+            ui_meta,
             action_req("ui.set_depth_filter", json!({ "depth": "root" })),
         ))
         .unwrap(),
     )
     .unwrap();
 
-    let sel = selection(&host, "dyna.ops");
+    let sel = selection(&host);
     assert_eq!(sel.active_room_id.as_deref(), Some("r1"));
     assert_eq!(sel.active_session_id.as_deref(), Some("s1"));
     assert_eq!(sel.feed_depth_filter, "root");
@@ -193,13 +154,13 @@ fn navigation_actions_persist_selection_and_emit_ui_updated() {
     let _: UiActionRes = decode(
         block_on(api::dispatch(
             &host,
-            CallMeta { ..ui_meta },
+            ui_meta,
             action_req("ui.select_room", json!({ "room_id": "r2" })),
         ))
         .unwrap(),
     )
     .unwrap();
-    let sel2 = selection(&host, "dyna.rooms");
+    let sel2 = selection(&host);
     assert_eq!(sel2.active_room_id.as_deref(), Some("r2"));
     assert_eq!(sel2.active_session_id, None);
     assert_eq!(sel2.feed_depth_filter, "root");
@@ -214,7 +175,6 @@ fn actions_of_other_plugins_are_not_routed_here() {
     let host = FakeHost::default();
     for action_id in ["rooms.set_paused", "ops.decide", "nope.unknown"] {
         let meta = CallMeta {
-            caller: Some("nacho.ui-registry"),
             service: SERVICE,
             method: "ui_action",
         };
@@ -231,7 +191,6 @@ fn actions_of_other_plugins_are_not_routed_here() {
 fn select_actions_reject_unknown_rooms_without_changing_selection() {
     let host = FakeHost::default();
     let meta = || CallMeta {
-        caller: Some("nacho.ui-registry"),
         service: SERVICE,
         method: "ui_action",
     };
@@ -256,7 +215,6 @@ fn select_actions_reject_unknown_rooms_without_changing_selection() {
 fn select_session_also_opens_it_in_the_conversation_sidebar() {
     let host = FakeHost::default();
     let meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
         service: SERVICE,
         method: "ui_action",
     };
@@ -280,9 +238,9 @@ fn select_session_also_opens_it_in_the_conversation_sidebar() {
 #[test]
 fn get_selection_defaults_to_first_room_and_persists_it() {
     let host = FakeHost::default();
-    let first = selection(&host, "dyna.rooms");
+    let first = selection(&host);
     assert_eq!(first.active_room_id.as_deref(), Some("r1"));
     let stored = block_on(store::get_selection(&host)).unwrap();
     assert_eq!(stored.active_room_id.as_deref(), Some("r1"));
-    assert_eq!(selection(&host, "dyna.ops").active_room_id.as_deref(), Some("r1"));
+    assert_eq!(selection(&host).active_room_id.as_deref(), Some("r1"));
 }

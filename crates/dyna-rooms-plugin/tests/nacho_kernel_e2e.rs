@@ -477,7 +477,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
     )
     .await
     .unwrap();
@@ -687,7 +687,7 @@ async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
     )
     .await
     .unwrap();
@@ -725,7 +725,7 @@ async fn e2e_responsibilities_transfer_veto_blocks_close() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
     )
     .await
     .unwrap();
@@ -779,7 +779,7 @@ async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
     )
     .await
     .unwrap();
@@ -891,7 +891,7 @@ async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() 
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
     )
     .await
     .unwrap();
@@ -914,7 +914,7 @@ async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() 
         &kernel,
         "service.test_satellite",
         "progress",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1"}),
     )
     .await
     .unwrap();
@@ -938,7 +938,7 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &root_id, "kind": "goal", "id": "g_root", "label": "lead"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &root_id, "kind": "goal", "id": "g_root", "label": "lead"}),
     )
     .await
     .unwrap();
@@ -1302,7 +1302,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
 }
 
 #[tokio::test]
-async fn e2e_ops_anti_forgery_rejects_non_rooms_requested_by() {
+async fn e2e_ops_default_owner_requested_by_cannot_execute_rooms_approvals() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
     let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
@@ -1323,7 +1323,7 @@ async fn e2e_ops_anti_forgery_rejects_non_rooms_requested_by() {
     )
     .await
     .unwrap();
-    assert_eq!(forged.operation.requested_by, "dyna.test_forger");
+    assert_eq!(forged.operation.requested_by, "owner");
 
     let decided: OpDecideRes = owner_ops_call(
         &kernel,
@@ -1652,9 +1652,9 @@ const SERVICE_WORKFLOWS: &str = "service.dyna_workflows";
 struct TestWorkflowsPlugin {
     ctx: Mutex<Option<Context>>,
     deliver_post_replies: Mutex<VecDeque<bool>>,
-    delivered_posts: Mutex<Vec<(Option<String>, Value)>>,
-    sub_events: Mutex<Vec<(Option<String>, Value)>>,
-    sub_lifecycle: Mutex<Vec<(Option<String>, Value)>>,
+    delivered_posts: Mutex<Vec<Value>>,
+    sub_events: Mutex<Vec<Value>>,
+    sub_lifecycle: Mutex<Vec<Value>>,
     session_events: Mutex<Vec<(String, Value)>>,
     event_notify: Arc<Notify>,
 }
@@ -1722,14 +1722,12 @@ impl PluginInstance for TestWorkflowsPlugin {
         })
     }
 
-    fn invoke_service_from<'a>(
+    fn invoke_service<'a>(
         &'a self,
-        caller: Option<&'a str>,
         _service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        let caller_owned = caller.map(str::to_owned);
         Box::pin(async move {
             let val: Value = input.parse_json()?;
             match method {
@@ -1737,7 +1735,7 @@ impl PluginInstance for TestWorkflowsPlugin {
                     self.delivered_posts
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push((caller_owned, val));
+                        .push(val);
                     let ok = self
                         .deliver_post_replies
                         .lock()
@@ -1750,14 +1748,14 @@ impl PluginInstance for TestWorkflowsPlugin {
                     self.sub_events
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push((caller_owned, val));
+                        .push(val);
                     Payload::json(&json!({ "ok": true }))
                 }
                 "on_subscription_lifecycle" => {
                     self.sub_lifecycle
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
-                        .push((caller_owned, val));
+                        .push(val);
                     Payload::json(&json!({ "ok": true }))
                 }
                 other => Err(KernelError::plugin("unknown_method", other)),
@@ -1791,7 +1789,7 @@ async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
     let run = wf
         .call_rooms(
             "start_session",
-            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "parent_only_messaging": true}),
+            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "handler_owner": "dyna.workflows", "parent_only_messaging": true}),
         )
         .await
         .unwrap();
@@ -1805,8 +1803,7 @@ async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
     assert!(llm.recorded().is_empty());
     let posts = wf.delivered_posts.lock().unwrap().clone();
     assert_eq!(posts.len(), 1);
-    assert_eq!(posts[0].0.as_deref(), Some("dyna.rooms"));
-    assert_eq!(posts[0].1["handler_owner"], "dyna.workflows");
+    assert_eq!(posts[0]["handler_owner"], "dyna.workflows");
 
     llm.push("step 1", vec![ToolCall { id: "c1".to_owned(), name: "code_exec".to_owned(), arguments: json!({"code": "echo ok"}).to_string() }]);
     llm.push("worker final", Vec::new());
@@ -1842,7 +1839,7 @@ async fn e2e_subscriptions_deliver_service_event_and_lifecycle() {
     let added = wf
         .call_subs(
             "add",
-            json!({"scope": "room", "room_id": &room_id, "on": ["service.message"], "deliver_service": SERVICE_WORKFLOWS, "key": "alerts", "latest": true}),
+            json!({"scope": "room", "room_id": &room_id, "on": ["service.message"], "deliver_service": SERVICE_WORKFLOWS, "deliver_owner": "dyna.workflows", "key": "alerts", "latest": true}),
         )
         .await
         .unwrap();
@@ -1861,19 +1858,17 @@ async fn e2e_subscriptions_deliver_service_event_and_lifecycle() {
 
     let evs = wf.sub_events.lock().unwrap().clone();
     assert_eq!(evs.len(), 1);
-    assert_eq!(evs[0].0.as_deref(), Some("dyna.subscriptions"));
-    assert_eq!(evs[0].1["deliver_owner"], "dyna.workflows");
-    assert_eq!(evs[0].1["key"], "alerts");
+    assert_eq!(evs[0]["deliver_owner"], "dyna.workflows");
+    assert_eq!(evs[0]["key"], "alerts");
 
     let _ = wf.call_subs("set_enabled", json!({"id": &sub_id, "enabled": false})).await.unwrap();
     let _ = wf.call_subs("update", json!({"id": &sub_id, "key": "alerts2"})).await.unwrap();
     let _ = wf.call_subs("remove", json!({"id": &sub_id})).await.unwrap();
     let lc = wf.sub_lifecycle.lock().unwrap().clone();
     assert_eq!(lc.len(), 3);
-    assert!(lc.iter().all(|(c, _)| c.as_deref() == Some("dyna.subscriptions")));
-    assert_eq!(lc[0].1["action"], "set_enabled");
-    assert_eq!(lc[1].1["action"], "update");
-    assert_eq!(lc[2].1["action"], "remove");
+    assert_eq!(lc[0]["action"], "set_enabled");
+    assert_eq!(lc[1]["action"], "update");
+    assert_eq!(lc[2]["action"], "remove");
 }
 
 async fn mount_restartable_rooms_kernel(

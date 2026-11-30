@@ -1,11 +1,10 @@
 use std::collections::BTreeSet;
 
-use dyna_caller::CallerPolicy;
 use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    DedupKey, RoomTreeSnapshot, caller_scope, can_decide, can_view_op, can_withdraw,
+    DedupKey, RoomTreeSnapshot, request_scope, can_decide, can_view_op, can_withdraw,
     canonical_json_sha256, compute_expires_at, expire_pending_in_bucket, find_live_pending_dedup,
     is_expired, op_targets_closed_session, recover_interrupted_in_bucket, resolve_action_actor,
     resolve_decider, resolve_submit_actor, should_run_immediately, sort_questions_for_list,
@@ -17,7 +16,7 @@ use crate::integrations::{
     resp_hold_question, resp_release_question, schedule_tick,
 };
 use crate::manifest::{
-    ID, SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
+    SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
     TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
@@ -35,39 +34,8 @@ use crate::store::{
 use crate::ui;
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
-}
-
-const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ops"];
-const DECIDE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.ops"];
-const READ_CALLERS: &[&str] = &[
-    "dyna.owner",
-    "dyna.ui",
-    "dyna.rooms",
-    "dyna.context",
-    "dyna.ops",
-];
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_any("op_submit")
-        .allow_methods(&["op_decide", "op_withdraw"], DECIDE_CALLERS)
-        .allow_methods(&["op_list", "op_get", "question_list"], READ_CALLERS)
-        .allow_methods(
-            &[
-                "op_expire",
-                "question_answer",
-                "grant_ask_owner",
-                "revoke_ask_owner",
-            ],
-            OWNER_CALLERS,
-        )
-        .allow("question_ask", &["dyna.rooms", "dyna.ops"])
-        .allow("render_ui", &["nacho.ui.shell", ID])
-        .allow("ui_action", &["nacho.ui-registry"])
-        .allow_methods(&["link_op", "link_question"], &["dyna.link"])
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -82,32 +50,27 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    caller_policy()
-        .check(meta.caller, meta.method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     if meta.method == "render_ui" {
         return encode(&ui::render_ui(host, decode(input)?).await?);
     }
     if meta.method == "ui_action" {
         return encode(&ui::handle_action(host, gate, decode(input)?).await);
     }
-    let caller = meta.caller.unwrap_or_default();
-    dispatch_method(host, gate, caller, meta.method, input).await
+    dispatch_method(host, gate, meta.method, input).await
 }
 
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: &str,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "op_submit" => encode(&handle_op_submit(host, gate, caller, decode(input)?).await?),
-        "op_decide" => encode(&handle_op_decide(host, gate, caller, decode(input)?).await?),
-        "op_withdraw" => encode(&handle_op_withdraw(host, gate, caller, decode(input)?).await?),
-        "op_list" => encode(&handle_op_list(host, caller, decode_or_default(input)?).await?),
-        "op_get" => encode(&handle_op_get(host, caller, decode(input)?).await?),
+        "op_submit" => encode(&handle_op_submit(host, gate, decode(input)?).await?),
+        "op_decide" => encode(&handle_op_decide(host, gate, decode(input)?).await?),
+        "op_withdraw" => encode(&handle_op_withdraw(host, gate, decode(input)?).await?),
+        "op_list" => encode(&handle_op_list(host, decode_or_default(input)?).await?),
+        "op_get" => encode(&handle_op_get(host, decode(input)?).await?),
         "op_expire" => encode(&handle_op_expire(host, gate, decode_or_default(input)?).await?),
         "question_ask" => encode(&handle_question_ask(host, gate, decode(input)?).await?),
         "question_answer" => encode(&handle_question_answer(host, gate, decode(input)?).await?),
@@ -163,12 +126,12 @@ async fn handle_link_op<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let (action, stamped) = stamp_link_payload(env)?;
     match action.as_str() {
-        "decide" => encode(&handle_op_decide(host, gate, "dyna.rooms", decode(stamped)?).await?),
+        "decide" => encode(&handle_op_decide(host, gate, decode(stamped)?).await?),
         "withdraw" => {
-            encode(&handle_op_withdraw(host, gate, "dyna.rooms", decode(stamped)?).await?)
+            encode(&handle_op_withdraw(host, gate, decode(stamped)?).await?)
         }
-        "list" => encode(&handle_op_list(host, "dyna.rooms", decode(stamped)?).await?),
-        "get" => encode(&handle_op_get(host, "dyna.rooms", decode(stamped)?).await?),
+        "list" => encode(&handle_op_list(host, decode(stamped)?).await?),
+        "get" => encode(&handle_op_get(host, decode(stamped)?).await?),
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported op action '{other}'"),
@@ -218,12 +181,12 @@ struct PreparedSubmit {
     immediate: bool,
 }
 
-fn prepare_submit(caller: &str, req: &OpSubmitReq) -> Result<PreparedSubmit, HostError> {
+fn prepare_submit(req: &OpSubmitReq) -> Result<PreparedSubmit, HostError> {
     let kind = req.kind.trim();
     if kind.is_empty() {
         return Err(HostError::new("invalid_input", "kind is required"));
     }
-    let actor = resolve_submit_actor(caller, req.actor.clone(), req.actor_session.as_deref())?;
+    let actor = resolve_submit_actor(req.actor.clone(), req.actor_session.as_deref())?;
     let room_id = req.room_id.trim().to_owned();
     if room_id.is_empty() && !matches!(actor, Principal::Owner) {
         return Err(HostError::new(
@@ -232,7 +195,13 @@ fn prepare_submit(caller: &str, req: &OpSubmitReq) -> Result<PreparedSubmit, Hos
         ));
     }
     let client_id = validate_client_id(req.client_id.as_deref())?;
-    let (scope_kind, scope_id) = caller_scope(&actor, caller);
+    let plugin_id = req
+        .plugin_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .unwrap_or("owner");
+    let (scope_kind, scope_id) = request_scope(&actor, plugin_id);
     let replay_key = client_id.map(|cid| replay_key("op_submit", scope_kind, scope_id, &cid));
     let class = req.class.unwrap_or_default();
     Ok(PreparedSubmit {
@@ -240,7 +209,7 @@ fn prepare_submit(caller: &str, req: &OpSubmitReq) -> Result<PreparedSubmit, Hos
         kind: kind.to_owned(),
         immediate: should_run_immediately(&actor, class),
         actor,
-        requested_by: caller.to_owned(),
+        requested_by: plugin_id.to_owned(),
         args_sha256: canonical_json_sha256(&req.args),
         replay_key,
     })
@@ -289,10 +258,9 @@ fn build_new_operation(
 async fn handle_op_submit<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: &str,
     req: OpSubmitReq,
 ) -> Result<OpSubmitRes, HostError> {
-    let prep = prepare_submit(caller, &req)?;
+    let prep = prepare_submit(&req)?;
     let now = host.now_ms();
     let expires_at_ms = compute_expires_at(now, req.expires_in_ms)?;
     let (operation, deduplicated) = {
@@ -375,10 +343,9 @@ async fn finish_submit<H: Host + ?Sized>(
 pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: &str,
     req: OpDecideReq,
 ) -> Result<OpDecideRes, HostError> {
-    let actor = resolve_action_actor(caller, req.actor_session.as_deref())?;
+    let actor = resolve_action_actor(req.actor_session.as_deref());
     let idx = get_op_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
@@ -579,10 +546,9 @@ async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
 pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: &str,
     req: OpWithdrawReq,
 ) -> Result<OpWithdrawRes, HostError> {
-    let actor = resolve_action_actor(caller, req.actor_session.as_deref())?;
+    let actor = resolve_action_actor(req.actor_session.as_deref());
     let idx = get_op_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
@@ -648,12 +614,11 @@ async fn withdraw_op<H: Host + ?Sized>(
 
 async fn handle_op_list<H: Host + ?Sized>(
     host: &H,
-    caller: &str,
     req: OpListReq,
 ) -> Result<OpListRes, HostError> {
     let room_id = req.room_id.trim();
     if room_id.is_empty() {
-        let actor = resolve_action_actor(caller, req.actor_session.as_deref())?;
+        let actor = resolve_action_actor(req.actor_session.as_deref());
         if !matches!(actor, Principal::Owner) {
             return Err(HostError::new("forbidden", "global operations are owner-only"));
         }
@@ -675,10 +640,9 @@ async fn handle_op_list<H: Host + ?Sized>(
 
 async fn handle_op_get<H: Host + ?Sized>(
     host: &H,
-    caller: &str,
     req: OpGetReq,
 ) -> Result<OpGetRes, HostError> {
-    let actor = resolve_action_actor(caller, req.actor_session.as_deref())?;
+    let actor = resolve_action_actor(req.actor_session.as_deref());
     let idx = get_op_index(host, &req.id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;

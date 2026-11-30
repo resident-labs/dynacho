@@ -19,7 +19,6 @@ async fn start_service(engine: &Arc<WorkflowEngine>, host: &Arc<MockHost>, scrip
     let started = call_api(
         engine,
         host,
-        Some("dyna.owner"),
         "run",
         json!({ "room_id": "room_1", "script": script, "subscription_id": "sub_1" }),
     )

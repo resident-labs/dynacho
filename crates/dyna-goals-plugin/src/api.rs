@@ -1,4 +1,3 @@
-use dyna_caller::CallerPolicy;
 use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
@@ -20,19 +19,8 @@ use crate::models::{
 use crate::store::{get_journal, get_room_goals, list_room_goals, put_journal, put_room_goals};
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
-}
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(
-            &["set", "item", "done", "journal"],
-            &["dyna.owner", "dyna.rooms", "dyna.goals"],
-        )
-        .allow_any("list")
-        .allow("link_goal", &["dyna.link"])
 }
 
 fn actor_principal(actor_session: Option<&str>) -> Principal {
@@ -61,9 +49,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    caller_policy()
-        .check(meta.caller, meta.method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
         "set" => encode(&handle_set(host, gate, decode(input)?).await?),
         "item" => encode(&handle_item(host, gate, decode(input)?).await?),

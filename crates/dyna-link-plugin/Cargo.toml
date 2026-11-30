@@ -6,7 +6,6 @@ license.workspace = true
 
 [dependencies]
 axum = { workspace = true }
-dyna-caller = { path = "../dyna-caller" }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }

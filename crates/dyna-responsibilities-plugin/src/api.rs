@@ -1,4 +1,3 @@
-use dyna_caller::CallerPolicy;
 use serde_json::{Value, json};
 
 use crate::host::{Gate, Host, HostError, decode, encode};
@@ -10,17 +9,8 @@ use crate::models::{
 };
 use crate::store::{delete_hold, get_hold, list_session_holds, put_hold};
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_any("hold")
-        .allow_any("release")
-        .allow_any("progress")
-        .allow_any("holder_of")
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
@@ -32,7 +22,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let CallMeta {
-        caller,
         service,
         method,
     } = meta;
@@ -43,9 +32,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         ));
     }
     match method {
-        "hold" => encode(&hold(host, gate, caller, decode(input)?).await?),
-        "release" => encode(&release(host, gate, caller, decode(input)?).await?),
-        "progress" => encode(&progress(host, gate, caller, decode(input)?).await?),
+        "hold" => encode(&hold(host, gate, decode(input)?).await?),
+        "release" => encode(&release(host, gate, decode(input)?).await?),
+        "progress" => encode(&progress(host, gate, decode(input)?).await?),
         "list" => encode(&list(host, decode(input)?).await?),
         "holder_of" => encode(&holder_of(host, decode(input)?).await?),
         "transfer" => encode(&transfer(host, gate, decode(input)?).await?),
@@ -59,10 +48,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 pub(crate) async fn hold<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: HoldReq,
 ) -> Result<HoldRes, HostError> {
-    let caller_id = require_caller(caller, "hold")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -73,7 +60,7 @@ pub(crate) async fn hold<H: Host + ?Sized>(
     let now = host.now_ms();
     let record = match get_hold(host, &req.kind, &req.id).await? {
         Some(mut existing) => {
-            check_owner(caller_id, &existing)?;
+            existing.owner_plugin = req.plugin_id.clone();
             existing.session_id = req.session_id.clone();
             existing.label = req.label.clone();
             existing.last_progress_at_ms = now;
@@ -85,7 +72,7 @@ pub(crate) async fn hold<H: Host + ?Sized>(
         None => HoldRecord {
             id: req.id.clone(),
             kind: req.kind.clone(),
-            owner_plugin: caller_id.to_owned(),
+            owner_plugin: req.plugin_id.clone(),
             session_id: req.session_id.clone(),
             label: req.label.clone(),
             created_at_ms: now,
@@ -100,10 +87,8 @@ pub(crate) async fn hold<H: Host + ?Sized>(
 pub(crate) async fn release<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: ReleaseReq,
 ) -> Result<ReleaseRes, HostError> {
-    let caller_id = require_caller(caller, "release")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -114,7 +99,6 @@ pub(crate) async fn release<H: Host + ?Sized>(
     if existing.session_id != req.session_id {
         return Ok(ReleaseRes { released: false });
     }
-    check_owner(caller_id, &existing)?;
     delete_hold(host, &req.kind, &req.id).await?;
     Ok(ReleaseRes { released: true })
 }
@@ -122,10 +106,8 @@ pub(crate) async fn release<H: Host + ?Sized>(
 pub(crate) async fn progress<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: ProgressReq,
 ) -> Result<ProgressRes, HostError> {
-    let caller_id = require_caller(caller, "progress")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -142,7 +124,6 @@ pub(crate) async fn progress<H: Host + ?Sized>(
             last_progress_at_ms: 0,
         });
     }
-    check_owner(caller_id, &existing)?;
     let now = host.now_ms();
     existing.last_progress_at_ms = now;
     if let Some(label) = req.label.as_ref() {
@@ -279,28 +260,6 @@ async fn emit_transferred<H: Host + ?Sized>(
 
 fn sort_holds(holds: &mut [HoldRecord]) {
     holds.sort_by(|a, b| (a.kind.as_str(), a.id.as_str()).cmp(&(b.kind.as_str(), b.id.as_str())));
-}
-
-fn require_caller<'a>(caller: Option<&'a str>, method: &str) -> Result<&'a str, HostError> {
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
-    caller
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| HostError::new("forbidden", "caller plugin identity required"))
-}
-
-fn check_owner(caller: &str, hold: &HoldRecord) -> Result<(), HostError> {
-    if hold.owner_plugin == caller {
-        return Ok(());
-    }
-    Err(HostError::new(
-        "forbidden",
-        format!(
-            "caller {caller:?} cannot mutate hold ({}, {}) owned by {:?}",
-            hold.kind, hold.id, hold.owner_plugin
-        ),
-    ))
 }
 
 fn require_non_empty(value: &str, field: &str) -> Result<(), HostError> {

@@ -1,14 +1,13 @@
-use dyna_caller::CallerPolicy;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::{ROOMS_PLUGIN_ID, SERVICE};
+use crate::manifest::SERVICE;
 use crate::models::{
     AllowRecord, AllowReq, AllowRes, EndpointRes, MintTokenReq, MintTokenRes, RevokeSessionReq,
     RevokeSessionRes, TokenRecord,
 };
 use crate::store::{
-    NS_ALLOW, NS_SESS, NS_TOKENS, allow_key, delete_kv, generate_token, get_allow, get_kv, list_kv,
+    NS_ALLOW, NS_SESS, NS_TOKENS, allow_key, delete_kv, generate_token, get_kv, list_kv,
     put_kv, sess_key, sess_prefix, sha256_hex, token_key,
 };
 
@@ -27,7 +26,6 @@ impl LinkState {
 }
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
@@ -48,9 +46,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "endpoint" => encode(&EndpointRes {
             url: state.url.clone(),
         }),
-        "mint_token" => encode(&mint_token(state, host, meta.caller, decode(input)?).await?),
-        "revoke_session" => encode(&revoke_session(state, host, meta.caller, decode(input)?).await?),
-        "allow" => encode(&allow(state, host, meta.caller, decode(input)?).await?),
+        "mint_token" => encode(&mint_token(state, host, decode(input)?).await?),
+        "revoke_session" => encode(&revoke_session(state, host, decode(input)?).await?),
+        "allow" => encode(&allow(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -58,26 +56,11 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
 }
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("mint_token", &[ROOMS_PLUGIN_ID])
-        .allow("revoke_session", &[ROOMS_PLUGIN_ID])
-        .allow_any("allow")
-}
-
-fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))
-}
-
 async fn mint_token<H: Host + ?Sized>(
     state: &LinkState,
     host: &H,
-    caller: Option<&str>,
     req: MintTokenReq,
 ) -> Result<MintTokenRes, HostError> {
-    check_caller(caller, "mint_token")?;
     if req.room_id.trim().is_empty() || req.session_id.trim().is_empty() {
         return Err(HostError::new(
             "invalid_input",
@@ -110,10 +93,8 @@ async fn mint_token<H: Host + ?Sized>(
 async fn revoke_session<H: Host + ?Sized>(
     state: &LinkState,
     host: &H,
-    caller: Option<&str>,
     req: RevokeSessionReq,
 ) -> Result<RevokeSessionRes, HostError> {
-    check_caller(caller, "revoke_session")?;
     if req.session_id.trim().is_empty() {
         return Err(HostError::new("invalid_input", "session_id is required"));
     }
@@ -154,13 +135,8 @@ fn normalize_methods(raw: Vec<String>) -> Result<Vec<String>, HostError> {
 async fn allow<H: Host + ?Sized>(
     state: &LinkState,
     host: &H,
-    caller: Option<&str>,
     req: AllowReq,
 ) -> Result<AllowRes, HostError> {
-    check_caller(caller, "allow")?;
-    let plugin = caller
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| HostError::new("forbidden", "allow requires a known plugin caller_id"))?;
     if req.service.trim().is_empty() {
         return Err(HostError::new("invalid_input", "service is required"));
     }
@@ -172,20 +148,9 @@ async fn allow<H: Host + ?Sized>(
     }
     let methods = normalize_methods(req.methods)?;
     let _write = state.write_lock.lock().await;
-    if let Some(found) = get_allow(host, &req.service).await?
-        && found.owner_plugin != plugin
-    {
-        return Err(HostError::new(
-            "forbidden",
-            format!(
-                "service '{}' allowlist is owned by '{}'",
-                req.service, found.owner_plugin
-            ),
-        ));
-    }
     let record = AllowRecord {
         service: req.service.clone(),
-        owner_plugin: plugin.to_owned(),
+        owner_plugin: req.plugin_id,
         methods,
     };
     put_kv(host, NS_ALLOW, &allow_key(&req.service), &record).await?;

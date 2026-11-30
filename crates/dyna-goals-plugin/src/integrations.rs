@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::domain::RoomTreeSnapshot;
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::models::ListSessionsRes;
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
@@ -18,6 +18,7 @@ pub(crate) fn hold_id(room_id: &str, goal_id: &str) -> String {
 
 pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
+        "plugin_id": ID,
         "service": SERVICE,
         "methods": ["link_goal"]
     });
@@ -62,6 +63,7 @@ pub(crate) async fn resp_hold<H: Host + ?Sized>(
     label: &str,
 ) -> Result<(), HostError> {
     let req = json!({
+        "plugin_id": ID,
         "session_id": session_id,
         "kind": "goal",
         "id": hold_id(room_id, goal_id),

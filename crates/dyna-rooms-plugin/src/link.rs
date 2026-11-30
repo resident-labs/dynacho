@@ -2,9 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode};
-use crate::manifest::SERVICE as ROOMS_SERVICE;
+use crate::manifest::{ID, SERVICE as ROOMS_SERVICE};
 
-pub(crate) const PLUGIN_ID: &str = "dyna.link";
 pub(crate) const SERVICE: &str = "service.dyna_link";
 pub(crate) const TOPIC_READY: &str = "dyna.link.ready";
 
@@ -34,6 +33,7 @@ fn is_service_not_found(err: &HostError) -> bool {
 
 pub(crate) async fn register_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
+        "plugin_id": ID,
         "service": ROOMS_SERVICE,
         "methods": ["link_tool", "link_pre_model"]
     });

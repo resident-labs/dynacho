@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::link;
 use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
 use crate::ops::{
@@ -315,7 +314,6 @@ async fn owner_call(
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = CallMeta {
-        caller: Some("dyna.owner"),
         service: SERVICE,
         method,
     };
@@ -330,7 +328,6 @@ async fn tool_call(
     arguments: Value,
 ) -> InvokeToolRes {
     let meta = CallMeta {
-        caller: Some("nacho.tools.core"),
         service: SERVICE,
         method: "invoke_tool",
     };
@@ -648,12 +645,10 @@ async fn startup_reconciliation_recovers_orphaned_working_turn_and_rewakes_pendi
 async fn link_call(
     state: &RoomsState,
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = CallMeta {
-        caller,
         service: SERVICE,
         method,
     };
@@ -661,7 +656,7 @@ async fn link_call(
 }
 
 #[tokio::test]
-async fn link_entrypoints_require_dyna_link_caller_and_open_session() {
+async fn link_entrypoints_require_open_session() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -673,22 +668,8 @@ async fn link_entrypoints_require_dyna_link_caller_and_open_session() {
         "payload": {"session_id": "spoofed_other", "turn_id": 1, "step": 0}
     });
 
-    assert_eq!(
-        link_call(&state, &host, None, "link_pre_model", pre_env.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        link_call(&state, &host, Some("evil.plugin"), "link_tool", pre_env.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
     let pre: BridgePreModelRes = decode(
-        link_call(&state, &host, Some(link::PLUGIN_ID), "link_pre_model", pre_env.clone())
+        link_call(&state, &host, "link_pre_model", pre_env.clone())
             .await
             .unwrap(),
     )
@@ -705,52 +686,12 @@ async fn link_entrypoints_require_dyna_link_caller_and_open_session() {
     .await
     .unwrap();
     assert_eq!(
-        link_call(&state, &host, Some(link::PLUGIN_ID), "link_pre_model", pre_env)
+        link_call(&state, &host, "link_pre_model", pre_env)
             .await
             .unwrap_err()
             .code,
         "unauthorized"
     );
-}
-
-async fn assert_forbidden(
-    state: &RoomsState,
-    host: &FakeHost,
-    caller: Option<&str>,
-    method: &str,
-    input: Value,
-) {
-    let err = api::dispatch(
-        state,
-        host,
-        CallMeta {
-            caller,
-            service: SERVICE,
-            method,
-        },
-        input,
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, "forbidden");
-}
-
-#[tokio::test]
-async fn caller_id_enforced_for_owner_and_tool_entrypoints() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    assert_forbidden(&state, &host, Some("evil.plugin"), "create_room", json!({"name": "x"})).await;
-    assert_forbidden(&state, &host, None, "create_room", json!({"name": "x"})).await;
-    assert_forbidden(
-        &state,
-        &host,
-        None,
-        "invoke_tool",
-        json!({"session_id": "s1", "tool_name": "post", "arguments": {"text": "hi"}}),
-    )
-    .await;
-    assert_forbidden(&state, &host, None, "list_rooms", json!({})).await;
-    assert_forbidden(&state, &host, Some("dyna.unknown"), "list_rooms", json!({})).await;
 }
 
 #[tokio::test]
@@ -851,7 +792,7 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
 }
 
 #[tokio::test]
-async fn satellite_get_session_room_resolves_and_enforces_caller() {
+async fn satellite_get_session_room_resolves() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -860,7 +801,6 @@ async fn satellite_get_session_room_resolves_and_enforces_caller() {
         &state,
         &host,
         CallMeta {
-            caller: Some("dyna.context"),
             service: SERVICE,
             method: "get_session_room",
         },
@@ -874,7 +814,6 @@ async fn satellite_get_session_room_resolves_and_enforces_caller() {
         &state,
         &host,
         CallMeta {
-            caller: Some("dyna.context"),
             service: SERVICE,
             method: "get_session_room",
         },
@@ -883,45 +822,23 @@ async fn satellite_get_session_room_resolves_and_enforces_caller() {
     .await
     .unwrap();
     assert!(missing["room_id"].is_null());
-
-    let denied = api::dispatch(
-        &state,
-        &host,
-        CallMeta {
-            caller: Some("other.plugin"),
-            service: SERVICE,
-            method: "get_session_room",
-        },
-        json!({"session_id": &created.root_session.id}),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(denied.code, "forbidden");
 }
 
 #[tokio::test]
-async fn post_notice_allows_checkins_and_github_and_denies_others() {
+async fn post_notice_posts_a_notice() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let payload = json!({"room_id": room_id, "text": "hello notice"});
 
-    for denied in [None, Some("evil.plugin")] {
-        let err = link_call(&state, &host, denied, "post_notice", payload.clone())
+    let res: PostRes = decode(
+        link_call(&state, &host, "post_notice", payload.clone())
             .await
-            .unwrap_err();
-        assert_eq!(err.code, "forbidden");
-    }
-    for allowed in [Some("dyna.checkins"), Some("dyna.github"), Some("dyna.workflows")] {
-        let res: PostRes = decode(
-            link_call(&state, &host, allowed, "post_notice", payload.clone())
-                .await
-                .unwrap(),
-        )
-        .unwrap();
-        assert!(res.seq >= 1);
-    }
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(res.seq >= 1);
 }
 
 #[tokio::test]
@@ -935,14 +852,13 @@ async fn handler_service_deliver_post_and_never_wakes() {
         link_call(
             &state,
             &host,
-            Some("dyna.workflows"),
             "start_session",
             json!({
                 "room_id": room_id,
                 "name": "wf-run",
                 "parent": &created.root_session.id,
                 "handler_service": "service.dyna_workflows",
-                "handler_owner": "spoofed.plugin",
+                "handler_owner": "dyna.workflows",
                 "parent_only_messaging": true,
                 "brief": "should not wake"
             }),
@@ -982,7 +898,6 @@ async fn parent_only_messaging_and_isolated_context_behavior() {
         link_call(
             &state,
             &host,
-            Some("dyna.workflows"),
             "start_session",
             json!({
                 "room_id": room_id,
@@ -1023,7 +938,6 @@ async fn step_budget_pause_resume_steer_and_session_events() {
         link_call(
             &state,
             &host,
-            Some("dyna.workflows"),
             "start_session",
             json!({"room_id": room_id, "name": "worker", "parent": &created.root_session.id, "brief": "go", "step_budget": 1}),
         )
@@ -1059,7 +973,7 @@ async fn step_budget_pause_resume_steer_and_session_events() {
 
     set_active_turn(&state, &host, room_id, &sid, "t_steer").await;
     let steered: SteerSessionRes = decode(
-        link_call(&state, &host, Some("dyna.workflows"), "steer_session", json!({"room_id": room_id, "session_id": &sid, "text": "focus"}))
+        link_call(&state, &host, "steer_session", json!({"room_id": room_id, "session_id": &sid, "text": "focus"}))
             .await
             .unwrap(),
     )
@@ -1070,7 +984,7 @@ async fn step_budget_pause_resume_steer_and_session_events() {
 }
 
 #[tokio::test]
-async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
+async fn set_session_paused_parks_and_resumes() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -1085,7 +999,7 @@ async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
     store::commit_batch(&host, vec![op]).await.unwrap();
 
     let paused: SetSessionPausedRes = decode(
-        link_call(&state, &host, Some("dyna.workflows"), "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": true}))
+        link_call(&state, &host, "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": true}))
             .await
             .unwrap(),
     )
@@ -1095,19 +1009,12 @@ async fn set_session_paused_parks_and_resumes_and_caller_policy_fails_closed() {
     assert!(host.resume_reqs.lock().unwrap().is_empty());
 
     let unpaused: SetSessionPausedRes = decode(
-        link_call(&state, &host, Some("dyna.workflows"), "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": false}))
+        link_call(&state, &host, "set_session_paused", json!({"room_id": room_id, "session_id": &sid, "paused": false}))
             .await
             .unwrap(),
     )
     .unwrap();
     assert!(!unpaused.paused && unpaused.resumed);
-
-    for method in ["start_session", "close_session", "steer_session", "set_session_paused"] {
-        for bad in [None, Some("dyna.goals"), Some("evil.plugin")] {
-            let err = link_call(&state, &host, bad, method, json!({})).await.unwrap_err();
-            assert_eq!(err.code, "forbidden");
-        }
-    }
 }
 
 async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str, turn_id: &str) {

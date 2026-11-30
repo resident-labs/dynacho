@@ -1,4 +1,3 @@
-use dyna_caller::CallerPolicy;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
@@ -10,25 +9,8 @@ use crate::store;
 
 #[derive(Clone, Copy)]
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
-}
-
-const SELECTION_READERS: &[&str] = &[
-    "dyna.rooms",
-    "dyna.ops",
-    "dyna.goals",
-    "dyna.responsibilities",
-    "dyna.subscriptions",
-    "dyna.owner",
-    ID,
-];
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("ui_action", &["nacho.ui-registry"])
-        .allow("get_selection", SELECTION_READERS)
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -42,9 +24,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    caller_policy()
-        .check(meta.caller, meta.method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
         "get_selection" => encode(&resolve_selection(host).await?),
         "ui_action" => encode(&handle_ui_action(host, decode(input)?).await?),

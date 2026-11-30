@@ -2,6 +2,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, decode};
+use crate::manifest::ID;
 
 pub(crate) const SERVICE: &str = "service.dyna_responsibilities";
 pub(crate) const KIND_CHILD: &str = "child";
@@ -39,6 +40,7 @@ pub(crate) async fn hold_child<H: Host + ?Sized>(
     child_name: &str,
 ) -> Result<(), HostError> {
     let req = json!({
+        "plugin_id": ID,
         "session_id": parent_id,
         "kind": KIND_CHILD,
         "id": child_id,

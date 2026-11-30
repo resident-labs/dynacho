@@ -57,6 +57,7 @@ pub(crate) async fn hold_pr<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let id = item_key(repo, number);
     let req = json!({
+        "plugin_id": ID,
         "session_id": session_id,
         "kind": "pr",
         "id": id,
@@ -75,6 +76,7 @@ pub(crate) async fn hold_issue<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let id = item_key(repo, number);
     let req = json!({
+        "plugin_id": ID,
         "session_id": session_id,
         "kind": "issue",
         "id": id,

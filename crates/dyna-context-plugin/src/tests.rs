@@ -126,26 +126,9 @@ fn sample_sessions(count: usize, parent_depth: usize) -> Value {
     json!({ "room_id": "room_1", "sessions": sessions })
 }
 
-#[test]
-fn caller_policy_enforces_every_method_and_excludes_dyna_link() {
-    let policy = api::caller_policy();
-    for method in ["set_profiles", "set_config", "show", "invoke_tool"] {
-        assert!(policy.check(None, method).is_err());
-        assert!(policy.check(Some("evil.plugin"), method).is_err());
-    }
-    assert!(policy.check(Some("dyna.owner"), "set_profiles").is_ok());
-    assert!(policy.check(Some("dyna.rooms"), "set_config").is_ok());
-    assert!(policy.check(Some("nacho.tools.core"), "set_config").is_err());
-    assert!(policy.check(Some("dyna.link"), "show").is_err());
-    assert!(policy.check(Some("dyna.context"), "show").is_ok());
-    assert!(policy.check(Some("nacho.durable-loop"), "invoke_tool").is_ok());
-    assert!(policy.check(Some("dyna.owner"), "invoke_tool").is_err());
-}
-
 fn seed_profiles_and_config(host: &FakeHost) {
     let _ = block_on(api::dispatch(
         host,
-        Some("dyna.owner"),
         SERVICE,
         "set_profiles",
         encode(&SetProfilesReq {
@@ -164,7 +147,6 @@ fn seed_profiles_and_config(host: &FakeHost) {
     .unwrap();
     let _ = block_on(api::dispatch(
         host,
-        Some("dyna.owner"),
         SERVICE,
         "set_config",
         encode(&ContextConfig {
@@ -233,7 +215,6 @@ fn depth_limit_replaces_profile_catalog() {
     };
     let _ = block_on(api::dispatch(
         &host,
-        Some("dyna.owner"),
         SERVICE,
         "set_config",
         encode(&ContextConfig {
@@ -248,7 +229,6 @@ fn depth_limit_replaces_profile_catalog() {
     let out: ShowRes = decode(
         block_on(api::dispatch(
             &host,
-            Some("dyna.context"),
             SERVICE,
             "show",
             encode(&ShowReq {
@@ -291,7 +271,6 @@ fn degrades_cleanly_when_optional_services_are_absent_and_context_show_is_untrun
     let tool_res: InvokeToolRes = decode(
         block_on(api::dispatch(
             &full,
-            Some("nacho.tools.core"),
             SERVICE,
             "invoke_tool",
             encode(&InvokeToolReq {

@@ -233,9 +233,4 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
         .await
         .unwrap();
     assert!(pill.to_string().contains("No pending approvals"));
-
-    let direct = kernel
-        .call_service("service.dyna_ui", "ui_action", Payload::json(&select).unwrap())
-        .await;
-    assert!(direct.is_err());
 }

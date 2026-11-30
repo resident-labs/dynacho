@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_kernel::{BoxFuture, KernelError, Payload, PluginInstance};
+use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
 use tokio::sync::Notify;
 
@@ -321,8 +321,7 @@ async fn call_oauth<T: serde::de::DeserializeOwned>(
     body: serde_json::Value,
 ) -> T {
     plugin
-        .invoke_service_from(
-            Some("nacho.host"),
+        .invoke_service(
             SERVICE_NAME,
             method,
             Payload::json(&body).unwrap(),
@@ -334,21 +333,10 @@ async fn call_oauth<T: serde::de::DeserializeOwned>(
 }
 
 #[tokio::test]
-async fn oauth_rpcs_enforce_caller_policy_and_cancel() {
+async fn oauth_rpc_cancel() {
     let plugin = DynaModelPoolPlugin::in_memory().unwrap();
     let adapter = Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"));
     plugin.register_vendor(adapter as Arc<dyn VendorAdapter>).unwrap();
-
-    let denied = plugin
-        .invoke_service_from(
-            Some("evil.plugin"),
-            SERVICE_NAME,
-            "oauth_start",
-            Payload::json(&json!({ "vendor": "claude", "label": "Claude 1" })).unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert!(matches!(denied, KernelError::Plugin { code, .. } if code == "forbidden"));
 
     let started: StartSignInRes =
         call_oauth(&plugin, "oauth_start", json!({ "vendor": "claude", "label": "Claude Cancel" }))
@@ -358,8 +346,7 @@ async fn oauth_rpcs_enforce_caller_policy_and_cancel() {
     assert_eq!(pending.status, SignInStatus::Pending);
 
     plugin
-        .invoke_service_from(
-            Some("nacho.host"),
+        .invoke_service(
             SERVICE_NAME,
             "oauth_cancel",
             Payload::json(&json!({ "attempt_id": started.attempt_id })).unwrap(),

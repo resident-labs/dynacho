@@ -16,6 +16,5 @@ mod store;
 mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
-pub use api::caller_policy;
 #[cfg(feature = "native")]
 pub use native::ComputeHostSshNativePlugin;

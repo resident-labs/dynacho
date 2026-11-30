@@ -126,9 +126,8 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
         })
     }
 
-    fn invoke_service_from<'a>(
+    fn invoke_service<'a>(
         &'a self,
-        caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
@@ -142,7 +141,6 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
             };
             let host = ContextHost { ctx };
             let meta = api::CallMeta {
-                caller,
                 service,
                 method,
             };

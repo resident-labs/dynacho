@@ -175,9 +175,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
         })
     }
 
-    fn invoke_service_from<'a>(
+    fn invoke_service<'a>(
         &'a self,
-        caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
@@ -190,7 +189,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             };
             let value = request_json(&input)?;
             let meta = CallMeta {
-                caller,
                 service,
                 method,
             };

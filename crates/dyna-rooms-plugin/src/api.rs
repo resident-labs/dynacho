@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use dyna_caller::CallerPolicy;
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
@@ -9,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Gate, Host, HostError, decode, encode};
-use crate::link::{self, LinkEnvelope};
+use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
@@ -72,7 +71,6 @@ struct OwnerPostReq {
 }
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
@@ -98,31 +96,20 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_paused"
         | "read_feed"
         | "mint_bridge_token"
-        | "revoke_bridge_token" => dispatch_owner(state, host, meta.caller, meta.method, input).await,
+        | "revoke_bridge_token" => dispatch_owner(state, host, meta.method, input).await,
         "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
-            dispatch_session_lifecycle(state, host, meta.caller, meta.method, input).await
+            dispatch_session_lifecycle(state, host, meta.method, input).await
         }
-        "invoke_tool" => dispatch_tool(state, host, meta.caller, input).await,
-        "link_tool" | "link_pre_model" => {
-            dispatch_link(state, host, meta.caller, meta.method, input).await
-        }
-        "post_notice" => dispatch_notice(state, host, meta.caller, input).await,
-        "execute_approved" => dispatch_execute_approved(state, host, meta.caller, input).await,
+        "invoke_tool" => dispatch_tool(state, host, input).await,
+        "link_tool" | "link_pre_model" => dispatch_link(state, host, meta.method, input).await,
+        "post_notice" => dispatch_notice(state, host, input).await,
+        "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
-            dispatch_satellite(host, meta.caller, meta.method, input).await
+            dispatch_satellite(host, meta.method, input).await
         }
-        "customize_box" => {
-            check_caller(meta.caller, "customize_box")?;
-            encode(&ops::customize_box(host, decode(input)?).await?)
-        }
-        "ui_action" => {
-            check_caller(meta.caller, "ui_action")?;
-            encode(&ui::handle_action(state, host, decode(input)?).await)
-        }
-        "render_ui" => {
-            check_caller(meta.caller, "render_ui")?;
-            encode(&ui::render_ui(host, decode(input)?).await?)
-        }
+        "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
+        "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
+        "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -133,11 +120,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 async fn dispatch_owner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, method)?;
     match method {
         "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
         "owner_post" => {
@@ -157,7 +142,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         }
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
-            encode(&ops::start_session(state, host, Principal::Owner, caller, req).await?)
+            encode(&ops::start_session(state, host, Principal::Owner, req).await?)
         }
         "owner_close_session" => {
             let req: CloseSessionReq = decode(input)?;
@@ -180,10 +165,8 @@ async fn dispatch_owner<H: Host + ?Sized>(
 async fn dispatch_tool<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, "invoke_tool")?;
     let req: InvokeToolReq = decode(input)?;
     let room_id = store::get_session_room(host, &req.session_id)
         .await?
@@ -208,81 +191,16 @@ struct LinkToolPayload {
     arguments: Value,
 }
 
-const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ID];
-const SESSION_LIFECYCLE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.workflows", ID];
-const SATELLITE_CALLERS: &[&str] = &[
-    "dyna.checkins",
-    "dyna.context",
-    "dyna.goals",
-    "dyna.github",
-    "dyna.ops",
-    "dyna.owner",
-    "dyna.subscriptions",
-    "dyna.ui",
-    "dyna.workflows",
-    ID,
-];
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("link_tool", &[link::PLUGIN_ID])
-        .allow("link_pre_model", &[link::PLUGIN_ID])
-        .allow(
-            "post_notice",
-            &[
-                "dyna.checkins",
-                "dyna.github",
-                "dyna.ops",
-                "dyna.subscriptions",
-                "dyna.workflows",
-            ],
-        )
-        .allow("execute_approved", &["dyna.ops"])
-        .allow("customize_box", &["dyna.runtime-podman", ID])
-        .allow("render_ui", &["nacho.ui.shell", ID])
-        .allow("ui_action", &["nacho.ui-registry"])
-        .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
-        .allow_methods(
-            &["get_room", "list_rooms", "list_sessions", "get_session_room"],
-            SATELLITE_CALLERS,
-        )
-        .allow_methods(
-            &[
-                "start_session",
-                "close_session",
-                "steer_session",
-                "set_session_paused",
-            ],
-            SESSION_LIFECYCLE_CALLERS,
-        )
-        .allow_methods(
-            &[
-                "create_room",
-                "owner_post",
-                "owner_start_session",
-                "owner_close_session",
-                "owner_move_session",
-                "owner_set_paused",
-                "read_feed",
-                "mint_bridge_token",
-                "revoke_bridge_token",
-            ],
-            OWNER_CALLERS,
-        )
-}
-
 async fn dispatch_session_lifecycle<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, method)?;
     match method {
         "start_session" => {
             let req: StartSessionReq = decode(input)?;
-            encode(&ops::start_session(state, host, Principal::Owner, caller, req).await?)
+            encode(&ops::start_session(state, host, Principal::Owner, req).await?)
         }
         "close_session" => {
             let req: CloseSessionReq = decode(input)?;
@@ -296,20 +214,12 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
     }
 }
 
-fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))
-}
-
 async fn dispatch_link<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, method)?;
     let env: LinkEnvelope = decode(input)?;
     verify_open_session(host, &env.room_id, &env.session_id).await?;
     match method {
@@ -351,30 +261,24 @@ async fn verify_open_session<H: Host + ?Sized>(
 async fn dispatch_notice<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, "post_notice")?;
     encode(&ops::post_notice(state, host, decode(input)?).await?)
 }
 
 async fn dispatch_execute_approved<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    caller: Option<&str>,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, "execute_approved")?;
     ops::execute_approved(state, host, decode(input)?).await
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    check_caller(caller, method)?;
     match method {
         "get_room" => {
             let req: RoomIdReq = decode(input)?;
@@ -402,6 +306,7 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
     args: Value,
 ) -> Result<(), HostError> {
     let payload = json!({
+        "plugin_id": ID,
         "kind": action,
         "room_id": room_id,
         "actor": actor,

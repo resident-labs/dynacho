@@ -66,7 +66,7 @@ dynacho-host serve \
 
 `dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`). Model `provider`, `model`, optional `base_url`, and optional `api_key_env` (resolved from the named environment variable; inline `api_key` in TOML is rejected) come strictly from `host.toml` (`[plugins.rooms.model_config]`), with nothing hardcoded in the binary.
 
-As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridge plugin and exposes `POST /owner/service/{service}/{method}` behind the same Bearer token middleware as `nacho-host-local`, dispatching through `dyna.owner`'s kernel context so fail-closed `dyna-caller` policies see `"dyna.owner"`. Once `dyna-owner-plugin` (`service.dyna_owner`) is built, this route will forward to `service.dyna_owner` instead.
+As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridge plugin and exposes `POST /owner/service/{service}/{method}` behind the same Bearer token middleware as `nacho-host-local`, dispatching through `dyna.owner`'s kernel context. Once `dyna-owner-plugin` (`service.dyna_owner`) is built, this route will forward to `service.dyna_owner` instead.
 
 ## Building
 

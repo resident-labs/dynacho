@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dyna_caller::CallerPolicy;
 use dyna_ci_core::{
     BoxRecord, CiStore, Clock, GitHubApi, HostProvider, LifecycleBox, Pool, RunnerImageProblem,
     ScalesetClient, SystemClock,
@@ -115,25 +114,8 @@ struct StatusRes {
 }
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
-}
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(
-            &["enable_repo", "disable_repo", "set_host_ci", "tick"],
-            &["dyna.owner", "dyna.ui", "dyna.rooms", ID],
-        )
-        .allow(
-            "hold_host",
-            &["dyna.owner", "dyna.ui", "dyna.rooms", ID],
-        )
-        .allow_any("list_repos")
-        .allow_any("list_hosts")
-        .allow_any("status")
-        .allow_any("problems")
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -148,9 +130,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    caller_policy()
-        .check(meta.caller, meta.method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match meta.method {
         "enable_repo" | "disable_repo" | "set_host_ci" | "hold_host" | "tick" => {
             dispatch_privileged(state, host, meta.method, input).await

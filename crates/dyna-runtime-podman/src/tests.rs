@@ -551,7 +551,6 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
     let meta = api::CallMeta {
-        caller: None,
         service: SERVICE,
         method,
     };

@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use dyna_caller::CallerPolicy;
 use nacho_contracts::topics;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -11,32 +10,6 @@ use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED};
 use crate::ops::{self, PluginState, Principal};
 use crate::ops_open;
 
-const DIRECT_MUTATING_CALLERS: &[&str] = &["dyna.rooms", "dyna.owner", "dyna.ui", "dyna.github"];
-const LINK_CALLERS: &[&str] = &["dyna.link"];
-
-const DIRECT_MUTATING_METHODS: &[&str] = &[
-    "pr_open",
-    "pr_track",
-    "pr_untrack",
-    "issue_track",
-    "issue_untrack",
-    "register_repo",
-    "unregister_repo",
-    "poll",
-];
-
-const LINK_METHODS: &[&str] = &[
-    "link_pr_open",
-    "link_pr_track",
-    "link_pr_untrack",
-    "link_pr_status",
-    "link_pr_list",
-    "link_issue_track",
-    "link_issue_untrack",
-    "link_issue_status",
-    "link_issue_list",
-];
-
 #[derive(Debug, Clone, Deserialize)]
 struct LinkEnvelope {
     session_id: String,
@@ -45,21 +18,9 @@ struct LinkEnvelope {
     payload: Value,
 }
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(DIRECT_MUTATING_METHODS, DIRECT_MUTATING_CALLERS)
-        .allow_methods(LINK_METHODS, LINK_CALLERS)
-        .allow_any("pr_status")
-        .allow_any("pr_list")
-        .allow_any("issue_status")
-        .allow_any("issue_list")
-        .allow_any("poll_status")
-}
-
 pub(crate) async fn dispatch(
     state: &PluginState,
     host: Arc<dyn Host>,
-    caller: Option<&str>,
     target: (&str, &str),
     input: Value,
 ) -> Result<Value, HostError> {
@@ -70,9 +31,6 @@ pub(crate) async fn dispatch(
             format!("unknown service '{service}'"),
         ));
     }
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     if let Some(inner) = method.strip_prefix("link_") {
         let mut env: LinkEnvelope = decode(input)?;
         strip_privileged_link_fields(&mut env.payload);

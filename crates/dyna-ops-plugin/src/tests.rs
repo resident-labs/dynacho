@@ -166,12 +166,10 @@ impl Host for FakeHost {
 
 fn call(
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = CallMeta {
-        caller,
         service: SERVICE,
         method,
     };
@@ -184,9 +182,9 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
     let owner_op: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.owner",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "owner"},
@@ -204,9 +202,9 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
     let auto_op: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.note",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
@@ -226,7 +224,8 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
 fn only_owner_decides_session_request_and_delegated_decider_rules() {
     let host = FakeHost::default();
     let owner_req: OpSubmitRes = decode(
-        call(&host, Some("dyna.rooms"), "op_submit", json!({
+        call(&host, "op_submit", json!({
+            "plugin_id": "dyna.rooms",
             "kind": "session.start", "room_id": "r1",
             "actor": {"kind": "session", "session": "worker"},
             "class": "owner", "execute_service": "service.dyna_rooms"
@@ -235,11 +234,12 @@ fn only_owner_decides_session_request_and_delegated_decider_rules() {
     )
     .unwrap();
     let id = &owner_req.operation.id;
-    assert_eq!(call(&host, Some("dyna.rooms"), "op_decide", json!({"id": id, "approve": true, "actor_session": "lead"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, Some("dyna.rooms"), "op_decide", json!({"id": id, "approve": true, "actor_session": "sibling"})).unwrap_err().code, "forbidden");
+    assert_eq!(call(&host, "op_decide", json!({"id": id, "approve": true, "actor_session": "lead"})).unwrap_err().code, "forbidden");
+    assert_eq!(call(&host, "op_decide", json!({"id": id, "approve": true, "actor_session": "sibling"})).unwrap_err().code, "forbidden");
 
     let delegated: OpSubmitRes = decode(
-        call(&host, Some("dyna.rooms"), "op_submit", json!({
+        call(&host, "op_submit", json!({
+            "plugin_id": "dyna.rooms",
             "kind": "session.start", "room_id": "r1",
             "actor": {"kind": "session", "session": "worker"},
             "args": {"name": "delegated-child"},
@@ -249,9 +249,9 @@ fn only_owner_decides_session_request_and_delegated_decider_rules() {
     )
     .unwrap();
     let did = &delegated.operation.id;
-    assert_eq!(call(&host, Some("dyna.rooms"), "op_decide", json!({"id": did, "approve": true, "actor_session": "worker"})).unwrap_err().code, "forbidden");
+    assert_eq!(call(&host, "op_decide", json!({"id": did, "approve": true, "actor_session": "worker"})).unwrap_err().code, "forbidden");
     let decided: OpDecideRes = decode(
-        call(&host, Some("dyna.rooms"), "op_decide", json!({"id": did, "approve": true, "actor_session": "lead"})).unwrap(),
+        call(&host, "op_decide", json!({"id": did, "approve": true, "actor_session": "lead"})).unwrap(),
     )
     .unwrap();
     assert_eq!(decided.operation.state, OpState::Done);
@@ -263,9 +263,9 @@ fn owner_class_waits_pending_until_decided() {
     let sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.close",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "lead"},
@@ -277,7 +277,7 @@ fn owner_class_waits_pending_until_decided() {
     .unwrap();
     assert_eq!(sub.operation.state, OpState::Pending);
     let list: OpListRes = decode(
-        call(&host, Some("dyna.owner"), "op_list", json!({"room_id": "r1"})).unwrap(),
+        call(&host, "op_list", json!({"room_id": "r1"})).unwrap(),
     )
     .unwrap();
     assert_eq!(list.operations.len(), 1);
@@ -286,7 +286,6 @@ fn owner_class_waits_pending_until_decided() {
     let denied: OpDecideRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_decide",
             json!({"id": &sub.operation.id, "approve": false, "reason": "not now"}),
         )
@@ -306,9 +305,9 @@ fn stale_check_prevents_execution_and_marks_failed() {
     let sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.close",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "lead"},
@@ -321,7 +320,6 @@ fn stale_check_prevents_execution_and_marks_failed() {
     let res: OpDecideRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_decide",
             json!({"id": &sub.operation.id, "approve": true}),
         )
@@ -337,13 +335,15 @@ fn stale_check_prevents_execution_and_marks_failed() {
 fn expiry_and_pending_dedup() {
     let host = FakeHost::default();
     let body = json!({
+        "plugin_id": "dyna.rooms",
         "kind": "session.start", "room_id": "r1",
         "actor": {"kind": "session", "session": "lead"},
         "args": {"b": 2, "a": 1}, "expires_in_ms": 500
     });
-    let first: OpSubmitRes = decode(call(&host, Some("dyna.rooms"), "op_submit", body).unwrap()).unwrap();
+    let first: OpSubmitRes = decode(call(&host, "op_submit", body).unwrap()).unwrap();
     let dup: OpSubmitRes = decode(
-        call(&host, Some("dyna.rooms"), "op_submit", json!({
+        call(&host, "op_submit", json!({
+            "plugin_id": "dyna.rooms",
             "kind": "session.start", "room_id": "r1",
             "actor": {"kind": "session", "session": "lead"},
             "args": {"a": 1, "b": 2}, "expires_in_ms": 500
@@ -354,12 +354,13 @@ fn expiry_and_pending_dedup() {
     assert!(dup.deduplicated && dup.operation.id == first.operation.id);
 
     host.set_now(1_000_600);
-    assert_eq!(call(&host, Some("dyna.owner"), "op_decide", json!({"id": &first.operation.id, "approve": true})).unwrap_err().code, "conflict");
-    let got: OpGetRes = decode(call(&host, Some("dyna.owner"), "op_get", json!({"id": &first.operation.id})).unwrap()).unwrap();
+    assert_eq!(call(&host, "op_decide", json!({"id": &first.operation.id, "approve": true})).unwrap_err().code, "conflict");
+    let got: OpGetRes = decode(call(&host, "op_get", json!({"id": &first.operation.id})).unwrap()).unwrap();
     assert_eq!(got.operation.state, OpState::Expired);
 
     let fresh: OpSubmitRes = decode(
-        call(&host, Some("dyna.rooms"), "op_submit", json!({
+        call(&host, "op_submit", json!({
+            "plugin_id": "dyna.rooms",
             "kind": "session.start", "room_id": "r1",
             "actor": {"kind": "session", "session": "lead"},
             "args": {"a": 1, "b": 2}, "expires_in_ms": 500
@@ -369,7 +370,7 @@ fn expiry_and_pending_dedup() {
     .unwrap();
     assert!(!fresh.deduplicated && fresh.operation.id != first.operation.id);
     host.set_now(1_002_000);
-    let exp: OpExpireRes = decode(call(&host, Some("dyna.owner"), "op_expire", json!({})).unwrap()).unwrap();
+    let exp: OpExpireRes = decode(call(&host, "op_expire", json!({})).unwrap()).unwrap();
     assert_eq!(exp.expired, vec![fresh.operation.id]);
 }
 
@@ -379,9 +380,9 @@ fn withdraw_authorization_and_non_pending_conflict() {
     let sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"}
@@ -392,19 +393,19 @@ fn withdraw_authorization_and_non_pending_conflict() {
     .unwrap();
     let id = &sub.operation.id;
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "op_withdraw", json!({"id": id, "actor_session": "sibling"}))
+        call(&host, "op_withdraw", json!({"id": id, "actor_session": "sibling"}))
             .unwrap_err()
             .code,
         "forbidden"
     );
     let w: OpWithdrawRes = decode(
-        call(&host, Some("dyna.rooms"), "op_withdraw", json!({"id": id, "actor_session": "worker"}))
+        call(&host, "op_withdraw", json!({"id": id, "actor_session": "worker"}))
             .unwrap(),
     )
     .unwrap();
     assert_eq!(w.operation.state, OpState::Withdrawn);
     assert_eq!(
-        call(&host, Some("dyna.owner"), "op_withdraw", json!({"id": id}))
+        call(&host, "op_withdraw", json!({"id": id}))
             .unwrap_err()
             .code,
         "conflict"
@@ -417,9 +418,9 @@ fn client_id_replay_idempotency_and_caller_scoping() {
     let first: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
@@ -433,9 +434,9 @@ fn client_id_replay_idempotency_and_caller_scoping() {
     let replay: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "worker"},
@@ -451,9 +452,9 @@ fn client_id_replay_idempotency_and_caller_scoping() {
     let other_caller: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "lead"},
@@ -473,9 +474,9 @@ fn global_owner_op_isolation() {
     let global: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.owner",
                 "kind": "host.drain",
                 "room_id": "",
                 "actor": {"kind": "owner"},
@@ -487,19 +488,19 @@ fn global_owner_op_isolation() {
     .unwrap();
     assert!(global.operation.room_id.is_empty());
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "op_list", json!({"room_id": "", "actor_session": "lead"}))
+        call(&host, "op_list", json!({"room_id": "", "actor_session": "lead"}))
             .unwrap_err()
             .code,
         "forbidden"
     );
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "op_get", json!({"id": &global.operation.id, "actor_session": "lead"}))
+        call(&host, "op_get", json!({"id": &global.operation.id, "actor_session": "lead"}))
             .unwrap_err()
             .code,
         "forbidden"
     );
     let owner_list: OpListRes = decode(
-        call(&host, Some("dyna.owner"), "op_list", json!({"room_id": "", "all": true})).unwrap(),
+        call(&host, "op_list", json!({"room_id": "", "all": true})).unwrap(),
     )
     .unwrap();
     assert_eq!(owner_list.operations.len(), 1);
@@ -511,9 +512,9 @@ fn recover_interrupted_running_and_approved_ops() {
     let mut sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "lead"}
@@ -535,7 +536,7 @@ fn recover_interrupted_running_and_approved_ops() {
     let recovered = block_on(api::recover_interrupted(&host, &Gate::default())).unwrap();
     assert_eq!(recovered, vec![sub.operation.id.clone()]);
     let got: OpGetRes = decode(
-        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+        call(&host, "op_get", json!({"id": &sub.operation.id})).unwrap(),
     )
     .unwrap();
     assert_eq!(got.operation.state, OpState::Failed);
@@ -546,55 +547,49 @@ fn recover_interrupted_running_and_approved_ops() {
 fn question_ask_requires_grant_and_validates_limits() {
     let host = FakeHost::default();
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "q?", "meanwhile": "working"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "q?", "meanwhile": "working"}))
             .unwrap_err()
             .code,
         "no_grant"
     );
     let root_q: QuestionAskRes = decode(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "ship?", "meanwhile": "testing", "client_id": "q-cid"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "ship?", "meanwhile": "testing", "client_id": "q-cid"}))
             .unwrap(),
     )
     .unwrap();
     let replay_q: QuestionAskRes = decode(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "other?", "meanwhile": "other", "client_id": "q-cid"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "other?", "meanwhile": "other", "client_id": "q-cid"}))
             .unwrap(),
     )
     .unwrap();
     assert_eq!(replay_q.question.id, root_q.question.id);
 
-    let _ = call(&host, Some("dyna.owner"), "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
+    let _ = call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ok?", "meanwhile": "   "}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ok?", "meanwhile": "   "}))
             .unwrap_err()
             .code,
         "invalid_input"
     );
     let too_long = "é".repeat(4001);
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": too_long, "meanwhile": "wait"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": too_long, "meanwhile": "wait"}))
             .unwrap_err()
             .code,
         "invalid_input"
     );
     assert_eq!(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "text": "owner q?", "meanwhile": "wait"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "text": "owner q?", "meanwhile": "wait"}))
             .unwrap_err()
             .code,
         "forbidden"
     );
     let worker_q: QuestionAskRes = decode(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ready?", "meanwhile": "cleaning"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ready?", "meanwhile": "cleaning"}))
             .unwrap(),
     )
     .unwrap();
     assert_eq!(worker_q.question.state, QuestionState::Pending);
-    assert_eq!(
-        call(&host, Some("dyna.rooms"), "question_answer", json!({"id": &worker_q.question.id, "text": "yes"}))
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
 }
 
 #[test]
@@ -603,34 +598,34 @@ fn question_list_ordering_and_withdrawn_filtering() {
     for i in 0..22_i64 {
         host.set_now(2_000 + i);
         let q: QuestionAskRes = decode(
-            call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": format!("a{i}"), "meanwhile": "m"}))
+            call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": format!("a{i}"), "meanwhile": "m"}))
                 .unwrap(),
         )
         .unwrap();
         let _: QuestionAnswerRes = decode(
-            call(&host, Some("dyna.owner"), "question_answer", json!({"id": &q.question.id, "text": "ok"}))
+            call(&host, "question_answer", json!({"id": &q.question.id, "text": "ok"}))
                 .unwrap(),
         )
         .unwrap();
     }
     host.set_now(3_000);
     let p1: QuestionAskRes = decode(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "p1", "meanwhile": "m"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "p1", "meanwhile": "m"}))
             .unwrap(),
     )
     .unwrap();
     host.set_now(3_001);
     let p2: QuestionAskRes = decode(
-        call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "p2", "meanwhile": "m"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "p2", "meanwhile": "m"}))
             .unwrap(),
     )
     .unwrap();
-    let _ = call(&host, Some("dyna.owner"), "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
-    let _ = call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "w", "meanwhile": "m"})).unwrap();
+    let _ = call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
+    let _ = call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "w", "meanwhile": "m"})).unwrap();
     block_on(api::on_event(&host, &Gate::default(), TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
 
     let list: QuestionListRes = decode(
-        call(&host, Some("dyna.context"), "question_list", json!({"room_id": "r1"})).unwrap(),
+        call(&host, "question_list", json!({"room_id": "r1"})).unwrap(),
     )
     .unwrap();
     assert_eq!(list.questions.len(), 22);
@@ -641,25 +636,18 @@ fn question_list_ordering_and_withdrawn_filtering() {
 }
 
 #[test]
-fn caller_policy_enforces_exact_ids_and_fails_closed() {
+fn link_paths_answer_is_refused_and_list_works() {
     let host = FakeHost::default();
-    assert_eq!(call(&host, None, "op_submit", json!({"kind": "x"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, None, "op_list", json!({"room_id": "r1"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, None, "question_list", json!({"room_id": "r1"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, Some("dyna.unknown"), "op_list", json!({"room_id": "r1"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, Some("dyna.rooms"), "op_submit", json!({"kind": "x", "room_id": "r1"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, Some("dyna.rooms"), "op_decide", json!({"id": "op_1", "approve": true})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, Some("dyna.owner"), "link_op", json!({"session_id": "s", "room_id": "r1", "payload": {"action": "list"}})).unwrap_err().code, "forbidden");
     assert_eq!(
-        call(&host, Some("dyna.link"), "link_question", json!({"session_id": "root", "room_id": "r1", "payload": {"action": "answer", "id": "q1", "text": "no"}}))
+        call(&host, "link_question", json!({"session_id": "root", "room_id": "r1", "payload": {"action": "answer", "id": "q1", "text": "no"}}))
             .unwrap_err()
             .code,
         "forbidden"
     );
-    let ui_list: OpListRes = decode(call(&host, Some("dyna.ui"), "op_list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let ui_list: OpListRes = decode(call(&host, "op_list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert!(ui_list.operations.is_empty());
     let link_list: OpListRes = decode(
-        call(&host, Some("dyna.link"), "link_op", json!({"session_id": "worker", "room_id": "r1", "payload": {"action": "list"}}))
+        call(&host, "link_op", json!({"session_id": "worker", "room_id": "r1", "payload": {"action": "list"}}))
             .unwrap(),
     )
     .unwrap();
@@ -672,9 +660,9 @@ fn reconcile_indexes_rebuilds_a_missing_op_index() {
     let sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "r1",
                 "actor": {"kind": "session", "session": "lead"}
@@ -685,13 +673,13 @@ fn reconcile_indexes_rebuilds_a_missing_op_index() {
     .unwrap();
     let index = (NS_OP_INDEX.to_owned(), op_index_key(&sub.operation.id));
     assert!(host.kv.lock().unwrap().remove(&index).is_some());
-    let missing = call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id}));
+    let missing = call(&host, "op_get", json!({"id": &sub.operation.id}));
     assert_eq!(missing.unwrap_err().code, "not_found");
 
     block_on(api::reconcile_indexes(&host)).unwrap();
 
     let got: OpGetRes = decode(
-        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+        call(&host, "op_get", json!({"id": &sub.operation.id})).unwrap(),
     )
     .unwrap();
     assert_eq!(got.operation.id, sub.operation.id);
@@ -703,9 +691,8 @@ fn global_and_room_named_global_get_distinct_op_ids() {
     let global: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_submit",
-            json!({"kind": "host.drain", "room_id": "", "actor": {"kind": "owner"}}),
+            json!({"plugin_id": "dyna.owner", "kind": "host.drain", "room_id": "", "actor": {"kind": "owner"}}),
         )
         .unwrap(),
     )
@@ -713,9 +700,8 @@ fn global_and_room_named_global_get_distinct_op_ids() {
     let room: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "op_submit",
-            json!({"kind": "host.drain", "room_id": "global", "actor": {"kind": "owner"}}),
+            json!({"plugin_id": "dyna.owner", "kind": "host.drain", "room_id": "global", "actor": {"kind": "owner"}}),
         )
         .unwrap(),
     )
@@ -729,9 +715,9 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
     let sub: OpSubmitRes = decode(
         call(
             &host,
-            Some("dyna.rooms"),
             "op_submit",
             json!({
+                "plugin_id": "dyna.rooms",
                 "kind": "session.start",
                 "room_id": "room:x",
                 "actor": {"kind": "session", "session": "lead"}
@@ -750,7 +736,7 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
     block_on(api::reconcile_indexes(&host)).unwrap();
 
     let got: OpGetRes = decode(
-        call(&host, Some("dyna.owner"), "op_get", json!({"id": &sub.operation.id})).unwrap(),
+        call(&host, "op_get", json!({"id": &sub.operation.id})).unwrap(),
     )
     .unwrap();
     assert_eq!(got.operation.room_id, "room:x");

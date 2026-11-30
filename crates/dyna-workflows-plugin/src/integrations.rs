@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, SUBS_SERVICE};
+use crate::manifest::{ID, LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, SUBS_SERVICE};
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RoomSessionRecord {
@@ -59,6 +59,7 @@ pub(crate) struct WorkerSessionSpec<'a> {
 
 pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
+        "plugin_id": ID,
         "service": SERVICE,
         "methods": ["link_workflow"]
     });
@@ -108,7 +109,8 @@ pub(crate) async fn start_run_session<H: Host + ?Sized>(
         "profile": profile,
         "brief": "",
         "parent_only_messaging": true,
-        "handler_service": SERVICE
+        "handler_service": SERVICE,
+        "handler_owner": ID
     });
     let res: StartSessionRes = call_json(host, ROOMS_SERVICE, "start_session", &req).await?;
     Ok(res.session.id)
@@ -206,6 +208,7 @@ pub(crate) async fn hold_workflow<H: Host + ?Sized>(
         return;
     }
     let req = json!({
+        "plugin_id": ID,
         "session_id": session_id,
         "kind": "workflow",
         "id": run_id,

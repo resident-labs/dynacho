@@ -11,11 +11,11 @@ use nacho_kernel::{KernelError, Payload, PluginInstance};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
-use crate::api::{self, default_caller_policy};
+use crate::api;
 use crate::forward::{self, ForwardSpec, PREPARE_SOCKET_SCRIPT, WAIT_SOCKET_SCRIPT};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{CONTAINER_SHARED_PATH, ID, SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT};
-use crate::native::{DynaSharedFsNativePlugin, apply_mount_config, invoke_with_policy};
+use crate::native::{DynaSharedFsNativePlugin, apply_mount_config, invoke};
 use crate::scripts::{MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, SHARE_NEEDS, share_script, share_server_script};
 use crate::types::{
     AssignRes, HeartbeatHostRes, PathForRes, PodmanMountState, SharedFsConfig, StatusRes,
@@ -242,20 +242,12 @@ fn decode<T: DeserializeOwned>(value: Value) -> T {
 
 async fn call_checked(
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, KernelError> {
     let payload = Payload::json(&input).unwrap();
-    let res = invoke_with_policy(host, &default_caller_policy(), caller, method, payload).await?;
+    let res = invoke(host, method, payload).await?;
     Ok(res.parse_json().unwrap())
-}
-
-fn assert_forbidden(err: KernelError) {
-    assert!(
-        matches!(err, KernelError::Plugin { ref code, .. } if code == "forbidden"),
-        "expected forbidden error, got {err:?}"
-    );
 }
 
 #[test]
@@ -507,78 +499,18 @@ async fn configure_rejects_empty_paths_and_colons_in_sockets() {
 }
 
 #[tokio::test]
-async fn caller_policy_rejects_missing_untrusted_and_prefix_callers() {
+async fn configure_and_assign_through_the_native_entry() {
     let host = FakeHost::default();
-    let methods = [
-        ("configure", json!({ "server_socket": "/run/safe.sock" })),
-        ("assign", json!({ "session_id": "s1", "folder_id": "room-1" })),
-        ("path_for", json!({ "session_id": "s1", "host_id": "local" })),
-        ("heartbeat_host", json!({ "host_id": "local" })),
-        ("status", json!({})),
-    ];
-
-    for (method, body) in &methods {
-        for missing in [None, Some("")] {
-            let err = call_checked(&host, missing, method, body.clone())
-                .await
-                .unwrap_err();
-            assert_forbidden(err);
-        }
-    }
-
-    for untrusted in [
-        "untrusted.plugin",
-        "dyna.agy",
-        "nacho.ui-evil",
-        "nacho.ui-web",
-        "dyna.rooms.evil",
-        "dyna.runtime-podman-evil",
-    ] {
-        for (method, body) in &methods[..4] {
-            let err = call_checked(&host, Some(untrusted), method, body.clone())
-                .await
-                .unwrap_err();
-            assert_forbidden(err);
-        }
-    }
-
-    for non_rooms in [
-        "dyna.owner",
-        "dyna.ui",
-        "nacho.ui.conversation",
-        "nacho.ui.shell",
-        "dyna.runtime-podman",
-    ] {
-        let err = call_checked(&host, Some(non_rooms), "assign", methods[1].1.clone())
+    let res: SharedFsConfig = decode(
+        call_checked(&host, "configure", json!({ "server_socket": "/run/safe.sock" }))
             .await
-            .unwrap_err();
-        assert_forbidden(err);
-    }
-}
-
-#[tokio::test]
-async fn caller_policy_allows_configure_and_assign_callers() {
-    let host = FakeHost::default();
-    let cfg_body = json!({ "server_socket": "/run/safe.sock" });
-    for trusted in [
-        "dyna.owner",
-        "dyna.ui",
-        "dyna.rooms",
-        "nacho.ui.conversation",
-        "nacho.ui.shell",
-    ] {
-        let res: SharedFsConfig = decode(
-            call_checked(&host, Some(trusted), "configure", cfg_body.clone())
-                .await
-                .unwrap(),
-        );
-        assert_eq!(res.server_socket, "/run/safe.sock");
-    }
+            .unwrap(),
+    );
+    assert_eq!(res.server_socket, "/run/safe.sock");
 
     let assigned: AssignRes = decode(
         call_checked(
             &host,
-            Some("dyna.rooms"),
             "assign",
             json!({ "session_id": "s1", "folder_id": "room-1" }),
         )
@@ -589,46 +521,27 @@ async fn caller_policy_allows_configure_and_assign_callers() {
 }
 
 #[tokio::test]
-async fn caller_policy_allows_runtime_and_status_callers() {
+async fn path_for_heartbeat_and_status_through_the_native_entry() {
     let host = FakeHost::default();
-    for runtime in [
-        "dyna.runtime-podman",
-        "nacho.runtime.local",
-        "dyna.rooms",
-        "dyna.owner",
-        "dyna.ci",
-        "dyna.images",
-    ] {
-        let path: PathForRes = decode(
-            call_checked(
-                &host,
-                Some(runtime),
-                "path_for",
-                json!({ "session_id": "s1", "host_id": "local" }),
-            )
-            .await
-            .unwrap(),
-        );
-        assert_eq!(path.container_path, CONTAINER_SHARED_PATH);
+    let path: PathForRes = decode(
+        call_checked(
+            &host,
+            "path_for",
+            json!({ "session_id": "s1", "host_id": "local" }),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(path.container_path, CONTAINER_SHARED_PATH);
 
-        let hb: HeartbeatHostRes = decode(
-            call_checked(
-                &host,
-                Some(runtime),
-                "heartbeat_host",
-                json!({ "host_id": "local" }),
-            )
-            .await
-            .unwrap(),
-        );
-        assert!(hb.healthy);
-    }
-
-    let status: StatusRes = decode(
-        call_checked(&host, Some("dyna.ui"), "status", json!({}))
+    let hb: HeartbeatHostRes = decode(
+        call_checked(&host, "heartbeat_host", json!({ "host_id": "local" }))
             .await
             .unwrap(),
     );
+    assert!(hb.healthy);
+
+    let status: StatusRes = decode(call_checked(&host, "status", json!({})).await.unwrap());
     assert!(status.server_active);
 }
 

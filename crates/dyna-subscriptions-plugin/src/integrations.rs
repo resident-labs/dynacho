@@ -20,6 +20,7 @@ pub(crate) fn is_service_not_found(err: &HostError) -> bool {
 
 pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
+        "plugin_id": ID,
         "service": SERVICE,
         "methods": ["link_subscription"]
     });

@@ -344,30 +344,6 @@ fn a_rejected_write_appends_nothing_and_keeps_the_baseline() {
 }
 
 #[test]
-fn caller_policy_rejects_unknown_callers() {
-    let policy = api::caller_policy();
-    assert!(policy.check(Some("dyna.owner"), "status").is_ok());
-    assert!(policy.check(Some("dyna.unknown"), "status").is_err());
-    assert!(policy.check(None, "status").is_err());
-    assert!(policy.check(Some("dyna.owner"), "reset").is_err());
-
-    let host = FakeHost::default();
-    let input = encode(&StatusReq {
-        session_id: SESSION.to_owned(),
-    })
-    .unwrap();
-    let denied = block_on(api::dispatch(
-        &host,
-        Some("dyna.unknown"),
-        SERVICE,
-        "status",
-        input,
-    ))
-    .unwrap_err();
-    assert_eq!(denied.code, "forbidden");
-}
-
-#[test]
 fn status_reports_whether_a_thread_has_a_baseline() {
     let host = FakeHost::default();
     let status = |host: &FakeHost| -> StatusRes {
@@ -378,7 +354,6 @@ fn status_reports_whether_a_thread_has_a_baseline() {
         decode(
             block_on(api::dispatch(
                 host,
-                Some("dyna.owner"),
                 SERVICE,
                 "status",
                 input,

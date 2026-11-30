@@ -10,7 +10,6 @@ name = "dyna_workflows_plugin"
 path = "src/lib.rs"
 
 [dependencies]
-dyna-caller = { workspace = true }
 dyna-room = { workspace = true }
 dyna-workflows-core = { workspace = true }
 getrandom = { workspace = true }

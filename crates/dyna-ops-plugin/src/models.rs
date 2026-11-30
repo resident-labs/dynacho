@@ -160,6 +160,8 @@ pub struct OpSubmitReq {
     #[serde(default)]
     pub actor_session: Option<String>,
     #[serde(default)]
+    pub plugin_id: Option<String>,
+    #[serde(default)]
     pub args: Value,
     #[serde(default)]
     pub summary: String,
