@@ -2,13 +2,14 @@ use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiNode, UiRenderReq, UiSlot, UiSurface,
+    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiActionReq, UiActionRes, UiNode, UiRenderReq, UiSlot, UiSurface,
     UiTone, UnregisterPluginUiReq,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::api::RoomsState;
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
 
@@ -286,8 +287,8 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
                 icon: None,
                 tooltip: None,
                 variant: ButtonVariant::Secondary,
-                service: UI_SERVICE.to_owned(),
-                plugin_id: UI_PLUGIN_ID.to_owned(),
+                service: SERVICE.to_owned(),
+                plugin_id: ID.to_owned(),
                 action_id: "rooms.set_paused".to_owned(),
                 payload: json!({ "room_id": active.id, "paused": !active.paused }),
                 field_ids: Vec::new(),
@@ -296,4 +297,36 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
         ],
     };
     Ok(surface(HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA, root))
+}
+
+pub(crate) async fn handle_action<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: UiActionReq,
+) -> UiActionRes {
+    let outcome = match req.action_id.as_str() {
+        "rooms.set_paused" => match decode(req.payload) {
+            Ok(paused) => ops::set_paused(state, host, paused).await.map(|res| encode(&res)),
+            Err(err) => Err(err),
+        },
+        action_id => {
+            return UiActionRes {
+                ok: false,
+                message: Some(format!("unknown action '{action_id}'")),
+                data: Value::Null,
+            };
+        }
+    };
+    match outcome.and_then(|data| data) {
+        Ok(data) => UiActionRes {
+            ok: true,
+            message: None,
+            data,
+        },
+        Err(err) => UiActionRes {
+            ok: false,
+            message: Some(format!("{}: {}", err.code, err.message)),
+            data: Value::Null,
+        },
+    }
 }

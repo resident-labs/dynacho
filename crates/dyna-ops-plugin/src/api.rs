@@ -68,6 +68,7 @@ pub fn caller_policy() -> CallerPolicy {
         )
         .allow("question_ask", &["dyna.rooms", "dyna.ops"])
         .allow("render_ui", &["nacho.ui-registry", ID])
+        .allow("ui_action", &["nacho.ui-registry"])
         .allow_methods(&["link_op", "link_question"], &["dyna.link"])
 }
 
@@ -87,6 +88,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     if meta.method == "render_ui" {
         return encode(&ui::render_ui(host, decode(input)?).await?);
+    }
+    if meta.method == "ui_action" {
+        return encode(&ui::handle_action(host, decode(input)?).await);
     }
     let caller = meta.caller.unwrap_or_default();
     dispatch_method(host, caller, meta.method, input).await
@@ -416,7 +420,7 @@ async fn finish_submit<H: Host + ?Sized>(
     })
 }
 
-async fn handle_op_decide<H: Host + ?Sized>(
+pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     host: &H,
     caller: &str,
     req: OpDecideReq,
@@ -612,7 +616,7 @@ async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
     post_notice(host, &op.room_id, Some(target), &text).await;
 }
 
-async fn handle_op_withdraw<H: Host + ?Sized>(
+pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     host: &H,
     caller: &str,
     req: OpWithdrawReq,
@@ -942,7 +946,7 @@ async fn commit_new_question<H: Host + ?Sized>(
     Err(cas_exhausted("question_ask"))
 }
 
-async fn handle_question_answer<H: Host + ?Sized>(
+pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
     host: &H,
     req: QuestionAnswerReq,
 ) -> Result<QuestionAnswerRes, HostError> {

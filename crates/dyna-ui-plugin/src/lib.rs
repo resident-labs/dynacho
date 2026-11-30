@@ -20,7 +20,7 @@ mod tests;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use api::caller_policy;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-pub use manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE};
+pub use manifest::{ID, ROOMS_SERVICE, SERVICE};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::UiSelection;
 #[cfg(feature = "native")]

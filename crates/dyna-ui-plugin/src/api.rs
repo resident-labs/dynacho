@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::models::UiSelection;
-use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
+use crate::manifest::{ID, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
 use crate::store;
 
 #[derive(Clone, Copy)]
@@ -63,101 +63,8 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_room" => handle_select_room(host, &req.payload).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
-        action_id => match route_for_action(action_id) {
-            Some((service, method)) => {
-                forward_action(host, action_id, service, method, req.payload).await
-            }
-            None => Ok(UiActionRes {
-                ok: false,
-                message: Some(format!("unknown action '{action_id}'")),
-                data: Value::Null,
-            }),
-        },
+        action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
-}
-
-fn route_for_action(action_id: &str) -> Option<(&'static str, &'static str)> {
-    match action_id {
-        "rooms.set_paused" => Some((ROOMS_SERVICE, "owner_set_paused")),
-        "rooms.create_room" => Some((ROOMS_SERVICE, "create_room")),
-        "rooms.owner_post" => Some((ROOMS_SERVICE, "owner_post")),
-        "rooms.session_start" => Some((ROOMS_SERVICE, "owner_start_session")),
-        "rooms.session_close" => Some((ROOMS_SERVICE, "owner_close_session")),
-        "rooms.session_move" => Some((ROOMS_SERVICE, "owner_move_session")),
-        "ops.decide" => Some((OPS_SERVICE, "op_decide")),
-        "ops.withdraw" => Some((OPS_SERVICE, "op_withdraw")),
-        "ops.question_answer" => Some((OPS_SERVICE, "question_answer")),
-        _ => None,
-    }
-}
-
-async fn forward_action<H: Host + ?Sized>(
-    host: &H,
-    action_id: &str,
-    service: &str,
-    method: &str,
-    payload: Value,
-) -> Result<UiActionRes, HostError> {
-    let forwarded = match action_id {
-        "ops.question_answer" => normalize_question_answer_payload(payload),
-        "ops.decide" | "ops.withdraw" => strip_actor_session(payload),
-        _ => payload,
-    };
-    match host.call(service, method, forwarded).await {
-        Ok(data) => Ok(UiActionRes {
-            ok: true,
-            message: None,
-            data,
-        }),
-        Err(err) => Ok(UiActionRes {
-            ok: false,
-            message: Some(format!("{}: {}", err.code, err.message)),
-            data: Value::Null,
-        }),
-    }
-}
-
-fn strip_actor_session(mut payload: Value) -> Value {
-    if let Value::Object(map) = &mut payload {
-        map.remove("actor_session");
-    }
-    payload
-}
-
-fn normalize_question_answer_payload(payload: Value) -> Value {
-    let Value::Object(mut map) = payload else {
-        return payload;
-    };
-    let fields = map.remove("fields");
-    let answer_field = map.remove("answer_field");
-    if answer_field_text(&map).is_none()
-        && let Some(text) = field_text(&map, fields.as_ref(), answer_field.as_ref())
-    {
-        map.insert("text".to_owned(), Value::String(text));
-    }
-    Value::Object(map)
-}
-
-fn answer_field_text(map: &serde_json::Map<String, Value>) -> Option<&str> {
-    map.get("text")
-        .and_then(Value::as_str)
-        .filter(|text| !text.trim().is_empty())
-}
-
-fn field_text(
-    map: &serde_json::Map<String, Value>,
-    fields: Option<&Value>,
-    answer_field: Option<&Value>,
-) -> Option<String> {
-    let name = answer_field
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| {
-            map.get("id")
-                .and_then(Value::as_str)
-                .map(|id| format!("dyna_q_answer_{id}"))
-        })?;
-    fields?.get(name)?.as_str().map(str::to_owned)
 }
 
 async fn handle_select_room<H: Host + ?Sized>(

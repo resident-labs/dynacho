@@ -4,20 +4,19 @@ use dyna_room::types::Principal;
 use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiNode, UiRenderReq, UiSlot, UiSurface,
+    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiActionReq, UiActionRes, UiNode, UiRenderReq, UiSlot, UiSurface,
     UiTone, UnregisterPluginUiReq,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::domain::is_expired;
-use crate::host::{Host, HostError, call_json, encode};
+use crate::api;
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::store::{get_op_bucket, get_room_questions};
 
-const UI_PLUGIN_ID: &str = "dyna.ui";
-const UI_SERVICE: &str = "service.dyna_ui";
 const STATUS_PROVIDER_ID: &str = "dyna.ops.status-pill";
 const COMPOSER_PROVIDER_ID: &str = "dyna.ops.composer-banner";
 const SLOT_STATUS_BAR: &str = "status_bar";
@@ -314,8 +313,8 @@ fn op_decide_button(op: &Operation, approve: bool) -> UiNode {
         icon: None,
         tooltip: None,
         variant,
-        service: UI_SERVICE.to_owned(),
-        plugin_id: UI_PLUGIN_ID.to_owned(),
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
         action_id: "ops.decide".to_owned(),
         payload: json!({ "id": op.id, "approve": approve }),
         field_ids: Vec::new(),
@@ -370,8 +369,8 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
                 icon: None,
                 shortcut_hint: None,
                 masked: false,
-                service: UI_SERVICE.to_owned(),
-                plugin_id: UI_PLUGIN_ID.to_owned(),
+                service: SERVICE.to_owned(),
+                plugin_id: ID.to_owned(),
                 submit_action: Some("ops.question_answer".to_owned()),
             },
             UiNode::ActionButton {
@@ -380,8 +379,8 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
                 icon: None,
                 tooltip: None,
                 variant: ButtonVariant::Primary,
-                service: UI_SERVICE.to_owned(),
-                plugin_id: UI_PLUGIN_ID.to_owned(),
+                service: SERVICE.to_owned(),
+                plugin_id: ID.to_owned(),
                 action_id: "ops.question_answer".to_owned(),
                 payload: json!({ "id": q.id, "answer_field": field_id }),
                 field_ids: vec![field_id],
@@ -389,4 +388,80 @@ fn question_answer_row(q: &QuestionRecord) -> UiNode {
             },
         ],
     }
+}
+
+pub(crate) async fn handle_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> UiActionRes {
+    let outcome = match req.action_id.as_str() {
+        "ops.decide" => match decode(strip_actor_session(req.payload)) {
+            Ok(decide) => api::handle_op_decide(host, ID, decide).await.map(|res| encode(&res)),
+            Err(err) => Err(err),
+        },
+        "ops.withdraw" => match decode(strip_actor_session(req.payload)) {
+            Ok(withdraw) => api::handle_op_withdraw(host, ID, withdraw)
+                .await
+                .map(|res| encode(&res)),
+            Err(err) => Err(err),
+        },
+        "ops.question_answer" => match decode(normalize_question_answer_payload(req.payload)) {
+            Ok(answer) => api::handle_question_answer(host, answer)
+                .await
+                .map(|res| encode(&res)),
+            Err(err) => Err(err),
+        },
+        action_id => {
+            return UiActionRes {
+                ok: false,
+                message: Some(format!("unknown action '{action_id}'")),
+                data: Value::Null,
+            };
+        }
+    };
+    match outcome.and_then(|data| data) {
+        Ok(data) => UiActionRes {
+            ok: true,
+            message: None,
+            data,
+        },
+        Err(err) => UiActionRes {
+            ok: false,
+            message: Some(format!("{}: {}", err.code, err.message)),
+            data: Value::Null,
+        },
+    }
+}
+
+fn strip_actor_session(mut payload: Value) -> Value {
+    if let Value::Object(map) = &mut payload {
+        map.remove("actor_session");
+    }
+    payload
+}
+
+fn normalize_question_answer_payload(payload: Value) -> Value {
+    let Value::Object(mut map) = payload else {
+        return payload;
+    };
+    let fields = map.remove("fields");
+    let answer_field = map.remove("answer_field");
+    let has_text = map
+        .get("text")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.trim().is_empty());
+    if !has_text {
+        let name = answer_field
+            .as_ref()
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .or_else(|| {
+                map.get("id")
+                    .and_then(Value::as_str)
+                    .map(|id| format!("dyna_q_answer_{id}"))
+            });
+        let text = name
+            .and_then(|name| fields.as_ref()?.get(name)?.as_str().map(str::to_owned));
+        if let Some(text) = text {
+            map.insert("text".to_owned(), Value::String(text));
+        }
+    }
+    Value::Object(map)
 }

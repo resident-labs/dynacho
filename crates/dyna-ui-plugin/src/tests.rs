@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
+use crate::manifest::{ID, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
 use crate::models::UiSelection;
 use crate::store;
 
@@ -93,7 +93,7 @@ impl FakeHost {
             (ROOMS_SERVICE, "list_rooms") => {
                 Ok(json!({ "rooms": [{ "id": "r1" }, { "id": "r2" }] }))
             }
-            (ROOMS_SERVICE | OPS_SERVICE | SIDEBAR_SERVICE, m) => {
+            (ROOMS_SERVICE | SIDEBAR_SERVICE, m) => {
                 self.owner_calls
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -255,113 +255,22 @@ fn navigation_actions_persist_selection_and_emit_ui_updated() {
     assert!(events.iter().all(|(t, _)| t == topics::UI_UPDATED));
 }
 
-fn forward_cases() -> [(&'static str, &'static str, Value); 9] {
-    [
-        (
-            "rooms.set_paused",
-            "owner_set_paused",
-            json!({ "room_id": "r1", "paused": true }),
-        ),
-        (
-            "rooms.create_room",
-            "create_room",
-            json!({ "name": "demo" }),
-        ),
-        (
-            "rooms.owner_post",
-            "owner_post",
-            json!({ "room_id": "r1", "text": "hi" }),
-        ),
-        (
-            "rooms.session_start",
-            "owner_start_session",
-            json!({ "room_id": "r1", "name": "w1" }),
-        ),
-        (
-            "rooms.session_close",
-            "owner_close_session",
-            json!({ "room_id": "r1", "session_id": "s1" }),
-        ),
-        (
-            "rooms.session_move",
-            "owner_move_session",
-            json!({ "room_id": "r1", "session_id": "s1", "new_parent": "s0" }),
-        ),
-        (
-            "ops.decide",
-            "op_decide",
-            json!({ "id": "op1", "approve": true }),
-        ),
-        ("ops.withdraw", "op_withdraw", json!({ "id": "op1" })),
-        (
-            "ops.question_answer",
-            "question_answer",
-            json!({ "id": "q1", "answer_field": "dyna_q_answer_q1", "fields": { "dyna_q_answer_q1": "ship it" } }),
-        ),
-    ]
-}
-
 #[test]
-fn actions_forward_to_rooms_and_ops_and_reject_unknown() {
+fn actions_of_other_plugins_are_not_routed_here() {
     let host = FakeHost::default();
-    let cases = forward_cases();
-
-    for (action_id, expected_method, payload) in cases {
+    for action_id in ["rooms.set_paused", "ops.decide", "nope.unknown"] {
         let meta = CallMeta {
             caller: Some("nacho.ui-registry"),
             service: SERVICE,
             method: "ui_action",
         };
         let res: UiActionRes =
-            decode(block_on(api::dispatch(&host, meta, action_req(action_id, payload))).unwrap())
+            decode(block_on(api::dispatch(&host, meta, action_req(action_id, json!({})))).unwrap())
                 .unwrap();
-        assert!(res.ok, "action {action_id} should succeed");
-        assert_eq!(res.data["forwarded"], expected_method);
+        assert!(!res.ok, "{action_id}");
+        assert!(res.message.unwrap().contains("unknown action"));
     }
-
-    let calls = host.owner_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 9);
-    assert_eq!(calls[0].0, "service.dyna_rooms.owner_set_paused");
-    assert_eq!(calls[8].0, "service.dyna_ops.question_answer");
-    assert_eq!(calls[8].1, json!({ "id": "q1", "text": "ship it" }));
-
-    let unknown_meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
-        service: SERVICE,
-        method: "ui_action",
-    };
-    let unknown: UiActionRes = decode(
-        block_on(api::dispatch(
-            &host,
-            unknown_meta,
-            action_req("nope.unknown", json!({})),
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(!unknown.ok);
-    assert!(unknown.message.unwrap().contains("unknown action"));
-}
-
-#[test]
-fn ops_decisions_drop_actor_session_override() {
-    let host = FakeHost::default();
-    let meta = CallMeta {
-        caller: Some("nacho.ui-registry"),
-        service: SERVICE,
-        method: "ui_action",
-    };
-    let _ = block_on(api::dispatch(
-        &host,
-        meta,
-        action_req(
-            "ops.decide",
-            json!({ "id": "op1", "approve": true, "actor_session": "worker" }),
-        ),
-    ))
-    .unwrap();
-    let calls = host.owner_calls.lock().unwrap().clone();
-    assert_eq!(calls[0].1, json!({ "id": "op1", "approve": true }));
+    assert!(host.owner_calls.lock().unwrap().is_empty());
 }
 
 #[test]
