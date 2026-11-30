@@ -1,17 +1,3 @@
-pub(super) mod chat {
-    use nacho_contracts::ui::{DropdownItem, DropdownSidePanel};
-
-    use super::providers::ProvidersView;
-
-    pub(crate) fn model_choice_items(_providers: &ProvidersView, _prefix: &str) -> Vec<DropdownItem> {
-        Vec::new()
-    }
-
-    pub(crate) fn reasoning_side_panel(_providers: &ProvidersView) -> Option<DropdownSidePanel> {
-        None
-    }
-}
-
 pub(super) mod providers {
     use nacho_contracts::providers::{KeySource, ProviderPreset, ProviderStateRes};
 
