@@ -15,6 +15,9 @@ pub(crate) async fn cancel_turn<H: Host>(
     };
     let action = format!("service/{}/cancel_turn", services::LOOP);
     let url = client::box_endpoint(record.local_port, &request.session_id, &action);
-    client::post_json::<_, _, Value>(host, &record.token, &url, &request).await?;
-    Ok(Value::Null)
+    match client::post_json::<_, _, Value>(host, &record.token, &url, &request).await {
+        Err(error) if error.code == "http" => Ok(Value::Null),
+        Err(error) => Err(error),
+        Ok(_) => Ok(Value::Null),
+    }
 }

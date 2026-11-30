@@ -839,7 +839,10 @@ async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError
         .unwrap_or_default())
 }
 
-pub(crate) async fn load_box<H: Host>(host: &H, session_id: &str) -> Result<Option<BoxRecord>, HostError> {
+pub(crate) async fn load_box<H: Host>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<BoxRecord>, HostError> {
     store::get(host, NAMESPACE, &format!("{BOX_KEY_PREFIX}{session_id}")).await
 }
 
