@@ -141,3 +141,25 @@ fn fresh_launching_record_without_a_container_is_kept() {
 
     assert!(has_record(&host, "ses-fresh"));
 }
+
+#[test]
+fn a_second_write_ahead_for_the_same_session_conflicts() {
+    let host = FakeHost::default();
+    let plan = crate::launch::LaunchPlan {
+        session_id: "s-twice".to_owned(),
+        reservation: serde_json::from_value(json!({
+            "reservation_id": "podman:s-twice",
+            "host_id": "arch",
+            "cpu_milli": 2000,
+            "memory_mb": 4096
+        }))
+        .unwrap(),
+        ssh_target: None,
+        name: "nacho-box-twice".to_owned(),
+        owner_id: "inst-ours".to_owned(),
+        token: "tok".to_owned(),
+    };
+    block_on(crate::launch::write_ahead_launching(&host, &plan)).expect("first write-ahead");
+    let err = block_on(crate::launch::write_ahead_launching(&host, &plan)).unwrap_err();
+    assert_eq!(err.code, "box_launch_conflict");
+}

@@ -50,7 +50,13 @@ pub(crate) async fn write_ahead_launching<H: Host>(
         state: BoxState::Launching,
         launched_at_ms: host.now_ms(),
     };
-    store::put(host, NAMESPACE, &box_key(&plan.session_id), &launching).await
+    if store::put_if_absent(host, NAMESPACE, &box_key(&plan.session_id), &launching).await? {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "box_launch_conflict",
+        format!("box record for session {} already exists", plan.session_id),
+    ))
 }
 
 pub(crate) async fn clear_launching<H: Host>(host: &H, session_id: &str) {

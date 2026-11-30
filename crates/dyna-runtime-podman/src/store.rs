@@ -101,6 +101,28 @@ where
         .transpose()
 }
 
+pub(crate) async fn put_if_absent<H, T>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+    value: &T,
+) -> Result<bool, HostError>
+where
+    H: Host,
+    T: Serialize,
+{
+    let req = KvBatchReq {
+        ops: vec![KvBatchOp::Put {
+            namespace: namespace.to_owned(),
+            key: key.to_owned(),
+            value: encode(value)?,
+            expected_version: Some(0),
+        }],
+    };
+    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
+    Ok(res.applied)
+}
+
 pub(crate) async fn delete_if_version<H: Host>(
     host: &H,
     namespace: &str,
