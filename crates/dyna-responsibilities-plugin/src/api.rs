@@ -1,3 +1,4 @@
+use dyna_caller::CallerPolicy;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
@@ -10,6 +11,13 @@ use crate::store::{
     MAX_CAS_ATTEMPTS, NS_SESS, cas_exhausted, commit_batch, get_session_holds, is_cas_conflict,
     put_op, sess_key,
 };
+
+fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow_any("hold")
+        .allow_any("release")
+        .allow_any("progress")
+}
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
@@ -42,7 +50,7 @@ pub(crate) async fn hold<H: Host + ?Sized>(
     caller: Option<&str>,
     req: HoldReq,
 ) -> Result<HoldRes, HostError> {
-    let caller_id = require_caller(caller)?;
+    let caller_id = require_caller(caller, "hold")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -78,7 +86,7 @@ fn upsert_hold(
     let record = HoldRecord {
         id: req.id.clone(),
         kind: req.kind.clone(),
-        owner_plugin: Some(caller.to_owned()),
+        owner_plugin: caller.to_owned(),
         session_id: req.session_id.clone(),
         label: req.label.clone(),
         created_at_ms: now_ms,
@@ -94,7 +102,7 @@ pub(crate) async fn release<H: Host + ?Sized>(
     caller: Option<&str>,
     req: ReleaseReq,
 ) -> Result<ReleaseRes, HostError> {
-    let caller_id = require_caller(caller)?;
+    let caller_id = require_caller(caller, "release")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -125,7 +133,7 @@ pub(crate) async fn progress<H: Host + ?Sized>(
     caller: Option<&str>,
     req: ProgressReq,
 ) -> Result<ProgressRes, HostError> {
-    let caller_id = require_caller(caller)?;
+    let caller_id = require_caller(caller, "progress")?;
     require_non_empty(&req.session_id, "session_id")?;
     require_non_empty(&req.kind, "kind")?;
     require_non_empty(&req.id, "id")?;
@@ -306,14 +314,17 @@ fn sort_holds(holds: &mut [HoldRecord]) {
     holds.sort_by(|a, b| (a.kind.as_str(), a.id.as_str()).cmp(&(b.kind.as_str(), b.id.as_str())));
 }
 
-fn require_caller(caller: Option<&str>) -> Result<&str, HostError> {
-    caller.filter(|id| !id.is_empty()).ok_or_else(|| {
-        HostError::new("forbidden", "caller plugin identity required")
-    })
+fn require_caller<'a>(caller: Option<&'a str>, method: &str) -> Result<&'a str, HostError> {
+    caller_policy()
+        .check(caller, method)
+        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
+    caller
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| HostError::new("forbidden", "caller plugin identity required"))
 }
 
 fn check_owner(caller: &str, hold: &HoldRecord) -> Result<(), HostError> {
-    if hold.owner_plugin.as_deref() == Some(caller) {
+    if hold.owner_plugin == caller {
         return Ok(());
     }
     Err(HostError::new(

@@ -9,8 +9,8 @@ fn default_metadata() -> Value {
 pub struct HoldRecord {
     pub id: String,
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_plugin: Option<String>,
+    #[serde(default)]
+    pub owner_plugin: String,
     pub session_id: String,
     #[serde(default)]
     pub label: String,

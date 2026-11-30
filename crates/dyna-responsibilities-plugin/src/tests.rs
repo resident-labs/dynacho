@@ -225,7 +225,7 @@ fn hold_list_progress_and_release_lifecycle() {
         json!({"session_id": "s1", "kind": "goal", "id": "g2", "label": "ship", "metadata": {"p": 1}}),
     )
     .unwrap();
-    assert_eq!(created.hold.owner_plugin.as_deref(), Some("dyna.goals"));
+    assert_eq!(created.hold.owner_plugin.as_str(), "dyna.goals");
     assert_eq!(created.hold.created_at_ms, 1_700_000_000_000);
 
     let _: HoldRes = call_typed(
@@ -319,7 +319,7 @@ fn transfer_hands_up_holds_and_emits_transferred_event() {
     assert_eq!(res.transferred[0].session_id, "parent");
     assert_eq!(res.transferred[0].created_at_ms, 1_700_000_000_000);
     assert_eq!(res.transferred[0].last_progress_at_ms, 1_700_000_010_000);
-    assert_eq!(res.transferred[0].owner_plugin.as_deref(), Some("dyna.goals"));
+    assert_eq!(res.transferred[0].owner_plugin.as_str(), "dyna.goals");
 
     let child_list: ListRes =
         decode(call_op(&host, None, "list", json!({"session_id": "child"})).unwrap()).unwrap();

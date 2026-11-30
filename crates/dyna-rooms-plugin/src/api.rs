@@ -1,3 +1,4 @@
+use dyna_caller::CallerPolicy;
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
@@ -82,7 +83,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "link_tool" | "link_pre_model" => {
             dispatch_link(state, host, meta.caller, meta.method, input).await
         }
-        "post_checkin_notice" => dispatch_checkins(state, host, meta.caller, input).await,
+        "post_notice" => dispatch_notice(state, host, meta.caller, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
@@ -100,7 +101,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    ensure_owner_caller(caller)?;
+    check_caller(caller, method)?;
     match method {
         "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
         "owner_post" => {
@@ -146,7 +147,7 @@ async fn dispatch_tool<H: Host + ?Sized>(
     caller: Option<&str>,
     input: Value,
 ) -> Result<Value, HostError> {
-    ensure_tool_caller(caller)?;
+    check_caller(caller, "invoke_tool")?;
     let req: InvokeToolReq = decode(input)?;
     let room_id = store::get_session_room(host, &req.session_id)
         .await?
@@ -171,6 +172,49 @@ struct LinkToolPayload {
     arguments: Value,
 }
 
+const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ID];
+const SATELLITE_CALLERS: &[&str] = &[
+    "dyna.checkins",
+    "dyna.context",
+    "dyna.goals",
+    "dyna.github",
+    "dyna.owner",
+    "dyna.ui",
+    ID,
+];
+
+fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow("link_tool", &[link::PLUGIN_ID])
+        .allow("link_pre_model", &[link::PLUGIN_ID])
+        .allow("post_notice", &["dyna.checkins", "dyna.github"])
+        .allow("invoke_tool", &["nacho.tools-core", "nacho.durable-loop"])
+        .allow_methods(
+            &["get_room", "list_rooms", "list_sessions", "get_session_room"],
+            SATELLITE_CALLERS,
+        )
+        .allow_methods(
+            &[
+                "create_room",
+                "owner_post",
+                "owner_start_session",
+                "owner_close_session",
+                "owner_move_session",
+                "owner_set_paused",
+                "read_feed",
+                "mint_bridge_token",
+                "revoke_bridge_token",
+            ],
+            OWNER_CALLERS,
+        )
+}
+
+fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
+    caller_policy()
+        .check(caller, method)
+        .map_err(|err| HostError::new("forbidden", err.to_string()))
+}
+
 async fn dispatch_link<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -178,7 +222,7 @@ async fn dispatch_link<H: Host + ?Sized>(
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    ensure_link_caller(caller)?;
+    check_caller(caller, method)?;
     let env: LinkEnvelope = decode(input)?;
     verify_open_session(host, &env.room_id, &env.session_id).await?;
     match method {
@@ -217,39 +261,14 @@ async fn verify_open_session<H: Host + ?Sized>(
     Ok(())
 }
 
-fn ensure_link_caller(caller: Option<&str>) -> Result<(), HostError> {
-    match caller {
-        Some(link::PLUGIN_ID) => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for link entrypoint"),
-        )),
-        None => Err(HostError::new(
-            "forbidden",
-            "link entrypoint requires caller 'dyna.link'",
-        )),
-    }
-}
-
-async fn dispatch_checkins<H: Host + ?Sized>(
+async fn dispatch_notice<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     caller: Option<&str>,
     input: Value,
 ) -> Result<Value, HostError> {
-    match caller {
-        Some("dyna.checkins") => {
-            encode(&ops::post_checkin_notice(state, host, decode(input)?).await?)
-        }
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for post_checkin_notice"),
-        )),
-        None => Err(HostError::new(
-            "forbidden",
-            "post_checkin_notice requires caller 'dyna.checkins'",
-        )),
-    }
+    check_caller(caller, "post_notice")?;
+    encode(&ops::post_notice(state, host, decode(input)?).await?)
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(
@@ -258,7 +277,7 @@ async fn dispatch_satellite<H: Host + ?Sized>(
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    ensure_satellite_caller(caller)?;
+    check_caller(caller, method)?;
     match method {
         "get_room" => {
             let req: RoomIdReq = decode(input)?;
@@ -312,39 +331,4 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
         "approval_required",
         format!("action '{action}' requires approval"),
     ))
-}
-
-fn ensure_owner_caller(caller: Option<&str>) -> Result<(), HostError> {
-    match caller {
-        None | Some("dyna.owner") | Some("dyna.ui") | Some(ID) => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for owner entrypoint"),
-        )),
-    }
-}
-
-fn ensure_tool_caller(caller: Option<&str>) -> Result<(), HostError> {
-    match caller {
-        Some("nacho.tools-core") | Some("nacho.durable-loop") => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for invoke_tool"),
-        )),
-        None => Err(HostError::new(
-            "forbidden",
-            "invoke_tool requires a trusted kernel tool caller",
-        )),
-    }
-}
-
-fn ensure_satellite_caller(caller: Option<&str>) -> Result<(), HostError> {
-    match caller {
-        None => Ok(()),
-        Some(id) if id.starts_with("dyna.") => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for satellite entrypoint"),
-        )),
-    }
 }

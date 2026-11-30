@@ -46,7 +46,7 @@ impl FakeHost {
                     .unwrap_or_else(|| json!({ "sessions": [] }));
                 Ok(res)
             }
-            (ROOMS_SERVICE, "post_checkin_notice") => {
+            (ROOMS_SERVICE, "post_notice") => {
                 self.notices
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -276,6 +276,18 @@ fn tick_rejects_none_caller_and_degrades_without_deps() {
     assert_eq!(denied.code, "forbidden");
     let unallowed = dispatch_tick(&cfg, &host, Some("other.plugin")).unwrap_err();
     assert_eq!(unallowed.code, "forbidden");
+    let anon_status = block_on(api::dispatch(
+        &cfg,
+        &host,
+        CallMeta {
+            caller: None,
+            service: SERVICE,
+            method: "status",
+        },
+        json!({"session_id": "so"}),
+    ))
+    .unwrap_err();
+    assert_eq!(anon_status.code, "forbidden");
 
     let no_deps: TickRes = decode(dispatch_tick(&cfg, &host, Some("dyna.rooms")).unwrap()).unwrap();
     assert_eq!(
@@ -329,7 +341,7 @@ fn tick_skips_paused_rooms_and_persists_state() {
             &cfg,
             &host,
             CallMeta {
-                caller: None,
+                caller: Some("dyna.rooms"),
                 service: SERVICE,
                 method: "status",
             },

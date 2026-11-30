@@ -19,7 +19,9 @@ pub(crate) struct CallMeta<'a> {
 }
 
 fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new().allow("tick", &["dyna.rooms", "dyna.owner", "dyna.checkins"])
+    CallerPolicy::new()
+        .allow("tick", &["dyna.rooms", "dyna.owner", "dyna.checkins"])
+        .allow_any("status")
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -47,6 +49,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             encode(&run_tick(cfg, host, req).await?)
         }
         "status" => {
+            caller_policy()
+                .check(meta.caller, "status")
+                .map_err(|err| HostError::new("forbidden", err.to_string()))?;
             let req: StatusReq = decode(input)?;
             let (state, _) = store::get_state(host, &req.session_id).await?;
             encode(&StatusRes {
@@ -193,7 +198,7 @@ async fn post_notice<H: Host + ?Sized>(
         "target_session_id": target_session_id,
         "text": text
     });
-    match host.call(ROOMS_SERVICE, "post_checkin_notice", req).await {
+    match host.call(ROOMS_SERVICE, "post_notice", req).await {
         Ok(_) => Ok(()),
         Err(err) if is_service_not_found(&err) => Ok(()),
         Err(err) => Err(err),

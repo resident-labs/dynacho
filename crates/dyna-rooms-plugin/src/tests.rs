@@ -248,7 +248,7 @@ async fn owner_call(
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = CallMeta {
-        caller: None,
+        caller: Some("dyna.owner"),
         service: SERVICE,
         method,
     };
@@ -655,37 +655,44 @@ async fn link_entrypoints_require_dyna_link_caller_and_open_session() {
     );
 }
 
+async fn assert_forbidden(
+    state: &RoomsState,
+    host: &FakeHost,
+    caller: Option<&str>,
+    method: &str,
+    input: Value,
+) {
+    let err = api::dispatch(
+        state,
+        host,
+        CallMeta {
+            caller,
+            service: SERVICE,
+            method,
+        },
+        input,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "forbidden");
+}
+
 #[tokio::test]
 async fn caller_id_enforced_for_owner_and_tool_entrypoints() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let untrusted_owner = api::dispatch(
+    assert_forbidden(&state, &host, Some("evil.plugin"), "create_room", json!({"name": "x"})).await;
+    assert_forbidden(&state, &host, None, "create_room", json!({"name": "x"})).await;
+    assert_forbidden(
         &state,
         &host,
-        CallMeta {
-            caller: Some("evil.plugin"),
-            service: SERVICE,
-            method: "create_room",
-        },
-        json!({"name": "x"}),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(untrusted_owner.code, "forbidden");
-
-    let untrusted_tool = api::dispatch(
-        &state,
-        &host,
-        CallMeta {
-            caller: None,
-            service: SERVICE,
-            method: "invoke_tool",
-        },
+        None,
+        "invoke_tool",
         json!({"session_id": "s1", "tool_name": "post", "arguments": {"text": "hi"}}),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(untrusted_tool.code, "forbidden");
+    .await;
+    assert_forbidden(&state, &host, None, "list_rooms", json!({})).await;
+    assert_forbidden(&state, &host, Some("dyna.unknown"), "list_rooms", json!({})).await;
 }
 
 #[tokio::test]
@@ -873,4 +880,29 @@ async fn satellite_get_session_room_resolves_and_enforces_caller() {
     .await
     .unwrap_err();
     assert_eq!(denied.code, "forbidden");
+}
+
+#[tokio::test]
+async fn post_notice_allows_checkins_and_github_and_denies_others() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let payload = json!({"room_id": room_id, "text": "hello notice"});
+
+    for denied in [None, Some("evil.plugin")] {
+        let err = link_call(&state, &host, denied, "post_notice", payload.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "forbidden");
+    }
+    for allowed in [Some("dyna.checkins"), Some("dyna.github")] {
+        let res: PostRes = decode(
+            link_call(&state, &host, allowed, "post_notice", payload.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(res.seq >= 1);
+    }
 }
