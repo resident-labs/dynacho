@@ -11,7 +11,7 @@ use nacho_contracts::topics;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, call_void, decode, encode};
+use crate::host::{Gate, Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{
     CONFIGS_KEY, ID, LOCAL_ENABLED_KEY, LOCAL_ID, LOCAL_LABEL, NAMESPACE, PROBE_TIMEOUT_MS, SERVICE,
 };
@@ -115,6 +115,7 @@ pub fn caller_policy() -> CallerPolicy {
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
+    gate: &Gate,
     service: &str,
     method: &str,
     input: Value,
@@ -123,7 +124,7 @@ pub(crate) async fn dispatch<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "add_host" => add_host(host, decode(input)?).await,
+        "add_host" => add_host(host, gate, decode(input)?).await,
         "add_local" => enable_local(host, EnableLocalReq { enabled: true }).await,
         "enable_local" => {
             let req = if input.is_null() {
@@ -133,7 +134,7 @@ pub(crate) async fn dispatch<H: Host>(
             };
             enable_local(host, req).await
         }
-        "remove_host" => remove_host(host, decode(input)?).await,
+        "remove_host" => remove_host(host, gate, decode(input)?).await,
         "list_configs" => list_configs(host).await,
         "get_target" => get_target(host, decode(input)?).await,
         "refresh" => {
@@ -161,46 +162,41 @@ async fn enable_local<H: Host>(host: &H, request: EnableLocalReq) -> Result<Valu
     }
 }
 
-const MAX_CAS_RETRIES: usize = 8;
-
-async fn add_host<H: Host>(host: &H, config: SshHostConfig) -> Result<Value, HostError> {
+async fn add_host<H: Host>(
+    host: &H,
+    gate: &Gate,
+    config: SshHostConfig,
+) -> Result<Value, HostError> {
     let config = validate_config(config)?;
-    for _ in 0..MAX_CAS_RETRIES {
-        let (mut configs, ver) = load_configs_versioned(host).await?;
+    {
+        let _hold = gate.hold().await;
+        let mut configs = load_configs(host).await?;
         configs.insert(config.id.clone(), config.clone());
-        let op = store::put_op(NAMESPACE, CONFIGS_KEY, &configs, ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            let entry =
-                probe_and_build(host, &config.id, &config.label, Some(&config.ssh_target)).await;
-            register_host(host, entry.clone()).await?;
-            return encode(&entry);
-        }
+        store::put(host, NAMESPACE, CONFIGS_KEY, &configs).await?;
     }
-    Err(HostError::new(
-        "cas_conflict",
-        "compute-host-ssh.add_host exceeded CAS retry budget",
-    ))
+    let entry = probe_and_build(host, &config.id, &config.label, Some(&config.ssh_target)).await;
+    register_host(host, entry.clone()).await?;
+    encode(&entry)
 }
 
-async fn remove_host<H: Host>(host: &H, request: RemoveHostReq) -> Result<Value, HostError> {
+async fn remove_host<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: RemoveHostReq,
+) -> Result<Value, HostError> {
     if request.id == LOCAL_ID {
         store::put(host, NAMESPACE, LOCAL_ENABLED_KEY, &false).await?;
         unregister_host(host, LOCAL_ID).await;
         return Ok(Value::Null);
     }
-    for _ in 0..MAX_CAS_RETRIES {
-        let (mut configs, ver) = load_configs_versioned(host).await?;
+    {
+        let _hold = gate.hold().await;
+        let mut configs = load_configs(host).await?;
         configs.remove(&request.id);
-        let op = store::put_op(NAMESPACE, CONFIGS_KEY, &configs, ver)?;
-        if store::cas_batch(host, vec![op]).await? {
-            unregister_host(host, &request.id).await;
-            return Ok(Value::Null);
-        }
+        store::put(host, NAMESPACE, CONFIGS_KEY, &configs).await?;
     }
-    Err(HostError::new(
-        "cas_conflict",
-        "compute-host-ssh.remove_host exceeded CAS retry budget",
-    ))
+    unregister_host(host, &request.id).await;
+    Ok(Value::Null)
 }
 
 async fn list_configs<H: Host>(host: &H) -> Result<Value, HostError> {
@@ -413,15 +409,10 @@ async fn unregister_host<H: Host>(host: &H, id: &str) {
     .await;
 }
 
-async fn load_configs_versioned<H: Host>(
-    host: &H,
-) -> Result<(BTreeMap<String, SshHostConfig>, u64), HostError> {
-    let (value, version) = store::get_versioned(host, NAMESPACE, CONFIGS_KEY).await?;
-    Ok((value.unwrap_or_default(), version))
-}
-
 async fn load_configs<H: Host>(host: &H) -> Result<BTreeMap<String, SshHostConfig>, HostError> {
-    Ok(load_configs_versioned(host).await?.0)
+    Ok(store::get(host, NAMESPACE, CONFIGS_KEY)
+        .await?
+        .unwrap_or_default())
 }
 
 fn validate_config(config: SshHostConfig) -> Result<SshHostConfig, HostError> {
