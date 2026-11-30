@@ -7,19 +7,19 @@ use std::sync::Mutex;
 use dyna_compute_hosts_contracts::{ComputeHost, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvPutReq};
+use nacho_contracts::storage::{KvGetReq, KvPutReq};
 use nacho_contracts::topics;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, SERVICE};
 use crate::native::ComputeHostSshNativePlugin;
 use crate::shell;
 
 #[derive(Default)]
 struct FakeHost {
-    store: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    store: Mutex<BTreeMap<(String, String), Value>>,
     registered: Mutex<BTreeMap<String, ComputeHost>>,
     shell_commands: Mutex<Vec<ShellRunReq>>,
     emitted: Mutex<Vec<(String, Value)>>,
@@ -32,7 +32,6 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "register") => {
                 let host: ComputeHost = decode(input.get("host").cloned().unwrap_or(Value::Null))?;
                 self.registered
@@ -58,70 +57,17 @@ impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let request: KvGetReq = decode(input)?;
         let store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        let (value, version) = store
-            .get(&(request.namespace, request.key))
-            .cloned()
-            .map_or((None, 0), |(val, ver)| (Some(val), ver));
-        Ok(json!({ "value": value, "version": version }))
+        let value = store.get(&(request.namespace, request.key)).cloned();
+        Ok(json!({ "value": value, "version": 0 }))
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
         let request: KvPutReq = decode(input)?;
-        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        let next = store
-            .get(&(request.namespace.clone(), request.key.clone()))
-            .map_or(1, |(_, v)| v + 1);
-        store.insert((request.namespace, request.key), (request.value, next));
+        self.store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert((request.namespace, request.key), request.value);
         Ok(Value::Null)
-    }
-
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let request: KvBatchReq = decode(input)?;
-        let mut store = self.store.lock().unwrap_or_else(|error| error.into_inner());
-        let mut versions = Vec::with_capacity(request.ops.len());
-        for op in &request.ops {
-            let (ns, key, expected) = match op {
-                KvBatchOp::Put { namespace, key, expected_version, .. }
-                | KvBatchOp::Delete { namespace, key, expected_version } => {
-                    (namespace, key, *expected_version)
-                }
-            };
-            let actual = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-            if let Some(exp) = expected
-                && exp != actual
-            {
-                return Ok(serde_json::to_value(KvBatchRes {
-                    applied: false,
-                    versions: Vec::new(),
-                    conflicts: vec![KvConflict {
-                        namespace: ns.clone(),
-                        key: key.clone(),
-                        expected_version: exp,
-                        actual_version: actual,
-                    }],
-                })
-                .expect("serialize"));
-            }
-        }
-        for op in request.ops {
-            match op {
-                KvBatchOp::Put { namespace, key, value, .. } => {
-                    let next = store.get(&(namespace.clone(), key.clone())).map_or(1, |(_, v)| v + 1);
-                    store.insert((namespace, key), (value, next));
-                    versions.push(next);
-                }
-                KvBatchOp::Delete { namespace, key, .. } => {
-                    store.remove(&(namespace, key));
-                    versions.push(0);
-                }
-            }
-        }
-        Ok(serde_json::to_value(KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
-        .expect("serialize"))
     }
 
     fn shell_run(&self, input: Value) -> Result<Value, HostError> {
@@ -202,7 +148,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 }
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, SERVICE, method, input))
+    block_on(api::dispatch(host, &Gate::default(), SERVICE, method, input))
 }
 
 #[test]

@@ -127,13 +127,13 @@ async fn authenticate_bearer<H: Host + ?Sized>(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .ok_or_else(|| HostError::new("unauthorized", "missing bearer token"))?;
-    let Some(tok_v) = store::get_token_by_raw(host, raw).await? else {
+    let Some(token) = store::get_token_by_raw(host, raw).await? else {
         return Err(HostError::new("unauthorized", "invalid link token"));
     };
-    if tok_v.value.revoked {
+    if token.revoked {
         return Err(HostError::new("unauthorized", "link token revoked"));
     }
-    Ok(tok_v.value)
+    Ok(token)
 }
 
 async fn check_allowlist<H: Host + ?Sized>(
@@ -150,7 +150,7 @@ async fn check_allowlist<H: Host + ?Sized>(
             format!("service '{service}' is not allowlisted"),
         ));
     };
-    if !rec.value.methods.iter().any(|m| m == method) {
+    if !rec.methods.iter().any(|m| m == method) {
         return Err(HostError::new(
             "forbidden",
             format!("method '{service}.{method}' is not allowlisted"),

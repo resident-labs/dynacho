@@ -7,15 +7,13 @@ use dyna_ci_core::{
 };
 use dyna_compute_hosts_contracts::ListComputeHostsRes;
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{KEY_HOSTS, KEY_REPOS, NAMESPACE};
-
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CiRepoConfig {
@@ -38,7 +36,7 @@ fn default_ci_scale() -> i32 {
     1
 }
 
-pub(crate) async fn get_versioned<H, T>(host: &H, key: &str) -> Result<(Option<T>, u64), HostError>
+async fn get_kv<H, T>(host: &H, key: &str) -> Result<Option<T>, HostError>
 where
     H: Host + ?Sized,
     T: DeserializeOwned,
@@ -48,57 +46,38 @@ where
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    let val = res
-        .value
+    res.value
         .map(|v| {
             serde_json::from_value(v)
                 .map_err(|err| HostError::new("storage_decode", err.to_string()))
         })
-        .transpose()?;
-    Ok((val, res.version))
+        .transpose()
 }
 
-pub(crate) async fn cas_put<H, T>(
-    host: &H,
-    key: &str,
-    value: &T,
-    expected_version: u64,
-) -> Result<bool, HostError>
+pub(crate) async fn put<H, T>(host: &H, key: &str, value: &T) -> Result<(), HostError>
 where
     H: Host + ?Sized,
     T: Serialize,
 {
-    let req = KvBatchReq {
-        ops: vec![KvBatchOp::Put {
-            namespace: NAMESPACE.to_owned(),
-            key: key.to_owned(),
-            value: encode(value)?,
-            expected_version: Some(expected_version),
-        }],
+    let req = KvPutReq {
+        namespace: NAMESPACE.to_owned(),
+        key: key.to_owned(),
+        value: encode(value)?,
     };
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
-    Ok(res.applied)
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("dyna.ci.{op} exceeded {MAX_CAS_ATTEMPTS} CAS retry attempts"),
-    )
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
 }
 
 pub(crate) async fn load_repos<H: Host + ?Sized>(
     host: &H,
-) -> Result<(BTreeMap<String, CiRepoConfig>, u64), HostError> {
-    let (val, ver) = get_versioned(host, KEY_REPOS).await?;
-    Ok((val.unwrap_or_default(), ver))
+) -> Result<BTreeMap<String, CiRepoConfig>, HostError> {
+    Ok(get_kv(host, KEY_REPOS).await?.unwrap_or_default())
 }
 
 pub(crate) async fn load_hosts<H: Host + ?Sized>(
     host: &H,
-) -> Result<(BTreeMap<String, HostCiConfig>, u64), HostError> {
-    let (val, ver) = get_versioned(host, KEY_HOSTS).await?;
-    Ok((val.unwrap_or_default(), ver))
+) -> Result<BTreeMap<String, HostCiConfig>, HostError> {
+    Ok(get_kv(host, KEY_HOSTS).await?.unwrap_or_default())
 }
 
 pub(crate) struct PluginCiStore {
@@ -126,7 +105,7 @@ impl CiStore for PluginCiStore {
 
     fn ci_repos<'a>(&'a self) -> BoxFuture<'a, Result<Vec<CiRepo>, CiError>> {
         Box::pin(async move {
-            let (repos, _) = load_repos(self.host.as_ref())
+            let repos = load_repos(self.host.as_ref())
                 .await
                 .map_err(|e| CiError::Other(e.message))?;
             Ok(repos
@@ -143,7 +122,7 @@ impl CiStore for PluginCiStore {
 
     fn hosts<'a>(&'a self) -> BoxFuture<'a, Result<Vec<HostInfo>, CiError>> {
         Box::pin(async move {
-            let (ci_cfg, _) = load_hosts(self.host.as_ref())
+            let ci_cfg = load_hosts(self.host.as_ref())
                 .await
                 .map_err(|e| CiError::Other(e.message))?;
             let list: ListComputeHostsRes =

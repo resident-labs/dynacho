@@ -2,7 +2,7 @@ use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 
 #[derive(Clone, Copy)]
@@ -73,7 +73,8 @@ impl NachoPlugin for ComputeHostSshPlugin {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
         let output =
-            block_on(api::dispatch(&host, service, method, value)).map_err(plugin_error)?;
+            block_on(api::dispatch(&host, &Gate, service, method, value))
+                .map_err(plugin_error)?;
         Payload::json(&output)
     }
 }

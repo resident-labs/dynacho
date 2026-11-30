@@ -72,12 +72,6 @@ pub(crate) struct TokenRecord {
     pub created_at_ms: i64,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct SessionTokens {
-    #[serde(default)]
-    pub token_hashes: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct AllowRecord {
     pub service: String,
