@@ -38,6 +38,24 @@ These go to Nacho upstream, not here:
 
 Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
 
+## Host
+
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho.compute-hosts` / `nacho.compute-host-ssh`, and all 13 merged `dyna.*` plugins (`model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+
+```bash
+dynacho-host serve \
+  --host 127.0.0.1 \
+  --port 7420 \
+  --data-dir /var/lib/dynacho \
+  --config /etc/dynacho/host.toml \
+  --token "$NACHO_API_TOKEN" \
+  [--safe-mode]
+```
+
+`dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`). Model `provider` and `model` settings come strictly from `host.toml` (`[plugins.rooms.model_config]`), with nothing hardcoded in the binary.
+
+As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridge plugin and exposes `POST /owner/service/{service}/{method}` behind the same Bearer token middleware as `nacho-host-local`, dispatching through `dyna.owner`'s kernel context so fail-closed `dyna-caller` policies see `"dyna.owner"`. Once `dyna-owner-plugin` (`service.dyna_owner`) is built, this route will forward to `service.dyna_owner` instead.
+
 ## Building
 
 The plugins build against the `dynacho-lead-dyna` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main plus the open upstream PRs above.
