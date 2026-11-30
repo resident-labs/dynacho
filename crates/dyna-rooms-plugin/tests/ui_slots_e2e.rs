@@ -11,12 +11,19 @@ use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, P
 use serde_json::{Value, json};
 use support::*;
 
+const SERVICE_UI_SHELL: &str = "service.ui.shell";
 const SERVICE_UI_REGISTRY_PROXY: &str = "service.test_ui_registry";
+const SERVICE_UI_SHELL_PROXY: &str = "service.test_ui_shell";
 
 #[derive(Default)]
 struct TestUiRegistryPlugin {
     ctx: Mutex<Option<Context>>,
     providers: Mutex<Vec<Value>>,
+}
+
+struct TestUiShellPlugin {
+    ctx: Mutex<Option<Context>>,
+    providers: Arc<TestUiRegistryPlugin>,
 }
 
 impl PluginInstance for TestUiRegistryPlugin {
@@ -67,15 +74,72 @@ impl PluginInstance for TestUiRegistryPlugin {
     }
 }
 
+impl PluginInstance for TestUiShellPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "nacho.ui.shell".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![SERVICE_UI_SHELL.to_owned(), SERVICE_UI_SHELL_PROXY.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(SERVICE_UI_SHELL)?;
+            let _ = ctx.provide_service(SERVICE_UI_SHELL_PROXY)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if service == SERVICE_UI_SHELL {
+                if method == "register_slot_provider" {
+                    let req: Value = input.parse_json()?;
+                    self.providers
+                        .providers
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(req);
+                }
+                return Ok(Payload::empty());
+            }
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "ui shell stub not mounted"))?;
+            let req: Value = input.parse_json()?;
+            let target = req["service"].as_str().unwrap_or_default().to_owned();
+            let target_method = req["method"].as_str().unwrap_or_default().to_owned();
+            ctx.call_service(&target, &target_method, Payload::json(&req["payload"])?)
+                .await
+        })
+    }
+}
+
 async fn registry_call(
     kernel: &Kernel,
     service: &str,
     method: &str,
     payload: Value,
 ) -> Result<Value, KernelError> {
+    let proxy = if method == "render_ui" {
+        SERVICE_UI_SHELL_PROXY
+    } else {
+        SERVICE_UI_REGISTRY_PROXY
+    };
     call_json(
         kernel,
-        SERVICE_UI_REGISTRY_PROXY,
+        proxy,
         "call",
         json!({ "service": service, "method": method, "payload": payload }),
     )
@@ -83,7 +147,7 @@ async fn registry_call(
 }
 
 fn render_slot(slot: &str) -> Value {
-    json!({ "slot": { "kind": "named", "name": slot } })
+    json!({ "slot": slot })
 }
 
 fn ui_action_req(action_id: &str, payload: Value) -> Value {
@@ -102,6 +166,13 @@ async fn mount_ui_kernel() -> Result<(Kernel, Arc<TestUiRegistryPlugin>), Kernel
     let registry = Arc::new(TestUiRegistryPlugin::default());
     let _ = kernel
         .register_plugin(registry.clone() as Arc<dyn PluginInstance>, Payload::empty())
+        .await?;
+    let shell = Arc::new(TestUiShellPlugin {
+        ctx: Mutex::new(None),
+        providers: registry.clone(),
+    });
+    let _ = kernel
+        .register_plugin(shell as Arc<dyn PluginInstance>, Payload::empty())
         .await?;
     let _ = kernel
         .register_plugin(Arc::new(DynaUiNativePlugin::new()), Payload::empty())
