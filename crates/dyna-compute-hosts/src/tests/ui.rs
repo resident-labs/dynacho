@@ -25,7 +25,7 @@ fn a_healthy_machine_shows_its_name_and_reserved_percentages_only() {
     reserve(&host, "r1", "local");
     let rendered = render(&host, "dyna.home").unwrap();
     assert!(rendered.contains("Machines"));
-    assert!(rendered.contains("CPU 25% · Mem 25%"));
+    assert!(rendered.contains("CPU 25% · Mem 25% reserved"));
     for absent in ["badge", "progress", "\"up\"", "agents on", "box", "1000", "8192"] {
         assert!(!rendered.contains(absent), "{absent}");
     }

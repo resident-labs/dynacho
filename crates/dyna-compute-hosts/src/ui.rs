@@ -114,11 +114,16 @@ fn figures(entry: &ComputeHost) -> String {
         .map(|percent| format!("CPU {percent}%"));
     let memory = reserved_percent(entry.memory_mb_free, entry.memory_mb_total)
         .map(|percent| format!("Mem {percent}%"));
-    [cpu, memory]
+    let joined = [cpu, memory]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
-        .join(" · ")
+        .join(" · ");
+    if joined.is_empty() {
+        joined
+    } else {
+        format!("{joined} reserved")
+    }
 }
 
 pub(crate) fn reserved_percent(free: u64, total: u64) -> Option<u64> {
