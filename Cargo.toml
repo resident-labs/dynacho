@@ -10,6 +10,7 @@ members = [
     "crates/dyna-responsibilities-plugin",
     "crates/dyna-rooms-plugin",
     "crates/dyna-rooms-client",
+    "crates/dyna-subscriptions-plugin",
     "crates/dyna-model-pool",
     "crates/dyna-runtime-podman",
     "crates/dyna-images-core",

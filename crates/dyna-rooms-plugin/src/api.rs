@@ -181,6 +181,7 @@ const SATELLITE_CALLERS: &[&str] = &[
     "dyna.github",
     "dyna.ops",
     "dyna.owner",
+    "dyna.subscriptions",
     "dyna.ui",
     ID,
 ];
@@ -189,7 +190,15 @@ fn caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("link_tool", &[link::PLUGIN_ID])
         .allow("link_pre_model", &[link::PLUGIN_ID])
-        .allow("post_notice", &["dyna.checkins", "dyna.github", "dyna.ops"])
+        .allow(
+            "post_notice",
+            &[
+                "dyna.checkins",
+                "dyna.github",
+                "dyna.ops",
+                "dyna.subscriptions",
+            ],
+        )
         .allow("execute_approved", &["dyna.ops"])
         .allow("invoke_tool", &["nacho.tools-core", "nacho.durable-loop"])
         .allow_methods(
