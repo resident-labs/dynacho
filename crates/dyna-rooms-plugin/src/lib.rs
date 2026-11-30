@@ -13,6 +13,7 @@ mod resp;
 mod store;
 mod tools;
 mod ui;
+mod ui_panel;
 mod ui_view;
 mod wake;
 
