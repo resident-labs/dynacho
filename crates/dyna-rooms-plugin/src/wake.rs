@@ -121,6 +121,7 @@ async fn try_pre_model_bridge<H: Host + ?Sized>(
                 append.push(PreModelMessage {
                     content: item.prompt,
                     images: item.images,
+                    visible: true,
                 });
             }
         }
@@ -151,6 +152,7 @@ async fn diff_live_context<H: Host + ?Sized>(
     Ok(Some(PreModelMessage {
         content: live,
         images: Vec::new(),
+        visible: false,
     }))
 }
 
