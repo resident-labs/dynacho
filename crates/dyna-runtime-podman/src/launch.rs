@@ -8,7 +8,7 @@ use crate::host::{Host, HostError};
 use crate::manifest::{BOX_KEY_PREFIX, NAMESPACE};
 use crate::store;
 
-const LAUNCHING_GRACE_MS: u64 = 120_000;
+const LAUNCHING_GRACE_MS: u64 = 600_000;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

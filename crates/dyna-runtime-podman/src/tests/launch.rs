@@ -4,7 +4,7 @@ use super::{FakeHost, SweepHost, block_on, call, turn_input};
 use crate::api;
 use crate::podman;
 
-const SESSION_AGE_MS: u64 = 10 * 60 * 1000;
+const SESSION_AGE_MS: u64 = 20 * 60 * 1000;
 
 fn launching_record(session: &str, container: &str, launched_at_ms: u64) -> Value {
     json!({
@@ -134,7 +134,7 @@ fn fresh_launching_record_without_a_container_is_kept() {
     put_record(
         &host,
         "ses-fresh",
-        launching_record("ses-fresh", "nacho-box-fresh", SESSION_AGE_MS - 30_000),
+        launching_record("ses-fresh", "nacho-box-fresh", SESSION_AGE_MS - 5 * 60 * 1000),
     );
 
     block_on(api::mount(&host)).unwrap();
@@ -162,4 +162,16 @@ fn a_second_write_ahead_for_the_same_session_conflicts() {
     block_on(crate::launch::write_ahead_launching(&host, &plan)).expect("first write-ahead");
     let err = block_on(crate::launch::write_ahead_launching(&host, &plan)).unwrap_err();
     assert_eq!(err.code, "box_launch_conflict");
+}
+
+#[test]
+fn a_wake_that_loses_the_write_ahead_race_does_not_release_the_winners_reservation() {
+    let host = FakeHost::default();
+    *host.record_on_reserve.lock().unwrap() = Some((
+        "box:s-race".to_owned(),
+        launching_record("s-race", "nacho-box-winner", 0),
+    ));
+    let err = call(&host, "run_turn", turn_input("s-race", None)).expect_err("loses the race");
+    assert_eq!(err.code, "box_launch_conflict");
+    assert!(host.released.lock().unwrap().is_empty());
 }

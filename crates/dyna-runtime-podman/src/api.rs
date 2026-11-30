@@ -405,7 +405,9 @@ async fn ensure_box_ready<H: Host>(
     let plan = match plan_launch(host, session_id, existing.as_ref(), &reservation).await {
         Ok(plan) => plan,
         Err(err) => {
-            release_reservation(host, &reservation.reservation_id).await;
+            if err.code != "box_launch_conflict" {
+                release_reservation(host, &reservation.reservation_id).await;
+            }
             return Err(err);
         }
     };

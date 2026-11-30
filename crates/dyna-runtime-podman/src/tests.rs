@@ -55,6 +55,7 @@ struct FakeHost {
     remote_git_status: Mutex<GitStatusRes>,
     remote_git_diff: Mutex<GitDiffRes>,
     remote_files: Mutex<BTreeMap<String, String>>,
+    record_on_reserve: Mutex<Option<(String, Value)>>,
     box_unreachable: Mutex<bool>,
     cancel_status: Mutex<Option<u16>>,
 }
@@ -156,6 +157,12 @@ impl FakeHost {
     fn reserve(&self, input: Value) -> Result<Value, HostError> {
         let req: ReserveHostReq = decode(input)?;
         self.reserve_ttls.lock().unwrap().push(req.ttl_secs);
+        if let Some((key, record)) = self.record_on_reserve.lock().unwrap().take() {
+            self.store
+                .lock()
+                .unwrap()
+                .insert(("runtime_podman".to_owned(), key), record);
+        }
         let host_id = req
             .host_id
             .or_else(|| self.reserve_host_override.lock().unwrap().clone())
