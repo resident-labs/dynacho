@@ -563,19 +563,40 @@ fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
     use nacho_kernel::PluginInstance;
     let plugin = ComputeHostsNativePlugin::new();
     let call = |caller: Option<&str>, method: &str| {
-        block_on(plugin.invoke_service_from(caller, dyna_compute_hosts_contracts::COMPUTE_HOSTS, method, nacho_kernel::Payload::empty()))
-            .map(|_| ())
-            .unwrap_err()
+        block_on(plugin.invoke_service_from(
+            caller,
+            dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+            method,
+            nacho_kernel::Payload::empty(),
+        ))
+        .map(|_| ())
+        .unwrap_err()
     };
     let denied = |caller: Option<&str>, method: &str| {
         let err = call(caller, method);
-        assert!(err.to_string().contains("not permitted") || err.to_string().contains("caller identity"), "{caller:?} {method}: {err}");
+        assert!(
+            err.to_string().contains("not permitted")
+                || err.to_string().contains("caller identity"),
+            "{caller:?} {method}: {err}"
+        );
     };
     let allowed = |caller: &str, method: &str| {
-        // Past the policy the unmounted plugin refuses, which proves the policy let it through.
-        assert!(call(Some(caller), method).to_string().contains("not mounted"), "{caller} {method}");
+        assert!(
+            call(Some(caller), method)
+                .to_string()
+                .contains("not mounted"),
+            "{caller} {method}"
+        );
     };
-    for method in ["reserve", "renew", "release", "exec", "register", "unregister", "set_agents"] {
+    for method in [
+        "reserve",
+        "renew",
+        "release",
+        "exec",
+        "register",
+        "unregister",
+        "set_agents",
+    ] {
         denied(None, method);
         denied(Some("evil.plugin"), method);
     }
@@ -584,9 +605,22 @@ fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
     denied(Some("dyna.owner"), "reserve");
     denied(Some("dyna.runtime-podman"), "register");
     denied(Some("dyna.compute-host-ssh"), "reserve");
-    for caller in ["dyna.runtime-podman", "dyna.images", "dyna.ci", "dyna.sharedfs"] {
-        for method in ["reserve", "renew", "release", "exec"] {
+    for caller in [
+        "dyna.runtime-podman",
+        "dyna.images",
+        "dyna.ci",
+        "dyna.sharedfs",
+    ] {
+        allowed(caller, "exec");
+    }
+    for caller in ["dyna.runtime-podman", "dyna.ci"] {
+        for method in ["reserve", "renew", "release"] {
             allowed(caller, method);
+        }
+    }
+    for caller in ["dyna.images", "dyna.sharedfs"] {
+        for method in ["reserve", "renew", "release"] {
+            denied(Some(caller), method);
         }
     }
     for method in ["register", "unregister"] {
