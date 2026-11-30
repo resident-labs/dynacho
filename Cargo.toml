@@ -19,6 +19,7 @@ members = [
     "crates/dyna-sharedfs",
     "crates/dyna-context-plugin",
     "crates/dyna-agents-md-plugin",
+    "crates/dyna-github-core",
 ]
 
 [workspace.package]
@@ -46,6 +47,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 dyna-caller = { path = "crates/dyna-caller" }
 dyna-ci-core = { path = "crates/dyna-ci-core" }
+dyna-github-core = { path = "crates/dyna-github-core" }
 dyna-images-core = { path = "crates/dyna-images-core" }
 dyna-room = { path = "crates/dyna-room" }
 futures-util = "0.3"
