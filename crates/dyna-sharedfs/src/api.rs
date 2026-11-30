@@ -22,6 +22,9 @@ use crate::types::{
 
 const LOCAL_TIMEOUT_MS: u64 = 15_000;
 const REMOTE_TIMEOUT_MS: u64 = 30_000;
+const ASSIGN_CALLERS: &[&str] = &["dyna.rooms"];
+const CONFIGURE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms"];
+const UI_CALLER_PREFIX: &str = "nacho.ui-";
 
 #[derive(Debug, Deserialize)]
 struct TargetRes {
@@ -31,6 +34,7 @@ struct TargetRes {
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
+    caller: Option<&str>,
     service: &str,
     method: &str,
     input: Value,
@@ -39,13 +43,41 @@ pub(crate) async fn dispatch<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "configure" => configure(host, decode(input)?).await,
-        "assign" => assign(host, decode(input)?).await,
+        "configure" => {
+            require_configure_caller(caller)?;
+            configure(host, decode(input)?).await
+        }
+        "assign" => {
+            require_assign_caller(caller)?;
+            assign(host, decode(input)?).await
+        }
         "path_for" => path_for(host, decode(input)?).await,
         "heartbeat_host" => heartbeat_host(host, decode(input)?).await,
         "status" => status(host).await,
         _ => Err(unknown(SERVICE, method)),
     }
+}
+
+fn require_assign_caller(caller: Option<&str>) -> Result<(), HostError> {
+    match caller {
+        Some(id) if ASSIGN_CALLERS.contains(&id) => Ok(()),
+        _ => Err(unauthorized("assign", caller)),
+    }
+}
+
+fn require_configure_caller(caller: Option<&str>) -> Result<(), HostError> {
+    match caller {
+        Some(id) if CONFIGURE_CALLERS.contains(&id) || id.starts_with(UI_CALLER_PREFIX) => Ok(()),
+        _ => Err(unauthorized("configure", caller)),
+    }
+}
+
+fn unauthorized(method: &str, caller: Option<&str>) -> HostError {
+    let who = caller.unwrap_or("untrusted");
+    HostError::new(
+        "unauthorized",
+        format!("caller {who:?} is not allowed to call {SERVICE}.{method}"),
+    )
 }
 
 async fn configure<H: Host>(host: &H, cfg: SharedFsConfig) -> Result<Value, HostError> {

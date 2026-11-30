@@ -341,6 +341,7 @@ async fn assign_persists_mapping_and_rejects_invalid_folder_id() {
     let assigned: AssignRes = decode(
         api::dispatch(
             &host,
+            Some("dyna.rooms"),
             SERVICE,
             "assign",
             json!({ "session_id": "s1", "folder_id": "proj-alpha" }),
@@ -354,6 +355,7 @@ async fn assign_persists_mapping_and_rejects_invalid_folder_id() {
     for bad in ["", ".", "..", "a/b", "a\\b", "has space"] {
         let err = api::dispatch(
             &host,
+            Some("dyna.rooms"),
             SERVICE,
             "assign",
             json!({ "session_id": "s1", "folder_id": bad }),
@@ -369,6 +371,7 @@ async fn path_for_remote_ensures_server_forward_mount_and_folder() {
     let host = FakeHost::with_remote("arch", "aria@arch");
     let _ = api::dispatch(
         &host,
+        Some("dyna.rooms"),
         SERVICE,
         "assign",
         json!({ "session_id": "s1", "folder_id": "proj-alpha" }),
@@ -379,6 +382,7 @@ async fn path_for_remote_ensures_server_forward_mount_and_folder() {
     let res: PathForRes = decode(
         api::dispatch(
             &host,
+            None,
             SERVICE,
             "path_for",
             json!({ "session_id": "s1", "host_id": "arch" }),
@@ -408,6 +412,7 @@ async fn path_for_local_skips_ssh_forward_and_creates_local_dir() {
     let res: PathForRes = decode(
         api::dispatch(
             &host,
+            None,
             SERVICE,
             "path_for",
             json!({ "session_id": "thread-42", "host_id": "local" }),
@@ -434,6 +439,7 @@ async fn path_for_refuses_when_mount_folder_exits_253() {
 
     let err = api::dispatch(
         &host,
+        None,
         SERVICE,
         "path_for",
         json!({ "session_id": "s2", "host_id": "arch" }),
@@ -443,7 +449,7 @@ async fn path_for_refuses_when_mount_folder_exits_253() {
     assert_eq!(err.code, "share_down");
 
     let status: StatusRes = decode(
-        api::dispatch(&host, SERVICE, "status", json!({}))
+        api::dispatch(&host, None, SERVICE, "status", json!({}))
             .await
             .unwrap(),
     );
@@ -459,6 +465,7 @@ async fn path_for_reports_permanent_unmountable_on_exit_2() {
 
     let err = api::dispatch(
         &host,
+        None,
         SERVICE,
         "path_for",
         json!({ "session_id": "s3", "host_id": "arch" }),
@@ -472,17 +479,29 @@ async fn path_for_reports_permanent_unmountable_on_exit_2() {
 async fn heartbeat_host_repairs_dead_forward_and_mount() {
     let host = FakeHost::with_remote("arch", "aria@arch");
     let repaired: HeartbeatHostRes = decode(
-        api::dispatch(&host, SERVICE, "heartbeat_host", json!({ "host_id": "arch" }))
-            .await
-            .unwrap(),
+        api::dispatch(
+            &host,
+            None,
+            SERVICE,
+            "heartbeat_host",
+            json!({ "host_id": "arch" }),
+        )
+        .await
+        .unwrap(),
     );
     assert!(repaired.healthy);
     assert!(repaired.repaired);
 
     let steady: HeartbeatHostRes = decode(
-        api::dispatch(&host, SERVICE, "heartbeat_host", json!({ "host_id": "arch" }))
-            .await
-            .unwrap(),
+        api::dispatch(
+            &host,
+            None,
+            SERVICE,
+            "heartbeat_host",
+            json!({ "host_id": "arch" }),
+        )
+        .await
+        .unwrap(),
     );
     assert!(steady.healthy);
     assert!(!steady.repaired);
@@ -493,6 +512,7 @@ async fn status_reports_server_and_tracked_hosts() {
     let host = FakeHost::with_remote("arch", "aria@arch");
     let _ = api::dispatch(
         &host,
+        None,
         SERVICE,
         "path_for",
         json!({ "session_id": "s1", "host_id": "arch" }),
@@ -502,7 +522,7 @@ async fn status_reports_server_and_tracked_hosts() {
     host.remote_calls.lock().unwrap().clear();
 
     let status: StatusRes = decode(
-        api::dispatch(&host, SERVICE, "status", json!({}))
+        api::dispatch(&host, None, SERVICE, "status", json!({}))
             .await
             .unwrap(),
     );
@@ -540,6 +560,7 @@ async fn mount_config_empty_object_and_null_preserve_stored_config() {
     let configured: SharedFsConfig = decode(
         api::dispatch(
             &host,
+            Some("dyna.owner"),
             SERVICE,
             "configure",
             json!({ "server_socket": "/run/custom-share.sock" }),
@@ -557,7 +578,7 @@ async fn mount_config_empty_object_and_null_preserve_stored_config() {
         .unwrap();
 
     let status: StatusRes = decode(
-        api::dispatch(&host, SERVICE, "status", json!({}))
+        api::dispatch(&host, None, SERVICE, "status", json!({}))
             .await
             .unwrap(),
     );
@@ -570,7 +591,7 @@ async fn mount_config_empty_object_and_null_preserve_stored_config() {
     .await
     .unwrap();
     let updated: StatusRes = decode(
-        api::dispatch(&host, SERVICE, "status", json!({}))
+        api::dispatch(&host, None, SERVICE, "status", json!({}))
             .await
             .unwrap(),
     );
@@ -587,11 +608,55 @@ async fn configure_rejects_empty_paths_and_colons_in_sockets() {
         json!({ "remote_socket": "/tmp/c:d.sock" }),
         json!({ "server_root": "" }),
     ] {
-        let err = api::dispatch(&host, SERVICE, "configure", bad)
+        let err = api::dispatch(&host, Some("dyna.owner"), SERVICE, "configure", bad)
             .await
             .unwrap_err();
         assert_eq!(err.code, "invalid_argument");
     }
+}
+
+#[tokio::test]
+async fn configure_and_assign_reject_untrusted_callers() {
+    let host = FakeHost::default();
+    let cfg_body = json!({ "server_socket": "/run/safe.sock" });
+    let assign_body = json!({ "session_id": "s1", "folder_id": "room-1" });
+
+    for untrusted in [None, Some("untrusted.plugin"), Some("dyna.agy")] {
+        let cfg_err = api::dispatch(&host, untrusted, SERVICE, "configure", cfg_body.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(cfg_err.code, "unauthorized");
+
+        let assign_err =
+            api::dispatch(&host, untrusted, SERVICE, "assign", assign_body.clone())
+                .await
+                .unwrap_err();
+        assert_eq!(assign_err.code, "unauthorized");
+    }
+
+    for non_rooms in [Some("dyna.owner"), Some("dyna.ui"), Some("nacho.ui-web")] {
+        let assign_err =
+            api::dispatch(&host, non_rooms, SERVICE, "assign", assign_body.clone())
+                .await
+                .unwrap_err();
+        assert_eq!(assign_err.code, "unauthorized");
+    }
+
+    for trusted in ["dyna.owner", "dyna.ui", "dyna.rooms", "nacho.ui-web"] {
+        let res: SharedFsConfig = decode(
+            api::dispatch(&host, Some(trusted), SERVICE, "configure", cfg_body.clone())
+                .await
+                .unwrap(),
+        );
+        assert_eq!(res.server_socket, "/run/safe.sock");
+    }
+
+    let assigned: AssignRes = decode(
+        api::dispatch(&host, Some("dyna.rooms"), SERVICE, "assign", assign_body)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(assigned.folder_id, "room-1");
 }
 
 #[tokio::test]
