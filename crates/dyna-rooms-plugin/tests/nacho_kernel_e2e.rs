@@ -2322,3 +2322,169 @@ async fn e2e_subscriptions_deliver_service_event_and_lifecycle() {
     assert_eq!(lc[1].1["action"], "update");
     assert_eq!(lc[2].1["action"], "remove");
 }
+
+async fn mount_restartable_rooms_kernel(
+    storage: Arc<MemoryStoragePlugin>,
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    with_link: bool,
+) -> Result<Kernel, KernelError> {
+    let kernel = Kernel::new();
+    let _ = kernel.register_plugin(storage, Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty()).await?;
+    let _ = kernel.register_plugin(llm, Payload::empty()).await?;
+    let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty()).await?;
+    if with_link {
+        let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
+        let _ = kernel.register_plugin(Arc::new(DynaLinkNativePlugin::new()), link_cfg).await?;
+    }
+    let rooms_cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
+    let _ = kernel.register_plugin(Arc::new(DynaRoomsNativePlugin::new()), rooms_cfg).await?;
+    Ok(kernel)
+}
+
+#[tokio::test]
+async fn e2e_restart_before_turn_claims_input() {
+    let storage = Arc::new(MemoryStoragePlugin::default());
+    let llm1 = Arc::new(MockLlmPlugin::default());
+    let kernel1 = mount_restartable_rooms_kernel(
+        Arc::clone(&storage),
+        Arc::clone(&llm1),
+        Arc::new(MockCodeModePlugin::default()),
+        false,
+    )
+    .await
+    .unwrap();
+    let (room_id, _root_id) = create_room_ids(&kernel1).await.unwrap();
+    let _: Value = call_json(&kernel1, SERVICE_ROOMS, "owner_set_paused", json!({"room_id": &room_id, "paused": true}))
+        .await
+        .unwrap();
+    let _: Value = call_json(&kernel1, SERVICE_ROOMS, "owner_post", json!({"room_id": &room_id, "text": "say hi"}))
+        .await
+        .unwrap();
+    drop(kernel1);
+    assert!(llm1.recorded().is_empty());
+
+    {
+        let mut guard = storage.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = guard.get_mut(&("dyna_rooms_meta".to_owned(), format!("room:{room_id}"))).unwrap();
+        entry.0["paused"] = json!(false);
+    }
+
+    let llm2 = Arc::new(MockLlmPlugin::default());
+    llm2.push("hello after restart", Vec::new());
+    let kernel2 = mount_restartable_rooms_kernel(
+        Arc::clone(&storage),
+        Arc::clone(&llm2),
+        Arc::new(MockCodeModePlugin::default()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let feed = wait_for_feed_text(&kernel2, &room_id, "hello after restart").await.unwrap();
+    let owner_posts = feed.iter().filter(|e| e["from"]["kind"] == "owner").count();
+    let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
+    assert_eq!((owner_posts, reply_posts), (1, 1));
+}
+
+#[tokio::test]
+async fn e2e_restart_mid_turn_redelivers_once_with_restart_notice() {
+    let storage = Arc::new(MemoryStoragePlugin::default());
+    let llm1 = Arc::new(MockLlmPlugin::default());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let cm1 = Arc::new(MockCodeModePlugin {
+        entered: Some(Arc::clone(&entered)),
+        release: Some(Arc::clone(&release)),
+    });
+    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1, false)
+        .await
+        .unwrap();
+    let (room_id, _root_id) = create_room_ids(&kernel1).await.unwrap();
+    llm1.push(
+        "working",
+        vec![ToolCall { id: "c1".to_owned(), name: "code_exec".to_owned(), arguments: r#"{"code":"sleep"}"#.to_owned() }],
+    );
+    let _: Value = call_json(&kernel1, SERVICE_ROOMS, "owner_post", json!({"room_id": &room_id, "text": "say hi"}))
+        .await
+        .unwrap();
+    entered.notified().await;
+    drop(kernel1);
+
+    let llm2 = Arc::new(MockLlmPlugin::default());
+    llm2.push("hello after restart", Vec::new());
+    let kernel2 = mount_restartable_rooms_kernel(
+        Arc::clone(&storage),
+        Arc::clone(&llm2),
+        Arc::new(MockCodeModePlugin::default()),
+        false,
+    )
+    .await
+    .unwrap();
+
+    let feed = wait_for_feed_text(&kernel2, &room_id, "hello after restart").await.unwrap();
+    let reqs = llm2.recorded();
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].messages.iter().any(|m| m.content.contains("say hi")));
+    assert!(reqs[0].messages.iter().any(|m| m.content.contains("Continue your open work until done or blocked")));
+    let owner_posts = feed.iter().filter(|e| e["from"]["kind"] == "owner").count();
+    let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
+    assert_eq!((owner_posts, reply_posts), (1, 1));
+    assert!(!feed.iter().any(|e| e["post"]["text"].as_str().is_some_and(|t| t.contains("turn failed"))));
+}
+
+#[tokio::test]
+async fn e2e_restart_after_turn_posted_does_not_repeat() {
+    let storage = Arc::new(MemoryStoragePlugin::default());
+    let llm1 = Arc::new(MockLlmPlugin::default());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let cm1 = Arc::new(MockCodeModePlugin {
+        entered: Some(Arc::clone(&entered)),
+        release: Some(Arc::clone(&release)),
+    });
+    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1, true)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel1).await.unwrap();
+    llm1.push(
+        "working",
+        vec![ToolCall { id: "c1".to_owned(), name: "code_exec".to_owned(), arguments: r#"{"code":"sleep"}"#.to_owned() }],
+    );
+    let _: Value = call_json(&kernel1, SERVICE_ROOMS, "owner_post", json!({"room_id": &room_id, "text": "say hi"}))
+        .await
+        .unwrap();
+    entered.notified().await;
+
+    let box_kernel = mount_box_client(&kernel1, &room_id, &root_id).await.unwrap();
+    let post_res = invoke_box_tool(&box_kernel, "ignored", "post", json!({"text": "hello after restart"}))
+        .await
+        .unwrap();
+    assert!(post_res.ok);
+    drop(box_kernel);
+    drop(kernel1);
+
+    let llm2 = Arc::new(MockLlmPlugin::default());
+    llm2.push("should not run", Vec::new());
+    let kernel2 = mount_restartable_rooms_kernel(
+        Arc::clone(&storage),
+        Arc::clone(&llm2),
+        Arc::new(MockCodeModePlugin::default()),
+        false,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+
+    assert!(llm2.recorded().is_empty());
+    let feed: Vec<Value> = call_json(&kernel2, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    let reply_posts = feed.iter().filter(|e| e["post"]["text"] == "hello after restart").count();
+    assert_eq!(reply_posts, 1);
+    assert!(!feed.iter().any(|e| e["from"]["kind"] == "engine"));
+}

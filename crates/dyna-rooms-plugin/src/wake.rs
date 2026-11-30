@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::{render_post, render_turn_ended};
 use dyna_room::settle::{PendingChildWork, SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
@@ -802,6 +803,31 @@ struct SettleMeta<'a> {
     no_reply_posts: bool,
 }
 
+async fn load_turn_posts<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    active: Option<&ActiveTurn>,
+) -> Result<Vec<PostEvent>, HostError> {
+    let post_ids: HashSet<&str> = active
+        .map(|a| a.post_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    if post_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let after_seq = active.map_or(0, |a| a.start_feed_seq);
+    let entries = store::read_feed(host, room_id, after_seq, None).await?;
+    Ok(entries
+        .into_iter()
+        .filter(|e| post_ids.contains(e.id.as_str()))
+        .map(|e| PostEvent {
+            id: e.id,
+            seq: e.seq,
+            from: e.from,
+            post: e.post,
+        })
+        .collect())
+}
+
 async fn build_settle_input<H: Host + ?Sized>(
     host: &H,
     room_tree: &RoomTree,
@@ -809,25 +835,7 @@ async fn build_settle_input<H: Host + ?Sized>(
     active: Option<&ActiveTurn>,
     meta: &SettleMeta<'_>,
 ) -> Result<SettleInput, HostError> {
-    let post_ids: HashSet<&str> = active
-        .map(|a| a.post_ids.iter().map(String::as_str).collect())
-        .unwrap_or_default();
-    let turn_posts: Vec<PostEvent> = if post_ids.is_empty() {
-        Vec::new()
-    } else {
-        let after_seq = active.map_or(0, |a| a.start_feed_seq);
-        store::read_feed(host, &meta.req.room_id, after_seq, None)
-            .await?
-            .into_iter()
-            .filter(|e| post_ids.contains(e.id.as_str()))
-            .map(|e| PostEvent {
-                id: e.id,
-                seq: e.seq,
-                from: e.from,
-                post: e.post,
-            })
-            .collect()
-    };
+    let turn_posts = load_turn_posts(host, &meta.req.room_id, active).await?;
     let waits = compute_waits(host, room_tree).await?;
     let child_at_work = find_child_at_work(host, room_tree, &meta.req.session_id).await?;
     let holds = resp::list_holds(host, &meta.req.session_id).await?;
@@ -1033,12 +1041,15 @@ async fn find_child_at_work<H: Host + ?Sized>(
     }))
 }
 
+const RESTART_NOTICE_TEXT: &str =
+    "The host restarted and interrupted your previous turn. Continue your open work until done or blocked.";
+
 pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
-    state: &RoomsState,
+    _state: &RoomsState,
     host: &H,
 ) -> Result<usize, HostError> {
     let rooms = get_room_ids(host).await?.value;
-    let mut settled_count = 0usize;
+    let mut recovered_count = 0usize;
     for room_id in rooms {
         let Some(meta_v) = get_meta(host, &room_id).await? else {
             continue;
@@ -1058,23 +1069,240 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
                     }
                     continue;
                 }
-                let req = SettleRequest {
-                    room_id: room_id.clone(),
-                    session_id: sess.id.clone(),
-                    turn_id: active.turn_id,
-                    outcome: TurnOutcome::Failed,
-                    cause: TurnCause::None,
-                    final_text: String::new(),
-                    error: "orphaned turn settled on startup".to_owned(),
-                };
-                let _ = settle_active_turn(state, host, req).await?;
-                settled_count += 1;
+                if recover_orphaned_turn(host, &room_id, &sess.id).await? {
+                    recovered_count += 1;
+                }
             } else if !meta_v.value.paused && !rt.paused && has_pending_wake(&rt) {
                 let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
             }
         }
     }
-    Ok(settled_count)
+    Ok(recovered_count)
+}
+
+type NoticeCtx<'a> = (&'a str, &'a str, &'a mut Option<u64>);
+
+async fn recover_orphaned_turn<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<bool, HostError> {
+    let notice_event_id = generate_id("evt")?;
+    let mut notice_seq = None;
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        match try_recover_orphaned_turn(
+            host,
+            room_id,
+            session_id,
+            &notice_event_id,
+            &mut notice_seq,
+        )
+        .await
+        {
+            Ok((recovered, should_wake)) => {
+                if should_wake {
+                    let _ = host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+                }
+                return Ok(recovered);
+            }
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("recover_orphaned_turn"))
+}
+
+async fn try_recover_orphaned_turn<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    notice_event_id: &str,
+    notice_seq: &mut Option<u64>,
+) -> Result<(bool, bool), HostError> {
+    let Some(mut meta_v) = get_meta(host, room_id).await? else {
+        return Ok((false, false));
+    };
+    let mut rt_v = get_sess(host, session_id).await?;
+    if !rt_v.value.active_turn.as_ref().is_some_and(|a| !a.parked) {
+        return Ok((false, false));
+    }
+    let Some(active) = rt_v.value.active_turn.take() else {
+        return Ok((false, false));
+    };
+    let ctx = (session_id, notice_event_id, notice_seq);
+    if active.post_ids.is_empty() && active.ended_posts.is_empty() {
+        recover_unposted_orphan(host, &mut meta_v, &mut rt_v, &active, ctx).await
+    } else {
+        recover_posted_orphan(host, &mut meta_v, &mut rt_v, &active, ctx).await
+    }
+}
+
+async fn recover_unposted_orphan<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<crate::models::RoomMeta>,
+    rt_v: &mut store::Versioned<SessionRuntime>,
+    active: &ActiveTurn,
+    ctx: NoticeCtx<'_>,
+) -> Result<(bool, bool), HostError> {
+    let session_id = ctx.0;
+    for d in &mut rt_v.value.open_deliveries {
+        if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(active.turn_id.as_str()) {
+            d.state = DeliveryState::Pending;
+            d.turn = None;
+            d.queue = None;
+            d.wake = true;
+        }
+    }
+    append_restart_notice(host, meta_v, &mut rt_v.value, ctx).await?;
+    rt_v.value.last_activity_ms = host.now_ms();
+    let ops = vec![
+        put_op(
+            NS_META,
+            room_key(&meta_v.value.id),
+            &meta_v.value,
+            Some(meta_v.version),
+        )?,
+        put_op(
+            NS_SESS,
+            sess_key(session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?,
+    ];
+    commit_batch(host, ops).await?;
+    Ok((true, !meta_v.value.paused && !rt_v.value.paused))
+}
+
+async fn recover_posted_orphan<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<crate::models::RoomMeta>,
+    rt_v: &mut store::Versioned<SessionRuntime>,
+    active: &ActiveTurn,
+    ctx: NoticeCtx<'_>,
+) -> Result<(bool, bool), HostError> {
+    let session_id = ctx.0;
+    let mut turn_inputs = Vec::new();
+    for d in &mut rt_v.value.open_deliveries {
+        if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(active.turn_id.as_str()) {
+            d.state = DeliveryState::Read;
+            turn_inputs.push(d.clone());
+        }
+    }
+    let turn_posts = load_turn_posts(host, &meta_v.value.id, Some(active)).await?;
+    reconcile_posted_owed(
+        &mut rt_v.value.replies_owed,
+        &turn_inputs,
+        &turn_posts,
+        &active.ended_posts,
+        session_id,
+    );
+    let has_pending = has_pending_wake(&rt_v.value);
+    let holds = resp::list_holds(host, session_id).await?;
+    let needs_notice = active.ended_posts.is_empty()
+        && (!rt_v.value.replies_owed.is_empty() || has_pending || !holds.is_empty());
+    let mut ops = Vec::new();
+    if needs_notice {
+        append_restart_notice(host, meta_v, &mut rt_v.value, ctx).await?;
+        ops.push(put_op(
+            NS_META,
+            room_key(&meta_v.value.id),
+            &meta_v.value,
+            Some(meta_v.version),
+        )?);
+    }
+    rt_v.value.last_activity_ms = host.now_ms();
+    ops.push(put_op(
+        NS_SESS,
+        sess_key(session_id),
+        &rt_v.value,
+        Some(rt_v.version),
+    )?);
+    commit_batch(host, ops).await?;
+    let should_wake = !meta_v.value.paused && !rt_v.value.paused && (needs_notice || has_pending);
+    Ok((true, should_wake))
+}
+
+fn reconcile_posted_owed(
+    replies_owed: &mut Vec<ReplyChannel>,
+    turn_inputs: &[Delivery],
+    turn_posts: &[PostEvent],
+    ended_posts: &[String],
+    session_id: &str,
+) {
+    if !ended_posts.is_empty() {
+        replies_owed.clear();
+        return;
+    }
+    let posts = posts_for_replies(turn_inputs, turn_posts, session_id);
+    replies_owed.retain(|owed| {
+        let Some(target) = &owed.target else {
+            return false;
+        };
+        !turn_posts.iter().any(|event| {
+            event.from.session_id() == Some(session_id)
+                && event.post.home == owed.home
+                && ((*target == Principal::Owner && event.post.mentions.is_empty())
+                    || event.post.mentions.contains(target))
+        })
+    });
+    for reply in final_replies(turn_inputs, &posts, ended_posts) {
+        if !reply.posted.is_empty() {
+            continue;
+        }
+        let already = replies_owed
+            .iter()
+            .any(|o| o.target == reply.reply.target && o.home == reply.reply.home);
+        if !already {
+            replies_owed.push(reply.reply);
+        }
+    }
+}
+
+async fn append_restart_notice<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<crate::models::RoomMeta>,
+    rt: &mut SessionRuntime,
+    ctx: NoticeCtx<'_>,
+) -> Result<(), HostError> {
+    let (session_id, event_id, notice_seq) = ctx;
+    let seq = if let Some(existing) = *notice_seq {
+        meta_v.value.feed_seq = meta_v.value.feed_seq.max(existing);
+        existing
+    } else {
+        let entry = FeedEntry {
+            id: event_id.to_owned(),
+            seq: meta_v.value.feed_seq + 1,
+            from: Principal::Engine,
+            surface: Surface::Engine,
+            post: PostCreated {
+                text: RESTART_NOTICE_TEXT.to_owned(),
+                home: Conversation::Feed,
+                mentions: vec![Principal::session(session_id)],
+                context: String::new(),
+                spoken: false,
+                source: None,
+                hook: String::new(),
+            },
+            created_at_ms: host.now_ms(),
+        };
+        let room_id = meta_v.value.id.clone();
+        let seq = store::append_feed_reconciling(host, &room_id, meta_v, &entry).await?;
+        *notice_seq = Some(seq);
+        seq
+    };
+    rt.open_deliveries.push(Delivery {
+        seq,
+        to: Principal::session(session_id),
+        surface: Surface::Engine,
+        reply: ReplyChannel::none(),
+        wake: true,
+        state: DeliveryState::Pending,
+        turn: None,
+        queue: None,
+        meant_for: None,
+        why: String::new(),
+    });
+    Ok(())
 }
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {
