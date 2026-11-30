@@ -62,8 +62,6 @@ pub(crate) struct StartSessionReq {
     pub done_when: String,
     #[serde(default)]
     pub brief: String,
-    #[serde(default)]
-    pub is_workflow: bool,
     #[serde(flatten)]
     pub behavior: SessionBehavior,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,7 +277,6 @@ async fn try_create_room<H: Host + ?Sized>(
         box_state: BoxState::Ready,
         pending_reason: None,
         box_want: BoxWant::None,
-        is_workflow: false,
         behavior: SessionBehavior::default(),
         handler_service: None,
         handler_owner: None,
@@ -649,7 +646,6 @@ fn build_session_record(
         box_state: BoxState::Ready,
         pending_reason: None,
         box_want: BoxWant::None,
-        is_workflow: req.is_workflow,
         behavior: req.behavior.clone(),
         handler_service: handler.0.clone(),
         handler_owner: handler.1.clone(),

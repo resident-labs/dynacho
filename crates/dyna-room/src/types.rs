@@ -224,7 +224,7 @@ pub enum TurnCause {
     Closed,
     NotStarted,
     OutputLimit,
-    WorkflowFailed,
+    HandlerFailed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -233,7 +233,7 @@ pub enum WaitKind {
     Owner,
     Jobs,
     Children,
-    Workflow,
+    Handler,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,29 +262,29 @@ impl SessionWaiting {
                     format!("{} children", self.count)
                 }
             }
-            WaitKind::Workflow => {
+            WaitKind::Handler => {
                 if self.count == 1 {
-                    format!("workflow {}", self.name)
+                    format!("handler {}", self.name)
                 } else {
-                    format!("{} workflows", self.count)
+                    format!("{} handlers", self.count)
                 }
             }
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResponsibilityKind {
     Turn,
     ShellJob,
     Terminal,
-    Workflow,
     Goal,
     Pr,
     Issue,
     Question,
     Child,
+    Custom(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,6 +310,6 @@ pub enum HoldKind {
     ShellJob,
     OwnerQuestion,
     OwnerOp,
-    Workflow,
+    Handler,
     Terminal,
 }

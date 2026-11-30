@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use crate::types::{SessionId, SessionWaiting, WaitKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WorkflowRunState {
+pub enum HandlerRunState {
     None,
     Idle { name: String },
     Running { name: String },
@@ -17,32 +17,32 @@ pub struct WaitFact {
     pub jobs: usize,
     pub owner_pending: usize,
     pub turn_running: bool,
-    pub workflow: WorkflowRunState,
+    pub handler: HandlerRunState,
 }
 
 impl WaitFact {
-    fn is_workflow(&self) -> bool {
-        !matches!(self.workflow, WorkflowRunState::None)
+    fn has_handler(&self) -> bool {
+        !matches!(self.handler, HandlerRunState::None)
     }
 }
 
 pub fn session_waits(facts: &[WaitFact]) -> HashMap<SessionId, SessionWaiting> {
     let by_id: HashMap<&str, &WaitFact> = facts.iter().map(|f| (f.id.as_str(), f)).collect();
     let mut active_children: HashMap<&str, HashMap<&str, &str>> = HashMap::new();
-    let mut workflows: HashMap<&str, SessionWaiting> = HashMap::new();
+    let mut handlers: HashMap<&str, SessionWaiting> = HashMap::new();
 
     for fact in facts {
-        if let WorkflowRunState::Running { name } = &fact.workflow
+        if let HandlerRunState::Running { name } = &fact.handler
             && let Some(parent) = fact.parent.as_deref().filter(|p| !p.is_empty())
         {
-            let entry = workflows.entry(parent).or_insert_with(|| SessionWaiting {
-                kind: WaitKind::Workflow,
+            let entry = handlers.entry(parent).or_insert_with(|| SessionWaiting {
+                kind: WaitKind::Handler,
                 count: 0,
                 name: name.clone(),
             });
             entry.count += 1;
         }
-        if !fact.turn_running || fact.is_workflow() {
+        if !fact.turn_running || fact.has_handler() {
             continue;
         }
         let mut child = fact;
@@ -63,7 +63,7 @@ pub fn session_waits(facts: &[WaitFact]) -> HashMap<SessionId, SessionWaiting> {
         if fact.turn_running {
             continue;
         }
-        if let Some(wait) = pick_wait(fact, &active_children, &workflows) {
+        if let Some(wait) = pick_wait(fact, &active_children, &handlers) {
             out.insert(fact.id.clone(), wait);
         }
     }
@@ -73,7 +73,7 @@ pub fn session_waits(facts: &[WaitFact]) -> HashMap<SessionId, SessionWaiting> {
 fn pick_wait(
     fact: &WaitFact,
     active_children: &HashMap<&str, HashMap<&str, &str>>,
-    workflows: &HashMap<&str, SessionWaiting>,
+    handlers: &HashMap<&str, SessionWaiting>,
 ) -> Option<SessionWaiting> {
     if fact.owner_pending > 0 {
         return Some(SessionWaiting {
@@ -103,5 +103,5 @@ fn pick_wait(
             name,
         });
     }
-    workflows.get(fact.id.as_str()).cloned()
+    handlers.get(fact.id.as_str()).cloned()
 }

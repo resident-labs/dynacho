@@ -27,7 +27,7 @@ pub struct Endpoint {
     #[serde(default)]
     pub box_want: BoxWant,
     #[serde(default)]
-    pub is_workflow: bool,
+    pub parent_only_messaging: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +85,7 @@ pub fn receiver(
     let parent = tree.parent(from_id);
     if parent.is_none() || parent != Some(to) {
         let top = parent.unwrap_or(from_id.as_str());
-        if !from_ep.is_workflow && tree.above(top, to) {
+        if !from_ep.parent_only_messaging && tree.above(top, to) {
             return Ok(RouteResult {
                 to: to.to_owned(),
                 why: String::new(),
@@ -163,9 +163,9 @@ pub fn chain_refusal(endpoints: &HashMap<SessionId, Endpoint>, session: &str) ->
         .and_then(|pid| endpoints.get(pid))
         .map(|p| p.name.as_str())
         .unwrap_or("");
-    if ep.is_workflow {
+    if ep.parent_only_messaging {
         return ChainError(format!(
-            "a workflow can message only its parent ({parent_name})."
+            "this session can message only its parent ({parent_name})."
         ));
     }
     if parent_name.is_empty() {

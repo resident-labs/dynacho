@@ -28,7 +28,7 @@ pub struct SettleInput {
     pub cause: TurnCause,
     pub final_text: String,
     pub deferred_retry: bool,
-    pub is_workflow: bool,
+    pub no_reply_posts: bool,
     pub shell_jobs: usize,
     pub unread_seqs: HashSet<u64>,
     pub turn_posts: Vec<PostEvent>,
@@ -52,7 +52,7 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
         requeue_failed_inputs(deliveries, input);
     }
 
-    let reply_posts = if input.is_workflow {
+    let reply_posts = if input.no_reply_posts {
         HashMap::new()
     } else {
         posts_for_replies(&turn_inputs, &input.turn_posts, &input.session)
@@ -115,7 +115,7 @@ fn should_requeue_failed(input: &SettleInput) -> bool {
     (input.outcome == TurnOutcome::Failed
         && !matches!(
             input.cause,
-            TurnCause::OutputLimit | TurnCause::WorkflowFailed
+            TurnCause::OutputLimit | TurnCause::HandlerFailed
         ))
         || input.cause == TurnCause::NotStarted
 }
