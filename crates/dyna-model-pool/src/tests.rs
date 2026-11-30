@@ -798,3 +798,15 @@ fn routing_snapshot_marks_spent_accounts_as_spent() {
     assert_eq!(ok.state, "eligible");
     assert_eq!(ok.rank, Some(1));
 }
+
+#[test]
+fn context_caller_has_read_only_access_in_default_policy() {
+    let policy = crate::default_caller_policy();
+    assert!(policy.check(Some("dyna.context"), "list_accounts").is_ok());
+    assert!(policy.check(Some("dyna.context"), "routing_snapshot").is_ok());
+    assert!(policy.check(Some("dyna.context"), "complete").is_err());
+    assert!(policy.check(Some("dyna.context"), "activate_account").is_err());
+    assert!(policy.check(Some("dyna.context"), "delete_account").is_err());
+    assert!(policy.check(Some("dyna.context"), "set_preference").is_err());
+    assert!(policy.check(Some("dyna.context"), "set_soft_pin").is_err());
+}

@@ -1,7 +1,7 @@
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
@@ -28,6 +28,16 @@ impl RoomsState {
 #[derive(Deserialize)]
 struct RoomIdReq {
     room_id: String,
+}
+
+#[derive(Deserialize)]
+struct SessionIdReq {
+    session_id: String,
+}
+
+#[derive(Serialize)]
+struct SessionRoomRes {
+    room_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +83,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_link(state, host, meta.caller, meta.method, input).await
         }
         "post_checkin_notice" => dispatch_checkins(state, host, meta.caller, input).await,
-        "get_room" | "list_rooms" | "list_sessions" => {
+        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
         _ => Err(HostError::new(
@@ -258,6 +268,11 @@ async fn dispatch_satellite<H: Host + ?Sized>(
         "list_sessions" => {
             let req: RoomIdReq = decode(input)?;
             encode(&ops::list_sessions(host, &req.room_id).await?)
+        }
+        "get_session_room" => {
+            let req: SessionIdReq = decode(input)?;
+            let room_id = store::get_session_room(host, &req.session_id).await?;
+            encode(&SessionRoomRes { room_id })
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }

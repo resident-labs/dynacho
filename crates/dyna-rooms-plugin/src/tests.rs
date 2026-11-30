@@ -825,3 +825,52 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     .unwrap();
     assert!(unknown.append.is_empty());
 }
+
+#[tokio::test]
+async fn satellite_get_session_room_resolves_and_enforces_caller() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+
+    let found = api::dispatch(
+        &state,
+        &host,
+        CallMeta {
+            caller: Some("dyna.context"),
+            service: SERVICE,
+            method: "get_session_room",
+        },
+        json!({"session_id": &created.root_session.id}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(found["room_id"], created.room.id);
+
+    let missing = api::dispatch(
+        &state,
+        &host,
+        CallMeta {
+            caller: Some("dyna.context"),
+            service: SERVICE,
+            method: "get_session_room",
+        },
+        json!({"session_id": "ses_missing"}),
+    )
+    .await
+    .unwrap();
+    assert!(missing["room_id"].is_null());
+
+    let denied = api::dispatch(
+        &state,
+        &host,
+        CallMeta {
+            caller: Some("other.plugin"),
+            service: SERVICE,
+            method: "get_session_room",
+        },
+        json!({"session_id": &created.root_session.id}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(denied.code, "forbidden");
+}

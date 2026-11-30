@@ -17,6 +17,8 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.images` | Shared per-host container image definitions, content-addressed tagging, and CAS-leased Podman builds across compute hosts. Pure `dyna-images-core` crate and dual-target `wasm32-wasip2`/native `dyna-images-plugin`. | In review |
 | `dyna.ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) across compute hosts with per-host HTTPS egress proxy, scale-set helper, and per-room image layers. | In review |
 | `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | In review |
+| `dyna.context` | Live operational context sections (`dyna_children`, `dyna_holds`, `dyna_profiles`, `dyna_usage`, `dyna_time`) via `agent.system_prompt` and `context_show` tool. Dual-target `wasm32-wasip2`/native `dyna-context-plugin`. | In review |
+| `dyna.agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. Dual-target `wasm32-wasip2`/native `dyna-agents-md-plugin`. | In review |
 | `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
 
 ## Changes to Nacho

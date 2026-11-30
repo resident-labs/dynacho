@@ -55,10 +55,14 @@ const ADMIN_METHODS: &[&str] = &[
     "oauth_cancel",
 ];
 
+const CONTEXT_CALLERS: &[&str] = &["dyna.context"];
+const CONTEXT_METHODS: &[&str] = &["list_accounts", "routing_snapshot"];
+
 pub fn default_caller_policy() -> CallerPolicy {
     CallerPolicy::new()
         .allow("complete", &[ALLOWED_COMPLETE_CALLER])
         .allow_methods(ADMIN_METHODS, ADMIN_CALLERS)
+        .allow_methods(CONTEXT_METHODS, CONTEXT_CALLERS)
 }
 
 #[derive(Debug, Deserialize)]
