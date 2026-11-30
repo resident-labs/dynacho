@@ -55,7 +55,7 @@ impl FakeHost {
         let request: KvGetReq = decode(input)?;
         let store = self.store.lock().unwrap_or_else(|error| error.into_inner());
         let value = store.get(&(request.namespace, request.key)).cloned();
-        Ok(json!({ "value": value, "version": 0 }))
+        Ok(json!({ "value": value }))
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
