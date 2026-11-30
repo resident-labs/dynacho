@@ -72,7 +72,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "link_tool" | "link_pre_model" => {
             dispatch_link(state, host, meta.caller, meta.method, input).await
         }
-        "get_room" | "list_sessions" => {
+        "post_checkin_notice" => dispatch_checkins(state, host, meta.caller, input).await,
+        "get_room" | "list_rooms" | "list_sessions" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
         _ => Err(HostError::new(
@@ -220,6 +221,27 @@ fn ensure_link_caller(caller: Option<&str>) -> Result<(), HostError> {
     }
 }
 
+async fn dispatch_checkins<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Option<&str>,
+    input: Value,
+) -> Result<Value, HostError> {
+    match caller {
+        Some("dyna.checkins") => {
+            encode(&ops::post_checkin_notice(state, host, decode(input)?).await?)
+        }
+        Some(other) => Err(HostError::new(
+            "forbidden",
+            format!("caller '{other}' is not authorized for post_checkin_notice"),
+        )),
+        None => Err(HostError::new(
+            "forbidden",
+            "post_checkin_notice requires caller 'dyna.checkins'",
+        )),
+    }
+}
+
 async fn dispatch_satellite<H: Host + ?Sized>(
     host: &H,
     caller: Option<&str>,
@@ -232,6 +254,7 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             let req: RoomIdReq = decode(input)?;
             encode(&ops::get_room(host, &req.room_id).await?)
         }
+        "list_rooms" => encode(&ops::list_rooms(host).await?),
         "list_sessions" => {
             let req: RoomIdReq = decode(input)?;
             encode(&ops::list_sessions(host, &req.room_id).await?)

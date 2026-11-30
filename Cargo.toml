@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/dyna-caller",
+    "crates/dyna-checkins-plugin",
     "crates/dyna-link-plugin",
     "crates/dyna-room",
     "crates/dyna-responsibilities-plugin",

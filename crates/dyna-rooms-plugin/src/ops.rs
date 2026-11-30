@@ -149,9 +149,30 @@ pub(crate) struct ReadFeedReq {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct RoomSummary {
+    pub id: String,
+    pub name: String,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ListRoomsRes {
+    pub rooms: Vec<RoomSummary>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CheckinNoticeReq {
+    pub room_id: String,
+    #[serde(default)]
+    pub target_session_id: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SessionSummary {
     pub session: SessionRecord,
     pub depth: usize,
+    pub busy: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -218,7 +239,6 @@ async fn try_create_room<H: Host + ?Sized>(
         pending_reason: None,
         box_want: BoxWant::None,
         is_workflow: false,
-        goal: None,
         created_at_ms: now,
     };
     let mut tree = RoomTree::default();
@@ -364,7 +384,6 @@ fn build_session_record(
         pending_reason: None,
         box_want: BoxWant::None,
         is_workflow: req.is_workflow,
-        goal: None,
         created_at_ms: now,
     }
 }
@@ -971,21 +990,68 @@ pub(crate) async fn get_room<H: Host + ?Sized>(
     Ok(load_meta(host, room_id).await?.value)
 }
 
+pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRes, HostError> {
+    let ids = get_room_ids(host).await?.value;
+    let mut rooms = Vec::with_capacity(ids.len());
+    for id in ids {
+        if let Some(meta) = get_meta(host, &id).await? {
+            rooms.push(RoomSummary {
+                id: meta.value.id,
+                name: meta.value.name,
+                paused: meta.value.paused,
+            });
+        }
+    }
+    Ok(ListRoomsRes { rooms })
+}
+
+pub(crate) async fn post_checkin_notice<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: CheckinNoticeReq,
+) -> Result<PostRes, HostError> {
+    let mentions = match req.target_session_id {
+        Some(target) if !target.is_empty() => {
+            let tree_v = load_tree(host, &req.room_id).await?;
+            let mention = tree_v
+                .value
+                .sessions
+                .get(&target)
+                .map(|s| s.name.clone())
+                .unwrap_or(target);
+            vec![mention]
+        }
+        _ => Vec::new(),
+    };
+    let input = PostInput {
+        room_id: req.room_id,
+        from: Principal::Engine,
+        surface: Surface::Engine,
+        req: PostReq {
+            text: req.text,
+            mentions,
+            reply_to: String::new(),
+            end_turn: false,
+        },
+    };
+    post_message(state, host, input).await
+}
+
 pub(crate) async fn list_sessions<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<ListSessionsRes, HostError> {
     let tree_v = load_tree(host, room_id).await?;
     let tree = tree_v.value.tree();
-    let sessions = tree_v
-        .value
-        .sessions
-        .values()
-        .map(|session| SessionSummary {
+    let mut sessions = Vec::with_capacity(tree_v.value.sessions.len());
+    for session in tree_v.value.sessions.values() {
+        let busy = get_sess(host, &session.id).await?.value.active_turn.is_some();
+        sessions.push(SessionSummary {
             depth: tree.depth(&session.id),
+            busy,
             session: session.clone(),
-        })
-        .collect();
+        });
+    }
     Ok(ListSessionsRes {
         room_id: room_id.to_owned(),
         sessions,
