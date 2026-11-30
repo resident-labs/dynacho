@@ -7,7 +7,7 @@ use dyna_ci_plugin::CiPluginConfig;
 use dyna_context_plugin::ContextConfig;
 use dyna_link_plugin::LinkConfig;
 use dyna_sharedfs::SharedFsConfig;
-use nacho_contracts::llm::ModelConfig;
+use nacho_contracts::llm::{ModelConfig, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -32,6 +32,12 @@ pub enum ConfigError {
     NonLoopbackWithoutToken(SocketAddr),
     #[error("invalid rooms.model_config: provider and model must both be non-empty")]
     InvalidModelConfig,
+    #[error("inline api_key in TOML is not allowed; use api_key_env instead")]
+    InlineApiKeyNotAllowed,
+    #[error("invalid rooms.model_config.api_key_env: environment variable name must be non-empty")]
+    InvalidApiKeyEnv,
+    #[error("environment variable '{0}' referenced by rooms.model_config.api_key_env is unset or empty")]
+    MissingApiKeyEnv(String),
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -73,9 +79,54 @@ pub struct PluginsConfig {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RoomsModelConfig {
+    pub provider: String,
+    pub model: String,
+    #[serde(default)]
+    pub base_url: Option<String>,
+    #[serde(default)]
+    pub api_key: Option<String>,
+    #[serde(default)]
+    pub api_key_env: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<ReasoningEffort>,
+}
+
+impl RoomsModelConfig {
+    pub fn to_model_config(&self) -> ModelConfig {
+        ModelConfig {
+            provider: self.provider.clone(),
+            model: self.model.clone(),
+            base_url: self.base_url.clone(),
+            api_key: self.api_key.clone(),
+            max_tokens: self.max_tokens,
+            reasoning_effort: self.reasoning_effort,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RoomsMountPayload {
+    pub model_config: Option<ModelConfig>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoomsHostConfig {
     #[serde(default)]
-    pub model_config: Option<ModelConfig>,
+    pub model_config: Option<RoomsModelConfig>,
+}
+
+impl RoomsHostConfig {
+    pub fn to_mount_payload(&self) -> RoomsMountPayload {
+        RoomsMountPayload {
+            model_config: self
+                .model_config
+                .as_ref()
+                .map(RoomsModelConfig::to_model_config),
+        }
+    }
 }
 
 fn default_podman_image() -> String {
@@ -228,7 +279,20 @@ impl ResolvedConfig {
         file: HostFileConfig,
         env_token: Option<String>,
     ) -> Result<Self, ConfigError> {
+        Self::resolve_with_env(args, file, env_token, |name| std::env::var(name).ok())
+    }
+
+    pub fn resolve_with_env<F>(
+        args: &ServeArgs,
+        mut file: HostFileConfig,
+        env_token: Option<String>,
+        env_lookup: F,
+    ) -> Result<Self, ConfigError>
+    where
+        F: Fn(&str) -> Option<String>,
+    {
         validate_model_config(file.plugins.rooms.model_config.as_ref())?;
+        resolve_model_api_key(file.plugins.rooms.model_config.as_mut(), &env_lookup)?;
         let base_addr = match file.host.bind.as_deref() {
             Some(raw) => raw
                 .parse::<SocketAddr>()
@@ -272,12 +336,43 @@ pub fn validate_bind_security(addr: SocketAddr, token: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn validate_model_config(model_config: Option<&ModelConfig>) -> Result<(), ConfigError> {
-    if let Some(mc) = model_config
-        && (mc.provider.trim().is_empty() || mc.model.trim().is_empty())
-    {
+fn validate_model_config(model_config: Option<&RoomsModelConfig>) -> Result<(), ConfigError> {
+    let Some(mc) = model_config else {
+        return Ok(());
+    };
+    if mc.provider.trim().is_empty() || mc.model.trim().is_empty() {
         return Err(ConfigError::InvalidModelConfig);
     }
+    if mc.api_key.is_some() {
+        return Err(ConfigError::InlineApiKeyNotAllowed);
+    }
+    if mc
+        .api_key_env
+        .as_deref()
+        .is_some_and(|v| v.trim().is_empty())
+    {
+        return Err(ConfigError::InvalidApiKeyEnv);
+    }
+    Ok(())
+}
+
+fn resolve_model_api_key<F>(
+    model_config: Option<&mut RoomsModelConfig>,
+    env_lookup: &F,
+) -> Result<(), ConfigError>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    let Some(mc) = model_config else {
+        return Ok(());
+    };
+    let Some(var_name) = mc.api_key_env.as_deref().map(str::trim) else {
+        return Ok(());
+    };
+    let value = env_lookup(var_name)
+        .and_then(|raw| non_empty_trimmed(&raw))
+        .ok_or_else(|| ConfigError::MissingApiKeyEnv(var_name.to_owned()))?;
+    mc.api_key = Some(value);
     Ok(())
 }
 
