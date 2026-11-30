@@ -120,38 +120,31 @@ impl CheckinSession {
                 || now_ms.saturating_sub(self.report.reported_ms) < CHECKIN_ESCALATE_MS)
     }
 
-    fn stillness(&self, now_ms: i64) -> (Option<CheckinState>, &'static str, i64, bool) {
-        let stuck = |from: i64| now_ms.saturating_sub(from) >= CHECKIN_STUCK_MS;
+    fn box_stillness(&self, now_ms: i64) -> Option<(Option<CheckinState>, &'static str, i64, bool)> {
+        let stuck = now_ms.saturating_sub(self.box_changed_ms) >= CHECKIN_STUCK_MS;
         match self.box_state {
             BoxState::Failed | BoxState::Lost => {
-                return (
-                    Some(CheckinState::Blocked),
-                    "its box failed",
-                    self.box_changed_ms,
-                    false,
-                );
+                Some((Some(CheckinState::Blocked), "its box failed", self.box_changed_ms, false))
             }
-            BoxState::Pending | BoxState::Creating | BoxState::Starting => {
-                return (
-                    Some(CheckinState::Blocked),
-                    "its box has not started",
-                    self.box_changed_ms,
-                    !stuck(self.box_changed_ms),
-                );
-            }
-            _ => {}
+            BoxState::Pending | BoxState::Creating | BoxState::Starting => Some((
+                Some(CheckinState::Blocked),
+                "its box has not started",
+                self.box_changed_ms,
+                !stuck,
+            )),
+            _ => None,
         }
+    }
+
+    fn stillness(&self, now_ms: i64) -> (Option<CheckinState>, &'static str, i64, bool) {
+        if let Some(res) = self.box_stillness(now_ms) {
+            return res;
+        }
+        let stuck = now_ms.saturating_sub(self.last_ms) >= CHECKIN_STUCK_MS;
         match self.activity {
-            ActivityStatus::ServingWorkflow => {
-                return (Some(CheckinState::Idle), "", self.last_ms, false);
-            }
+            ActivityStatus::ServingWorkflow => return (Some(CheckinState::Idle), "", self.last_ms, false),
             ActivityStatus::RunningTurn => {
-                return (
-                    Some(CheckinState::Blocked),
-                    "its turn has run a long time",
-                    self.last_ms,
-                    !stuck(self.last_ms),
-                );
+                return (Some(CheckinState::Blocked), "its turn has run a long time", self.last_ms, !stuck);
             }
             ActivityStatus::PendingOrRetrying | ActivityStatus::BlockedOnQuestion => {
                 return (None, "", 0, true);
@@ -162,20 +155,10 @@ impl CheckinSession {
             return (None, "", 0, true);
         }
         if let Some(waiting_ms) = self.waiting_op_ms {
-            return (
-                Some(CheckinState::Blocked),
-                "it waits on an operation",
-                waiting_ms,
-                false,
-            );
+            return (Some(CheckinState::Blocked), "it waits on an operation", waiting_ms, false);
         }
         if self.activity == ActivityStatus::LastTurnFailed {
-            return (
-                Some(CheckinState::Blocked),
-                "its last turn failed",
-                self.last_ms,
-                false,
-            );
+            return (Some(CheckinState::Blocked), "its last turn failed", self.last_ms, false);
         }
         if self.box_state == BoxState::Stopped {
             (Some(CheckinState::Stopped), "", self.last_ms, false)
