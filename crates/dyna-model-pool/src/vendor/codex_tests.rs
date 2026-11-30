@@ -1,0 +1,707 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use nacho_contracts::llm::{
+    ChatMessage, CompleteReq, ImageAttachment, ModelConfig, ReasoningEffort, ToolCall, ToolDef,
+};
+use nacho_kernel::BoxFuture;
+use serde_json::{Value, json};
+
+use crate::quota::BalanceState;
+use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
+use crate::vendor::codex::{
+    CODEX_CLIENT_ID, CODEX_ORIGINATOR, CODEX_RESPONSES_URL, CODEX_ROUTING_HINT_HEADER,
+    CODEX_STREAM_TRUNCATED_CODE, CODEX_USAGE_URL, CODEX_ZSTD_MAGIC, CodexAdapter, CodexConfig,
+    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexMetadataUpdate, CodexTransport,
+    ZstdEncoder, base64url_encode, build_codex_request_body, classify_codex_http_error,
+    classify_codex_vendor_error, compute_pkce_s256_challenge, merge_codex_metadata,
+    parse_codex_sse_response, parse_codex_usage_json, parse_jwt_claims,
+};
+use crate::vendor::{
+    ErrorClassification, ExchangeOAuthReq, StartOAuthReq, VendorAdapter, VendorError,
+};
+
+struct MockTransport {
+    requests: Mutex<Vec<CodexHttpRequest>>,
+    responses: Mutex<VecDeque<Result<CodexHttpResponse, VendorError>>>,
+}
+
+impl MockTransport {
+    fn with_responses(items: Vec<Result<CodexHttpResponse, VendorError>>) -> Arc<Self> {
+        Arc::new(Self {
+            requests: Mutex::new(Vec::new()),
+            responses: Mutex::new(items.into_iter().collect()),
+        })
+    }
+
+    fn take_requests(&self) -> Vec<CodexHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl CodexTransport for MockTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        self.requests.lock().unwrap().push(req);
+        let next = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| Err(VendorError::Other("unexpected extra request".to_owned())));
+        Box::pin(async move { next })
+    }
+}
+
+struct FakeZstdEncoder;
+
+impl ZstdEncoder for FakeZstdEncoder {
+    fn compress(&self, _input: &[u8]) -> Result<Vec<u8>, String> {
+        let mut out = CODEX_ZSTD_MAGIC.to_vec();
+        out.extend_from_slice(b"compressed");
+        Ok(out)
+    }
+}
+
+fn make_account(meta_json: &str) -> AccountRecord {
+    AccountRecord {
+        id: "acc-codex-1".to_owned(),
+        vendor: Vendor::Codex,
+        label: "codex@example.com".to_owned(),
+        identity: "codex@example.com".to_owned(),
+        state: AccountState::Active,
+        registration_epoch: 1,
+        grant: TokenGrant {
+            access_token: SecretString::new("secret-access-token-xyz"),
+            refresh_token: SecretString::new("secret-refresh-token-abc"),
+            expires_at: 2_000_000_000,
+        },
+        vendor_meta_json: meta_json.to_owned(),
+        quarantine_reason: None,
+        updated_at: 1_700_000_000,
+    }
+}
+
+fn make_jwt(payload: &Value) -> String {
+    let header = base64url_encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let body = base64url_encode(&serde_json::to_vec(payload).unwrap());
+    format!("{header}.{body}.signature")
+}
+
+fn sample_req() -> CompleteReq {
+    CompleteReq {
+        config: ModelConfig {
+            provider: "service.dyna_model_pool".to_owned(),
+            model: "gpt-5.4-codex".to_owned(),
+            base_url: None,
+            api_key: None,
+            max_tokens: Some(4096),
+            reasoning_effort: Some(ReasoningEffort::High),
+        },
+        messages: vec![
+            ChatMessage {
+                role: "system".to_owned(),
+                content: "Be concise.".to_owned(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: "user".to_owned(),
+                content: "Inspect image".to_owned(),
+                images: vec![ImageAttachment {
+                    id: "img1".to_owned(),
+                    name: "shot.png".to_owned(),
+                    mime_type: "image/png".to_owned(),
+                    size_bytes: 4,
+                    data_base64: "AAAA".to_owned(),
+                }],
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: "assistant".to_owned(),
+                content: "Calling tool".to_owned(),
+                images: Vec::new(),
+                tool_calls: vec![ToolCall {
+                    id: "call_1".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: r#"{"path":"a.rs"}"#.to_owned(),
+                }],
+                tool_call_id: None,
+            },
+            ChatMessage {
+                role: "tool".to_owned(),
+                content: "fn main() {}".to_owned(),
+                images: Vec::new(),
+                tool_calls: Vec::new(),
+                tool_call_id: Some("call_1".to_owned()),
+            },
+        ],
+        tools: vec![ToolDef {
+            name: "read_file".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
+        }],
+        stream_session_id: Some("sess-42".to_owned()),
+    }
+}
+
+#[test]
+fn request_body_enforces_codex_wire_contract() {
+    let body = build_codex_request_body(&sample_req());
+    assert_eq!(body["model"], "gpt-5.4-codex");
+    assert_eq!(body["stream"], true);
+    assert_eq!(body["store"], false);
+    assert_eq!(body["instructions"], "Be concise.");
+    assert_eq!(body["prompt_cache_key"], "sess-42");
+    assert_eq!(body["parallel_tool_calls"], true);
+    assert_eq!(body["reasoning"]["effort"], "high");
+    assert!(body.get("max_output_tokens").is_none());
+}
+
+#[test]
+fn request_body_encodes_input_items_and_tools() {
+    let body = build_codex_request_body(&sample_req());
+    let input = body["input"].as_array().unwrap();
+    assert_eq!(input.len(), 4);
+    assert_eq!(input[0]["role"], "user");
+    assert_eq!(input[0]["content"][0]["type"], "input_text");
+    assert_eq!(input[0]["content"][1]["type"], "input_image");
+    assert_eq!(
+        input[0]["content"][1]["image_url"],
+        "data:image/png;base64,AAAA"
+    );
+    assert_eq!(input[1]["role"], "assistant");
+    assert_eq!(input[2]["type"], "function_call");
+    assert_eq!(input[2]["call_id"], "call_1");
+    assert_eq!(input[3]["type"], "function_call_output");
+    assert_eq!(input[3]["call_id"], "call_1");
+
+    let tools = body["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["type"], "function");
+    assert_eq!(tools[0]["name"], "read_file");
+}
+
+#[test]
+fn request_body_omits_parallel_tool_calls_without_tools() {
+    let mut req = sample_req();
+    req.tools.clear();
+    req.config.reasoning_effort = Some(ReasoningEffort::Off);
+    let body = build_codex_request_body(&req);
+    assert!(body.get("tools").is_none());
+    assert!(body.get("parallel_tool_calls").is_none());
+    assert!(body.get("reasoning").is_none());
+}
+
+#[tokio::test]
+async fn complete_sets_required_headers_and_redacts_debug() {
+    let sse = concat!(
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Hello \"}\n\n",
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"world\"}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello world\"}]}],\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\n\n"
+    );
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: sse.as_bytes().to_vec(),
+    })]);
+    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_999"}"#);
+
+    let res = adapter.complete(&account, sample_req()).await.unwrap();
+    assert_eq!(res.content, "Hello world");
+    assert_eq!(res.finish_reason, "stop");
+    let usage = res.usage.unwrap();
+    assert_eq!(usage.prompt_tokens, 12);
+    assert_eq!(usage.completion_tokens, 5);
+
+    let reqs = transport.take_requests();
+    assert_eq!(reqs.len(), 1);
+    let sent = &reqs[0];
+    assert_eq!(sent.method, CodexHttpMethod::Post);
+    assert_eq!(sent.url, CODEX_RESPONSES_URL);
+    assert_eq!(sent.header("Chatgpt-Account-Id"), Some("acct_999"));
+    assert_eq!(sent.header("Originator"), Some(CODEX_ORIGINATOR));
+    assert_eq!(sent.header("Session-Id"), Some("sess-42"));
+    assert_eq!(
+        sent.header(CODEX_ROUTING_HINT_HEADER),
+        Some("model=gpt-5.4-codex")
+    );
+    assert_eq!(sent.header("Accept"), Some("text/event-stream"));
+    assert!(sent.header("Content-Encoding").is_none());
+    let debug_str = format!("{sent:?}");
+    assert!(!debug_str.contains("secret-access-token-xyz"));
+    assert!(debug_str.contains("[REDACTED]"));
+}
+
+#[tokio::test]
+async fn complete_compresses_with_zstd_and_falls_back_to_plain_on_415() {
+    let sse = "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"ok\"}]}]}}\n\n";
+    let transport = MockTransport::with_responses(vec![
+        Ok(CodexHttpResponse {
+            status: 415,
+            headers: Vec::new(),
+            body: br#"{"error":{"message":"unsupported encoding"}}"#.to_vec(),
+        }),
+        Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: sse.as_bytes().to_vec(),
+        }),
+    ]);
+    let cfg = CodexConfig {
+        compression_min_bytes: 16,
+        ..CodexConfig::default()
+    };
+    let adapter = CodexAdapter::with_config(Arc::clone(&transport) as Arc<dyn CodexTransport>, cfg)
+        .with_compressor(Arc::new(FakeZstdEncoder));
+    let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+
+    let res = adapter.complete(&account, sample_req()).await.unwrap();
+    assert_eq!(res.content, "ok");
+
+    let reqs = transport.take_requests();
+    assert_eq!(reqs.len(), 2);
+    assert_eq!(reqs[0].header("Content-Encoding"), Some("zstd"));
+    assert!(reqs[0].body.starts_with(&CODEX_ZSTD_MAGIC));
+    assert!(reqs[1].header("Content-Encoding").is_none());
+    let plain: Value = serde_json::from_slice(&reqs[1].body).unwrap();
+    assert_eq!(plain["stream"], true);
+}
+
+#[test]
+fn sse_parser_handles_tool_calls_and_output_item_done_reconstruction() {
+    let sse = concat!(
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_abc\",\"name\":\"search\",\"arguments\":\"\"}}\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"delta\":\"{\\\"q\\\":\\\"ru\"}\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"output_index\":0,\"item_id\":\"fc_1\",\"delta\":\"st\\\"}\"}\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_abc\",\"name\":\"search\",\"arguments\":\"{\\\"q\\\":\\\"rust\\\"}\"}}\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":40,\"output_tokens\":9}}}\n"
+    );
+    let account = make_account("{}");
+    let res = parse_codex_sse_response(sse.as_bytes(), &account, 1_700_000_000).unwrap();
+    assert_eq!(res.finish_reason, "tool_calls");
+    assert_eq!(res.tool_calls.len(), 1);
+    assert_eq!(res.tool_calls[0].id, "call_abc");
+    assert_eq!(res.tool_calls[0].name, "search");
+    assert_eq!(res.tool_calls[0].arguments, r#"{"q":"rust"}"#);
+    assert_eq!(res.usage.unwrap().completion_tokens, 9);
+}
+
+#[test]
+fn sse_parser_classifies_truncated_and_malformed_frames_as_502_fatal() {
+    let account = make_account("{}");
+    let truncated = b"data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n";
+    let err = parse_codex_sse_response(truncated, &account, 1_700_000_000).unwrap_err();
+    match &err {
+        VendorError::HttpStatus { status, code, .. } => {
+            assert_eq!(*status, 502);
+            assert_eq!(code, CODEX_STREAM_TRUNCATED_CODE);
+        }
+        other => panic!("expected 502 HttpStatus, got {other:?}"),
+    }
+    assert_eq!(classify_codex_vendor_error(&err), ErrorClassification::Fatal);
+
+    let malformed = b"data: {not-json\n";
+    let err2 = parse_codex_sse_response(malformed, &account, 1_700_000_000).unwrap_err();
+    assert_eq!(classify_codex_vendor_error(&err2), ErrorClassification::Fatal);
+
+    let empty_incomplete = b"data: {\"type\":\"response.incomplete\",\"response\":{\"output\":[]}}\n";
+    let err3 = parse_codex_sse_response(empty_incomplete, &account, 1_700_000_000).unwrap_err();
+    assert_eq!(classify_codex_vendor_error(&err3), ErrorClassification::Fatal);
+}
+
+#[test]
+fn sse_parser_handles_reasoning_delta_and_nonempty_incomplete() {
+    let sse = concat!(
+        "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking...\"}\n",
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"m1\",\"delta\":\"partial answer\"}\n",
+        "data: {\"type\":\"response.incomplete\",\"response\":{\"incomplete_details\":{\"reason\":\"max_output_tokens\"},\"output\":[]}}\n"
+    );
+    let account = make_account("{}");
+    let res = parse_codex_sse_response(sse.as_bytes(), &account, 1_700_000_000).unwrap();
+    assert_eq!(res.content, "partial answer");
+    assert_eq!(res.finish_reason, "length");
+}
+
+#[test]
+fn pkce_s256_matches_rfc7636_appendix_b_vector() {
+    let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    let challenge = compute_pkce_s256_challenge(verifier);
+    assert_eq!(challenge, "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
+}
+
+#[tokio::test]
+async fn oauth_start_and_exchange_extract_jwt_claims() {
+    let id_token = make_jwt(&json!({
+        "email": "aria@example.com",
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": "acct_oauth_77",
+            "chatgpt_plan_type": "pro"
+        }
+    }));
+    let token_body = serde_json::to_vec(&json!({
+        "access_token": "new-access",
+        "refresh_token": "new-refresh",
+        "id_token": id_token,
+        "expires_in": 3600
+    }))
+    .unwrap();
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: token_body,
+    })]);
+    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
+
+    let started = adapter
+        .start_oauth(StartOAuthReq {
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            state: "st-123".to_owned(),
+        })
+        .await
+        .unwrap();
+    assert!(started.auth_url.contains(CODEX_CLIENT_ID));
+    assert!(started.auth_url.contains("code_challenge_method=S256"));
+    assert!(started.auth_url.contains("state=st-123"));
+    assert!(!started.pkce_verifier.is_empty());
+
+    let exchanged = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("auth-code-1"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: started.pkce_verifier,
+        })
+        .await
+        .unwrap();
+    assert_eq!(exchanged.identity, "aria@example.com");
+    assert_eq!(exchanged.grant.access_token.expose(), "new-access");
+    let meta: Value = serde_json::from_str(&exchanged.vendor_meta_json).unwrap();
+    assert_eq!(meta["chatgpt_account_id"], "acct_oauth_77");
+    assert_eq!(meta["plan_type"], "pro");
+
+    let reqs = transport.take_requests();
+    assert_eq!(reqs.len(), 1);
+    assert!(!reqs[0].allow_redirects);
+}
+
+#[tokio::test]
+async fn refresh_preserves_metadata_when_id_token_omitted() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 200,
+        headers: Vec::new(),
+        body: serde_json::to_vec(&json!({
+            "access_token": "rotated-access",
+            "refresh_token": "rotated-refresh",
+            "expires_in": 7200
+        }))
+        .unwrap(),
+    })]);
+    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
+    let account = make_account(
+        r#"{"chatgpt_account_id":"acct_keep","email":"keep@example.com","custom_flag":"yes"}"#,
+    );
+
+    let outcome = adapter.refresh(&account).await.unwrap();
+    assert_eq!(outcome.grant.access_token.expose(), "rotated-access");
+    assert_eq!(outcome.grant.refresh_token.expose(), "rotated-refresh");
+    let meta: Value = serde_json::from_str(outcome.vendor_meta_json.as_deref().unwrap()).unwrap();
+    assert_eq!(meta["chatgpt_account_id"], "acct_keep");
+    assert_eq!(meta["account_id"], "acct_keep");
+    assert_eq!(meta["email"], "keep@example.com");
+    assert_eq!(meta["custom_flag"], "yes");
+    assert!(meta.get("access_token").is_none());
+    assert!(meta.get("refresh_token").is_none());
+}
+
+#[test]
+fn metadata_only_merge_preserves_chatgpt_account_id_and_strips_tokens() {
+    let existing = r#"{"account_id":"acct_disk","access_token":"leak","refresh_token":"leak2","note":"ok"}"#;
+    let merged = merge_codex_metadata(
+        existing,
+        &CodexMetadataUpdate {
+            chatgpt_account_id: None,
+            email: Some("new@example.com".to_owned()),
+            plan_type: Some("team".to_owned()),
+            id_token: None,
+        },
+    );
+    let parsed: Value = serde_json::from_str(&merged).unwrap();
+    assert_eq!(parsed["chatgpt_account_id"], "acct_disk");
+    assert_eq!(parsed["account_id"], "acct_disk");
+    assert_eq!(parsed["email"], "new@example.com");
+    assert_eq!(parsed["plan_type"], "team");
+    assert_eq!(parsed["note"], "ok");
+    assert!(parsed.get("access_token").is_none());
+    assert!(parsed.get("refresh_token").is_none());
+}
+
+#[test]
+fn usage_parser_extracts_primary_secondary_and_additional_limits() {
+    let now = 1_800_000_000_i64;
+    let body = json!({
+        "rate_limit": {
+            "primary_window": {
+                "used_percent": 42.5,
+                "limit_window_seconds": 18000,
+                "reset_at": now + 3600
+            },
+            "secondary_window": {
+                "used_percent": "80",
+                "limit_window_seconds": 604800,
+                "reset_after_seconds": 86400
+            }
+        },
+        "additional_rate_limits": [
+            {
+                "limit_name": "gpt-5.4-codex",
+                "rate_limit": {
+                    "primary_window": {
+                        "used_percent": 15,
+                        "limit_window_seconds": 18000,
+                        "reset_at": "2027-01-15T10:00:00Z"
+                    }
+                }
+            }
+        ]
+    });
+    let reading = parse_codex_usage_json(&body, now);
+    assert_eq!(reading.balance, BalanceState::Subscription);
+    assert_eq!(reading.windows.len(), 3);
+    assert_eq!(reading.windows[0].model, None);
+    assert_eq!(reading.windows[0].window_secs, 18000);
+    assert_eq!(reading.windows[0].reset_at, Some(now + 3600));
+    assert_eq!(reading.windows[1].used_percent, 80.0);
+    assert_eq!(reading.windows[1].reset_at, Some(now + 86400));
+    assert_eq!(reading.windows[2].model.as_deref(), Some("gpt-5.4-codex"));
+    assert_eq!(reading.windows[2].reset_at, Some(1_800_007_200));
+}
+
+#[tokio::test]
+async fn fetch_usage_disables_redirects_and_sends_required_headers() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 302,
+        headers: vec![("Location".to_owned(), "https://evil.example/steal".to_owned())],
+        body: Vec::new(),
+    })]);
+    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_usage"}"#);
+    let err = adapter.fetch_usage(&account).await.unwrap_err();
+    match err {
+        VendorError::HttpStatus { status, code, .. } => {
+            assert_eq!(status, 302);
+            assert_eq!(code, "redirect_disallowed");
+        }
+        other => panic!("expected redirect error, got {other:?}"),
+    }
+    let reqs = transport.take_requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0].url, CODEX_USAGE_URL);
+    assert!(!reqs[0].allow_redirects);
+    assert_eq!(reqs[0].header("Chatgpt-Account-Id"), Some("acct_usage"));
+}
+
+#[test]
+fn error_classification_distinguishes_quota_capacity_auth_and_redacts_secrets() {
+    let account = make_account("{}");
+    let now = 1_700_000_000_i64;
+
+    let quota_body = serde_json::to_vec(&json!({
+        "error": {
+            "type": "usage_limit_reached",
+            "message": "limit hit for secret-access-token-xyz",
+            "resets_at": now + 600
+        }
+    }))
+    .unwrap();
+    let quota_err = classify_codex_http_error(429, &[], &quota_body, &account, now);
+    assert!(!quota_err.to_string().contains("secret-access-token-xyz"));
+    assert_eq!(
+        classify_codex_vendor_error(&quota_err),
+        ErrorClassification::QuotaRefusal {
+            retry_after: Some(Duration::from_secs(600)),
+            model_scoped: false,
+        }
+    );
+
+    let cap_body = br#"{"error":{"code":"turn_rate_limit_exceeded","message":"at capacity"}}"#;
+    let cap_err = classify_codex_http_error(
+        429,
+        &[("Retry-After".to_owned(), "25".to_owned())],
+        cap_body,
+        &account,
+        now,
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&cap_err),
+        ErrorClassification::Cooldown {
+            duration: Duration::from_secs(25),
+            model_scoped: true,
+        }
+    );
+
+    let auth_err = classify_codex_http_error(401, &[], b"unauthorized", &account, now);
+    assert_eq!(
+        classify_codex_vendor_error(&auth_err),
+        ErrorClassification::Unauthorized
+    );
+
+    let transient_err = classify_codex_http_error(503, &[], b"overloaded", &account, now);
+    assert_eq!(
+        classify_codex_vendor_error(&transient_err),
+        ErrorClassification::Transient
+    );
+}
+
+#[tokio::test]
+async fn refresh_invalid_grant_quarantines_and_redacts_refresh_token() {
+    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
+        status: 400,
+        headers: Vec::new(),
+        body: br#"{"error":"invalid_grant","error_description":"refresh_token_reused: secret-refresh-token-abc"}"#.to_vec(),
+    })]);
+    let adapter = CodexAdapter::new(transport);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+    let err = adapter.refresh(&account).await.unwrap_err();
+    assert!(!err.to_string().contains("secret-refresh-token-abc"));
+    assert!(matches!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Quarantine { permanent: true, .. }
+    ));
+}
+
+#[test]
+fn jwt_parser_defaults_plan_type_when_missing() {
+    let token = make_jwt(&json!({
+        "email": "user@example.com",
+        "https://api.openai.com/auth": {
+            "chatgpt_account_id": "acct_min"
+        }
+    }));
+    let claims = parse_jwt_claims(&token).unwrap();
+    assert_eq!(claims.email, "user@example.com");
+    assert_eq!(claims.chatgpt_account_id, "acct_min");
+    assert_eq!(claims.plan_type, "free");
+}
+
+#[tokio::test]
+async fn oauth_string_invalid_grant_without_description_triggers_quarantine() {
+    let transport = MockTransport::with_responses(vec![
+        Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"invalid_grant"}"#.to_vec(),
+        }),
+        Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"invalid_grant"}"#.to_vec(),
+        }),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+
+    let refresh_err = adapter.refresh(&account).await.unwrap_err();
+    assert!(matches!(
+        refresh_err,
+        VendorError::InvalidGrant { permanent: true, .. }
+    ));
+    assert!(matches!(
+        classify_codex_vendor_error(&refresh_err),
+        ErrorClassification::Quarantine { permanent: true, .. }
+    ));
+
+    let exchange_err = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("code-1"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("verifier-1"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        exchange_err,
+        VendorError::InvalidGrant { permanent: true, .. }
+    ));
+}
+
+#[tokio::test]
+async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
+    let valid_jwt = make_jwt(&json!({
+        "email": "ok@example.com",
+        "https://api.openai.com/auth": { "chatgpt_account_id": "acct_ok" }
+    }));
+    let empty_id_jwt = make_jwt(&json!({}));
+    let transport = MockTransport::with_responses(vec![
+        Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json!({
+                "access_token": "acc-1",
+                "refresh_token": "   ",
+                "id_token": valid_jwt,
+                "expires_in": 3600
+            }))
+            .unwrap(),
+        }),
+        Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json!({
+                "access_token": "acc-2",
+                "refresh_token": "ref-2",
+                "id_token": empty_id_jwt,
+                "expires_in": 3600
+            }))
+            .unwrap(),
+        }),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+
+    let err1 = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("c1"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("v1"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, VendorError::Other(ref m) if m.contains("refresh_token")));
+
+    let err2 = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("c2"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("v2"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, VendorError::Other(ref m) if m.contains("identity")));
+}
+
+#[test]
+fn debug_impls_redact_id_token_and_omit_response_body() {
+    let meta = CodexMetadataUpdate {
+        chatgpt_account_id: Some("acct_1".to_owned()),
+        email: Some("a@example.com".to_owned()),
+        plan_type: Some("pro".to_owned()),
+        id_token: Some("eyJ-secret-jwt-token".to_owned()),
+    };
+    let meta_dbg = format!("{meta:?}");
+    assert!(!meta_dbg.contains("eyJ-secret-jwt-token"));
+    assert!(meta_dbg.contains("[REDACTED]"));
+
+    let resp = CodexHttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+        body: b"super-secret-token-in-body".to_vec(),
+    };
+    let resp_dbg = format!("{resp:?}");
+    assert!(!resp_dbg.contains("super-secret-token-in-body"));
+    assert!(resp_dbg.contains("body_len: 26"));
+}
