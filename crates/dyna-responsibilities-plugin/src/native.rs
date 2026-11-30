@@ -126,9 +126,8 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
         })
     }
 
-    fn invoke_service_from<'a>(
+    fn invoke_service<'a>(
         &'a self,
-        _caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
