@@ -75,10 +75,6 @@ impl FakeHost {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(("ui_action".to_owned(), input.clone()));
-                let session = input["payload"]["session_id"].as_str();
-                if input["action_id"] == "select_session" && session == Some("refused") {
-                    return Ok(json!({ "ok": false, "message": "no such session" }));
-                }
                 Ok(json!({ "ok": true }))
             }
             (crate::shell::UI_SHELL, m) => {

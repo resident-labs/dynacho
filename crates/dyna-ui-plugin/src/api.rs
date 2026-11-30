@@ -8,7 +8,7 @@ use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
 use crate::rail;
 use crate::rooms;
-use crate::shell::{self, SLOT_HOME, SLOT_LEFT_RAIL, VIEW_HOME, VIEW_ROOMS};
+use crate::shell::{self, SLOT_HOME, SLOT_LEFT_RAIL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION};
 use crate::store;
 
 #[derive(Debug, serde::Deserialize)]
@@ -112,7 +112,7 @@ async fn handle_select_session<H: Host + ?Sized>(
         sel.active_session_id = Some(session_id.clone());
     })
     .await?;
-    store::open_in_conversation(host, &session_id).await?;
+    shell::set_view(host, VIEW_SESSION).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,

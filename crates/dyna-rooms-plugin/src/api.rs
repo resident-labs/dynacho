@@ -120,12 +120,13 @@ pub(crate) struct OwnerPostReq {
 pub(crate) async fn owner_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
+    surface: Surface,
     req: OwnerPostReq,
 ) -> Result<ops::PostRes, HostError> {
     let post_input = PostInput {
         room_id: req.room_id,
         from: Principal::Owner,
-        surface: Surface::Feed,
+        surface,
         req: PostReq {
             text: req.text,
             mentions: req.mentions,
@@ -144,7 +145,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
-        "owner_post" => encode(&owner_post(state, host, decode(input)?).await?),
+        "owner_post" => encode(&owner_post(state, host, Surface::Feed, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
             encode(&ops::start_session(state, host, Principal::Owner, req).await?)

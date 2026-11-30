@@ -1,11 +1,11 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::UiSelection;
-use crate::shell::{self, UI_SHELL};
+use crate::shell::UI_SHELL;
 
 pub(crate) const NS_UI: &str = "dyna_ui_state";
 pub(crate) const SELECTION_KEY: &str = "selection";
@@ -79,19 +79,4 @@ pub(crate) struct StudioView {
 
 pub(crate) async fn studio_view<H: Host + ?Sized>(host: &H) -> Result<StudioView, HostError> {
     decode(host.call(UI_SHELL, "get_state", Value::Null).await?)
-}
-
-pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<(), HostError> {
-    let res = shell::action(host, "select_session", json!({ "session_id": session_id })).await?;
-    if res.ok {
-        Ok(())
-    } else {
-        Err(HostError::new(
-            "select_session",
-            res.message.unwrap_or_default(),
-        ))
-    }
 }

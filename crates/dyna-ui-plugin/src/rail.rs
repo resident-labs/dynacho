@@ -9,7 +9,7 @@ use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::rooms::{self, RoomView};
 use crate::shell::{
-    self, RAIL_PROVIDER_ID, SHELL_ID, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SETTINGS,
+    self, RAIL_PROVIDER_ID, SHELL_ID, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION, VIEW_SETTINGS,
 };
 use crate::store;
 
@@ -47,7 +47,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         ),
     ];
     children.extend(rooms.iter().map(|room| {
-        let active = studio.active_view == VIEW_ROOMS
+        let active = (studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION)
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
