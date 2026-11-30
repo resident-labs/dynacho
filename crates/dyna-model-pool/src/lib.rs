@@ -1,4 +1,5 @@
 mod home_card;
+mod signin;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
@@ -13,10 +14,12 @@ mod oauth_tests;
 mod quota_status_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod signin_tests;
 
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
@@ -100,6 +103,7 @@ pub struct DynaModelPoolPlugin {
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
     usage: UsageFetcher,
+    signin: Mutex<signin::SignInView>,
 }
 
 impl DynaModelPoolPlugin {
@@ -140,6 +144,7 @@ impl DynaModelPoolPlugin {
             oauth,
             usage,
             vendors: RwLock::new(vendors),
+            signin: Mutex::new(signin::SignInView::default()),
         }
     }
 
