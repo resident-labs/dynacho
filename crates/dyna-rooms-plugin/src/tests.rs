@@ -22,8 +22,11 @@ use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
     SetSessionPausedRes, StartSessionRes, SteerSessionRes,
 };
+use crate::pre_model;
 use crate::store;
 use crate::wake;
+
+mod pre_model_tests;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 
@@ -511,7 +514,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     .await
     .unwrap();
 
-    let updated = wake::on_pre_model_bridge(
+    let updated = pre_model::on_pre_model_bridge(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new()),
@@ -525,7 +528,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     let rt_after = store::get_sess(&host, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
 
-    let unchanged = wake::on_pre_model_local(
+    let unchanged = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 2, Vec::new()),
@@ -843,9 +846,7 @@ fn pre_model_payload(
         step,
         phase: PreModelPhase::BeforeStep,
         head_system_prompt: None,
-        base_system_prompt: None,
         append,
-        kv_ops: Vec::new(),
     }
 }
 
@@ -862,7 +863,7 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
         visible: false,
     };
 
-    let first = wake::on_pre_model_bridge(
+    let first = pre_model::on_pre_model_bridge(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 1, vec![prior.clone()]),
@@ -872,7 +873,7 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     assert_eq!(first.append.len(), 1);
     assert!(!first.append[0].content.contains("from earlier interceptor"));
 
-    let unchanged = wake::on_pre_model_bridge(
+    let unchanged = pre_model::on_pre_model_bridge(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 2, vec![prior.clone()]),
@@ -881,7 +882,7 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     .unwrap();
     assert!(unchanged.append.is_empty());
 
-    let unknown = wake::on_pre_model_bridge(
+    let unknown = pre_model::on_pre_model_bridge(
         &state,
         &host,
         pre_model_payload("ses_unknown".to_owned(), 1, 1, vec![prior]),
@@ -889,36 +890,6 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     .await
     .unwrap();
     assert!(unknown.append.is_empty());
-}
-
-#[tokio::test]
-async fn local_pre_model_defers_state_to_kv_ops_and_skips_before_finish() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let before = store::get_sess(&host, &worker.session.id).await.unwrap();
-
-    let mut finish = pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new());
-    finish.phase = PreModelPhase::BeforeFinish;
-    let skipped = wake::on_pre_model_local(&state, &host, finish).await.unwrap();
-    assert!(skipped.append.is_empty());
-    assert!(skipped.kv_ops.is_empty());
-
-    let first = wake::on_pre_model_local(
-        &state,
-        &host,
-        pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new()),
-    )
-    .await
-    .unwrap();
-    assert_eq!(first.append.len(), 1);
-    assert!(!first.append[0].visible);
-    assert_eq!(first.kv_ops.len(), 1);
-    let after = store::get_sess(&host, &worker.session.id).await.unwrap();
-    assert_eq!(after.version, before.version);
-    assert!(after.value.last_context.is_empty());
 }
 
 #[tokio::test]
@@ -1069,7 +1040,7 @@ async fn parent_only_messaging_and_isolated_context_behavior() {
     .unwrap();
     host.add_resp_hold(&worker.session.id, "child", "h1", "sub");
 
-    let pre = wake::on_pre_model_local(
+    let pre = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 0, Vec::new()),

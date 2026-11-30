@@ -12,10 +12,10 @@ use crate::models::RoomsConfig;
 use crate::ops::{
     self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
+use crate::pre_model;
 use crate::store;
 use crate::tools::{self, ToolTarget};
 use crate::ui;
-use crate::wake;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
@@ -306,7 +306,7 @@ async fn dispatch_link<H: Host + ?Sized>(
         "link_pre_model" => {
             let mut payload: PreModelPayload = decode(env.payload)?;
             payload.session_id = env.session_id;
-            encode(&wake::on_pre_model_bridge(state, host, payload).await?)
+            encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
