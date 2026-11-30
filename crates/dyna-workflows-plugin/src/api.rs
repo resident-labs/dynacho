@@ -446,7 +446,10 @@ async fn register_started_run(
         return Err(err);
     }
     for step in copied_steps {
-        store::put_step(host, &run.id, &step).await?;
+        if let Err(err) = store::put_step(host, &run.id, &step).await {
+            fail_started_run(host, &run, &session_id, &err).await;
+            return Err(err);
+        }
     }
     integrations::hold_workflow(host, starter, &run.id, &run.name).await;
     Ok(run)
