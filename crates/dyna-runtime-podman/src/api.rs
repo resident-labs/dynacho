@@ -1,5 +1,5 @@
 use nacho_contracts::agent::{ResumeReq, RunTurnReq, TurnRes};
-use nacho_contracts::compute_hosts::{
+use dyna_compute_hosts_contracts::{
     HostReservation, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
 };
 use nacho_contracts::runtime::{
@@ -544,7 +544,7 @@ async fn reserve_host<H: Host>(
         .or_else(|| config.host_id.clone());
     call_json(
         host,
-        services::COMPUTE_HOSTS,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
         "reserve",
         &ReserveHostReq {
             reservation_id: format!("podman:{session_id}"),
@@ -561,7 +561,7 @@ async fn reserve_host<H: Host>(
 async fn renew_reservation<H: Host>(host: &H, reservation_id: &str) {
     let _ = call_void(
         host,
-        services::COMPUTE_HOSTS,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
         "renew",
         &RenewHostReq {
             reservation_id: reservation_id.to_owned(),
@@ -764,7 +764,7 @@ async fn resolve_ssh_target<H: Host>(host: &H, host_id: &str) -> Result<Option<S
 async fn release_reservation<H: Host>(host: &H, reservation_id: &str) {
     let _ = call_void(
         host,
-        services::COMPUTE_HOSTS,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
         "release",
         &ReleaseHostReq {
             reservation_id: reservation_id.to_owned(),

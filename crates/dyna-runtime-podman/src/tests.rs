@@ -5,7 +5,7 @@ use std::future::Future;
 use std::sync::Mutex;
 
 use nacho_contracts::agent::TurnRes;
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes, HostReservation, ReserveHostReq};
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes, HostReservation, ReserveHostReq};
 use nacho_contracts::http::{HttpRequest, HttpResponse, HttpStreamReq};
 use nacho_contracts::projects::{
     GitChangedFile, GitDiffRes, GitStatusRes, ListProjectsRes, LocalFileEntry, LocalFsListRes,
@@ -62,10 +62,10 @@ impl FakeHost {
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
-            (services::COMPUTE_HOSTS, "reserve") => self.reserve(input),
-            (services::COMPUTE_HOSTS, "renew") => self.renew(input),
-            (services::COMPUTE_HOSTS, "release") => self.release(input),
-            (services::COMPUTE_HOSTS, "exec") => self.compute_exec(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "reserve") => self.reserve(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew") => self.renew(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "release") => self.release(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => self.compute_exec(input),
             ("service.compute_host.ssh", "get_target") => self.get_target(input),
             (services::SHELL_LOCAL, "run") => self.shell_run(input),
             (services::HTTP, "request") => self.http_request(input),
@@ -1021,7 +1021,7 @@ fn native_manifest_matches_contract() {
             services::STORAGE.to_owned(),
             services::RUNTIMES.to_owned(),
             services::HTTP.to_owned(),
-            services::COMPUTE_HOSTS.to_owned(),
+            dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
             services::SHELL_LOCAL.to_owned(),
         ]
     );
@@ -1146,10 +1146,10 @@ impl Host for SweepHost {
                 "stderr": "",
                 "exit_code": 0
             })),
-            (services::COMPUTE_HOSTS, "list") => Ok(json!({
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list") => Ok(json!({
                 "hosts": [{
                     "id": "arch",
-                    "plugin_id": "nacho.compute-host-ssh",
+                    "plugin_id": "dyna.compute-host-ssh",
                     "service": "service.compute_host.ssh",
                     "label": "arch",
                     "cpu_milli_total": 8000,
@@ -1157,7 +1157,7 @@ impl Host for SweepHost {
                     "reachable": true
                 }]
             })),
-            (services::COMPUTE_HOSTS, "exec") => {
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => {
                 let host_id = input["host_id"].as_str().unwrap_or_default().to_owned();
                 let argv: Vec<String> = serde_json::from_value(input["argv"].clone()).unwrap();
                 let is_ps = argv.get(1).map(String::as_str) == Some("ps");

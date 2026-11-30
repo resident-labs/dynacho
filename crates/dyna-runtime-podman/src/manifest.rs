@@ -9,7 +9,7 @@ pub(crate) const REQUIRES: [&str; 5] = [
     services::STORAGE,
     services::RUNTIMES,
     services::HTTP,
-    services::COMPUTE_HOSTS,
+    dyna_compute_hosts_contracts::COMPUTE_HOSTS,
     services::SHELL_LOCAL,
 ];
 pub(crate) const NAMESPACE: &str = "runtime_podman";

@@ -17,8 +17,8 @@ use crate::config::{
 use crate::http::{ServeError, build_router, serve_with_shutdown};
 
 const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
-    "nacho.compute-hosts",
-    "nacho.compute-host-ssh",
+    "dyna.compute-hosts",
+    "dyna.compute-host-ssh",
     "dyna.model-pool",
     "dyna.responsibilities",
     "dyna.link",

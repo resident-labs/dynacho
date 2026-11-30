@@ -5,7 +5,7 @@ use dyna_ci_core::{
     BoxFuture, CiError, CiRepo, CiStore, GIB, HostHealth, HostInfo, HostState, LifecycleBox,
     PoolNode, ServiceRecord, disk_floor,
 };
-use nacho_contracts::compute_hosts::ListComputeHostsRes;
+use dyna_compute_hosts_contracts::ListComputeHostsRes;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
 use serde::{Deserialize, Serialize};
@@ -147,7 +147,7 @@ impl CiStore for PluginCiStore {
                 .await
                 .map_err(|e| CiError::Other(e.message))?;
             let list: ListComputeHostsRes =
-                call_json(self.host.as_ref(), services::COMPUTE_HOSTS, "list", &Value::Null)
+                call_json(self.host.as_ref(), dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list", &Value::Null)
                     .await
                     .map_err(|e| CiError::Other(e.message))?;
             let now = self.host.now_secs();

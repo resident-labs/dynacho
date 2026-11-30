@@ -5,10 +5,9 @@ use dyna_ci_core::{
     BoxFuture, BoxSizeName, CiError, EgressState, HostDriver, HostProvider, RUNNER_SLOTS, Runner,
     RunnerLayer, RunnerSpec, box_size,
 };
-use nacho_contracts::compute_hosts::{
+use dyna_compute_hosts_contracts::{
     HostExecReq, HostExecRes, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
 };
-use nacho_contracts::services;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -71,7 +70,7 @@ impl PodmanHostDriver {
             timeout_ms,
             stream_session_id: None,
         };
-        call_json(self.host.as_ref(), services::COMPUTE_HOSTS, "exec", &req)
+        call_json(self.host.as_ref(), dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req)
             .await
             .map_err(|e| CiError::Other(e.message))
     }
@@ -85,7 +84,7 @@ impl PodmanHostDriver {
             ttl_secs: Some(RESERVATION_TTL_SECS),
             workload: ReserveWorkload::Any,
         };
-        call_void(self.host.as_ref(), services::COMPUTE_HOSTS, "reserve", &req)
+        call_void(self.host.as_ref(), dyna_compute_hosts_contracts::COMPUTE_HOSTS, "reserve", &req)
             .await
             .map_err(|e| CiError::Other(e.message))
     }
@@ -94,7 +93,7 @@ impl PodmanHostDriver {
         let req = ReleaseHostReq {
             reservation_id: format!("ci-{name}"),
         };
-        let _ = call_void(self.host.as_ref(), services::COMPUTE_HOSTS, "release", &req).await;
+        let _ = call_void(self.host.as_ref(), dyna_compute_hosts_contracts::COMPUTE_HOSTS, "release", &req).await;
     }
 
     async fn renew_for(&self, name: &str) {
@@ -102,7 +101,7 @@ impl PodmanHostDriver {
             reservation_id: format!("ci-{name}"),
             ttl_secs: Some(RESERVATION_TTL_SECS),
         };
-        let _ = call_void(self.host.as_ref(), services::COMPUTE_HOSTS, "renew", &req).await;
+        let _ = call_void(self.host.as_ref(), dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew", &req).await;
     }
 }
 

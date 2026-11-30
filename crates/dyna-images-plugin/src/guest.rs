@@ -1,4 +1,3 @@
-use nacho_contracts::topics;
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
@@ -45,7 +44,7 @@ impl NachoPlugin for DynaImagesGuestPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
-        let _ = ctx.subscribe(topics::COMPUTE_HOSTS_UPDATED)?;
+        let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
         let _ = ctx.subscribe(TOPIC_RECONCILE)?;
         let host = WasmHost { ctx };
         block_on(reconcile::schedule_reconcile(&host, 0));

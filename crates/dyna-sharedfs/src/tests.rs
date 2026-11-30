@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -54,7 +54,7 @@ impl FakeHost {
             (services::STORAGE, "kv_batch") => self.kv_batch(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (services::SHELL_LOCAL, "run") => self.shell_run(input),
-            (services::COMPUTE_HOSTS, "exec") => self.remote_exec(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => self.remote_exec(input),
             ("service.compute_host.ssh", "get_target") => self.get_target(input),
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         }
@@ -347,7 +347,7 @@ fn native_manifest_matches_contract() {
         manifest.requires,
         vec![
             services::STORAGE.to_owned(),
-            services::COMPUTE_HOSTS.to_owned(),
+            dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
             services::SHELL_LOCAL.to_owned(),
         ]
     );

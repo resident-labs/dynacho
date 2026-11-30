@@ -1,6 +1,5 @@
 use std::sync::Mutex;
 
-use nacho_contracts::topics;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
@@ -75,7 +74,7 @@ impl PluginInstance for DynaImagesNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
-            let _ = ctx.subscribe(topics::COMPUTE_HOSTS_UPDATED)?;
+            let _ = ctx.subscribe(dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)?;
             let _ = ctx.subscribe(TOPIC_RECONCILE)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);

@@ -3,10 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use dyna_images_core::{
     HostBuildRecord, ImageMeta, def_key, host_build_key, lookup_base_def, resolve_image_tag,
 };
-use nacho_contracts::compute_hosts::{ComputeHost, ListComputeHostsRes};
+use dyna_compute_hosts_contracts::{ComputeHost, ListComputeHostsRes};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use nacho_contracts::topics;
 use serde_json::{Value, json};
 
 use crate::build::{self, BuildReq};
@@ -35,7 +34,7 @@ pub(crate) async fn cancel_timers<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str) -> Result<(), HostError> {
-    if topic == topics::COMPUTE_HOSTS_UPDATED {
+    if topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED {
         reconcile_all(host).await?;
     } else if topic == TOPIC_RECONCILE {
         let _ = reconcile_all(host).await;
@@ -124,7 +123,7 @@ fn ancestor_chain<'a>(
 
 async fn reachable_hosts<H: Host + ?Sized>(host: &H) -> Result<Vec<ComputeHost>, HostError> {
     let res: ListComputeHostsRes =
-        call_json(host, services::COMPUTE_HOSTS, "list", &Value::Null).await?;
+        call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list", &Value::Null).await?;
     Ok(res.hosts.into_iter().filter(|h| h.reachable).collect())
 }
 

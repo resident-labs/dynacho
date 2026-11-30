@@ -1,5 +1,5 @@
 use dyna_caller::CallerPolicy;
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 use serde::Deserialize;
@@ -510,7 +510,7 @@ async fn run_remote<H: Host>(
         timeout_ms: Some(REMOTE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    call_json(host, services::COMPUTE_HOSTS, "exec", &req).await
+    call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req).await
 }
 
 fn join_shared_path(root: &str, folder_id: &str) -> String {

@@ -16,7 +16,9 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.ops` | Approval queue, owner questions with `dyna.responsibilities` holds, `ask_owner` grants, and `execute_approved` callbacks. Dual-target `wasm32-wasip2`/native `dyna-ops-plugin`. | Implemented |
 | `dyna.subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with single coalesced `service.timer` recovery and `where` filtering. Dual-target `wasm32-wasip2`/native `dyna-subscriptions-plugin`. | Implemented |
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | Implemented |
-| `dyna.runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, dual-target `wasm32-wasip2`/native (`crates/dyna-runtime-podman`); lives here while [OlaHulleberg/nacho#13](https://github.com/OlaHulleberg/nacho/pull/13) is a draft proposal upstream. | Implemented |
+| `dyna.compute-hosts` | Registry of the machines threads can run on, with atomic capacity reservations and TTL leases over `service.storage` (`service.compute_hosts`). Dual-target `wasm32-wasip2`/native `dyna-compute-hosts`, with shared types in `dyna-compute-hosts-contracts`. | Implemented |
+| `dyna.compute-host-ssh` | SSH and opt-in local provider of compute hosts (`service.compute_host.ssh`), inert until a host is added. Dual-target `wasm32-wasip2`/native `dyna-compute-host-ssh`. | Implemented |
+| `dyna.runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, dual-target `wasm32-wasip2`/native (`crates/dyna-runtime-podman`). | Implemented |
 | `dyna.images` | Shared per-host container image definitions, content-addressed tagging, and CAS-leased Podman builds across compute hosts. Pure `dyna-images-core` crate and dual-target `wasm32-wasip2`/native `dyna-images-plugin`. | Implemented |
 | `dyna.ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) across compute hosts with per-host HTTPS egress proxy, scale-set helper, and per-room image layers. | Implemented |
 | `dyna.github` | GitHub PR and issue tracking, ETag/GraphQL polling within request budgets, `dyna.responsibilities` holds, and outside-wrapped notice delivery via `dyna.rooms`. Pure `dyna-github-core` crate and dual-target `wasm32-wasip2`/native `dyna-github-plugin`. | Implemented |
@@ -29,7 +31,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 These go to Nacho upstream, not here:
 
-- Remote hosts (`service.compute_hosts`, #3) and Podman boxes per thread (`runtime-podman`, #13), both draft proposals for #17.
+- Remote hosts (OlaHulleberg/nacho#3) and Podman boxes per thread (OlaHulleberg/nacho#13) are closed upstream and moved here as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`.
 - Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
 - Per-plugin caller identity for service calls (#4).
 - Prompt caching for Anthropic requests (#12).
@@ -41,7 +43,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho.compute-hosts` / `nacho.compute-host-ssh`, and all 15 merged `dyna.*` plugins (`model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 17 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `goals`, `checkins`, `agents-md`, `context`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 ```bash
 dynacho-host serve \
@@ -59,4 +61,4 @@ As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridg
 
 ## Building
 
-The plugins build against the `dynacho-lead-dyna` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main plus the open upstream PRs above.
+The plugins build against the `main` branch of [resident-labs/nacho](https://github.com/resident-labs/nacho): Nacho's main plus the open upstream PRs above.

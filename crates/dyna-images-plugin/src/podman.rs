@@ -1,8 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_images_core::{DEFAULT_BUILD_TIMEOUT_MS, FileEntry, base64_encode, build_tar};
-use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
-use nacho_contracts::services;
+use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 
 use crate::host::{Host, HostError, call_json};
 
@@ -34,7 +33,7 @@ pub(crate) async fn image_exists<H: Host + ?Sized>(
         timeout_ms: Some(IMAGE_EXISTS_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &req).await?;
+    let res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &req).await?;
     Ok(res.exit_code == 0)
 }
 
@@ -63,7 +62,7 @@ pub(crate) async fn build_image<H: Host + ?Sized>(
         timeout_ms: Some(req.timeout_ms.unwrap_or(DEFAULT_BUILD_TIMEOUT_MS)),
         stream_session_id: None,
     };
-    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &exec_req).await?;
+    let res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &exec_req).await?;
     if res.exit_code == 0 {
         return Ok(());
     }
@@ -89,7 +88,7 @@ pub(crate) async fn prune_images<H: Host + ?Sized>(
         timeout_ms: Some(PRUNE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &list_req).await?;
+    let res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &list_req).await?;
     if res.exit_code != 0 {
         return Err(HostError::new(
             "prune_failed",
@@ -131,7 +130,7 @@ async fn rmi_tag<H: Host + ?Sized>(
         timeout_ms: Some(PRUNE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let rmi_res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &rmi_req).await?;
+    let rmi_res: HostExecRes = call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec", &rmi_req).await?;
     Ok(rmi_res.exit_code == 0)
 }
 
