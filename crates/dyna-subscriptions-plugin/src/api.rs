@@ -25,7 +25,9 @@ use crate::models::{
     StateRes, SubStatus, SubscriptionRecord, SubscriptionScope, TickReq, TickRes, UpdateReq,
     UpdateRes,
 };
-use crate::store::{self, DIGEST_PREFIX, NS_DIGEST, NS_STATE, STATE_PREFIX};
+use crate::store::{
+    self, DIGEST_PREFIX, NS_DIGEST, NS_STATE, NS_SUBS, STATE_PREFIX, SUB_PREFIX,
+};
 use crate::where_filter::{matches_where, parse_clauses};
 
 const OWNER_PLUGINS: &[&str] = &["dyna.owner", "dyna.ui", ID];
@@ -125,7 +127,7 @@ async fn dispatch_method<H: Host + ?Sized>(
         "list" => encode(&handle_list(host, caller, decode(input)?).await?),
         "remove" => encode(&handle_remove(host, gate, caller, decode(input)?).await?),
         "ingest_feed" => encode(&handle_ingest_feed(host, gate, caller, decode(input)?).await?),
-        "deliver_event" => encode(&handle_deliver_event(host, decode(input)?).await?),
+        "deliver_event" => encode(&handle_deliver_event(host, gate, decode(input)?).await?),
         "tick" => {
             let req: TickReq = if input.is_null() {
                 TickReq::default()
@@ -1136,10 +1138,14 @@ pub(crate) async fn reconcile_storage<H: Host + ?Sized>(
     gate: &Gate,
 ) -> Result<(), HostError> {
     let _hold = gate.hold().await;
-    let subs = store::list_subs(host).await?;
-    let max_seq = subs
+    let sub_keys = store::list_keys(host, NS_SUBS, SUB_PREFIX).await?;
+    let live: BTreeSet<&str> = sub_keys
         .iter()
-        .filter_map(|s| s.id.strip_prefix("sub_").and_then(|n| n.parse::<u64>().ok()))
+        .filter_map(|key| key.strip_prefix(SUB_PREFIX))
+        .collect();
+    let max_seq = live
+        .iter()
+        .filter_map(|id| id.strip_prefix("sub_").and_then(|n| n.parse::<u64>().ok()))
         .max()
         .unwrap_or(0);
     let mut counter = store::get_counter(host).await?;
@@ -1147,7 +1153,6 @@ pub(crate) async fn reconcile_storage<H: Host + ?Sized>(
         counter.next_seq = max_seq;
         store::put_counter(host, &counter).await?;
     }
-    let live: BTreeSet<&str> = subs.iter().map(|s| s.id.as_str()).collect();
     for (namespace, prefix) in [(NS_STATE, STATE_PREFIX), (NS_DIGEST, DIGEST_PREFIX)] {
         for key in store::list_keys(host, namespace, prefix).await? {
             if key.strip_prefix(prefix).is_some_and(|id| !live.contains(id)) {

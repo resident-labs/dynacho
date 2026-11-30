@@ -799,6 +799,8 @@ fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records
         kv.insert(("dyna_subs_digest".to_owned(), "digest:sub_99".to_owned()), json!({}));
         kv.insert(("dyna_subs_state".to_owned(), format!("state:{sub_id}")), json!({}));
         kv.insert(("dyna_subs_records".to_owned(), "sub:sub_bad".to_owned()), json!("garbage"));
+        kv.insert(("dyna_subs_state".to_owned(), "state:sub_bad".to_owned()), json!({}));
+        kv.insert(("dyna_subs_digest".to_owned(), "digest:sub_bad".to_owned()), json!({}));
         kv.remove(&("dyna_subs_index".to_owned(), "index".to_owned()));
     }
 
@@ -809,6 +811,8 @@ fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records
         assert!(!kv.contains_key(&("dyna_subs_state".to_owned(), "state:sub_99".to_owned())));
         assert!(!kv.contains_key(&("dyna_subs_digest".to_owned(), "digest:sub_99".to_owned())));
         assert!(kv.contains_key(&("dyna_subs_state".to_owned(), format!("state:{sub_id}"))));
+        assert!(kv.contains_key(&("dyna_subs_state".to_owned(), "state:sub_bad".to_owned())));
+        assert!(kv.contains_key(&("dyna_subs_digest".to_owned(), "digest:sub_bad".to_owned())));
         assert_eq!(kv[&("dyna_subs_index".to_owned(), "index".to_owned())]["next_seq"], 1);
     }
     let listed: ListRes =
