@@ -4,6 +4,7 @@ use serde_json::Value;
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::shell;
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -52,6 +53,12 @@ impl NachoPlugin for DynaUiPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
+        block_on(shell::mount(&WasmHost { ctx }));
+        Ok(())
+    }
+
+    fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
+        block_on(shell::unmount(&WasmHost { ctx }));
         Ok(())
     }
 

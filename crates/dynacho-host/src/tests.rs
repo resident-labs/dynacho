@@ -40,6 +40,46 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.ui",
 ];
 
+const EXPECTED_NACHO_PLUGINS: &[&str] = &[
+    "nacho.host.browser-auth",
+    "nacho.host.env-local",
+    "nacho.host.exec-local-wasm",
+    "nacho.host.http-local",
+    "nacho.host.kernel-control",
+    "nacho.host.storage-sqlite",
+    "nacho.host.timer-local",
+    "nacho.host.workspace-local",
+    "nacho.session-log",
+    "nacho.llm",
+    "nacho.codemode",
+    "nacho.projects",
+    "nacho.tools.core",
+    "nacho.commands",
+    "nacho.durable-loop",
+    "nacho.ui-registry",
+    "nacho.providers",
+    "nacho.catalog.models-dev",
+    "nacho.provider.anthropic",
+    "nacho.provider.deepseek",
+    "nacho.provider.openai",
+    "nacho.provider.openrouter",
+    "nacho.provider.gemini",
+    "nacho.provider.ollama",
+    "nacho.provider.alibaba-token-plan",
+    "nacho.provider.opencode-go",
+    "nacho.accounts",
+    "nacho.github",
+    "nacho.plugin-repos",
+    "nacho.plugin-devtools",
+    "nacho.runtime.registry",
+    "nacho.runtime.local",
+    "nacho.runtime.cloudflare",
+    "nacho.ui.theme-obsidian",
+    "nacho.ui.shell",
+    "nacho.ui.conversation",
+    "nacho.rpc-acp",
+];
+
 fn sample_full_toml() -> &'static str {
     r#"
 [host]
@@ -222,16 +262,16 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
     assert!(inactive.is_empty(), "inactive plugins: {inactive:?}");
 
     let active_ids: BTreeSet<&str> = status.plugins.iter().map(|p| p.id.as_str()).collect();
-    for expected in EXPECTED_DYNA_AND_COMPUTE_PLUGINS {
-        assert!(
-            active_ids.contains(expected),
-            "missing expected active plugin: {expected}"
-        );
-    }
+    let expected_ids: BTreeSet<&str> = EXPECTED_NACHO_PLUGINS
+        .iter()
+        .chain(EXPECTED_DYNA_AND_COMPUTE_PLUGINS)
+        .copied()
+        .collect();
+    let missing: Vec<&&str> = expected_ids.difference(&active_ids).collect();
+    let unexpected: Vec<&&str> = active_ids.difference(&expected_ids).collect();
     assert!(
-        status.plugins.len() >= 38 + EXPECTED_DYNA_AND_COMPUTE_PLUGINS.len(),
-        "expected >= 53 active plugins, got {}",
-        status.plugins.len()
+        missing.is_empty() && unexpected.is_empty(),
+        "missing plugins: {missing:?}, unexpected plugins: {unexpected:?}"
     );
 
     host.shutdown().await;
@@ -285,6 +325,7 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
+    assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     host.shutdown().await;
 }
 

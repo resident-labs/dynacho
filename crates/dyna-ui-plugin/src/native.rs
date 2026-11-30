@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::shell;
 
 pub struct DynaUiNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -82,6 +83,7 @@ impl PluginInstance for DynaUiNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
+            shell::mount(&ContextHost { ctx: ctx.clone() }).await;
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -89,11 +91,14 @@ impl PluginInstance for DynaUiNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = self
+            let ctx = self
                 .ctx
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
+            if let Some(ctx) = ctx {
+                shell::unmount(&ContextHost { ctx }).await;
+            }
             Ok(())
         })
     }

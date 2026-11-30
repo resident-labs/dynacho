@@ -2,10 +2,19 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
 
+use crate::home;
 use crate::host::{Host, HostError, decode, encode};
+use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
+use crate::rail;
+use crate::rooms;
+use crate::shell::{self, SLOT_HOME, SLOT_LEFT_RAIL, VIEW_HOME, VIEW_ROOMS};
 use crate::store;
+
+#[derive(Debug, serde::Deserialize)]
+struct RenderSlotReq {
+    slot: String,
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct CallMeta<'a> {
@@ -26,6 +35,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
     match meta.method {
         "get_selection" => encode(&resolve_selection(host).await?),
+        "render_ui" => render_ui(host, decode(input)?).await,
         "ui_action" => encode(&handle_ui_action(host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
@@ -40,6 +50,7 @@ async fn handle_ui_action<H: Host + ?Sized>(
 ) -> Result<UiActionRes, HostError> {
     match req.action_id.as_str() {
         "ui.select_room" => handle_select_room(host, &req.payload).await,
+        "ui.select_home" => handle_select_home(host).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
         action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
@@ -61,6 +72,18 @@ async fn handle_select_room<H: Host + ?Sized>(
         sel.active_session_id = None;
     })
     .await?;
+    shell::set_view(host, VIEW_ROOMS).await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: encode(&updated)?,
+    })
+}
+
+async fn handle_select_home<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    let updated = store::update_selection(host, |sel| sel.active_session_id = None).await?;
+    shell::set_view(host, VIEW_HOME).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,
@@ -89,26 +112,13 @@ async fn handle_select_session<H: Host + ?Sized>(
         sel.active_session_id = Some(session_id.clone());
     })
     .await?;
-    open_in_conversation(host, &session_id).await;
+    store::open_in_conversation(host, &session_id).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,
         message: None,
         data: encode(&updated)?,
     })
-}
-
-async fn open_in_conversation<H: Host + ?Sized>(host: &H, session_id: &str) {
-    let open = UiActionReq {
-        surface_id: ID.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SIDEBAR_SERVICE.to_owned(),
-        action_id: "select_session".to_owned(),
-        payload: json!({ "session_id": session_id }),
-    };
-    if let Ok(input) = encode(&open) {
-        let _ = host.call(SIDEBAR_SERVICE, "ui_action", input).await;
-    }
 }
 
 async fn handle_set_depth_filter<H: Host + ?Sized>(
@@ -127,21 +137,28 @@ async fn handle_set_depth_filter<H: Host + ?Sized>(
     })
 }
 
-async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostError> {
-    let listed = host.call(ROOMS_SERVICE, "list_rooms", Value::Null).await?;
-    Ok(listed
-        .get("rooms")
-        .and_then(Value::as_array)
-        .map(|rooms| {
-            rooms
-                .iter()
-                .filter_map(|r| r["id"].as_str().map(str::to_owned))
-                .collect()
-        })
-        .unwrap_or_default())
+async fn render_ui<H: Host + ?Sized>(host: &H, req: RenderSlotReq) -> Result<Value, HostError> {
+    match req.slot.as_str() {
+        SLOT_LEFT_RAIL => encode(&rail::render(host).await?),
+        SLOT_HOME => encode(&home::render(host).await?),
+        _ => Err(HostError::new(
+            "unknown_slot",
+            "unsupported UI slot for dyna.ui",
+        )),
+    }
 }
 
-async fn resolve_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
+async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostError> {
+    Ok(rooms::list_rooms(host)
+        .await?
+        .into_iter()
+        .map(|room| room.id)
+        .collect())
+}
+
+pub(crate) async fn resolve_selection<H: Host + ?Sized>(
+    host: &H,
+) -> Result<UiSelection, HostError> {
     let current = store::get_selection(host).await?;
     if current.active_room_id.is_some() {
         return Ok(current);
