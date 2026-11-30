@@ -21,8 +21,9 @@ mod tests;
 pub use manifest::{ID, SERVICE, TOPIC_TRANSFER, TOPIC_TRANSFERRED};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::{
-    HoldRecord, HoldReq, HoldRes, ListReq, ListRes, ProgressReq, ProgressRes, ReleaseReq,
-    ReleaseRes, TransferHookPayload, TransferReq, TransferRes, TransferredEvent,
+    HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes, ListReq, ListRes, ProgressReq,
+    ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload, TransferReq, TransferRes,
+    TransferredEvent,
 };
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use api::caller_policy;

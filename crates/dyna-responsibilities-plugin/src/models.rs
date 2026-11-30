@@ -20,12 +20,6 @@ pub struct HoldRecord {
     pub metadata: Value,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct SessionHolds {
-    #[serde(default)]
-    pub holds: Vec<HoldRecord>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoldReq {
     pub session_id: String,
@@ -79,6 +73,17 @@ pub struct ListReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ListRes {
     pub holds: Vec<HoldRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HolderOfReq {
+    pub kind: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HolderOfRes {
+    pub hold: Option<HoldRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

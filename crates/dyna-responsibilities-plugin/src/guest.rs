@@ -2,7 +2,7 @@ use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 
 #[derive(Clone, Copy)]
@@ -93,7 +93,14 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         };
         let caller = ctx.caller_id();
         let host = WasmHost { ctx };
-        let res = block_on(api::dispatch(&host, caller.as_deref(), service, method, value))
+        let res = block_on(api::dispatch(
+            &host,
+            &Gate::default(),
+            caller.as_deref(),
+            service,
+            method,
+            value,
+        ))
             .map_err(plugin_error)?;
         Payload::json(&res)
     }

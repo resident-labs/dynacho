@@ -1,95 +1,77 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
-use serde::Serialize;
-use serde::de::DeserializeOwned;
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::SessionHolds;
+use crate::models::HoldRecord;
 
-pub(crate) const NS_SESS: &str = "dyna_resp_sess";
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 16;
+pub(crate) const NS_HOLDS: &str = "dyna_resp_holds";
+const HOLD_PREFIX: &str = "hold:";
 
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
+fn hold_key(kind: &str, id: &str) -> String {
+    format!("{HOLD_PREFIX}{kind}:{id}")
 }
 
-pub(crate) fn sess_key(session_id: &str) -> String {
-    format!("sess:{session_id}")
-}
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retry attempts"),
-    )
-}
-
-pub(crate) async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
+pub(crate) async fn get_hold<H: Host + ?Sized>(
     host: &H,
-    namespace: &str,
-    key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+    kind: &str,
+    id: &str,
+) -> Result<Option<HoldRecord>, HostError> {
     let req = KvGetReq {
-        namespace: namespace.to_owned(),
-        key: key.to_owned(),
+        namespace: NS_HOLDS.to_owned(),
+        key: hold_key(kind, id),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(value) => {
-            let parsed = serde_json::from_value(value)
-                .map_err(|err| HostError::new("storage_decode", err.to_string()))?;
-            Ok(Some(Versioned {
-                value: parsed,
-                version: res.version,
-            }))
-        }
-        None => Ok(None),
-    }
+    res.value
+        .map(|value| {
+            serde_json::from_value(value)
+                .map_err(|err| HostError::new("storage_decode", err.to_string()))
+        })
+        .transpose()
 }
 
-pub(crate) async fn get_session_holds<H: Host + ?Sized>(
+pub(crate) async fn put_hold<H: Host + ?Sized>(
+    host: &H,
+    hold: &HoldRecord,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: NS_HOLDS.to_owned(),
+        key: hold_key(&hold.kind, &hold.id),
+        value: encode(hold)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn delete_hold<H: Host + ?Sized>(
+    host: &H,
+    kind: &str,
+    id: &str,
+) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: NS_HOLDS.to_owned(),
+        key: hold_key(kind, id),
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn list_session_holds<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<Versioned<SessionHolds>, HostError> {
-    match get_kv(host, NS_SESS, &sess_key(session_id)).await? {
-        Some(found) => Ok(found),
-        None => Ok(Versioned {
-            value: SessionHolds::default(),
-            version: 0,
-        }),
+) -> Result<Vec<HoldRecord>, HostError> {
+    let req = KvListReq {
+        namespace: NS_HOLDS.to_owned(),
+        prefix: HOLD_PREFIX.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut holds = Vec::new();
+    for entry in res.entries {
+        let hold: HoldRecord = serde_json::from_value(entry.value)
+            .map_err(|err| HostError::new("storage_decode", err.to_string()))?;
+        if hold.session_id == session_id {
+            holds.push(hold);
+        }
     }
-}
-
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
-    host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<Vec<u64>, HostError> {
-    if ops.is_empty() {
-        return Ok(Vec::new());
-    }
-    let res: KvBatchRes =
-        call_json(host, services::STORAGE, "kv_batch", &KvBatchReq { ops }).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage kv_batch CAS conflict"));
-    }
-    Ok(res.versions)
+    Ok(holds)
 }
