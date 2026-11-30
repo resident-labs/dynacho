@@ -35,6 +35,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.checkins",
     "dyna.agents-md",
     "dyna.context",
+    "dyna.prompt-diff",
     "dyna.owner",
     "dyna.ui",
 ];
@@ -476,6 +477,7 @@ async fn all_allowlisted_caller_ids_are_mounted_or_explicitly_planned() {
         ("dyna.images", dyna_images_plugin::caller_policy()),
         ("dyna.link", dyna_link_plugin::caller_policy()),
         ("dyna.model-pool", dyna_model_pool::caller_policy()),
+        ("dyna.prompt-diff", dyna_prompt_diff_plugin::caller_policy()),
         ("dyna.ops", dyna_ops_plugin::caller_policy()),
         ("dyna.responsibilities", dyna_responsibilities_plugin::caller_policy()),
         ("dyna.rooms", dyna_rooms_plugin::caller_policy()),

@@ -27,6 +27,7 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | Implemented |
 | `dyna.context` | Live operational context sections (`dyna_children`, `dyna_holds`, `dyna_profiles`, `dyna_usage`, `dyna_time`) via `agent.system_prompt` and `context_show` tool. Dual-target `wasm32-wasip2`/native `dyna-context-plugin`. | Implemented |
 | `dyna.agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. Dual-target `wasm32-wasip2`/native `dyna-agents-md-plugin`. | Implemented |
+| `dyna.prompt-diff` | Appends a hidden compact diff when plugin-contributed system prompt sections change after turn 1, instead of rewriting the prompt; baseline per thread in `service.storage`, at-most-once if a crash falls between the baseline write and the loop checkpoint. Dual-target `wasm32-wasip2`/native `dyna-prompt-diff-plugin`. | Implemented |
 | `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
 
 ## Changes to Nacho
@@ -48,7 +49,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 19 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `ui`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and all 20 `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`, `ui`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 ```bash
 dynacho-host serve \

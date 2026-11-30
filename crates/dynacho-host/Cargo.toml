@@ -27,6 +27,7 @@ dyna-compute-hosts = { path = "../dyna-compute-hosts", features = ["native"] }
 dyna-link-plugin = { path = "../dyna-link-plugin" }
 dyna-model-pool = { path = "../dyna-model-pool" }
 dyna-ops-plugin = { path = "../dyna-ops-plugin", features = ["native"] }
+dyna-prompt-diff-plugin = { path = "../dyna-prompt-diff-plugin", features = ["native"] }
 dyna-responsibilities-plugin = { path = "../dyna-responsibilities-plugin", features = ["native"] }
 dyna-rooms-plugin = { path = "../dyna-rooms-plugin" }
 dyna-runtime-podman = { path = "../dyna-runtime-podman", features = ["native"] }

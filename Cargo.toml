@@ -25,6 +25,7 @@ members = [
     "crates/dyna-sharedfs",
     "crates/dyna-context-plugin",
     "crates/dyna-agents-md-plugin",
+    "crates/dyna-prompt-diff-plugin",
     "crates/dyna-github-core",
     "crates/dyna-github-plugin",
     "crates/dyna-workflows-core",
