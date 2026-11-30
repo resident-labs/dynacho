@@ -1479,6 +1479,7 @@ pub fn parse_claude_sse_response(
         usage: Some(TokenUsage {
             prompt_tokens: acc.prompt_tokens,
             completion_tokens: acc.completion_tokens,
+            ..TokenUsage::default()
         }),
     })
 }
@@ -1864,6 +1865,7 @@ fn parse_token_usage(val: Option<&Value>) -> Option<TokenUsage> {
     Some(TokenUsage {
         prompt_tokens: u32::try_from(prompt).unwrap_or(u32::MAX),
         completion_tokens: u32::try_from(completion).unwrap_or(u32::MAX),
+        ..TokenUsage::default()
     })
 }
 
