@@ -6,8 +6,6 @@ use crate::api::load_box;
 use crate::client;
 use crate::host::{Host, HostError};
 
-/// Stops the running turn inside the thread's box. A thread without a box has
-/// nothing to stop.
 pub(crate) async fn cancel_turn<H: Host>(
     host: &H,
     request: CancelTurnReq,
