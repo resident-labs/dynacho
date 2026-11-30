@@ -139,10 +139,7 @@ async fn handle_set_depth_filter<H: Host + ?Sized>(
     let Some(depth) = required_str(payload, "depth") else {
         return Ok(invalid_action("depth is required"));
     };
-    let updated = store::update_selection(host, |sel| {
-        sel.feed_depth_filter = depth.clone();
-    })
-    .await?;
+    let updated = store::set_depth_filter(host, &depth).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,
@@ -166,7 +163,7 @@ async fn list_room_ids<H: Host + ?Sized>(host: &H) -> Result<Vec<String>, HostEr
 }
 
 async fn resolve_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
-    let current = store::get_selection(host).await?.value;
+    let current = store::get_selection(host).await?;
     if current.active_room_id.is_some() {
         return Ok(current);
     }
