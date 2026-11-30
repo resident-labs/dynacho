@@ -9,6 +9,11 @@ use wreq::redirect::Policy;
 use wreq::tls::{AlpnProtocol, KeyShare, TlsOptions, TlsVersion};
 use wreq::{Client, Method};
 
+use crate::vendor::VendorError;
+use crate::vendor::codex::{
+    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexTransport,
+};
+
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const USAGE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
@@ -251,6 +256,44 @@ impl HttpTransport for PoolHttpClient {
         req: HttpRequest,
     ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>> {
         Box::pin(self.execute(req))
+    }
+}
+
+impl CodexTransport for PoolHttpClient {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move {
+            let mut headers = OrderedHeaders::new();
+            for (name, value) in req.headers {
+                headers.push(name, value);
+            }
+            let http_req = HttpRequest {
+                method: match req.method {
+                    CodexHttpMethod::Get => HttpMethod::Get,
+                    CodexHttpMethod::Post => HttpMethod::Post,
+                },
+                url: req.url,
+                headers,
+                body: req.body,
+                redirect: if req.allow_redirects {
+                    RedirectMode::Default
+                } else {
+                    RedirectMode::None
+                },
+                max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            };
+            let resp = self
+                .execute(http_req)
+                .await
+                .map_err(|e| VendorError::Network(e.to_string()))?;
+            Ok(CodexHttpResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body,
+            })
+        })
     }
 }
 
