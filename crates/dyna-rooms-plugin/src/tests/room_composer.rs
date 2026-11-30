@@ -108,11 +108,11 @@ async fn the_composer_sits_below_the_scroll_area() {
         id,
         children: scrolled,
         ..
-    } = &children[0]
+    } = &children[2]
     else {
-        panic!("first child is not the scroll area");
+        panic!("third child is not the feed scroll");
     };
-    assert_eq!(id, "dyna.rooms.main-scroll");
+    assert_eq!(*id, format!("dyna.rooms.main-scroll.{}", created.room.id));
     assert!(
         !serde_json::to_string(scrolled)
             .unwrap()
@@ -120,10 +120,10 @@ async fn the_composer_sits_below_the_scroll_area() {
     );
     let UiNode::Box {
         children: bottom, ..
-    } = &children[1]
+    } = &children[3]
     else {
         panic!("last child is not the composer box");
     };
     assert!(matches!(bottom[0], UiNode::Composer { .. }));
-    assert_eq!(children.len(), 2);
+    assert_eq!(children.len(), 4);
 }

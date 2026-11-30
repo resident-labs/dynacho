@@ -10,7 +10,8 @@ use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
-const SCROLL_ID: &str = "dyna.rooms.main-scroll";
+const SESSIONS_SCROLL_ID_PREFIX: &str = "dyna.rooms.sessions-scroll.";
+const SCROLL_ID_PREFIX: &str = "dyna.rooms.main-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 const FEED_TAIL: u64 = 50;
 const FEED_TEXT_CHARS: usize = 300;
@@ -23,35 +24,29 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
     let ordered = ui::order_open_tree(&sessions);
-    let mut children = vec![
-        ui::header_row(active),
-        section(
-            "Sessions",
-            ui::render_session_tree(
-                &active.id,
-                &ordered,
-                selection.active_session_id.as_deref(),
-            ),
-        ),
-    ];
+    let tree = ui::render_session_tree(
+        &active.id,
+        &ordered,
+        selection.active_session_id.as_deref(),
+    );
+    let mut children = Vec::new();
     let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(&active.id)).await?;
     if let Some(head) = head {
-        let tail = head.saturating_sub(FEED_TAIL);
-        let mut entries = store::read_feed(host, &active.id, tail, Some(2 * FEED_TAIL as usize)).await?;
-        entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
-        children.push(section("Feed", feed_tail(&entries, &sessions)));
+        let tail = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
+        let entries = store::read_feed(host, &active.id, tail, Some(2 * FEED_TAIL as usize)).await?;
+        children.extend(feed_rows(&entries, &sessions));
     }
     let scroll = UiNode::Scroll {
-        id: SCROLL_ID.to_owned(),
+        id: format!("{SCROLL_ID_PREFIX}{}", active.id),
         style: NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(16),
+            gap: Some(6),
             padding_x: Some(24),
             padding_y: Some(20),
             flex_grow: Some(1),
             ..NodeStyle::default()
         },
-        mode: ScrollMode::default(),
+        mode: ScrollMode::VirtualizedTail,
         on_near_start: None,
         on_near_end: None,
         children,
@@ -61,8 +56,41 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let children = vec![scroll, composer(active)];
+    let children = vec![
+        header(active),
+        sessions_scroll(active, tree),
+        scroll,
+        composer(active),
+    ];
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+}
+
+fn header(active: &RoomSummary) -> UiNode {
+    let style = NodeStyle {
+        padding_x: Some(24),
+        padding_y: Some(12),
+        ..NodeStyle::default()
+    };
+    UiNode::Box {
+        style,
+        children: vec![ui::header_row(active)],
+    }
+}
+
+fn sessions_scroll(active: &RoomSummary, tree: UiNode) -> UiNode {
+    UiNode::Scroll {
+        id: format!("{SESSIONS_SCROLL_ID_PREFIX}{}", active.id),
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            padding_x: Some(24),
+            max_height_pct: Some(30),
+            ..NodeStyle::default()
+        },
+        mode: ScrollMode::Standard,
+        on_near_start: None,
+        on_near_end: None,
+        children: vec![section("Sessions", tree)],
+    }
 }
 
 fn composer(active: &RoomSummary) -> UiNode {
@@ -102,8 +130,8 @@ fn section(label: &str, body: UiNode) -> UiNode {
     }
 }
 
-fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
-    let children = entries
+fn feed_rows(entries: &[FeedEntry], sessions: &[SessionSummary]) -> Vec<UiNode> {
+    entries
         .iter()
         .map(|entry| UiNode::Row {
             gap: 6,
@@ -126,8 +154,7 @@ fn feed_tail(entries: &[FeedEntry], sessions: &[SessionSummary]) -> UiNode {
                 },
             ],
         })
-        .collect();
-    UiNode::Column { gap: 4, children }
+        .collect()
 }
 
 fn shorten(text: &str) -> String {
