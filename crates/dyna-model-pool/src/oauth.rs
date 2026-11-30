@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use nacho_contracts::browser_auth::{
-    CancelLoopbackReq, OpenUrlReq, StartLoopbackReq, StartLoopbackRes,
+    AwaitLoopbackReq, AwaitLoopbackRes, CancelLoopbackReq, OpenUrlReq, StartLoopbackReq,
+    StartLoopbackRes,
 };
 use nacho_contracts::services;
 use nacho_kernel::{Context, KernelError, Payload};
@@ -27,6 +28,7 @@ static ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(1);
 #[serde(rename_all = "snake_case")]
 pub enum SignInStatus {
     Pending,
+    Exchanging,
     Connected,
     Expired,
     Cancelled,
@@ -55,10 +57,19 @@ pub struct StartSignInRes {
     pub reconnect_account_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct SubmitCallbackReq {
     pub attempt_id: String,
     pub input: String,
+}
+
+impl fmt::Debug for SubmitCallbackReq {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SubmitCallbackReq")
+            .field("attempt_id", &self.attempt_id)
+            .field("input", &"[REDACTED]")
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -163,7 +174,7 @@ impl OAuthManager {
         now: i64,
     ) -> Result<StartSignInRes, OAuthError> {
         let label = self.validate_start_request(&req, now)?;
-        let state = generate_opaque_id("oauth-state");
+        let state = generate_csprng_hex(24)?;
         let redirect_uri = req
             .redirect_uri
             .filter(|s| !s.trim().is_empty())
@@ -175,7 +186,7 @@ impl OAuthManager {
             })
             .await
             .map_err(|e| OAuthError::Vendor(e.to_string()))?;
-        let attempt_id = generate_opaque_id("attempt");
+        let attempt_id = format!("attempt_{}", generate_csprng_hex(12)?);
         let expires_at = now.saturating_add(DEFAULT_OAUTH_EXPIRY_SECS);
         let generation = self.generation.load(Ordering::SeqCst);
         let attempt = SignInAttempt {
@@ -320,6 +331,7 @@ impl OAuthManager {
         {
             return Err(OAuthError::StateMismatch);
         }
+        attempt.status = SignInStatus::Exchanging;
         Ok(ExchangeSnapshot {
             vendor: attempt.vendor,
             label: attempt.label.clone(),
@@ -454,7 +466,8 @@ pub fn parse_callback_input(raw: &str) -> Result<(String, Option<String>), OAuth
             }
         }
         let code = code.ok_or(OAuthError::MissingCode)?;
-        return Ok((code, state));
+        let state = state.ok_or(OAuthError::StateMismatch)?;
+        return Ok((code, Some(state)));
     }
     if let Some((code, state)) = trimmed.split_once('#') {
         if code.trim().is_empty() {
@@ -489,6 +502,21 @@ pub async fn open_url_via_ctx(ctx: &Context, url: String) -> Result<(), KernelEr
     Ok(())
 }
 
+pub async fn await_loopback_via_ctx(
+    ctx: &Context,
+    callback_id: String,
+    timeout_ms: Option<u64>,
+) -> Result<AwaitLoopbackRes, KernelError> {
+    let input = Payload::json(&AwaitLoopbackReq {
+        callback_id,
+        timeout_ms,
+    })?;
+    let out = ctx
+        .call_service(services::BROWSER_AUTH, "await_loopback", input)
+        .await?;
+    out.parse_json()
+}
+
 pub async fn cancel_loopback_via_ctx(ctx: &Context, callback_id: String) -> Result<(), KernelError> {
     let input = Payload::json(&CancelLoopbackReq { callback_id })?;
     let _ = ctx
@@ -506,6 +534,23 @@ fn default_redirect_uri(vendor: Vendor) -> &'static str {
 
 fn prune_expired_attempts(attempts: &mut HashMap<String, SignInAttempt>, now: i64) {
     attempts.retain(|_, a| now < a.expires_at.saturating_add(DEFAULT_OAUTH_EXPIRY_SECS));
+}
+
+fn generate_csprng_hex(num_bytes: usize) -> Result<String, OAuthError> {
+    use std::io::Read;
+
+    let mut raw = vec![0_u8; num_bytes];
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| OAuthError::Vendor(format!("open /dev/urandom: {e}")))?;
+    file.read_exact(&mut raw)
+        .map_err(|e| OAuthError::Vendor(format!("read /dev/urandom: {e}")))?;
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(num_bytes * 2);
+    for b in raw {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    Ok(out)
 }
 
 fn generate_opaque_id(prefix: &str) -> String {

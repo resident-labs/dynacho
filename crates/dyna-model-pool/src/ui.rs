@@ -1,16 +1,16 @@
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
-use nacho_contracts::services;
 use nacho_contracts::ui::{
     ButtonVariant, RegisterUiProviderReq, TextSize, UiActionReq, UiActionRes, UiNode, UiSlot,
     UiSurface, UiTone,
 };
+use nacho_contracts::{services, topics};
 use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::{Value, json};
 
 use crate::oauth::{
-    OAuthManager, StartSignInReq, SubmitCallbackReq, cancel_loopback_via_ctx, open_url_via_ctx,
-    start_loopback_via_ctx,
+    DEFAULT_OAUTH_EXPIRY_SECS, OAuthManager, StartSignInReq, SubmitCallbackReq,
+    await_loopback_via_ctx, cancel_loopback_via_ctx, open_url_via_ctx, start_loopback_via_ctx,
 };
 use crate::quota::{QuotaReading, QuotaRouter, now_unix_secs};
 use crate::refresh::RefreshManager;
@@ -213,20 +213,21 @@ pub async fn register_ui_provider(ctx: &Context) {
 }
 
 pub struct UiActionContext<'a> {
-    pub ui: &'a AccountsUi,
-    pub store: &'a PoolStore,
-    pub quota: &'a QuotaRouter,
-    pub refresh: &'a RefreshManager,
-    pub oauth: &'a OAuthManager,
+    pub ui: &'a Arc<AccountsUi>,
+    pub store: &'a Arc<PoolStore>,
+    pub quota: &'a Arc<QuotaRouter>,
+    pub refresh: &'a Arc<RefreshManager>,
+    pub oauth: &'a Arc<OAuthManager>,
     pub kernel_ctx: Option<&'a Context>,
 }
 
 pub async fn handle_ui_action(
     ctx: &UiActionContext<'_>,
     req: UiActionReq,
-    resolve_adapter: impl Fn(Vendor) -> Result<std::sync::Arc<dyn VendorAdapter>, KernelError>,
+    resolve_adapter: impl Fn(Vendor) -> Result<Arc<dyn VendorAdapter>, KernelError>,
 ) -> Result<UiActionRes, KernelError> {
-    match req.action_id.as_str() {
+    let action_id = req.action_id.clone();
+    let res = match action_id.as_str() {
         "set_filter" => handle_set_filter(ctx.ui, &req.payload),
         "select_vendor" => handle_select_vendor(ctx.ui, &req.payload),
         "set_preferred" => handle_set_preferred(ctx, &req.payload),
@@ -244,6 +245,22 @@ pub async fn handle_ui_action(
         "cancel_sign_in" => handle_cancel_sign_in(ctx).await,
         "open_auth_url" => handle_open_auth_url(ctx).await,
         other => Ok(action_err(format!("Unknown action '{other}'"))),
+    }?;
+    if res.ok
+        && let Some(kctx) = ctx.kernel_ctx
+    {
+        emit_ui_updated(kctx, &action_id).await;
+    }
+    Ok(res)
+}
+
+async fn emit_ui_updated(ctx: &Context, action_id: &str) {
+    if let Ok(payload) = Payload::json(&json!({
+        "kind": "action",
+        "plugin_id": PLUGIN_ID,
+        "action_id": action_id,
+    })) {
+        let _ = ctx.emit(topics::UI_UPDATED, payload).await;
     }
 }
 
@@ -377,14 +394,16 @@ async fn handle_start_sign_in(
     ctx: &UiActionContext<'_>,
     payload: &Value,
     is_reconnect: bool,
-    resolve_adapter: &impl Fn(Vendor) -> Result<std::sync::Arc<dyn VendorAdapter>, KernelError>,
+    resolve_adapter: &impl Fn(Vendor) -> Result<Arc<dyn VendorAdapter>, KernelError>,
 ) -> Result<UiActionRes, KernelError> {
     let mut start_req = build_start_sign_in_req(ctx.ui, payload, is_reconnect)?;
+    let mut started_loopback_id = None;
     if let Some(kctx) = ctx.kernel_ctx
         && let Ok(lb) = start_loopback_via_ctx(kctx, None).await
     {
         start_req.redirect_uri = Some(lb.redirect_uri);
-        start_req.loopback_callback_id = Some(lb.callback_id);
+        start_req.loopback_callback_id = Some(lb.callback_id.clone());
+        started_loopback_id = Some(lb.callback_id);
     }
     let adapter = resolve_adapter(start_req.vendor)?;
     let started = match ctx
@@ -393,7 +412,12 @@ async fn handle_start_sign_in(
         .await
     {
         Ok(res) => res,
-        Err(err) => return Ok(action_err(err.to_string())),
+        Err(err) => {
+            if let (Some(kctx), Some(cb_id)) = (ctx.kernel_ctx, started_loopback_id) {
+                let _ = cancel_loopback_via_ctx(kctx, cb_id).await;
+            }
+            return Ok(action_err(err.to_string()));
+        }
     };
     ctx.ui.set_active_attempt(Some(ActiveSignInView {
         attempt_id: started.attempt_id.clone(),
@@ -403,6 +427,9 @@ async fn handle_start_sign_in(
         status_text: "Waiting for callback or pasted code".to_owned(),
         error_text: None,
     }))?;
+    if let (Some(kctx), Some(cb_id)) = (ctx.kernel_ctx, started_loopback_id) {
+        spawn_loopback_watcher(ctx, kctx.clone(), cb_id, started.attempt_id.clone(), adapter);
+    }
     Ok(action_ok(
         "Sign-in started",
         json!({
@@ -411,6 +438,51 @@ async fn handle_start_sign_in(
             "auth_url": started.auth_url,
         }),
     ))
+}
+
+fn spawn_loopback_watcher(
+    ctx: &UiActionContext<'_>,
+    kctx: Context,
+    callback_id: String,
+    attempt_id: String,
+    adapter: Arc<dyn VendorAdapter>,
+) {
+    let ui = Arc::clone(ctx.ui);
+    let quota = Arc::clone(ctx.quota);
+    let refresh = Arc::clone(ctx.refresh);
+    let oauth = Arc::clone(ctx.oauth);
+    let timeout_ms = u64::try_from(DEFAULT_OAUTH_EXPIRY_SECS).ok().map(|s| s * 1000);
+    tokio::spawn(async move {
+        let Ok(res) = await_loopback_via_ctx(&kctx, callback_id, timeout_ms).await else {
+            return;
+        };
+        let Some(code) = res.params.get("code") else {
+            return;
+        };
+        let input = match res.params.get("state") {
+            Some(state) => format!("{code}#{state}"),
+            None => code.clone(),
+        };
+        let req = SubmitCallbackReq { attempt_id, input };
+        match oauth.submit_callback(req, adapter.as_ref(), now_unix_secs()).await {
+            Ok(status) => {
+                if let Some(account_id) = status.account_id.as_deref() {
+                    let _ = quota.clear_cooldowns(account_id);
+                    let _ = refresh.reset_backoff(account_id);
+                }
+                let _ = ui.set_active_attempt(None);
+                let _ = ui.set_banner(Some("Account connected".to_owned()));
+                emit_ui_updated(&kctx, "loopback_connected").await;
+            }
+            Err(err) => {
+                if let Ok(Some(mut active)) = ui.active_attempt() {
+                    active.error_text = Some(err.to_string());
+                    let _ = ui.set_active_attempt(Some(active));
+                    emit_ui_updated(&kctx, "loopback_failed").await;
+                }
+            }
+        }
+    });
 }
 
 fn build_start_sign_in_req(
@@ -474,6 +546,10 @@ async fn handle_submit_callback(
         .await
     {
         Ok(status) => {
+            if let Some(account_id) = status.account_id.as_deref() {
+                let _ = ctx.quota.clear_cooldowns(account_id);
+                let _ = ctx.refresh.reset_backoff(account_id);
+            }
             ctx.ui.set_active_attempt(None)?;
             ctx.ui.set_banner(Some("Account connected".to_owned()))?;
             Ok(action_ok(

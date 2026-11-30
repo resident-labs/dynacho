@@ -546,6 +546,10 @@ impl DynaModelPoolPlugin {
             .submit_callback(req, adapter.as_ref(), now_unix_secs())
             .await
             .map_err(oauth_to_kernel_err)?;
+        if let Some(account_id) = res.account_id.as_deref() {
+            let _ = self.quota.clear_cooldowns(account_id);
+            let _ = self.refresh.reset_backoff(account_id);
+        }
         Payload::json(&res)
     }
 
