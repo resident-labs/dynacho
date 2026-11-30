@@ -3,19 +3,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use nacho_contracts::session::SessionMeta;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
-    SurfaceBg, TextSize, UiNode, UiTone, WindowRegion,
+    TextSize, UiNode, UiTone, WindowRegion,
 };
 use serde_json::json;
 
 use super::nodes::{self, Action};
-use super::stubs::{ProjectView, RuntimeView, StudioState, runtime};
+use super::stubs::StudioState;
 use crate::manifest::{ID, SERVICE};
 
 struct ThreadMeta<'a> {
     studio: &'a StudioState,
-    runtimes: &'a RuntimeView,
-    project_name: &'a str,
-    provider_icon: Option<&'a str>,
     child_counts: &'a BTreeMap<String, usize>,
     running_ids: &'a BTreeSet<String>,
     active_root_id: Option<&'a str>,
@@ -24,9 +21,6 @@ struct ThreadMeta<'a> {
 struct ThreadListInput<'a> {
     studio: &'a StudioState,
     sessions: &'a [SessionMeta],
-    runtimes: &'a RuntimeView,
-    projects: &'a ProjectView,
-    provider_icon: Option<&'a str>,
     running_ids: &'a BTreeSet<String>,
 }
 
@@ -43,34 +37,24 @@ fn top_bar() -> UiNode {
             nodes::label("Nacho", TextSize::Sm, UiTone::Default, true),
         ],
     );
-    let new_btn = Action::new("rail-new-thread", SERVICE, "new_thread")
-        .icon("square-pen")
-        .tooltip("New thread")
-        .variant(ButtonVariant::Icon)
-        .build();
-    let toggle = Action::new("rail-toggle", "service.ui.shell", "toggle_sidebar")
-        .icon("panel-left")
-        .tooltip("Collapse sidebar")
-        .variant(ButtonVariant::Icon)
-        .build();
     let mut style = nodes::bar_style(46);
     style.padding_x = Some(12);
     style.border = Some(BorderSide::Bottom);
     style.window_region = WindowRegion::Drag;
-    nodes::boxed(style, vec![brand, nodes::row(2, vec![new_btn, toggle])])
+    nodes::boxed(style, vec![brand])
 }
 
-fn search(studio: &StudioState) -> UiNode {
+fn new_session_input(room_id: &str) -> UiNode {
     let input = UiNode::TextInput {
-        field_id: "sidebar_search".to_owned(),
-        placeholder: "Search threads".to_owned(),
-        value: studio.search_query.clone(),
-        icon: Some("search".to_owned()),
-        shortcut_hint: Some("Ctrl+K".to_owned()),
+        field_id: format!("dyna.rooms.new-session.{room_id}"),
+        placeholder: "New session".to_owned(),
+        value: String::new(),
+        icon: Some("plus".to_owned()),
+        shortcut_hint: None,
         masked: false,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
-        submit_action: Some("set_search".to_owned()),
+        submit_action: Some("rooms.new_session".to_owned()),
     };
     nodes::boxed(
         NodeStyle {
@@ -79,63 +63,6 @@ fn search(studio: &StudioState) -> UiNode {
             ..NodeStyle::default()
         },
         vec![input],
-    )
-}
-
-fn project_shelf(projects: &ProjectView) -> UiNode {
-    let Some(project) = &projects.active else {
-        return nodes::boxed(
-            NodeStyle {
-                padding_x: Some(12),
-                padding_y: Some(6),
-                ..NodeStyle::default()
-            },
-            vec![nodes::label(
-                "No workspace yet",
-                TextSize::Xs,
-                UiTone::Muted,
-                false,
-            )],
-        );
-    };
-    let items = vec![
-        nodes::icon("folder", 13, UiTone::Muted),
-        nodes::label(project.name.as_str(), TextSize::Sm, UiTone::Default, true),
-    ];
-    let right = match &project.git_branch {
-        Some(branch) => vec![UiNode::Badge {
-            label: branch.clone(),
-            tone: UiTone::Muted,
-        }],
-        None => Vec::new(),
-    };
-    let row = UiNode::Clickable {
-        id: "rail-project-switch".to_owned(),
-        style: NodeStyle {
-            axis: Axis::Horizontal,
-            padding_x: Some(8),
-            padding_y: Some(5),
-            radius: Some(7),
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        active: false,
-        service: "service.ui.conversation".to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: "set_settings_tab".to_owned(),
-        payload: json!({ "tab": "workspaces" }),
-        children: vec![nodes::row(6, items), nodes::row(4, right)],
-        context_menu: Vec::new(),
-    };
-    nodes::boxed(
-        NodeStyle {
-            padding_x: Some(8),
-            padding_y: Some(2),
-            ..NodeStyle::default()
-        },
-        vec![row],
     )
 }
 
@@ -186,11 +113,10 @@ fn expand_running_to_roots(
 }
 
 fn threads(input: &ThreadListInput<'_>) -> UiNode {
-    let query = input.studio.search_query.to_lowercase();
     let matched: Vec<&SessionMeta> = input
         .sessions
         .iter()
-        .filter(|session| !session.is_subagent() && matches(session, &query))
+        .filter(|session| !session.is_subagent())
         .collect();
     let child_counts = count_running_subagents(input.sessions, input.running_ids);
     let effective_running = expand_running_to_roots(input.sessions, input.running_ids);
@@ -199,22 +125,14 @@ fn threads(input: &ThreadListInput<'_>) -> UiNode {
         .selected_session_id
         .as_deref()
         .map(|id| root_ancestor(id, input.sessions));
-    let project_name = input
-        .projects
-        .active
-        .as_ref()
-        .map_or("No project", |project| project.name.as_str());
     let meta = ThreadMeta {
         studio: input.studio,
-        runtimes: input.runtimes,
-        project_name,
-        provider_icon: input.provider_icon,
         child_counts: &child_counts,
         running_ids: &effective_running,
         active_root_id: active_root,
     };
     let children = if matched.is_empty() {
-        empty_threads(&query)
+        empty_threads()
     } else {
         matched
             .into_iter()
@@ -238,78 +156,20 @@ fn threads(input: &ThreadListInput<'_>) -> UiNode {
     }
 }
 
-fn empty_threads(query: &str) -> Vec<UiNode> {
-    let copy = if query.is_empty() {
-        "No threads yet"
-    } else {
-        "No matching threads"
-    };
+fn empty_threads() -> Vec<UiNode> {
     vec![nodes::boxed(
         NodeStyle {
             padding_x: Some(10),
             padding_y: Some(8),
             ..NodeStyle::default()
         },
-        vec![nodes::label(copy, TextSize::Xs, UiTone::Muted, false)],
-    )]
-}
-
-fn matches(session: &SessionMeta, query: &str) -> bool {
-    query.is_empty()
-        || session.title.to_lowercase().contains(query)
-        || session.id.to_lowercase().contains(query)
-}
-
-fn project_monogram(name: &str) -> String {
-    let words: Vec<&str> = name
-        .split(|c: char| !c.is_alphanumeric())
-        .filter(|part| !part.is_empty())
-        .collect();
-    if words.len() >= 2 {
-        let a = words[0].chars().next().unwrap_or('N');
-        let b = words[1].chars().next().unwrap_or('O');
-        return format!("{a}{b}").to_uppercase();
-    }
-    let chars: Vec<char> = words
-        .first()
-        .copied()
-        .unwrap_or("NO")
-        .chars()
-        .collect();
-    match chars.as_slice() {
-        [] => "NO".to_owned(),
-        [only] => only.to_uppercase().to_string(),
-        [first, .., last] => format!("{first}{last}").to_uppercase(),
-    }
-}
-
-fn project_badge(project_name: &str, highlighted: bool) -> UiNode {
-    if project_name == "No project" {
-        return nodes::icon("folder", 13, UiTone::Muted);
-    }
-    let (bg, tone) = if highlighted {
-        (SurfaceBg::AccentSoft, UiTone::Accent)
-    } else {
-        (SurfaceBg::Hover, UiTone::Muted)
-    };
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            height: Some(18),
-            padding_x: Some(4),
-            radius: Some(5),
-            bg: Some(bg),
-            align: Some(Align::Center),
-            justify: Some(Justify::Center),
-            ..NodeStyle::default()
-        },
         vec![nodes::label(
-            project_monogram(project_name),
+            "No threads yet",
             TextSize::Xs,
-            tone,
-            true,
+            UiTone::Muted,
+            false,
         )],
-    )
+    )]
 }
 
 fn thread_card(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
@@ -317,14 +177,15 @@ fn thread_card(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
         && (meta.studio.selected_session_id.as_deref() == Some(session.id.as_str())
             || meta.active_root_id == Some(session.id.as_str()));
     let group_id = format!("thread-row-{}", session.id);
-    let top_row = thread_card_top(meta, session, &group_id, selected);
+    let top_row = thread_card_top(meta, session, &group_id);
     let title = nodes::label(
         truncate_label(&session.title, 32),
         TextSize::Sm,
         UiTone::Default,
         selected,
     );
-    let bottom_row = thread_card_bottom(meta, session);
+    let mut children = vec![top_row, title];
+    children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("thread-{}", session.id),
         style: NodeStyle {
@@ -341,71 +202,34 @@ fn thread_card(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
         plugin_id: ID.to_owned(),
         action_id: "select_session".to_owned(),
         payload: json!({ "session_id": &session.id }),
-        children: vec![top_row, title, bottom_row],
+        children,
         context_menu: thread_context_menu(session),
     }
 }
 
 fn thread_context_menu(session: &SessionMeta) -> Vec<DropdownItem> {
-    vec![
-        DropdownItem {
-            id: format!("ctx-copy-id-{}", session.id),
-            label: "Copy thread ID".to_owned(),
-            subtitle: Some(session.id.clone()),
-            icon: Some("copy".to_owned()),
-            badge: None,
-            group: None,
-            group_icon: None,
-            divider: MenuDivider::None,
-            active: false,
-            disabled: false,
-            tone: UiTone::Default,
-            service: "client.clipboard".to_owned(),
-            plugin_id: ID.to_owned(),
-            action_id: "copy".to_owned(),
-            payload: json!({ "text": &session.id }),
-            pin: None,
-        },
-        DropdownItem {
-            id: format!("ctx-del-thread-{}", session.id),
-            label: "Delete thread".to_owned(),
-            subtitle: None,
-            icon: Some("x".to_owned()),
-            badge: None,
-            group: None,
-            group_icon: None,
-            divider: MenuDivider::Before,
-            active: false,
-            disabled: false,
-            tone: UiTone::Danger,
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            action_id: "delete_session".to_owned(),
-            payload: json!({ "session_id": &session.id }),
-            pin: None,
-        },
-    ]
+    vec![DropdownItem {
+        id: format!("ctx-copy-id-{}", session.id),
+        label: "Copy thread ID".to_owned(),
+        subtitle: Some(session.id.clone()),
+        icon: Some("copy".to_owned()),
+        badge: None,
+        group: None,
+        group_icon: None,
+        divider: MenuDivider::None,
+        active: false,
+        disabled: false,
+        tone: UiTone::Default,
+        service: "client.clipboard".to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "copy".to_owned(),
+        payload: json!({ "text": &session.id }),
+        pin: None,
+    }]
 }
 
-fn thread_card_top(
-    meta: &ThreadMeta<'_>,
-    session: &SessionMeta,
-    group_id: &str,
-    selected: bool,
-) -> UiNode {
+fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionMeta, group_id: &str) -> UiNode {
     let running = meta.running_ids.contains(&session.id);
-    let left = nodes::row(
-        6,
-        vec![
-            project_badge(meta.project_name, selected || running),
-            nodes::label(
-                truncate_label(meta.project_name, 16),
-                TextSize::Xs,
-                UiTone::Muted,
-                false,
-            ),
-        ],
-    );
     let mut right_items = Vec::new();
     if running {
         right_items.push(UiNode::Spinner {
@@ -413,12 +237,8 @@ fn thread_card_top(
             size: Some(12),
         });
         right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
-    } else if session.parent_session_id.is_some() {
-        let (icon_name, kind_label) = child_badge(&session.title);
-        right_items.push(nodes::icon(icon_name, 11, UiTone::Muted));
-        right_items.push(nodes::label(kind_label, TextSize::Xs, UiTone::Muted, false));
     }
-    right_items.push(delete_trigger(session, group_id));
+    right_items.push(copy_trigger(session, group_id));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -428,30 +248,20 @@ fn thread_card_top(
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![left, nodes::row(5, right_items)],
+        vec![UiNode::Spacer, nodes::row(5, right_items)],
     )
 }
 
-fn child_badge(title: &str) -> (&'static str, &'static str) {
-    if title.starts_with('@') {
-        ("users", "Swarm")
-    } else if title.starts_with('[') {
-        ("bot", "Subagent")
-    } else {
-        ("git-branch", "Fork")
-    }
-}
-
-fn delete_trigger(session: &SessionMeta, group_id: &str) -> UiNode {
+fn copy_trigger(session: &SessionMeta, group_id: &str) -> UiNode {
     let button = Action::new(
-        &format!("thread-del-{}", session.id),
-        SERVICE,
-        "delete_session",
+        &format!("thread-copy-{}", session.id),
+        "client.clipboard",
+        "copy",
     )
-    .icon("x")
-    .tooltip("Delete thread")
+    .icon("copy")
+    .tooltip("Copy session id")
     .variant(ButtonVariant::CompactIcon)
-    .payload(json!({ "session_id": &session.id }))
+    .payload(json!({ "text": &session.id }))
     .build();
     nodes::boxed(
         NodeStyle {
@@ -463,35 +273,21 @@ fn delete_trigger(session: &SessionMeta, group_id: &str) -> UiNode {
     )
 }
 
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
-    let target = meta.runtimes.target_for(&session.id);
-    let left = nodes::row(
-        6,
-        vec![
-            nodes::icon(runtime::icon(&target), 13, UiTone::Muted),
-            nodes::label(
-                truncate_label(&target.label, 16),
-                TextSize::Xs,
-                UiTone::Muted,
-                false,
-            ),
-        ],
-    );
-    let mut right_items = Vec::new();
+fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionMeta) -> Option<UiNode> {
     let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
-    if child_count > 0 {
-        right_items.push(nodes::icon("bot", 12, UiTone::Warning));
-        right_items.push(nodes::label(
+    if child_count == 0 {
+        return None;
+    }
+    let right_items = vec![
+        nodes::icon("bot", 12, UiTone::Warning),
+        nodes::label(
             format!("+{child_count}"),
             TextSize::Xs,
             UiTone::Warning,
             true,
-        ));
-    }
-    if let Some(icon) = meta.provider_icon {
-        right_items.push(nodes::icon(icon, 15, UiTone::Default));
-    }
-    nodes::boxed(
+        ),
+    ];
+    Some(nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
             height: Some(18),
@@ -500,8 +296,8 @@ fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionMeta) -> UiNode {
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![left, nodes::row(5, right_items)],
-    )
+        vec![UiNode::Spacer, nodes::row(5, right_items)],
+    ))
 }
 
 fn truncate_label(text: &str, max_chars: usize) -> String {
