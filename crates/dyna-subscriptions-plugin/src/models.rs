@@ -373,8 +373,6 @@ pub struct IngestFeedReq {
     pub text: String,
     #[serde(default)]
     pub data: Option<Value>,
-    #[serde(default)]
-    pub actor_session: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
