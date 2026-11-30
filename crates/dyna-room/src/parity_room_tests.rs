@@ -74,7 +74,7 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
     };
     assert!(posts_for_replies(&inputs, &[to_lead.clone()], "root").is_empty());
     let to_owner = PostEvent {
-        id: "to-owner".to_owned(), seq: 3, from: root,
+        id: "to-owner".to_owned(), seq: 3, from: root.clone(),
         post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new() },
     };
     let got = posts_for_replies(&inputs, &[to_lead, to_owner], "root");
