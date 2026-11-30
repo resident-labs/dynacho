@@ -1,0 +1,25 @@
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod api;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod client;
+#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+mod guest;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod host;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod manifest;
+#[cfg(feature = "native")]
+mod native;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod podman;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod store;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod sync;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod tunnel;
+#[cfg(all(test, feature = "native"))]
+mod tests;
+
+#[cfg(feature = "native")]
+pub use native::RuntimePodmanNativePlugin;

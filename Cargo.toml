@@ -6,6 +6,7 @@ members = [
     "crates/dyna-rooms-plugin",
     "crates/dyna-rooms-client",
     "crates/dyna-model-pool",
+    "crates/dyna-runtime-podman",
 ]
 
 [workspace.package]
