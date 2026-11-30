@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,10 @@ const CLIPPY_LINES: [&str; 7] = [
     "allow-expect-in-tests = true",
     "allow-panic-in-tests = true",
 ];
+
+const SIZE_CAP: usize = 1000;
+
+const FILE_SIZE_BASELINE: &str = include_str!("baselines/file_size.txt");
 
 const DENIED_CLIPPY_LINTS: [&str; 9] = [
     "cognitive_complexity",
@@ -163,4 +168,157 @@ fn rust_sources_contain_no_comments() {
         "Rust source has no comments; explanatory text belongs in the PR description or README, and docs in docs/ prose:\n{}",
         failures.join("\n")
     );
+}
+
+fn non_test_sources(root: &Path) -> Vec<(String, String)> {
+    let mut files = Vec::new();
+    collect_rs_files(&root.join("crates"), &mut files);
+    files.sort();
+    files
+        .iter()
+        .map(|path| (rel_path(root, path), path))
+        .filter(|(rel, path)| {
+            let name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or("");
+            !rel.contains("/tests/") && name != "tests.rs" && !name.ends_with("_tests.rs")
+        })
+        .map(|(rel, path)| (rel, read(path)))
+        .collect()
+}
+
+fn size_baseline() -> (BTreeMap<&'static str, usize>, Vec<String>) {
+    let mut entries = BTreeMap::new();
+    let mut malformed = Vec::new();
+    for (index, line) in FILE_SIZE_BASELINE.lines().enumerate() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        match line
+            .split_once('\t')
+            .and_then(|(path, count)| Some((path, count.trim().parse().ok()?)))
+        {
+            Some((path, count)) => {
+                entries.insert(path, count);
+            }
+            None => malformed.push(format!(
+                "tests/baselines/file_size.txt:{}: malformed, expected path<TAB>lines",
+                index + 1
+            )),
+        }
+    }
+    (entries, malformed)
+}
+
+fn size_failure(path: &str, lines: usize, baseline: Option<usize>) -> Option<String> {
+    match baseline {
+        None if lines > SIZE_CAP => Some(format!(
+            "{path}: {lines} lines, cap is {SIZE_CAP}, split it into modules"
+        )),
+        None => None,
+        Some(before) if lines > before => Some(format!(
+            "{path}: grew from {before} to {lines} lines, split instead of growing"
+        )),
+        Some(_) if lines <= SIZE_CAP => Some(format!(
+            "{path}: now {lines} lines, remove it from tests/baselines/file_size.txt"
+        )),
+        Some(before) if lines < before => Some(format!(
+            "{path}: now {lines} lines, lower its baseline to {lines}"
+        )),
+        Some(_) => None,
+    }
+}
+
+#[test]
+fn source_files_stay_under_the_size_cap() {
+    let root = repo_root();
+    let (baseline, mut failures) = size_baseline();
+    let sources = non_test_sources(&root);
+    failures.extend(sources.iter().filter_map(|(rel, content)| {
+        size_failure(
+            rel,
+            content.lines().count(),
+            baseline.get(rel.as_str()).copied(),
+        )
+    }));
+    failures.extend(
+        baseline
+            .keys()
+            .filter(|path| !sources.iter().any(|(rel, _)| rel == *path))
+            .map(|path| format!("{path}: missing, remove it from tests/baselines/file_size.txt")),
+    );
+    assert!(
+        failures.is_empty(),
+        "source files are capped at {SIZE_CAP} lines and the baseline only shrinks:\n{}",
+        failures.join("\n")
+    );
+}
+
+fn strip_attributes(mut text: &str) -> &str {
+    text = text.trim_start();
+    while text.starts_with("#[") {
+        let Some(end) = text.find(']') else {
+            return "";
+        };
+        text = text[end + 1..].trim_start();
+    }
+    text
+}
+
+fn strip_visibility(text: &str) -> &str {
+    ["pub(crate)", "pub(super)", "pub"]
+        .iter()
+        .find_map(|visibility| text.strip_prefix(visibility))
+        .unwrap_or(text)
+        .trim_start()
+}
+
+fn declares_inline_module(lines: &[&str], index: usize) -> bool {
+    let first = lines[index].trim();
+    if !(first.starts_with("#[cfg(") && first.contains("test")) {
+        return false;
+    }
+    let declaration = lines[index..]
+        .iter()
+        .map(|line| strip_attributes(line))
+        .find(|text| !text.is_empty())
+        .unwrap_or("");
+    let declaration = strip_visibility(declaration);
+    declaration.starts_with("mod ") && declaration.ends_with('{')
+}
+
+#[test]
+fn source_files_declare_no_inline_test_modules() {
+    let root = repo_root();
+    let mut failures = Vec::new();
+    for (rel, content) in non_test_sources(&root) {
+        let lines: Vec<&str> = content.lines().collect();
+        for index in 0..lines.len() {
+            if declares_inline_module(&lines, index) {
+                failures.push(format!(
+                    "{rel}:{}: inline test module, move the tests to their own module file",
+                    index + 1
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn source_has_no_clippy_allows_outside_tests() {
+    let root = repo_root();
+    let mut failures = Vec::new();
+    for (rel, content) in non_test_sources(&root) {
+        for (index, line) in content.lines().enumerate() {
+            if line.contains("allow(clippy::") || line.contains("expect(clippy::") {
+                failures.push(format!(
+                    "{rel}:{}: lint allow, fix the code instead of silencing the lint",
+                    index + 1
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
