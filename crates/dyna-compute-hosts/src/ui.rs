@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use dyna_compute_hosts_contracts::{COMPUTE_HOSTS, ComputeHost, HostReservation};
+use dyna_compute_hosts_contracts::{COMPUTE_HOSTS, ComputeHost};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiNode, UiSurface, UiTone};
 use serde::Deserialize;
@@ -67,10 +65,7 @@ pub(crate) async fn render_ui<H: Host>(
             bold: false,
         }]
     } else {
-        hosts
-            .iter()
-            .map(|entry| host_row(entry, &reservations))
-            .collect()
+        hosts.iter().map(host_row).collect()
     };
     let card = UiNode::Card {
         title: Some("Machines".to_owned()),
@@ -86,65 +81,63 @@ pub(crate) async fn render_ui<H: Host>(
     })
 }
 
-fn host_row(entry: &ComputeHost, reservations: &BTreeMap<String, HostReservation>) -> UiNode {
-    let boxes = reservations
-        .values()
-        .filter(|res| res.host_id == entry.id)
-        .count();
-    let mut children = vec![UiNode::Row {
-        gap: 6,
-        children: vec![
-            UiNode::Text {
-                value: entry.label.clone(),
-                tone: UiTone::Default,
-                bold: true,
-            },
-            state_badge(entry.reachable, "up", "down"),
-            state_badge(entry.agents_enabled, "agents on", "agents off"),
-            UiNode::Text {
-                value: match boxes {
-                    1 => "1 box".to_owned(),
-                    n => format!("{n} boxes"),
-                },
-                tone: UiTone::Muted,
-                bold: false,
-            },
-        ],
+fn host_row(entry: &ComputeHost) -> UiNode {
+    let mut children = vec![UiNode::Text {
+        value: entry.label.clone(),
+        tone: UiTone::Default,
+        bold: true,
     }];
-    if entry.cpu_milli_total > 0 {
-        children.push(reserved_bar(
-            "CPU reserved",
-            entry.cpu_milli_free.into(),
-            entry.cpu_milli_total.into(),
-        ));
+    for word in exceptions(entry) {
+        children.push(muted(word.to_owned()));
     }
-    if entry.memory_mb_total > 0 {
-        children.push(reserved_bar(
-            "Memory reserved",
-            entry.memory_mb_free,
-            entry.memory_mb_total,
-        ));
+    children.push(UiNode::Spacer);
+    let figures = figures(entry);
+    if entry.reachable && !figures.is_empty() {
+        children.push(muted(figures));
     }
-    UiNode::Column { gap: 4, children }
+    UiNode::Row { gap: 8, children }
 }
 
-fn state_badge(on: bool, on_label: &str, off_label: &str) -> UiNode {
-    let (label, tone) = if on {
-        (on_label, UiTone::Success)
+fn exceptions(entry: &ComputeHost) -> Vec<&'static str> {
+    let mut words = Vec::new();
+    if !entry.reachable {
+        words.push("down");
+    }
+    if !entry.agents_enabled {
+        words.push("agents off");
+    }
+    words
+}
+
+fn figures(entry: &ComputeHost) -> String {
+    let cpu = reserved_percent(entry.cpu_milli_free.into(), entry.cpu_milli_total.into())
+        .map(|percent| format!("CPU {percent}%"));
+    let memory = reserved_percent(entry.memory_mb_free, entry.memory_mb_total)
+        .map(|percent| format!("Mem {percent}%"));
+    let joined = [cpu, memory]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if joined.is_empty() {
+        joined
     } else {
-        (off_label, UiTone::Danger)
-    };
-    UiNode::Badge {
-        label: label.to_owned(),
-        tone,
+        format!("{joined} reserved")
     }
 }
 
-fn reserved_bar(label: &str, free: u64, total: u64) -> UiNode {
+pub(crate) fn reserved_percent(free: u64, total: u64) -> Option<u64> {
+    if total == 0 {
+        return None;
+    }
     let reserved = total.saturating_sub(free);
-    UiNode::Progress {
-        value: u32::try_from(reserved).unwrap_or(u32::MAX),
-        max: u32::try_from(total).unwrap_or(u32::MAX),
-        label: Some(label.to_owned()),
+    Some((reserved * 100 + total / 2) / total)
+}
+
+fn muted(value: String) -> UiNode {
+    UiNode::Text {
+        value,
+        tone: UiTone::Muted,
+        bold: false,
     }
 }

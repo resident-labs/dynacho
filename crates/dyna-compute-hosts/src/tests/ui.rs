@@ -2,6 +2,7 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::UiSurface;
 
 use super::*;
+use crate::ui::reserved_percent;
 
 fn render(host: &FakeHost, slot: &str) -> Result<String, HostError> {
     let value = call(host, "render_ui", json!({ "slot": slot }))?;
@@ -18,35 +19,51 @@ fn reserve(host: &FakeHost, id: &str, host_id: &str) {
 }
 
 #[test]
-fn the_card_shows_each_hosts_state_boxes_and_reserved_bars() {
+fn a_healthy_machine_shows_its_name_and_reserved_percentages_only() {
     let host = FakeHost::default();
     register(&host, make_host("local", 4000, 8192, true));
-    let mut down = make_host("far", 2000, 4096, false);
-    down.agents_enabled = false;
-    register(&host, down);
     reserve(&host, "r1", "local");
-    let one = render(&host, "dyna.home").unwrap();
-    assert!(one.contains("1 box\""));
-    assert!(!one.contains("1 boxes"));
-    reserve(&host, "r2", "local");
     let rendered = render(&host, "dyna.home").unwrap();
     assert!(rendered.contains("Machines"));
-    assert!(rendered.contains("\"up\""));
-    assert!(rendered.contains("\"down\""));
-    assert!(rendered.contains("agents off"));
-    assert!(rendered.contains("2 boxes"));
-    assert!(rendered.contains("0 boxes"));
-    assert!(rendered.contains("\"value\":2000,\"max\":4000,\"label\":\"CPU reserved\""));
-    assert!(rendered.contains("\"value\":4096,\"max\":8192,\"label\":\"Memory reserved\""));
+    assert!(rendered.contains("CPU 25% · Mem 25% reserved"));
+    for absent in ["badge", "progress", "\"up\"", "agents on", "box", "1000", "8192"] {
+        assert!(!rendered.contains(absent), "{absent}");
+    }
 }
 
 #[test]
-fn a_host_with_zero_totals_has_no_bars() {
+fn percentages_are_whole_numbers_of_what_is_reserved() {
+    assert_eq!(reserved_percent(2000, 3000), Some(33));
+    assert_eq!(reserved_percent(1000, 3000), Some(67));
+    assert_eq!(reserved_percent(0, 4000), Some(100));
+    assert_eq!(reserved_percent(5000, 4000), Some(0));
+    assert_eq!(reserved_percent(0, 0), None);
+}
+
+#[test]
+fn only_the_exception_gets_a_muted_word() {
+    let host = FakeHost::default();
+    register(&host, make_host("local", 4000, 8192, true));
+    let mut far = make_host("far", 2000, 4096, false);
+    far.agents_enabled = false;
+    register(&host, far);
+    let rendered = render(&host, "dyna.home").unwrap();
+    assert!(rendered.contains("\"value\":\"down\",\"tone\":\"muted\""));
+    assert!(rendered.contains("\"value\":\"agents off\",\"tone\":\"muted\""));
+    assert_eq!(rendered.matches("down").count(), 1);
+    assert_eq!(rendered.matches("agents off").count(), 1);
+    assert!(!rendered.contains("badge"));
+    assert_eq!(rendered.matches("reserved").count(), 1);
+}
+
+#[test]
+fn a_host_with_zero_totals_shows_only_its_name() {
     let host = FakeHost::default();
     register(&host, make_host("local", 0, 0, true));
     let rendered = render(&host, "dyna.home").unwrap();
-    assert!(rendered.contains("\"up\""));
-    assert!(!rendered.contains("progress"));
+    assert!(rendered.contains("local"));
+    assert!(!rendered.contains("CPU"));
+    assert!(!rendered.contains("Mem"));
 }
 
 #[test]
