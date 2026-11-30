@@ -111,27 +111,33 @@ struct StatusRes {
     problems: BTreeMap<String, Vec<RunnerImageProblem>>,
 }
 
+pub(crate) struct CallMeta<'a> {
+    pub caller: Option<&'a str>,
+    pub service: &'a str,
+    pub method: &'a str,
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     state: &CiState,
     host: &H,
-    service: &str,
-    method: &str,
+    meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
-    if service != SERVICE {
+    if meta.service != SERVICE {
         return Err(HostError::new(
             "unknown_service",
-            format!("unsupported service {service}.{method}"),
+            format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    match method {
-        "enable_repo" => encode(&enable_repo(host, decode(input)?).await?),
-        "disable_repo" => encode(&disable_repo(host, decode(input)?).await?),
+    match meta.method {
+        "enable_repo" | "disable_repo" | "set_host_ci" | "hold_host" | "tick" => {
+            ensure_privileged_caller(meta.caller, meta.method)?;
+            dispatch_privileged(state, host, meta.method, input).await
+        }
         "list_repos" => {
             let (repos, _) = store::load_repos(host).await?;
             encode(&json!({ "repos": repos.into_values().collect::<Vec<_>>() }))
         }
-        "set_host_ci" => encode(&set_host_ci(host, decode(input)?).await?),
         "list_hosts" => {
             let (hosts, _) = store::load_hosts(host).await?;
             encode(&json!({ "hosts": hosts }))
@@ -146,6 +152,23 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             })
         }
         "problems" => encode(&json!({ "problems": state.pool.problems() })),
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unsupported call {}.{}", meta.service, meta.method),
+        )),
+    }
+}
+
+async fn dispatch_privileged<H: Host + ?Sized>(
+    state: &CiState,
+    host: &H,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    match method {
+        "enable_repo" => encode(&enable_repo(host, decode(input)?).await?),
+        "disable_repo" => encode(&disable_repo(host, decode(input)?).await?),
+        "set_host_ci" => encode(&set_host_ci(host, decode(input)?).await?),
         "hold_host" => hold_host(state, decode(input)?).await,
         "tick" => {
             state
@@ -155,9 +178,21 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
                 .map_err(|e| HostError::new("tick_failed", e.to_string()))?;
             Ok(json!({ "ok": true }))
         }
-        _ => Err(HostError::new(
-            "unknown_method",
-            format!("unsupported call {service}.{method}"),
+        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+    }
+}
+
+fn ensure_privileged_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
+    match caller {
+        Some("dyna.owner") | Some("dyna.ui") | Some(ID) => Ok(()),
+        Some(id) if method == "hold_host" && id.starts_with("dyna.") => Ok(()),
+        Some(other) => Err(HostError::new(
+            "forbidden",
+            format!("caller '{other}' is not authorized for dyna.ci.{method}"),
+        )),
+        None => Err(HostError::new(
+            "forbidden",
+            format!("dyna.ci.{method} requires an authenticated trusted caller"),
         )),
     }
 }
@@ -241,12 +276,9 @@ async fn hold_host(state: &CiState, req: HoldHostReq) -> Result<Value, HostError
 }
 
 pub(crate) async fn refresh_credentials<H: Host + ?Sized>(state: &CiState, host: &H) {
-    if let Ok(token) = fetch_github_token(host).await {
-        let _ = state.github.refresh_token().await;
-        state.scaleset.set_token(token).await;
-    } else {
-        state.scaleset.set_token(String::new()).await;
-    }
+    let token = fetch_github_token(host).await.unwrap_or_default();
+    state.github.set_token(token.clone());
+    state.scaleset.set_token(token).await;
 }
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {

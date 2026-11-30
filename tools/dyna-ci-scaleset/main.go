@@ -235,6 +235,7 @@ type realBackend struct {
 type openedSet struct {
 	client *scaleset.Client
 	id     int
+	token  string
 }
 
 func (b *realBackend) open(ctx context.Context, token, repo, name string) (*openedSet, error) {
@@ -245,7 +246,10 @@ func (b *realBackend) open(ctx context.Context, token, repo, name string) (*open
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if found := b.sets[key]; found != nil {
-		return found, nil
+		if found.token == token {
+			return found, nil
+		}
+		delete(b.sets, key)
 	}
 	client, err := scaleset.NewClientWithPersonalAccessToken(scaleset.NewClientWithPersonalAccessTokenConfig{
 		GitHubConfigURL:     "https://github.com/" + repo,
@@ -269,7 +273,7 @@ func (b *realBackend) open(ctx context.Context, token, repo, name string) (*open
 			return nil, err
 		}
 	}
-	opened := &openedSet{client: client, id: found.ID}
+	opened := &openedSet{client: client, id: found.ID, token: token}
 	if b.sets == nil {
 		b.sets = make(map[string]*openedSet)
 	}

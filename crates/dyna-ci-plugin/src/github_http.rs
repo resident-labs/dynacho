@@ -18,6 +18,7 @@ const GITHUB_API_BASE: &str = "https://api.github.com";
 pub(crate) async fn fetch_github_token<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
     let req = AccountCredentialReq {
         host: GITHUB_API_HOST.to_owned(),
+        scopes: Vec::new(),
     };
     let res: AccountCredentialRes =
         call_json(host, services::GITHUB, "get_credential", &req).await?;
@@ -45,9 +46,13 @@ impl NachoGitHubTransport {
         }
     }
 
+    pub(crate) fn set_token(&self, token: String) {
+        *self.token.write().unwrap_or_else(|e| e.into_inner()) = token;
+    }
+
     pub(crate) async fn refresh_token(&self) -> Result<String, HostError> {
         let tok = fetch_github_token(self.host.as_ref()).await?;
-        *self.token.write().unwrap_or_else(|e| e.into_inner()) = tok.clone();
+        self.set_token(tok.clone());
         Ok(tok)
     }
 
@@ -72,7 +77,7 @@ impl NachoGitHubTransport {
         };
         let body = req
             .body
-            .map(|b| String::from_utf8(b).map_err(|e| e.to_string()))
+            .map(|b| String::from_utf8(b).map_err(|e| redact_token(&e.to_string(), token)))
             .transpose()?;
         let nacho_req = NachoHttpRequest {
             method: req.method,
@@ -83,12 +88,25 @@ impl NachoGitHubTransport {
         let res: NachoHttpResponse =
             call_json(self.host.as_ref(), services::HTTP, "request", &nacho_req)
                 .await
-                .map_err(|e| e.message)?;
+                .map_err(|e| redact_token(&e.message, token))?;
+        let resp_body = if res.status >= 400 {
+            redact_token(&res.body, token).into_bytes()
+        } else {
+            res.body.into_bytes()
+        };
         Ok(HttpResponse {
             status: res.status,
             headers: res.headers,
-            body: res.body.into_bytes(),
+            body: resp_body,
         })
+    }
+}
+
+fn redact_token(raw: &str, token: &str) -> String {
+    if token.is_empty() {
+        raw.to_owned()
+    } else {
+        raw.replace(token, "***")
     }
 }
 
@@ -127,21 +145,31 @@ impl DynamicGitHubApi {
         Self { transport, client }
     }
 
-    pub(crate) async fn refresh_token(&self) -> Result<String, HostError> {
-        self.transport.refresh_token().await
+    pub(crate) fn set_token(&self, token: String) {
+        self.transport.set_token(token);
     }
 }
 
 impl GitHubApi for DynamicGitHubApi {
     fn delete_runner<'a>(&'a self, repo: &'a str, id: i64) -> BoxFuture<'a, Result<(), CiError>> {
-        self.client.delete_runner(repo, id)
+        Box::pin(async move {
+            self.client
+                .delete_runner(repo, id)
+                .await
+                .map_err(|e| CiError::Other(e.to_string()))
+        })
     }
 
     fn list_runners<'a>(
         &'a self,
         repo: &'a str,
     ) -> BoxFuture<'a, Result<Vec<Registration>, CiError>> {
-        self.client.list_runners(repo)
+        Box::pin(async move {
+            self.client
+                .list_runners(repo)
+                .await
+                .map_err(|e| CiError::Other(e.to_string()))
+        })
     }
 
     fn renew_lease<'a>(
@@ -149,6 +177,11 @@ impl GitHubApi for DynamicGitHubApi {
         repo: &'a str,
         until_secs: i64,
     ) -> BoxFuture<'a, Result<(), CiError>> {
-        self.client.renew_lease(repo, until_secs)
+        Box::pin(async move {
+            self.client
+                .renew_lease(repo, until_secs)
+                .await
+                .map_err(|e| CiError::Other(e.to_string()))
+        })
     }
 }

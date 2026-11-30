@@ -7,10 +7,12 @@ pub const SERVICE_DYNA_IMAGES: &str = "service.dyna_images";
 pub const NAMESPACE: &str = "dyna.ci";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 4] = [
+pub const REQUIRES: [&str; 6] = [
     services::STORAGE,
     services::COMPUTE_HOSTS,
     services::GITHUB,
+    services::HTTP,
+    services::TIMER,
     SERVICE_DYNA_IMAGES,
 ];
 

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use dyna_ci_core::{BoxFuture, CiError, ScaleCallback, ScalesetClient};
@@ -60,6 +60,7 @@ struct SharedMaps {
 struct RunningHelper {
     stdin_tx: mpsc::UnboundedSender<String>,
     maps: Arc<StdMutex<SharedMaps>>,
+    alive: Arc<AtomicBool>,
 }
 
 pub(crate) struct HelperScalesetClient {
@@ -106,6 +107,7 @@ impl HelperScalesetClient {
         }
         let mut guard = self.running.lock().await;
         if let Some(ref helper) = *guard
+            && helper.alive.load(Ordering::SeqCst)
             && !helper.stdin_tx.is_closed()
         {
             return Ok((helper.stdin_tx.clone(), Arc::clone(&helper.maps)));
@@ -130,7 +132,7 @@ fn spawn_helper(binary: &str, token: &str) -> Result<RunningHelper, CiError> {
         .kill_on_drop(true)
         .spawn()
         .map_err(|err| CiError::Other(format!("spawn {binary}: {err}")))?;
-    let mut stdin = child
+    let stdin = child
         .stdin
         .take()
         .ok_or_else(|| CiError::Other("helper stdin unavailable".to_owned()))?;
@@ -138,9 +140,9 @@ fn spawn_helper(binary: &str, token: &str) -> Result<RunningHelper, CiError> {
         .stdout
         .take()
         .ok_or_else(|| CiError::Other("helper stdout unavailable".to_owned()))?;
-    let (stdin_tx, mut stdin_rx) = mpsc::unbounded_channel::<String>();
+    let (stdin_tx, stdin_rx) = mpsc::unbounded_channel::<String>();
     let maps = Arc::new(StdMutex::new(SharedMaps::default()));
-
+    let alive = Arc::new(AtomicBool::new(true));
     send_cmd(
         &stdin_tx,
         &HelperCmd {
@@ -154,32 +156,62 @@ fn spawn_helper(binary: &str, token: &str) -> Result<RunningHelper, CiError> {
             capacity: None,
         },
     )?;
+    run_io_tasks(
+        HelperIo {
+            child,
+            stdin,
+            stdout,
+            stdin_rx,
+            stdin_tx: stdin_tx.clone(),
+        },
+        Arc::clone(&maps),
+        Arc::clone(&alive),
+    );
+    Ok(RunningHelper {
+        stdin_tx,
+        maps,
+        alive,
+    })
+}
 
+struct HelperIo {
+    child: tokio::process::Child,
+    stdin: tokio::process::ChildStdin,
+    stdout: tokio::process::ChildStdout,
+    stdin_rx: mpsc::UnboundedReceiver<String>,
+    stdin_tx: mpsc::UnboundedSender<String>,
+}
+
+fn run_io_tasks(
+    mut io: HelperIo,
+    maps: Arc<StdMutex<SharedMaps>>,
+    alive: Arc<AtomicBool>,
+) {
+    let maps_w = Arc::clone(&maps);
+    let alive_w = Arc::clone(&alive);
     tokio::spawn(async move {
-        while let Some(line) = stdin_rx.recv().await {
-            if stdin.write_all(line.as_bytes()).await.is_err()
-                || stdin.write_all(b"\n").await.is_err()
-                || stdin.flush().await.is_err()
+        while let Some(line) = io.stdin_rx.recv().await {
+            if io.stdin.write_all(line.as_bytes()).await.is_err()
+                || io.stdin.write_all(b"\n").await.is_err()
+                || io.stdin.flush().await.is_err()
             {
                 break;
             }
         }
+        alive_w.store(false, Ordering::SeqCst);
+        fail_all_pending(&maps_w);
     });
-
-    let maps_r = Arc::clone(&maps);
-    let tx_r = stdin_tx.clone();
     tokio::spawn(async move {
-        let mut lines = BufReader::new(stdout).lines();
+        let mut lines = BufReader::new(io.stdout).lines();
         while let Ok(Some(line)) = lines.next_line().await {
             if let Ok(ev) = serde_json::from_str::<HelperEvent>(&line) {
-                handle_event(ev, &maps_r, &tx_r);
+                handle_event(ev, &maps, &io.stdin_tx);
             }
         }
-        let _ = child.wait().await;
-        fail_all_pending(&maps_r);
+        let _ = io.child.wait().await;
+        alive.store(false, Ordering::SeqCst);
+        fail_all_pending(&maps);
     });
-
-    Ok(RunningHelper { stdin_tx, maps })
 }
 
 fn handle_event(
@@ -303,6 +335,9 @@ impl ScalesetClient for HelperScalesetClient {
         scale: ScaleCallback,
     ) -> BoxFuture<'a, Result<(), CiError>> {
         Box::pin(async move {
+            if *cancel.borrow() {
+                return Ok(());
+            }
             let (tx, maps) = self.ensure_running().await?;
             let id = self.next_id("l");
             let (exit_tx, mut exit_rx) = oneshot::channel();

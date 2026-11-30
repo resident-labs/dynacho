@@ -13,7 +13,7 @@ use nacho_contracts::services;
 use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
 use serde_json::{Value, json};
 
-use crate::api::{self, CiPluginConfig, CiState};
+use crate::api::{self, CallMeta, CiPluginConfig, CiState};
 use crate::github_http::NachoGitHubTransport;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{SERVICE, SERVICE_DYNA_IMAGES};
@@ -27,6 +27,7 @@ struct MockState {
     reservations: Vec<String>,
     releases: Vec<String>,
     github_token: String,
+    http_error: Option<String>,
     http_responses: Vec<NachoHttpResponse>,
     http_auths: Vec<String>,
     ps_stdout: String,
@@ -178,6 +179,9 @@ impl Host for MockHost {
                     if let Some(auth) = req.headers.get("Authorization") {
                         st.http_auths.push(auth.clone());
                     }
+                    if let Some(err) = st.http_error.take() {
+                        return Err(HostError::new("http_failed", err));
+                    }
                     let resp = if st.http_responses.is_empty() {
                         NachoHttpResponse {
                             status: 200,
@@ -200,6 +204,14 @@ impl Host for MockHost {
     }
 }
 
+fn owner_meta(method: &str) -> CallMeta<'_> {
+    CallMeta {
+        caller: Some("dyna.owner"),
+        service: SERVICE,
+        method,
+    }
+}
+
 #[tokio::test]
 async fn rpc_repo_crud_works() {
     let host = MockHost::new();
@@ -208,8 +220,7 @@ async fn rpc_repo_crud_works() {
     let enabled = api::dispatch(
         &state,
         host.as_ref(),
-        SERVICE,
-        "enable_repo",
+        owner_meta("enable_repo"),
         json!({ "repo": "resident-labs/dyna", "room": "dyna", "max_runners": 4 }),
     )
     .await
@@ -217,7 +228,7 @@ async fn rpc_repo_crud_works() {
     assert_eq!(enabled["repo"], "resident-labs/dyna");
     assert_eq!(enabled["max_runners"], 4);
 
-    let listed = api::dispatch(&state, host.as_ref(), SERVICE, "list_repos", Value::Null)
+    let listed = api::dispatch(&state, host.as_ref(), owner_meta("list_repos"), Value::Null)
         .await
         .unwrap();
     assert_eq!(listed["repos"].as_array().unwrap().len(), 1);
@@ -225,8 +236,7 @@ async fn rpc_repo_crud_works() {
     let disabled = api::dispatch(
         &state,
         host.as_ref(),
-        SERVICE,
-        "disable_repo",
+        owner_meta("disable_repo"),
         json!({ "repo": "resident-labs/dyna" }),
     )
     .await
@@ -242,8 +252,7 @@ async fn rpc_host_ci_config_and_hold_host() {
     let bad_scale = api::dispatch(
         &state,
         host.as_ref(),
-        SERVICE,
-        "set_host_ci",
+        owner_meta("set_host_ci"),
         json!({ "host_id": "pve", "ci_enabled": true, "ci_scale": 5 }),
     )
     .await
@@ -253,8 +262,7 @@ async fn rpc_host_ci_config_and_hold_host() {
     let host_cfg = api::dispatch(
         &state,
         host.as_ref(),
-        SERVICE,
-        "set_host_ci",
+        owner_meta("set_host_ci"),
         json!({ "host_id": "pve", "ci_enabled": true, "ci_scale": 2 }),
     )
     .await
@@ -265,13 +273,55 @@ async fn rpc_host_ci_config_and_hold_host() {
     let hold = api::dispatch(
         &state,
         host.as_ref(),
-        SERVICE,
-        "hold_host",
+        owner_meta("hold_host"),
         json!({ "host_id": "pve" }),
     )
     .await
     .unwrap();
     assert_eq!(hold["can_drain"], true);
+}
+
+#[tokio::test]
+async fn privileged_methods_fail_closed_on_none_and_untrusted_callers() {
+    let host = MockHost::new();
+    let state = CiState::new(Arc::clone(&host) as Arc<dyn Host>, &CiPluginConfig::default());
+    let cases = [
+        ("enable_repo", json!({ "repo": "o/r", "room": "r" })),
+        ("disable_repo", json!({ "repo": "o/r" })),
+        ("set_host_ci", json!({ "host_id": "pve", "ci_enabled": true })),
+        ("hold_host", json!({ "host_id": "pve" })),
+        ("tick", Value::Null),
+    ];
+    for (method, body) in cases {
+        for caller in [None, Some("untrusted.plugin")] {
+            let err = api::dispatch(
+                &state,
+                host.as_ref(),
+                CallMeta {
+                    caller,
+                    service: SERVICE,
+                    method,
+                },
+                body.clone(),
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(err.code, "forbidden", "{method} caller={caller:?}");
+        }
+    }
+    let allowed = api::dispatch(
+        &state,
+        host.as_ref(),
+        CallMeta {
+            caller: Some("dyna.nodes"),
+            service: SERVICE,
+            method: "hold_host",
+        },
+        json!({ "host_id": "pve" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(allowed["can_drain"], true);
 }
 
 #[tokio::test]
@@ -370,4 +420,34 @@ async fn github_transport_refreshes_token_on_401() {
         host.state.lock().unwrap().http_auths,
         vec!["Bearer tok-v1", "Bearer tok-v2"]
     );
+}
+
+#[tokio::test]
+async fn github_transport_redacts_token_in_errors_and_4xx_bodies() {
+    let host = MockHost::new();
+    host.state.lock().unwrap().github_token = "ghp_supersecret".to_owned();
+    let transport = NachoGitHubTransport::new(Arc::clone(&host) as Arc<dyn Host>, None);
+    transport.refresh_token().await.unwrap();
+
+    host.state.lock().unwrap().http_error = Some("failed with ghp_supersecret".to_owned());
+    let req = HttpRequest {
+        method: "GET".to_owned(),
+        path: "/user".to_owned(),
+        query: String::new(),
+        headers: BTreeMap::new(),
+        body: None,
+    };
+    let err = transport.send(req.clone()).await.unwrap_err();
+    assert!(!err.contains("ghp_supersecret"));
+    assert!(err.contains("***"));
+
+    host.state.lock().unwrap().http_responses = vec![NachoHttpResponse {
+        status: 403,
+        headers: BTreeMap::new(),
+        body: r#"{"message":"bad ghp_supersecret"}"#.to_owned(),
+    }];
+    let res = transport.send(req).await.unwrap();
+    let body = String::from_utf8(res.body).unwrap();
+    assert!(!body.contains("ghp_supersecret"));
+    assert!(body.contains("***"));
 }

@@ -4,7 +4,7 @@ use nacho_contracts::topics;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
-use crate::api::{self, CiPluginConfig, CiState};
+use crate::api::{self, CallMeta, CiPluginConfig, CiState};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CI_TICK, VERSION};
 
@@ -115,8 +115,9 @@ impl PluginInstance for DynaCiNativePlugin {
         })
     }
 
-    fn invoke_service<'a>(
+    fn invoke_service_from<'a>(
         &'a self,
+        caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
@@ -125,7 +126,12 @@ impl PluginInstance for DynaCiNativePlugin {
             let (ctx, state) = self.mounted_pair()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&state, &host, service, method, value)
+            let meta = CallMeta {
+                caller,
+                service,
+                method,
+            };
+            let output = api::dispatch(&state, &host, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
