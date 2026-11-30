@@ -82,6 +82,13 @@ impl FakeHost {
             .clone()
     }
 
+    fn registry_updates(&self) -> usize {
+        self.emitted()
+            .iter()
+            .filter(|topic| *topic == dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED)
+            .count()
+    }
+
     fn emitted(&self) -> Vec<String> {
         self.emitted
             .lock()
@@ -174,10 +181,7 @@ fn register_unregister_and_list_sorts_local_first() {
     let listed: ListComputeHostsRes = decode(ok(&host, "list", Value::Null)).expect("list");
     let ids: Vec<String> = listed.hosts.iter().map(|h| h.id.clone()).collect();
     assert_eq!(ids, vec!["local", "alpha", "zeta"]);
-    assert_eq!(
-        host.emitted(),
-        vec![dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED.to_owned(); 3]
-    );
+    assert_eq!(host.registry_updates(), 3);
 
     let _ = ok(&host, "unregister", json!({ "id": "alpha" }));
     let listed: ListComputeHostsRes = decode(ok(&host, "list", Value::Null)).expect("list");
@@ -189,7 +193,7 @@ fn register_unregister_and_list_sorts_local_first() {
 fn reservations_do_not_emit_the_registry_update_topic() {
     let host = FakeHost::default();
     register(&host, make_host("local", 4000, 8192, true));
-    let before = host.emitted().len();
+    let before = host.registry_updates();
     let _ = ok(
         &host,
         "reserve",
@@ -197,7 +201,7 @@ fn reservations_do_not_emit_the_registry_update_topic() {
     );
     let _ = ok(&host, "renew", json!({ "reservation_id": "r1" }));
     let _ = ok(&host, "release", json!({ "reservation_id": "r1" }));
-    assert_eq!(host.emitted().len(), before);
+    assert_eq!(host.registry_updates(), before);
 }
 
 #[test]
@@ -462,3 +466,5 @@ fn native_manifest_matches_contract() {
     );
     assert_eq!(manifest.requires, vec![services::STORAGE.to_owned()]);
 }
+
+mod ui;

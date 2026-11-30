@@ -6,6 +6,7 @@ use serde_json::Value;
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, VERSION};
+use crate::ui;
 
 pub struct ComputeHostsNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -86,6 +87,7 @@ impl PluginInstance for ComputeHostsNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(dyna_compute_hosts_contracts::COMPUTE_HOSTS)?;
+            ui::register_provider(&ContextHost { ctx: ctx.clone() }).await;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -93,7 +95,14 @@ impl PluginInstance for ComputeHostsNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = None;
+            let prev = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .take();
+            if let Some(ctx) = prev {
+                ui::unregister_provider(&ContextHost { ctx }).await;
+            }
             Ok(())
         })
     }
