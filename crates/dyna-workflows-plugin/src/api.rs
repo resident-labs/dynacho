@@ -344,6 +344,23 @@ async fn handle_link(
     }
 }
 
+async fn fail_started_run(
+    host: &dyn Host,
+    run: &dyna_workflows_core::WorkflowRunRecord,
+    session_id: &str,
+    err: &HostError,
+) {
+    let now = host.now_ms();
+    let _ = store::update_run(host, &run.id, |r| {
+        r.state = WorkflowState::Failed;
+        r.error = err.message.clone();
+        r.ended_at_ms = Some(now);
+        Ok(())
+    })
+    .await;
+    let _ = integrations::close_session(host, &run.room_id, session_id).await;
+}
+
 async fn handle_run(
     engine: &Arc<WorkflowEngine>,
     host: Arc<dyn Host>,
@@ -357,25 +374,16 @@ async fn handle_run(
     let start_ctx = build_start_context(&principal, &tree_info);
     check_can_start(&principal, &tree_info.tree, start_ctx, &effective).map_err(rule_err)?;
     check_profiles_allowed(&effective, &meta.profiles).map_err(rule_err)?;
-    check_max_runs(&*host, &req.room_id, effective.max_runs).await?;
     let (commit_sha, copied_steps) = resolve_resume(&*host, &req, &meta.repo, &effective).await?;
     let run_id = store::generate_id("wf")?;
     let run_name = format!("{}-{}", meta.name, store::short_run_suffix(&run_id));
     let starter = principal.session_id().unwrap_or_default().to_owned();
     let parent = (!starter.is_empty()).then_some(starter.as_str());
     let primary_profile = meta.profiles.first().map(String::as_str).unwrap_or_default();
-    let session_id = integrations::start_run_session(
-        &*host,
-        &req.room_id,
-        &run_name,
-        parent,
-        primary_profile,
-    )
-    .await?;
     let mut run = build_new_run(
         NewRunIds {
             run_id: &run_id,
-            session_id: &session_id,
+            session_id: "",
             starter: &starter,
             commit_sha,
         },
@@ -384,15 +392,67 @@ async fn handle_run(
         host.now_ms(),
     );
     run.lease.take(engine.owner(), host.now_ms());
-    store::create_run(&*host, &run).await?;
-    for step in copied_steps {
-        store::put_step(&*host, &run.id, &step).await?;
-    }
-    integrations::hold_workflow(&*host, &starter, &run.id, &run.name).await;
+    store::create_run(&*host, &run, effective.max_runs).await?;
+    let session_id = match integrations::start_run_session(
+        &*host,
+        &req.room_id,
+        &run_name,
+        parent,
+        primary_profile,
+    )
+    .await
+    {
+        Ok(id) => id,
+        Err(err) => {
+            let now = host.now_ms();
+            let _ = store::update_run(&*host, &run.id, |r| {
+                r.state = WorkflowState::Failed;
+                r.error = err.message.clone();
+                r.ended_at_ms = Some(now);
+                Ok(())
+            })
+            .await;
+            return Err(err);
+        }
+    };
+    let run = register_started_run(&*host, &run, session_id, copied_steps, &starter).await?;
     let max_workers = effective_worker_limit(DEFAULT_BOX_MEMORY_BYTES, &effective) as usize;
     let boot_id = store::generate_id("boot")?;
     engine.start_run_task(host, run.clone(), max_workers, boot_id);
     Ok(RunRes { run })
+}
+
+async fn register_started_run(
+    host: &dyn Host,
+    run: &WorkflowRunRecord,
+    session_id: String,
+    copied_steps: Vec<WorkflowStepRecord>,
+    starter: &str,
+) -> Result<WorkflowRunRecord, HostError> {
+    let attached = store::update_run(host, &run.id, |r| {
+        r.session_id = session_id.clone();
+        Ok(())
+    })
+    .await;
+    let run = match attached {
+        Ok(run) => run,
+        Err(err) => {
+            fail_started_run(host, run, &session_id, &err).await;
+            return Err(err);
+        }
+    };
+    if let Err(err) = store::put_session_index(host, &session_id, &run.id).await {
+        fail_started_run(host, &run, &session_id, &err).await;
+        return Err(err);
+    }
+    for step in copied_steps {
+        if let Err(err) = store::put_step(host, &run.id, &step).await {
+            fail_started_run(host, &run, &session_id, &err).await;
+            return Err(err);
+        }
+    }
+    integrations::hold_workflow(host, starter, &run.id, &run.name).await;
+    Ok(run)
 }
 
 fn build_start_context(
@@ -416,28 +476,6 @@ fn build_start_context(
     }
 }
 
-async fn check_max_runs(host: &dyn Host, room_id: &str, max_runs: u32) -> Result<(), HostError> {
-    if max_runs == 0 {
-        return Ok(());
-    }
-    let ids = store::list_room_run_ids(host, room_id).await?;
-    let mut running = 0u32;
-    for id in ids {
-        if let Some(run_v) = store::get_run(host, &id).await?
-            && run_v.value.state == WorkflowState::Running
-        {
-            running = running.saturating_add(1);
-        }
-    }
-    if running >= max_runs {
-        return Err(HostError::new(
-            "limit_reached",
-            format!("room already has {running} running workflows (limit {max_runs})"),
-        ));
-    }
-    Ok(())
-}
-
 async fn resolve_resume(
     host: &dyn Host,
     req: &RunReq,
@@ -450,8 +488,7 @@ async fn resolve_resume(
     check_feature_allowed(effective, WorkflowFeature::Resume).map_err(rule_err)?;
     let target = store::get_run(host, &req.resume_of)
         .await?
-        .ok_or_else(|| HostError::new("not_found", format!("resume run '{}' not found", req.resume_of)))?
-        .value;
+        .ok_or_else(|| HostError::new("not_found", format!("resume run '{}' not found", req.resume_of)))?;
     if target.state == WorkflowState::Running {
         return Err(HostError::new("invalid_state", "cannot resume a running workflow"));
     }
@@ -526,8 +563,7 @@ async fn handle_status(host: &dyn Host, req: StatusReq) -> Result<StatusRes, Hos
     };
     let mut run = store::get_run(host, &run_id)
         .await?
-        .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?
-        .value;
+        .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?;
     if let Some(ref expected_room) = req.room_id
         && !expected_room.is_empty()
         && run.room_id != *expected_room
@@ -548,7 +584,7 @@ async fn handle_status(host: &dyn Host, req: StatusReq) -> Result<StatusRes, Hos
         Vec::new()
     } else {
         let q = store::get_service_queue(host, &run.subscription_id).await?;
-        service_key_counts(&q.value.rows)
+        service_key_counts(&q.rows)
     };
     Ok(StatusRes {
         run,
@@ -563,8 +599,7 @@ async fn handle_step(host: &dyn Host, req: StepReq) -> Result<StepRes, HostError
         .await?
         .ok_or_else(|| {
             HostError::new("not_found", format!("workflow run '{}' not found", req.run_id))
-        })?
-        .value;
+        })?;
     if let Some(ref expected_room) = req.room_id
         && !expected_room.is_empty()
         && run.room_id != *expected_room
@@ -576,8 +611,7 @@ async fn handle_step(host: &dyn Host, req: StepReq) -> Result<StepRes, HostError
     }
     let mut step = store::get_step(host, &req.run_id, &req.step_key)
         .await?
-        .ok_or_else(|| HostError::new("not_found", "workflow step not found"))?
-        .value;
+        .ok_or_else(|| HostError::new("not_found", "workflow step not found"))?;
     let (detail, result, raw_text) =
         mask_step_output(&step.detail, &step.result, &step.raw_text, &NoopMasker);
     step.detail = detail;
@@ -597,7 +631,7 @@ async fn handle_list(host: &dyn Host, req: ListReq) -> Result<ListRes, HostError
         let running_steps = steps.iter().filter(|s| s.state == StepState::Running).count();
         let failed_steps = steps.iter().filter(|s| s.state == StepState::Failed).count();
         runs.push(RunListItem {
-            run: run_v.value,
+            run: run_v,
             step_count: steps.len(),
             running_steps,
             failed_steps,
@@ -636,7 +670,6 @@ async fn handle_reload(
         Ok(())
     })
     .await?;
-    store::put_script_version(&*host, &updated.id, updated.version, &updated.script).await?;
     let max_workers = effective_worker_limit(DEFAULT_BOX_MEMORY_BYTES, &effective) as usize;
     engine.reload_run_task(host, updated.clone(), max_workers);
     Ok(RunRes { run: updated })
@@ -753,9 +786,12 @@ async fn handle_settings_set(
         }
     }
     validate_settings_change(&req.set, &req.clear, &[], &[]).map_err(rule_err)?;
-    let current = store::get_room_settings(host, &req.room_id).await?;
-    let next = settings_changed(&current, &req.set, &req.clear);
-    store::put_room_settings(host, &req.room_id, &next).await?;
+    {
+        let _hold = host.gate().hold().await;
+        let current = store::get_room_settings(host, &req.room_id).await?;
+        let next = settings_changed(&current, &req.set, &req.clear);
+        store::put_room_settings(host, &req.room_id, &next).await?;
+    }
     handle_settings_get(host, SettingsGetReq { room_id: req.room_id }).await
 }
 
@@ -775,7 +811,7 @@ async fn handle_deliver_post(
     let Some(run_v) = store::get_run(host, &run_id).await? else {
         return Ok(DeliverPostRes { delivered: false });
     };
-    if run_v.value.state != WorkflowState::Running {
+    if run_v.state != WorkflowState::Running {
         return Ok(DeliverPostRes { delivered: false });
     }
     let steps = store::list_run_steps(host, &run_id).await?;
@@ -786,7 +822,7 @@ async fn handle_deliver_post(
             && !step.worker_session_id.is_empty()
             && integrations::steer_session(
                 host,
-                &run_v.value.room_id,
+                &run_v.room_id,
                 &step.worker_session_id,
                 &req.text,
             )
@@ -861,8 +897,7 @@ async fn load_managed_run(
 ) -> Result<WorkflowRunRecord, HostError> {
     let run = store::get_run(host, run_id)
         .await?
-        .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?
-        .value;
+        .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?;
     let tree_info = integrations::load_room_tree(host, &run.room_id).await?;
     check_can_manage_workflow(&tree_info.tree, principal, &run).map_err(rule_err)?;
     Ok(run)

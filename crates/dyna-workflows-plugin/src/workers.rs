@@ -51,7 +51,7 @@ pub(crate) async fn execute_agent_step(ctx: &StepExecCtx, call: &ScriptCall) -> 
     let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
         return fail_reply(&ctx.step_key, "workflow run not found", "");
     };
-    let run = run_v.value;
+    let run = run_v;
     if ctx
         .engine
         .wait_while_paused(&*ctx.host, &ctx.run_id, &ctx.step_key, &ctx.cancel)
@@ -218,9 +218,9 @@ async fn finish_agent_step(
     let _ = store::delete_worker_binding(&*ctx.host, worker_id).await;
     let _ = integrations::close_session(&*ctx.host, &run.room_id, worker_id).await;
     if let Ok(Some(latest)) = store::get_step(&*ctx.host, &run.id, &ctx.step_key).await {
-        rec.tool_calls = latest.value.tool_calls;
-        rec.usage = latest.value.usage;
-        rec.last_activity_ms = latest.value.last_activity_ms;
+        rec.tool_calls = latest.tool_calls;
+        rec.usage = latest.usage;
+        rec.last_activity_ms = latest.last_activity_ms;
     }
     apply_reply_to_step(&mut rec, reply, ctx.host.now_ms());
     let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
@@ -231,7 +231,7 @@ pub(crate) async fn execute_post_step(ctx: &StepExecCtx, call: &ScriptCall) -> S
     let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
         return fail_reply(&ctx.step_key, "workflow run not found", "");
     };
-    let run = run_v.value;
+    let run = run_v;
     if !ctx
         .engine
         .feature_allowed(&*ctx.host, &run.room_id, WorkflowFeature::Post)
@@ -259,7 +259,7 @@ pub(crate) async fn execute_state_step(ctx: &StepExecCtx, call: &ScriptCall) -> 
     let Ok(Some(run_v)) = store::get_run(&*ctx.host, &ctx.run_id).await else {
         return fail_reply(&ctx.step_key, "workflow run not found", "");
     };
-    let run = run_v.value;
+    let run = run_v;
     if run.subscription_id.is_empty() {
         return fail_reply(&ctx.step_key, "state requires a workflow service subscription", "");
     }

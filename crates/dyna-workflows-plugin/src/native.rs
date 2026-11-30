@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::engine::{RespTransferredEvent, SessionClosedEvent, SessionStepEvent, WorkflowEngine};
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_RESP_TRANSFERRED,
@@ -20,12 +20,14 @@ struct MountedState {
 
 pub struct DynaWorkflowsNativePlugin {
     mounted: Mutex<Option<MountedState>>,
+    gate: Arc<Gate>,
 }
 
 impl DynaWorkflowsNativePlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
+            gate: Arc::new(Gate::default()),
         }
     }
 
@@ -50,9 +52,18 @@ impl Default for DynaWorkflowsNativePlugin {
 #[derive(Clone)]
 struct ContextHost {
     ctx: Context,
+    gate: Arc<Gate>,
 }
 
 impl Host for ContextHost {
+    fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,
@@ -95,7 +106,10 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
             let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
             let engine = Arc::new(WorkflowEngine::new());
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx: ctx.clone() });
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx: ctx.clone(),
+                gate: Arc::clone(&self.gate),
+            });
             *self.mounted.lock().unwrap_or_else(|e| e.into_inner()) = Some(MountedState {
                 ctx,
                 engine: Arc::clone(&engine),
@@ -129,7 +143,10 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let (ctx, engine) = self.mounted_pair()?;
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx,
+                gate: Arc::clone(&self.gate),
+            });
             let value = request_json(&input)?;
             let meta = CallMeta {
                 caller,
@@ -152,7 +169,10 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
             let Ok((ctx, engine)) = self.mounted_pair() else {
                 return Ok(());
             };
-            let host = ContextHost { ctx };
+            let host = ContextHost {
+                ctx,
+                gate: Arc::clone(&self.gate),
+            };
             match topic {
                 TOPIC_LINK_READY => integrations::register_link_allowlist(&host).await,
                 TOPIC_SESSION_STEP => {

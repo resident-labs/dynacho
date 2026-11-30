@@ -32,7 +32,7 @@ impl WorkflowEngine {
         let Some(boot_id) = self.boot_id(&run_id) else {
             return;
         };
-        if run_v.value.state != WorkflowState::Running {
+        if run_v.state != WorkflowState::Running {
             return;
         }
         let now = host.now_ms();
@@ -51,11 +51,11 @@ impl WorkflowEngine {
         if let Some(retry_at) = outcome.retry_at_ms {
             self.retry_pump_at(Arc::clone(&host), sub_id.to_owned(), retry_at);
         }
-        self.report_poisoned_rows(&*host, &run_v.value, outcome.poisoned)
+        self.report_poisoned_rows(&*host, &run_v, outcome.poisoned)
             .await;
         for row in outcome.claimed {
             let engine = Arc::clone(self);
-            let (host, run) = (Arc::clone(&host), run_v.value.clone());
+            let (host, run) = (Arc::clone(&host), run_v.clone());
             let dispatch = ServiceDispatch {
                 sub_id: sub_id.to_owned(),
                 boot_id: boot_id.clone(),

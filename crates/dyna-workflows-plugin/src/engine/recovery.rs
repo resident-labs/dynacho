@@ -12,8 +12,13 @@ use crate::integrations;
 use crate::store;
 use crate::workers::{self, StepExecCtx};
 
+const RECENT_END_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
+
 impl WorkflowEngine {
     pub(crate) async fn mount_recovery(self: &Arc<Self>, host: Arc<dyn Host>) {
+        if let Ok(runs) = store::reconcile_runs(&*host).await {
+            release_recent_holds(&*host, &runs).await;
+        }
         let Ok(rooms) = store::list_indexed_rooms(&*host).await else {
             return;
         };
@@ -218,6 +223,16 @@ impl WorkflowEngine {
             let reply = workers::reattach_agent_step(ctx, run, step).await;
             engine.finish_running_step(&run_id, &key, &reply);
         });
+    }
+}
+
+async fn release_recent_holds(host: &dyn Host, runs: &[WorkflowRunRecord]) {
+    let cutoff = host.now_ms().saturating_sub(RECENT_END_WINDOW_MS);
+    for run in runs {
+        let ended_recently = run.ended_at_ms.is_some_and(|at| at >= cutoff);
+        if run.state != WorkflowState::Running && ended_recently {
+            integrations::release_workflow(host, &run.starter, &run.id).await;
+        }
     }
 }
 
