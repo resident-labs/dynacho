@@ -9,7 +9,7 @@ use crate::host::{Host, HostError};
 use crate::integrations::hold_pr;
 use crate::manifest::{KEY_PRS, item_key};
 use crate::ops::{PluginState, Principal};
-use crate::store::{BranchGrant, load_branches, load_prs, load_repos, modify};
+use crate::store::{BranchGrant, load_branches, load_repos, modify};
 use crate::transport::redact_token;
 
 #[derive(Debug, Clone, Default, Deserialize)]

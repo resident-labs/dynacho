@@ -128,10 +128,6 @@ impl MockHost {
         self.state.lock().unwrap().cred_fetches
     }
 
-    pub(crate) fn logs(&self) -> Vec<String> {
-        self.logs.lock().unwrap().clone()
-    }
-
     pub(crate) fn raw_put(&self, namespace: &str, key: &str, value: Value) {
         let mut s = self.state.lock().unwrap();
         s.kv.insert((namespace.to_owned(), key.to_owned()), value);
