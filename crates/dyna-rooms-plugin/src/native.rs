@@ -13,6 +13,7 @@ use crate::link;
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
 use crate::models::RoomsConfig;
 use crate::ops;
+use crate::pre_model;
 use crate::tools;
 use crate::ui;
 use crate::wake;
@@ -244,7 +245,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
-            match wake::on_pre_model_local(&state, &host, payload).await {
+            match pre_model::on_pre_model_local(&state, &host, payload).await {
                 Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
                 Err(_) => Ok(InterceptOutcome::Pass(data)),
             }

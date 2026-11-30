@@ -9,7 +9,7 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{
-    LoopPhase, PreModelMessage, PreModelPayload, PreModelPhase, ResumeReq, RunTurnReq, TurnRes,
+    LoopPhase, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::services;
@@ -23,12 +23,12 @@ use crate::manifest::{
     TOPIC_SESSION_TURN_SETTLED,
 };
 use crate::models::{
-    ActiveTurn, BridgePreModelRes, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
+    ActiveTurn, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
 use crate::resp::{self, RespHold};
 use crate::store::{
     self, MAX_CAS_ATTEMPTS, NS_META, NS_SESS, cas_exhausted, commit_batch, generate_id, get_meta,
-    get_room_ids, get_sess, get_session_room, get_tree, is_cas_conflict, put_op, room_key,
+    get_room_ids, get_sess, get_tree, is_cas_conflict, put_op, room_key,
     sess_key,
 };
 
@@ -40,115 +40,6 @@ pub(crate) struct SettleRequest {
     pub cause: TurnCause,
     pub final_text: String,
     pub error: String,
-}
-
-pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    mut payload: PreModelPayload,
-) -> Result<PreModelPayload, HostError> {
-    if payload.phase != PreModelPhase::BeforeStep {
-        return Ok(payload);
-    }
-    let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
-        return Ok(payload);
-    };
-    let Some(tree_v) = get_tree(host, &room_id).await? else {
-        return Ok(payload);
-    };
-    let mut rt_v = get_sess(host, &payload.session_id).await?;
-    let Some(msg) =
-        diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
-    else {
-        return Ok(payload);
-    };
-    payload.kv_ops.push(put_op(
-        NS_SESS,
-        sess_key(&payload.session_id),
-        &rt_v.value,
-        Some(rt_v.version),
-    )?);
-    payload.append.push(msg);
-    Ok(payload)
-}
-
-pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    payload: PreModelPayload,
-) -> Result<BridgePreModelRes, HostError> {
-    let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
-        return Ok(BridgePreModelRes { append: Vec::new() });
-    };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_pre_model_bridge(host, &room_id, &payload).await {
-            Ok(res) => return Ok(res),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("on_pre_model_bridge"))
-}
-
-async fn try_pre_model_bridge<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    payload: &PreModelPayload,
-) -> Result<BridgePreModelRes, HostError> {
-    let Some(tree_v) = get_tree(host, room_id).await? else {
-        return Ok(BridgePreModelRes { append: Vec::new() });
-    };
-    let mut rt_v = get_sess(host, &payload.session_id).await?;
-    let mut append = Vec::new();
-    let mut dirty = false;
-    if payload.phase == PreModelPhase::BeforeStep
-        && let Some(msg) =
-            diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
-    {
-        append.push(msg);
-        dirty = true;
-    }
-    if let Some(active) = rt_v.value.active_turn.clone() {
-        let steers = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id).await?;
-        if !steers.is_empty() {
-            dirty = true;
-            for item in steers {
-                append.push(PreModelMessage {
-                    content: item.prompt,
-                    images: item.images,
-                    visible: true,
-                });
-            }
-        }
-    }
-    if dirty {
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(&payload.session_id),
-            &rt_v.value,
-            Some(rt_v.version),
-        )?];
-        commit_batch(host, ops).await?;
-    }
-    Ok(BridgePreModelRes { append })
-}
-
-async fn diff_live_context<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-    session_id: &str,
-    rt: &mut SessionRuntime,
-) -> Result<Option<PreModelMessage>, HostError> {
-    let live = render_live_context(host, room_tree, session_id).await?;
-    if live.is_empty() || live == rt.last_context {
-        return Ok(None);
-    }
-    rt.last_context = live.clone();
-    Ok(Some(PreModelMessage {
-        content: live,
-        images: Vec::new(),
-        visible: false,
-    }))
 }
 
 pub(crate) async fn steer_local_session<H: Host + ?Sized>(
@@ -200,7 +91,7 @@ async fn deliver_local_steers<H: Host + ?Sized>(
     }
 }
 
-async fn claim_pending_steers<H: Host + ?Sized>(
+pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     rt: &mut SessionRuntime,
@@ -236,7 +127,7 @@ async fn claim_pending_steers<H: Host + ?Sized>(
     Ok(items)
 }
 
-async fn render_live_context<H: Host + ?Sized>(
+pub(crate) async fn render_live_context<H: Host + ?Sized>(
     host: &H,
     room_tree: &RoomTree,
     session_id: &str,
