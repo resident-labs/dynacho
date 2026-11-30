@@ -107,11 +107,21 @@ impl CodexHttpRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CodexHttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for CodexHttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexHttpResponse")
+            .field("status", &self.status)
+            .field("header_count", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl CodexHttpResponse {
@@ -164,12 +174,23 @@ impl Default for CodexConfig {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct CodexMetadataUpdate {
     pub chatgpt_account_id: Option<String>,
     pub email: Option<String>,
     pub plan_type: Option<String>,
     pub id_token: Option<String>,
+}
+
+impl fmt::Debug for CodexMetadataUpdate {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CodexMetadataUpdate")
+            .field("chatgpt_account_id", &self.chatgpt_account_id)
+            .field("email", &self.email)
+            .field("plan_type", &self.plan_type)
+            .field("id_token", &self.id_token.as_ref().map(|_| "[REDACTED]"))
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1175,16 +1196,32 @@ fn extract_error_fields(parsed: Option<&Value>, body: &[u8], status: u16) -> (St
         };
         return (String::new(), String::new(), msg);
     };
+    let err_string_code = root
+        .get("error")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty());
     let err = root
         .get("error")
-        .or_else(|| root.get("body").and_then(|b| b.get("error")))
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            root.get("body")
+                .and_then(|b| b.get("error"))
+                .filter(|v| v.is_object())
+        })
         .unwrap_or(root);
     let err_type = lower_trimmed_str(err.get("type").or_else(|| root.get("error_type")));
-    let err_code = lower_trimmed_str(err.get("code").or_else(|| root.get("code")));
+    let mut err_code = lower_trimmed_str(err.get("code").or_else(|| root.get("code")));
+    if err_code.is_empty()
+        && let Some(s) = err_string_code
+    {
+        err_code = s;
+    }
     let msg = non_empty_str(err.get("message"))
         .or_else(|| non_empty_str(root.get("message")))
         .or_else(|| non_empty_str(root.get("error_description")))
         .or_else(|| non_empty_str(err.get("code")))
+        .or_else(|| (!err_code.is_empty()).then_some(err_code.as_str()))
         .map(str::to_owned)
         .unwrap_or_else(|| format!("HTTP {status}"));
     (err_type, err_code, msg)
@@ -1434,12 +1471,22 @@ fn parse_exchange_response(body: &[u8], now_secs: i64) -> Result<ExchangeOAuthRe
             "codex token exchange missing access_token".to_owned(),
         ));
     }
+    if token_resp.refresh_token.trim().is_empty() {
+        return Err(VendorError::Other(
+            "codex token exchange missing refresh_token".to_owned(),
+        ));
+    }
     let claims = parse_jwt_claims(&token_resp.id_token).unwrap_or_default();
     let identity = if !claims.email.is_empty() {
         claims.email.clone()
     } else {
         claims.chatgpt_account_id.clone()
     };
+    if identity.trim().is_empty() {
+        return Err(VendorError::Other(
+            "codex token exchange missing account identity".to_owned(),
+        ));
+    }
     let label = identity.clone();
     let update = CodexMetadataUpdate {
         chatgpt_account_id: (!claims.chatgpt_account_id.is_empty())

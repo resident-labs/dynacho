@@ -581,3 +581,120 @@ fn jwt_parser_defaults_plan_type_when_missing() {
     assert_eq!(claims.chatgpt_account_id, "acct_min");
     assert_eq!(claims.plan_type, "free");
 }
+
+#[tokio::test]
+async fn oauth_string_invalid_grant_without_description_triggers_quarantine() {
+    let transport = MockTransport::with_responses(vec![
+        Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"invalid_grant"}"#.to_vec(),
+        }),
+        Ok(CodexHttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: br#"{"error":"invalid_grant"}"#.to_vec(),
+        }),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+    let account = make_account(r#"{"chatgpt_account_id":"acct_1"}"#);
+
+    let refresh_err = adapter.refresh(&account).await.unwrap_err();
+    assert!(matches!(
+        refresh_err,
+        VendorError::InvalidGrant { permanent: true, .. }
+    ));
+    assert!(matches!(
+        classify_codex_vendor_error(&refresh_err),
+        ErrorClassification::Quarantine { permanent: true, .. }
+    ));
+
+    let exchange_err = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("code-1"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("verifier-1"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        exchange_err,
+        VendorError::InvalidGrant { permanent: true, .. }
+    ));
+}
+
+#[tokio::test]
+async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
+    let valid_jwt = make_jwt(&json!({
+        "email": "ok@example.com",
+        "https://api.openai.com/auth": { "chatgpt_account_id": "acct_ok" }
+    }));
+    let empty_id_jwt = make_jwt(&json!({}));
+    let transport = MockTransport::with_responses(vec![
+        Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json!({
+                "access_token": "acc-1",
+                "refresh_token": "   ",
+                "id_token": valid_jwt,
+                "expires_in": 3600
+            }))
+            .unwrap(),
+        }),
+        Ok(CodexHttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: serde_json::to_vec(&json!({
+                "access_token": "acc-2",
+                "refresh_token": "ref-2",
+                "id_token": empty_id_jwt,
+                "expires_in": 3600
+            }))
+            .unwrap(),
+        }),
+    ]);
+    let adapter = CodexAdapter::new(transport);
+
+    let err1 = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("c1"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("v1"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err1, VendorError::Other(ref m) if m.contains("refresh_token")));
+
+    let err2 = adapter
+        .exchange_oauth(ExchangeOAuthReq {
+            code: SecretString::new("c2"),
+            redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
+            pkce_verifier: SecretString::new("v2"),
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err2, VendorError::Other(ref m) if m.contains("identity")));
+}
+
+#[test]
+fn debug_impls_redact_id_token_and_omit_response_body() {
+    let meta = CodexMetadataUpdate {
+        chatgpt_account_id: Some("acct_1".to_owned()),
+        email: Some("a@example.com".to_owned()),
+        plan_type: Some("pro".to_owned()),
+        id_token: Some("eyJ-secret-jwt-token".to_owned()),
+    };
+    let meta_dbg = format!("{meta:?}");
+    assert!(!meta_dbg.contains("eyJ-secret-jwt-token"));
+    assert!(meta_dbg.contains("[REDACTED]"));
+
+    let resp = CodexHttpResponse {
+        status: 200,
+        headers: vec![("Content-Type".to_owned(), "application/json".to_owned())],
+        body: b"super-secret-token-in-body".to_vec(),
+    };
+    let resp_dbg = format!("{resp:?}");
+    assert!(!resp_dbg.contains("super-secret-token-in-body"));
+    assert!(resp_dbg.contains("body_len: 26"));
+}
