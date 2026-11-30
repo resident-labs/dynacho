@@ -65,7 +65,7 @@ pub fn caller_policy() -> CallerPolicy {
             OWNER_CALLERS,
         )
         .allow("question_ask", &["dyna.rooms", "dyna.ops"])
-        .allow("render_ui", &["nacho.ui-registry", ID])
+        .allow("render_ui", &["nacho.ui.shell", ID])
         .allow("ui_action", &["nacho.ui-registry"])
         .allow_methods(&["link_op", "link_question"], &["dyna.link"])
 }

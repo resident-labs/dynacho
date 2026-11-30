@@ -1,11 +1,9 @@
 use std::collections::BTreeMap;
 
 use dyna_room::types::Principal;
-use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    ButtonVariant, NodeStyle, RegisterUiProviderReq, UiActionReq, UiActionRes, UiNode, UiRenderReq, UiSlot, UiSurface,
-    UiTone, UnregisterPluginUiReq,
+    ButtonVariant, NodeStyle, UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -18,11 +16,17 @@ use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::store::{get_op_bucket, get_room_questions};
 
 const UI_SERVICE: &str = "service.dyna_ui";
+const UI_SHELL: &str = "service.ui.shell";
 
 const STATUS_PROVIDER_ID: &str = "dyna.ops.status-pill";
 const COMPOSER_PROVIDER_ID: &str = "dyna.ops.composer-banner";
 const SLOT_STATUS_BAR: &str = "status_bar";
 const SLOT_COMPOSER_TOP: &str = "composer_top";
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RenderSlotReq {
+    slot: String,
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct UiSelectionView {
@@ -49,40 +53,25 @@ struct SessionNameOnly {
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
-    let providers = [
-        RegisterUiProviderReq {
-            id: STATUS_PROVIDER_ID.to_owned(),
-            plugin_id: ID.to_owned(),
-            service: SERVICE.to_owned(),
-            slot: UiSlot::Named {
-                name: SLOT_STATUS_BAR.to_owned(),
-            },
-            priority: 10,
-        },
-        RegisterUiProviderReq {
-            id: COMPOSER_PROVIDER_ID.to_owned(),
-            plugin_id: ID.to_owned(),
-            service: SERVICE.to_owned(),
-            slot: UiSlot::Named {
-                name: SLOT_COMPOSER_TOP.to_owned(),
-            },
-            priority: 10,
-        },
-    ];
-    for provider in providers {
-        if let Ok(payload) = encode(&provider) {
-            let _ = host.call(services::UI, "register_provider", payload).await;
-        }
+    for (id, slot) in [
+        (STATUS_PROVIDER_ID, SLOT_STATUS_BAR),
+        (COMPOSER_PROVIDER_ID, SLOT_COMPOSER_TOP),
+    ] {
+        let provider = json!({
+            "id": id,
+            "plugin_id": ID,
+            "service": SERVICE,
+            "slot": slot,
+            "priority": 10,
+        });
+        let _ = host.call(UI_SHELL, "register_slot_provider", provider).await;
     }
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
-    let req = UnregisterPluginUiReq {
-        plugin_id: ID.to_owned(),
-    };
-    if let Ok(payload) = encode(&req) {
-        let _ = host.call(services::UI, "unregister_plugin", payload).await;
-    }
+    let _ = host
+        .call(UI_SHELL, "unregister_plugin", json!({ "plugin_id": ID }))
+        .await;
 }
 
 pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
@@ -93,15 +82,11 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
 
 pub(crate) async fn render_ui<H: Host + ?Sized>(
     host: &H,
-    req: UiRenderReq,
+    req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
-    match req.slot {
-        Some(UiSlot::Named { ref name }) if name == SLOT_STATUS_BAR => {
-            render_status_pill(host).await
-        }
-        Some(UiSlot::Named { ref name }) if name == SLOT_COMPOSER_TOP => {
-            render_composer_banner(host).await
-        }
+    match req.slot.as_str() {
+        SLOT_STATUS_BAR => render_status_pill(host).await,
+        SLOT_COMPOSER_TOP => render_composer_banner(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.ops",
@@ -109,14 +94,11 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     }
 }
 
-fn surface(id: &str, slot: &str, root: UiNode) -> UiSurface {
+fn surface(id: &str, root: UiNode) -> UiSurface {
     UiSurface {
         id: id.to_owned(),
         plugin_id: ID.to_owned(),
         service: SERVICE.to_owned(),
-        slot: UiSlot::Named {
-            name: slot.to_owned(),
-        },
         priority: 10,
         root,
     }
@@ -211,7 +193,7 @@ async fn render_status_pill<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Hos
             },
         ],
     };
-    Ok(surface(STATUS_PROVIDER_ID, SLOT_STATUS_BAR, root))
+    Ok(surface(STATUS_PROVIDER_ID, root))
 }
 
 async fn render_composer_banner<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
@@ -221,7 +203,7 @@ async fn render_composer_banner<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
             style: NodeStyle::default(),
             children: Vec::new(),
         };
-        return Ok(surface(COMPOSER_PROVIDER_ID, SLOT_COMPOSER_TOP, empty));
+        return Ok(surface(COMPOSER_PROVIDER_ID, empty));
     }
     let names = session_names(host, &room_ids).await;
     let mut children = Vec::with_capacity(ops.len() + questions.len());
@@ -236,7 +218,7 @@ async fn render_composer_banner<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
         tone: UiTone::Warning,
         children,
     };
-    Ok(surface(COMPOSER_PROVIDER_ID, SLOT_COMPOSER_TOP, card))
+    Ok(surface(COMPOSER_PROVIDER_ID, card))
 }
 
 async fn session_names<H: Host + ?Sized>(

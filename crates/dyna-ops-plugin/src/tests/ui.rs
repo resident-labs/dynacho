@@ -1,18 +1,18 @@
 use super::*;
 
 fn render(host: &FakeHost, caller: Option<&str>, slot: &str) -> Result<nacho_contracts::ui::UiSurface, HostError> {
-    call(host, caller, "render_ui", json!({ "slot": { "kind": "named", "name": slot } }))
+    call(host, caller, "render_ui", json!({ "slot": slot }))
         .and_then(decode)
 }
 
 #[test]
 fn render_ui_gates_caller_and_rejects_unknown_slot() {
     let host = FakeHost::default();
-    for bad in [None, Some("nacho.ui.registry"), Some("dyna.owner"), Some("dyna.ui"), Some("evil")] {
+    for bad in [None, Some("nacho.ui-registry"), Some("dyna.owner"), Some("dyna.ui"), Some("evil")] {
         assert_eq!(render(&host, bad, "status_bar").unwrap_err().code, "forbidden", "caller {bad:?}");
     }
     assert_eq!(
-        render(&host, Some("nacho.ui-registry"), "sidebar_top").unwrap_err().code,
+        render(&host, Some("nacho.ui.shell"), "sidebar_top").unwrap_err().code,
         "unknown_slot"
     );
 }
@@ -20,11 +20,11 @@ fn render_ui_gates_caller_and_rejects_unknown_slot() {
 #[test]
 fn render_ui_is_empty_and_muted_when_nothing_pending() {
     let host = FakeHost::default();
-    let pill = render(&host, Some("nacho.ui-registry"), "status_bar").unwrap();
+    let pill = render(&host, Some("nacho.ui.shell"), "status_bar").unwrap();
     let json = serde_json::to_string(&pill).unwrap();
     assert!(json.contains("No pending approvals"));
     assert_eq!(pill.id, "dyna.ops.status-pill");
-    let banner = render(&host, Some("nacho.ui-registry"), "composer_top").unwrap();
+    let banner = render(&host, Some("nacho.ui.shell"), "composer_top").unwrap();
     assert!(matches!(
         banner.root,
         nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
@@ -52,11 +52,11 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     )
     .unwrap();
 
-    let pill = render(&host, Some("nacho.ui-registry"), "status_bar").unwrap();
+    let pill = render(&host, Some("nacho.ui.shell"), "status_bar").unwrap();
     let pill_json = serde_json::to_string(&pill).unwrap();
     assert!(pill_json.contains("Needs you: 2 pending (1 approval, 1 question)"));
 
-    let banner = render(&host, Some("nacho.ui-registry"), "composer_top").unwrap();
+    let banner = render(&host, Some("nacho.ui.shell"), "composer_top").unwrap();
     let banner_json = serde_json::to_string(&banner).unwrap();
     assert!(banner_json.contains("Needs you"));
     assert!(banner_json.contains("start helper"));
@@ -73,7 +73,7 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     assert!(updates >= 2);
 
     let _ = call(&host, Some("dyna.ui"), "op_decide", json!({"id": op.operation.id, "approve": false})).unwrap();
-    let after = render(&host, Some("nacho.ui-registry"), "status_bar").unwrap();
+    let after = render(&host, Some("nacho.ui.shell"), "status_bar").unwrap();
     assert!(serde_json::to_string(&after).unwrap().contains("Needs you: 1 pending (0 approvals, 1 question)"));
 }
 
@@ -93,7 +93,7 @@ fn composer_banner_shows_session_names_not_ids() {
     .unwrap();
     call(&host, Some("dyna.owner"), "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     call(&host, Some("dyna.rooms"), "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ship it?", "meanwhile": "testing"})).unwrap();
-    let banner = render(&host, Some("nacho.ui-registry"), "composer_top").unwrap();
+    let banner = render(&host, Some("nacho.ui.shell"), "composer_top").unwrap();
     let banner_json = serde_json::to_string(&banner).unwrap();
     assert_eq!(banner_json.matches("rooms-implementer").count(), 2);
     assert!(!banner_json.contains("\"label\":\"worker\""));
@@ -108,7 +108,7 @@ fn render_ui_without_selection_shows_only_roomless_pending() {
         "class": "owner", "execute_service": "service.dyna_rooms"
     }))
     .unwrap();
-    let pill = render(&host, Some("nacho.ui-registry"), "status_bar").unwrap();
+    let pill = render(&host, Some("nacho.ui.shell"), "status_bar").unwrap();
     assert!(serde_json::to_string(&pill).unwrap().contains("No pending approvals"));
 }
 
