@@ -19,6 +19,8 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
+mod cancel;
+
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, SERVICE};
@@ -52,6 +54,8 @@ struct FakeHost {
     remote_git_status: Mutex<GitStatusRes>,
     remote_git_diff: Mutex<GitDiffRes>,
     remote_files: Mutex<BTreeMap<String, String>>,
+    box_unreachable: Mutex<bool>,
+    cancel_status: Mutex<Option<u16>>,
 }
 
 impl FakeHost {
@@ -307,6 +311,9 @@ impl FakeHost {
 
     fn http_request(&self, input: Value) -> Result<Value, HostError> {
         let req: HttpRequest = decode(input)?;
+        if *self.box_unreachable.lock().unwrap() {
+            return Err(HostError::new("http", "error sending request"));
+        }
         let url = req.url.clone();
         let req_body = req.body.clone();
         self.http_calls.lock().unwrap().push(req);
@@ -335,6 +342,11 @@ impl FakeHost {
     }
 
     fn mock_box_http(&self, url: &str, req_body: Option<&str>) -> (u16, String) {
+        if url.ends_with("/service/service.loop/cancel_turn")
+            && let Some(status) = *self.cancel_status.lock().unwrap()
+        {
+            return (status, "boom".to_owned());
+        }
         if url.ends_with("/service/service.projects/add") {
             let body = json!({ "id": "proj-ws", "name": "workspace", "root_path": "/box/workspace" })
                 .to_string();

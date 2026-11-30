@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use std::collections::BTreeMap;
 
+use crate::cancel;
 use crate::client;
 use crate::customizer::{self, BoxCustomization};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
@@ -138,6 +139,7 @@ pub(crate) async fn dispatch<H: Host>(
         "ui_action" => ui_action(host, decode(input)?).await,
         "run_turn" => run_turn(host, decode(input)?).await,
         "resume" => resume(host, decode(input)?).await,
+        "cancel_turn" => cancel::cancel_turn(host, decode(input)?).await,
         "compute_status" => compute_status(host, decode(input)?).await,
         "sleep_compute" => sleep_compute(host, decode(input)?).await,
         "pull_changes" => pull_changes(host, decode(input)?).await,
@@ -837,7 +839,10 @@ async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError
         .unwrap_or_default())
 }
 
-async fn load_box<H: Host>(host: &H, session_id: &str) -> Result<Option<BoxRecord>, HostError> {
+pub(crate) async fn load_box<H: Host>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<BoxRecord>, HostError> {
     store::get(host, NAMESPACE, &format!("{BOX_KEY_PREFIX}{session_id}")).await
 }
 
