@@ -229,8 +229,8 @@ impl OAuthManager {
         let exchanged = adapter
             .exchange_oauth(ExchangeOAuthReq {
                 code: SecretString::new(code),
-                redirect_uri: snapshot.redirect_uri,
-                pkce_verifier: snapshot.pkce_verifier,
+                redirect_uri: snapshot.redirect_uri.clone(),
+                pkce_verifier: snapshot.pkce_verifier.clone(),
             })
             .await
             .map_err(|e| self.fail_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string())))?;
@@ -288,10 +288,10 @@ impl OAuthManager {
                 return Err(OAuthError::ReconnectUnavailable(account_id.to_owned()));
             }
             let attempts = self.attempts.lock().map_err(|_| OAuthError::LockPoisoned)?;
-            let gen = self.generation.load(Ordering::SeqCst);
+            let current_gen = self.generation.load(Ordering::SeqCst);
             let duplicate = attempts.values().any(|a| {
                 a.reconnect_account_id.as_deref() == Some(account_id)
-                    && a.generation == gen
+                    && a.generation == current_gen
                     && matches!(a.status, SignInStatus::Pending | SignInStatus::Exchanging)
                     && now < a.expires_at
             });

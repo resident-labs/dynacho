@@ -3,9 +3,11 @@ name = "dyna-model-pool"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 base64 = { workspace = true }
+futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 rusqlite = { workspace = true }

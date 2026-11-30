@@ -161,13 +161,20 @@ fn request_body_enforces_codex_wire_contract() {
     assert_eq!(body["parallel_tool_calls"], true);
     assert_eq!(body["reasoning"]["effort"], "high");
     assert!(body.get("max_output_tokens").is_none());
+}
 
+#[test]
+fn request_body_encodes_input_items_and_tools() {
+    let body = build_codex_request_body(&sample_req());
     let input = body["input"].as_array().unwrap();
     assert_eq!(input.len(), 4);
     assert_eq!(input[0]["role"], "user");
     assert_eq!(input[0]["content"][0]["type"], "input_text");
     assert_eq!(input[0]["content"][1]["type"], "input_image");
-    assert_eq!(input[0]["content"][1]["image_url"], "data:image/png;base64,AAAA");
+    assert_eq!(
+        input[0]["content"][1]["image_url"],
+        "data:image/png;base64,AAAA"
+    );
     assert_eq!(input[1]["role"], "assistant");
     assert_eq!(input[2]["type"], "function_call");
     assert_eq!(input[2]["call_id"], "call_1");

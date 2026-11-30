@@ -1916,7 +1916,7 @@ pub fn base64url_encode(input: &[u8]) -> String {
     out
 }
 
-pub fn base64url_decode(input: &str) -> Result<Vec<u8>, ()> {
+pub fn base64url_decode(input: &str) -> Result<Vec<u8>, &'static str> {
     let stripped = input.trim_end_matches('=');
     let mut out = Vec::with_capacity((stripped.len() * 3) / 4);
     let mut buf: u32 = 0;
@@ -1928,7 +1928,7 @@ pub fn base64url_decode(input: &str) -> Result<Vec<u8>, ()> {
             b'0'..=b'9' => b - b'0' + 52,
             b'-' | b'+' => 62,
             b'_' | b'/' => 63,
-            _ => return Err(()),
+            _ => return Err("invalid base64url character"),
         };
         buf = (buf << 6) | u32::from(val);
         bits += 6;
@@ -1966,7 +1966,7 @@ fn sha256(data: &[u8]) -> [u8; 32] {
         padded.push(0);
     }
     padded.extend_from_slice(&bit_len.to_be_bytes());
-    for block in padded.chunks_exact(64) {
+    for block in padded.as_chunks::<64>().0 {
         sha256_compress(&mut h, block);
     }
     let mut out = [0_u8; 32];
@@ -1976,10 +1976,10 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
-fn sha256_compress(h: &mut [u32; 8], block: &[u8]) {
+fn sha256_compress(h: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0_u32; 64];
-    for (word, chunk) in w.iter_mut().zip(block.chunks_exact(4)) {
-        *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (word, chunk) in w.iter_mut().zip(block.as_chunks::<4>().0) {
+        *word = u32::from_be_bytes(*chunk);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

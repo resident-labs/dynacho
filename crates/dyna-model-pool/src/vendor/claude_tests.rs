@@ -246,7 +246,15 @@ fn mid_session_system_placement_preserves_late_system_on_opus_5_5() {
         "s",
     );
     assert!(!sonnet4_mid);
-    assert_eq!(sonnet4_body["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(sonnet4_body["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        sonnet4_body["messages"][0]["content"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(sonnet4_body["system"].as_array().unwrap().len(), 3);
 }
 
 #[test]

@@ -1,12 +1,18 @@
 use std::fmt;
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 use wreq::header::{HeaderMap, HeaderName, HeaderValue, OrigHeaderMap};
 use wreq::redirect::Policy;
 use wreq::tls::{AlpnProtocol, KeyShare, TlsOptions, TlsVersion};
 use wreq::{Client, Method};
+
+use crate::vendor::VendorError;
+use crate::vendor::codex::{
+    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexTransport,
+};
 
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -229,13 +235,13 @@ impl PoolHttpClient {
         if !req.body.is_empty() {
             builder = builder.body(req.body);
         }
-        let mut resp = builder
+        let resp = builder
             .send()
             .await
             .map_err(|e| HttpClientError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
         let headers = extract_response_headers(resp.headers());
-        let body = read_bounded_body(&mut resp, req.max_body_bytes).await?;
+        let body = read_bounded_body(resp, req.max_body_bytes).await?;
         Ok(HttpResponse {
             status,
             headers,
@@ -250,6 +256,44 @@ impl HttpTransport for PoolHttpClient {
         req: HttpRequest,
     ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>> {
         Box::pin(self.execute(req))
+    }
+}
+
+impl CodexTransport for PoolHttpClient {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move {
+            let mut headers = OrderedHeaders::new();
+            for (name, value) in req.headers {
+                headers.push(name, value);
+            }
+            let http_req = HttpRequest {
+                method: match req.method {
+                    CodexHttpMethod::Get => HttpMethod::Get,
+                    CodexHttpMethod::Post => HttpMethod::Post,
+                },
+                url: req.url,
+                headers,
+                body: req.body,
+                redirect: if req.allow_redirects {
+                    RedirectMode::Default
+                } else {
+                    RedirectMode::None
+                },
+                max_body_bytes: DEFAULT_MAX_BODY_BYTES,
+            };
+            let resp = self
+                .execute(http_req)
+                .await
+                .map_err(|e| VendorError::Network(e.to_string()))?;
+            Ok(CodexHttpResponse {
+                status: resp.status,
+                headers: resp.headers,
+                body: resp.body,
+            })
+        })
     }
 }
 
@@ -303,13 +347,15 @@ fn extract_response_headers(map: &HeaderMap) -> Vec<(String, String)> {
 }
 
 async fn read_bounded_body(
-    resp: &mut wreq::Response,
+    resp: wreq::Response,
     max_bytes: usize,
 ) -> Result<Vec<u8>, HttpClientError> {
     let mut out = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = stream
+        .next()
         .await
+        .transpose()
         .map_err(|e| HttpClientError::Transport(e.to_string()))?
     {
         if out.len().saturating_add(chunk.len()) > max_bytes {

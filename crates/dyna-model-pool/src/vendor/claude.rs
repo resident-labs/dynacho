@@ -335,10 +335,10 @@ impl ClaudeAdapter {
             return Err(parse_oauth_token_error(&resp));
         }
         let outcome = parse_token_response(&resp.body, None)?;
-        let mut meta = match self.fetch_profile(&outcome.grant.access_token).await {
-            Ok(profile) => profile,
-            Err(_) => ClaudeVendorMeta::default(),
-        };
+        let mut meta = self
+            .fetch_profile(&outcome.grant.access_token)
+            .await
+            .unwrap_or_default();
         let identity = if !meta.email.is_empty() {
             meta.email.clone()
         } else {

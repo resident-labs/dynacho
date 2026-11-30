@@ -801,6 +801,7 @@ fn prepare_private_file(path: &Path) -> Result<(), StoreError> {
 
         OpenOptions::new()
             .create(true)
+            .truncate(false)
             .write(true)
             .mode(0o600)
             .open(path)

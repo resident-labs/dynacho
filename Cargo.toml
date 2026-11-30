@@ -26,6 +26,7 @@ dbg_macro = "deny"
 
 [workspace.dependencies]
 base64 = "0.22"
+futures-util = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
 nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
 rusqlite = { version = "0.43", features = ["bundled"] }
@@ -34,4 +35,4 @@ serde_json = "1.0"
 sha2 = "0.10"
 thiserror = "2.0"
 tokio = { version = "1", features = ["full"] }
-wreq = { version = "6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd"] }
+wreq = { version = "6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "stream"] }
