@@ -230,7 +230,7 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
     }
     assert!(
         status.plugins.len() >= 38 + EXPECTED_DYNA_AND_COMPUTE_PLUGINS.len(),
-        "expected >= 55 active plugins, got {}",
+        "expected >= 53 active plugins, got {}",
         status.plugins.len()
     );
 
