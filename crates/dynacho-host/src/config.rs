@@ -54,7 +54,6 @@ pub struct HostSection {
     pub bind: Option<String>,
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
-    /// Directory of `.wasm` plugins loaded at boot; defaults to `<data_dir>/plugins`.
     #[serde(default)]
     pub plugins_dir: Option<PathBuf>,
 }

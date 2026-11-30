@@ -540,7 +540,6 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
     host.shutdown().await;
 }
 
-/// Run by the CI job that has built `dyna-ui-plugin` for wasm32-wasip2, with DYNA_UI_WASM set to the file.
 #[tokio::test]
 #[ignore = "needs the dyna-ui wasm build in DYNA_UI_WASM"]
 async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {

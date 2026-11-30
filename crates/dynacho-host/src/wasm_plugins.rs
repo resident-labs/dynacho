@@ -2,12 +2,8 @@ use std::path::{Path, PathBuf};
 
 use nacho_kernel::{Kernel, KernelError, Payload, PluginState};
 
-/// Plugins the host runs only as wasm, loaded from the plugins directory. Their native mount does not exist,
-/// so a persisted or hot-loaded wasm never meets a second form of the same plugin.
 pub(crate) const WASM_PLUGINS: [&str; 1] = ["dyna.ui"];
 
-/// Loads every `*.wasm` in `dir` with the kernel's own load call, replacing whatever Nacho's persisted set restored,
-/// without writing a persisted record. A file that does not load is reported and skipped. Returns the ids loaded.
 pub(crate) async fn load_wasm_dir(kernel: &Kernel, dir: &Path) -> Vec<String> {
     let mut ids = Vec::new();
     for path in wasm_files(dir) {
@@ -32,7 +28,6 @@ pub(crate) async fn load_wasm_dir(kernel: &Kernel, dir: &Path) -> Vec<String> {
     ids
 }
 
-/// Names each wasm plugin that is not active, so a host that boots without its UI says why.
 pub(crate) fn report_missing(kernel: &Kernel, dir: &Path) {
     let status = kernel.status();
     for id in WASM_PLUGINS {
@@ -42,7 +37,7 @@ pub(crate) fn report_missing(kernel: &Kernel, dir: &Path) {
             .any(|p| p.id == id && p.state == PluginState::Active);
         if !active {
             eprintln!(
-                "warning: wasm plugin {id} is not active; put its .wasm in {} to load it",
+                "warning: wasm plugin {id} is not active (missing, failed or disabled); its .wasm goes in {}",
                 dir.display()
             );
         }
