@@ -33,15 +33,24 @@ fn temp_dir(label: &str) -> PathBuf {
     path
 }
 
-struct FnDialer<F>(F);
+struct FnDialer<F, Fut>(F, std::marker::PhantomData<fn() -> Fut>);
 
-impl<F> Dialer for FnDialer<F>
+impl<F, Fut> Dialer for FnDialer<F, Fut>
 where
-    F: Fn(String) -> DialFuture + Send + Sync + 'static,
+    F: Fn(String) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<BoxStream, DialError>> + Send + 'static,
 {
     fn dial(&self, target: String) -> DialFuture {
-        (self.0)(target)
+        Box::pin((self.0)(target))
     }
+}
+
+fn fn_dialer<F, Fut>(f: F) -> Arc<dyn Dialer>
+where
+    F: Fn(String) -> Fut + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<BoxStream, DialError>> + Send + 'static,
+{
+    Arc::new(FnDialer(f, std::marker::PhantomData))
 }
 
 struct RunningProxy {
@@ -130,9 +139,9 @@ fn public_refuses_every_internal_range() {
 async fn serve_tunnels_https() {
     let seen_target = Arc::new(Mutex::new(String::new()));
     let target_clone = Arc::clone(&seen_target);
-    let dialer = Arc::new(FnDialer(move |target: String| {
+    let dialer = fn_dialer(move |target: String| {
         let target_clone = Arc::clone(&target_clone);
-        Box::pin(async move {
+        async move {
             *target_clone.lock().unwrap() = target;
             let (near, mut far) = duplex(1024);
             tokio::spawn(async move {
@@ -143,8 +152,8 @@ async fn serve_tunnels_https() {
                 }
             });
             Ok(Box::new(near) as BoxStream)
-        })
-    }));
+        }
+    });
     let (status, mut reader, proxy) = exchange("tunnel", dialer, CONNECT_443).await;
     assert!(status.contains("200"), "{status:?}");
     let mut blank = String::new();
@@ -179,9 +188,7 @@ async fn serve_refuses_ports_methods_and_private_addresses() {
 
 #[tokio::test]
 async fn serve_reports_failed_dial() {
-    let dialer = Arc::new(FnDialer(|_| {
-        Box::pin(async { Err(DialError::Failed("closed pipe".to_owned())) })
-    }));
+    let dialer = fn_dialer(|_| async { Err(DialError::Failed("closed pipe".to_owned())) });
     let (status, reader, proxy) = exchange("badgw", dialer, CONNECT_443).await;
     assert!(status.contains("502"), "{status:?}");
     drop(reader);
@@ -193,15 +200,15 @@ async fn one_job_past_its_tunnels_costs_only_that_job() {
     let hold = Arc::new(Notify::new());
     let (dial_tx, mut dial_rx) = mpsc::channel::<()>(8);
     let hold_clone = Arc::clone(&hold);
-    let dialer = Arc::new(FnDialer(move |_| {
+    let dialer = fn_dialer(move |_| {
         let hold = Arc::clone(&hold_clone);
         let tx = dial_tx.clone();
-        Box::pin(async move {
+        async move {
             let _ = tx.send(()).await;
             hold.notified().await;
             Err(DialError::Failed("done".to_owned()))
-        })
-    }));
+        }
+    });
     let limits = Limits {
         tunnels: 2,
         close_wait: Duration::from_secs(60),
@@ -236,13 +243,11 @@ async fn one_job_past_its_tunnels_costs_only_that_job() {
 
 #[tokio::test]
 async fn closed_tunnel_frees_its_slot() {
-    let dialer = Arc::new(FnDialer(|_| {
-        Box::pin(async {
-            let (near, far) = duplex(64);
-            drop(far);
-            Ok(Box::new(near) as BoxStream)
-        })
-    }));
+    let dialer = fn_dialer(|_| async {
+        let (near, far) = duplex(64);
+        drop(far);
+        Ok(Box::new(near) as BoxStream)
+    });
     let limits = Limits {
         tunnels: 1,
         close_wait: Duration::from_millis(1),
@@ -309,16 +314,14 @@ async fn failing_socket_ends_proxy_so_it_restarts() {
 }
 
 fn flood_dialer() -> Arc<dyn Dialer> {
-    Arc::new(FnDialer(|_| {
-        Box::pin(async {
-            let (near, mut far) = duplex(64 * 1024);
-            tokio::spawn(async move {
-                let chunk = vec![0u8; 32 * 1024];
-                while far.write_all(&chunk).await.is_ok() {}
-            });
-            Ok(Box::new(near) as BoxStream)
-        })
-    }))
+    fn_dialer(|_| async {
+        let (near, mut far) = duplex(64 * 1024);
+        tokio::spawn(async move {
+            let chunk = vec![0u8; 32 * 1024];
+            while far.write_all(&chunk).await.is_ok() {}
+        });
+        Ok(Box::new(near) as BoxStream)
+    })
 }
 
 async fn spawn_downloads(
@@ -400,10 +403,10 @@ async fn idle_job_takes_no_share() {
 async fn serve_drops_oversized_request() {
     let reached = Arc::new(AtomicU64::new(0));
     let reached_clone = Arc::clone(&reached);
-    let dialer = Arc::new(FnDialer(move |_| {
+    let dialer = fn_dialer(move |_| {
         reached_clone.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(DialError::Failed("should not dial".to_owned())) })
-    }));
+        async { Err(DialError::Failed("should not dial".to_owned())) }
+    });
     let proxy = RunningProxy::start("oversize", 1, dialer, Limits::default()).await;
     let (mut reader, mut writer) = tokio::io::split(proxy.connect(0).await);
     let writer_task = tokio::spawn(async move {
@@ -465,9 +468,9 @@ async fn far_end_that_never_closes_cannot_keep_tunnel() {
     let accepted = tokio::spawn(async move { far.accept().await.unwrap().0 });
     let closed = Arc::new(Notify::new());
     let closed_clone = Arc::clone(&closed);
-    let dialer = Arc::new(FnDialer(move |_| {
+    let dialer = fn_dialer(move |_| {
         let closed = Arc::clone(&closed_clone);
-        Box::pin(async move {
+        async move {
             let stream = TcpStream::connect(far_addr)
                 .await
                 .map_err(|err| DialError::Failed(err.to_string()))?;
@@ -475,8 +478,8 @@ async fn far_end_that_never_closes_cannot_keep_tunnel() {
                 inner: stream,
                 closed,
             }) as BoxStream)
-        })
-    }));
+        }
+    });
     let limits = Limits {
         tunnels: 2,
         close_wait: Duration::from_millis(10),
@@ -500,10 +503,22 @@ async fn far_end_that_never_closes_cannot_keep_tunnel() {
 
 #[tokio::test]
 async fn bind_slot_listeners_creates_dirs_and_replaces_stale_sockets() {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     let root = temp_dir("bind");
     let first = bind_slot_listeners(&root, 2).unwrap();
-    assert!(root.join("0").join("egress.sock").exists());
-    assert!(root.join("1").join("egress.sock").exists());
+    let sock0 = root.join("0").join("egress.sock");
+    let sock1 = root.join("1").join("egress.sock");
+    assert!(sock0.exists());
+    assert!(sock1.exists());
+    #[cfg(unix)]
+    {
+        let dir_mode = std::fs::metadata(root.join("0")).unwrap().permissions().mode() & 0o777;
+        let sock_mode = std::fs::metadata(&sock0).unwrap().permissions().mode() & 0o777;
+        assert_eq!(dir_mode, 0o755);
+        assert_eq!(sock_mode, 0o666);
+    }
     drop(first);
     let second = bind_slot_listeners(&root, 2).unwrap();
     assert_eq!(second.len(), 2);

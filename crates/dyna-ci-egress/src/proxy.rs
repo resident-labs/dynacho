@@ -61,7 +61,8 @@ pub struct PublicDialer;
 impl Dialer for PublicDialer {
     fn dial(&self, target: String) -> DialFuture {
         Box::pin(async move {
-            let addrs: Vec<_> = timeout(DIAL_TIMEOUT, lookup_host(&target))
+            let deadline = Instant::now() + DIAL_TIMEOUT;
+            let addrs: Vec<_> = timeout_at(deadline, lookup_host(&target))
                 .await
                 .map_err(|_| DialError::Failed("dns lookup timed out".to_owned()))?
                 .map_err(|err| DialError::Failed(err.to_string()))?
@@ -79,7 +80,7 @@ impl Dialer for PublicDialer {
             }
             let mut last_err = String::from("dial failed");
             for addr in addrs {
-                match timeout(DIAL_TIMEOUT, TcpStream::connect(addr)).await {
+                match timeout_at(deadline, TcpStream::connect(addr)).await {
                     Ok(Ok(stream)) => return Ok(Box::new(stream) as BoxStream),
                     Ok(Err(err)) => last_err = err.to_string(),
                     Err(_) => last_err = "connect timed out".to_owned(),
@@ -91,13 +92,21 @@ impl Dialer for PublicDialer {
 }
 
 pub fn bind_slot_listeners(dir: &Path, slots: usize) -> io::Result<Vec<UnixListener>> {
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+
     let mut listeners = Vec::with_capacity(slots);
     for slot in 0..slots {
         let slot_dir = dir.join(slot.to_string());
         std::fs::create_dir_all(&slot_dir)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&slot_dir, std::fs::Permissions::from_mode(0o755))?;
         let sock_path = slot_dir.join("egress.sock");
         let _ = std::fs::remove_file(&sock_path);
-        listeners.push(UnixListener::bind(&sock_path)?);
+        let listener = UnixListener::bind(&sock_path)?;
+        #[cfg(unix)]
+        std::fs::set_permissions(&sock_path, std::fs::Permissions::from_mode(0o666))?;
+        listeners.push(listener);
     }
     Ok(listeners)
 }
@@ -274,7 +283,7 @@ async fn read_connect_request(stream: &mut UnixStream) -> ParsedRequest {
     else {
         return ParsedRequest::Drop;
     };
-    if !version.starts_with("HTTP/") {
+    if !version.starts_with("HTTP/") || parts.next().is_some() {
         return ParsedRequest::Drop;
     }
     let valid_port = split_host_port(target).is_some_and(|(_, port)| port == "443");
