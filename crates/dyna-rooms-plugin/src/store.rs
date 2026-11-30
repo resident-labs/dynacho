@@ -181,12 +181,11 @@ pub(crate) async fn append_feed<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     entry: &FeedEntry,
-    expected_seq: u64,
 ) -> Result<u64, HostError> {
     let req = LogAppendReq {
         stream: feed_stream(room_id),
         data: encode(entry)?,
-        expected_seq: Some(expected_seq),
+        expected_seq: None,
     };
     let res: LogAppendRes = call_json(host, services::STORAGE, "log_append", &req).await?;
     Ok(res.seq)
@@ -206,8 +205,9 @@ pub(crate) async fn read_feed<H: Host + ?Sized>(
     let res: LogReadRes = call_json(host, services::STORAGE, "log_read", &req).await?;
     let mut entries = Vec::with_capacity(res.entries.len());
     for log in res.entries {
-        let entry: FeedEntry = serde_json::from_value(log.data)
+        let mut entry: FeedEntry = serde_json::from_value(log.data)
             .map_err(|error| HostError::new("feed_decode", error.to_string()))?;
+        entry.seq = log.seq;
         entries.push(entry);
     }
     Ok(entries)

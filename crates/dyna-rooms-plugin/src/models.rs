@@ -7,7 +7,7 @@ use dyna_room::types::{
     BoxState, BoxWant, Delivery, Hold, PendingReason, PostCreated, Principal, ReplyChannel,
     RoomId, SessionId, SessionState, Surface,
 };
-use nacho_contracts::llm::{ImageAttachment, ModelConfig};
+use nacho_contracts::llm::{ChatMessage, ImageAttachment, ModelConfig};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -27,6 +27,8 @@ pub(crate) struct RoomMeta {
     pub folder_id: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    #[serde(default)]
+    pub approval_required: bool,
     #[serde(default)]
     pub feed_seq: u64,
     #[serde(default)]
@@ -143,6 +145,8 @@ pub(crate) struct SessionRuntime {
     pub last_activity_ms: i64,
     #[serde(default)]
     pub box_changed_ms: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub last_context: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -178,13 +182,11 @@ pub(crate) struct PreModelPayload {
     pub turn_id: u64,
     pub step: u32,
     #[serde(default)]
-    pub extra_system: Vec<String>,
+    pub append_messages: Vec<ChatMessage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct BridgePreModelRes {
     #[serde(default)]
-    pub extra_system: Vec<String>,
-    #[serde(default)]
-    pub steers: Vec<SteerItem>,
+    pub append_messages: Vec<ChatMessage>,
 }

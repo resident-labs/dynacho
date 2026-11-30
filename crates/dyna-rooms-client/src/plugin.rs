@@ -46,20 +46,9 @@ impl ClientConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-struct BridgeSteerItem {
-    prompt: String,
-    #[serde(default)]
-    images: Vec<Value>,
-    #[serde(default)]
-    id: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 struct BridgePreModelRes {
     #[serde(default)]
-    extra_system: Vec<String>,
-    #[serde(default)]
-    steers: Vec<BridgeSteerItem>,
+    append_messages: Vec<Value>,
 }
 
 struct MountedClient {
@@ -129,13 +118,13 @@ impl PluginInstance for DynaRoomsClientPlugin {
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
-            if let Some(mounted) = prev {
-                if let Ok(payload) = Payload::json(&json!({ "plugin_id": ID })) {
-                    let _ = mounted
-                        .ctx
-                        .call_service(services::TOOLS, "unregister_plugin", payload)
-                        .await;
-                }
+            if let Some(mounted) = prev
+                && let Ok(payload) = Payload::json(&json!({ "plugin_id": ID }))
+            {
+                let _ = mounted
+                    .ctx
+                    .call_service(services::TOOLS, "unregister_plugin", payload)
+                    .await;
             }
             Ok(())
         })
@@ -196,7 +185,7 @@ impl PluginInstance for DynaRoomsClientPlugin {
             if topic != TOPIC_AGENT_PRE_MODEL {
                 return Ok(InterceptOutcome::Pass(data));
             }
-            let Ok((ctx, cfg)) = self.mounted_pair() else {
+            let Ok((_, cfg)) = self.mounted_pair() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
             if !cfg.is_configured() {
@@ -212,31 +201,18 @@ impl PluginInstance for DynaRoomsClientPlugin {
             let Ok(bridge_res) = serde_json::from_value::<BridgePreModelRes>(res.body) else {
                 return Ok(InterceptOutcome::Pass(data));
             };
-            let session_id = body
-                .get("session_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            for steer in bridge_res.steers {
-                enqueue_local_steer(&ctx, &session_id, steer).await;
-            }
-            if let Value::Object(map) = &mut body {
-                map.insert("extra_system".to_owned(), json!(bridge_res.extra_system));
+            if !bridge_res.append_messages.is_empty()
+                && let Value::Object(map) = &mut body
+            {
+                let entry = map
+                    .entry("append_messages".to_owned())
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Value::Array(list) = entry {
+                    list.extend(bridge_res.append_messages);
+                }
             }
             Ok(InterceptOutcome::Pass(Payload::json(&body)?))
         })
-    }
-}
-
-async fn enqueue_local_steer(ctx: &Context, session_id: &str, steer: BridgeSteerItem) {
-    let req = json!({
-        "session_id": session_id,
-        "prompt": steer.prompt,
-        "images": steer.images,
-        "id": steer.id
-    });
-    if let Ok(payload) = Payload::json(&req) {
-        let _ = ctx.call_service(services::LOOP, "steer", payload).await;
     }
 }
 

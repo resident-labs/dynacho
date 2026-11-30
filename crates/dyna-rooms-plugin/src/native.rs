@@ -82,15 +82,6 @@ impl Host for ContextHost {
         })
     }
 
-    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
-        let ctx = self.ctx.clone();
-        Box::pin(async move {
-            let payload = Payload::json(&data).map_err(host_error)?;
-            let _ = ctx.emit(topic, payload).await.map_err(host_error)?;
-            Ok(())
-        })
-    }
-
     fn emit_intercept<'a>(
         &'a self,
         topic: &'a str,
@@ -288,7 +279,13 @@ fn response_json(payload: &Payload) -> Result<Value, HostError> {
 }
 
 fn host_error(error: KernelError) -> HostError {
-    HostError::new("kernel", error.to_string())
+    match error {
+        KernelError::ServiceNotFound(svc) => {
+            HostError::new("service_not_found", format!("service '{svc}' not found"))
+        }
+        KernelError::Plugin { code, message } => HostError::new(code, message),
+        other => HostError::new("kernel", other.to_string()),
+    }
 }
 
 fn kernel_error(error: HostError) -> KernelError {

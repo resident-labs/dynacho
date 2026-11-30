@@ -285,7 +285,10 @@ fn parse_headers(raw: &[u8]) -> Result<(String, String, Option<String>, usize), 
             if name.eq_ignore_ascii_case("authorization") {
                 auth_header = Some(val.trim().to_owned());
             } else if name.eq_ignore_ascii_case("content-length") {
-                content_length = val.trim().parse().unwrap_or(0);
+                content_length = val
+                    .trim()
+                    .parse()
+                    .map_err(|_| HostError::new("bad_request", "invalid Content-Length"))?;
             }
         }
     }

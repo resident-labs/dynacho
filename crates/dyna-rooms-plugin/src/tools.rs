@@ -104,8 +104,6 @@ struct SessionToolArgs {
     profile: Option<String>,
     #[serde(default)]
     host: Option<String>,
-    #[serde(default)]
-    require_approval: bool,
 }
 
 pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
@@ -174,7 +172,6 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 done_when: args.done_when.unwrap_or_default(),
                 brief: args.brief.unwrap_or_default(),
                 is_workflow: false,
-                require_approval: args.require_approval,
             };
             encode(&ops::start_session(state, host, caller, req).await?)
         }
@@ -185,7 +182,6 @@ async fn dispatch_session_action<H: Host + ?Sized>(
             let req = CloseSessionReq {
                 room_id: room_id.to_owned(),
                 session_id,
-                require_approval: args.require_approval,
             };
             encode(&ops::close_session(state, host, caller, req).await?)
         }
@@ -200,7 +196,6 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 room_id: room_id.to_owned(),
                 session_id,
                 new_parent,
-                require_approval: args.require_approval,
             };
             encode(&ops::move_session(state, host, caller, req).await?)
         }

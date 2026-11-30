@@ -8,7 +8,7 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{WaitFact, WorkflowRunState, session_waits};
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
-use nacho_contracts::llm::ModelConfig;
+use nacho_contracts::llm::{ChatMessage, ModelConfig};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
@@ -47,10 +47,16 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     let Some(tree_v) = get_tree(host, &room_id).await? else {
         return Ok(payload);
     };
-    let rt_v = get_sess(host, &payload.session_id).await?;
-    let live = render_live_context(host, &tree_v.value, &payload.session_id, &rt_v.value).await?;
-    if !live.is_empty() {
-        payload.extra_system.push(live);
+    let mut rt_v = get_sess(host, &payload.session_id).await?;
+    if let Some(msg) = diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await? {
+        let ops = vec![put_op(
+            NS_SESS,
+            sess_key(&payload.session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?];
+        commit_batch(host, ops).await?;
+        payload.append_messages.push(msg);
     }
     Ok(payload)
 }
@@ -62,40 +68,67 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
 ) -> Result<BridgePreModelRes, HostError> {
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(BridgePreModelRes {
-            extra_system: payload.extra_system,
-            steers: Vec::new(),
+            append_messages: payload.append_messages,
         });
     };
     let _guard = state.write_lock.lock().await;
     let Some(tree_v) = get_tree(host, &room_id).await? else {
         return Ok(BridgePreModelRes {
-            extra_system: payload.extra_system,
-            steers: Vec::new(),
+            append_messages: payload.append_messages,
         });
     };
     let mut rt_v = get_sess(host, &payload.session_id).await?;
-    let mut steers = Vec::new();
+    let mut append_messages = payload.append_messages;
+    let mut dirty = false;
+    if let Some(msg) = diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await? {
+        append_messages.push(msg);
+        dirty = true;
+    }
     if let Some(active) = rt_v.value.active_turn.clone() {
-        steers = claim_pending_steers(host, &room_id, &mut rt_v.value, &active.turn_id).await?;
+        let steers = claim_pending_steers(host, &room_id, &mut rt_v.value, &active.turn_id).await?;
         if !steers.is_empty() {
-            let ops = vec![put_op(
-                NS_SESS,
-                sess_key(&payload.session_id),
-                &rt_v.value,
-                Some(rt_v.version),
-            )?];
-            commit_batch(host, ops).await?;
+            dirty = true;
+            for item in steers {
+                append_messages.push(ChatMessage {
+                    role: "user".to_owned(),
+                    content: item.prompt,
+                    images: item.images,
+                    tool_calls: Vec::new(),
+                    tool_call_id: None,
+                });
+            }
         }
     }
-    let mut extra_system = payload.extra_system;
-    let live = render_live_context(host, &tree_v.value, &payload.session_id, &rt_v.value).await?;
-    if !live.is_empty() {
-        extra_system.push(live);
+    if dirty {
+        let ops = vec![put_op(
+            NS_SESS,
+            sess_key(&payload.session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?];
+        commit_batch(host, ops).await?;
     }
-    Ok(BridgePreModelRes {
-        extra_system,
-        steers,
-    })
+    Ok(BridgePreModelRes { append_messages })
+}
+
+async fn diff_live_context<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    session_id: &str,
+    rt: &mut SessionRuntime,
+) -> Result<Option<ChatMessage>, HostError> {
+    let live = render_live_context(host, room_tree, session_id, rt).await?;
+    if live.is_empty() || live == rt.last_context {
+        return Ok(None);
+    }
+    rt.last_context = live.clone();
+    Ok(Some(ChatMessage {
+        role: "user".to_owned(),
+        content: live,
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+    }))
 }
 
 pub(crate) async fn steer_local_session<H: Host + ?Sized>(
@@ -318,7 +351,10 @@ async fn claim_turn<H: Host + ?Sized>(
 async fn execute_turn<H: Host + ?Sized>(host: &H, req: &RunTurnReq) -> (TurnOutcome, String, String) {
     let result = match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await {
         Ok(res) => Ok(res),
-        Err(_) => call_json::<_, _, TurnRes>(host, services::LOOP, "run_turn", req).await,
+        Err(err) if err.code == "service_not_found" => {
+            call_json::<_, _, TurnRes>(host, services::LOOP, "run_turn", req).await
+        }
+        Err(err) => Err(err),
     };
     match result {
         Ok(turn) => match turn.phase {
@@ -359,15 +395,18 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
         text: &reply_text,
     };
     let mut ops = Vec::new();
-    let mut to_wake = deliver_final_replies(host, &mut meta_v, &batch, &mut ops).await?;
+    let mut targets = deliver_final_replies(host, &mut meta_v, &batch, &mut ops).await?;
     ops.push(put_op(NS_SESS, sess_key(&req.session_id), &rt_v.value, Some(rt_v.version))?);
     if has_pending_wake(&rt_v.value) {
-        to_wake.push(req.session_id.clone());
+        targets.to_wake.push(req.session_id.clone());
     }
     commit_batch(host, ops).await?;
     if !meta_v.value.paused {
-        for target in to_wake {
+        for target in targets.to_wake {
             let _ = host.spawn_wake(req.room_id.clone(), target);
+        }
+        for target in targets.to_steer {
+            let _ = host.spawn_steer(req.room_id.clone(), target);
         }
     }
     Ok(out)
@@ -447,17 +486,23 @@ struct FinalReplyBatch<'a> {
     text: &'a str,
 }
 
+#[derive(Default)]
+struct ReplyTargets {
+    to_wake: Vec<SessionId>,
+    to_steer: Vec<SessionId>,
+}
+
 async fn deliver_final_replies<H: Host + ?Sized>(
     host: &H,
     meta_v: &mut store::Versioned<crate::models::RoomMeta>,
     batch: &FinalReplyBatch<'_>,
     ops: &mut Vec<nacho_contracts::storage::KvBatchOp>,
-) -> Result<Vec<SessionId>, HostError> {
+) -> Result<ReplyTargets, HostError> {
     if batch.text.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ReplyTargets::default());
     }
     let mut target_cache: BTreeMap<SessionId, store::Versioned<SessionRuntime>> = BTreeMap::new();
-    let mut to_wake = Vec::new();
+    let mut targets = ReplyTargets::default();
     let mut meta_changed = false;
     for reply in batch.replies {
         let Some(target) = reply.reply.target.as_ref().filter(|_| reply.posted.is_empty()) else {
@@ -466,7 +511,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
         let seq = append_reply_feed(host, meta_v, batch, target, &reply.reply.home).await?;
         meta_changed = true;
         if let Some(target_id) = target.session_id() {
-            queue_reply_delivery(host, &mut target_cache, &mut to_wake, target_id, seq).await?;
+            queue_reply_delivery(host, &mut target_cache, &mut targets, target_id, seq).await?;
         }
     }
     if meta_changed {
@@ -480,7 +525,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
     for (sid, rt) in target_cache {
         ops.push(put_op(NS_SESS, sess_key(&sid), &rt.value, Some(rt.version))?);
     }
-    Ok(to_wake)
+    Ok(targets)
 }
 
 async fn append_reply_feed<H: Host + ?Sized>(
@@ -506,7 +551,7 @@ async fn append_reply_feed<H: Host + ?Sized>(
         },
         created_at_ms: host.now_ms(),
     };
-    let seq = store::append_feed(host, &meta_v.value.id, &entry, meta_v.value.feed_seq).await?;
+    let seq = store::append_feed(host, &meta_v.value.id, &entry).await?;
     meta_v.value.feed_seq = seq;
     Ok(seq)
 }
@@ -514,7 +559,7 @@ async fn append_reply_feed<H: Host + ?Sized>(
 async fn queue_reply_delivery<H: Host + ?Sized>(
     host: &H,
     cache: &mut BTreeMap<SessionId, store::Versioned<SessionRuntime>>,
-    to_wake: &mut Vec<SessionId>,
+    targets: &mut ReplyTargets,
     target_id: &str,
     seq: u64,
 ) -> Result<(), HostError> {
@@ -534,8 +579,14 @@ async fn queue_reply_delivery<H: Host + ?Sized>(
             meant_for: None,
             why: String::new(),
         });
-        if target_rt.value.active_turn.is_none() && !to_wake.iter().any(|s| s == target_id) {
-            to_wake.push(target_id.to_owned());
+        if target_rt.value.active_turn.is_none()
+            && !targets.to_wake.iter().any(|s| s == target_id)
+        {
+            targets.to_wake.push(target_id.to_owned());
+        } else if target_rt.value.active_turn.is_some()
+            && !targets.to_steer.iter().any(|s| s == target_id)
+        {
+            targets.to_steer.push(target_id.to_owned());
         }
     }
     Ok(())

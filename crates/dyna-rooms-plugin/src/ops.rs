@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashSet};
 use dyna_room::address::parse_address;
 use dyna_room::deliver::{DeliveryInput, Recipient};
 use dyna_room::render::render_session_started;
-use dyna_room::route::{drop_undelivered, route_post};
+use dyna_room::route::{DroppedNotice, drop_undelivered, route_post};
 use dyna_room::types::{
     BoxState, BoxWant, Conversation, Delivery, DeliveryState, Hold, HoldKind, PostCreated,
     Principal, ReplyChannel, ReplyKind, SessionId, SessionState, Surface,
@@ -27,6 +27,8 @@ pub(crate) struct CreateRoomReq {
     pub name: String,
     #[serde(default)]
     pub folder_id: Option<String>,
+    #[serde(default)]
+    pub approval_required: bool,
     #[serde(default)]
     pub root_name: Option<String>,
     #[serde(default)]
@@ -59,8 +61,6 @@ pub(crate) struct StartSessionReq {
     pub brief: String,
     #[serde(default)]
     pub is_workflow: bool,
-    #[serde(default)]
-    pub require_approval: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -73,8 +73,6 @@ pub(crate) struct StartSessionRes {
 pub(crate) struct CloseSessionReq {
     pub room_id: String,
     pub session_id: String,
-    #[serde(default)]
-    pub require_approval: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,8 +86,6 @@ pub(crate) struct MoveSessionReq {
     pub room_id: String,
     pub session_id: String,
     pub new_parent: String,
-    #[serde(default)]
-    pub require_approval: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,6 +201,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         root_session_id: root_id.clone(),
         folder_id: req.folder_id,
         paused: false,
+        approval_required: req.approval_required,
         feed_seq: 0,
         created_at_ms: now,
     };
@@ -235,6 +232,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         put_op(NS_INDEX, "rooms".to_owned(), &rooms.value, Some(rooms.version))?,
     ];
     commit_batch(host, ops).await?;
+    assign_sharedfs(host, &root_id, meta.folder_id.as_deref()).await;
     Ok(CreateRoomRes {
         room: meta,
         root_session: root,
@@ -248,11 +246,11 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
     let _guard = state.write_lock.lock().await;
-    if req.require_approval && !matches!(caller, Principal::Owner) {
+    let mut meta_v = load_meta(host, &req.room_id).await?;
+    if !matches!(caller, Principal::Owner) && meta_v.value.approval_required {
         check_approval(host, "session.start", &req.room_id, &caller, json!({"name": &req.name}))
             .await?;
     }
-    let mut meta_v = load_meta(host, &req.room_id).await?;
     let mut tree_v = load_tree(host, &req.room_id).await?;
     let parent_id = resolve_parent(&tree_v.value, &caller, req.parent.as_deref())?;
     ensure_unique_name(&tree_v.value, &req.name)?;
@@ -375,7 +373,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         },
         created_at_ms: host.now_ms(),
     };
-    let seq = store::append_feed(host, &meta_v.value.id, &entry, meta_v.value.feed_seq).await?;
+    let seq = store::append_feed(host, &meta_v.value.id, &entry).await?;
     meta_v.value.feed_seq = seq;
     runtime.open_deliveries.push(Delivery {
         seq,
@@ -404,6 +402,7 @@ pub(crate) async fn close_session<H: Host + ?Sized>(
     req: CloseSessionReq,
 ) -> Result<CloseSessionRes, HostError> {
     let _guard = state.write_lock.lock().await;
+    let mut meta_v = load_meta(host, &req.room_id).await?;
     let mut tree_v = load_tree(host, &req.room_id).await?;
     let target_id = resolve_session_id(&tree_v.value, &req.session_id)
         .ok_or_else(|| HostError::new("not_found", "session not found"))?;
@@ -423,7 +422,7 @@ pub(crate) async fn close_session<H: Host + ?Sized>(
         }
         runtimes.insert(id.clone(), rt);
     }
-    if !matches!(caller, Principal::Owner) && (req.require_approval || has_active_work) {
+    if !matches!(caller, Principal::Owner) && (meta_v.value.approval_required || has_active_work) {
         check_approval(
             host,
             "session.close",
@@ -433,8 +432,17 @@ pub(crate) async fn close_session<H: Host + ?Sized>(
         )
         .await?;
     }
-    let (ops, dropped_total) = build_close_ops(&req.room_id, &mut tree_v, &order, runtimes)?;
+    let (mut ops, dropped_total, notices) = build_close_ops(&req.room_id, &mut tree_v, &order, runtimes)?;
+    let (to_wake, to_steer) = queue_dropped_notices(host, &mut meta_v, notices, &mut ops).await?;
     commit_batch(host, ops).await?;
+    if !meta_v.value.paused {
+        for target in to_wake {
+            let _ = host.spawn_wake(req.room_id.clone(), target);
+        }
+        for target in to_steer {
+            let _ = host.spawn_steer(req.room_id.clone(), target);
+        }
+    }
     Ok(CloseSessionRes {
         closed: order,
         dropped_deliveries: dropped_total,
@@ -446,10 +454,11 @@ fn build_close_ops(
     tree_v: &mut store::Versioned<RoomTree>,
     order: &[SessionId],
     mut runtimes: BTreeMap<SessionId, store::Versioned<crate::models::SessionRuntime>>,
-) -> Result<(Vec<nacho_contracts::storage::KvBatchOp>, usize), HostError> {
+) -> Result<(Vec<nacho_contracts::storage::KvBatchOp>, usize, Vec<DroppedNotice>), HostError> {
     let tree = tree_v.value.tree();
     let endpoints = tree_v.value.endpoints();
     let mut dropped_total = 0usize;
+    let mut notices = Vec::new();
     let mut ops = Vec::new();
     for id in order {
         if let Some(rec) = tree_v.value.sessions.get_mut(id) {
@@ -464,6 +473,9 @@ fn build_close_ops(
                 &HashSet::new(),
             );
             dropped_total += dropped.dropped_count;
+            if let Some(notice) = dropped.notify {
+                notices.push(notice);
+            }
             rt.value.active_turn = None;
             ops.push(put_op(NS_SESS, sess_key(id), &rt.value, Some(rt.version))?);
         }
@@ -474,7 +486,86 @@ fn build_close_ops(
         &tree_v.value,
         Some(tree_v.version),
     )?);
-    Ok((ops, dropped_total))
+    Ok((ops, dropped_total, notices))
+}
+
+async fn queue_dropped_notices<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<RoomMeta>,
+    notices: Vec<DroppedNotice>,
+    ops: &mut Vec<nacho_contracts::storage::KvBatchOp>,
+) -> Result<(Vec<SessionId>, Vec<SessionId>), HostError> {
+    if notices.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut targets: BTreeMap<SessionId, store::Versioned<crate::models::SessionRuntime>> =
+        BTreeMap::new();
+    let mut to_wake = Vec::new();
+    let mut to_steer = Vec::new();
+    for notice in notices {
+        let entry = dropped_notice_entry(&notice, meta_v.value.feed_seq + 1, host.now_ms())?;
+        let seq = store::append_feed(host, &meta_v.value.id, &entry).await?;
+        meta_v.value.feed_seq = seq;
+        if !targets.contains_key(&notice.to) {
+            targets.insert(notice.to.clone(), get_sess(host, &notice.to).await?);
+        }
+        if let Some(rt) = targets.get_mut(&notice.to) {
+            rt.value.open_deliveries.push(engine_delivery(&notice.to, seq));
+            if rt.value.active_turn.is_none() && !to_wake.contains(&notice.to) {
+                to_wake.push(notice.to.clone());
+            } else if rt.value.active_turn.is_some() && !to_steer.contains(&notice.to) {
+                to_steer.push(notice.to.clone());
+            }
+        }
+    }
+    ops.push(put_op(
+        NS_META,
+        room_key(&meta_v.value.id),
+        &meta_v.value,
+        Some(meta_v.version),
+    )?);
+    for (sid, rt) in targets {
+        ops.push(put_op(NS_SESS, sess_key(&sid), &rt.value, Some(rt.version))?);
+    }
+    Ok((to_wake, to_steer))
+}
+
+fn dropped_notice_entry(
+    notice: &DroppedNotice,
+    seq: u64,
+    now_ms: i64,
+) -> Result<FeedEntry, HostError> {
+    Ok(FeedEntry {
+        id: generate_id("evt")?,
+        seq,
+        from: Principal::Engine,
+        surface: Surface::Engine,
+        post: PostCreated {
+            text: notice.text.clone(),
+            home: Conversation::Feed,
+            mentions: vec![Principal::session(notice.to.clone())],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms: now_ms,
+    })
+}
+
+fn engine_delivery(to: &str, seq: u64) -> Delivery {
+    Delivery {
+        seq,
+        to: Principal::session(to),
+        surface: Surface::Engine,
+        reply: ReplyChannel::none(),
+        wake: true,
+        state: DeliveryState::Pending,
+        turn: None,
+        queue: None,
+        meant_for: None,
+        why: String::new(),
+    }
 }
 
 pub(crate) async fn move_session<H: Host + ?Sized>(
@@ -484,7 +575,8 @@ pub(crate) async fn move_session<H: Host + ?Sized>(
     req: MoveSessionReq,
 ) -> Result<MoveSessionRes, HostError> {
     let _guard = state.write_lock.lock().await;
-    if req.require_approval && !matches!(caller, Principal::Owner) {
+    let meta_v = load_meta(host, &req.room_id).await?;
+    if !matches!(caller, Principal::Owner) && meta_v.value.approval_required {
         check_approval(
             host,
             "session.move",
@@ -503,6 +595,8 @@ pub(crate) async fn move_session<H: Host + ?Sized>(
     if !tree.can_manage(&caller, &session_id) {
         return Err(HostError::new("forbidden", "caller cannot manage target session"));
     }
+    tree.parent_for(&caller, Some(&parent_id))
+        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     tree.check_move(&session_id, &parent_id)
         .map_err(|err| HostError::new("tree_error", err.to_string()))?;
     if let Some(rec) = tree_v.value.sessions.get_mut(&session_id) {
@@ -551,8 +645,11 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
     let entry = build_feed_entry(&event_id, next_seq, &input, mentions, host.now_ms());
-    let seq = store::append_feed(host, &input.room_id, &entry, meta_v.value.feed_seq).await?;
+    let seq = store::append_feed(host, &input.room_id, &entry).await?;
     meta_v.value.feed_seq = seq;
+    for d in &mut deliveries {
+        d.seq = seq;
+    }
     let batch = build_post_batch(host, &meta_v, &input, &event_id, deliveries).await?;
     commit_batch(host, batch.ops).await?;
     if !meta_v.value.paused {

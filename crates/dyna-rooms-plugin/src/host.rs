@@ -31,8 +31,6 @@ pub(crate) trait Host: Send + Sync {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>>;
 
-    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>>;
-
     fn emit_intercept<'a>(
         &'a self,
         topic: &'a str,

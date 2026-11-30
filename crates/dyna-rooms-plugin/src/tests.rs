@@ -143,10 +143,6 @@ impl Host for FakeHost {
         Box::pin(async move { res })
     }
 
-    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
-        Box::pin(async { Ok(()) })
-    }
-
     fn emit_intercept<'a>(
         &'a self,
         topic: &'a str,
@@ -455,17 +451,31 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
             session_id: worker.session.id.clone(),
             turn_id: 1,
             step: 1,
-            extra_system: Vec::new(),
+            append_messages: Vec::new(),
         },
     )
     .await
     .unwrap();
-    assert_eq!(updated.steers.len(), 1);
-    assert_eq!(updated.steers[0].prompt, "change direction");
-    assert!(updated.extra_system[0].contains("Contacts: you=worker"));
-    assert!(updated.extra_system[0].contains("cargo test"));
+    assert_eq!(updated.append_messages.len(), 2);
+    assert!(updated.append_messages[0].content.contains("Contacts: you=worker"));
+    assert!(updated.append_messages[0].content.contains("cargo test"));
+    assert_eq!(updated.append_messages[1].content, "change direction");
     let rt_after = store::get_sess(&host, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
+
+    let unchanged = wake::on_pre_model_local(
+        &state,
+        &host,
+        PreModelPayload {
+            session_id: worker.session.id.clone(),
+            turn_id: 1,
+            step: 2,
+            append_messages: Vec::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(unchanged.append_messages.is_empty());
 }
 
 #[tokio::test]
@@ -508,7 +518,7 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
 
     wake::wake_session(&state, &host, room_id, &lead.session.id).await.unwrap();
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
-    assert!(feed.iter().any(|e| e.post.text.contains("waiting for a background job")));
+    assert!(feed.iter().any(|e| e.post.text.contains("waiting for 1 job")));
     assert!(store::get_sess(&host, &lead.session.id).await.unwrap().value.active_turn.is_none());
     let _ = owner_call(
         &state,
@@ -619,8 +629,8 @@ async fn bridge_token_auth_and_revocation_and_tool_pre_model_forwarding() {
     .await;
     assert_eq!(pre.status, 200);
     let payload: BridgePreModelRes = decode(pre.body).unwrap();
-    assert!(payload.extra_system[0].contains("Contacts: you=worker"));
-    assert!(payload.steers.is_empty());
+    assert_eq!(payload.append_messages.len(), 1);
+    assert!(payload.append_messages[0].content.contains("Contacts: you=worker"));
 
     let _ = owner_call(
         &state,
@@ -672,4 +682,45 @@ async fn caller_id_enforced_for_owner_and_tool_entrypoints() {
     .await
     .unwrap_err();
     assert_eq!(untrusted_tool.code, "forbidden");
+}
+
+#[tokio::test]
+async fn non_owner_move_outside_subtree_refused_and_close_delivers_dropped_notice() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let worker = start_child(&state, &host, room_id, "worker", &lead.session.id).await;
+
+    let move_up = tool_call(
+        &state,
+        &host,
+        &lead.session.id,
+        "session",
+        json!({"action": "move", "session": &worker.session.id, "new_parent": &created.root_session.id}),
+    )
+    .await;
+    assert!(!move_up.ok && move_up.summary.contains("forbidden"));
+
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "undelivered msg", "mentions": ["@worker"]}),
+    )
+    .await
+    .unwrap();
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({"room_id": room_id, "session_id": &worker.session.id}),
+    )
+    .await
+    .unwrap();
+    let lead_rt = store::get_sess(&host, &lead.session.id).await.unwrap().value;
+    assert_eq!(lead_rt.open_deliveries.len(), 1);
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert!(feed.iter().any(|e| e.post.text.contains("undelivered message")));
 }
