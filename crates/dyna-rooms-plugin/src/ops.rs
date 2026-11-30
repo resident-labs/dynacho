@@ -5,8 +5,8 @@ use dyna_room::deliver::{DeliveryInput, Recipient};
 use dyna_room::render::render_session_started;
 use dyna_room::route::{DroppedNotice, drop_undelivered, route_post};
 use dyna_room::types::{
-    BoxState, BoxWant, Conversation, Delivery, DeliveryState, Hold, HoldKind, PostCreated,
-    Principal, ReplyChannel, ReplyKind, SessionId, SessionState, Surface,
+    BoxState, BoxWant, Conversation, Delivery, DeliveryState, PostCreated, Principal, ReplyChannel,
+    ReplyKind, SessionId, SessionState, Surface,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -14,6 +14,7 @@ use serde_json::json;
 use crate::api::{RoomsState, check_approval};
 use crate::host::{Host, HostError};
 use crate::models::{BridgeTokenRecord, FeedEntry, RoomMeta, RoomTree, SessionRecord};
+use crate::resp;
 use crate::store::{
     self, MAX_CAS_ATTEMPTS, NS_INDEX, NS_META, NS_SESS, NS_TOKENS, NS_TREE, cas_exhausted,
     commit_batch, generate_id, generate_token, get_meta, get_room_ids, get_sess, get_tree,
@@ -124,22 +125,6 @@ pub(crate) struct PostRes {
 pub(crate) struct SetPausedReq {
     pub room_id: String,
     pub paused: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ReportHoldReq {
-    pub session_id: String,
-    pub kind: HoldKind,
-    pub id: String,
-    #[serde(default)]
-    pub label: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ClearHoldReq {
-    pub session_id: String,
-    pub kind: HoldKind,
-    pub id: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -275,6 +260,9 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_start_session(host, &caller, &req, &session_id, &brief_event_id).await {
             Ok((res, folder_id, should_wake)) => {
+                if let Some(parent_id) = res.session.parent.as_deref() {
+                    resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
+                }
                 assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
                 if should_wake {
                     let _ = host.spawn_wake(req.room_id, res.session.id.clone());
@@ -484,7 +472,8 @@ async fn try_close_session<H: Host + ?Sized>(
     let mut has_active_work = false;
     for id in &order {
         let rt = get_sess(host, id).await?;
-        if rt.value.active_turn.is_some() || !rt.value.holds.is_empty() {
+        let holds = resp::list_holds(host, id).await?;
+        if rt.value.active_turn.is_some() || !holds.is_empty() {
             has_active_work = true;
         }
         runtimes.insert(id.clone(), rt);
@@ -500,6 +489,7 @@ async fn try_close_session<H: Host + ?Sized>(
         .await?;
         *approved = true;
     }
+    hand_up_close_holds(host, &tree_v.value, &order).await?;
     let (mut ops, dropped_total, notices) =
         build_close_ops(&req.room_id, &mut tree_v, &order, runtimes)?;
     let (to_wake, to_steer) =
@@ -514,6 +504,31 @@ async fn try_close_session<H: Host + ?Sized>(
         to_wake,
         to_steer,
     ))
+}
+
+async fn hand_up_close_holds<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    order: &[SessionId],
+) -> Result<(), HostError> {
+    let mut released: Vec<(String, String, String)> = Vec::new();
+    for id in order {
+        let Some(sess) = room_tree.sessions.get(id) else {
+            continue;
+        };
+        let Some(parent_id) = sess.parent.as_deref() else {
+            continue;
+        };
+        if let Err(err) = resp::transfer_all(host, id, parent_id).await {
+            for (p, c, name) in released {
+                let _ = resp::hold_child(host, &p, &c, &name).await;
+            }
+            return Err(err);
+        }
+        resp::release_child(host, parent_id, id).await?;
+        released.push((parent_id.to_owned(), id.clone(), sess.name.clone()));
+    }
+    Ok(())
 }
 
 fn build_close_ops(
@@ -658,7 +673,15 @@ pub(crate) async fn move_session<H: Host + ?Sized>(
     }
     for _ in 0..MAX_CAS_ATTEMPTS {
         match try_move_session(host, &caller, &req).await {
-            Ok(res) => return Ok(res),
+            Ok((res, old_parent, name)) => {
+                if old_parent.as_deref() != Some(res.parent.as_str()) {
+                    if let Some(old) = old_parent.as_deref() {
+                        resp::release_child(host, old, &res.session_id).await?;
+                    }
+                    resp::hold_child(host, &res.parent, &res.session_id, &name).await?;
+                }
+                return Ok(res);
+            }
             Err(err) if is_cas_conflict(&err) => continue,
             Err(err) => return Err(err),
         }
@@ -670,7 +693,7 @@ async fn try_move_session<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     req: &MoveSessionReq,
-) -> Result<MoveSessionRes, HostError> {
+) -> Result<(MoveSessionRes, Option<SessionId>, String), HostError> {
     let mut tree_v = load_tree(host, &req.room_id).await?;
     let session_id = resolve_session_id(&tree_v.value, &req.session_id)
         .ok_or_else(|| HostError::new("not_found", "session not found"))?;
@@ -684,7 +707,11 @@ async fn try_move_session<H: Host + ?Sized>(
         .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     tree.check_move(&session_id, &parent_id)
         .map_err(|err| HostError::new("tree_error", err.to_string()))?;
+    let mut old_parent = None;
+    let mut name = session_id.clone();
     if let Some(rec) = tree_v.value.sessions.get_mut(&session_id) {
+        old_parent = rec.parent.clone();
+        name = rec.name.clone();
         rec.parent = Some(parent_id.clone());
     }
     let depth = tree_v.value.tree().depth(&session_id);
@@ -695,11 +722,15 @@ async fn try_move_session<H: Host + ?Sized>(
         Some(tree_v.version),
     )?];
     commit_batch(host, ops).await?;
-    Ok(MoveSessionRes {
-        session_id,
-        parent: parent_id,
-        depth,
-    })
+    Ok((
+        MoveSessionRes {
+            session_id,
+            parent: parent_id,
+            depth,
+        },
+        old_parent,
+        name,
+    ))
 }
 
 pub(crate) async fn post_message<H: Host + ?Sized>(
@@ -907,68 +938,6 @@ pub(crate) async fn set_paused<H: Host + ?Sized>(
         }
     }
     Err(cas_exhausted("set_paused"))
-}
-
-pub(crate) async fn report_hold<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    req: ReportHoldReq,
-) -> Result<usize, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rt = get_sess(host, &req.session_id).await?;
-        if !rt
-            .value
-            .holds
-            .iter()
-            .any(|h| h.kind == req.kind && h.id == req.id)
-        {
-            rt.value.holds.push(Hold {
-                kind: req.kind,
-                id: req.id.clone(),
-                label: req.label.clone(),
-                since_ms: Some(host.now_ms()),
-            });
-        }
-        let count = rt.value.holds.len();
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(&req.session_id),
-            &rt.value,
-            Some(rt.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(count),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("report_hold"))
-}
-
-pub(crate) async fn clear_hold<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    req: ClearHoldReq,
-) -> Result<usize, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut rt = get_sess(host, &req.session_id).await?;
-        rt.value
-            .holds
-            .retain(|h| !(h.kind == req.kind && h.id == req.id));
-        let count = rt.value.holds.len();
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(&req.session_id),
-            &rt.value,
-            Some(rt.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(count),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("clear_hold"))
 }
 
 pub(crate) async fn mint_bridge_token<H: Host + ?Sized>(

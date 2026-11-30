@@ -28,6 +28,7 @@ type InterceptorFn = Box<dyn Fn(&str, Value) -> Option<Value> + Send + Sync>;
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
     logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+    resp_holds: Mutex<BTreeMap<String, Vec<Value>>>,
     turn_results: Mutex<VecDeque<Result<TurnRes, HostError>>>,
     turn_reqs: Mutex<Vec<RunTurnReq>>,
     wakes: Mutex<Vec<(String, String)>>,
@@ -35,6 +36,26 @@ struct FakeHost {
 }
 
 impl FakeHost {
+    fn add_resp_hold(&self, session_id: &str, kind: &str, id: &str, label: &str) {
+        self.resp_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(session_id.to_owned())
+            .or_default()
+            .push(json!({"id": id, "kind": kind, "label": label, "session_id": session_id}));
+    }
+
+    fn clear_resp_hold(&self, session_id: &str, kind: &str, id: &str) {
+        if let Some(list) = self
+            .resp_holds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(session_id)
+        {
+            list.retain(|h| !(h["kind"] == kind && h["id"] == id));
+        }
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
@@ -42,6 +63,17 @@ impl FakeHost {
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
+            (crate::resp::SERVICE, "list") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let holds = self
+                    .resp_holds
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_default();
+                Ok(json!({ "holds": holds }))
+            }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }
@@ -428,14 +460,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
     set_active_turn(&host, &worker.session.id, "turn_1").await;
 
-    let _ = owner_call(
-        &state,
-        &host,
-        "report_hold",
-        json!({"session_id": &worker.session.id, "kind": "shell_job", "id": "job1", "label": "cargo test"}),
-    )
-    .await
-    .unwrap();
+    host.add_resp_hold(&worker.session.id, "shell_job", "job1", "cargo test");
     let _ = owner_call(
         &state,
         &host,
@@ -496,14 +521,7 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
         .unwrap(),
     )
     .unwrap();
-    let _ = owner_call(
-        &state,
-        &host,
-        "report_hold",
-        json!({"session_id": &lead.session.id, "kind": "shell_job", "id": "j1", "label": "build"}),
-    )
-    .await
-    .unwrap();
+    host.add_resp_hold(&lead.session.id, "shell_job", "j1", "build");
     host.turn_results
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -521,15 +539,8 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text.contains("waiting for 1 job")));
     assert!(store::get_sess(&host, &lead.session.id).await.unwrap().value.active_turn.is_none());
-    let _ = owner_call(
-        &state,
-        &host,
-        "clear_hold",
-        json!({"session_id": &lead.session.id, "kind": "shell_job", "id": "j1"}),
-    )
-    .await
-    .unwrap();
-    assert!(store::get_sess(&host, &lead.session.id).await.unwrap().value.holds.is_empty());
+    host.clear_resp_hold(&lead.session.id, "shell_job", "j1");
+    assert!(crate::resp::list_holds(&host, &lead.session.id).await.unwrap().is_empty());
 }
 
 #[tokio::test]

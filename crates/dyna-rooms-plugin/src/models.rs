@@ -4,8 +4,8 @@ use dyna_room::checkin::{FailureRecord, GoalSnapshot, ReportRecord};
 use dyna_room::route::Endpoint;
 use dyna_room::tree::{Node, Tree};
 use dyna_room::types::{
-    BoxState, BoxWant, Delivery, Hold, PendingReason, PostCreated, Principal, ReplyChannel,
-    RoomId, SessionId, SessionState, Surface,
+    BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
+    SessionId, SessionState, Surface,
 };
 use nacho_contracts::agent::PreModelMessage;
 use nacho_contracts::llm::{ImageAttachment, ModelConfig};
@@ -138,8 +138,6 @@ pub(crate) struct SessionRuntime {
     pub active_turn: Option<ActiveTurn>,
     #[serde(default)]
     pub replies_owed: Vec<ReplyChannel>,
-    #[serde(default)]
-    pub holds: Vec<Hold>,
     #[serde(default)]
     pub report: ReportRecord,
     #[serde(default)]
