@@ -376,6 +376,47 @@ fn mock_model_config() -> ModelConfig {
     }
 }
 
+#[derive(Default)]
+struct TestOwnerPlugin {
+    ctx: Mutex<Option<Context>>,
+}
+
+impl PluginInstance for TestOwnerPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "dyna.owner".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec!["service.test_owner".to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service("service.test_owner")?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let ctx = self
+                .ctx
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| KernelError::plugin("not_mounted", "owner proxy not mounted"))?;
+            ctx.call_service(SERVICE_ROOMS, method, input).await
+        })
+    }
+}
+
 async fn mount_base_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
@@ -391,6 +432,9 @@ async fn mount_base_kernel(
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
     let _ = kernel
         .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
         .await?;
     Ok(kernel)
 }
@@ -567,7 +611,11 @@ impl PluginInstance for TestSatellitePlugin {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .ok_or_else(|| KernelError::plugin("not_mounted", "satellite not mounted"))?;
-            ctx.call_service(SERVICE_RESP, method, input).await
+            if method == "checkins_status" {
+                ctx.call_service(SERVICE_CHECKINS, "status", input).await
+            } else {
+                ctx.call_service(SERVICE_RESP, method, input).await
+            }
         })
     }
 }
@@ -636,8 +684,13 @@ async fn call_json<Res: DeserializeOwned>(
     method: &str,
     input: Value,
 ) -> Result<Res, KernelError> {
+    let target = if service == SERVICE_ROOMS {
+        "service.test_owner"
+    } else {
+        service
+    };
     let payload = Payload::json(&input)?;
-    let out = kernel.call_service(service, method, payload).await?;
+    let out = kernel.call_service(target, method, payload).await?;
     out.parse_json()
 }
 
@@ -1038,7 +1091,7 @@ async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
     let before = list_resp_holds(&kernel, &lead_id).await.unwrap();
     assert_eq!(before.holds.len(), 1);
     assert_eq!((before.holds[0].kind.as_str(), before.holds[0].id.as_str()), ("child", worker_id.as_str()));
-    assert_eq!(before.holds[0].owner_plugin.as_deref(), Some("dyna.rooms"));
+    assert_eq!(before.holds[0].owner_plugin.as_str(), "dyna.rooms");
     let initial_progress = before.holds[0].last_progress_at_ms;
 
     let _ = wait_for_feed_text(&kernel, &room_id, "worker done").await.unwrap();
@@ -1226,7 +1279,13 @@ async fn mount_checkins_kernel(
 }
 
 async fn checkin_status(kernel: &Kernel, session_id: &str) -> Result<StatusRes, KernelError> {
-    call_json(kernel, SERVICE_CHECKINS, "status", json!({"session_id": session_id})).await
+    call_json(
+        kernel,
+        "service.test_satellite",
+        "checkins_status",
+        json!({"session_id": session_id}),
+    )
+    .await
 }
 
 #[tokio::test]
@@ -1310,10 +1369,7 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
     .unwrap();
     tokio::time::sleep(Duration::from_millis(25)).await;
     let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
-    let paused_st: StatusRes =
-        call_json(&kernel, SERVICE_CHECKINS, "status", json!({"session_id": &root_id}))
-            .await
-            .unwrap();
+    let paused_st = checkin_status(&kernel, &root_id).await.unwrap();
     assert_eq!(paused_st.state.told_count, 0);
 
     let _: Value = call_json(

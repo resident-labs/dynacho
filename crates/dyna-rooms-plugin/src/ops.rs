@@ -161,7 +161,7 @@ pub(crate) struct ListRoomsRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct CheckinNoticeReq {
+pub(crate) struct PostNoticeReq {
     pub room_id: String,
     #[serde(default)]
     pub target_session_id: Option<String>,
@@ -1005,10 +1005,10 @@ pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRe
     Ok(ListRoomsRes { rooms })
 }
 
-pub(crate) async fn post_checkin_notice<H: Host + ?Sized>(
+pub(crate) async fn post_notice<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    req: CheckinNoticeReq,
+    req: PostNoticeReq,
 ) -> Result<PostRes, HostError> {
     let mentions = match req.target_session_id {
         Some(target) if !target.is_empty() => {

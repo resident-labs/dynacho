@@ -1,3 +1,4 @@
+use dyna_caller::CallerPolicy;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
@@ -54,18 +55,17 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
 }
 
-fn ensure_rooms_caller(caller: Option<&str>, op: &str) -> Result<(), HostError> {
-    match caller {
-        Some(ROOMS_PLUGIN_ID) => Ok(()),
-        Some(other) => Err(HostError::new(
-            "forbidden",
-            format!("caller '{other}' is not authorized for {op}"),
-        )),
-        None => Err(HostError::new(
-            "forbidden",
-            format!("{op} requires caller '{ROOMS_PLUGIN_ID}'"),
-        )),
-    }
+fn caller_policy() -> CallerPolicy {
+    CallerPolicy::new()
+        .allow("mint_token", &[ROOMS_PLUGIN_ID])
+        .allow("revoke_session", &[ROOMS_PLUGIN_ID])
+        .allow_any("allow")
+}
+
+fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
+    caller_policy()
+        .check(caller, method)
+        .map_err(|err| HostError::new("forbidden", err.to_string()))
 }
 
 async fn mint_token<H: Host + ?Sized>(
@@ -74,7 +74,7 @@ async fn mint_token<H: Host + ?Sized>(
     caller: Option<&str>,
     req: MintTokenReq,
 ) -> Result<MintTokenRes, HostError> {
-    ensure_rooms_caller(caller, "mint_token")?;
+    check_caller(caller, "mint_token")?;
     if req.room_id.trim().is_empty() || req.session_id.trim().is_empty() {
         return Err(HostError::new(
             "invalid_input",
@@ -122,7 +122,7 @@ async fn revoke_session<H: Host + ?Sized>(
     caller: Option<&str>,
     req: RevokeSessionReq,
 ) -> Result<RevokeSessionRes, HostError> {
-    ensure_rooms_caller(caller, "revoke_session")?;
+    check_caller(caller, "revoke_session")?;
     if req.session_id.trim().is_empty() {
         return Err(HostError::new("invalid_input", "session_id is required"));
     }
@@ -178,9 +178,10 @@ async fn allow<H: Host + ?Sized>(
     caller: Option<&str>,
     req: AllowReq,
 ) -> Result<AllowRes, HostError> {
-    let plugin = caller.ok_or_else(|| {
-        HostError::new("forbidden", "allow requires a known plugin caller_id")
-    })?;
+    check_caller(caller, "allow")?;
+    let plugin = caller
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| HostError::new("forbidden", "allow requires a known plugin caller_id"))?;
     if req.service.trim().is_empty() {
         return Err(HostError::new("invalid_input", "service is required"));
     }
