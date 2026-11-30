@@ -122,6 +122,19 @@ async fn send_raw_http(addr: std::net::SocketAddr, raw_req: &str) -> Result<Stri
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
+async fn revoke_as_rooms(state: &LinkState, host: &FakeHost, session_id: &str) -> RevokeSessionRes {
+    let res = call_link(
+        state,
+        host,
+        Some(ROOMS_PLUGIN_ID),
+        "revoke_session",
+        json!({ "session_id": session_id }),
+    )
+    .await
+    .unwrap();
+    decode(res).unwrap()
+}
+
 #[tokio::test]
 async fn mint_and_revoke_require_dyna_rooms_caller() {
     let state = LinkState::new("http://127.0.0.1:9999".to_owned());
@@ -166,32 +179,8 @@ async fn mint_and_revoke_require_dyna_rooms_caller() {
             .code,
         "forbidden"
     );
-    let revoked: RevokeSessionRes = decode(
-        call_link(
-            &state,
-            &host,
-            Some(ROOMS_PLUGIN_ID),
-            "revoke_session",
-            json!({"session_id": "s1"}),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(revoked.revoked, 1);
-    let again: RevokeSessionRes = decode(
-        call_link(
-            &state,
-            &host,
-            Some(ROOMS_PLUGIN_ID),
-            "revoke_session",
-            json!({"session_id": "s1"}),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(again.revoked, 0);
+    assert_eq!(revoke_as_rooms(&state, &host, "s1").await.revoked, 1);
+    assert_eq!(revoke_as_rooms(&state, &host, "s1").await.revoked, 0);
 }
 
 #[tokio::test]
