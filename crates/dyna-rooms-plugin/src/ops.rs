@@ -415,7 +415,8 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         },
         created_at_ms: host.now_ms(),
     };
-    let seq = store::append_feed_reconciling(host, &meta_v.value.id, meta_v, &entry).await?;
+    let room_id = meta_v.value.id.clone();
+    let seq = store::append_feed_reconciling(host, &room_id, meta_v, &entry).await?;
     runtime.open_deliveries.push(Delivery {
         seq,
         to: Principal::session(brief.session_id.to_owned()),
@@ -578,7 +579,8 @@ async fn queue_dropped_notices<H: Host + ?Sized>(
             meta_v.value.feed_seq + 1,
             host.now_ms(),
         );
-        let seq = store::append_feed_reconciling(host, &meta_v.value.id, meta_v, &entry).await?;
+        let room_id = meta_v.value.id.clone();
+    let seq = store::append_feed_reconciling(host, &room_id, meta_v, &entry).await?;
         if !targets.contains_key(&notice.to) {
             targets.insert(notice.to.clone(), get_sess(host, &notice.to).await?);
         }

@@ -624,7 +624,8 @@ async fn append_reply_feed<H: Host + ?Sized>(
         },
         created_at_ms: host.now_ms(),
     };
-    store::append_feed_reconciling(host, &meta_v.value.id, meta_v, &entry).await
+    let room_id = meta_v.value.id.clone();
+    store::append_feed_reconciling(host, &room_id, meta_v, &entry).await
 }
 
 async fn queue_reply_delivery<H: Host + ?Sized>(
