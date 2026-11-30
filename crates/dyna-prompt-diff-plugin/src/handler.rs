@@ -1,10 +1,11 @@
-use nacho_contracts::agent::{SystemPromptPayload, SystemPromptSection};
-use serde_json::{Value, json};
+use nacho_contracts::agent::{
+    PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
+};
+use serde_json::Value;
 
 use crate::diff;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, TOPIC_SYSTEM_PROMPT};
-use crate::models::PreModelPayload;
 use crate::store;
 
 pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
@@ -25,12 +26,12 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let mut payload: PreModelPayload = decode(input)?;
-    if payload.is_before_step()
-        && let Some(update) = next_update(host, &payload.session_id).await
-    {
-        payload
-            .append
-            .push(json!({ "content": update, "visible": false }));
+    if let Some(update) = next_update(host, &payload.session_id).await {
+        payload.messages.push(PreModelMessage {
+            content: update,
+            images: Vec::new(),
+            visible: false,
+        });
     }
     encode(&payload)
 }

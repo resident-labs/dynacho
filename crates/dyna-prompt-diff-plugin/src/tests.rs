@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-use nacho_contracts::agent::{SystemPromptPayload, SystemPromptSection};
+use nacho_contracts::agent::{
+    PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
@@ -120,21 +122,23 @@ fn emit_prompt(host: &FakeHost) {
     block_on(host.emit_intercept(TOPIC_SYSTEM_PROMPT, encode(&request).unwrap())).unwrap();
 }
 
-fn pre_model(host: &FakeHost, phase: Option<&str>) -> Value {
-    let mut input = json!({
-        "session_id": SESSION,
-        "turn_id": 7,
-        "step": 2,
-        "append": [],
-    });
-    if let Some(phase) = phase {
-        input["phase"] = json!(phase);
-    }
-    block_on(handler::on_pre_model(host, input)).unwrap()
+fn pre_model(host: &FakeHost) -> PreModelPayload {
+    let input = PreModelPayload {
+        session_id: SESSION.to_owned(),
+        turn_id: 7,
+        step: 2,
+        messages: Vec::new(),
+    };
+    run_pre_model(host, input)
 }
 
-fn appended(output: &Value) -> Vec<Value> {
-    output["append"].as_array().unwrap().clone()
+fn run_pre_model(host: &FakeHost, input: PreModelPayload) -> PreModelPayload {
+    let output = block_on(handler::on_pre_model(host, encode(&input).unwrap())).unwrap();
+    decode(output).unwrap()
+}
+
+fn appended(output: &PreModelPayload) -> Vec<PreModelMessage> {
+    output.messages.clone()
 }
 
 #[test]
@@ -156,7 +160,7 @@ fn unchanged_prompt_is_a_noop() {
     let (stored, version) = host.baseline(SESSION).unwrap();
     assert_eq!(stored, "<time>10:00</time>\nrules");
 
-    let output = pre_model(&host, Some("before_step"));
+    let output = pre_model(&host);
     assert!(appended(&output).is_empty());
     assert_eq!(host.probes.load(Ordering::SeqCst), 1);
     assert_eq!(host.baseline(SESSION).unwrap().1, version);
@@ -169,13 +173,13 @@ fn changed_section_appends_a_compact_hidden_diff_and_updates_the_baseline() {
     emit_prompt(&host);
     host.set_sections(&[("dyna.context", "branch: dev\nfiles: a\nfiles: b\nfiles: c")]);
 
-    let output = pre_model(&host, Some("before_step"));
+    let output = pre_model(&host);
     let messages = appended(&output);
     assert_eq!(messages.len(), 1);
-    assert_eq!(messages[0]["visible"], json!(false));
+    assert!(!messages[0].visible);
     assert_eq!(
-        messages[0]["content"],
-        json!(format!("{HEADER}\n- branch: main\n+ branch: dev"))
+        messages[0].content,
+        format!("{HEADER}\n- branch: main\n+ branch: dev")
     );
     assert_eq!(
         host.baseline(SESSION).unwrap().0,
@@ -190,8 +194,8 @@ fn full_text_is_sent_when_shorter_than_the_diff() {
     emit_prompt(&host);
     host.set_sections(&[("dyna.context", "x")]);
 
-    let messages = appended(&pre_model(&host, None));
-    assert_eq!(messages[0]["content"], json!(format!("{HEADER}\nx")));
+    let messages = appended(&pre_model(&host));
+    assert_eq!(messages[0].content, format!("{HEADER}\nx"));
 }
 
 #[test]
@@ -201,10 +205,10 @@ fn removing_every_section_still_reports_what_was_removed() {
     emit_prompt(&host);
     host.set_sections(&[]);
 
-    let messages = appended(&pre_model(&host, Some("before_step")));
+    let messages = appended(&pre_model(&host));
     assert_eq!(
-        messages[0]["content"],
-        json!(format!("{HEADER}\n- branch: main"))
+        messages[0].content,
+        format!("{HEADER}\n- branch: main")
     );
     assert_eq!(host.baseline(SESSION).unwrap().0, "");
 }
@@ -216,32 +220,14 @@ fn sequential_diffs_run_against_the_last_stored_baseline() {
     emit_prompt(&host);
 
     host.set_sections(&[("dyna.context", "b\nkeep1\nkeep2\nkeep3")]);
-    let first = appended(&pre_model(&host, Some("before_step")));
-    assert_eq!(first[0]["content"], json!(format!("{HEADER}\n- a\n+ b")));
+    let first = appended(&pre_model(&host));
+    assert_eq!(first[0].content, format!("{HEADER}\n- a\n+ b"));
 
     host.set_sections(&[("dyna.context", "c\nkeep1\nkeep2\nkeep3")]);
-    let second = appended(&pre_model(&host, Some("before_step")));
-    assert_eq!(second[0]["content"], json!(format!("{HEADER}\n- b\n+ c")));
+    let second = appended(&pre_model(&host));
+    assert_eq!(second[0].content, format!("{HEADER}\n- b\n+ c"));
 
-    assert!(appended(&pre_model(&host, Some("before_step"))).is_empty());
-}
-
-#[test]
-fn before_finish_is_ignored_without_emitting_or_writing() {
-    let host = FakeHost::default();
-    host.set_sections(&[("dyna.context", "branch: main")]);
-    emit_prompt(&host);
-    let (_, version) = host.baseline(SESSION).unwrap();
-    host.set_sections(&[("dyna.context", "branch: dev")]);
-
-    let output = pre_model(&host, Some("before_finish"));
-    assert!(appended(&output).is_empty());
-    assert_eq!(output["phase"], json!("before_finish"));
-    assert_eq!(host.probes.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        host.baseline(SESSION).unwrap(),
-        ("branch: main".to_owned(), version)
-    );
+    assert!(appended(&pre_model(&host)).is_empty());
 }
 
 #[test]
@@ -249,12 +235,12 @@ fn first_sighting_records_a_baseline_without_appending() {
     let host = FakeHost::default();
     host.set_sections(&[("dyna.context", "branch: main")]);
 
-    let output = pre_model(&host, Some("before_step"));
+    let output = pre_model(&host);
     assert!(appended(&output).is_empty());
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
 
     host.set_sections(&[("dyna.context", "branch: dev")]);
-    let messages = appended(&pre_model(&host, Some("before_step")));
+    let messages = appended(&pre_model(&host));
     assert_eq!(messages.len(), 1);
 }
 
@@ -288,7 +274,7 @@ fn the_probe_emission_does_not_overwrite_the_baseline() {
     assert_eq!(host.baseline(SESSION).unwrap(), before);
 
     host.set_sections(&[("dyna.context", "branch: dev")]);
-    pre_model(&host, Some("before_step"));
+    pre_model(&host);
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: dev");
 }
 
@@ -302,7 +288,7 @@ fn a_normal_emission_after_compaction_rebaselines_the_thread() {
     emit_prompt(&host);
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: dev");
 
-    assert!(appended(&pre_model(&host, Some("before_step"))).is_empty());
+    assert!(appended(&pre_model(&host)).is_empty());
 }
 
 #[test]
@@ -312,20 +298,23 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
     emit_prompt(&host);
     host.set_sections(&[("dyna.context", "branch: dev")]);
 
-    let input = json!({
-        "session_id": SESSION,
-        "turn_id": 7,
-        "step": 2,
-        "append": [{ "content": "earlier", "visible": true }],
-    });
-    let output = block_on(handler::on_pre_model(&host, input)).unwrap();
-    assert_eq!(output["turn_id"], json!(7));
-    assert_eq!(output["step"], json!(2));
-    assert!(output.get("phase").is_none());
+    let input = PreModelPayload {
+        session_id: SESSION.to_owned(),
+        turn_id: 7,
+        step: 2,
+        messages: vec![PreModelMessage {
+            content: "earlier".to_owned(),
+            images: Vec::new(),
+            visible: true,
+        }],
+    };
+    let output = run_pre_model(&host, input);
+    assert_eq!(output.turn_id, 7);
+    assert_eq!(output.step, 2);
     let messages = appended(&output);
     assert_eq!(messages.len(), 2);
-    assert_eq!(messages[0]["content"], json!("earlier"));
-    assert_eq!(messages[1]["visible"], json!(false));
+    assert_eq!(messages[0].content, "earlier");
+    assert!(!messages[1].visible);
 }
 
 #[test]
@@ -336,11 +325,11 @@ fn a_rejected_write_appends_nothing_and_keeps_the_baseline() {
     host.set_sections(&[("dyna.context", "branch: dev")]);
     host.reject_writes.store(true, Ordering::SeqCst);
 
-    assert!(appended(&pre_model(&host, Some("before_step"))).is_empty());
+    assert!(appended(&pre_model(&host)).is_empty());
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
 
     host.reject_writes.store(false, Ordering::SeqCst);
-    assert_eq!(appended(&pre_model(&host, Some("before_step"))).len(), 1);
+    assert_eq!(appended(&pre_model(&host)).len(), 1);
 }
 
 #[test]
