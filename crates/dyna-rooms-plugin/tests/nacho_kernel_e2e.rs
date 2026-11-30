@@ -637,6 +637,7 @@ async fn e2e_standalone_durable_loop_without_dyna_rooms() {
             model_config: mock_model_config(),
             max_steps: 4,
             step_budget: None,
+            supports_vision: true,
         }),
     )
     .await
