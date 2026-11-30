@@ -9,7 +9,7 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{
-    LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
+    LoopPhase, PreModelMessage, PreModelPayload, PreModelPhase, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::services;
@@ -47,35 +47,29 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     host: &H,
     mut payload: PreModelPayload,
 ) -> Result<PreModelPayload, HostError> {
+    if payload.phase != PreModelPhase::BeforeStep {
+        return Ok(payload);
+    }
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(payload);
     };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(tree_v) = get_tree(host, &room_id).await? else {
-            return Ok(payload);
-        };
-        let mut rt_v = get_sess(host, &payload.session_id).await?;
-        let Some(msg) =
-            diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
-        else {
-            return Ok(payload);
-        };
-        let ops = vec![put_op(
-            NS_SESS,
-            sess_key(&payload.session_id),
-            &rt_v.value,
-            Some(rt_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                payload.append.push(msg);
-                return Ok(payload);
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("on_pre_model_local"))
+    let Some(tree_v) = get_tree(host, &room_id).await? else {
+        return Ok(payload);
+    };
+    let mut rt_v = get_sess(host, &payload.session_id).await?;
+    let Some(msg) =
+        diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
+    else {
+        return Ok(payload);
+    };
+    payload.kv_ops.push(put_op(
+        NS_SESS,
+        sess_key(&payload.session_id),
+        &rt_v.value,
+        Some(rt_v.version),
+    )?);
+    payload.append.push(msg);
+    Ok(payload)
 }
 
 pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
@@ -107,8 +101,9 @@ async fn try_pre_model_bridge<H: Host + ?Sized>(
     let mut rt_v = get_sess(host, &payload.session_id).await?;
     let mut append = Vec::new();
     let mut dirty = false;
-    if let Some(msg) =
-        diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
+    if payload.phase == PreModelPhase::BeforeStep
+        && let Some(msg) =
+            diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
     {
         append.push(msg);
         dirty = true;

@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use nacho_contracts::agent::{
-    LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
+    LoopPhase, PreModelMessage, PreModelPayload, PreModelPhase, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -510,12 +510,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     let updated = wake::on_pre_model_bridge(
         &state,
         &host,
-        PreModelPayload {
-            session_id: worker.session.id.clone(),
-            turn_id: 1,
-            step: 1,
-            append: Vec::new(),
-        },
+        pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new()),
     )
     .await
     .unwrap();
@@ -529,12 +524,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     let unchanged = wake::on_pre_model_local(
         &state,
         &host,
-        PreModelPayload {
-            session_id: worker.session.id.clone(),
-            turn_id: 1,
-            step: 2,
-            append: Vec::new(),
-        },
+        pre_model_payload(worker.session.id.clone(), 1, 2, Vec::new()),
     )
     .await
     .unwrap();
@@ -837,6 +827,24 @@ async fn feed_seq_conflict_reconciles_without_bricking_room() {
     assert_eq!(meta.feed_seq, 2);
 }
 
+fn pre_model_payload(
+    session_id: String,
+    turn_id: u64,
+    step: u32,
+    append: Vec<PreModelMessage>,
+) -> PreModelPayload {
+    PreModelPayload {
+        session_id,
+        turn_id,
+        step,
+        phase: PreModelPhase::BeforeStep,
+        head_system_prompt: None,
+        base_system_prompt: None,
+        append,
+        kv_ops: Vec::new(),
+    }
+}
+
 #[tokio::test]
 async fn bridge_pre_model_does_not_duplicate_prior_append() {
     let state = RoomsState::new(RoomsConfig::default());
@@ -847,17 +855,13 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     let prior = PreModelMessage {
         content: "from earlier interceptor".to_owned(),
         images: Vec::new(),
+        visible: false,
     };
 
     let first = wake::on_pre_model_bridge(
         &state,
         &host,
-        PreModelPayload {
-            session_id: worker.session.id.clone(),
-            turn_id: 1,
-            step: 1,
-            append: vec![prior.clone()],
-        },
+        pre_model_payload(worker.session.id.clone(), 1, 1, vec![prior.clone()]),
     )
     .await
     .unwrap();
@@ -867,12 +871,7 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     let unchanged = wake::on_pre_model_bridge(
         &state,
         &host,
-        PreModelPayload {
-            session_id: worker.session.id.clone(),
-            turn_id: 1,
-            step: 2,
-            append: vec![prior.clone()],
-        },
+        pre_model_payload(worker.session.id.clone(), 1, 2, vec![prior.clone()]),
     )
     .await
     .unwrap();
@@ -881,16 +880,41 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
     let unknown = wake::on_pre_model_bridge(
         &state,
         &host,
-        PreModelPayload {
-            session_id: "ses_unknown".to_owned(),
-            turn_id: 1,
-            step: 1,
-            append: vec![prior],
-        },
+        pre_model_payload("ses_unknown".to_owned(), 1, 1, vec![prior]),
     )
     .await
     .unwrap();
     assert!(unknown.append.is_empty());
+}
+
+#[tokio::test]
+async fn local_pre_model_defers_state_to_kv_ops_and_skips_before_finish() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
+    let before = store::get_sess(&host, &worker.session.id).await.unwrap();
+
+    let mut finish = pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new());
+    finish.phase = PreModelPhase::BeforeFinish;
+    let skipped = wake::on_pre_model_local(&state, &host, finish).await.unwrap();
+    assert!(skipped.append.is_empty());
+    assert!(skipped.kv_ops.is_empty());
+
+    let first = wake::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(first.append.len(), 1);
+    assert!(!first.append[0].visible);
+    assert_eq!(first.kv_ops.len(), 1);
+    let after = store::get_sess(&host, &worker.session.id).await.unwrap();
+    assert_eq!(after.version, before.version);
+    assert!(after.value.last_context.is_empty());
 }
 
 #[tokio::test]
@@ -1044,12 +1068,7 @@ async fn parent_only_messaging_and_isolated_context_behavior() {
     let pre = wake::on_pre_model_local(
         &state,
         &host,
-        PreModelPayload {
-            session_id: worker.session.id.clone(),
-            turn_id: 1,
-            step: 0,
-            append: Vec::new(),
-        },
+        pre_model_payload(worker.session.id.clone(), 1, 0, Vec::new()),
     )
     .await
     .unwrap();
