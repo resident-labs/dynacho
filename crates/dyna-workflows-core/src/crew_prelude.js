@@ -5,7 +5,7 @@
   const forbidden = (name) => () => {
     throw new Error(name + " would differ when the run resumes. Pass the value in args.");
   };
-  // The sandbox freezes the built-in globals, so these are what the script sees in their place, not changes to them.
+  // The host replaces Date.now, the Date constructor without arguments and Math.random on the real built-ins before this runs, so they throw wherever a script reaches them. These are what the script sees as Date and Math.
   const RealDate = Date;
   const ClockDate = class Date extends RealDate {
     constructor(...values) {

@@ -155,3 +155,23 @@ async fn dead_runs_claim_expires_and_recovery_drives_it_once() {
     settle().await;
     assert_eq!(host.calls_to(RESP_SERVICE, "release").len(), 1);
 }
+
+#[tokio::test]
+async fn handler_past_its_deadline_is_cancelled_and_counted_failed() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new().with_handler_deadline(Duration::from_millis(100)));
+    let run_id = start_service(&engine, &host, HOLD_SCRIPT).await;
+    seed_row(&host, row(1, Lease::default(), 0)).await;
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    for _ in 0..100 {
+        if queue_rows(&host).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(queue_rows(&host).await.is_empty());
+    let run = store::get_run(&*host_dyn, &run_id).await.unwrap().unwrap().value;
+    assert_eq!(run.served.failed, 1);
+    assert_eq!(run.served.handled, 0);
+}

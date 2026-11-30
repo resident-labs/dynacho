@@ -1,8 +1,8 @@
 use std::sync::{Arc, Mutex};
 
 use dyna_workflows_core::{
-    BoxFuture, CancelFlag, HostBridge, RuntimeError, ScriptCall, ScriptReply, ScriptRequest,
-    ScriptRuntime,
+    BoxFuture, CancelFlag, HostBridge, RuntimeError, ScriptCall, ScriptEnd, ScriptReply,
+    ScriptRequest, ScriptRuntime,
 };
 use serde_json::{Value, json};
 
@@ -142,4 +142,66 @@ async fn quickjs_cancel_interrupts_infinite_loop() {
     };
     let res = runtime.execute(req, bridge, cancel).await;
     assert_eq!(res, Err(RuntimeError::Cancelled));
+}
+
+async fn run_body(body: &str) -> Result<ScriptEnd, RuntimeError> {
+    let bridge: Arc<dyn HostBridge> = Arc::new(RecordingBridge::default());
+    let req = ScriptRequest {
+        script: format!("export const meta = {{ name: 't', profiles: ['p'] }};\n{body}"),
+        args: "null".to_owned(),
+        parent: String::new(),
+        depth: 0,
+        service_mode: None,
+    };
+    QuickJsRuntime::new().execute(req, bridge, CancelFlag::new()).await
+}
+
+fn hit_limit(res: Result<ScriptEnd, RuntimeError>, needles: &[&str]) -> bool {
+    let text = match res {
+        Err(RuntimeError::MemoryLimit) => return true,
+        Err(RuntimeError::Execution(message)) => message,
+        Ok(end) => end.failure.map(|f| f.report).unwrap_or_default(),
+        Err(RuntimeError::Cancelled) => String::new(),
+    };
+    let lower = text.to_ascii_lowercase();
+    needles.iter().any(|needle| lower.contains(needle))
+}
+
+#[tokio::test]
+async fn quickjs_traps_the_real_clock_and_random_behind_the_shadowed_globals() {
+    for expr in [
+        "Object.getPrototypeOf(Date).now()",
+        "Object.getPrototypeOf(new Date(0)).constructor.now()",
+        "globalThis.Date.now()",
+        "new globalThis.Date()",
+        "globalThis.Math.random()",
+    ] {
+        let end = run_body(&format!("return {expr};")).await.unwrap();
+        let reason = end.failure.map(|f| f.reason).unwrap_or_default();
+        assert!(
+            reason.contains("would differ when the run resumes"),
+            "{expr} reached the real built-in: {reason}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn quickjs_keeps_dates_with_arguments_working() {
+    let end = run_body("return new Date(0).toISOString() + Date.UTC(1970, 0, 1);")
+        .await
+        .unwrap();
+    assert!(end.failure.is_none(), "{:?}", end.failure);
+    assert_eq!(end.value, "\"1970-01-01T00:00:00.000Z0\"");
+}
+
+#[tokio::test]
+async fn quickjs_memory_limit_stops_a_runaway_allocation() {
+    let res = run_body("return 'x'.repeat(1e9);").await;
+    assert!(hit_limit(res, &["memory", "string length"]));
+}
+
+#[tokio::test]
+async fn quickjs_stack_limit_stops_unbounded_recursion() {
+    let res = run_body("const f = () => f() + 1;\nreturn f();").await;
+    assert!(hit_limit(res, &["stack"]));
 }

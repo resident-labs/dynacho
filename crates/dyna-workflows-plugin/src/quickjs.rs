@@ -14,6 +14,29 @@ const MAX_STACK_BYTES: usize = 1024 * 1024;
 const CANCEL_POLL_MS: u64 = 25;
 
 const DYNA_GLOBAL_SETUP: &str = r#"
+(() => {
+  const forbidden = (name) => () => {
+    throw new Error(name + " would differ when the run resumes. Pass the value in args.");
+  };
+  const NativeDate = Date;
+  const GuardedDate = function Date(...values) {
+    if (!new.target) forbidden("Date()")();
+    if (values.length === 0) forbidden("new Date()")();
+    return Reflect.construct(NativeDate, values, new.target);
+  };
+  GuardedDate.prototype = NativeDate.prototype;
+  GuardedDate.parse = NativeDate.parse;
+  GuardedDate.UTC = NativeDate.UTC;
+  GuardedDate.now = forbidden("Date.now()");
+  NativeDate.now = GuardedDate.now;
+  Object.defineProperty(NativeDate.prototype, "constructor", {
+    value: GuardedDate,
+    writable: true,
+    configurable: true,
+  });
+  Object.defineProperty(globalThis, "Date", { value: GuardedDate, writable: true, configurable: true });
+  Math.random = forbidden("Math.random()");
+})();
 globalThis.dyna = Object.freeze({
   call: async (msg) => JSON.parse(await __dyna_call_json(JSON.stringify(msg))),
   send: async (msg) => { await __dyna_send_json(JSON.stringify(msg)); },

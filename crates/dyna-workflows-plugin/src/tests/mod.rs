@@ -13,10 +13,10 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SUBS_SERVICE};
 
-mod lease;
 mod plugin;
 mod quickjs;
 mod schema;
+mod service;
 
 #[derive(Debug, Clone)]
 pub(crate) struct RecordedCall {
