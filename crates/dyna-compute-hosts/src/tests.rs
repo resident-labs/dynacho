@@ -558,36 +558,35 @@ fn native_manifest_matches_contract() {
     assert_eq!(manifest.requires, vec![services::STORAGE.to_owned()]);
 }
 
-#[test]
-fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
+fn policy_error(caller: Option<&str>, method: &str) -> String {
     use nacho_kernel::PluginInstance;
     let plugin = ComputeHostsNativePlugin::new();
-    let call = |caller: Option<&str>, method: &str| {
-        block_on(plugin.invoke_service_from(
-            caller,
-            dyna_compute_hosts_contracts::COMPUTE_HOSTS,
-            method,
-            nacho_kernel::Payload::empty(),
-        ))
-        .map(|_| ())
-        .unwrap_err()
-    };
-    let denied = |caller: Option<&str>, method: &str| {
-        let err = call(caller, method);
-        assert!(
-            err.to_string().contains("not permitted")
-                || err.to_string().contains("caller identity"),
-            "{caller:?} {method}: {err}"
-        );
-    };
-    let allowed = |caller: &str, method: &str| {
-        assert!(
-            call(Some(caller), method)
-                .to_string()
-                .contains("not mounted"),
-            "{caller} {method}"
-        );
-    };
+    block_on(plugin.invoke_service_from(
+        caller,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+        method,
+        nacho_kernel::Payload::empty(),
+    ))
+    .map(|_| ())
+    .unwrap_err()
+    .to_string()
+}
+
+fn assert_denied(caller: Option<&str>, method: &str) {
+    let err = policy_error(caller, method);
+    assert!(
+        err.contains("not permitted") || err.contains("caller identity"),
+        "{caller:?} {method}: {err}"
+    );
+}
+
+fn assert_allowed(caller: &str, method: &str) {
+    let err = policy_error(Some(caller), method);
+    assert!(err.contains("not mounted"), "{caller} {method}: {err}");
+}
+
+#[test]
+fn caller_policy_denies_unlisted_callers_and_fails_closed() {
     for method in [
         "reserve",
         "renew",
@@ -597,36 +596,40 @@ fn caller_policy_is_enforced_before_dispatch_and_fails_closed() {
         "unregister",
         "set_agents",
     ] {
-        denied(None, method);
-        denied(Some("evil.plugin"), method);
+        assert_denied(None, method);
+        assert_denied(Some("evil.plugin"), method);
     }
-    denied(None, "list");
-    denied(Some("evil.plugin"), "nonexistent");
-    denied(Some("dyna.owner"), "reserve");
-    denied(Some("dyna.runtime-podman"), "register");
-    denied(Some("dyna.compute-host-ssh"), "reserve");
+    assert_denied(None, "list");
+    assert_denied(Some("evil.plugin"), "nonexistent");
+    assert_denied(Some("dyna.owner"), "reserve");
+    assert_denied(Some("dyna.runtime-podman"), "register");
+    assert_denied(Some("dyna.compute-host-ssh"), "reserve");
+    for caller in ["dyna.images", "dyna.sharedfs"] {
+        for method in ["reserve", "renew", "release"] {
+            assert_denied(Some(caller), method);
+        }
+    }
+}
+
+#[test]
+fn caller_policy_allows_the_listed_callers() {
     for caller in [
         "dyna.runtime-podman",
         "dyna.images",
         "dyna.ci",
         "dyna.sharedfs",
     ] {
-        allowed(caller, "exec");
+        assert_allowed(caller, "exec");
     }
     for caller in ["dyna.runtime-podman", "dyna.ci"] {
         for method in ["reserve", "renew", "release"] {
-            allowed(caller, method);
-        }
-    }
-    for caller in ["dyna.images", "dyna.sharedfs"] {
-        for method in ["reserve", "renew", "release"] {
-            denied(Some(caller), method);
+            assert_allowed(caller, method);
         }
     }
     for method in ["register", "unregister"] {
-        allowed("dyna.compute-host-ssh", method);
+        assert_allowed("dyna.compute-host-ssh", method);
     }
-    allowed("dyna.owner", "set_agents");
-    allowed("evil.plugin", "list");
-    allowed("evil.plugin", "list_reservations");
+    assert_allowed("dyna.owner", "set_agents");
+    assert_allowed("evil.plugin", "list");
+    assert_allowed("evil.plugin", "list_reservations");
 }
