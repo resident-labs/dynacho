@@ -22,6 +22,10 @@ use dyna_responsibilities_plugin::{
 };
 use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use dyna_subscriptions_plugin::{
+    AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
+    SERVICE as SERVICE_SUBS, TickRes,
+};
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
 use nacho_contracts::exec::CodeModeRunRes;
 use nacho_contracts::http::{HttpRequest, HttpResponse};
@@ -30,6 +34,10 @@ use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvDeleteReq, KvEntry, KvGetReq, KvGetRes,
     KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
+};
+use nacho_contracts::timer::{
+    CancelOwnerTimersReq, CancelOwnerTimersRes, CancelTimerReq, CancelTimerRes, ScheduleTimerReq,
+    ScheduleTimerRes,
 };
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_contracts::topics;
@@ -397,6 +405,7 @@ impl PluginInstance for TestOwnerPlugin {
                 "service.test_owner".to_owned(),
                 "service.test_owner_goals".to_owned(),
                 "service.test_owner_ops".to_owned(),
+                "service.test_owner_subs".to_owned(),
             ],
             requires: Vec::new(),
         }
@@ -407,6 +416,7 @@ impl PluginInstance for TestOwnerPlugin {
             let _ = ctx.provide_service("service.test_owner")?;
             let _ = ctx.provide_service("service.test_owner_goals")?;
             let _ = ctx.provide_service("service.test_owner_ops")?;
+            let _ = ctx.provide_service("service.test_owner_subs")?;
             *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -428,6 +438,7 @@ impl PluginInstance for TestOwnerPlugin {
             let target = match service {
                 "service.test_owner_goals" => SERVICE_GOALS,
                 "service.test_owner_ops" => SERVICE_OPS,
+                "service.test_owner_subs" => SERVICE_SUBS,
                 _ => SERVICE_ROOMS,
             };
             ctx.call_service(target, method, input).await
@@ -1824,4 +1835,258 @@ async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
     assert_eq!(remaining.questions.len(), 1);
     assert_eq!(remaining.questions[0].id, q1_id);
     assert!(list_resp_holds(&kernel, &lead_id).await.unwrap().holds.iter().all(|h| h.kind != "question"));
+}
+
+#[derive(Default)]
+struct TestTimerPlugin {
+    scheduled: Mutex<Vec<ScheduleTimerReq>>,
+}
+
+impl TestTimerPlugin {
+    fn scheduled(&self) -> Vec<ScheduleTimerReq> {
+        self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+}
+
+impl PluginInstance for TestTimerPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.timer".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::TIMER.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::TIMER)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            match method {
+                "schedule" => {
+                    let req: ScheduleTimerReq = input.parse_json()?;
+                    let timer_id = req.timer_id.clone().unwrap_or_default();
+                    let delay_ms = req.delay_ms;
+                    self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).push(req);
+                    Payload::json(&ScheduleTimerRes { timer_id, delay_ms })
+                }
+                "cancel" => {
+                    let _req: CancelTimerReq = input.parse_json()?;
+                    Payload::json(&CancelTimerRes { cancelled: true })
+                }
+                "cancel_owner" => {
+                    let _req: CancelOwnerTimersReq = input.parse_json()?;
+                    Payload::json(&CancelOwnerTimersRes { cancelled: 0 })
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
+async fn owner_subs_call<T: DeserializeOwned>(
+    kernel: &Kernel,
+    method: &str,
+    input: Value,
+) -> Result<T, KernelError> {
+    call_json(kernel, "service.test_owner_subs", method, input).await
+}
+
+async fn mount_subs_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+) -> Result<(Kernel, Arc<TestTimerPlugin>), KernelError> {
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true).await?;
+    let timer = Arc::new(TestTimerPlugin::default());
+    let _ = kernel
+        .register_plugin(timer.clone() as Arc<dyn PluginInstance>, Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DynaSubscriptionsNativePlugin::new()), Payload::empty())
+        .await?;
+    Ok((kernel, timer))
+}
+
+async fn wait_for_llm_calls(
+    llm: &MockLlmPlugin,
+    min_calls: usize,
+) -> Result<Vec<nacho_contracts::llm::CompleteReq>, KernelError> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let reqs = llm.recorded();
+        if reqs.len() >= min_calls {
+            return Ok(reqs);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(KernelError::plugin(
+                "timeout",
+                format!("timed out waiting for {min_calls} llm call(s), got {}", reqs.len()),
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+#[tokio::test]
+async fn e2e_subscriptions_scheduled_wake_restart_recovery_and_idle_session_turn() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, timer) = mount_subs_kernel(Arc::clone(&llm), codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "").await.unwrap();
+    assert!(llm.recorded().is_empty());
+
+    let added: SubAddRes = owner_subs_call(
+        &kernel,
+        "add",
+        json!({"scope": "room", "room_id": &room_id, "every": "1m", "wake": &worker_id}),
+    )
+    .await
+    .unwrap();
+    assert!(timer.scheduled().iter().any(|t| t.timer_id.as_deref() == Some("dyna.subscriptions.next")));
+
+    llm.push("woke up from scheduled tick", Vec::new());
+
+    let tick: TickRes = owner_subs_call(
+        &kernel,
+        "tick",
+        json!({"now_ms": added.subscription.next_at_ms + 125_000}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(tick.fired, 1);
+
+    let reqs = wait_for_llm_calls(&llm, 1).await.unwrap();
+    assert!(
+        reqs[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("hook.due") && m.content.contains("late by 125s"))
+    );
+    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert!(feed.iter().any(|e| e["post"]["text"].as_str().unwrap_or("").contains("late by 125s")));
+}
+
+#[tokio::test]
+async fn e2e_subscriptions_service_feed_where_filter_dedup_and_link_subscription() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _timer) = mount_subs_kernel(Arc::clone(&llm), codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "").await.unwrap();
+
+    let added = call_link_json(
+        &kernel,
+        (&room_id, &root_id),
+        (SERVICE_SUBS, "link_subscription"),
+        json!({
+            "action": "add",
+            "scope": "room",
+            "on": ["service.message"],
+            "where": ["service=alerts", "text~down"],
+            "wake": &worker_id
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(added["subscription"]["room_id"], room_id);
+
+    let miss: IngestFeedRes = owner_subs_call(
+        &kernel,
+        "ingest_feed",
+        json!({"room_id": &room_id, "service": "alerts", "msg_id": "a0", "author": "mon", "text": "all ok"}),
+    )
+    .await
+    .unwrap();
+    assert!(!miss.duplicate && miss.fired == 0);
+    assert!(llm.recorded().is_empty());
+
+    llm.push("handled alert down", Vec::new());
+
+    let hit: IngestFeedRes = owner_subs_call(
+        &kernel,
+        "ingest_feed",
+        json!({"room_id": &room_id, "service": "alerts", "msg_id": "a1", "author": "mon", "text": "primary db down"}),
+    )
+    .await
+    .unwrap();
+    assert!(!hit.duplicate && hit.fired == 1);
+
+    let reqs = wait_for_llm_calls(&llm, 1).await.unwrap();
+    assert!(
+        reqs[0]
+            .messages
+            .iter()
+            .any(|m| m.content.contains("primary db down"))
+    );
+    let turns_after_hit = reqs.len();
+
+    let dup: IngestFeedRes = owner_subs_call(
+        &kernel,
+        "ingest_feed",
+        json!({"room_id": &room_id, "service": "alerts", "msg_id": "a1", "author": "mon", "text": "primary db down"}),
+    )
+    .await
+    .unwrap();
+    assert!(dup.duplicate && dup.fired == 0);
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    assert_eq!(llm.recorded().len(), turns_after_hit);
+}
+
+#[tokio::test]
+async fn e2e_subscriptions_session_close_cleanup() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _timer) = mount_subs_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "").await.unwrap();
+
+    let _ = call_link_json(
+        &kernel,
+        (&room_id, &worker_id),
+        (SERVICE_SUBS, "link_subscription"),
+        json!({
+            "action": "add",
+            "scope": "session",
+            "session_id": &worker_id,
+            "every": "5m",
+            "wake": &worker_id
+        }),
+    )
+    .await
+    .unwrap();
+    let keep: SubAddRes = owner_subs_call(
+        &kernel,
+        "add",
+        json!({"scope": "room", "room_id": &room_id, "every": "5m", "wake": &root_id}),
+    )
+    .await
+    .unwrap();
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_close_session",
+        json!({"room_id": &room_id, "session_id": &worker_id}),
+    )
+    .await
+    .unwrap();
+
+    let remaining: SubListRes = owner_subs_call(&kernel, "list", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert_eq!(remaining.subscriptions.len(), 1);
+    assert_eq!(remaining.subscriptions[0].id, keep.subscription.id);
 }
