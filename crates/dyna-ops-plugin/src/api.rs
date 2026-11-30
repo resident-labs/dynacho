@@ -42,7 +42,7 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.ops"];
+const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ops"];
 const DECIDE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.ops"];
 const READ_CALLERS: &[&str] = &[
     "dyna.owner",
