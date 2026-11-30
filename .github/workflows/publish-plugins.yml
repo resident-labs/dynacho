@@ -1,0 +1,128 @@
+name: Publish Plugin Repository
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag for the plugin wasm files"
+        required: true
+        default: "plugins-v0.1.0"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-plugins
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  PUBLISHER_REF: 1131593ef42da8dbc0fc9b0b1a918c2e29472964
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Check the tag name
+        run: |
+          if [[ ! "$TAG" =~ ^plugins-v[0-9.]+$ ]]; then
+            echo "tag must look like plugins-v0.1.0"
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - name: Build wasm plugins
+        run: scripts/build-wasm-plugins.sh target/wasm-plugins
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-wasm
+          path: target/wasm-plugins/*.wasm
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag }}
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-wasm
+          path: wasm
+      - name: Create the release with the wasm files
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release $TAG already exists; use a new tag"
+            exit 1
+          fi
+          gh release create "$TAG" wasm/*.wasm --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Dynacho plugins $TAG" \
+            --notes "wasm32-wasip2 plugin components for the Dynacho plugin repository."
+
+  index:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    env:
+      TAG: ${{ inputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: dynacho
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: OlaHulleberg/nacho
+          ref: ${{ env.PUBLISHER_REF }}
+          path: nacho
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-wasm
+          path: wasm
+      - name: Build the publisher
+        working-directory: nacho
+        run: cargo build --release --locked --manifest-path plugins/plugin-repos/publisher/Cargo.toml
+      - name: Build and sign index.json
+        working-directory: nacho
+        env:
+          NACHO_REPO_SIGNING_KEY: ${{ secrets.NACHO_REPO_SIGNING_KEY }}
+        run: |
+          mkdir ../site
+          plugins/plugin-repos/publisher/target/release/nacho-plugin-publisher build-index \
+            --plugins-dir ../dynacho/crates \
+            --artifacts-dir ../wasm \
+            --release-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
+            --repo-url "https://resident-labs.github.io/dynacho" \
+            --repo-name "Dynacho" \
+            --repo-owner "Resident Labs" \
+            --repo-description "Dyna rebuilt as Nacho plugins: rooms of agents, pooled model accounts, shared folders across hosts." \
+            --source-base-url "https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}/crates" \
+            --out ../site/index.json
+      - name: Verify index.json
+        working-directory: nacho
+        run: plugins/plugin-repos/publisher/target/release/nacho-plugin-publisher verify ../site/index.json
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v4
