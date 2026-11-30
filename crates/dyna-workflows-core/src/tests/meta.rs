@@ -6,21 +6,7 @@ use crate::models::MAX_SCRIPT_BYTES;
 
 #[test]
 fn parses_bare_keys_quotes_comments_and_trailing_commas() {
-    let script = r#"
-// leading comment
-/* block comment */
-export const meta = {
-    name: 'pr-review',
-    description: `Review each
-PR head`,
-    profiles: ["sol", 'fast',],
-    size: "large",
-    repo: 'owner/repo',
-    gpu: 24,
-    host: "arch",
-}; // trailing comment
-return await agent('hi')
-"#;
+    let script = include_str!("fixtures/meta_with_comments.js");
     let meta = parse_meta(script).expect("valid meta");
     assert_eq!(meta.name, "pr-review");
     assert_eq!(meta.description, "Review each\nPR head");
