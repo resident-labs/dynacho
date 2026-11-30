@@ -16,6 +16,8 @@ members = [
     "crates/dyna-ci-core",
     "crates/dyna-ci-plugin",
     "crates/dyna-sharedfs",
+    "crates/dyna-context-plugin",
+    "crates/dyna-agents-md-plugin",
 ]
 
 [workspace.package]
