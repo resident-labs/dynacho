@@ -29,15 +29,18 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 ## Changes to Nacho
 
-These go to Nacho upstream, not here:
+These go to Nacho upstream, not here.
 
-- Remote hosts (OlaHulleberg/nacho#3) and Podman boxes per thread (OlaHulleberg/nacho#13) are closed upstream and moved here as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`.
-- Storage: cache race fixes (#9), then atomic batches with compare-and-swap (#2).
-- Per-plugin caller identity for service calls (#4).
-- Prompt caching for Anthropic requests (#12).
-- `/turn/stream` scoped to its own session (#1).
-- A pre-model hook that appends context without breaking the prompt cache (#5), with follow-up messages to a running turn folded in (#10 closed into it), a cancel race fix (#11), sending a message while a turn runs (#18), plugin-contributed system prompt sections (#15) and `prompt-diff` (#16), both answering #8, and compaction.
-- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7), workspace snapshots from a runtime (#14), compute hosts and a Podman runtime (#17).
+Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), prompt caching for Anthropic requests (#12).
+
+Open:
+- Stop reaches a thread's remote runtime (#19).
+- A turn that ends early no longer breaks the session's next turn (#20).
+- A cancel no longer lost to a status update (#11), a pre-model hook and follow-up messages to a running turn (#5), sending a message while a turn runs (#18), and plugin-contributed system prompt sections (#15); each is being reworked to the smaller shape Ola asked for.
+- Per-plugin caller identity for service calls (#4), on hold until a plugin here shows the need.
+- Proposals: a thread-stable system prompt (#8), cache token usage (#6), model switches mid-session (#7), workspace snapshots from a runtime (#14).
+
+Closed upstream and kept here instead: remote hosts (#3) and Podman boxes per thread (#13, #17) as `dyna.compute-hosts`, `dyna.compute-host-ssh` and `dyna.runtime-podman`; `prompt-diff` (#16). Atomic storage batches with compare-and-swap (#2) were declined; the fork carries them until the plugins here move off them.
 
 Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs and issues.
 
