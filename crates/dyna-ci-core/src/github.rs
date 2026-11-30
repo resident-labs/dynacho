@@ -56,6 +56,14 @@ pub struct GitHubClient<T: HttpTransport> {
     state: Mutex<GitHubState>,
 }
 
+struct ReqParams<'a> {
+    method: &'a str,
+    path: &'a str,
+    query: &'a str,
+    body: Option<Vec<u8>>,
+    etag: Option<&'a str>,
+}
+
 impl<T: HttpTransport> GitHubClient<T> {
     pub fn new(token: impl Into<String>, transport: T, clock: Arc<dyn Clock>) -> Self {
         Self {
@@ -68,7 +76,14 @@ impl<T: HttpTransport> GitHubClient<T> {
 
     pub async fn delete_runner(&self, repo: &str, id: i64) -> Result<(), GitHubError> {
         let path = format!("/repos/{repo}/actions/runners/{id}");
-        match self.request("DELETE", &path, "", None, None).await {
+        let req = ReqParams {
+            method: "DELETE",
+            path: &path,
+            query: "",
+            body: None,
+            etag: None,
+        };
+        match self.request(req).await {
             Ok(_) => Ok(()),
             Err(GitHubError::Http { status: 404, .. }) => Ok(()),
             Err(err) => Err(err),
@@ -86,7 +101,13 @@ impl<T: HttpTransport> GitHubClient<T> {
         let etag = cached.as_ref().map(|(e, _)| e.as_str());
         let path = format!("/repos/{repo}/actions/runners");
         let res = self
-            .request("GET", &path, "per_page=100", None, etag)
+            .request(ReqParams {
+                method: "GET",
+                path: &path,
+                query: "per_page=100",
+                body: None,
+                etag,
+            })
             .await?;
         if res.status == 304 {
             return Ok(cached.map_or_else(Vec::new, |(_, runners)| runners));
@@ -115,27 +136,31 @@ impl<T: HttpTransport> GitHubClient<T> {
         .map_err(|err| GitHubError::Decode(err.to_string()))?;
         let base = format!("/repos/{repo}/actions/variables");
         let patch_path = format!("{base}/{LEASE_VARIABLE}");
-        match self
-            .request("PATCH", &patch_path, "", Some(payload.clone()), None)
-            .await
-        {
+        let patch_req = ReqParams {
+            method: "PATCH",
+            path: &patch_path,
+            query: "",
+            body: Some(payload.clone()),
+            etag: None,
+        };
+        match self.request(patch_req).await {
             Ok(_) => Ok(()),
             Err(GitHubError::Http { status: 404, .. }) => {
-                self.request("POST", &base, "", Some(payload), None).await?;
+                self.request(ReqParams {
+                    method: "POST",
+                    path: &base,
+                    query: "",
+                    body: Some(payload),
+                    etag: None,
+                })
+                .await?;
                 Ok(())
             }
             Err(err) => Err(err),
         }
     }
 
-    async fn request(
-        &self,
-        method: &str,
-        path: &str,
-        query: &str,
-        body: Option<Vec<u8>>,
-        etag: Option<&str>,
-    ) -> Result<HttpResponse, GitHubError> {
+    async fn request(&self, params: ReqParams<'_>) -> Result<HttpResponse, GitHubError> {
         let paused = self.clock.now_secs()
             < self
                 .state
@@ -152,17 +177,17 @@ impl<T: HttpTransport> GitHubClient<T> {
             "application/vnd.github+json".to_owned(),
         );
         headers.insert("X-GitHub-Api-Version".to_owned(), "2022-11-28".to_owned());
-        if let Some(tag) = etag
+        if let Some(tag) = params.etag
             && !tag.is_empty()
         {
             headers.insert("If-None-Match".to_owned(), tag.to_owned());
         }
         let req = HttpRequest {
-            method: method.to_owned(),
-            path: path.to_owned(),
-            query: query.to_owned(),
+            method: params.method.to_owned(),
+            path: params.path.to_owned(),
+            query: params.query.to_owned(),
             headers,
-            body,
+            body: params.body,
         };
         let res = self
             .transport

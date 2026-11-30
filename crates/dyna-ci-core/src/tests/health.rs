@@ -63,10 +63,11 @@ async fn degraded_host_skipped_in_scale_but_swept_in_tick() {
     assert_eq!(f.driver("pve").state.lock().unwrap().runners.len(), 1);
     assert_eq!(desktop.state.lock().unwrap().list_calls, 0);
     f.tick().await;
-    let st = desktop.state.lock().unwrap();
-    assert_eq!(st.list_calls, 1);
-    assert!(st.runners.is_empty());
-    assert_eq!(st.egress, EgressState::Absent);
-    drop(st);
+    {
+        let st = desktop.state.lock().unwrap();
+        assert_eq!(st.list_calls, 1);
+        assert!(st.runners.is_empty());
+        assert_eq!(st.egress, EgressState::Absent);
+    }
     f.stop().await;
 }

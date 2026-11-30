@@ -82,8 +82,19 @@ pub(crate) struct SurveyedHost {
 }
 
 enum StartError {
-    Jit(CiError),
-    Host(CiError),
+    Jit,
+    Host,
+}
+
+struct StartSpec<'a> {
+    key: &'a ScaleSetKey,
+    size: crate::types::BoxSize,
+    layer: Option<&'a RunnerLayer>,
+}
+
+struct PlaceTarget<'a> {
+    key: &'a ScaleSetKey,
+    assigned: usize,
 }
 
 struct AdmitCtx<'a> {
@@ -259,54 +270,64 @@ impl Pool {
     pub async fn tick(self: &Arc<Self>) -> Result<(), CiError> {
         let mut st = self.mu.lock().await;
         let repos = self.store.ci_repos().await?;
-        let mut wanted = BTreeSet::new();
-        for repo in &repos {
-            for size in SIZES {
-                wanted.insert(ScaleSetKey {
-                    repo: repo.repo.clone(),
-                    size,
-                });
-            }
-        }
+        let wanted = wanted_scale_sets(&repos);
         let mut failures = self.steer(&mut st, &wanted).await;
         self.spawn_missing_listeners(&mut st, &wanted);
-        if repos.is_empty()
-            && let Some(ref clean) = st.clean
-        {
-            let hosts = self.store.hosts().await?;
-            let needs_clean = hosts
-                .iter()
-                .any(|h| h.state == HostState::Ready && !clean.contains(&h.name));
-            if !needs_clean {
-                return first_error(failures);
-            }
+        if self.can_skip_clean_tick(&st, &repos).await? {
+            return first_error(failures);
         }
         st.clean = None;
         let mut view = self.survey(&mut st, false).await?;
         failures.extend(std::mem::take(&mut view.failures));
+        self.tick_after_survey(&mut st, &mut view, &mut failures).await;
+        first_error(failures)
+    }
+
+    async fn can_skip_clean_tick(
+        &self,
+        st: &PoolState,
+        repos: &[CiRepo],
+    ) -> Result<bool, CiError> {
+        if !repos.is_empty() {
+            return Ok(false);
+        }
+        let Some(ref clean) = st.clean else {
+            return Ok(false);
+        };
+        let hosts = self.store.hosts().await?;
+        Ok(!hosts
+            .iter()
+            .any(|h| h.state == HostState::Ready && !clean.contains(&h.name)))
+    }
+
+    async fn tick_after_survey(
+        self: &Arc<Self>,
+        st: &mut PoolState,
+        view: &mut Survey,
+        failures: &mut Vec<CiError>,
+    ) {
         let host_list: Vec<HostInfo> = view.hosts.values().map(|h| h.host.clone()).collect();
         for (repo_name, row) in &view.repos {
-            if let Err(err) = self.renew(&mut st, repo_name, &host_list, &row.only).await {
+            if let Err(err) = self.renew(st, repo_name, &host_list, &row.only).await {
                 failures.push(err);
             }
         }
-        self.prune_removed_layers(&mut st, &view);
+        self.prune_removed_layers(st, view);
         for host in view.hosts.values() {
-            self.spawn_build_ahead(&mut st, host, &view.layers);
+            self.spawn_build_ahead(st, host, &view.layers);
         }
         let mut alive: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let repo_names: BTreeSet<String> = view.repos.keys().cloned().collect();
         for host in view.hosts.values_mut() {
-            if let Err(err) = self.sweep(&mut st, host, &repo_names, &mut alive).await {
+            if let Err(err) = self.sweep(st, host, &repo_names, &mut alive).await {
                 failures.push(err);
             }
         }
-        self.reap_all(&mut st, &view.repos, &alive, &mut failures).await;
+        self.reap_all(st, &view.repos, &alive, failures).await;
         let held = view.hosts.values().any(|h| !h.runners.is_empty());
         if view.repos.is_empty() && failures.is_empty() && !held {
             st.clean = Some(host_list.into_iter().map(|h| h.name).collect());
         }
-        first_error(failures)
     }
 
     pub async fn scale(self: &Arc<Self>, key: ScaleSetKey, assigned: usize) -> usize {
@@ -612,7 +633,8 @@ impl Pool {
             running,
             allowed,
         };
-        let waiting = self.place_assigned(st, key, assigned, view, &mut spare).await;
+        let target = PlaceTarget { key, assigned };
+        let waiting = self.place_assigned(st, target, view, &mut spare).await;
         self.record_waiting(key.clone(), waiting);
         self.spare_capacity(st, view, &mut spare)
     }
@@ -620,16 +642,15 @@ impl Pool {
     async fn place_assigned(
         &self,
         st: &mut PoolState,
-        key: &ScaleSetKey,
-        assigned: usize,
+        place: PlaceTarget<'_>,
         view: &mut Survey,
         ctx: &mut SpareCtx<'_>,
     ) -> Vec<LifecycleBox> {
         let mut waiting = Vec::new();
         let mut job = ctx.running;
-        let target = assigned.min(ctx.allowed);
+        let target = place.assigned.min(ctx.allowed);
         while job < target {
-            let id = wait_id(key, job - ctx.running);
+            let id = wait_id(place.key, job - ctx.running);
             let admit_ctx = AdmitCtx {
                 held: ctx.held,
                 boxes: ctx.boxes,
@@ -653,18 +674,20 @@ impl Pool {
             let Some(surveyed) = view.hosts.get_mut(&host) else {
                 break;
             };
-            match self
-                .start_runner_on(st, key, surveyed, ctx.size, ctx.layer)
-                .await
-            {
+            let spec = StartSpec {
+                key: place.key,
+                size: ctx.size,
+                layer: ctx.layer,
+            };
+            match self.start_runner_on(st, surveyed, spec).await {
                 Ok(name) => {
                     ctx.boxes.push(runner_box(&name, &host, ctx.size));
                     *ctx.held.entry(host).or_insert(0) += 1;
                     ctx.running += 1;
                     job += 1;
                 }
-                Err(StartError::Jit(_)) => break,
-                Err(StartError::Host(_)) => {
+                Err(StartError::Jit) => break,
+                Err(StartError::Host) => {
                     st.retry.insert(host, self.clock.now_secs() + RETRY_AFTER_SECS);
                 }
             }
@@ -742,17 +765,15 @@ impl Pool {
     async fn start_runner_on(
         &self,
         st: &mut PoolState,
-        key: &ScaleSetKey,
         host: &mut SurveyedHost,
-        size: crate::types::BoxSize,
-        layer: Option<&RunnerLayer>,
+        start: StartSpec<'_>,
     ) -> Result<String, StartError> {
         st.ci_clean.remove(&host.host.name);
         let image = self
-            .prepare(st, host, layer)
+            .prepare(st, host, start.layer)
             .await
-            .map_err(StartError::Host)?;
-        let slot = free_slot(&host.runners).map_err(StartError::Host)?;
+            .map_err(|_| StartError::Host)?;
+        let slot = free_slot(&host.runners).map_err(|_| StartError::Host)?;
         let seq = self.runner_seq.fetch_add(1, Ordering::Relaxed);
         let name = format!("{NAME_PREFIX}{}-{seq:08x}", host.host.name);
         let assigned = if host.host.assigned_box.is_empty() {
@@ -760,34 +781,35 @@ impl Pool {
         } else {
             Some(host.host.assigned_box.as_str())
         };
-        self.claim(runner_box(&name, &host.host.name, size), assigned)
+        self.claim(runner_box(&name, &host.host.name, start.size), assigned)
             .await
-            .map_err(StartError::Host)?;
+            .map_err(|_| StartError::Host)?;
         let (id, config) = self
             .sets
-            .jit(&key.repo, &set_name(key.size), &name)
+            .jit(&start.key.repo, &set_name(start.key.size), &name)
             .await
-            .map_err(StartError::Jit)?;
+            .map_err(|_| StartError::Jit)?;
         let spec = RunnerSpec {
             name: name.clone(),
             image,
             config,
-            repo: key.repo.clone(),
+            repo: start.key.repo.clone(),
             id,
             slot,
-            size,
+            size: start.size,
         };
-        if let Err(err) = host.driver.start_runner(spec).await {
-            st.images.remove(&(host.host.name.clone(), layer_id(layer)));
-            let _ = self.github.delete_runner(&key.repo, id).await;
-            return Err(StartError::Host(err));
+        if host.driver.start_runner(spec).await.is_err() {
+            st.images
+                .remove(&(host.host.name.clone(), layer_id(start.layer)));
+            let _ = self.github.delete_runner(&start.key.repo, id).await;
+            return Err(StartError::Host);
         }
         host.runners.push(Runner {
             name: name.clone(),
-            repo: key.repo.clone(),
+            repo: start.key.repo.clone(),
             id,
             slot,
-            size,
+            size: start.size,
             running: true,
         });
         Ok(name)
@@ -978,6 +1000,19 @@ fn collect_running(
         }
     }
     (boxes, held, running, others)
+}
+
+fn wanted_scale_sets(repos: &[CiRepo]) -> BTreeSet<ScaleSetKey> {
+    let mut wanted = BTreeSet::new();
+    for repo in repos {
+        for size in SIZES {
+            wanted.insert(ScaleSetKey {
+                repo: repo.repo.clone(),
+                size,
+            });
+        }
+    }
+    wanted
 }
 
 fn should_reclaim(
