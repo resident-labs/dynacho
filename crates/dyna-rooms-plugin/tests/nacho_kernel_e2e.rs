@@ -1,0 +1,815 @@
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
+use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
+use nacho_contracts::exec::CodeModeRunRes;
+use nacho_contracts::http::{HttpRequest, HttpResponse};
+use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig, ToolCall, ToolDef};
+use nacho_contracts::services;
+use nacho_contracts::storage::{
+    KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvDeleteReq, KvEntry, KvGetReq, KvGetRes,
+    KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
+};
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
+use nacho_contracts::topics;
+use nacho_durable_loop::DurableLoopNativePlugin;
+use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+use session_log::SessionLogNativePlugin;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::sync::Notify;
+
+const SERVICE_ROOMS: &str = "service.dyna_rooms";
+const SERVICE_CLIENT: &str = "service.dyna_rooms_client";
+
+#[derive(Default)]
+struct MemoryStoragePlugin {
+    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    logs: Mutex<BTreeMap<String, Vec<LogEntry>>>,
+}
+
+impl MemoryStoragePlugin {
+    fn handle(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
+        match method {
+            "kv_get" => self.kv_get(input),
+            "kv_put" => self.kv_put(input),
+            "kv_delete" => self.kv_delete(input),
+            "kv_list" => self.kv_list(input),
+            "kv_batch" => self.kv_batch(input),
+            "log_append" => self.log_append(input),
+            "log_read" => self.log_read(input),
+            other => Err(KernelError::plugin("unknown_method", other)),
+        }
+    }
+
+    fn kv_get(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: KvGetReq = input.parse_json()?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let (value, version) = match guard.get(&(req.namespace, req.key)) {
+            Some((v, ver)) => (Some(v.clone()), *ver),
+            None => (None, 0),
+        };
+        Payload::json(&KvGetRes { value, version })
+    }
+
+    fn kv_put(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: KvPutReq = input.parse_json()?;
+        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let cur = guard
+            .get(&(req.namespace.clone(), req.key.clone()))
+            .map_or(0, |(_, v)| *v);
+        guard.insert((req.namespace, req.key), (req.value, cur + 1));
+        Payload::json(&Value::Null)
+    }
+
+    fn kv_delete(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: KvDeleteReq = input.parse_json()?;
+        self.kv
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(req.namespace, req.key));
+        Payload::json(&Value::Null)
+    }
+
+    fn kv_list(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: KvListReq = input.parse_json()?;
+        let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let entries = guard
+            .iter()
+            .filter(|((ns, k), _)| ns == &req.namespace && k.starts_with(&req.prefix))
+            .map(|((_, k), (v, _))| KvEntry {
+                key: k.clone(),
+                value: v.clone(),
+            })
+            .collect();
+        Payload::json(&KvListRes { entries })
+    }
+
+    fn kv_batch(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: KvBatchReq = input.parse_json()?;
+        let mut guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
+        let mut next = guard.clone();
+        let mut versions = Vec::with_capacity(req.ops.len());
+        let mut conflicts = Vec::new();
+        for op in req.ops {
+            apply_batch_op(&mut next, op, &mut versions, &mut conflicts);
+        }
+        if !conflicts.is_empty() {
+            return Payload::json(&KvBatchRes {
+                applied: false,
+                versions: Vec::new(),
+                conflicts,
+            });
+        }
+        *guard = next;
+        Payload::json(&KvBatchRes {
+            applied: true,
+            versions,
+            conflicts: Vec::new(),
+        })
+    }
+
+    fn log_append(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: LogAppendReq = input.parse_json()?;
+        let mut guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let list = guard.entry(req.stream).or_default();
+        let cur = list.last().map_or(0, |e| e.seq);
+        if let Some(exp) = req.expected_seq
+            && exp != cur
+        {
+            return Err(KernelError::plugin("seq_conflict", "expected_seq mismatch"));
+        }
+        let seq = cur + 1;
+        list.push(LogEntry {
+            seq,
+            data: req.data,
+        });
+        Payload::json(&LogAppendRes { seq })
+    }
+
+    fn log_read(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: LogReadReq = input.parse_json()?;
+        let guard = self.logs.lock().unwrap_or_else(|e| e.into_inner());
+        let mut entries: Vec<LogEntry> = guard
+            .get(&req.stream)
+            .map(|list| {
+                list.iter()
+                    .filter(|e| e.seq > req.after_seq)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(limit) = req.limit {
+            entries.truncate(limit);
+        }
+        Payload::json(&LogReadRes { entries })
+    }
+}
+
+fn apply_batch_op(
+    store: &mut BTreeMap<(String, String), (Value, u64)>,
+    op: KvBatchOp,
+    versions: &mut Vec<u64>,
+    conflicts: &mut Vec<KvConflict>,
+) {
+    let (ns, key, expected, value) = match op {
+        KvBatchOp::Put {
+            namespace,
+            key,
+            value,
+            expected_version,
+        } => (namespace, key, expected_version, Some(value)),
+        KvBatchOp::Delete {
+            namespace,
+            key,
+            expected_version,
+        } => (namespace, key, expected_version, None),
+    };
+    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
+    if let Some(exp) = expected
+        && exp != cur
+    {
+        conflicts.push(KvConflict {
+            namespace: ns,
+            key,
+            expected_version: exp,
+            actual_version: cur,
+        });
+        return;
+    }
+    match value {
+        Some(v) => {
+            store.insert((ns, key), (v, cur + 1));
+            versions.push(cur + 1);
+        }
+        None => {
+            store.remove(&(ns, key));
+            versions.push(0);
+        }
+    }
+}
+
+impl PluginInstance for MemoryStoragePlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.storage".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::STORAGE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::STORAGE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        let res = self.handle(method, input);
+        Box::pin(async move { res })
+    }
+}
+
+#[derive(Default)]
+struct MockLlmPlugin {
+    responses: Mutex<VecDeque<CompleteRes>>,
+    requests: Mutex<Vec<CompleteReq>>,
+}
+
+impl MockLlmPlugin {
+    fn push(&self, content: &str, tool_calls: Vec<ToolCall>) {
+        self.responses
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(CompleteRes {
+                content: content.to_owned(),
+                tool_calls,
+                finish_reason: "stop".to_owned(),
+                usage: None,
+            });
+    }
+
+    fn recorded(&self) -> Vec<CompleteReq> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+}
+
+impl PluginInstance for MockLlmPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.llm".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::LLM.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::LLM)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if method != "complete" {
+                return Err(KernelError::plugin("unknown_method", method));
+            }
+            let req: CompleteReq = input.parse_json()?;
+            self.requests
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(req);
+            let res = self
+                .responses
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pop_front()
+                .ok_or_else(|| KernelError::plugin("no_completion", "no mock completion queued"))?;
+            Payload::json(&res)
+        })
+    }
+}
+
+#[derive(Default)]
+struct MockCodeModePlugin {
+    entered: Option<Arc<Notify>>,
+    release: Option<Arc<Notify>>,
+}
+
+impl PluginInstance for MockCodeModePlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.codemode".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::CODEMODE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::CODEMODE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        _input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        let entered = self.entered.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            match method {
+                "tool_def" => Payload::json(&ToolDef {
+                    name: "code_exec".to_owned(),
+                    description: "mock code exec".to_owned(),
+                    parameters: json!({"type": "object"}),
+                }),
+                "run" => {
+                    if let Some(notify) = entered {
+                        notify.notify_one();
+                    }
+                    if let Some(gate) = release {
+                        gate.notified().await;
+                    }
+                    Payload::json(&CodeModeRunRes {
+                        stdout: "ok".to_owned(),
+                        stderr: String::new(),
+                        exit_code: 0,
+                        files_modified: Vec::new(),
+                        files_deleted: Vec::new(),
+                        backend_used: "mock".to_owned(),
+                    })
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+}
+
+fn mock_model_config() -> ModelConfig {
+    ModelConfig {
+        provider: "mock".to_owned(),
+        model: "mock-model".to_owned(),
+        base_url: None,
+        api_key: None,
+        max_tokens: None,
+        reasoning_effort: None,
+    }
+}
+
+async fn mount_base_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+) -> Result<Kernel, KernelError> {
+    let kernel = Kernel::new();
+    let _ = kernel
+        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(SessionLogNativePlugin::new()), Payload::empty())
+        .await?;
+    let _ = kernel.register_plugin(llm, Payload::empty()).await?;
+    let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
+    let _ = kernel
+        .register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty())
+        .await?;
+    Ok(kernel)
+}
+
+struct LoopbackHttpPlugin;
+
+impl PluginInstance for LoopbackHttpPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.http".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::HTTP.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(services::HTTP)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if method != "request" {
+                return Err(KernelError::plugin("unknown_method", method));
+            }
+            let req: HttpRequest = input.parse_json()?;
+            let res = send_loopback_http(req).await?;
+            Payload::json(&res)
+        })
+    }
+}
+
+async fn send_loopback_http(req: HttpRequest) -> Result<HttpResponse, KernelError> {
+    let rest = req
+        .url
+        .strip_prefix("http://")
+        .ok_or_else(|| KernelError::plugin("bad_url", "expected http:// url"))?;
+    let (host_port, path) = match rest.split_once('/') {
+        Some((hp, tail)) => (hp, format!("/{tail}")),
+        None => (rest, "/".to_owned()),
+    };
+    let body = req.body.unwrap_or_default();
+    let mut head = format!(
+        "{} {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Length: {}\r\nConnection: close\r\n",
+        req.method,
+        body.len()
+    );
+    for (k, v) in &req.headers {
+        head.push_str(&format!("{k}: {v}\r\n"));
+    }
+    head.push_str("\r\n");
+    let mut stream = TcpStream::connect(host_port)
+        .await
+        .map_err(|err| KernelError::plugin("http_connect", err.to_string()))?;
+    stream
+        .write_all(head.as_bytes())
+        .await
+        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
+    stream
+        .write_all(body.as_bytes())
+        .await
+        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
+    let mut raw = Vec::new();
+    stream
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|err| KernelError::plugin("http_read", err.to_string()))?;
+    parse_loopback_response(&raw)
+}
+
+fn parse_loopback_response(raw: &[u8]) -> Result<HttpResponse, KernelError> {
+    let split = raw
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .ok_or_else(|| KernelError::plugin("http_parse", "malformed response"))?;
+    let head = std::str::from_utf8(&raw[..split])
+        .map_err(|err| KernelError::plugin("http_parse", err.to_string()))?;
+    let status: u16 = head
+        .lines()
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|c| c.parse().ok())
+        .ok_or_else(|| KernelError::plugin("http_parse", "missing status"))?;
+    let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
+    Ok(HttpResponse {
+        status,
+        headers: BTreeMap::new(),
+        body,
+    })
+}
+
+async fn mount_rooms_kernel(
+    llm: Arc<MockLlmPlugin>,
+    codemode: Arc<MockCodeModePlugin>,
+    bridge_addr: Option<&str>,
+) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>), KernelError> {
+    let kernel = mount_base_kernel(llm, codemode).await?;
+    let rooms = Arc::new(DynaRoomsNativePlugin::new());
+    let cfg = Payload::json(&json!({
+        "bridge_addr": bridge_addr,
+        "model_config": mock_model_config()
+    }))?;
+    let _ = kernel
+        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
+        .await?;
+    Ok((kernel, rooms))
+}
+
+async fn call_json<Res: DeserializeOwned>(
+    kernel: &Kernel,
+    service: &str,
+    method: &str,
+    input: Value,
+) -> Result<Res, KernelError> {
+    let payload = Payload::json(&input)?;
+    let out = kernel.call_service(service, method, payload).await?;
+    out.parse_json()
+}
+
+async fn wait_for_feed_text(
+    kernel: &Kernel,
+    room_id: &str,
+    needle: &str,
+) -> Result<Vec<Value>, KernelError> {
+    for _ in 0..200 {
+        let entries: Vec<Value> = call_json(
+            kernel,
+            SERVICE_ROOMS,
+            "read_feed",
+            json!({"room_id": room_id}),
+        )
+        .await?;
+        let found = entries.iter().any(|e| {
+            e.get("post")
+                .and_then(|p| p.get("text"))
+                .and_then(Value::as_str)
+                .is_some_and(|t| t.contains(needle))
+        });
+        if found {
+            return Ok(entries);
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    Err(KernelError::plugin(
+        "timeout",
+        format!("timed out waiting for feed text '{needle}'"),
+    ))
+}
+
+async fn create_room_ids(kernel: &Kernel) -> Result<(String, String), KernelError> {
+    let created: Value = call_json(kernel, SERVICE_ROOMS, "create_room", json!({"name": "dyna"})).await?;
+    let room_id = created["room"]["id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing room.id"))?
+        .to_owned();
+    let root_id = created["root_session"]["id"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing root_session.id"))?
+        .to_owned();
+    Ok((room_id, root_id))
+}
+
+async fn start_session_id(
+    kernel: &Kernel,
+    room_id: &str,
+    name: &str,
+    parent: &str,
+    brief: &str,
+) -> Result<String, KernelError> {
+    let res: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "owner_start_session",
+        json!({"room_id": room_id, "name": name, "parent": parent, "brief": brief}),
+    )
+    .await?;
+    res["session"]["id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing session.id"))
+}
+
+async fn mount_box_client(
+    kernel: &Kernel,
+    addr: std::net::SocketAddr,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(Kernel, String), KernelError> {
+    let minted: Value = call_json(
+        kernel,
+        SERVICE_ROOMS,
+        "mint_bridge_token",
+        json!({"room_id": room_id, "session_id": session_id}),
+    )
+    .await?;
+    let token = minted["token"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing token"))?
+        .to_owned();
+    let hash = minted["token_hash"]
+        .as_str()
+        .ok_or_else(|| KernelError::plugin("bad_response", "missing token_hash"))?
+        .to_owned();
+    let box_kernel = Kernel::new();
+    let _ = box_kernel
+        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
+        .await?;
+    let cfg = Payload::json(&ClientConfig {
+        bridge_url: format!("http://{addr}"),
+        token,
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+    })?;
+    let _ = box_kernel
+        .register_plugin(Arc::new(DynaRoomsClientPlugin::new()), cfg)
+        .await?;
+    Ok((box_kernel, hash))
+}
+
+async fn invoke_box_tool(
+    box_kernel: &Kernel,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, KernelError> {
+    call_json(
+        box_kernel,
+        SERVICE_CLIENT,
+        "invoke_tool",
+        json!(InvokeToolReq {
+            session_id: session_id.to_owned(),
+            tool_name: tool_name.to_owned(),
+            arguments,
+        }),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn e2e_room_tree_durable_loop_turn_and_parent_reply() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode, Some("127.0.0.1:0"))
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
+        .await
+        .unwrap();
+    let _worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "")
+        .await
+        .unwrap();
+
+    llm.push("worker finished task", Vec::new());
+    llm.push("lead got worker reply", Vec::new());
+
+    let (box_kernel, _) = mount_box_client(&kernel, rooms.bridge_addr().unwrap(), &room_id, &lead_id)
+        .await
+        .unwrap();
+    let post_res = invoke_box_tool(
+        &box_kernel,
+        "ignored",
+        "post",
+        json!({"text": "run task", "mentions": ["@worker"]}),
+    )
+    .await
+    .unwrap();
+    assert!(post_res.ok);
+
+    let feed = wait_for_feed_text(&kernel, &room_id, "worker finished task")
+        .await
+        .unwrap();
+    assert!(feed.iter().any(|e| e["post"]["text"] == "worker finished task"));
+    assert!(!llm.recorded().is_empty());
+}
+
+#[tokio::test]
+async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let entered = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let codemode = Arc::new(MockCodeModePlugin {
+        entered: Some(Arc::clone(&entered)),
+        release: Some(Arc::clone(&release)),
+    });
+    let (kernel, _rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode, None)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    llm.push(
+        "running code",
+        vec![ToolCall {
+            id: "c1".to_owned(),
+            name: "code_exec".to_owned(),
+            arguments: r#"{"code":"echo hi"}"#.to_owned(),
+        }],
+    );
+    llm.push("done after steer", Vec::new());
+
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "initial task")
+        .await
+        .unwrap();
+    entered.notified().await;
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "owner_post",
+        json!({"room_id": &room_id, "text": "mid-turn steer", "mentions": ["@worker"]}),
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    release.notify_one();
+
+    let _ = wait_for_feed_text(&kernel, &room_id, "done after steer")
+        .await
+        .unwrap();
+    let reqs = llm.recorded();
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].messages.iter().any(|m| m.role == "user" && m.content == "mid-turn steer"));
+    assert!(reqs[1].messages.iter().all(|m| m.role != "system"));
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "report_hold",
+        json!({"session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
+    )
+    .await
+    .unwrap();
+    let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 0})).unwrap();
+    let first: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req.clone()).await.unwrap().parse_json().unwrap();
+    assert!(first["append"][0]["content"].as_str().unwrap().contains("build"));
+    let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, hook_req).await.unwrap().parse_json().unwrap();
+    assert_eq!(second["append"].as_array().unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, rooms) = mount_rooms_kernel(llm, codemode, Some("127.0.0.1:0"))
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let (box_kernel, token_hash) =
+        mount_box_client(&kernel, rooms.bridge_addr().unwrap(), &room_id, &worker_id)
+            .await
+            .unwrap();
+
+    let posted = invoke_box_tool(
+        &box_kernel,
+        "spoofed_other_session",
+        "post",
+        json!({"text": "hello over tcp"}),
+    )
+    .await
+    .unwrap();
+    assert!(posted.ok);
+    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
+        .await
+        .unwrap();
+    assert_eq!(feed[0]["from"]["session"], worker_id);
+
+    let listed = invoke_box_tool(
+        &box_kernel,
+        "spoofed_other_session",
+        "session",
+        json!({"action": "list"}),
+    )
+    .await
+    .unwrap();
+    assert!(listed.ok && listed.output.contains("worker"));
+
+    let _: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "revoke_bridge_token",
+        json!({"token_hash": token_hash}),
+    )
+    .await
+    .unwrap();
+    let rejected = invoke_box_tool(
+        &box_kernel,
+        &worker_id,
+        "post",
+        json!({"text": "after revoke"}),
+    )
+    .await
+    .unwrap();
+    assert!(!rejected.ok && rejected.summary.contains("401"));
+}
+
+#[tokio::test]
+async fn e2e_standalone_durable_loop_without_dyna_rooms() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    llm.push("standalone ok", Vec::new());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_base_kernel(llm, codemode).await.unwrap();
+
+    let res: TurnRes = call_json(
+        &kernel,
+        services::LOOP,
+        "run_turn",
+        json!(RunTurnReq {
+            session_id: "standalone_sess".to_owned(),
+            prompt: "hi".to_owned(),
+            images: Vec::new(),
+            model_config: mock_model_config(),
+            max_steps: 4,
+            step_budget: None,
+        }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        res.phase,
+        LoopPhase::Completed {
+            answer: "standalone ok".to_owned()
+        }
+    );
+}

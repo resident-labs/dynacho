@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/dyna-room",
+    "crates/dyna-rooms-plugin",
+    "crates/dyna-rooms-client",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/resident-labs/dynacho"
+
+[workspace.lints.rust]
+unsafe_code = "warn"
+
+[workspace.lints.clippy]
+cognitive_complexity = "deny"
+too_many_lines = "deny"
+too_many_arguments = "deny"
+struct_excessive_bools = "deny"
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+
+[workspace.dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
+dyna-room = { path = "crates/dyna-room" }
+getrandom = "0.3"
+nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
+nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
+nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", branch = "dynacho-lead-dyna" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0" }
+sha2 = "0.10"
+thiserror = "2.0"
+tokio = { version = "1", features = ["full"] }

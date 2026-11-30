@@ -1,0 +1,837 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use dyna_room::render::{render_post, render_turn_ended};
+use dyna_room::settle::{PendingChildWork, SettleInput, SettleOutput, settle_turn};
+use dyna_room::types::{
+    Conversation, Delivery, DeliveryState, HoldKind, PostCreated, PostEvent, Principal,
+    ReplyChannel, SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
+};
+use dyna_room::waiting::{WaitFact, WorkflowRunState, session_waits};
+use nacho_contracts::agent::{LoopPhase, PreModelMessage, PreModelPayload, RunTurnReq, TurnRes};
+use nacho_contracts::llm::ModelConfig;
+use nacho_contracts::services;
+use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
+use serde_json::json;
+
+use crate::api::RoomsState;
+use crate::host::{Host, HostError, call_json, call_void};
+use crate::manifest::{ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK};
+use crate::models::{
+    ActiveTurn, BridgePreModelRes, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
+};
+use crate::store::{
+    self, MAX_CAS_ATTEMPTS, NS_META, NS_SESS, cas_exhausted, commit_batch, generate_id, get_meta,
+    get_room_ids, get_sess, get_session_room, get_tree, is_cas_conflict, put_op, room_key,
+    sess_key,
+};
+
+pub(crate) struct SettleRequest {
+    pub room_id: String,
+    pub session_id: String,
+    pub turn_id: String,
+    pub outcome: TurnOutcome,
+    pub cause: TurnCause,
+    pub final_text: String,
+    pub error: String,
+}
+
+pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    mut payload: PreModelPayload,
+) -> Result<PreModelPayload, HostError> {
+    let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
+        return Ok(payload);
+    };
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        let Some(tree_v) = get_tree(host, &room_id).await? else {
+            return Ok(payload);
+        };
+        let mut rt_v = get_sess(host, &payload.session_id).await?;
+        let Some(msg) =
+            diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
+        else {
+            return Ok(payload);
+        };
+        let ops = vec![put_op(
+            NS_SESS,
+            sess_key(&payload.session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?];
+        match commit_batch(host, ops).await {
+            Ok(_) => {
+                payload.append.push(msg);
+                return Ok(payload);
+            }
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("on_pre_model_local"))
+}
+
+pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    payload: PreModelPayload,
+) -> Result<BridgePreModelRes, HostError> {
+    let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
+        return Ok(BridgePreModelRes { append: Vec::new() });
+    };
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        match try_pre_model_bridge(host, &room_id, &payload).await {
+            Ok(res) => return Ok(res),
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("on_pre_model_bridge"))
+}
+
+async fn try_pre_model_bridge<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    payload: &PreModelPayload,
+) -> Result<BridgePreModelRes, HostError> {
+    let Some(tree_v) = get_tree(host, room_id).await? else {
+        return Ok(BridgePreModelRes { append: Vec::new() });
+    };
+    let mut rt_v = get_sess(host, &payload.session_id).await?;
+    let mut append = Vec::new();
+    let mut dirty = false;
+    if let Some(msg) =
+        diff_live_context(host, &tree_v.value, &payload.session_id, &mut rt_v.value).await?
+    {
+        append.push(msg);
+        dirty = true;
+    }
+    if let Some(active) = rt_v.value.active_turn.clone() {
+        let steers = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id).await?;
+        if !steers.is_empty() {
+            dirty = true;
+            for item in steers {
+                append.push(PreModelMessage {
+                    content: item.prompt,
+                    images: item.images,
+                });
+            }
+        }
+    }
+    if dirty {
+        let ops = vec![put_op(
+            NS_SESS,
+            sess_key(&payload.session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?];
+        commit_batch(host, ops).await?;
+    }
+    Ok(BridgePreModelRes { append })
+}
+
+async fn diff_live_context<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    session_id: &str,
+    rt: &mut SessionRuntime,
+) -> Result<Option<PreModelMessage>, HostError> {
+    let live = render_live_context(host, room_tree, session_id, rt).await?;
+    if live.is_empty() || live == rt.last_context {
+        return Ok(None);
+    }
+    rt.last_context = live.clone();
+    Ok(Some(PreModelMessage {
+        content: live,
+        images: Vec::new(),
+    }))
+}
+
+pub(crate) async fn steer_local_session<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        let mut rt_v = get_sess(host, session_id).await?;
+        let Some(active) = rt_v.value.active_turn.clone() else {
+            return Ok(());
+        };
+        let items = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id).await?;
+        if items.is_empty() {
+            return Ok(());
+        }
+        let ops = vec![put_op(
+            NS_SESS,
+            sess_key(session_id),
+            &rt_v.value,
+            Some(rt_v.version),
+        )?];
+        match commit_batch(host, ops).await {
+            Ok(_) => {
+                deliver_local_steers(host, session_id, &items).await;
+                return Ok(());
+            }
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("steer_local_session"))
+}
+
+async fn deliver_local_steers<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    items: &[SteerItem],
+) {
+    for item in items {
+        let req = json!({
+            "session_id": session_id,
+            "prompt": &item.prompt,
+            "images": &item.images,
+            "id": &item.id
+        });
+        let _ = host.call(services::LOOP, "steer", req).await;
+    }
+}
+
+async fn claim_pending_steers<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    rt: &mut SessionRuntime,
+    turn_id: &str,
+) -> Result<Vec<SteerItem>, HostError> {
+    let min_seq = rt
+        .open_deliveries
+        .iter()
+        .filter(|d| d.state == DeliveryState::Pending)
+        .map(|d| d.seq)
+        .min();
+    let Some(min_seq) = min_seq else {
+        return Ok(Vec::new());
+    };
+    let feed = store::read_feed(host, room_id, min_seq.saturating_sub(1), None).await?;
+    let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
+    let mut items = Vec::new();
+    for delivery in &mut rt.open_deliveries {
+        if delivery.state != DeliveryState::Pending {
+            continue;
+        }
+        delivery.state = DeliveryState::Taken;
+        delivery.turn = Some(turn_id.to_owned());
+        delivery.queue = None;
+        if let Some(entry) = by_seq.get(&delivery.seq) {
+            items.push(SteerItem {
+                prompt: render_post(&entry.post),
+                images: Vec::new(),
+                id: Some(entry.id.clone()),
+            });
+        }
+    }
+    Ok(items)
+}
+
+async fn render_live_context<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    session_id: &str,
+    rt: &SessionRuntime,
+) -> Result<String, HostError> {
+    let mut sections = Vec::new();
+    if let Some(contacts) = format_contacts(room_tree, session_id) {
+        sections.push(contacts);
+    }
+    if !rt.holds.is_empty() {
+        let holds: Vec<String> = rt
+            .holds
+            .iter()
+            .map(|h| {
+                if h.label.is_empty() {
+                    h.id.clone()
+                } else {
+                    format!("{} ({})", h.id, h.label)
+                }
+            })
+            .collect();
+        sections.push(format!("Holds: {}", holds.join(", ")));
+    }
+    let waits = compute_waits(host, room_tree).await?;
+    if let Some(wait) = waits.get(session_id) {
+        sections.push(format!("Waiting: {}", wait.label()));
+    }
+    Ok(sections.join("\n"))
+}
+
+fn format_contacts(room_tree: &RoomTree, session_id: &str) -> Option<String> {
+    let me = room_tree.sessions.get(session_id)?;
+    let parent_name = me
+        .parent
+        .as_deref()
+        .and_then(|pid| room_tree.sessions.get(pid))
+        .map(|p| p.name.as_str())
+        .unwrap_or("owner");
+    let children: Vec<&str> = room_tree
+        .sessions
+        .values()
+        .filter(|s| s.state != SessionState::Closed && s.parent.as_deref() == Some(session_id))
+        .map(|s| s.name.as_str())
+        .collect();
+    if children.is_empty() {
+        Some(format!("Contacts: you={}, parent={parent_name}", me.name))
+    } else {
+        Some(format!(
+            "Contacts: you={}, parent={parent_name}, children={}",
+            me.name,
+            children.join(", ")
+        ))
+    }
+}
+
+pub(crate) async fn wake_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let Some((turn_id, prompt)) = claim_turn(host, room_id, session_id).await? else {
+        return Ok(());
+    };
+    let req = RunTurnReq {
+        session_id: session_id.to_owned(),
+        prompt,
+        images: Vec::new(),
+        model_config: state
+            .config
+            .model_config
+            .clone()
+            .unwrap_or_else(default_model_config),
+        max_steps: 12,
+        step_budget: None,
+    };
+    let (outcome, final_text, error) = execute_turn(host, &req).await;
+    let settle_req = SettleRequest {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+        turn_id,
+        outcome,
+        cause: TurnCause::None,
+        final_text,
+        error,
+    };
+    let _ = settle_active_turn(state, host, settle_req).await?;
+    Ok(())
+}
+
+async fn claim_turn<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Option<(String, String)>, HostError> {
+    let turn_id = generate_id("turn")?;
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        match try_claim_turn(host, room_id, session_id, &turn_id).await {
+            Ok(claimed) => return Ok(claimed),
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("claim_turn"))
+}
+
+async fn try_claim_turn<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    turn_id: &str,
+) -> Result<Option<(String, String)>, HostError> {
+    let Some(meta_v) = get_meta(host, room_id).await? else {
+        return Ok(None);
+    };
+    let Some(tree_v) = get_tree(host, room_id).await? else {
+        return Ok(None);
+    };
+    if meta_v.value.paused {
+        return Ok(None);
+    }
+    let Some(sess) = tree_v.value.sessions.get(session_id) else {
+        return Ok(None);
+    };
+    if sess.state == SessionState::Closed {
+        return Ok(None);
+    }
+    let mut rt_v = get_sess(host, session_id).await?;
+    if rt_v.value.active_turn.is_some() || !has_pending_wake(&rt_v.value) {
+        return Ok(None);
+    }
+    let items = claim_pending_steers(host, room_id, &mut rt_v.value, turn_id).await?;
+    rt_v.value.active_turn = Some(ActiveTurn {
+        turn_id: turn_id.to_owned(),
+        started_at_ms: host.now_ms(),
+        start_feed_seq: meta_v.value.feed_seq,
+        post_ids: Vec::new(),
+        ended_posts: Vec::new(),
+    });
+    let ops = vec![put_op(
+        NS_SESS,
+        sess_key(session_id),
+        &rt_v.value,
+        Some(rt_v.version),
+    )?];
+    commit_batch(host, ops).await?;
+    let prompt = items
+        .into_iter()
+        .map(|i| i.prompt)
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    Ok(Some((turn_id.to_owned(), prompt)))
+}
+
+async fn execute_turn<H: Host + ?Sized>(host: &H, req: &RunTurnReq) -> (TurnOutcome, String, String) {
+    let result = match call_json::<_, _, TurnRes>(host, services::RUNTIMES, "run_turn", req).await {
+        Ok(res) => Ok(res),
+        Err(err) if err.code == "service_not_found" => {
+            call_json::<_, _, TurnRes>(host, services::LOOP, "run_turn", req).await
+        }
+        Err(err) => Err(err),
+    };
+    match result {
+        Ok(turn) => match turn.phase {
+            LoopPhase::Completed { answer } => (TurnOutcome::Completed, answer, String::new()),
+            LoopPhase::Failed { error } => (TurnOutcome::Failed, String::new(), error),
+            _ => (TurnOutcome::Stopped, String::new(), String::new()),
+        },
+        Err(err) => (TurnOutcome::Failed, String::new(), err.message),
+    }
+}
+
+pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
+    _state: &RoomsState,
+    host: &H,
+    req: SettleRequest,
+) -> Result<SettleOutput, HostError> {
+    let reply_seed = generate_id("evt")?;
+    for _ in 0..MAX_CAS_ATTEMPTS {
+        match try_settle_active_turn(host, &req, &reply_seed).await {
+            Ok((out, paused, targets)) => {
+                if !paused {
+                    for target in targets.to_wake {
+                        let _ = host.spawn_wake(req.room_id.clone(), target);
+                    }
+                    for target in targets.to_steer {
+                        let _ = host.spawn_steer(req.room_id.clone(), target);
+                    }
+                }
+                return Ok(out);
+            }
+            Err(err) if is_cas_conflict(&err) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(cas_exhausted("settle_active_turn"))
+}
+
+async fn try_settle_active_turn<H: Host + ?Sized>(
+    host: &H,
+    req: &SettleRequest,
+    reply_seed: &str,
+) -> Result<(SettleOutput, bool, ReplyTargets), HostError> {
+    let mut meta_v = get_meta(host, &req.room_id)
+        .await?
+        .ok_or_else(|| HostError::new("not_found", "room not found"))?;
+    let tree_v = get_tree(host, &req.room_id)
+        .await?
+        .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
+    let mut rt_v = get_sess(host, &req.session_id).await?;
+    let active = rt_v.value.active_turn.take();
+    let meta = settle_meta(&tree_v.value, req);
+    let settle_in =
+        build_settle_input(host, &tree_v.value, &rt_v.value, active.as_ref(), &meta).await?;
+    let out = settle_turn(&mut rt_v.value.open_deliveries, &settle_in);
+    rt_v.value.replies_owed = out.next_owed.clone();
+    rt_v.value.last_activity_ms = host.now_ms();
+    let reply_text = out
+        .waiting_notice
+        .clone()
+        .unwrap_or_else(|| render_turn_ended(req.outcome, &req.final_text, &req.error));
+    let batch = FinalReplyBatch {
+        from_session: &req.session_id,
+        replies: &out.replies,
+        text: &reply_text,
+        reply_seed,
+    };
+    let mut ops = Vec::new();
+    let mut targets = deliver_final_replies(host, &mut meta_v, &batch, &mut ops).await?;
+    ops.push(put_op(
+        NS_SESS,
+        sess_key(&req.session_id),
+        &rt_v.value,
+        Some(rt_v.version),
+    )?);
+    if has_pending_wake(&rt_v.value) {
+        targets.to_wake.push(req.session_id.clone());
+    }
+    commit_batch(host, ops).await?;
+    Ok((out, meta_v.value.paused, targets))
+}
+
+fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'a> {
+    let sess = room_tree.sessions.get(&req.session_id);
+    SettleMeta {
+        req,
+        sess_name: sess
+            .map(|s| s.name.clone())
+            .unwrap_or_else(|| req.session_id.clone()),
+        is_workflow: sess.is_some_and(|s| s.is_workflow),
+    }
+}
+
+fn has_pending_wake(rt: &SessionRuntime) -> bool {
+    rt.open_deliveries
+        .iter()
+        .any(|d| d.state == DeliveryState::Pending && d.wake)
+}
+
+struct SettleMeta<'a> {
+    req: &'a SettleRequest,
+    sess_name: String,
+    is_workflow: bool,
+}
+
+async fn build_settle_input<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    rt: &SessionRuntime,
+    active: Option<&ActiveTurn>,
+    meta: &SettleMeta<'_>,
+) -> Result<SettleInput, HostError> {
+    let post_ids: HashSet<&str> = active
+        .map(|a| a.post_ids.iter().map(String::as_str).collect())
+        .unwrap_or_default();
+    let turn_posts: Vec<PostEvent> = if post_ids.is_empty() {
+        Vec::new()
+    } else {
+        let after_seq = active.map_or(0, |a| a.start_feed_seq);
+        store::read_feed(host, &meta.req.room_id, after_seq, None)
+            .await?
+            .into_iter()
+            .filter(|e| post_ids.contains(e.id.as_str()))
+            .map(|e| PostEvent {
+                id: e.id,
+                seq: e.seq,
+                from: e.from,
+                post: e.post,
+            })
+            .collect()
+    };
+    let waits = compute_waits(host, room_tree).await?;
+    let child_at_work = find_child_at_work(host, room_tree, &meta.req.session_id).await?;
+    let shell_jobs = rt
+        .holds
+        .iter()
+        .filter(|h| matches!(h.kind, HoldKind::ShellJob | HoldKind::Terminal))
+        .count();
+    Ok(SettleInput {
+        session: meta.req.session_id.clone(),
+        session_name: meta.sess_name.clone(),
+        turn_id: meta.req.turn_id.clone(),
+        outcome: meta.req.outcome,
+        cause: meta.req.cause,
+        final_text: meta.req.final_text.clone(),
+        deferred_retry: false,
+        is_workflow: meta.is_workflow,
+        shell_jobs,
+        unread_seqs: HashSet::new(),
+        turn_posts,
+        ended_posts: active.map(|a| a.ended_posts.clone()).unwrap_or_default(),
+        current_wait: waits.get(&meta.req.session_id).cloned(),
+        child_at_work,
+        previous_owed: rt.replies_owed.clone(),
+    })
+}
+
+struct FinalReplyBatch<'a> {
+    from_session: &'a str,
+    replies: &'a [dyna_room::types::FinalReply],
+    text: &'a str,
+    reply_seed: &'a str,
+}
+
+#[derive(Default)]
+struct ReplyTargets {
+    to_wake: Vec<SessionId>,
+    to_steer: Vec<SessionId>,
+}
+
+async fn deliver_final_replies<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<crate::models::RoomMeta>,
+    batch: &FinalReplyBatch<'_>,
+    ops: &mut Vec<nacho_contracts::storage::KvBatchOp>,
+) -> Result<ReplyTargets, HostError> {
+    if batch.text.is_empty() {
+        return Ok(ReplyTargets::default());
+    }
+    let mut target_cache: BTreeMap<SessionId, store::Versioned<SessionRuntime>> = BTreeMap::new();
+    let mut targets = ReplyTargets::default();
+    let mut meta_changed = false;
+    for (idx, reply) in batch.replies.iter().enumerate() {
+        let Some(target) = reply.reply.target.as_ref().filter(|_| reply.posted.is_empty()) else {
+            continue;
+        };
+        let event_id = format!("{}_{idx}", batch.reply_seed);
+        let seq = append_reply_feed(host, meta_v, batch, (&event_id, target, &reply.reply.home))
+            .await?;
+        meta_changed = true;
+        if let Some(target_id) = target.session_id() {
+            queue_reply_delivery(host, &mut target_cache, &mut targets, target_id, seq).await?;
+        }
+    }
+    if meta_changed {
+        ops.push(put_op(
+            NS_META,
+            room_key(&meta_v.value.id),
+            &meta_v.value,
+            Some(meta_v.version),
+        )?);
+    }
+    for (sid, rt) in target_cache {
+        ops.push(put_op(NS_SESS, sess_key(&sid), &rt.value, Some(rt.version))?);
+    }
+    Ok(targets)
+}
+
+async fn append_reply_feed<H: Host + ?Sized>(
+    host: &H,
+    meta_v: &mut store::Versioned<crate::models::RoomMeta>,
+    batch: &FinalReplyBatch<'_>,
+    reply_meta: (&str, &Principal, &Conversation),
+) -> Result<u64, HostError> {
+    let (event_id, target, home) = reply_meta;
+    let entry = FeedEntry {
+        id: event_id.to_owned(),
+        seq: meta_v.value.feed_seq + 1,
+        from: Principal::session(batch.from_session),
+        surface: Surface::Session,
+        post: PostCreated {
+            text: batch.text.to_owned(),
+            home: home.clone(),
+            mentions: vec![target.clone()],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms: host.now_ms(),
+    };
+    let room_id = meta_v.value.id.clone();
+    store::append_feed_reconciling(host, &room_id, meta_v, &entry).await
+}
+
+async fn queue_reply_delivery<H: Host + ?Sized>(
+    host: &H,
+    cache: &mut BTreeMap<SessionId, store::Versioned<SessionRuntime>>,
+    targets: &mut ReplyTargets,
+    target_id: &str,
+    seq: u64,
+) -> Result<(), HostError> {
+    if !cache.contains_key(target_id) {
+        cache.insert(target_id.to_owned(), get_sess(host, target_id).await?);
+    }
+    if let Some(target_rt) = cache.get_mut(target_id) {
+        target_rt.value.open_deliveries.push(Delivery {
+            seq,
+            to: Principal::session(target_id),
+            surface: Surface::Session,
+            reply: ReplyChannel::none(),
+            wake: true,
+            state: DeliveryState::Pending,
+            turn: None,
+            queue: None,
+            meant_for: None,
+            why: String::new(),
+        });
+        if target_rt.value.active_turn.is_none()
+            && !targets.to_wake.iter().any(|s| s == target_id)
+        {
+            targets.to_wake.push(target_id.to_owned());
+        } else if target_rt.value.active_turn.is_some()
+            && !targets.to_steer.iter().any(|s| s == target_id)
+        {
+            targets.to_steer.push(target_id.to_owned());
+        }
+    }
+    Ok(())
+}
+
+async fn compute_waits<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+) -> Result<HashMap<SessionId, SessionWaiting>, HostError> {
+    let mut facts = Vec::new();
+    for sess in room_tree.sessions.values() {
+        if sess.state == SessionState::Closed {
+            continue;
+        }
+        let rt = get_sess(host, &sess.id).await?.value;
+        facts.push(wait_fact(sess, &rt));
+    }
+    Ok(session_waits(&facts))
+}
+
+fn wait_fact(sess: &SessionRecord, rt: &SessionRuntime) -> WaitFact {
+    let jobs = rt
+        .holds
+        .iter()
+        .filter(|h| matches!(h.kind, HoldKind::ShellJob | HoldKind::Terminal))
+        .count();
+    let owner_pending = rt
+        .holds
+        .iter()
+        .filter(|h| matches!(h.kind, HoldKind::OwnerQuestion | HoldKind::OwnerOp))
+        .count();
+    let workflow = if sess.is_workflow {
+        if rt.active_turn.is_some() {
+            WorkflowRunState::Running {
+                name: sess.name.clone(),
+            }
+        } else {
+            WorkflowRunState::Idle {
+                name: sess.name.clone(),
+            }
+        }
+    } else {
+        WorkflowRunState::None
+    };
+    WaitFact {
+        id: sess.id.clone(),
+        parent: sess.parent.clone(),
+        name: sess.name.clone(),
+        jobs,
+        owner_pending,
+        turn_running: rt.active_turn.is_some(),
+        workflow,
+    }
+}
+
+async fn find_child_at_work<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    parent_id: &str,
+) -> Result<Option<PendingChildWork>, HostError> {
+    let mut names = Vec::new();
+    for sess in room_tree.sessions.values() {
+        if sess.state == SessionState::Closed || sess.parent.as_deref() != Some(parent_id) {
+            continue;
+        }
+        let rt = get_sess(host, &sess.id).await?.value;
+        if rt.active_turn.is_some() {
+            names.push(sess.name.clone());
+        }
+    }
+    if names.is_empty() {
+        return Ok(None);
+    }
+    names.sort();
+    Ok(Some(PendingChildWork {
+        count: names.len(),
+        min_name: names.into_iter().next().unwrap_or_default(),
+    }))
+}
+
+pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+) -> Result<usize, HostError> {
+    let rooms = get_room_ids(host).await?.value;
+    let mut settled_count = 0usize;
+    for room_id in rooms {
+        let Some(meta_v) = get_meta(host, &room_id).await? else {
+            continue;
+        };
+        let Some(tree_v) = get_tree(host, &room_id).await? else {
+            continue;
+        };
+        for sess in tree_v.value.sessions.values() {
+            if sess.state == SessionState::Closed {
+                continue;
+            }
+            let rt = get_sess(host, &sess.id).await?.value;
+            if let Some(active) = rt.active_turn {
+                let req = SettleRequest {
+                    room_id: room_id.clone(),
+                    session_id: sess.id.clone(),
+                    turn_id: active.turn_id,
+                    outcome: TurnOutcome::Failed,
+                    cause: TurnCause::None,
+                    final_text: String::new(),
+                    error: "orphaned turn settled on startup".to_owned(),
+                };
+                let _ = settle_active_turn(state, host, req).await?;
+                settled_count += 1;
+            } else if !meta_v.value.paused && has_pending_wake(&rt) {
+                let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
+            }
+        }
+    }
+    Ok(settled_count)
+}
+
+pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {
+    let req = ScheduleTimerReq {
+        timer_id: Some(TICK_TIMER_ID.to_owned()),
+        delay_ms: TICK_INTERVAL_MS,
+        topic: TOPIC_ROOMS_TICK.to_owned(),
+        payload: json!({}),
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = call_void(host, services::TIMER, "schedule", &req).await;
+}
+
+pub(crate) async fn cancel_tick<H: Host + ?Sized>(host: &H) {
+    let req = CancelOwnerTimersReq {
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = call_void(host, services::TIMER, "cancel_owner", &req).await;
+}
+
+pub(crate) async fn on_tick<H: Host + ?Sized>(_state: &RoomsState, host: &H) {
+    let _ = reconcile_pending_wakes(host).await;
+    schedule_tick(host).await;
+}
+
+async fn reconcile_pending_wakes<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    let rooms = get_room_ids(host).await?.value;
+    for room_id in rooms {
+        let Some(meta_v) = get_meta(host, &room_id).await? else {
+            continue;
+        };
+        if meta_v.value.paused {
+            continue;
+        }
+        let Some(tree_v) = get_tree(host, &room_id).await? else {
+            continue;
+        };
+        for sess in tree_v.value.sessions.values() {
+            if sess.state == SessionState::Closed {
+                continue;
+            }
+            let rt = get_sess(host, &sess.id).await?.value;
+            if rt.active_turn.is_none() && has_pending_wake(&rt) {
+                let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn default_model_config() -> ModelConfig {
+    ModelConfig {
+        provider: "mock".to_owned(),
+        model: "default".to_owned(),
+        base_url: None,
+        api_key: None,
+        max_tokens: None,
+        reasoning_effort: None,
+    }
+}
