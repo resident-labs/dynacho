@@ -8,6 +8,7 @@ use serde_json::json;
 
 use crate::api::BoxRecord;
 use crate::host::{Host, HostError, call_json, call_void};
+use crate::launch;
 use crate::manifest::{
     BOX_KEY_PREFIX, ID, INSTANCE_ID_KEY, NAMESPACE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP,
 };
@@ -80,51 +81,70 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
     if owner_id.trim().is_empty() {
         return Vec::new();
     }
-    let Ok(records) = store::list::<_, BoxRecord>(host, NAMESPACE, BOX_KEY_PREFIX).await else {
-        return Vec::new();
-    };
-    let mut known_sessions = BTreeSet::new();
-    let mut known_containers = BTreeSet::new();
-    for (_, rec) in records {
-        known_sessions.insert(rec.session_id);
-        known_containers.insert((rec.host_id, rec.container_name));
-    }
-    let Ok(hosts_res) =
-        call_json::<_, _, ListComputeHostsRes>(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list", &json!({}))
-            .await
+    let Ok(hosts_res) = call_json::<_, _, ListComputeHostsRes>(
+        host,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+        "list",
+        &json!({}),
+    )
+    .await
     else {
         return Vec::new();
     };
-    let mut removed = Vec::new();
+    let mut listed = Vec::new();
     for compute_host in hosts_res.hosts {
-        let Ok(containers) = podman::list_owned_boxes(host, &compute_host.id, &owner_id).await
-        else {
-            continue;
-        };
+        if let Ok(containers) = podman::list_owned_boxes(host, &compute_host.id, &owner_id).await {
+            listed.push((compute_host.id, containers));
+        }
+    }
+    let Ok(records) = store::list::<_, BoxRecord>(host, NAMESPACE, BOX_KEY_PREFIX).await else {
+        return Vec::new();
+    };
+    let (known_sessions, known_containers) = known_boxes(&records);
+    let mut removed = Vec::new();
+    for (host_id, containers) in listed {
+        let present: BTreeSet<&str> = containers
+            .iter()
+            .filter(|c| c.owner_id == owner_id)
+            .map(|c| c.container_name.as_str())
+            .collect();
+        launch::reconcile_launching_records(host, &host_id, &records, &present).await;
         for item in containers {
             if item.owner_id != owner_id {
                 continue;
             }
             let is_known = known_containers
-                .contains(&(compute_host.id.clone(), item.container_name.clone()))
+                .contains(&(host_id.clone(), item.container_name.clone()))
                 || (!item.session_id.is_empty() && known_sessions.contains(&item.session_id));
             if is_known {
                 continue;
             }
-            if podman::force_remove(host, &compute_host.id, &item.container_name)
+            if podman::force_remove(host, &host_id, &item.container_name)
                 .await
                 .is_ok()
             {
                 host.log(
                     "info",
                     &format!(
-                        "reclaimed orphan box {} (owner={}, session={}) on host {}",
-                        item.container_name, owner_id, item.session_id, compute_host.id
+                        "reclaimed orphan box {} (owner={}, session={}) on host {host_id}",
+                        item.container_name, owner_id, item.session_id
                     ),
                 );
-                removed.push((compute_host.id.clone(), item.container_name));
+                removed.push((host_id.clone(), item.container_name));
             }
         }
     }
     removed
+}
+
+fn known_boxes(records: &[(String, BoxRecord)]) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
+    let sessions = records
+        .iter()
+        .map(|(_, rec)| rec.session_id.clone())
+        .collect();
+    let containers = records
+        .iter()
+        .map(|(_, rec)| (rec.host_id.clone(), rec.container_name.clone()))
+        .collect();
+    (sessions, containers)
 }

@@ -20,6 +20,7 @@ use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
 mod cancel;
+mod launch;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
@@ -1091,9 +1092,19 @@ struct SweepHost {
     exec_calls: Mutex<Vec<(String, Vec<String>)>>,
     timer_calls: Mutex<Vec<String>>,
     logs: Mutex<Vec<String>>,
+    clock_ms: Mutex<u64>,
+    records_after_ps: Mutex<Vec<(String, Value)>>,
 }
 
 impl SweepHost {
+    fn ps_output(&self) -> String {
+        let mut store = self.store.lock().unwrap();
+        for (key, value) in self.records_after_ps.lock().unwrap().drain(..) {
+            store.insert(("runtime_podman".to_owned(), key), value);
+        }
+        self.ps_stdout.lock().unwrap().clone()
+    }
+
     fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
         let req: KvBatchReq = decode(input).unwrap();
         let mut store = self.store.lock().unwrap();
@@ -1111,14 +1122,18 @@ impl SweepHost {
             }
         }
         for op in req.ops {
-            if let KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                ..
-            } = op
-            {
-                store.insert((namespace, key), value);
+            match op {
+                KvBatchOp::Put {
+                    namespace,
+                    key,
+                    value,
+                    ..
+                } => {
+                    store.insert((namespace, key), value);
+                }
+                KvBatchOp::Delete { namespace, key, .. } => {
+                    store.remove(&(namespace, key));
+                }
             }
         }
         Ok(json!({ "applied": true }))
@@ -1175,7 +1190,7 @@ impl Host for SweepHost {
                 let is_ps = argv.get(1).map(String::as_str) == Some("ps");
                 self.exec_calls.lock().unwrap().push((host_id, argv));
                 let stdout = if is_ps {
-                    self.ps_stdout.lock().unwrap().clone()
+                    self.ps_output()
                 } else {
                     String::new()
                 };
@@ -1197,6 +1212,10 @@ impl Host for SweepHost {
 
     fn log(&self, level: &str, message: &str) {
         self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
+
+    fn now_ms(&self) -> u64 {
+        *self.clock_ms.lock().unwrap()
     }
 }
 

@@ -1,5 +1,8 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvBatchOp, KvBatchReq, KvBatchRes, KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes,
+    KvPutReq,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -71,4 +74,46 @@ where
         items.push((entry.key, parsed));
     }
     Ok(items)
+}
+
+pub(crate) async fn get_versioned<H, T>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+) -> Result<Option<(T, u64)>, HostError>
+where
+    H: Host,
+    T: DeserializeOwned,
+{
+    let request = KvGetReq {
+        namespace: namespace.to_owned(),
+        key: key.to_owned(),
+    };
+    let response: KvGetRes = call_json(host, services::STORAGE, "kv_get", &request).await?;
+    let version = response.version;
+    response
+        .value
+        .map(|value| {
+            serde_json::from_value(value)
+                .map(|parsed| (parsed, version))
+                .map_err(|error| HostError::new("decode", error.to_string()))
+        })
+        .transpose()
+}
+
+pub(crate) async fn delete_if_version<H: Host>(
+    host: &H,
+    namespace: &str,
+    key: &str,
+    expected_version: u64,
+) -> Result<bool, HostError> {
+    let req = KvBatchReq {
+        ops: vec![KvBatchOp::Delete {
+            namespace: namespace.to_owned(),
+            key: key.to_owned(),
+            expected_version: Some(expected_version),
+        }],
+    };
+    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
+    Ok(res.applied)
 }
