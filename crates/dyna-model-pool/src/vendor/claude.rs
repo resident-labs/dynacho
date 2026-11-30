@@ -69,17 +69,12 @@ impl ClaudeVendorMeta {
     }
 
     pub fn ensure_device_id(&mut self, seed: &str) -> String {
-        if let Some(valid) = self
-            .claude_device_ids
-            .iter()
-            .find(|id| is_valid_device_id(id))
-            .cloned()
-        {
-            self.claude_device_ids = vec![valid.clone()];
-            return valid;
+        self.claude_device_ids.retain(|id| is_valid_device_id(id));
+        if let Some(first) = self.claude_device_ids.first() {
+            return first.clone();
         }
         let generated = deterministic_hex_64(&format!("device|{seed}"));
-        self.claude_device_ids = vec![generated.clone()];
+        self.claude_device_ids.push(generated.clone());
         generated
     }
 
@@ -409,7 +404,7 @@ impl VendorAdapter for ClaudeAdapter {
         &'a self,
         req: StartOAuthReq,
     ) -> BoxFuture<'a, Result<StartOAuthRes, VendorError>> {
-        Box::pin(async move { Ok(build_claude_oauth_start(req)) })
+        Box::pin(async move { build_claude_oauth_start(req) })
     }
 
     fn exchange_oauth<'a>(
@@ -424,8 +419,8 @@ impl VendorAdapter for ClaudeAdapter {
     }
 }
 
-pub fn build_claude_oauth_start(req: StartOAuthReq) -> StartOAuthRes {
-    let verifier_raw = generate_pkce_verifier();
+pub fn build_claude_oauth_start(req: StartOAuthReq) -> Result<StartOAuthRes, VendorError> {
+    let verifier_raw = generate_pkce_verifier()?;
     let challenge = pkce_challenge(&verifier_raw);
     let auth_url = format!(
         "{CLAUDE_OAUTH_AUTH_URL}?code=true&client_id={CLAUDE_OAUTH_CLIENT_ID}\
@@ -435,11 +430,11 @@ pub fn build_claude_oauth_start(req: StartOAuthReq) -> StartOAuthRes {
         percent_encode(CLAUDE_OAUTH_SCOPE),
         percent_encode(&req.state),
     );
-    StartOAuthRes {
+    Ok(StartOAuthRes {
         auth_url,
         pkce_verifier: SecretString::new(verifier_raw),
         state: req.state,
-    }
+    })
 }
 
 pub fn classify_claude_error(err: &VendorError) -> ErrorClassification {
@@ -605,7 +600,7 @@ pub fn build_messages_payload(
             continue;
         }
         seen_non_system = true;
-        messages.push(chat_message_to_claude(msg));
+        push_or_merge_claude_message(&mut messages, chat_message_to_claude(msg));
     }
 
     let mut root = Map::new();
@@ -644,6 +639,27 @@ fn tools_to_claude_json(tools: &[nacho_contracts::llm::ToolDef]) -> Value {
     )
 }
 
+fn push_or_merge_claude_message(messages: &mut Vec<Value>, next: Value) {
+    let next_is_user = next.get("role").and_then(Value::as_str) == Some("user");
+    let prev_is_user = messages
+        .last()
+        .and_then(|m| m.get("role"))
+        .and_then(Value::as_str)
+        == Some("user");
+    if next_is_user
+        && prev_is_user
+        && let Some(next_blocks) = next.get("content").and_then(Value::as_array)
+        && let Some(prev_blocks) = messages
+            .last_mut()
+            .and_then(|m| m.get_mut("content"))
+            .and_then(Value::as_array_mut)
+    {
+        prev_blocks.extend(next_blocks.iter().cloned());
+        return;
+    }
+    messages.push(next);
+}
+
 fn chat_message_to_claude(msg: &ChatMessage) -> Value {
     if msg.role == "tool" {
         let tool_use_id = msg.tool_call_id.clone().unwrap_or_default();
@@ -672,9 +688,23 @@ fn chat_message_to_claude(msg: &ChatMessage) -> Value {
         }
         return json!({ "role": "assistant", "content": blocks });
     }
+    let mut blocks = Vec::new();
+    for img in &msg.images {
+        blocks.push(json!({
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": img.mime_type,
+                "data": img.data_base64,
+            }
+        }));
+    }
+    if !msg.content.is_empty() || blocks.is_empty() {
+        blocks.push(json!({ "type": "text", "text": msg.content }));
+    }
     json!({
         "role": msg.role,
-        "content": [{ "type": "text", "text": msg.content }],
+        "content": blocks,
     })
 }
 
@@ -1236,8 +1266,6 @@ impl CchScanner<'_> {
                 if let Some(ca) = members[end].comma_after {
                     self.edits.push((members[start].start, ca + 1));
                 }
-            } else if start > 0 && end > start {
-                self.edits.push((members[start].start, members[end].end));
             } else if let Some(cb) = members[start].comma_before {
                 self.edits.push((cb, members[end].end));
             } else {
@@ -1686,13 +1714,13 @@ fn parse_claude_http_error(model: &str, resp: &HttpResponse) -> VendorError {
         .unwrap_or("upstream request failed")
         .to_owned();
     let lower_msg = message.to_ascii_lowercase();
-    let unified = resp.header_ci("anthropic-ratelimit-unified-status").is_some();
-    let code = if resp.status == 429 && (is_fable_model(model) || !unified) {
-        if is_fable_model(model) {
-            "fable_model_rate_limit".to_owned()
-        } else {
-            "model_rate_limit".to_owned()
-        }
+    let explicit_model_scope = resp
+        .header_ci("anthropic-ratelimit-scope")
+        .is_some_and(|s| s.eq_ignore_ascii_case("model"));
+    let code = if resp.status == 429 && is_fable_model(model) {
+        "fable_model_rate_limit".to_owned()
+    } else if resp.status == 429 && explicit_model_scope {
+        "model_rate_limit".to_owned()
     } else if resp.status == 400 && lower_msg.contains("credit balance is too low") {
         "credit_balance_too_low".to_owned()
     } else {
@@ -1878,13 +1906,15 @@ fn stable_uuid_v4(seed: &str) -> String {
     )
 }
 
-fn generate_pkce_verifier() -> String {
-    let mut raw = [0_u8; 64];
-    let h1 = Sha256::digest(format!("pkce-a|{}", next_entropy()).as_bytes());
-    let h2 = Sha256::digest(format!("pkce-b|{}", next_entropy()).as_bytes());
-    raw[..32].copy_from_slice(&h1);
-    raw[32..].copy_from_slice(&h2);
-    URL_SAFE_NO_PAD.encode(raw)
+fn generate_pkce_verifier() -> Result<String, VendorError> {
+    use std::io::Read;
+
+    let mut raw = [0_u8; 96];
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| VendorError::Other(format!("open /dev/urandom: {e}")))?;
+    file.read_exact(&mut raw)
+        .map_err(|e| VendorError::Other(format!("read /dev/urandom: {e}")))?;
+    Ok(URL_SAFE_NO_PAD.encode(raw))
 }
 
 fn pkce_challenge(verifier: &str) -> String {
@@ -1936,7 +1966,11 @@ pub fn parse_rfc3339_unix(raw: &str) -> Option<i64> {
     if tz.starts_with('+') || tz.starts_with('-') {
         let sign = if tz.starts_with('+') { 1_i64 } else { -1_i64 };
         let tz_h: i64 = tz.get(1..3)?.parse().ok()?;
-        let tz_m: i64 = tz.get(4..6)?.parse().ok()?;
+        let tz_m: i64 = if tz.as_bytes().get(3) == Some(&b':') {
+            tz.get(4..6)?.parse().ok()?
+        } else {
+            tz.get(3..5)?.parse().ok()?
+        };
         total -= sign * (tz_h * 3_600 + tz_m * 60);
     }
     Some(total)

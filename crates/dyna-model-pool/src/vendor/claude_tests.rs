@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nacho_contracts::llm::{ChatMessage, CompleteReq, ModelConfig, ToolDef};
+use nacho_contracts::llm::{ChatMessage, CompleteReq, ImageAttachment, ModelConfig, ToolDef};
 use nacho_kernel::BoxFuture;
 use serde_json::{Value, json};
 
@@ -373,4 +373,59 @@ async fn adapter_complete_usage_and_profile_wire_contracts() {
     let mut meta = ClaudeVendorMeta::default();
     let dev = meta.ensure_device_id("aria@example.com");
     assert!(is_valid_device_id(&dev));
+}
+
+#[test]
+fn images_adjacent_user_merge_response_debug_device_pool_and_tz_offsets() {
+    let mut user_with_img = msg("user", "describe");
+    user_with_img.images.push(ImageAttachment {
+        id: "img1".to_owned(),
+        name: "a.png".to_owned(),
+        mime_type: "image/png".to_owned(),
+        size_bytes: 4,
+        data_base64: "AAAA".to_owned(),
+    });
+    let tool_msg = ChatMessage {
+        role: "tool".to_owned(),
+        content: "tool-out".to_owned(),
+        images: Vec::new(),
+        tool_calls: Vec::new(),
+        tool_call_id: Some("tu_1".to_owned()),
+    };
+    let (body, _) = build_messages_payload(
+        &sample_req("claude-sonnet-4", vec![tool_msg, user_with_img], Vec::new()),
+        "d",
+        "a",
+        "s",
+    );
+    let msgs = body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 1);
+    let blocks = msgs[0]["content"].as_array().unwrap();
+    assert_eq!(blocks.len(), 3);
+    assert_eq!(blocks[0]["type"], "tool_result");
+    assert_eq!(blocks[1]["type"], "image");
+    assert_eq!(blocks[1]["source"]["media_type"], "image/png");
+
+    let resp = HttpResponse {
+        status: 200,
+        headers: vec![("Set-Cookie".to_owned(), "sid=supersecret".to_owned())],
+        body: b"raw-secret-response-body".to_vec(),
+    };
+    let dbg = format!("{resp:?}");
+    assert!(!dbg.contains("supersecret"));
+    assert!(!dbg.contains("raw-secret-response-body"));
+
+    let id1 = "a".repeat(64);
+    let id2 = "b".repeat(64);
+    let mut meta = ClaudeVendorMeta {
+        claude_device_ids: vec![id1.clone(), id2.clone()],
+        ..ClaudeVendorMeta::default()
+    };
+    assert_eq!(meta.ensure_device_id("seed"), id1);
+    assert_eq!(meta.claude_device_ids, vec![id1, id2]);
+
+    assert_eq!(
+        parse_rfc3339_unix("2026-12-04T12:00:00+02:30"),
+        parse_rfc3339_unix("2026-12-04T12:00:00+0230")
+    );
 }

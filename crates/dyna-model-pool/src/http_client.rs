@@ -59,12 +59,17 @@ impl OrderedHeaders {
         let mut headers = HeaderMap::with_capacity(self.entries.len());
         let mut orig = OrigHeaderMap::with_capacity(self.entries.len());
         for (name, value) in &self.entries {
+            orig.insert(name.clone());
+            if name.eq_ignore_ascii_case("accept-encoding")
+                && value.eq_ignore_ascii_case("gzip, deflate, br, zstd")
+            {
+                continue;
+            }
             let header_name = HeaderName::from_bytes(name.as_bytes())
                 .map_err(|_| HttpClientError::InvalidHeader(name.clone()))?;
             let header_value = HeaderValue::from_str(value)
                 .map_err(|_| HttpClientError::InvalidHeader(name.clone()))?;
             headers.append(header_name, header_value);
-            orig.insert(name.clone());
         }
         Ok((headers, orig))
     }
@@ -89,6 +94,7 @@ fn is_secret_header(name: &str) -> bool {
         || name.eq_ignore_ascii_case("x-api-key")
         || name.eq_ignore_ascii_case("proxy-authorization")
         || name.eq_ignore_ascii_case("cookie")
+        || name.eq_ignore_ascii_case("set-cookie")
 }
 
 #[derive(Clone)]
@@ -114,11 +120,32 @@ impl fmt::Debug for HttpRequest {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted: Vec<(&str, &str)> = self
+            .headers
+            .iter()
+            .map(|(k, v)| {
+                if is_secret_header(k) {
+                    (k.as_str(), "[REDACTED]")
+                } else {
+                    (k.as_str(), v.as_str())
+                }
+            })
+            .collect();
+        f.debug_struct("HttpResponse")
+            .field("status", &self.status)
+            .field("headers", &redacted)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
 }
 
 impl HttpResponse {
@@ -252,6 +279,10 @@ fn build_wreq_client(timeout: Duration, redirect: RedirectMode) -> Result<Client
     let mut builder = Client::builder()
         .tls_options(claude_tls_options())
         .http1_only()
+        .gzip(true)
+        .deflate(true)
+        .brotli(true)
+        .zstd(true)
         .timeout(timeout);
     if redirect == RedirectMode::None {
         builder = builder.redirect(Policy::none());
