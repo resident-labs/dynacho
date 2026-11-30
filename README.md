@@ -14,12 +14,12 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 | `dyna.checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. Dual-target `wasm32-wasip2`/native `dyna-checkins-plugin`. | Implemented |
 | `dyna.goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. Dual-target `wasm32-wasip2`/native `dyna-goals-plugin`. | Implemented |
 | `dyna.model-pool` | Claude and ChatGPT plan accounts, several per vendor, with sign-in, safe token refresh, quota-aware routing and an accounts screen. Tokens never leave the plugin. | Implemented |
-| `dyna.runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, dual-target `wasm32-wasip2`/native (`crates/dyna-runtime-podman`); lives here while [OlaHulleberg/nacho#13](https://github.com/OlaHulleberg/nacho/pull/13) is a draft proposal upstream. | In review |
-| `dyna.images` | Shared per-host container image definitions, content-addressed tagging, and CAS-leased Podman builds across compute hosts. Pure `dyna-images-core` crate and dual-target `wasm32-wasip2`/native `dyna-images-plugin`. | In review |
-| `dyna.ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) across compute hosts with per-host HTTPS egress proxy, scale-set helper, and per-room image layers. | In review |
-| `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | In review |
-| `dyna.context` | Live operational context sections (`dyna_children`, `dyna_holds`, `dyna_profiles`, `dyna_usage`, `dyna_time`) via `agent.system_prompt` and `context_show` tool. Dual-target `wasm32-wasip2`/native `dyna-context-plugin`. | In review |
-| `dyna.agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. Dual-target `wasm32-wasip2`/native `dyna-agents-md-plugin`. | In review |
+| `dyna.runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, dual-target `wasm32-wasip2`/native (`crates/dyna-runtime-podman`); lives here while [OlaHulleberg/nacho#13](https://github.com/OlaHulleberg/nacho/pull/13) is a draft proposal upstream. | Implemented |
+| `dyna.images` | Shared per-host container image definitions, content-addressed tagging, and CAS-leased Podman builds across compute hosts. Pure `dyna-images-core` crate and dual-target `wasm32-wasip2`/native `dyna-images-plugin`. | Implemented |
+| `dyna.ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) across compute hosts with per-host HTTPS egress proxy, scale-set helper, and per-room image layers. | Implemented |
+| `dyna.sharedfs` | One shared folder per room, mounted at `/box/shared` in every box on every host. | Implemented |
+| `dyna.context` | Live operational context sections (`dyna_children`, `dyna_holds`, `dyna_profiles`, `dyna_usage`, `dyna_time`) via `agent.system_prompt` and `context_show` tool. Dual-target `wasm32-wasip2`/native `dyna-context-plugin`. | Implemented |
+| `dyna.agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. Dual-target `wasm32-wasip2`/native `dyna-agents-md-plugin`. | Implemented |
 | `dyna.agy` | Gemini threads through Google's Antigravity CLI. | Planned |
 
 ## Changes to Nacho
