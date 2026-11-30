@@ -23,7 +23,7 @@ pub use meta::{
     meta_text, parse_meta,
 };
 pub use models::{
-    DEFAULT_WORKFLOW_TIMEOUT_SECS, HandlerEvent, LinkEnvelope, MAX_COMMAND_OUTPUT_BYTES,
+    DEFAULT_WORKFLOW_TIMEOUT_SECS, HandlerEvent, LEASE_MS, LEASE_RENEW_MS, Lease, LinkEnvelope, MAX_COMMAND_OUTPUT_BYTES,
     MAX_FAILED_STEPS_SUMMARY, MAX_INLINE_DATA_BYTES, MAX_LANE_RUNES, MAX_MENTION_NAME_LEN,
     MAX_META_NAME_LEN, MAX_SCRIPT_BYTES, MAX_STATE_BYTES, MAX_STATUS_LINE_RUNES, MAX_STATUS_LINES,
     MAX_STEP_DETAIL_BYTES, MAX_STEP_NAME_RUNES, MAX_STEP_RESULT_BYTES, MAX_WORKFLOW_COUNT,
@@ -36,13 +36,13 @@ pub use models::{
 };
 pub use prelude::{CREW_API, CREW_PRELUDE, build_script_envelope, rewrite_meta_export};
 pub use rules::{
-    ClaimOutcome, EnqueueOutcome, ExpiredStepBranch, PauseState, RuleError, StartContext,
+    ClaimOutcome, ClaimRequest, EnqueueOutcome, ExpiredStepBranch, PauseState, RuleError, StartContext,
     StepBranchCandidate, StepBranchExpiryInput, ack_service_event, apply_pause_transition,
     can_manage_workflow, check_can_manage_workflow, check_can_start, check_feature_allowed,
     check_profiles_allowed, claim_service_events, effective_timeout_secs, effective_worker_limit,
     enqueue_service_event, filter_deletable_remote_branches, is_step_branch_name, is_step_paused,
     is_valid_oid, render_workflow_context_section, resolve_running_worker,
-    select_expired_step_branches, service_key_counts, service_restart_backoff_secs,
+    select_expired_step_branches, renew_service_lease, service_key_counts, service_restart_backoff_secs,
     settings_changed, settings_named, settings_over, validate_settings_change,
 };
 pub use runtime::{

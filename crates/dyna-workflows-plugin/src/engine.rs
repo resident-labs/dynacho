@@ -1,13 +1,15 @@
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::Duration;
 
 use dyna_workflows_core::{
-    BoxFuture, CancelFlag, HandlerEvent, HostBridge, MAX_FAILED_STEPS_SUMMARY, MAX_STATUS_LINES,
-    PauseState, RunReplyInput, RuntimeError, ScriptCall, ScriptEnd, ScriptReply, ScriptRequest,
-    ScriptRuntime, ServiceMode, ServiceRunState, StatusLine, StepKeyInput, StepKeyTracker,
-    StepKind, StepState, StepUsage, WORKER_MEMORY_BYTES, WorkflowEffective, WorkflowFeature,
-    WorkflowRunRecord, WorkflowState, WorkflowStepRecord, ack_service_event, claim_service_events,
-    effective_worker_limit, format_run_reply, is_step_paused, normalize_status_line, settings_over,
+    BoxFuture, CancelFlag, ClaimRequest, DEFAULT_WORKFLOW_TIMEOUT_SECS, HandlerEvent, HostBridge,
+    LEASE_RENEW_MS, MAX_FAILED_STEPS_SUMMARY, MAX_STATUS_LINES, PauseState, RunReplyInput,
+    RuntimeError, ScriptCall, ScriptEnd, ScriptReply, ScriptRequest, ScriptRuntime, ServiceMode,
+    ServiceRunState, StatusLine, StepKeyInput, StepKeyTracker, StepKind, StepState, StepUsage,
+    WORKER_MEMORY_BYTES, WorkflowEffective, WorkflowFeature, WorkflowRunRecord, WorkflowState,
+    WorkflowStepRecord, ack_service_event, claim_service_events, effective_worker_limit,
+    format_run_reply, is_step_paused, normalize_status_line, renew_service_lease, settings_over,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -20,6 +22,7 @@ use crate::store;
 use crate::workers::{self, StepExecCtx, TurnSettledEvent, fail_reply, ok_reply};
 
 const UNSUPPORTED_OP_REASON: &str = "not supported yet: needs a workspace-bound exec primitive";
+const HANDLER_POLL_MS: u64 = 25;
 const DEFAULT_BOX_MEMORY_BYTES: u64 = 4 * WORKER_MEMORY_BYTES;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -67,8 +70,9 @@ pub(crate) struct WorkflowEngine {
     running_steps: Mutex<HashMap<(String, String), broadcast::Sender<ScriptReply>>>,
     worker_waiters: Mutex<HashMap<String, mpsc::UnboundedSender<TurnSettledEvent>>>,
     settled_buffer: Mutex<HashMap<String, Vec<TurnSettledEvent>>>,
-    in_flight_rows: Mutex<HashMap<String, Vec<i64>>>,
     pause_notify: Arc<Notify>,
+    owner: String,
+    handler_deadline: Duration,
 }
 
 impl WorkflowEngine {
@@ -83,9 +87,20 @@ impl WorkflowEngine {
             running_steps: Mutex::new(HashMap::new()),
             worker_waiters: Mutex::new(HashMap::new()),
             settled_buffer: Mutex::new(HashMap::new()),
-            in_flight_rows: Mutex::new(HashMap::new()),
             pause_notify: Arc::new(Notify::new()),
+            owner: store::generate_id("host").unwrap_or_else(|_| "host_0".to_owned()),
+            handler_deadline: Duration::from_secs(u64::from(DEFAULT_WORKFLOW_TIMEOUT_SECS)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_handler_deadline(mut self, deadline: Duration) -> Self {
+        self.handler_deadline = deadline;
+        self
+    }
+
+    pub(crate) fn owner(&self) -> &str {
+        &self.owner
     }
 
     pub(crate) fn notify_pause_changed(&self) {
@@ -250,6 +265,7 @@ impl WorkflowEngine {
         boot_id: String,
     ) {
         let (vm_cancel, run_cancel) = self.ensure_active_handle(&run.id, max_workers, &boot_id);
+        self.keep_run_lease(Arc::clone(&host), run.id.clone(), run_cancel.clone());
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             engine
@@ -265,12 +281,12 @@ impl WorkflowEngine {
         max_workers: usize,
     ) {
         let vm_cancel = CancelFlag::new();
-        let (boot_id, run_cancel) = {
+        let (boot_id, run_cancel, created) = {
             let mut guard = self.active_runs.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(existing) = guard.get_mut(&run.id) {
                 existing.vm_cancel.cancel();
                 existing.vm_cancel = vm_cancel.clone();
-                (existing.boot_id.clone(), existing.run_cancel.clone())
+                (existing.boot_id.clone(), existing.run_cancel.clone(), false)
             } else {
                 let id = store::generate_id("boot").unwrap_or_else(|_| "boot_0".to_owned());
                 let run_cancel = CancelFlag::new();
@@ -283,9 +299,12 @@ impl WorkflowEngine {
                         boot_id: id.clone(),
                     },
                 );
-                (id, run_cancel)
+                (id, run_cancel, true)
             }
         };
+        if created {
+            self.keep_run_lease(Arc::clone(&host), run.id.clone(), run_cancel.clone());
+        }
         let engine = Arc::clone(self);
         tokio::spawn(async move {
             engine
@@ -444,36 +463,122 @@ impl WorkflowEngine {
             let Ok(run_ids) = store::list_room_run_ids(&*host, &room_id).await else {
                 continue;
             };
-            let tree_info = integrations::load_room_tree(&*host, &room_id).await.ok();
-            let max_workers = self.effective_max_workers(&*host, &room_id).await;
             for run_id in run_ids {
-                let Ok(Some(run_v)) = store::get_run(&*host, &run_id).await else {
-                    continue;
-                };
-                if run_v.value.state != WorkflowState::Running {
-                    continue;
-                }
-                let boot_id =
-                    store::generate_id("boot").unwrap_or_else(|_| "boot_recover".to_owned());
-                let (vm_cancel, run_cancel) =
-                    self.ensure_active_handle(&run_v.value.id, max_workers, &boot_id);
-                self.reconcile_running_steps(
-                    Arc::clone(&host),
-                    &run_v.value,
-                    tree_info.as_ref(),
-                    run_cancel.clone(),
-                )
-                .await;
-                let engine = Arc::clone(self);
-                let host_c = Arc::clone(&host);
-                let run = run_v.value;
-                tokio::spawn(async move {
-                    engine
-                        .drive_run(host_c, run, boot_id, (vm_cancel, run_cancel))
-                        .await;
-                });
+                self.recover_run(Arc::clone(&host), run_id).await;
             }
         }
+    }
+
+    async fn recover_run(self: &Arc<Self>, host: Arc<dyn Host>, run_id: String) {
+        let run = match self.claim_run(&*host, &run_id).await {
+            RunClaim::Taken(run) => run,
+            RunClaim::Held { until_ms } => {
+                self.retry_recovery_at(host, run_id, until_ms);
+                return;
+            }
+            RunClaim::Skipped => return,
+        };
+        let tree_info = integrations::load_room_tree(&*host, &run.room_id).await.ok();
+        let max_workers = self.effective_max_workers(&*host, &run.room_id).await;
+        let boot_id = store::generate_id("boot").unwrap_or_else(|_| "boot_recover".to_owned());
+        let (vm_cancel, run_cancel) = self.ensure_active_handle(&run.id, max_workers, &boot_id);
+        self.keep_run_lease(Arc::clone(&host), run.id.clone(), run_cancel.clone());
+        self.reconcile_running_steps(Arc::clone(&host), &run, tree_info.as_ref(), run_cancel.clone())
+            .await;
+        let engine = Arc::clone(self);
+        tokio::spawn(async move {
+            engine
+                .drive_run(host, run, boot_id, (vm_cancel, run_cancel))
+                .await;
+        });
+    }
+
+    async fn claim_run(&self, host: &dyn Host, run_id: &str) -> RunClaim {
+        if self.boot_id(run_id).is_some() {
+            return RunClaim::Skipped;
+        }
+        let now = host.now_ms();
+        let mut taken = false;
+        let claimed = store::update_run(host, run_id, |r| {
+            taken = false;
+            if r.state == WorkflowState::Running && !r.lease.is_live(now) {
+                r.lease.take(&self.owner, now);
+                taken = true;
+            }
+            Ok(())
+        })
+        .await;
+        match claimed {
+            Ok(run) if taken => RunClaim::Taken(run),
+            Ok(run) if run.state == WorkflowState::Running && run.lease.claimed_by != self.owner => {
+                RunClaim::Held {
+                    until_ms: run.lease.lease_until_ms,
+                }
+            }
+            _ => RunClaim::Skipped,
+        }
+    }
+
+    fn retry_recovery_at(self: &Arc<Self>, host: Arc<dyn Host>, run_id: String, until_ms: i64) {
+        let delay = lease_delay(host.now_ms(), until_ms);
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Some(engine) = Weak::upgrade(&engine) {
+                engine.recover_run(host, run_id).await;
+            }
+        });
+    }
+
+    fn keep_run_lease(self: &Arc<Self>, host: Arc<dyn Host>, run_id: String, run_cancel: CancelFlag) {
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(LEASE_RENEW_MS.unsigned_abs())).await;
+                let Some(engine) = Weak::upgrade(&engine) else {
+                    return;
+                };
+                if run_cancel.is_cancelled() {
+                    return;
+                }
+                match engine.renew_run_lease(&*host, &run_id).await {
+                    Renewal::Held => {}
+                    Renewal::Ended => return,
+                    Renewal::Lost => {
+                        engine.abandon_run(&run_id);
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    async fn renew_run_lease(&self, host: &dyn Host, run_id: &str) -> Renewal {
+        let now = host.now_ms();
+        let mut renewal = Renewal::Ended;
+        let res = store::update_run(host, run_id, |r| {
+            renewal = if r.state != WorkflowState::Running {
+                Renewal::Ended
+            } else if r.lease.renew(&self.owner, now) {
+                Renewal::Held
+            } else {
+                Renewal::Lost
+            };
+            Ok(())
+        })
+        .await;
+        match res {
+            Ok(_) => renewal,
+            Err(_) => Renewal::Held,
+        }
+    }
+
+    fn abandon_run(&self, run_id: &str) {
+        self.cancel_run_all(run_id);
+        self.active_runs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(run_id);
     }
 
     async fn reconcile_running_steps(
@@ -538,48 +643,60 @@ impl WorkflowEngine {
         });
     }
 
-    pub(crate) async fn pump_service_queue(
-        self: &Arc<Self>,
-        host: Arc<dyn Host>,
-        sub_id: &str,
-    ) {
+    pub(crate) async fn pump_service_queue(self: &Arc<Self>, host: Arc<dyn Host>, sub_id: &str) {
         let Ok(Some(run_id)) = store::get_run_by_sub(&*host, sub_id).await else {
             return;
         };
         let Ok(Some(run_v)) = store::get_run(&*host, &run_id).await else {
             return;
         };
+        let Some(boot_id) = self.boot_id(&run_id) else {
+            return;
+        };
         if run_v.value.state != WorkflowState::Running {
             return;
         }
-        let boot_id = self.boot_id(&run_id).unwrap_or_else(|| "boot_0".to_owned());
-        let held = self
-            .in_flight_rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(sub_id)
-            .cloned()
-            .unwrap_or_default();
+        let now = host.now_ms();
+        let req = ClaimRequest {
+            owner: &self.owner,
+            now_ms: now,
+            limit: 16,
+        };
         let Ok(outcome) = store::update_service_queue(&*host, sub_id, |q| {
-            claim_service_events(&mut q.rows, &boot_id, 16, &held)
+            claim_service_events(&mut q.rows, &req)
         })
         .await
         else {
             return;
         };
+        if let Some(retry_at) = outcome.retry_at_ms {
+            self.retry_pump_at(Arc::clone(&host), sub_id.to_owned(), retry_at);
+        }
         self.report_poisoned_rows(&*host, &run_v.value, outcome.poisoned)
             .await;
         for row in outcome.claimed {
-            self.spawn_service_row(
-                Arc::clone(&host),
-                run_v.value.clone(),
-                ServiceDispatch {
-                    sub_id: sub_id.to_owned(),
-                    boot_id: boot_id.clone(),
-                    row,
-                },
-            );
+            let engine = Arc::clone(self);
+            let (host, run) = (Arc::clone(&host), run_v.value.clone());
+            let dispatch = ServiceDispatch {
+                sub_id: sub_id.to_owned(),
+                boot_id: boot_id.clone(),
+                row,
+            };
+            tokio::spawn(async move {
+                engine.run_service_handler(host, run, dispatch).await;
+            });
         }
+    }
+
+    fn retry_pump_at(self: &Arc<Self>, host: Arc<dyn Host>, sub_id: String, at_ms: i64) {
+        let delay = lease_delay(host.now_ms(), at_ms);
+        let engine = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(delay).await;
+            if let Some(engine) = Weak::upgrade(&engine) {
+                engine.pump_service_queue(host, &sub_id).await;
+            }
+        });
     }
 
     async fn report_poisoned_rows(
@@ -603,24 +720,6 @@ impl WorkflowEngine {
         }
     }
 
-    fn spawn_service_row(
-        self: &Arc<Self>,
-        host: Arc<dyn Host>,
-        run: WorkflowRunRecord,
-        dispatch: ServiceDispatch,
-    ) {
-        self.in_flight_rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entry(dispatch.sub_id.clone())
-            .or_default()
-            .push(dispatch.row.row_id);
-        let engine = Arc::clone(self);
-        tokio::spawn(async move {
-            engine.run_service_handler(host, run, dispatch).await;
-        });
-    }
-
     async fn run_service_handler(
         self: Arc<Self>,
         host: Arc<dyn Host>,
@@ -635,6 +734,7 @@ impl WorkflowEngine {
             .get(&run.id)
             .map(|h| h.run_cancel.clone())
             .unwrap_or_default();
+        let vm_cancel = CancelFlag::new();
         let req = build_service_request(&run, &boot_id, &row);
         let bridge = Arc::new(RunBridge::new(
             Arc::clone(&self),
@@ -644,29 +744,55 @@ impl WorkflowEngine {
                 profiles: run.profiles.clone(),
                 service_key: row.key.clone(),
             },
-            (run_cancel.clone(), run_cancel.clone()),
+            (vm_cancel.clone(), run_cancel.clone()),
         ));
-        let res = self.runtime.execute(req, bridge, run_cancel.clone()).await;
-        if run_cancel.is_cancelled() || matches!(res, Err(RuntimeError::Cancelled)) {
-            self.release_in_flight_row(&sub_id, row.row_id);
-            return;
-        }
-        let failed = match res {
-            Ok(end) => end.failure.is_some(),
-            Err(_) => true,
+        let exec = self.runtime.execute(req, bridge, vm_cancel.clone());
+        tokio::pin!(exec);
+        let (res, end) = tokio::select! {
+            res = &mut exec => (res, RowEnd::Finished),
+            end = self.guard_row(&*host, (&sub_id, row.row_id), &run_cancel) => {
+                vm_cancel.cancel();
+                ((&mut exec).await, end)
+            }
+        };
+        let failed = match (end, res) {
+            (RowEnd::Finished, Ok(end)) => end.failure.is_some(),
+            (RowEnd::Finished, Err(RuntimeError::Cancelled)) => return,
+            (RowEnd::Finished | RowEnd::Deadline, _) => true,
+            (RowEnd::RunCancelled | RowEnd::LeaseLost, _) => return,
         };
         self.finish_service_row(host, (&run.id, &sub_id), row.row_id, failed)
             .await;
     }
 
-    fn release_in_flight_row(&self, sub_id: &str, row_id: i64) {
-        if let Some(rows) = self
-            .in_flight_rows
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get_mut(sub_id)
-        {
-            rows.retain(|&id| id != row_id);
+    async fn guard_row(
+        &self,
+        host: &dyn Host,
+        row: (&str, i64),
+        run_cancel: &CancelFlag,
+    ) -> RowEnd {
+        let (sub_id, row_id) = row;
+        let started = tokio::time::Instant::now();
+        let mut renewed = started;
+        loop {
+            tokio::time::sleep(Duration::from_millis(HANDLER_POLL_MS)).await;
+            if run_cancel.is_cancelled() {
+                return RowEnd::RunCancelled;
+            }
+            if started.elapsed() >= self.handler_deadline {
+                return RowEnd::Deadline;
+            }
+            if renewed.elapsed() >= Duration::from_millis(LEASE_RENEW_MS.unsigned_abs()) {
+                renewed = tokio::time::Instant::now();
+                let now = host.now_ms();
+                let held = store::update_service_queue(host, sub_id, |q| {
+                    renew_service_lease(&mut q.rows, row_id, &self.owner, now)
+                })
+                .await;
+                if held == Ok(false) {
+                    return RowEnd::LeaseLost;
+                }
+            }
         }
     }
 
@@ -693,7 +819,6 @@ impl WorkflowEngine {
             Ok(())
         })
         .await;
-        self.release_in_flight_row(sub_id, row_id);
         self.pump_service_queue(host, sub_id).await;
     }
 
@@ -797,6 +922,29 @@ impl Drop for WorkflowEngine {
     fn drop(&mut self) {
         self.cancel_all();
     }
+}
+
+enum RunClaim {
+    Taken(WorkflowRunRecord),
+    Held { until_ms: i64 },
+    Skipped,
+}
+
+enum Renewal {
+    Held,
+    Lost,
+    Ended,
+}
+
+enum RowEnd {
+    Finished,
+    RunCancelled,
+    LeaseLost,
+    Deadline,
+}
+
+fn lease_delay(now_ms: i64, until_ms: i64) -> Duration {
+    Duration::from_millis(until_ms.saturating_sub(now_ms).max(0).unsigned_abs() + HANDLER_POLL_MS)
 }
 
 struct ServiceDispatch {

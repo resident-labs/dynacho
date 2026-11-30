@@ -63,6 +63,7 @@ pub enum EnqueueOutcome {
 pub struct ClaimOutcome {
     pub claimed: Vec<ServiceEventRow>,
     pub poisoned: Vec<ServiceEventRow>,
+    pub retry_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,7 +515,7 @@ pub fn enqueue_service_event(
     if latest
         && let Some(existing) = queue
             .iter_mut()
-            .find(|item| item.key == row.key && item.claimed_boot_id.is_none())
+            .find(|item| item.key == row.key && !item.lease.is_claimed())
     {
         let previous_row_id = existing.row_id;
         *existing = row;
@@ -524,60 +525,54 @@ pub fn enqueue_service_event(
     EnqueueOutcome::Appended
 }
 
-struct ClaimParams<'a> {
-    boot_id: &'a str,
-    limit: usize,
-    held_row_ids: &'a [i64],
+#[derive(Debug, Clone, Copy)]
+pub struct ClaimRequest<'a> {
+    pub owner: &'a str,
+    pub now_ms: i64,
+    pub limit: usize,
 }
 
 pub fn claim_service_events(
     queue: &mut Vec<ServiceEventRow>,
-    boot_id: &str,
-    limit: usize,
-    held_row_ids: &[i64],
+    req: &ClaimRequest<'_>,
 ) -> ClaimOutcome {
     let mut outcome = ClaimOutcome::default();
     let mut active_keys: BTreeSet<String> = queue
         .iter()
-        .filter(|row| {
-            row.claimed_boot_id.as_deref() == Some(boot_id) && held_row_ids.contains(&row.row_id)
-        })
+        .filter(|row| row.lease.is_live(req.now_ms))
         .map(|row| row.key.clone())
         .collect();
-    let params = ClaimParams {
-        boot_id,
-        limit,
-        held_row_ids,
-    };
-    let poisoned_ids = redeliver_unacked(queue, &params, &mut active_keys, &mut outcome);
+    let poisoned_ids = redeliver_expired(queue, req, &mut active_keys, &mut outcome);
     if !poisoned_ids.is_empty() {
         queue.retain(|row| !poisoned_ids.contains(&row.row_id));
     }
     for row in queue.iter_mut() {
-        if outcome.claimed.len() >= limit {
+        if outcome.claimed.len() >= req.limit {
             break;
         }
-        if row.claimed_boot_id.is_none() && active_keys.insert(row.key.clone()) {
+        if !row.lease.is_claimed() && active_keys.insert(row.key.clone()) {
             row.attempts = 1;
-            row.claimed_boot_id = Some(boot_id.to_owned());
+            row.lease.take(req.owner, req.now_ms);
             outcome.claimed.push(row.clone());
         }
     }
+    outcome.retry_at_ms = queue
+        .iter()
+        .filter(|row| row.lease.is_live(req.now_ms) && row.lease.claimed_by != req.owner)
+        .map(|row| row.lease.lease_until_ms)
+        .min();
     outcome
 }
 
-fn redeliver_unacked(
+fn redeliver_expired(
     queue: &mut [ServiceEventRow],
-    params: &ClaimParams<'_>,
+    req: &ClaimRequest<'_>,
     active_keys: &mut BTreeSet<String>,
     outcome: &mut ClaimOutcome,
 ) -> Vec<i64> {
     let mut poisoned_ids = Vec::new();
     for row in queue.iter_mut() {
-        let Some(ref owner_boot) = row.claimed_boot_id else {
-            continue;
-        };
-        if owner_boot == params.boot_id && params.held_row_ids.contains(&row.row_id) {
+        if !row.lease.is_claimed() || row.lease.is_live(req.now_ms) {
             continue;
         }
         if row.attempts >= SERVICE_MAX_HANDOVERS {
@@ -585,13 +580,25 @@ fn redeliver_unacked(
             outcome.poisoned.push(row.clone());
             continue;
         }
-        if outcome.claimed.len() < params.limit && active_keys.insert(row.key.clone()) {
+        if outcome.claimed.len() < req.limit && active_keys.insert(row.key.clone()) {
             row.attempts += 1;
-            row.claimed_boot_id = Some(params.boot_id.to_owned());
+            row.lease.take(req.owner, req.now_ms);
             outcome.claimed.push(row.clone());
         }
     }
     poisoned_ids
+}
+
+pub fn renew_service_lease(
+    queue: &mut [ServiceEventRow],
+    row_id: i64,
+    owner: &str,
+    now_ms: i64,
+) -> bool {
+    queue
+        .iter_mut()
+        .find(|row| row.row_id == row_id)
+        .is_some_and(|row| row.lease.renew(owner, now_ms))
 }
 
 pub fn ack_service_event(
@@ -606,7 +613,7 @@ pub fn service_key_counts(queue: &[ServiceEventRow]) -> Vec<ServiceKeyCount> {
     let mut counts: BTreeMap<&str, (usize, usize)> = BTreeMap::new();
     for row in queue {
         let entry = counts.entry(row.key.as_str()).or_insert((0, 0));
-        if row.claimed_boot_id.is_some() {
+        if row.lease.is_claimed() {
             entry.1 += 1;
         } else {
             entry.0 += 1;

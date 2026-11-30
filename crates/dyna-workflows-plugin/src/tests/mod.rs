@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SUBS_SERVICE};
 
+mod lease;
 mod plugin;
 mod quickjs;
 mod schema;
@@ -81,6 +82,10 @@ impl MockHost {
                     "busy": false
                 }),
             );
+    }
+
+    pub(crate) fn advance_ms(&self, ms: i64) {
+        self.now_ms.fetch_add(ms, Ordering::Relaxed);
     }
 
     pub(crate) fn set_worker_hook<F>(&self, hook: F)

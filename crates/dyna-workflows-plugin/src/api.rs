@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dyna_caller::CallerPolicy;
 use dyna_room::types::Principal;
 use dyna_workflows_core::{
-    LinkEnvelope, NoopMasker, PauseState, RuleError, ServiceEventRow, ServiceKeyCount,
+    Lease, LinkEnvelope, NoopMasker, PauseState, RuleError, ServiceEventRow, ServiceKeyCount,
     ServiceRunState, StartContext, StepKind, StepState, WORKER_MEMORY_BYTES, WorkflowEffective,
     WorkflowFeature, WorkflowMergeRecord, WorkflowRunRecord, WorkflowSetting, WorkflowSettings,
     WorkflowState, WorkflowStepRecord, apply_pause_transition, check_can_manage_workflow,
@@ -372,7 +372,7 @@ async fn handle_run(
         primary_profile,
     )
     .await?;
-    let run = build_new_run(
+    let mut run = build_new_run(
         NewRunIds {
             run_id: &run_id,
             session_id: &session_id,
@@ -383,6 +383,7 @@ async fn handle_run(
         &meta,
         host.now_ms(),
     );
+    run.lease.take(engine.owner(), host.now_ms());
     store::create_run(&*host, &run).await?;
     for step in copied_steps {
         store::put_step(&*host, &run.id, &step).await?;
@@ -823,7 +824,7 @@ async fn handle_sub_event(
             key: key.clone(),
             event: req.event.clone(),
             attempts: 0,
-            claimed_boot_id: None,
+            lease: Lease::default(),
             created_at_ms: now,
         };
         let _ = enqueue_service_event(&mut q.rows, row, req.latest);

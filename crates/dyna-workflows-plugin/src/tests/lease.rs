@@ -1,0 +1,157 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use dyna_workflows_core::{
+    LEASE_MS, Lease, ServiceEventRow, WorkflowRunRecord, WorkflowState,
+};
+use serde_json::{Value, json};
+
+use super::plugin::{call_api, wait_for_run_state, wait_for_service_ready};
+use crate::engine::WorkflowEngine;
+use crate::host::Host;
+use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE};
+use crate::store;
+use crate::tests::MockHost;
+
+const HOLD_SCRIPT: &str = "export const meta = { name: 'hold', profiles: ['neon'] };\nserve(async () => { await agent('wait'); });";
+const COUNT_SCRIPT: &str = "export const meta = { name: 'count', profiles: ['neon'] };\nserve(async (ev, k, st) => { const p = (await st.get()) ?? 0; await st.set(p + 1); });";
+
+async fn start_service(
+    engine: &Arc<WorkflowEngine>,
+    host: &Arc<MockHost>,
+    script: &str,
+) -> String {
+    let started = call_api(
+        engine,
+        host,
+        Some("dyna.owner"),
+        "run",
+        json!({ "room_id": "room_1", "script": script, "subscription_id": "sub_1" }),
+    )
+    .await
+    .unwrap();
+    let run_id = started["run"]["id"].as_str().unwrap().to_owned();
+    wait_for_service_ready(engine, host, &run_id).await;
+    run_id
+}
+
+fn row(id: i64, lease: Lease, attempts: u32) -> ServiceEventRow {
+    ServiceEventRow {
+        row_id: id,
+        key: "k".to_owned(),
+        event: json!({ "n": id }),
+        attempts,
+        lease,
+        created_at_ms: id,
+    }
+}
+
+async fn seed_row(host: &Arc<MockHost>, row: ServiceEventRow) {
+    let host_dyn: Arc<dyn Host> = Arc::clone(host) as Arc<dyn Host>;
+    store::update_service_queue(&*host_dyn, "sub_1", |q| {
+        q.next_row_id = row.row_id;
+        q.rows.push(row.clone());
+    })
+    .await
+    .unwrap();
+}
+
+async fn queue_rows(host: &Arc<MockHost>) -> Vec<ServiceEventRow> {
+    let host_dyn: Arc<dyn Host> = Arc::clone(host) as Arc<dyn Host>;
+    store::get_service_queue(&*host_dyn, "sub_1").await.unwrap().value.rows
+}
+
+fn worker_starts(host: &MockHost) -> usize {
+    host.calls_to(ROOMS_SERVICE, "start_session")
+        .iter()
+        .filter(|c| c["isolated_context"] == json!(true))
+        .count()
+}
+
+async fn settle() {
+    tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn overlapping_pumps_deliver_a_row_once() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    start_service(&engine, &host, HOLD_SCRIPT).await;
+    seed_row(&host, row(1, Lease::default(), 0)).await;
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    tokio::join!(
+        engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1"),
+        engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1"),
+    );
+    settle().await;
+    assert_eq!(worker_starts(&host), 1);
+    let rows = queue_rows(&host).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].attempts, 1);
+    assert_eq!(rows[0].lease.claimed_by, engine.owner());
+}
+
+#[tokio::test]
+async fn live_lease_is_not_redelivered_and_expired_lease_is_reclaimed() {
+    let host = MockHost::new();
+    let engine = Arc::new(WorkflowEngine::new());
+    let run_id = start_service(&engine, &host, COUNT_SCRIPT).await;
+    let live = Lease {
+        claimed_by: "dead-host".to_owned(),
+        lease_until_ms: host.now_ms() + 5_000_000,
+    };
+    seed_row(&host, row(1, live, 1)).await;
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    settle().await;
+    let rows = queue_rows(&host).await;
+    assert_eq!(rows[0].lease.claimed_by, "dead-host");
+    assert_eq!(rows[0].attempts, 1);
+    host.advance_ms(5_000_001);
+    engine.pump_service_queue(Arc::clone(&host_dyn), "sub_1").await;
+    for _ in 0..50 {
+        if queue_rows(&host).await.is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(queue_rows(&host).await.is_empty());
+    let run = store::get_run(&*host_dyn, &run_id).await.unwrap().unwrap().value;
+    assert_eq!(run.served.handled, 1);
+}
+
+#[tokio::test]
+async fn dead_runs_claim_expires_and_recovery_drives_it_once() {
+    let host = MockHost::new();
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    let mut dead = WorkflowRunRecord {
+        id: "wf_dead".to_owned(),
+        room_id: "room_1".to_owned(),
+        session_id: "ses_wf".to_owned(),
+        starter: "ses_root".to_owned(),
+        name: "dead".to_owned(),
+        script: "export const meta = { name: 'dead', profiles: ['neon'] };\nreturn 7;".to_owned(),
+        profiles: vec!["neon".to_owned()],
+        state: WorkflowState::Running,
+        version: 1,
+        ..Default::default()
+    };
+    dead.lease.take("dead-host", host.now_ms());
+    store::create_run(&*host_dyn, &dead).await.unwrap();
+    let engine = Arc::new(WorkflowEngine::new());
+    engine.mount_recovery(Arc::clone(&host_dyn)).await;
+    settle().await;
+    let held = store::get_run(&*host_dyn, "wf_dead").await.unwrap().unwrap().value;
+    assert_eq!(held.state, WorkflowState::Running);
+    assert_eq!(held.lease.claimed_by, "dead-host");
+    host.advance_ms(LEASE_MS + 1);
+    tokio::join!(
+        engine.mount_recovery(Arc::clone(&host_dyn)),
+        engine.mount_recovery(Arc::clone(&host_dyn)),
+    );
+    let status = wait_for_run_state(&engine, &host, "wf_dead", "done").await;
+    assert_eq!(status["run"]["result"], Value::String("7".to_owned()));
+    assert_eq!(status["run"]["claimed_by"], engine.owner());
+    settle().await;
+    assert_eq!(host.calls_to(RESP_SERVICE, "release").len(), 1);
+}

@@ -15,7 +15,7 @@ use crate::store;
 use crate::tests::MockHost;
 use crate::workers::TurnSettledEvent;
 
-async fn call_api(
+pub(super) async fn call_api(
     engine: &Arc<WorkflowEngine>,
     host: &Arc<MockHost>,
     caller: Option<&str>,
@@ -69,7 +69,7 @@ fn done_step(key: &str, kind: StepKind, result: &str) -> WorkflowStepRecord {
     }
 }
 
-async fn wait_for_run_state(
+pub(super) async fn wait_for_run_state(
     engine: &Arc<WorkflowEngine>,
     host: &Arc<MockHost>,
     run_id: &str,
@@ -217,6 +217,7 @@ async fn restart_recovery_replays_done_steps_with_zero_duplicate_worker_calls() 
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
     wait_for_counter(&starts, 2).await;
     engine1.cancel_all();
+    host.advance_ms(dyna_workflows_core::LEASE_MS + 1);
     let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
     for s in store::list_run_steps(&*host_dyn, &run_id).await.unwrap() {
         if s.state == StepState::Running && !s.worker_session_id.is_empty() {
@@ -421,7 +422,7 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     assert_eq!(ended["run"]["state"], "stopped");
 }
 
-async fn wait_for_service_ready(engine: &Arc<WorkflowEngine>, host: &Arc<MockHost>, run_id: &str) {
+pub(super) async fn wait_for_service_ready(engine: &Arc<WorkflowEngine>, host: &Arc<MockHost>, run_id: &str) {
     for _ in 0..40 {
         let st = call_api(engine, host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
             .await
