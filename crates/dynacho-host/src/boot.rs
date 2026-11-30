@@ -33,11 +33,12 @@ use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
-const REPLACED_NACHO_PLUGINS: [&str; 4] = [
+const REPLACED_NACHO_PLUGINS: [&str; 5] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
     "nacho.ui.workbench",
+    "nacho.plugin-devtools",
 ];
 
 #[derive(Debug, Error)]
