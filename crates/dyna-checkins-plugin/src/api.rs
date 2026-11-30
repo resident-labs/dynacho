@@ -53,7 +53,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
                 .check(meta.caller, "status")
                 .map_err(|err| HostError::new("forbidden", err.to_string()))?;
             let req: StatusReq = decode(input)?;
-            let (state, _) = store::get_state(host, &req.session_id).await?;
+            let state = store::get_state(host, &req.session_id).await?;
             encode(&StatusRes {
                 session_id: req.session_id,
                 state,
@@ -128,7 +128,7 @@ async fn tick_room<H: Host + ?Sized>(
         return Ok(None);
     };
     let plan = plan::plan_room(&snapshots, host.now_ms(), cfg);
-    store::save_states_cas(host, &plan.state_updates).await?;
+    store::save_states(host, &plan.state_updates).await?;
     let mut checkins = 0u32;
     for notice in &plan.checkins {
         post_notice(host, room_id, Some(&notice.session_id), &notice.text).await?;
@@ -172,7 +172,7 @@ async fn build_snapshots<H: Host + ?Sized>(
         } else {
             (0, None)
         };
-        let (state, _) = store::get_state(host, &summary.session.id).await?;
+        let state = store::get_state(host, &summary.session.id).await?;
         out.push(SessionSnapshot {
             id: summary.session.id,
             name: summary.session.name,
