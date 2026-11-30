@@ -50,9 +50,11 @@ fn a_host_with_zero_totals_has_no_bars() {
 }
 
 #[test]
-fn no_hosts_or_another_slot_is_an_error() {
+fn no_hosts_shows_a_muted_line_and_another_slot_is_an_error() {
     let host = FakeHost::default();
-    assert_eq!(render(&host, "dyna.home").unwrap_err().code, "no_hosts");
+    let rendered = render(&host, "dyna.home").unwrap();
+    assert!(rendered.contains("Machines"));
+    assert!(rendered.contains("No machines registered"));
     register(&host, make_host("local", 4000, 8192, true));
     assert_eq!(
         render(&host, "status_bar").unwrap_err().code,
@@ -74,6 +76,7 @@ fn changes_to_hosts_and_reservations_emit_ui_updated() {
     reserve(&host, "r1", "local");
     assert_eq!(ui_updates(&host), 2);
     let _ = ok(&host, "renew", json!({ "reservation_id": "r1" }));
+    assert_eq!(ui_updates(&host), 2);
     let _ = ok(&host, "release", json!({ "reservation_id": "r1" }));
     let _ = ok(
         &host,
@@ -81,9 +84,9 @@ fn changes_to_hosts_and_reservations_emit_ui_updated() {
         json!({ "host_id": "local", "enabled": false }),
     );
     let _ = ok(&host, "unregister", json!({ "id": "local" }));
-    assert_eq!(ui_updates(&host), 6);
+    assert_eq!(ui_updates(&host), 5);
     let _ = call(&host, "reserve", json!({ "reservation_id": "" }));
-    assert_eq!(ui_updates(&host), 6);
+    assert_eq!(ui_updates(&host), 5);
 }
 
 #[test]

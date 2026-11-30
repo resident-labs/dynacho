@@ -60,13 +60,18 @@ pub(crate) async fn render_ui<H: Host>(
     }
     let reservations = api::live_reservations(host).await?;
     let hosts = api::effective_hosts(host, &reservations).await?;
-    if hosts.is_empty() {
-        return Err(HostError::new("no_hosts", "no compute hosts registered"));
-    }
-    let rows = hosts
-        .iter()
-        .map(|entry| host_row(entry, &reservations))
-        .collect();
+    let rows = if hosts.is_empty() {
+        vec![UiNode::Text {
+            value: "No machines registered".to_owned(),
+            tone: UiTone::Muted,
+            bold: false,
+        }]
+    } else {
+        hosts
+            .iter()
+            .map(|entry| host_row(entry, &reservations))
+            .collect()
+    };
     let card = UiNode::Card {
         title: Some("Machines".to_owned()),
         tone: UiTone::Default,

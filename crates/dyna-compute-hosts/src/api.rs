@@ -18,12 +18,11 @@ use crate::store;
 use crate::ui;
 
 const DEFAULT_TTL_SECS: u64 = 300;
-const CHANGING_METHODS: [&str; 6] = [
+const CHANGING_METHODS: [&str; 5] = [
     "register",
     "unregister",
     "set_agents",
     "reserve",
-    "renew",
     "release",
 ];
 
