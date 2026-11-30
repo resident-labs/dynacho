@@ -285,6 +285,7 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     }
     let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
+    assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     host.shutdown().await;
 }
 

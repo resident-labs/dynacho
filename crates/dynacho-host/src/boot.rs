@@ -33,7 +33,12 @@ use crate::config::{PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
-const REPLACED_NACHO_PLUGINS: [&str; 2] = ["nacho.orchestration", "nacho.swarm"];
+const REPLACED_NACHO_PLUGINS: [&str; 4] = [
+    "nacho.orchestration",
+    "nacho.swarm",
+    "nacho.ui.sidebar",
+    "nacho.ui.workbench",
+];
 
 #[derive(Debug, Error)]
 pub enum BootError {

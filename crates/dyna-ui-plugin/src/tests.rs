@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE, SIDEBAR_SERVICE};
+use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::UiSelection;
 use crate::store;
 
@@ -19,6 +19,7 @@ use crate::store;
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
+    shell_calls: Mutex<Vec<(String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
 }
 
@@ -43,10 +44,23 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (ROOMS_SERVICE, "list_rooms") => {
-                Ok(json!({ "rooms": [{ "id": "r1" }, { "id": "r2" }] }))
+            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
+                { "id": "r1", "name": "dyna", "paused": false },
+                { "id": "r2", "name": "work", "paused": true },
+            ] })),
+            (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
+                { "session": { "state": "open" } },
+                { "session": { "state": "open" } },
+                { "session": { "state": "closed" } },
+            ] })),
+            (crate::shell::UI_SHELL, m) => {
+                self.shell_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((m.to_owned(), input));
+                Ok(Value::Null)
             }
-            (ROOMS_SERVICE | SIDEBAR_SERVICE, m) => {
+            (ROOMS_SERVICE, m) => {
                 self.owner_calls
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -212,30 +226,6 @@ fn select_actions_reject_unknown_rooms_without_changing_selection() {
 }
 
 #[test]
-fn select_session_also_opens_it_in_the_conversation_sidebar() {
-    let host = FakeHost::default();
-    let meta = CallMeta {
-        service: SERVICE,
-        method: "ui_action",
-    };
-    let res: UiActionRes = decode(
-        block_on(api::dispatch(
-            &host,
-            meta,
-            action_req("ui.select_session", json!({ "session_id": "s1" })),
-        ))
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(res.ok);
-    let calls = host.owner_calls.lock().unwrap();
-    let (name, input) = calls.last().unwrap();
-    assert_eq!(name, "service.ui.sidebar.ui_action");
-    assert_eq!(input["action_id"], "select_session");
-    assert_eq!(input["payload"]["session_id"], "s1");
-}
-
-#[test]
 fn get_selection_defaults_to_first_room_and_persists_it() {
     let host = FakeHost::default();
     let first = selection(&host);
@@ -244,3 +234,5 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
     assert_eq!(stored.active_room_id.as_deref(), Some("r1"));
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r1"));
 }
+
+mod rail;

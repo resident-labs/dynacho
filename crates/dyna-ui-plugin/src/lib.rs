@@ -5,6 +5,8 @@ mod api;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod home;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod host;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod manifest;
@@ -12,6 +14,12 @@ mod manifest;
 mod models;
 #[cfg(feature = "native")]
 mod native;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod rail;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod rooms;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod shell;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;
 #[cfg(test)]

@@ -1,0 +1,63 @@
+use nacho_contracts::ui::{UiActionReq, UiNode, UiSurface};
+use serde_json::json;
+
+use crate::host::{Host, HostError, encode};
+use crate::manifest::{ID, SERVICE};
+
+pub(crate) const UI_SHELL: &str = "service.ui.shell";
+pub(crate) const SHELL_ID: &str = "nacho.ui.shell";
+pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
+pub(crate) const SLOT_HOME: &str = "dyna_home_main";
+pub(crate) const VIEW_HOME: &str = "dyna.home";
+pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
+pub(crate) const VIEW_SETTINGS: &str = "settings";
+pub(crate) const RAIL_PROVIDER_ID: &str = "dyna.ui.rail";
+pub(crate) const HOME_PROVIDER_ID: &str = "dyna.ui.home-view";
+
+pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
+    let view = json!({
+        "id": VIEW_HOME,
+        "plugin_id": ID,
+        "title": "Home",
+        "icon": "house",
+        "slot": SLOT_HOME,
+        "order": 0,
+    });
+    let _ = host.call(UI_SHELL, "register_view", view).await;
+    for (id, slot) in [
+        (RAIL_PROVIDER_ID, SLOT_LEFT_RAIL),
+        (HOME_PROVIDER_ID, SLOT_HOME),
+    ] {
+        let provider = json!({
+            "id": id,
+            "plugin_id": ID,
+            "service": SERVICE,
+            "slot": slot,
+            "priority": 10,
+        });
+        let _ = host.call(UI_SHELL, "register_slot_provider", provider).await;
+    }
+    let _ = set_view(host, VIEW_HOME).await;
+}
+
+pub(crate) async fn set_view<H: Host + ?Sized>(host: &H, view: &str) -> Result<(), HostError> {
+    let req = UiActionReq {
+        surface_id: ID.to_owned(),
+        plugin_id: SHELL_ID.to_owned(),
+        service: UI_SHELL.to_owned(),
+        action_id: "set_view".to_owned(),
+        payload: json!({ "view": view }),
+    };
+    host.call(UI_SHELL, "ui_action", encode(&req)?).await?;
+    Ok(())
+}
+
+pub(crate) fn surface(id: &str, root: UiNode) -> UiSurface {
+    UiSurface {
+        id: id.to_owned(),
+        plugin_id: ID.to_owned(),
+        service: SERVICE.to_owned(),
+        priority: 10,
+        root,
+    }
+}

@@ -1,6 +1,6 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::UiSelection;
@@ -8,6 +8,8 @@ use crate::models::UiSelection;
 pub(crate) const NS_UI: &str = "dyna_ui_state";
 pub(crate) const SELECTION_KEY: &str = "selection";
 pub(crate) const DEPTH_FILTER_KEY: &str = "feed_depth_filter";
+pub(crate) const NS_STUDIO: &str = "ui_state";
+pub(crate) const STUDIO_KEY: &str = "studio";
 
 pub(crate) async fn get_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
     let req = KvGetReq {
@@ -58,6 +60,31 @@ async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
         namespace: NS_UI.to_owned(),
         key: key.to_owned(),
         value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+/// Replaced by `service.ui.shell select_session` once that exists upstream.
+pub(crate) async fn open_in_conversation<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let req = KvGetReq {
+        namespace: NS_STUDIO.to_owned(),
+        key: STUDIO_KEY.to_owned(),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    let mut studio = res.value.unwrap_or_else(|| json!({}));
+    let Some(fields) = studio.as_object_mut() else {
+        return Err(HostError::new("studio_state", "ui_state/studio is not an object"));
+    };
+    fields.insert("selected_session_id".to_owned(), json!(session_id));
+    fields.insert("active_view".to_owned(), json!("chat"));
+    let req = KvPutReq {
+        namespace: NS_STUDIO.to_owned(),
+        key: STUDIO_KEY.to_owned(),
+        value: studio,
     };
     call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
     Ok(())

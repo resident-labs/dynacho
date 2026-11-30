@@ -1,0 +1,65 @@
+use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
+use serde_json::json;
+
+use crate::host::{Host, HostError};
+use crate::manifest::{ID, SERVICE};
+use crate::rooms::{self, RoomView};
+use crate::shell::{self, HOME_PROVIDER_ID};
+
+pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
+    let mut children = Vec::new();
+    for room in rooms::list_rooms(host).await? {
+        let count = rooms::open_session_count(host, &room.id).await?;
+        children.push(room_row(&room, count));
+    }
+    let root = UiNode::Column {
+        gap: 8,
+        children: vec![
+            UiNode::Text {
+                value: "Home".to_owned(),
+                tone: UiTone::Default,
+                bold: true,
+            },
+            UiNode::Column { gap: 4, children },
+        ],
+    };
+    Ok(shell::surface(HOME_PROVIDER_ID, root))
+}
+
+fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
+    let mut items = vec![
+        UiNode::Text {
+            value: room.name.clone(),
+            tone: UiTone::Default,
+            bold: true,
+        },
+        UiNode::Badge {
+            label: format!("{open_sessions} sessions"),
+            tone: UiTone::Muted,
+        },
+    ];
+    if room.paused {
+        items.push(UiNode::Badge {
+            label: "Paused".to_owned(),
+            tone: UiTone::Warning,
+        });
+    }
+    UiNode::Clickable {
+        id: format!("dyna.ui.home.room.{}", room.id),
+        style: NodeStyle {
+            padding_x: Some(8),
+            padding_y: Some(6),
+            ..NodeStyle::default()
+        },
+        active: false,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "ui.select_room".to_owned(),
+        payload: json!({ "room_id": room.id }),
+        children: vec![UiNode::Row {
+            gap: 8,
+            children: items,
+        }],
+        context_menu: Vec::new(),
+    }
+}
