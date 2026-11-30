@@ -1,25 +1,30 @@
+use std::collections::BTreeMap;
+
 use dyna_workflows_core::{
-    ServiceEventRow, WorkflowMergeRecord, WorkflowRunRecord, WorkflowSettings, WorkflowStepRecord,
+    ServiceEventRow, WorkflowMergeRecord, WorkflowRunRecord, WorkflowSettings, WorkflowState,
+    WorkflowStepRecord,
 };
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, encode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 
 pub(crate) const NS_RUNS: &str = "dyna.workflows.runs";
-pub(crate) const NS_SCRIPTS: &str = "dyna.workflows.scripts";
 pub(crate) const NS_STEPS: &str = "dyna.workflows.steps";
 pub(crate) const NS_MERGES: &str = "dyna.workflows.merges";
 pub(crate) const NS_INDEX: &str = "dyna.workflows.index";
 pub(crate) const NS_SETTINGS: &str = "dyna.workflows.settings";
 pub(crate) const NS_SERVICE_QUEUE: &str = "dyna.workflows.service_queue";
 
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 8;
 pub(crate) const MAX_ROOM_RUN_LIST: usize = 100;
+const RUN_PREFIX: &str = "run:";
+const WORKER_PREFIX: &str = "worker:";
+const ROOMS_KEY: &str = "rooms";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WorkerBinding {
@@ -36,28 +41,8 @@ pub(crate) struct ServiceQueueState {
     pub rows: Vec<ServiceEventRow>,
 }
 
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
-}
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retry attempts"),
-    )
-}
-
 pub(crate) fn run_key(run_id: &str) -> String {
-    format!("run:{run_id}")
-}
-
-pub(crate) fn script_key(run_id: &str, version: u32) -> String {
-    format!("script:{run_id}:{version}")
+    format!("{RUN_PREFIX}{run_id}")
 }
 
 pub(crate) fn step_key(run_id: &str, key: &str) -> String {
@@ -81,7 +66,7 @@ pub(crate) fn session_index_key(session_id: &str) -> String {
 }
 
 pub(crate) fn worker_index_key(worker_session_id: &str) -> String {
-    format!("worker:{worker_session_id}")
+    format!("{WORKER_PREFIX}{worker_session_id}")
 }
 
 pub(crate) fn sub_index_key(sub_id: &str) -> String {
@@ -112,23 +97,46 @@ pub(crate) async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
     namespace: &str,
     key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: namespace.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(val) => {
-            let parsed = serde_json::from_value(val)
-                .map_err(|err| HostError::new("storage_decode", err.to_string()))?;
-            Ok(Some(Versioned {
-                value: parsed,
-                version: res.version,
-            }))
-        }
-        None => Ok(None),
-    }
+    res.value
+        .map(|val| {
+            serde_json::from_value(val)
+                .map_err(|err| HostError::new("storage_decode", err.to_string()))
+        })
+        .transpose()
+}
+
+async fn put_kv<H: Host + ?Sized, T: Serialize>(
+    host: &H,
+    namespace: &str,
+    key: String,
+    value: &T,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key,
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+async fn delete_kv<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    key: String,
+) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: namespace.to_owned(),
+        key,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
 }
 
 pub(crate) async fn list_kv<H: Host + ?Sized>(
@@ -144,184 +152,126 @@ pub(crate) async fn list_kv<H: Host + ?Sized>(
     Ok(res.entries)
 }
 
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) fn delete_op(
-    namespace: &str,
-    key: String,
-    expected_version: Option<u64>,
-) -> KvBatchOp {
-    KvBatchOp::Delete {
-        namespace: namespace.to_owned(),
-        key,
-        expected_version,
-    }
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
-    host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<Vec<u64>, HostError> {
-    if ops.is_empty() {
-        return Ok(Vec::new());
-    }
-    let res: KvBatchRes =
-        call_json(host, services::STORAGE, "kv_batch", &KvBatchReq { ops }).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage kv_batch CAS conflict"));
-    }
-    Ok(res.versions)
+async fn put_run<H: Host + ?Sized>(host: &H, run: &WorkflowRunRecord) -> Result<(), HostError> {
+    put_kv(host, NS_RUNS, run_key(&run.id), run).await
 }
 
 pub(crate) async fn create_run<H: Host + ?Sized>(
     host: &H,
     run: &WorkflowRunRecord,
+    max_running: u32,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut room_idx = get_vec_index(host, &room_index_key(&run.room_id)).await?;
-        room_idx.value.retain(|id| id != &run.id);
-        room_idx.value.insert(0, run.id.clone());
-        room_idx.value.truncate(MAX_ROOM_RUN_LIST);
-        let mut rooms_idx = get_vec_index(host, "rooms").await?;
-        if !rooms_idx.value.iter().any(|id| id == &run.room_id) {
-            rooms_idx.value.push(run.room_id.clone());
-        }
-        let mut ops = vec![
-            put_op(NS_RUNS, run_key(&run.id), run, Some(0))?,
-            put_op(
-                NS_SCRIPTS,
-                script_key(&run.id, run.version),
-                &run.script,
-                Some(0),
-            )?,
-            put_op(
-                NS_INDEX,
-                room_index_key(&run.room_id),
-                &room_idx.value,
-                Some(room_idx.version),
-            )?,
-            put_op(
-                NS_INDEX,
-                "rooms".to_owned(),
-                &rooms_idx.value,
-                Some(rooms_idx.version),
-            )?,
-        ];
-        if !run.session_id.is_empty() {
-            ops.push(put_op(
-                NS_INDEX,
-                session_index_key(&run.session_id),
-                &run.id,
-                None,
-            )?);
-        }
-        if !run.subscription_id.is_empty() {
-            ops.push(put_op(
-                NS_INDEX,
-                sub_index_key(&run.subscription_id),
-                &run.id,
-                None,
-            )?);
-        }
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+    let _hold = host.gate().hold().await;
+    if max_running > 0 {
+        let running = count_running_in_room(host, &run.room_id).await?;
+        if running >= max_running {
+            return Err(HostError::new(
+                "limit_reached",
+                format!("room already has {running} running workflows (limit {max_running})"),
+            ));
         }
     }
-    Err(cas_exhausted("create_run"))
+    put_run(host, run).await?;
+    let mut room_ids = get_vec_index(host, &room_index_key(&run.room_id)).await?;
+    room_ids.retain(|id| id != &run.id);
+    room_ids.insert(0, run.id.clone());
+    room_ids.truncate(MAX_ROOM_RUN_LIST);
+    put_kv(host, NS_INDEX, room_index_key(&run.room_id), &room_ids).await?;
+    let mut rooms = get_vec_index(host, ROOMS_KEY).await?;
+    if !rooms.iter().any(|id| id == &run.room_id) {
+        rooms.push(run.room_id.clone());
+        put_kv(host, NS_INDEX, ROOMS_KEY.to_owned(), &rooms).await?;
+    }
+    if !run.session_id.is_empty() {
+        put_session_index(host, &run.session_id, &run.id).await?;
+    }
+    if !run.subscription_id.is_empty() {
+        put_kv(host, NS_INDEX, sub_index_key(&run.subscription_id), &run.id).await?;
+    }
+    Ok(())
+}
+
+async fn count_running_in_room<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<u32, HostError> {
+    let mut running = 0u32;
+    for id in get_vec_index(host, &room_index_key(room_id)).await? {
+        if get_run(host, &id)
+            .await?
+            .is_some_and(|run| run.state == WorkflowState::Running)
+        {
+            running = running.saturating_add(1);
+        }
+    }
+    Ok(running)
+}
+
+pub(crate) async fn put_session_index<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    run_id: &str,
+) -> Result<(), HostError> {
+    put_kv(host, NS_INDEX, session_index_key(session_id), &run_id).await
 }
 
 pub(crate) async fn get_run<H: Host + ?Sized>(
     host: &H,
     run_id: &str,
-) -> Result<Option<Versioned<WorkflowRunRecord>>, HostError> {
+) -> Result<Option<WorkflowRunRecord>, HostError> {
     get_kv(host, NS_RUNS, &run_key(run_id)).await
 }
 
 pub(crate) async fn update_run<H, F>(
     host: &H,
     run_id: &str,
-    mut mutate: F,
+    mutate: F,
 ) -> Result<WorkflowRunRecord, HostError>
 where
     H: Host + ?Sized,
-    F: FnMut(&mut WorkflowRunRecord) -> Result<(), HostError>,
+    F: FnOnce(&mut WorkflowRunRecord) -> Result<(), HostError>,
 {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut run_v = get_run(host, run_id)
-            .await?
-            .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?;
-        mutate(&mut run_v.value)?;
-        let op = put_op(NS_RUNS, run_key(run_id), &run_v.value, Some(run_v.version))?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(run_v.value),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("update_run"))
-}
-
-pub(crate) async fn put_script_version<H: Host + ?Sized>(
-    host: &H,
-    run_id: &str,
-    version: u32,
-    script: &str,
-) -> Result<(), HostError> {
-    let op = put_op(NS_SCRIPTS, script_key(run_id, version), &script, None)?;
-    commit_batch(host, vec![op]).await?;
-    Ok(())
+    let _hold = host.gate().hold().await;
+    let mut run = get_run(host, run_id)
+        .await?
+        .ok_or_else(|| HostError::new("not_found", format!("workflow run '{run_id}' not found")))?;
+    mutate(&mut run)?;
+    put_run(host, &run).await?;
+    Ok(run)
 }
 
 pub(crate) async fn get_run_by_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<Option<String>, HostError> {
-    Ok(get_kv::<H, String>(host, NS_INDEX, &session_index_key(session_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_INDEX, &session_index_key(session_id)).await
 }
 
 pub(crate) async fn get_run_by_sub<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
 ) -> Result<Option<String>, HostError> {
-    Ok(get_kv::<H, String>(host, NS_INDEX, &sub_index_key(sub_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_INDEX, &sub_index_key(sub_id)).await
 }
 
 pub(crate) async fn list_indexed_rooms<H: Host + ?Sized>(
     host: &H,
 ) -> Result<Vec<String>, HostError> {
-    Ok(get_vec_index(host, "rooms").await?.value)
+    get_vec_index(host, ROOMS_KEY).await
 }
 
 pub(crate) async fn list_room_run_ids<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Vec<String>, HostError> {
-    Ok(get_vec_index(host, &room_index_key(room_id)).await?.value)
+    get_vec_index(host, &room_index_key(room_id)).await
 }
 
 pub(crate) async fn get_step<H: Host + ?Sized>(
     host: &H,
     run_id: &str,
     key: &str,
-) -> Result<Option<Versioned<WorkflowStepRecord>>, HostError> {
+) -> Result<Option<WorkflowStepRecord>, HostError> {
     get_kv(host, NS_STEPS, &step_key(run_id, key)).await
 }
 
@@ -330,47 +280,27 @@ pub(crate) async fn put_step<H: Host + ?Sized>(
     run_id: &str,
     step: &WorkflowStepRecord,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let existing = get_step(host, run_id, &step.key).await?;
-        let expected = existing.map_or(0, |v| v.version);
-        let op = put_op(NS_STEPS, step_key(run_id, &step.key), step, Some(expected))?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("put_step"))
+    let _hold = host.gate().hold().await;
+    put_kv(host, NS_STEPS, step_key(run_id, &step.key), step).await
 }
 
 pub(crate) async fn update_step<H, F>(
     host: &H,
     run_id: &str,
     key: &str,
-    mut mutate: F,
+    mutate: F,
 ) -> Result<Option<WorkflowStepRecord>, HostError>
 where
     H: Host + ?Sized,
-    F: FnMut(&mut WorkflowStepRecord),
+    F: FnOnce(&mut WorkflowStepRecord),
 {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(mut step_v) = get_step(host, run_id, key).await? else {
-            return Ok(None);
-        };
-        mutate(&mut step_v.value);
-        let op = put_op(
-            NS_STEPS,
-            step_key(run_id, key),
-            &step_v.value,
-            Some(step_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(Some(step_v.value)),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("update_step"))
+    let _hold = host.gate().hold().await;
+    let Some(mut step) = get_step(host, run_id, key).await? else {
+        return Ok(None);
+    };
+    mutate(&mut step);
+    put_kv(host, NS_STEPS, step_key(run_id, key), &step).await?;
+    Ok(Some(step))
 }
 
 pub(crate) async fn delete_step<H: Host + ?Sized>(
@@ -378,9 +308,7 @@ pub(crate) async fn delete_step<H: Host + ?Sized>(
     run_id: &str,
     key: &str,
 ) -> Result<(), HostError> {
-    let op = delete_op(NS_STEPS, step_key(run_id, key), None);
-    commit_batch(host, vec![op]).await?;
-    Ok(())
+    delete_kv(host, NS_STEPS, step_key(run_id, key)).await
 }
 
 pub(crate) async fn list_run_steps<H: Host + ?Sized>(
@@ -403,59 +331,43 @@ pub(crate) async fn put_worker_binding<H: Host + ?Sized>(
     worker_session_id: &str,
     binding: &WorkerBinding,
 ) -> Result<(), HostError> {
-    let op = put_op(NS_INDEX, worker_index_key(worker_session_id), binding, None)?;
-    commit_batch(host, vec![op]).await?;
-    Ok(())
+    put_kv(host, NS_INDEX, worker_index_key(worker_session_id), binding).await
 }
 
 pub(crate) async fn get_worker_binding<H: Host + ?Sized>(
     host: &H,
     worker_session_id: &str,
 ) -> Result<Option<WorkerBinding>, HostError> {
-    Ok(
-        get_kv::<H, WorkerBinding>(host, NS_INDEX, &worker_index_key(worker_session_id))
-            .await?
-            .map(|v| v.value),
-    )
+    get_kv(host, NS_INDEX, &worker_index_key(worker_session_id)).await
 }
 
 pub(crate) async fn delete_worker_binding<H: Host + ?Sized>(
     host: &H,
     worker_session_id: &str,
 ) -> Result<(), HostError> {
-    let op = delete_op(NS_INDEX, worker_index_key(worker_session_id), None);
-    commit_batch(host, vec![op]).await?;
-    Ok(())
+    delete_kv(host, NS_INDEX, worker_index_key(worker_session_id)).await
 }
 
 pub(crate) async fn get_merge<H: Host + ?Sized>(
     host: &H,
     run_id: &str,
 ) -> Result<Option<WorkflowMergeRecord>, HostError> {
-    Ok(get_kv::<H, WorkflowMergeRecord>(host, NS_MERGES, &merge_key(run_id))
-        .await?
-        .map(|v| v.value))
+    get_kv(host, NS_MERGES, &merge_key(run_id)).await
 }
 
 pub(crate) async fn get_room_settings<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<WorkflowSettings, HostError> {
-    Ok(
-        get_kv::<H, WorkflowSettings>(host, NS_SETTINGS, &room_index_key(room_id))
-            .await?
-            .map(|v| v.value)
-            .unwrap_or_default(),
-    )
+    Ok(get_kv(host, NS_SETTINGS, &room_index_key(room_id))
+        .await?
+        .unwrap_or_default())
 }
 
 pub(crate) async fn get_global_settings<H: Host + ?Sized>(
     host: &H,
 ) -> Result<WorkflowSettings, HostError> {
-    Ok(get_kv::<H, WorkflowSettings>(host, NS_SETTINGS, "global")
-        .await?
-        .map(|v| v.value)
-        .unwrap_or_default())
+    Ok(get_kv(host, NS_SETTINGS, "global").await?.unwrap_or_default())
 }
 
 pub(crate) async fn put_room_settings<H: Host + ?Sized>(
@@ -463,74 +375,111 @@ pub(crate) async fn put_room_settings<H: Host + ?Sized>(
     room_id: &str,
     settings: &WorkflowSettings,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let existing =
-            get_kv::<H, WorkflowSettings>(host, NS_SETTINGS, &room_index_key(room_id)).await?;
-        let expected = existing.map_or(0, |v| v.version);
-        let op = put_op(
-            NS_SETTINGS,
-            room_index_key(room_id),
-            settings,
-            Some(expected),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("put_room_settings"))
+    put_kv(host, NS_SETTINGS, room_index_key(room_id), settings).await
 }
 
 pub(crate) async fn get_service_queue<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
-) -> Result<Versioned<ServiceQueueState>, HostError> {
-    match get_kv::<H, ServiceQueueState>(host, NS_SERVICE_QUEUE, &sub_index_key(sub_id)).await? {
-        Some(v) => Ok(v),
-        None => Ok(Versioned {
-            value: ServiceQueueState::default(),
-            version: 0,
-        }),
-    }
+) -> Result<ServiceQueueState, HostError> {
+    Ok(get_kv(host, NS_SERVICE_QUEUE, &sub_index_key(sub_id))
+        .await?
+        .unwrap_or_default())
 }
 
 pub(crate) async fn update_service_queue<H, T, F>(
     host: &H,
     sub_id: &str,
-    mut mutate: F,
+    mutate: F,
 ) -> Result<T, HostError>
 where
     H: Host + ?Sized,
-    F: FnMut(&mut ServiceQueueState) -> T,
+    F: FnOnce(&mut ServiceQueueState) -> T,
 {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut q_v = get_service_queue(host, sub_id).await?;
-        let out = mutate(&mut q_v.value);
-        let op = put_op(
-            NS_SERVICE_QUEUE,
-            sub_index_key(sub_id),
-            &q_v.value,
-            Some(q_v.version),
-        )?;
-        match commit_batch(host, vec![op]).await {
-            Ok(_) => return Ok(out),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("update_service_queue"))
+    let _hold = host.gate().hold().await;
+    let mut queue = get_service_queue(host, sub_id).await?;
+    let out = mutate(&mut queue);
+    put_kv(host, NS_SERVICE_QUEUE, sub_index_key(sub_id), &queue).await?;
+    Ok(out)
 }
 
-async fn get_vec_index<H: Host + ?Sized>(
-    host: &H,
-    key: &str,
-) -> Result<Versioned<Vec<String>>, HostError> {
-    match get_kv::<H, Vec<String>>(host, NS_INDEX, key).await? {
-        Some(v) => Ok(v),
-        None => Ok(Versioned {
-            value: Vec::new(),
-            version: 0,
-        }),
+async fn get_vec_index<H: Host + ?Sized>(host: &H, key: &str) -> Result<Vec<String>, HostError> {
+    Ok(get_kv(host, NS_INDEX, key).await?.unwrap_or_default())
+}
+
+async fn list_runs<H: Host + ?Sized>(host: &H) -> Result<Vec<WorkflowRunRecord>, HostError> {
+    let mut runs = Vec::new();
+    for entry in list_kv(host, NS_RUNS, RUN_PREFIX).await? {
+        match decode(entry.value) {
+            Ok(run) => runs.push(run),
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable workflow run {}: {}", entry.key, err.message),
+            ),
+        }
     }
+    Ok(runs)
+}
+
+async fn put_index_if_changed<H: Host + ?Sized>(
+    host: &H,
+    key: String,
+    ids: &[String],
+) -> Result<(), HostError> {
+    let current: Option<Vec<String>> = get_kv(host, NS_INDEX, &key).await?;
+    if current.as_deref() != Some(ids) {
+        put_kv(host, NS_INDEX, key, &ids).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn reconcile_runs<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<WorkflowRunRecord>, HostError> {
+    let _hold = host.gate().hold().await;
+    let mut runs = list_runs(host).await?;
+    runs.sort_by(|a, b| a.started_at_ms.cmp(&b.started_at_ms).then(a.id.cmp(&b.id)));
+    let mut by_room: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for run in &mut runs {
+        if run.state == WorkflowState::Running && run.session_id.is_empty() {
+            run.state = WorkflowState::Failed;
+            run.error = "the run was interrupted before its session started".to_owned();
+            run.ended_at_ms = Some(host.now_ms());
+            put_run(host, run).await?;
+        }
+        by_room
+            .entry(run.room_id.clone())
+            .or_default()
+            .push(run.id.clone());
+        if !run.session_id.is_empty()
+            && get_run_by_session(host, &run.session_id).await?.is_none()
+        {
+            put_session_index(host, &run.session_id, &run.id).await?;
+        }
+        if !run.subscription_id.is_empty()
+            && get_run_by_sub(host, &run.subscription_id).await?.is_none()
+        {
+            put_kv(host, NS_INDEX, sub_index_key(&run.subscription_id), &run.id).await?;
+        }
+    }
+    let mut rooms = Vec::with_capacity(by_room.len());
+    for (room_id, mut ids) in by_room {
+        ids.reverse();
+        ids.truncate(MAX_ROOM_RUN_LIST);
+        put_index_if_changed(host, room_index_key(&room_id), &ids).await?;
+        rooms.push(room_id);
+    }
+    put_index_if_changed(host, ROOMS_KEY.to_owned(), &rooms).await?;
+    for entry in list_kv(host, NS_INDEX, WORKER_PREFIX).await? {
+        let Ok(binding) = decode::<WorkerBinding>(entry.value) else {
+            continue;
+        };
+        let live = get_step(host, &binding.run_id, &binding.step_key)
+            .await?
+            .is_some_and(|step| step.state == dyna_workflows_core::StepState::Running);
+        if !live {
+            delete_kv(host, NS_INDEX, entry.key).await?;
+        }
+    }
+    Ok(runs)
 }

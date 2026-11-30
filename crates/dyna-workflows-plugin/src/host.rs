@@ -23,7 +23,20 @@ impl HostError {
 
 pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[derive(Default)]
+pub(crate) struct Gate(tokio::sync::Mutex<()>);
+
+impl Gate {
+    pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+}
+
 pub(crate) trait Host: Send + Sync {
+    fn gate(&self) -> &Gate;
+
+    fn log(&self, _level: &str, _message: &str) {}
+
     fn call<'a>(
         &'a self,
         service: &'a str,

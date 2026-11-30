@@ -6,11 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use nacho_contracts::services;
 use nacho_contracts::storage::{
-    KvBatchOp, KvBatchReq, KvBatchRes, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes,
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::host::{Gate, Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SUBS_SERVICE};
 
 mod plugin;
@@ -25,22 +25,18 @@ pub(crate) struct RecordedCall {
     pub input: Value,
 }
 
-#[derive(Default)]
-struct StoredKv {
-    value: Value,
-    version: u64,
-}
-
 type WorkerHook = Arc<dyn Fn(&str, &str) + Send + Sync>;
 
 pub(crate) struct MockHost {
-    kv: Mutex<BTreeMap<(String, String), StoredKv>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     calls: Mutex<Vec<RecordedCall>>,
     sessions: Mutex<BTreeMap<String, Value>>,
     sub_state: Mutex<BTreeMap<(String, String), Value>>,
     next_seq: AtomicU64,
     now_ms: AtomicI64,
     worker_hook: Mutex<Option<WorkerHook>>,
+    gate: Gate,
+    logs: Mutex<Vec<String>>,
 }
 
 impl MockHost {
@@ -53,6 +49,8 @@ impl MockHost {
             next_seq: AtomicU64::new(1),
             now_ms: AtomicI64::new(1_700_000_000_000),
             worker_hook: Mutex::new(None),
+            gate: Gate::default(),
+            logs: Mutex::new(Vec::new()),
         });
         host.add_session("ses_root", "root", None, false);
         host
@@ -109,24 +107,16 @@ impl MockHost {
         match method {
             "kv_get" => self.kv_get(decode(input)?),
             "kv_list" => self.kv_list(decode(input)?),
-            "kv_batch" => self.kv_batch(decode(input)?),
+            "kv_put" => self.kv_put(decode(input)?),
+            "kv_delete" => self.kv_delete(decode(input)?),
             _ => Err(HostError::new("unknown_method", method)),
         }
     }
 
     fn kv_get(&self, req: KvGetReq) -> Result<Value, HostError> {
         let guard = self.kv.lock().unwrap();
-        let res = match guard.get(&(req.namespace, req.key)) {
-            Some(entry) => KvGetRes {
-                value: Some(entry.value.clone()),
-                version: entry.version,
-            },
-            None => KvGetRes {
-                value: None,
-                version: 0,
-            },
-        };
-        encode(&res)
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
     fn kv_list(&self, req: KvListReq) -> Result<Value, HostError> {
@@ -134,74 +124,22 @@ impl MockHost {
         let entries = guard
             .iter()
             .filter(|((ns, k), _)| ns == &req.namespace && k.starts_with(&req.prefix))
-            .map(|((_, k), e)| KvEntry {
+            .map(|((_, k), value)| KvEntry {
                 key: k.clone(),
-                value: e.value.clone(),
+                value: value.clone(),
             })
             .collect();
         encode(&KvListRes { entries })
     }
 
-    fn kv_batch(&self, req: KvBatchReq) -> Result<Value, HostError> {
-        let mut guard = self.kv.lock().unwrap();
-        for op in &req.ops {
-            let (ns, key, expected) = match op {
-                KvBatchOp::Put {
-                    namespace,
-                    key,
-                    expected_version,
-                    ..
-                }
-                | KvBatchOp::Delete {
-                    namespace,
-                    key,
-                    expected_version,
-                } => (namespace, key, *expected_version),
-            };
-            if let Some(exp) = expected {
-                let current = guard.get(&(ns.clone(), key.clone())).map_or(0, |e| e.version);
-                if current != exp {
-                    return encode(&KvBatchRes {
-                        applied: false,
-                        versions: Vec::new(),
-                        conflicts: Vec::new(),
-                    });
-                }
-            }
-        }
-        let mut versions = Vec::with_capacity(req.ops.len());
-        for op in req.ops {
-            match op {
-                KvBatchOp::Put {
-                    namespace,
-                    key,
-                    value,
-                    ..
-                } => {
-                    let next_ver = guard
-                        .get(&(namespace.clone(), key.clone()))
-                        .map_or(0, |e| e.version)
-                        + 1;
-                    guard.insert(
-                        (namespace, key),
-                        StoredKv {
-                            value,
-                            version: next_ver,
-                        },
-                    );
-                    versions.push(next_ver);
-                }
-                KvBatchOp::Delete { namespace, key, .. } => {
-                    guard.remove(&(namespace, key));
-                    versions.push(0);
-                }
-            }
-        }
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+    fn kv_put(&self, req: KvPutReq) -> Result<Value, HostError> {
+        self.kv.lock().unwrap().insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_delete(&self, req: KvDeleteReq) -> Result<Value, HostError> {
+        self.kv.lock().unwrap().remove(&(req.namespace, req.key));
+        Ok(Value::Null)
     }
 
     fn handle_rooms(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -274,6 +212,14 @@ impl MockHost {
 }
 
 impl Host for MockHost {
+    fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    fn log(&self, _level: &str, message: &str) {
+        self.logs.lock().unwrap().push(message.to_owned());
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,

@@ -97,9 +97,9 @@ impl HostBridge for RunBridge {
             }
             let key = self.next_step_key(&call, &profile);
             if let Ok(Some(existing)) = store::get_step(&*self.host, &self.run_id, &key).await
-                && existing.value.state == StepState::Done
+                && existing.state == StepState::Done
             {
-                return replay_done_step(&existing.value);
+                return replay_done_step(&existing);
             }
             let mut rx = match self.engine.register_step_channel(&self.run_id, &key) {
                 Err(existing_rx) => existing_rx,

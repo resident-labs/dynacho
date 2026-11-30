@@ -215,13 +215,13 @@ impl WorkflowEngine {
             if cancel.is_cancelled() {
                 return true;
             }
-            let Ok(Some(run_v)) = store::get_run(host, run_id).await else {
+            let Ok(Some(run)) = store::get_run(host, run_id).await else {
                 return true;
             };
             let state = PauseState {
-                paused: run_v.value.paused,
-                paused_steps: run_v.value.paused_steps,
-                released_steps: run_v.value.released_steps,
+                paused: run.paused,
+                paused_steps: run.paused_steps,
+                released_steps: run.released_steps,
             };
             if !is_step_paused(&state, step_key) {
                 return false;
@@ -420,7 +420,7 @@ impl WorkflowEngine {
         let Some(run_v) = store::get_run(host, run_id).await? else {
             return Ok(());
         };
-        if run_v.value.state != WorkflowState::Running {
+        if run_v.state != WorkflowState::Running {
             return Ok(());
         }
         let steps = store::list_run_steps(host, run_id).await.unwrap_or_default();
@@ -431,7 +431,7 @@ impl WorkflowEngine {
                     let _ = store::delete_worker_binding(host, &step.worker_session_id).await;
                     let _ = integrations::close_session(
                         host,
-                        &run_v.value.room_id,
+                        &run_v.room_id,
                         &step.worker_session_id,
                     )
                     .await;
@@ -470,7 +470,7 @@ impl WorkflowEngine {
         })
         .await;
         if let Ok(Some(run_v)) = store::get_run(host, &binding.run_id).await {
-            integrations::progress_workflow(host, &run_v.value.starter, &run_v.value.id).await;
+            integrations::progress_workflow(host, &run_v.starter, &run_v.id).await;
         }
     }
 

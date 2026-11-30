@@ -297,7 +297,7 @@ async fn resume_copies_done_steps_excluding_workflow_and_preserves_commit() {
         version: 1,
         ..Default::default()
     };
-    store::create_run(&*host_dyn, &prev).await.unwrap();
+    store::create_run(&*host_dyn, &prev, 0).await.unwrap();
     store::put_step(&*host_dyn, "wf_prev", &done_step("done_agent", StepKind::Agent, "\"ok\""))
         .await
         .unwrap();
@@ -477,7 +477,7 @@ async fn responsibilities_transferred_updates_run_starter() {
         version: 1,
         ..Default::default()
     };
-    store::create_run(&*host_dyn, &rec).await.unwrap();
+    store::create_run(&*host_dyn, &rec, 0).await.unwrap();
     engine
         .on_responsibilities_transferred(
             &*host_dyn,
@@ -490,7 +490,7 @@ async fn responsibilities_transferred_updates_run_starter() {
             },
         )
         .await;
-    let updated = store::get_run(&*host_dyn, "wf_x").await.unwrap().unwrap().value;
+    let updated = store::get_run(&*host_dyn, "wf_x").await.unwrap().unwrap();
     assert_eq!(updated.starter, "ses_root");
 }
 
@@ -564,7 +564,7 @@ async fn link_workflow_rejects_cross_room_status_and_step() {
         version: 1,
         ..Default::default()
     };
-    store::create_run(&*host_dyn, &rec).await.unwrap();
+    store::create_run(&*host_dyn, &rec, 0).await.unwrap();
     store::put_step(&*host_dyn, "wf_secret", &done_step("k1", StepKind::Agent, "\"x\""))
         .await
         .unwrap();
@@ -627,4 +627,82 @@ async fn run_merge_and_nested_workflow_ops_fail_as_unsupported() {
             "{name}: {error}"
         );
     }
+}
+
+fn running_run(id: &str, session_id: &str, started_at_ms: i64) -> dyna_workflows_core::WorkflowRunRecord {
+    dyna_workflows_core::WorkflowRunRecord {
+        id: id.to_owned(),
+        room_id: "room_1".to_owned(),
+        session_id: session_id.to_owned(),
+        name: id.to_owned(),
+        state: WorkflowState::Running,
+        version: 1,
+        started_at_ms,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn create_run_enforces_the_running_limit_under_the_lock() {
+    let host = MockHost::new();
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    store::create_run(&*host_dyn, &running_run("wf_a", "", 1), 1).await.unwrap();
+
+    let err = store::create_run(&*host_dyn, &running_run("wf_b", "", 2), 1)
+        .await
+        .unwrap_err();
+
+    assert_eq!(err.code, "limit_reached");
+    assert!(store::get_run(&*host_dyn, "wf_b").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn reconcile_rebuilds_indexes_fails_sessionless_runs_and_drops_orphan_bindings() {
+    let host = MockHost::new();
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    store::create_run(&*host_dyn, &running_run("wf_old", "ses_old", 1), 0).await.unwrap();
+    store::create_run(&*host_dyn, &running_run("wf_new", "ses_new", 2), 0).await.unwrap();
+    store::create_run(&*host_dyn, &running_run("wf_none", "", 3), 0).await.unwrap();
+    {
+        let mut kv = host.kv.lock().unwrap();
+        kv.retain(|(ns, _), _| ns != store::NS_INDEX);
+    }
+    store::put_worker_binding(
+        &*host_dyn,
+        "ses_worker",
+        &store::WorkerBinding {
+            run_id: "wf_old".to_owned(),
+            step_key: "gone".to_owned(),
+            room_id: "room_1".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+
+    store::reconcile_runs(&*host_dyn).await.unwrap();
+
+    let ids = store::list_room_run_ids(&*host_dyn, "room_1").await.unwrap();
+    assert_eq!(ids, ["wf_none", "wf_new", "wf_old"]);
+    assert_eq!(store::list_indexed_rooms(&*host_dyn).await.unwrap(), ["room_1"]);
+    let by_session = store::get_run_by_session(&*host_dyn, "ses_new").await.unwrap();
+    assert_eq!(by_session.as_deref(), Some("wf_new"));
+    let none = store::get_run(&*host_dyn, "wf_none").await.unwrap().unwrap();
+    assert_eq!(none.state, WorkflowState::Failed);
+    assert!(store::get_worker_binding(&*host_dyn, "ses_worker").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn reconcile_skips_an_undecodable_run_and_logs_its_key() {
+    let host = MockHost::new();
+    let host_dyn: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    store::create_run(&*host_dyn, &running_run("wf_ok", "ses_ok", 1), 0).await.unwrap();
+    host.kv
+        .lock()
+        .unwrap()
+        .insert((store::NS_RUNS.to_owned(), "run:wf_bad".to_owned()), json!("garbage"));
+
+    let runs = store::reconcile_runs(&*host_dyn).await.unwrap();
+
+    assert_eq!(runs.len(), 1);
+    assert!(host.logs.lock().unwrap().iter().any(|m| m.contains("run:wf_bad")));
 }

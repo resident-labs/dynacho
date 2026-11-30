@@ -56,7 +56,6 @@ async fn queue_rows(host: &Arc<MockHost>) -> Vec<ServiceEventRow> {
     store::get_service_queue(&*host_dyn, "sub_1")
         .await
         .unwrap()
-        .value
         .rows
 }
 
@@ -124,8 +123,7 @@ async fn live_lease_is_not_redelivered_and_expired_lease_is_reclaimed() {
     let run = store::get_run(&*host_dyn, &run_id)
         .await
         .unwrap()
-        .unwrap()
-        .value;
+        .unwrap();
     assert_eq!(run.served.handled, 1);
 }
 
@@ -146,15 +144,14 @@ async fn dead_runs_claim_expires_and_recovery_drives_it_once() {
         ..Default::default()
     };
     dead.lease.take("dead-host", host.now_ms());
-    store::create_run(&*host_dyn, &dead).await.unwrap();
+    store::create_run(&*host_dyn, &dead, 0).await.unwrap();
     let engine = Arc::new(WorkflowEngine::new());
     engine.mount_recovery(Arc::clone(&host_dyn)).await;
     settle().await;
     let held = store::get_run(&*host_dyn, "wf_dead")
         .await
         .unwrap()
-        .unwrap()
-        .value;
+        .unwrap();
     assert_eq!(held.state, WorkflowState::Running);
     assert_eq!(held.lease.claimed_by, "dead-host");
     host.advance_ms(LEASE_MS + 1);
@@ -189,8 +186,7 @@ async fn handler_past_its_deadline_is_cancelled_and_counted_failed() {
     let run = store::get_run(&*host_dyn, &run_id)
         .await
         .unwrap()
-        .unwrap()
-        .value;
+        .unwrap();
     assert_eq!(run.served.failed, 1);
     assert_eq!(run.served.handled, 0);
 }
@@ -246,8 +242,7 @@ async fn late_handler_cannot_ack_a_row_another_owner_took_over() {
     let run = store::get_run(&*host_dyn, &run_id)
         .await
         .unwrap()
-        .unwrap()
-        .value;
+        .unwrap();
     assert_eq!(run.served.handled, 0);
     assert_eq!(run.served.failed, 0);
     engine.cancel_all();
