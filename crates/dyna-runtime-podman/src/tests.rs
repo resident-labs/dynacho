@@ -8,7 +8,7 @@ use nacho_contracts::agent::TurnRes;
 use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes, HostReservation, ReserveHostReq};
 use nacho_contracts::http::{HttpRequest, HttpResponse, HttpStreamReq};
 use nacho_contracts::projects::{
-    GitChangedFile, GitDiffRes, GitStatusRes, ListProjectsRes, LocalFileEntry, LocalFsListRes,
+    GitChangedFile, GitDiffRes, GitStatusRes, ListSessionProjectsRes, LocalFileEntry, LocalFsListRes,
     LocalFsReadReq, LocalFsReadRes, LocalFsWriteReq, ProjectInfo, SessionProjectRes, ShellRunReq,
     ShellRunRes,
 };
@@ -52,6 +52,7 @@ struct FakeHost {
     reserve_host_override: Mutex<Option<String>>,
     emitted_topics: Mutex<Vec<String>>,
     session_project: Mutex<Option<ProjectInfo>>,
+    default_project: Mutex<Option<ProjectInfo>>,
     local_files: Mutex<BTreeMap<String, String>>,
     remote_git_status: Mutex<GitStatusRes>,
     remote_git_diff: Mutex<GitDiffRes>,
@@ -87,7 +88,7 @@ impl FakeHost {
             }
             (services::SESSION, "get_events") => Ok(json!({ "events": [] })),
             (services::PROJECTS, "get_session_project") => self.get_session_project(input),
-            (services::PROJECTS, "list") => self.list_projects(),
+            (services::PROJECTS, "list_session_projects") => self.list_session_projects(),
             (services::FS_LOCAL, "list") => self.local_fs_list(),
             (services::FS_LOCAL, "read") => self.local_fs_read(input),
             (services::FS_LOCAL, "write") => self.local_fs_write(input),
@@ -455,7 +456,12 @@ impl FakeHost {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned();
-        let project = self.session_project.lock().unwrap().clone();
+        let project = self
+            .session_project
+            .lock()
+            .unwrap()
+            .clone()
+            .or_else(|| self.default_project.lock().unwrap().clone());
         Ok(
             serde_json::to_value(SessionProjectRes {
                 session_id,
@@ -465,15 +471,19 @@ impl FakeHost {
         )
     }
 
-    fn list_projects(&self) -> Result<Value, HostError> {
-        let res = match self.session_project.lock().unwrap().clone() {
-            Some(project) => ListProjectsRes {
-                active_project_id: Some(project.id.clone()),
-                projects: vec![project],
-            },
-            None => ListProjectsRes::default(),
+    fn list_session_projects(&self) -> Result<Value, HostError> {
+        let assignments = match self.session_project.lock().unwrap().clone() {
+            Some(project) => self
+                .store
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|(_, key)| key.strip_prefix("box:"))
+                .map(|session| (session.to_owned(), project.id.clone()))
+                .collect(),
+            None => BTreeMap::new(),
         };
-        Ok(serde_json::to_value(res).expect("serialize"))
+        Ok(serde_json::to_value(ListSessionProjectsRes { assignments }).expect("serialize"))
     }
 
     fn local_fs_list(&self) -> Result<Value, HostError> {

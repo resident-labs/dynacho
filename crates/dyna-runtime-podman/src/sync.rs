@@ -1,5 +1,5 @@
 use nacho_contracts::projects::{
-    GetSessionProjectReq, GitChangedFile, ListProjectsRes, LocalFsListReq, LocalFsListRes,
+    GetSessionProjectReq, GitChangedFile, ListSessionProjectsRes, LocalFsListReq, LocalFsListRes,
     LocalFsReadReq, LocalFsReadRes, LocalFsWriteReq, ProjectInfo, SessionProjectRes, ShellRunReq,
     ShellRunRes,
 };
@@ -337,21 +337,20 @@ async fn save_fingerprint<H: Host>(host: &H, key: &str, fp: Option<&str>) {
 }
 
 async fn active_project<H: Host>(host: &H, session_id: &str) -> Option<ProjectInfo> {
+    let assigned: ListSessionProjectsRes =
+        call_json(host, services::PROJECTS, "list_session_projects", &Value::Null)
+            .await
+            .ok()?;
+    if !assigned.assignments.contains_key(session_id) {
+        return None;
+    }
     let req = GetSessionProjectReq {
         session_id: session_id.to_owned(),
     };
-    if let Ok(res) =
-        call_json::<_, _, SessionProjectRes>(host, services::PROJECTS, "get_session_project", &req)
-            .await
-        && let Some(project) = res.project
-    {
-        return Some(project);
-    }
-    let list: ListProjectsRes = call_json(host, services::PROJECTS, "list", &Value::Null)
+    call_json::<_, _, SessionProjectRes>(host, services::PROJECTS, "get_session_project", &req)
         .await
-        .ok()?;
-    let active_id = list.active_project_id.as_deref()?;
-    list.projects.into_iter().find(|p| p.id == active_id)
+        .ok()?
+        .project
 }
 
 async fn read_local_file<H: Host>(host: &H, root: &str, path: &str) -> Option<String> {
