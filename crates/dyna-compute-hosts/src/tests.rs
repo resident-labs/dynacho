@@ -186,6 +186,21 @@ fn register_unregister_and_list_sorts_local_first() {
 }
 
 #[test]
+fn reservations_do_not_emit_the_registry_update_topic() {
+    let host = FakeHost::default();
+    register(&host, make_host("local", 4000, 8192, true));
+    let before = host.emitted().len();
+    let _ = ok(
+        &host,
+        "reserve",
+        json!({ "reservation_id": "r1", "host_id": "local", "cpu_milli": 1000, "memory_mb": 1024 }),
+    );
+    let _ = ok(&host, "renew", json!({ "reservation_id": "r1" }));
+    let _ = ok(&host, "release", json!({ "reservation_id": "r1" }));
+    assert_eq!(host.emitted().len(), before);
+}
+
+#[test]
 fn reserve_subtracts_capacity_and_prevents_overbooking() {
     let host = FakeHost::default();
     register(&host, make_host("local", 4000, 8192, true));
