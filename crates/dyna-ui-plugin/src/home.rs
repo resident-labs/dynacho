@@ -38,6 +38,13 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     Ok(shell::surface(HOME_PROVIDER_ID, root))
 }
 
+pub(crate) fn session_count_label(count: usize) -> String {
+    match count {
+        1 => "1 session".to_owned(),
+        n => format!("{n} sessions"),
+    }
+}
+
 fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
     let mut items = vec![
         UiNode::Text {
@@ -45,9 +52,10 @@ fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
             tone: UiTone::Default,
             bold: true,
         },
-        UiNode::Badge {
-            label: format!("{open_sessions} sessions"),
+        UiNode::Text {
+            value: session_count_label(open_sessions),
             tone: UiTone::Muted,
+            bold: false,
         },
     ];
     if room.paused {

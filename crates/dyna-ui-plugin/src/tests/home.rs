@@ -38,3 +38,18 @@ fn a_failing_slot_leaves_the_room_list_intact() {
     assert_eq!(rendered.matches("ui.select_room").count(), 2);
     assert!(!rendered.contains("Machines card"));
 }
+
+#[test]
+fn the_session_count_is_singular_for_one() {
+    assert_eq!(crate::home::session_count_label(0), "0 sessions");
+    assert_eq!(crate::home::session_count_label(1), "1 session");
+    assert_eq!(crate::home::session_count_label(2), "2 sessions");
+}
+
+#[test]
+fn the_session_count_is_muted_text_not_a_chip() {
+    let host = FakeHost::default();
+    let rendered = render_home(&host);
+    assert!(rendered.contains("\"value\":\"2 sessions\",\"tone\":\"muted\""));
+    assert!(!rendered.contains("\"label\":\"2 sessions\""));
+}
