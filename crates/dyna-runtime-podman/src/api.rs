@@ -337,18 +337,27 @@ async fn sleep_compute<H: Host>(
     gate: &Gate,
     request: ComputeSessionReq,
 ) -> Result<Value, HostError> {
-    if let Some(mut record) = load_box(host, &request.session_id).await? {
+    if let Some(record) = load_box(host, &request.session_id).await? {
         if let (Some(target), Some(ctl)) = (record.ssh_target.as_deref(), record.ctl_socket.as_deref())
         {
             tunnel::close_tunnel(host, target, ctl).await;
         }
         let _ = podman::stop_container(host, &record.host_id, &record.container_name).await;
         release_reservation(host, &record.reservation_id).await;
-        record.ctl_socket = None;
-        record.proxy_local_port = None;
-        record.proxy_remote_port = None;
-        record.extra_forwards.clear();
-        save_box(host, gate, &record).await?;
+        let _hold = gate.hold().await;
+        if let Some(mut current) = load_box(host, &request.session_id).await? {
+            current.ctl_socket = None;
+            current.proxy_local_port = None;
+            current.proxy_remote_port = None;
+            current.extra_forwards.clear();
+            store::put(
+                host,
+                NAMESPACE,
+                &format!("{BOX_KEY_PREFIX}{}", current.session_id),
+                &current,
+            )
+            .await?;
+        }
     }
     emit_updated(host).await?;
     encode(&ComputeStatus {
