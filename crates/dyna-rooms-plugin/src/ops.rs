@@ -726,9 +726,13 @@ async fn close_session_inner<H: Host + ?Sized>(
     pre_approved: bool,
 ) -> Result<CloseSessionRes, HostError> {
     let notice_seed = generate_id("evt")?;
-    let mut approved = pre_approved || matches!(caller, Principal::Owner);
+    let mut progress = CloseProgress {
+        approved: pre_approved || matches!(caller, Principal::Owner),
+        notices_appended: false,
+        notice_seed,
+    };
     for _ in 0..MAX_CAS_ATTEMPTS {
-        match try_close_session(state, host, &caller, &req, &mut approved).await {
+        match try_close_session(state, host, &caller, &req, &mut progress).await {
             Ok(commit) => {
                 let CloseCommit {
                     res,
@@ -736,13 +740,7 @@ async fn close_session_inner<H: Host + ?Sized>(
                     notices,
                     tree,
                 } = commit;
-                let notice_ctx = NoticeCtx {
-                    room_id: &req.room_id,
-                    room_tree: &tree,
-                    seed: &notice_seed,
-                };
-                let (to_wake, to_steer) =
-                    queue_dropped_notices(host, &notice_ctx, notices).await?;
+                let (to_wake, to_steer) = notice_targets(host, &tree, &notices).await?;
                 for id in &res.closed {
                     state.drop_gate(&sess_key(id));
                     let _ = link::revoke_session(host, id).await;
@@ -766,6 +764,12 @@ async fn close_session_inner<H: Host + ?Sized>(
     Err(cas_exhausted("close_session"))
 }
 
+struct CloseProgress {
+    approved: bool,
+    notices_appended: bool,
+    notice_seed: String,
+}
+
 struct CloseCommit {
     res: CloseSessionRes,
     paused: bool,
@@ -778,7 +782,7 @@ async fn try_close_session<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     req: &CloseSessionReq,
-    approved: &mut bool,
+    progress: &mut CloseProgress,
 ) -> Result<CloseCommit, HostError> {
     let meta_v = load_meta(host, &req.room_id).await?;
     let mut tree_v = load_tree(host, &req.room_id).await?;
@@ -801,13 +805,21 @@ async fn try_close_session<H: Host + ?Sized>(
         }
         runtimes.insert(id.clone(), rt);
     }
-    if !*approved && (meta_v.value.approval_required || has_active_work) {
+    if !progress.approved && (meta_v.value.approval_required || has_active_work) {
         check_approval(host, "session.close", &req.room_id, caller, encode(req)?).await?;
-        *approved = true;
+        progress.approved = true;
     }
     hand_up_close_holds(host, &tree_v.value, &order).await?;
     let (ops, dropped_total, notices) =
         build_close_ops(&req.room_id, &mut tree_v, &order, runtimes)?;
+    if !progress.notices_appended {
+        for (idx, notice) in notices.iter().enumerate() {
+            let id = format!("{}_{idx}", progress.notice_seed);
+            let entry = dropped_notice_entry(&id, notice, host.now_ms());
+            store::append_post(host, &req.room_id, &entry).await?;
+        }
+        progress.notices_appended = true;
+    }
     commit_batch(host, ops).await?;
     Ok(CloseCommit {
         res: CloseSessionRes {
@@ -887,24 +899,15 @@ fn build_close_ops(
     Ok((ops, dropped_total, notices))
 }
 
-struct NoticeCtx<'a> {
-    room_id: &'a str,
-    room_tree: &'a RoomTree,
-    seed: &'a str,
-}
-
-async fn queue_dropped_notices<H: Host + ?Sized>(
+async fn notice_targets<H: Host + ?Sized>(
     host: &H,
-    ctx: &NoticeCtx<'_>,
-    notices: Vec<DroppedNotice>,
+    room_tree: &RoomTree,
+    notices: &[DroppedNotice],
 ) -> Result<(Vec<SessionId>, Vec<SessionId>), HostError> {
     let mut to_wake = Vec::new();
     let mut to_steer = Vec::new();
-    for (idx, notice) in notices.iter().enumerate() {
-        let entry = dropped_notice_entry(&format!("{}_{idx}", ctx.seed), notice, host.now_ms());
-        store::append_post(host, ctx.room_id, &entry).await?;
-        if ctx
-            .room_tree
+    for notice in notices {
+        if room_tree
             .sessions
             .get(&notice.to)
             .is_some_and(SessionRecord::has_handler)

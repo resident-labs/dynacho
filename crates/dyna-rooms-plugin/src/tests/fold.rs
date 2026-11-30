@@ -150,3 +150,21 @@ async fn an_entry_appended_without_dispatch_still_reaches_the_session() {
     assert_eq!(rt.open_deliveries[0].seq, seq);
     assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
 }
+
+#[tokio::test]
+async fn a_fold_with_nothing_addressed_to_the_session_does_not_write() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
+    let _sibling = start_child(&state, &host, room_id, "sibling", &created.root_session.id).await;
+    let post = post_to(&state, &host, room_id, "not for worker", "@sibling").await;
+    let before = sess_version(&host, &worker.session.id);
+
+    let rt = load_session(&state, &host, room_id, &worker.session.id).await.unwrap();
+
+    assert!(rt.value.open_deliveries.is_empty());
+    assert_eq!(rt.value.watermark, post.seq);
+    assert_eq!(sess_version(&host, &worker.session.id), before);
+}

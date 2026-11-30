@@ -6,6 +6,7 @@ use crate::models::SessionRuntime;
 use crate::store::{self, NS_SESS, Versioned, commit_batch, get_kv, put_op, sess_key};
 
 const FOLD_BATCH: usize = 256;
+const WRITE_AFTER: u64 = 64;
 
 pub(crate) struct Standing {
     pub paused: bool,
@@ -46,6 +47,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
         });
     };
     let start = found.value.watermark;
+    let mut pushed = false;
     loop {
         let entries =
             store::read_feed(host, room_id, found.value.watermark, Some(FOLD_BATCH)).await?;
@@ -56,6 +58,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
         for entry in &entries {
             for d in &entry.deliveries {
                 if d.to.session_id() == Some(session_id) {
+                    pushed = true;
                     found.value.open_deliveries.push(Delivery {
                         seq: entry.seq,
                         to: d.to.clone(),
@@ -74,7 +77,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
         }
         found.value.watermark = last_seq;
     }
-    if found.value.watermark != start {
+    if pushed || found.value.watermark - start >= WRITE_AFTER {
         let op = put_op(NS_SESS, sess_key(session_id), &found.value, Some(found.version))?;
         let versions = commit_batch(host, vec![op]).await?;
         found.version = versions.first().copied().unwrap_or(found.version);

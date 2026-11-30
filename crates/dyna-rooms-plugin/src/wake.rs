@@ -620,6 +620,7 @@ async fn try_settle_active_turn<H: Host + ?Sized>(
         replies: &out.replies,
         text: &reply_text,
         reply_seed: &req.turn_id,
+        after_seq: active.as_ref().map_or(0, |a| a.start_feed_seq),
     };
     let mut targets = deliver_final_replies(host, &batch).await?;
     let ops = vec![put_op(
@@ -710,10 +711,10 @@ async fn load_turn_posts<H: Host + ?Sized>(
     let entries = store::read_feed(host, room_id, active.start_feed_seq, None).await?;
     let mut posts = Vec::new();
     let mut ended = Vec::new();
-    for entry in entries
-        .into_iter()
-        .filter(|e| e.from.session_id() == Some(session_id))
-    {
+    for entry in entries.into_iter().filter(|e| {
+        e.from.session_id() == Some(session_id)
+            && !matches!(e.surface, Surface::Session | Surface::Engine)
+    }) {
         if entry.end_turn {
             ended.push(entry.id.clone());
         }
@@ -765,6 +766,7 @@ struct FinalReplyBatch<'a> {
     replies: &'a [dyna_room::types::FinalReply],
     text: &'a str,
     reply_seed: &'a str,
+    after_seq: u64,
 }
 
 #[derive(Default)]
@@ -781,13 +783,19 @@ async fn deliver_final_replies<H: Host + ?Sized>(
     if batch.text.is_empty() {
         return Ok(targets);
     }
+    let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
+        .await?
+        .into_iter()
+        .map(|e| e.id)
+        .collect();
     for (idx, reply) in batch.replies.iter().enumerate() {
         let Some(target) = reply.reply.target.as_ref().filter(|_| reply.posted.is_empty()) else {
             continue;
         };
         let target_id = target.session_id();
+        let id = format!("{}_{idx}", batch.reply_seed);
         let entry = FeedEntry {
-            id: format!("{}_{idx}", batch.reply_seed),
+            id,
             seq: 0,
             from: Principal::session(batch.from_session),
             surface: Surface::Session,
@@ -807,7 +815,9 @@ async fn deliver_final_replies<H: Host + ?Sized>(
                 .collect(),
             end_turn: false,
         };
-        store::append_post(host, batch.room_id, &entry).await?;
+        if !written.contains(&entry.id) {
+            store::append_post(host, batch.room_id, &entry).await?;
+        }
         let Some(target_id) = target_id else {
             continue;
         };

@@ -1,6 +1,7 @@
-use dyna_room::types::{TurnCause, TurnOutcome};
+use dyna_room::types::{Conversation, PostCreated, TurnCause, TurnOutcome};
 
 use super::*;
+use crate::models::FeedEntry;
 use crate::wake::SettleRequest;
 
 #[tokio::test]
@@ -48,4 +49,121 @@ async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_i
     assert_eq!(pending.iter().filter(|(wake, steered)| *wake && !steered).count(), 1);
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert_eq!(wakes.iter().filter(|(_, sid)| sid == root_id).count(), 1);
+}
+
+async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str, turn_id: &str) {
+    wake::settle_active_turn(
+        state,
+        host,
+        SettleRequest {
+            room_id: room_id.to_owned(),
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            outcome: TurnOutcome::Completed,
+            cause: TurnCause::None,
+            final_text: "done".to_owned(),
+            error: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_turn_that_only_started_a_child_recovers_as_unposted() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+
+    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
+        .await
+        .unwrap();
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "t_kid").await;
+    let started = tool_call(
+        &state,
+        &host,
+        root_id,
+        "session",
+        json!({"action": "start", "name": "kid", "brief": "go"}),
+    )
+    .await;
+    assert!(started.ok);
+
+    let recovered = wake::reconcile_startup(&state, &host).await.unwrap();
+
+    assert_eq!(recovered, 1);
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert!(feed.iter().any(|e| e.from == Principal::Engine && e.post.text.contains("Continue your open work")));
+}
+
+#[tokio::test]
+async fn settle_retried_after_the_reply_was_written_does_not_append_it_again() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+
+    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
+        .await
+        .unwrap();
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "t_dup").await;
+    let written = FeedEntry {
+        id: "t_dup_0".to_owned(),
+        seq: 0,
+        from: Principal::session(root_id),
+        surface: Surface::Session,
+        post: PostCreated {
+            text: "earlier attempt".to_owned(),
+            home: Conversation::Feed,
+            mentions: vec![Principal::Owner],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms: 1,
+        deliveries: Vec::new(),
+        end_turn: false,
+    };
+    store::append_post(&host, room_id, &written).await.unwrap();
+
+    settle_completed(&state, &host, room_id, root_id, "t_dup").await;
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(feed.iter().filter(|e| e.id == "t_dup_0").count(), 1);
+}
+
+#[tokio::test]
+async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    let _lead = start_child(&state, &host, room_id, "lead", root_id).await;
+
+    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
+        .await
+        .unwrap();
+    claim_pending_as_orphan(&state, &host, room_id, root_id, "t_post").await;
+    let post_in = PostInput {
+        room_id: room_id.clone(),
+        from: Principal::session(root_id),
+        surface: Surface::Feed,
+        req: PostReq {
+            text: "delegating".to_owned(),
+            mentions: vec!["@lead".to_owned()],
+            reply_to: String::new(),
+            end_turn: false,
+        },
+    };
+    ops::post_message(&state, &host, post_in).await.unwrap();
+
+    settle_completed(&state, &host, room_id, root_id, "t_post").await;
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(feed.iter().filter(|e| e.id == "t_post_0").count(), 1);
 }
