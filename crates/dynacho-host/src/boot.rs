@@ -14,6 +14,7 @@ use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
 use dyna_model_pool::vendor::claude::ClaudeAdapter;
 use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
 use dyna_ops_plugin::DynaOpsNativePlugin;
+use dyna_prompt_diff_plugin::DynaPromptDiffNativePlugin;
 use dyna_responsibilities_plugin::DynaResponsibilitiesNativePlugin;
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use dyna_runtime_podman::RuntimePodmanNativePlugin;
@@ -265,6 +266,13 @@ async fn mount_stage_5_prompt_hooks(
         kernel,
         Arc::new(DynaContextNativePlugin::new()),
         json_payload(&plugins.context)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaPromptDiffNativePlugin::new()),
+        Payload::empty(),
         mounted,
     )
     .await?;
