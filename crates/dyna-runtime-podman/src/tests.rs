@@ -355,6 +355,10 @@ impl FakeHost {
         {
             return (status, "boom".to_owned());
         }
+        if url.ends_with("/service/service.shell_local/run") {
+            let body = json!({ "stdout": "", "stderr": "", "exit_code": 0 }).to_string();
+            return (200, body);
+        }
         if url.ends_with("/service/service.projects/add") {
             let body = json!({ "id": "proj-ws", "name": "workspace", "root_path": "/box/workspace" })
                 .to_string();
@@ -637,7 +641,9 @@ fn run_turn_local_binds_workspace_rewrites_proxy_and_syncs_events() {
 
     let urls: Vec<String> = host.http_calls.lock().unwrap().iter().map(|r| r.url.clone()).collect();
     assert!(urls.iter().any(|u| u.ends_with("/status")));
-    assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/add")));
+    let mkdir = urls.iter().position(|u| u.ends_with("/service/service.shell_local/run"));
+    let add = urls.iter().position(|u| u.ends_with("/service/service.projects/add"));
+    assert!(mkdir.is_some() && mkdir < add);
     assert!(urls.iter().any(|u| u.ends_with("/service/service.projects/bind_session")));
     assert!(urls.iter().any(|u| u.ends_with("/events")));
 }
