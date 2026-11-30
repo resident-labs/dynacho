@@ -1,6 +1,8 @@
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod api;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod cancel;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod client;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod customizer;

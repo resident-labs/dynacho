@@ -19,6 +19,8 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
+mod cancel;
+
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, SERVICE};
