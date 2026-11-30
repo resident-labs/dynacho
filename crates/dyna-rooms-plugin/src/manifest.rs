@@ -8,6 +8,8 @@ pub const REQUIRES: [&str; 1] = [services::STORAGE];
 
 pub const OPS_SERVICE: &str = "service.dyna_ops";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub const TOPIC_SESSION_STEP: &str = "session.step";
+pub const TOPIC_SESSION_TURN_SETTLED: &str = "session.turn_settled";
 pub const TOPIC_ROOMS_TICK: &str = "dyna.rooms.tick";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;

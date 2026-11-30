@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
+use crate::models::SessionBehavior;
 use crate::ops::{
     self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
@@ -139,8 +140,11 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 done_when: args.done_when.unwrap_or_default(),
                 brief: args.brief.unwrap_or_default(),
                 is_workflow: false,
+                behavior: SessionBehavior::default(),
+                handler_service: None,
+                step_budget: None,
             };
-            encode(&ops::start_session(state, host, caller, req).await?)
+            encode(&ops::start_session(state, host, caller, None, req).await?)
         }
         "close" => {
             let session_id = args

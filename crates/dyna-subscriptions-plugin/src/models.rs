@@ -37,6 +37,10 @@ pub struct SubscriptionRecord {
     pub where_clauses: Vec<String>,
     #[serde(default)]
     pub wake: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_service: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deliver_owner: String,
     #[serde(default)]
     pub key: String,
     #[serde(default)]
@@ -75,6 +79,8 @@ impl SubscriptionRecord {
             every_ms: self.every_ms,
             where_clauses: self.where_clauses.clone(),
             wake: self.wake.clone(),
+            deliver_service: self.deliver_service.clone(),
+            deliver_owner: self.deliver_owner.clone(),
             key: self.key.clone(),
             parent: self.parent.clone(),
             latest: self.latest,
@@ -105,6 +111,10 @@ pub struct SubscriptionInfo {
     pub where_clauses: Vec<String>,
     #[serde(default)]
     pub wake: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deliver_service: Option<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub deliver_owner: String,
     #[serde(default)]
     pub key: String,
     #[serde(default)]
@@ -212,6 +222,8 @@ pub struct AddReq {
     #[serde(default)]
     pub wake: String,
     #[serde(default)]
+    pub deliver_service: Option<String>,
+    #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub parent: String,
@@ -239,6 +251,8 @@ pub struct UpdateReq {
     pub where_clauses: Option<Vec<String>>,
     #[serde(default)]
     pub wake: Option<String>,
+    #[serde(default)]
+    pub deliver_service: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
     #[serde(default)]

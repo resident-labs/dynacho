@@ -79,6 +79,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "read_feed"
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.caller, meta.method, input).await,
+        "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
+            dispatch_session_lifecycle(state, host, meta.caller, meta.method, input).await
+        }
         "invoke_tool" => dispatch_tool(state, host, meta.caller, input).await,
         "link_tool" | "link_pre_model" => {
             dispatch_link(state, host, meta.caller, meta.method, input).await
@@ -126,7 +129,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         }
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
-            encode(&ops::start_session(state, host, Principal::Owner, req).await?)
+            encode(&ops::start_session(state, host, Principal::Owner, caller, req).await?)
         }
         "owner_close_session" => {
             let req: CloseSessionReq = decode(input)?;
@@ -178,6 +181,7 @@ struct LinkToolPayload {
 }
 
 const OWNER_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ID];
+const SESSION_LIFECYCLE_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.workflows", ID];
 const SATELLITE_CALLERS: &[&str] = &[
     "dyna.checkins",
     "dyna.context",
@@ -187,6 +191,7 @@ const SATELLITE_CALLERS: &[&str] = &[
     "dyna.owner",
     "dyna.subscriptions",
     "dyna.ui",
+    "dyna.workflows",
     ID,
 ];
 
@@ -201,6 +206,7 @@ pub fn caller_policy() -> CallerPolicy {
                 "dyna.github",
                 "dyna.ops",
                 "dyna.subscriptions",
+                "dyna.workflows",
             ],
         )
         .allow("execute_approved", &["dyna.ops"])
@@ -209,6 +215,15 @@ pub fn caller_policy() -> CallerPolicy {
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],
             SATELLITE_CALLERS,
+        )
+        .allow_methods(
+            &[
+                "start_session",
+                "close_session",
+                "steer_session",
+                "set_session_paused",
+            ],
+            SESSION_LIFECYCLE_CALLERS,
         )
         .allow_methods(
             &[
@@ -224,6 +239,31 @@ pub fn caller_policy() -> CallerPolicy {
             ],
             OWNER_CALLERS,
         )
+}
+
+async fn dispatch_session_lifecycle<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Option<&str>,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    check_caller(caller, method)?;
+    match method {
+        "start_session" => {
+            let req: StartSessionReq = decode(input)?;
+            encode(&ops::start_session(state, host, Principal::Owner, caller, req).await?)
+        }
+        "close_session" => {
+            let req: CloseSessionReq = decode(input)?;
+            encode(&ops::close_session(state, host, Principal::Owner, req).await?)
+        }
+        "steer_session" => encode(&ops::steer_session(state, host, decode(input)?).await?),
+        "set_session_paused" => {
+            encode(&ops::set_session_paused(state, host, decode(input)?).await?)
+        }
+        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+    }
 }
 
 fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {

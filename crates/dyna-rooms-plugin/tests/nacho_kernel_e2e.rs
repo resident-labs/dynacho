@@ -21,7 +21,9 @@ use dyna_responsibilities_plugin::{
     TransferHookPayload,
 };
 use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
-use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use dyna_rooms_plugin::{
+    DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
+};
 use dyna_subscriptions_plugin::{
     AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
     SERVICE as SERVICE_SUBS, TickRes,
@@ -2089,4 +2091,234 @@ async fn e2e_subscriptions_session_close_cleanup() {
         .unwrap();
     assert_eq!(remaining.subscriptions.len(), 1);
     assert_eq!(remaining.subscriptions[0].id, keep.subscription.id);
+}
+
+const SERVICE_WORKFLOWS: &str = "service.dyna_workflows";
+
+#[derive(Default)]
+struct TestWorkflowsPlugin {
+    ctx: Mutex<Option<Context>>,
+    deliver_post_replies: Mutex<VecDeque<bool>>,
+    delivered_posts: Mutex<Vec<(Option<String>, Value)>>,
+    sub_events: Mutex<Vec<(Option<String>, Value)>>,
+    sub_lifecycle: Mutex<Vec<(Option<String>, Value)>>,
+    session_events: Mutex<Vec<(String, Value)>>,
+    event_notify: Arc<Notify>,
+}
+
+impl TestWorkflowsPlugin {
+    async fn call_rooms(&self, method: &str, body: Value) -> Result<Value, KernelError> {
+        let ctx = self
+            .ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| KernelError::plugin("not_mounted", "wf not mounted"))?;
+        ctx.call_service(SERVICE_ROOMS, method, Payload::json(&body)?)
+            .await?
+            .parse_json()
+    }
+
+    async fn call_subs(&self, method: &str, body: Value) -> Result<Value, KernelError> {
+        let ctx = self
+            .ctx
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .ok_or_else(|| KernelError::plugin("not_mounted", "wf not mounted"))?;
+        ctx.call_service(SERVICE_SUBS, method, Payload::json(&body)?)
+            .await?
+            .parse_json()
+    }
+
+    async fn wait_for_settled(&self) -> Option<Value> {
+        for _ in 0..50 {
+            if let Some((_, val)) = self
+                .session_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .iter()
+                .find(|(t, _)| t == TOPIC_SESSION_TURN_SETTLED)
+                .cloned()
+            {
+                return Some(val);
+            }
+            let _ = tokio::time::timeout(Duration::from_millis(50), self.event_notify.notified()).await;
+        }
+        None
+    }
+}
+
+impl PluginInstance for TestWorkflowsPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "dyna.workflows".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![SERVICE_WORKFLOWS.to_owned()],
+            requires: vec![SERVICE_ROOMS.to_owned()],
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(SERVICE_WORKFLOWS)?;
+            let _ = ctx.subscribe(TOPIC_SESSION_STEP)?;
+            let _ = ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
+            *self.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            Ok(())
+        })
+    }
+
+    fn invoke_service_from<'a>(
+        &'a self,
+        caller: Option<&'a str>,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        let caller_owned = caller.map(str::to_owned);
+        Box::pin(async move {
+            let val: Value = input.parse_json()?;
+            match method {
+                "deliver_post" => {
+                    self.delivered_posts
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((caller_owned, val));
+                    let ok = self
+                        .deliver_post_replies
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop_front()
+                        .unwrap_or(true);
+                    Payload::json(&json!({ "delivered": ok }))
+                }
+                "on_subscription_event" => {
+                    self.sub_events
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((caller_owned, val));
+                    Payload::json(&json!({ "ok": true }))
+                }
+                "on_subscription_lifecycle" => {
+                    self.sub_lifecycle
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push((caller_owned, val));
+                    Payload::json(&json!({ "ok": true }))
+                }
+                other => Err(KernelError::plugin("unknown_method", other)),
+            }
+        })
+    }
+
+    fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        let topic_owned = topic.to_owned();
+        Box::pin(async move {
+            let val: Value = data.parse_json().unwrap_or(Value::Null);
+            self.session_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push((topic_owned, val));
+            self.event_notify.notify_waiters();
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _timer) = mount_subs_kernel(Arc::clone(&llm), codemode).await.unwrap();
+    let wf = Arc::new(TestWorkflowsPlugin::default());
+    let _ = kernel.register_plugin(wf.clone() as Arc<dyn PluginInstance>, Payload::empty()).await.unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+
+    let run = wf
+        .call_rooms(
+            "start_session",
+            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "parent_only_messaging": true}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(run["session"]["handler_owner"], "dyna.workflows");
+
+    wf.deliver_post_replies.lock().unwrap().push_back(true);
+    let _: Value = call_json(&kernel, SERVICE_ROOMS, "owner_post", json!({"room_id": &room_id, "text": "steer wf", "mentions": ["@wf-1"]}))
+        .await
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(llm.recorded().is_empty());
+    let posts = wf.delivered_posts.lock().unwrap().clone();
+    assert_eq!(posts.len(), 1);
+    assert_eq!(posts[0].0.as_deref(), Some("dyna.rooms"));
+    assert_eq!(posts[0].1["handler_owner"], "dyna.workflows");
+
+    llm.push("step 1", vec![ToolCall { id: "c1".to_owned(), name: "code_exec".to_owned(), arguments: json!({"code": "echo ok"}).to_string() }]);
+    llm.push("worker final", Vec::new());
+
+    let worker = wf
+        .call_rooms(
+            "start_session",
+            json!({"room_id": &room_id, "name": "w1", "parent": run["session"]["id"], "brief": "run steps", "step_budget": 1, "isolated_context": true}),
+        )
+        .await
+        .unwrap();
+    let worker_id = worker["session"]["id"].as_str().unwrap().to_owned();
+    let settled = wf.wait_for_settled().await.unwrap();
+    assert_eq!(settled["session_id"], worker_id);
+    assert_eq!(settled["outcome"], "completed");
+    assert_eq!(settled["final_text"], "worker final");
+
+    let step_count = wf.session_events.lock().unwrap().iter().filter(|(t, _)| t == TOPIC_SESSION_STEP).count();
+    assert!(step_count >= 2);
+    let llm_reqs = llm.recorded();
+    assert!(!llm_reqs[0].messages.iter().any(|m| m.content.contains("Contacts:")));
+}
+
+#[tokio::test]
+async fn e2e_subscriptions_deliver_service_event_and_lifecycle() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _timer) = mount_subs_kernel(Arc::clone(&llm), codemode).await.unwrap();
+    let wf = Arc::new(TestWorkflowsPlugin::default());
+    let _ = kernel.register_plugin(wf.clone() as Arc<dyn PluginInstance>, Payload::empty()).await.unwrap();
+    let (room_id, _root_id) = create_room_ids(&kernel).await.unwrap();
+
+    let added = wf
+        .call_subs(
+            "add",
+            json!({"scope": "room", "room_id": &room_id, "on": ["service.message"], "deliver_service": SERVICE_WORKFLOWS, "key": "alerts", "latest": true}),
+        )
+        .await
+        .unwrap();
+    let sub_id = added["subscription"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(added["subscription"]["deliver_owner"], "dyna.workflows");
+
+    let hit: IngestFeedRes = owner_subs_call(
+        &kernel,
+        "ingest_feed",
+        json!({"room_id": &room_id, "service": "alerts", "msg_id": "m1", "author": "mon", "text": "disk full"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hit.fired, 1);
+    assert!(llm.recorded().is_empty());
+
+    let evs = wf.sub_events.lock().unwrap().clone();
+    assert_eq!(evs.len(), 1);
+    assert_eq!(evs[0].0.as_deref(), Some("dyna.subscriptions"));
+    assert_eq!(evs[0].1["deliver_owner"], "dyna.workflows");
+    assert_eq!(evs[0].1["key"], "alerts");
+
+    let _ = wf.call_subs("set_enabled", json!({"id": &sub_id, "enabled": false})).await.unwrap();
+    let _ = wf.call_subs("update", json!({"id": &sub_id, "key": "alerts2"})).await.unwrap();
+    let _ = wf.call_subs("remove", json!({"id": &sub_id})).await.unwrap();
+    let lc = wf.sub_lifecycle.lock().unwrap().clone();
+    assert_eq!(lc.len(), 3);
+    assert!(lc.iter().all(|(c, _)| c.as_deref() == Some("dyna.subscriptions")));
+    assert_eq!(lc[0].1["action"], "set_enabled");
+    assert_eq!(lc[1].1["action"], "update");
+    assert_eq!(lc[2].1["action"], "remove");
 }
