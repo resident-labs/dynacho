@@ -92,7 +92,7 @@ fn host_row(entry: &ComputeHost) -> UiNode {
     }
     children.push(UiNode::Spacer);
     let figures = figures(entry);
-    if !figures.is_empty() {
+    if entry.reachable && !figures.is_empty() {
         children.push(muted(figures));
     }
     UiNode::Row { gap: 8, children }

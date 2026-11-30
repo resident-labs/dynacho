@@ -53,6 +53,7 @@ fn only_the_exception_gets_a_muted_word() {
     assert_eq!(rendered.matches("down").count(), 1);
     assert_eq!(rendered.matches("agents off").count(), 1);
     assert!(!rendered.contains("badge"));
+    assert_eq!(rendered.matches("reserved").count(), 1);
 }
 
 #[test]
