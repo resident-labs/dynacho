@@ -97,7 +97,10 @@ fn host_row(entry: &ComputeHost, reservations: &BTreeMap<String, HostReservation
             state_badge(entry.reachable, "up", "down"),
             state_badge(entry.agents_enabled, "agents on", "agents off"),
             UiNode::Text {
-                value: format!("{boxes} boxes"),
+                value: match boxes {
+                    1 => "1 box".to_owned(),
+                    n => format!("{n} boxes"),
+                },
                 tone: UiTone::Muted,
                 bold: false,
             },

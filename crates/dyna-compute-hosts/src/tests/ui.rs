@@ -25,6 +25,9 @@ fn the_card_shows_each_hosts_state_boxes_and_reserved_bars() {
     down.agents_enabled = false;
     register(&host, down);
     reserve(&host, "r1", "local");
+    let one = render(&host, "dyna.home").unwrap();
+    assert!(one.contains("1 box\""));
+    assert!(!one.contains("1 boxes"));
     reserve(&host, "r2", "local");
     let rendered = render(&host, "dyna.home").unwrap();
     assert!(rendered.contains("Machines"));
