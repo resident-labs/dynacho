@@ -53,7 +53,7 @@ pub(crate) async fn steer_local_session<H: Host + ?Sized>(
         let Some(active) = rt_v.value.active_turn.clone() else {
             return Ok(());
         };
-        let items = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id).await?;
+        let items = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id, true).await?;
         if items.is_empty() {
             return Ok(());
         }
@@ -96,6 +96,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     room_id: &str,
     rt: &mut SessionRuntime,
     turn_id: &str,
+    steered: bool,
 ) -> Result<Vec<SteerItem>, HostError> {
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
     let min_seq = rt
@@ -116,6 +117,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.state = DeliveryState::Taken;
         delivery.turn = Some(turn_id.to_owned());
         delivery.queue = None;
+        delivery.steered = steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
             items.push(SteerItem {
                 prompt: render_post(&entry.post),
@@ -492,7 +494,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     rt_v: &mut store::Versioned<SessionRuntime>,
 ) -> Result<Option<WakeAction>, HostError> {
     let (room_id, session_id, turn_id) = ids;
-    let items = claim_pending_steers(host, room_id, &mut rt_v.value, turn_id).await?;
+    let items = claim_pending_steers(host, room_id, &mut rt_v.value, turn_id, false).await?;
     rt_v.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
@@ -847,6 +849,7 @@ async fn queue_reply_delivery<H: Host + ?Sized>(
             queue: None,
             meant_for: None,
             why: String::new(),
+            steered: false,
         });
         if target_rt.value.active_turn.is_none()
             && !targets.to_wake.iter().any(|s| s == target_id)
@@ -1189,6 +1192,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
         queue: None,
         meant_for: None,
         why: String::new(),
+        steered: false,
     });
     Ok(())
 }

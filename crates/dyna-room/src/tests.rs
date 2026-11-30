@@ -48,6 +48,7 @@ fn mk_delivery(seq: u64, to: &str, reply: ReplyChannel) -> Delivery {
         queue: None,
         meant_for: None,
         why: String::new(),
+        steered: false,
     }
 }
 
@@ -395,6 +396,20 @@ fn settle_turn_failed_requeue_and_superseded_notices() {
         child_at_work: None, previous_owed: Vec::new(),
     });
     assert_eq!((deliveries[0].state, deliveries[0].wake), (DeliveryState::Pending, false));
+
+    let mut steered = mk_delivery(2, "worker", ReplyChannel::none());
+    steered.state = DeliveryState::Taken;
+    steered.turn = Some("t2".to_owned());
+    steered.steered = true;
+    let mut deliveries = vec![steered];
+    let _ = settle_turn(&mut deliveries, &SettleInput {
+        session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t2".to_owned(),
+        outcome: TurnOutcome::Failed, cause: TurnCause::None, final_text: String::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
+        child_at_work: None, previous_owed: Vec::new(),
+    });
+    assert_eq!((deliveries[0].state, deliveries[0].wake, deliveries[0].steered), (DeliveryState::Pending, true, false));
 
     let mut notices = vec![
         mk_delivery(10, "root", ReplyChannel::none()),

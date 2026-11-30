@@ -1283,4 +1283,5 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
     assert!(wakes.iter().any(|(_, sid)| sid == root_id));
 }
 
+mod failed_turn_wake;
 mod ui;

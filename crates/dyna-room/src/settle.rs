@@ -129,7 +129,8 @@ fn requeue_failed_inputs(deliveries: &mut [Delivery], input: &SettleInput) {
             d.state = DeliveryState::Pending;
             d.turn = None;
             d.queue = None;
-            d.wake = false;
+            d.wake = d.steered;
+            d.steered = false;
         }
     }
 }

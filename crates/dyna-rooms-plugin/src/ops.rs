@@ -704,6 +704,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         queue: None,
         meant_for: None,
         why: String::new(),
+        steered: false,
     });
     Ok(())
 }
@@ -949,6 +950,7 @@ fn engine_delivery(to: &str, seq: u64) -> Delivery {
         queue: None,
         meant_for: None,
         why: String::new(),
+        steered: false,
     }
 }
 

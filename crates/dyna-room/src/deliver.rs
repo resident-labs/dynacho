@@ -75,6 +75,7 @@ impl Tree {
                 queue: None,
                 meant_for: None,
                 why: String::new(),
+                steered: false,
             });
         }
         out

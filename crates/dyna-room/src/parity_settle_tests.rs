@@ -19,6 +19,7 @@ fn taken(seq: u64, reply: ReplyChannel) -> Delivery {
         queue: None,
         meant_for: None,
         why: String::new(),
+        steered: false,
     }
 }
 
