@@ -497,7 +497,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T, HostError> 
 }
 
 fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
-    block_on(api::dispatch(host, SERVICE, method, input))
+    block_on(api::dispatch(host, None, SERVICE, method, input))
 }
 
 fn turn_input(session_id: &str, base_url: Option<&str>) -> Value {
@@ -989,4 +989,49 @@ fn native_manifest_matches_contract() {
             services::SHELL_LOCAL.to_owned(),
         ]
     );
+}
+
+#[test]
+fn customizer_env_and_mount_validation_rejects_reserved_and_malformed_inputs() {
+    let mut env = BTreeMap::new();
+    env.insert("FOO".to_owned(), "bar".to_owned());
+    let formatted = podman::format_env_file("secret-tok", &env).unwrap();
+    assert_eq!(formatted, "NACHO_API_TOKEN=secret-tok\nFOO=bar\n");
+
+    let mut reserved = BTreeMap::new();
+    reserved.insert("NACHO_API_TOKEN".to_owned(), "hijack".to_owned());
+    assert_eq!(
+        podman::format_env_file("secret-tok", &reserved)
+            .unwrap_err()
+            .code,
+        "invalid_customization"
+    );
+
+    for bad_val in ["line1\nline2", "line1\rline2"] {
+        let mut bad = BTreeMap::new();
+        bad.insert("FOO".to_owned(), bad_val.to_owned());
+        assert_eq!(
+            podman::format_env_file("secret-tok", &bad).unwrap_err().code,
+            "invalid_customization"
+        );
+    }
+
+    let ok_mount = [crate::customizer::BoxMountSpec {
+        host_path: "/var/lib/shared".to_owned(),
+        container_path: "/box/shared".to_owned(),
+        read_only: true,
+    }];
+    assert!(podman::validate_extra_mounts(&ok_mount).is_ok());
+
+    for (hp, cp) in [("/bad:host", "/box/shared"), ("/good", "/bad:container")] {
+        let bad_mount = [crate::customizer::BoxMountSpec {
+            host_path: hp.to_owned(),
+            container_path: cp.to_owned(),
+            read_only: false,
+        }];
+        assert_eq!(
+            podman::validate_extra_mounts(&bad_mount).unwrap_err().code,
+            "invalid_customization"
+        );
+    }
 }

@@ -112,11 +112,21 @@ impl PluginInstance for RuntimePodmanNativePlugin {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        self.invoke_service_from(None, service, method, input)
+    }
+
+    fn invoke_service_from<'a>(
+        &'a self,
+        caller: Option<&'a str>,
+        service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let ctx = self.context()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, service, method, value)
+            let output = api::dispatch(&host, caller, service, method, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)

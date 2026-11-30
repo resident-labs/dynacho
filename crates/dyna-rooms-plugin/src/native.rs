@@ -12,6 +12,7 @@ use crate::host::{Host, HostError, HostFuture};
 use crate::link;
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
 use crate::models::RoomsConfig;
+use crate::ops;
 use crate::tools;
 use crate::wake;
 
@@ -142,6 +143,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             });
             link::register_allowlist(&*host).await;
+            ops::register_box_customizer(&state, &*host).await;
             tools::register_tools(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
             wake::schedule_tick(&*host).await;
@@ -161,6 +163,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
+                ops::unregister_box_customizer(&host.state, &host).await;
                 tools::unregister_tools(&host).await;
                 wake::cancel_tick(&host).await;
             }

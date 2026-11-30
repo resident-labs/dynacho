@@ -87,16 +87,36 @@ impl NachoPlugin for DynaRoomsClientGuest {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
-        if service != SERVICE || method != "invoke_tool" {
+        if service != SERVICE {
             return Err(PluginError::new(
                 "unknown_method",
                 format!("unsupported call {service}.{method}"),
             ));
         }
-        let req: InvokeToolReq = input.parse_json()?;
-        let host = WasmHost { ctx };
-        let res = block_on(api::invoke_tool(&host, &self.config(), req)).map_err(plugin_error)?;
-        Payload::json(&res)
+        match method {
+            "configure" => {
+                let next: ClientConfig = input.parse_json()?;
+                if !next.is_configured() {
+                    return Err(PluginError::new(
+                        "invalid_config",
+                        "bridge_url and token are required",
+                    ));
+                }
+                *self.config.lock().unwrap_or_else(|err| err.into_inner()) = next;
+                Payload::json(&serde_json::json!({ "configured": true }))
+            }
+            "invoke_tool" => {
+                let req: InvokeToolReq = input.parse_json()?;
+                let host = WasmHost { ctx };
+                let res = block_on(api::invoke_tool(&host, &self.config(), req))
+                    .map_err(plugin_error)?;
+                Payload::json(&res)
+            }
+            _ => Err(PluginError::new(
+                "unknown_method",
+                format!("unsupported call {service}.{method}"),
+            )),
+        }
     }
 
     fn on_intercept(

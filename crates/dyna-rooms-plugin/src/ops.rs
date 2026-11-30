@@ -216,7 +216,7 @@ pub(crate) struct ListSessionsRes {
 }
 
 pub(crate) async fn create_room<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     req: CreateRoomReq,
 ) -> Result<CreateRoomRes, HostError> {
@@ -229,6 +229,13 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         match try_create_room(host, &room_id, &root_id, &req).await {
             Ok(res) => {
                 assign_sharedfs(host, &res.root_session.id, res.room.folder_id.as_deref()).await;
+                bind_remote_runtime(
+                    host,
+                    &res.root_session.id,
+                    &res.root_session.host,
+                    state.config.remote_runtime.as_deref(),
+                )
+                .await;
                 return Ok(res);
             }
             Err(err) if is_cas_conflict(&err) => continue,
@@ -369,7 +376,7 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
 }
 
 async fn start_session_inner<H: Host + ?Sized>(
-    _state: &RoomsState,
+    state: &RoomsState,
     host: &H,
     caller: StartCaller<'_>,
     req: StartSessionReq,
@@ -399,6 +406,13 @@ async fn start_session_inner<H: Host + ?Sized>(
                     resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
                 }
                 assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
+                bind_remote_runtime(
+                    host,
+                    &res.session.id,
+                    &res.session.host,
+                    state.config.remote_runtime.as_deref(),
+                )
+                .await;
                 if should_wake {
                     let _ = host.spawn_wake(req.room_id, res.session.id.clone());
                 }
@@ -495,6 +509,111 @@ async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id
             "service.dyna_sharedfs",
             "assign",
             json!({ "session_id": session_id, "folder_id": folder_id }),
+        )
+        .await;
+}
+
+const ROOMS_CLIENT_WASM_PATH: &str = "/usr/local/lib/dynacho/dyna_rooms_client.wasm";
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CustomizeBoxReq {
+    pub session_id: String,
+    #[serde(default)]
+    pub host_id: String,
+}
+
+pub(crate) async fn register_box_customizer<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    let Some(runtime_id) = state
+        .config
+        .remote_runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    else {
+        return;
+    };
+    let service = format!("service.runtime.{runtime_id}");
+    let _ = host
+        .call(
+            &service,
+            "register_customizer",
+            json!({
+                "service": crate::manifest::SERVICE,
+                "method": "customize_box",
+            }),
+        )
+        .await;
+}
+
+pub(crate) async fn unregister_box_customizer<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    let Some(runtime_id) = state
+        .config
+        .remote_runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    else {
+        return;
+    };
+    let service = format!("service.runtime.{runtime_id}");
+    let _ = host
+        .call(
+            &service,
+            "unregister_customizer",
+            json!({
+                "service": crate::manifest::SERVICE,
+                "method": "customize_box",
+            }),
+        )
+        .await;
+}
+
+pub(crate) async fn customize_box<H: Host + ?Sized>(
+    host: &H,
+    req: CustomizeBoxReq,
+) -> Result<Value, HostError> {
+    let _ = &req.host_id;
+    let Some(room_id) = store::get_session_room(host, &req.session_id).await? else {
+        return Ok(json!({}));
+    };
+    let minted = link::mint_token(host, &room_id, &req.session_id).await?;
+    Ok(json!({
+        "reverse_forwards": [{
+            "name": "dyna_link",
+            "local_addr": minted.url,
+        }],
+        "plugins": [{
+            "wasm_path": ROOMS_CLIENT_WASM_PATH,
+            "configure_service": "service.dyna_rooms_client",
+            "configure_method": "configure",
+            "configure_payload": {
+                "bridge_url": "{{forward:dyna_link}}",
+                "token": minted.token,
+                "room_id": room_id,
+                "session_id": req.session_id,
+            }
+        }]
+    }))
+}
+
+async fn bind_remote_runtime<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    host_name: &str,
+    remote_runtime: Option<&str>,
+) {
+    let trimmed = host_name.trim();
+    if trimmed.is_empty() || trimmed == "local" {
+        return;
+    }
+    let Some(runtime_id) = remote_runtime.map(str::trim).filter(|r| !r.is_empty()) else {
+        return;
+    };
+    let _ = host
+        .call(
+            nacho_contracts::services::RUNTIMES,
+            "set_thread_runtime",
+            json!({ "session_id": session_id, "runtime_id": runtime_id }),
         )
         .await;
 }

@@ -126,19 +126,42 @@ impl PluginInstance for DynaRoomsClientPlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
-            if service != SERVICE || method != "invoke_tool" {
+            if service != SERVICE {
                 return Err(KernelError::plugin(
                     "unknown_method",
                     format!("unsupported call {service}.{method}"),
                 ));
             }
-            let (ctx, cfg) = self.mounted_pair()?;
-            let req: InvokeToolReq = input.parse_json()?;
-            let host = ContextHost { ctx };
-            let res = api::invoke_tool(&host, &cfg, req)
-                .await
-                .map_err(kernel_error)?;
-            Payload::json(&res)
+            match method {
+                "configure" => {
+                    let next: ClientConfig = input.parse_json()?;
+                    if !next.is_configured() {
+                        return Err(KernelError::plugin(
+                            "invalid_config",
+                            "bridge_url and token are required",
+                        ));
+                    }
+                    let mut guard = self.mounted.lock().unwrap_or_else(|err| err.into_inner());
+                    let mounted = guard.as_mut().ok_or_else(|| {
+                        KernelError::plugin("not_mounted", "dyna.rooms-client is not mounted")
+                    })?;
+                    mounted.config = next;
+                    Payload::json(&serde_json::json!({ "configured": true }))
+                }
+                "invoke_tool" => {
+                    let (ctx, cfg) = self.mounted_pair()?;
+                    let req: InvokeToolReq = input.parse_json()?;
+                    let host = ContextHost { ctx };
+                    let res = api::invoke_tool(&host, &cfg, req)
+                        .await
+                        .map_err(kernel_error)?;
+                    Payload::json(&res)
+                }
+                _ => Err(KernelError::plugin(
+                    "unknown_method",
+                    format!("unsupported call {service}.{method}"),
+                )),
+            }
         })
     }
 

@@ -1,7 +1,10 @@
+use std::collections::BTreeMap;
+
 use nacho_contracts::compute_hosts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 
+use crate::customizer::BoxMountSpec;
 use crate::host::{Host, HostError, call_json};
 
 const PODMAN_TIMEOUT_MS: u64 = 60_000;
@@ -16,6 +19,8 @@ pub(crate) struct RunContainerParams<'a> {
     pub cpu_milli: u32,
     pub memory_mb: u64,
     pub pids_limit: u32,
+    pub extra_env: &'a BTreeMap<String, String>,
+    pub extra_mounts: &'a [BoxMountSpec],
 }
 
 pub(crate) fn container_name(session_id: &str) -> String {
@@ -159,13 +164,62 @@ pub(crate) async fn run_container<H: Host>(
     ))
 }
 
+const RESERVED_ENV_KEYS: &[&str] = &["NACHO_API_TOKEN"];
+
+pub(crate) fn format_env_file(
+    token: &str,
+    extra_env: &BTreeMap<String, String>,
+) -> Result<String, HostError> {
+    let mut env_stdin = format!("NACHO_API_TOKEN={token}\n");
+    for (key, value) in extra_env {
+        if key.is_empty()
+            || key.chars().any(|c| c == '=' || c.is_whitespace() || c.is_control())
+            || RESERVED_ENV_KEYS.contains(&key.as_str())
+        {
+            return Err(HostError::new(
+                "invalid_customization",
+                format!("invalid or reserved box env key '{key}'"),
+            ));
+        }
+        if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+            return Err(HostError::new(
+                "invalid_customization",
+                format!("box env value for '{key}' must not contain newlines or NUL"),
+            ));
+        }
+        env_stdin.push_str(&format!("{key}={value}\n"));
+    }
+    Ok(env_stdin)
+}
+
+pub(crate) fn validate_extra_mounts(mounts: &[BoxMountSpec]) -> Result<(), HostError> {
+    for mount in mounts {
+        if mount.host_path.is_empty()
+            || mount.container_path.is_empty()
+            || has_bad_mount_chars(&mount.host_path)
+            || has_bad_mount_chars(&mount.container_path)
+        {
+            return Err(HostError::new(
+                "invalid_customization",
+                "box mount paths must be non-empty and must not contain ':', newlines, or NUL",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn has_bad_mount_chars(path: &str) -> bool {
+    path.contains(':') || path.contains('\n') || path.contains('\r') || path.contains('\0')
+}
+
 async fn run_container_once<H: Host>(
     host: &H,
     params: &RunContainerParams<'_>,
 ) -> Result<HostExecRes, HostError> {
+    validate_extra_mounts(params.extra_mounts)?;
+    let env_stdin = format_env_file(params.token, params.extra_env)?;
     let script = build_run_script(params);
     let argv = vec!["sh".to_owned(), "-c".to_owned(), script];
-    let env_stdin = format!("NACHO_API_TOKEN={}\n", params.token);
     host_exec(host, params.host_id, argv, Some(env_stdin)).await
 }
 
@@ -173,14 +227,24 @@ fn build_run_script(params: &RunContainerParams<'_>) -> String {
     let cpus = format!("{}.{:03}", params.cpu_milli / 1000, params.cpu_milli % 1000);
     let session_label = format!("nacho.session={}", params.session_id);
     let vol_mount = format!("{}:/box", params.volume_name);
+    let mut mount_flags = format!("-v {}", shell_quote(&vol_mount));
+    for m in params.extra_mounts {
+        if !m.host_path.is_empty() && !m.container_path.is_empty() {
+            let spec = if m.read_only {
+                format!("{}:{}:ro", m.host_path, m.container_path)
+            } else {
+                format!("{}:{}", m.host_path, m.container_path)
+            };
+            mount_flags.push_str(&format!(" -v {}", shell_quote(&spec)));
+        }
+    }
     format!(
-        "tmp=$(mktemp) && chmod 600 \"$tmp\" && cat > \"$tmp\" && podman run --init --cgroup-manager=systemd -d --name {} --label nacho.box=1 --label {} --cpus {} --memory {}m --pids-limit {} -v {} -p 127.0.0.1::7420 --network=pasta:--map-host-loopback,169.254.1.2 --env-file \"$tmp\" {} nacho-host-local serve --host 0.0.0.0 --port 7420 --db /box/state/nacho.db; rc=$?; rm -f \"$tmp\"; exit $rc",
+        "tmp=$(mktemp) && chmod 600 \"$tmp\" && cat > \"$tmp\" && podman run --init --cgroup-manager=systemd -d --name {} --label nacho.box=1 --label {} --cpus {} --memory {}m --pids-limit {} {mount_flags} -p 127.0.0.1::7420 --network=pasta:--map-host-loopback,169.254.1.2 --env-file \"$tmp\" {} nacho-host-local serve --host 0.0.0.0 --port 7420 --db /box/state/nacho.db; rc=$?; rm -f \"$tmp\"; exit $rc",
         shell_quote(params.container_name),
         shell_quote(&session_label),
         cpus,
         params.memory_mb,
         params.pids_limit,
-        shell_quote(&vol_mount),
         shell_quote(params.image),
     )
 }
