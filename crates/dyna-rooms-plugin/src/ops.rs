@@ -1016,35 +1016,6 @@ fn post_entry(
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct OwnerPostReq {
-    pub room_id: String,
-    pub text: String,
-    #[serde(default)]
-    pub mentions: Vec<String>,
-    #[serde(default)]
-    pub reply_to: String,
-}
-
-pub(crate) async fn owner_post<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: OwnerPostReq,
-) -> Result<PostRes, HostError> {
-    let post_input = PostInput {
-        room_id: req.room_id,
-        from: Principal::Owner,
-        surface: Surface::Feed,
-        req: PostReq {
-            text: req.text,
-            mentions: req.mentions,
-            reply_to: req.reply_to,
-            end_turn: false,
-        },
-    };
-    post_message(state, host, post_input).await
-}
-
 pub(crate) async fn post_message<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,

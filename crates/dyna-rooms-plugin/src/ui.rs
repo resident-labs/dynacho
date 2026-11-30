@@ -6,7 +6,7 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::RoomsState;
+use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
@@ -276,13 +276,13 @@ async fn post_text<H: Host + ?Sized>(
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
     };
-    let req = ops::OwnerPostReq {
+    let req = api::OwnerPostReq {
         room_id: active.id.clone(),
         text,
         mentions: Vec::new(),
         reply_to: String::new(),
     };
-    encode(&ops::owner_post(state, host, req).await?)
+    encode(&api::owner_post(state, host, req).await?)
 }
 
 pub(crate) async fn handle_action<H: Host + ?Sized>(

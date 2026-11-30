@@ -82,5 +82,6 @@ async fn the_main_view_ends_with_a_composer_for_the_active_room() {
     let surface: UiSurface = decode(value).unwrap();
     let rendered = serde_json::to_string(&surface).unwrap();
     assert!(rendered.contains("rooms.post_text"));
+    assert!(rendered.contains(&format!("dyna.rooms.composer.{}", created.room.id)));
     assert!(rendered.contains(&format!("Message {}", created.room.name)));
 }

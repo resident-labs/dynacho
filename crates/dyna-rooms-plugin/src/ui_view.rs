@@ -10,7 +10,7 @@ use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
-const COMPOSER_FIELD: &str = "dyna.rooms.composer";
+const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 const FEED_TAIL: u64 = 50;
 const FEED_TEXT_CHARS: usize = 300;
 
@@ -41,7 +41,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         children.push(section("Feed", feed_tail(&entries, &sessions)));
     }
     children.push(UiNode::Composer {
-        field_id: COMPOSER_FIELD.to_owned(),
+        field_id: format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
         placeholder: format!("Message {}", active.name),
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
