@@ -77,13 +77,8 @@ impl PluginInstance for DynaSharedFsNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
-            if !config.body.is_empty() {
-                let parsed: SharedFsConfig = config.parse_json()?;
-                let host = ContextHost { ctx: ctx.clone() };
-                store::put_cas(&host, NAMESPACE, CONFIG_KEY, &parsed)
-                    .await
-                    .map_err(kernel_error)?;
-            }
+            let host = ContextHost { ctx: ctx.clone() };
+            apply_mount_config(&host, &config).await?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             Ok(())
         })
@@ -116,6 +111,38 @@ impl PluginInstance for DynaSharedFsNativePlugin {
             Payload::json(&output)
         })
     }
+}
+
+pub(crate) async fn apply_mount_config<H: Host>(
+    host: &H,
+    config: &Payload,
+) -> Result<(), KernelError> {
+    if config.body.is_empty() {
+        return Ok(());
+    }
+    let value: Value = config.parse_json()?;
+    let Value::Object(map) = &value else {
+        if value.is_null() {
+            return Ok(());
+        }
+        return Err(KernelError::plugin(
+            "invalid_config",
+            "dyna.sharedfs mount config must be a JSON object or null",
+        ));
+    };
+    if map.is_empty() {
+        return Ok(());
+    }
+    let parsed: SharedFsConfig = serde_json::from_value(value).map_err(|err| {
+        KernelError::plugin(
+            "invalid_config",
+            format!("invalid dyna.sharedfs config: {err}"),
+        )
+    })?;
+    api::validate_config(&parsed).map_err(kernel_error)?;
+    store::put_cas(host, NAMESPACE, CONFIG_KEY, &parsed)
+        .await
+        .map_err(kernel_error)
 }
 
 fn request_json(payload: &Payload) -> Result<Value, KernelError> {

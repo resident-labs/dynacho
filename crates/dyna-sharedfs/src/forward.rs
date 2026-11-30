@@ -8,6 +8,10 @@ use crate::scripts::shell_quote;
 
 const LOCAL_TIMEOUT_MS: u64 = 15_000;
 const REMOTE_TIMEOUT_MS: u64 = 10_000;
+pub(crate) const PREPARE_SOCKET_SCRIPT: &str =
+    "mkdir -p -- \"$(dirname -- \"$1\")\" && rm -f -- \"$1\"";
+pub(crate) const WAIT_SOCKET_SCRIPT: &str =
+    "for _ in {1..50}; do [ -S \"$1\" ] && exit 0; sleep 0.1; done; exit 1";
 
 pub(crate) struct ForwardSpec<'a> {
     pub host_id: &'a str,
@@ -40,7 +44,7 @@ pub(crate) fn restart_command(spec: &ForwardSpec<'_>) -> String {
          -p Restart=always -p RestartSec=2 -- \
          ssh -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
          -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
-         -o StreamLocalBindUnlink=yes -R {} {}",
+         -o StreamLocalBindUnlink=yes -R {} -- {}",
         shell_quote(&forward_arg),
         shell_quote(spec.ssh_target),
     )
@@ -75,23 +79,57 @@ pub(crate) async fn remote_socket_exists<H: Host>(
     Ok(res.exit_code == 0)
 }
 
+pub(crate) async fn wait_remote_socket<H: Host>(
+    host: &H,
+    host_id: &str,
+    remote_socket: &str,
+) -> Result<bool, HostError> {
+    let req = HostExecReq {
+        host_id: host_id.to_owned(),
+        argv: vec![
+            "bash".to_owned(),
+            "-c".to_owned(),
+            WAIT_SOCKET_SCRIPT.to_owned(),
+            "_".to_owned(),
+            remote_socket.to_owned(),
+        ],
+        stdin: None,
+        timeout_ms: Some(REMOTE_TIMEOUT_MS),
+        stream_session_id: None,
+    };
+    let res: HostExecRes = call_json(host, services::COMPUTE_HOSTS, "exec", &req).await?;
+    Ok(res.exit_code == 0)
+}
+
 pub(crate) async fn restart<H: Host>(
     host: &H,
     spec: &ForwardSpec<'_>,
 ) -> Result<(), HostError> {
-    let cleanup = HostExecReq {
+    let prepare = HostExecReq {
         host_id: spec.host_id.to_owned(),
         argv: vec![
-            "rm".to_owned(),
-            "-f".to_owned(),
-            "--".to_owned(),
+            "bash".to_owned(),
+            "-c".to_owned(),
+            PREPARE_SOCKET_SCRIPT.to_owned(),
+            "_".to_owned(),
             spec.remote_socket.to_owned(),
         ],
         stdin: None,
         timeout_ms: Some(REMOTE_TIMEOUT_MS),
         stream_session_id: None,
     };
-    let _ = call_json::<_, _, HostExecRes>(host, services::COMPUTE_HOSTS, "exec", &cleanup).await;
+    let prep_res: HostExecRes =
+        call_json(host, services::COMPUTE_HOSTS, "exec", &prepare).await?;
+    if prep_res.exit_code != 0 {
+        return Err(HostError::new(
+            "forward_prepare_failed",
+            format!(
+                "failed to prepare remote socket dir for {}: {}",
+                spec.host_id,
+                prep_res.stderr.trim()
+            ),
+        ));
+    }
 
     let req = ShellRunReq {
         cwd: "/tmp".to_owned(),
@@ -124,7 +162,7 @@ pub(crate) async fn ensure<H: Host>(
         return Ok(false);
     }
     restart(host, spec).await?;
-    if !remote_socket_exists(host, spec.host_id, spec.remote_socket).await? {
+    if !wait_remote_socket(host, spec.host_id, spec.remote_socket).await? {
         return Err(HostError::new(
             "forward_socket_missing",
             format!(

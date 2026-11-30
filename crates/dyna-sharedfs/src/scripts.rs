@@ -8,6 +8,7 @@ pub(crate) const SHARE_NEEDS: &str = concat!(
 );
 
 pub(crate) const PODMAN_SEES_SCRIPT: &str = concat!(
+    "command -v podman >/dev/null || exit 0\n",
     "sees() {\n",
     "  want=$(mountpoint -d -- \"$1\" 2>/dev/null) && [ -n \"$want\" ] && [ \"$(podman unshare mountpoint -d -- \"$1\" 2>/dev/null)\" = \"$want\" ]\n",
     "}\n",

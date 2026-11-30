@@ -9,17 +9,19 @@ use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvEntry, KvGetReq, KvListReq, KvListRes,
 };
-use nacho_kernel::PluginInstance;
+use nacho_kernel::{Payload, PluginInstance};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::forward;
+use crate::forward::{self, ForwardSpec, PREPARE_SOCKET_SCRIPT, WAIT_SOCKET_SCRIPT};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{CONTAINER_SHARED_PATH, ID, SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT};
-use crate::native::DynaSharedFsNativePlugin;
+use crate::native::{DynaSharedFsNativePlugin, apply_mount_config};
 use crate::scripts::{MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, SHARE_NEEDS, share_script, share_server_script};
-use crate::types::{AssignRes, HeartbeatHostRes, PathForRes, PodmanMountState, StatusRes};
+use crate::types::{
+    AssignRes, HeartbeatHostRes, PathForRes, PodmanMountState, SharedFsConfig, StatusRes,
+};
 
 #[derive(Default)]
 struct FakeHost {
@@ -156,21 +158,8 @@ impl FakeHost {
         let req: HostExecReq = decode(input);
         self.remote_calls.lock().unwrap().push(req.clone());
         if req.argv.first().map(String::as_str) == Some("test") {
-            let present = self
-                .remote_socket_present
-                .lock()
-                .unwrap()
-                .get(&req.host_id)
-                .copied()
-                .unwrap_or(false);
+            let present = self.flag(&self.remote_socket_present, &req.host_id);
             return remote_exit(if present { 0 } else { 1 }, "");
-        }
-        if req.argv.first().map(String::as_str) == Some("rm") {
-            self.remote_socket_present
-                .lock()
-                .unwrap()
-                .insert(req.host_id.clone(), false);
-            return remote_exit(0, "");
         }
         self.handle_remote_bash(&req)
     }
@@ -178,6 +167,17 @@ impl FakeHost {
     fn handle_remote_bash(&self, req: &HostExecReq) -> Result<Value, HostError> {
         let tag = req.argv.get(3).map(String::as_str).unwrap_or_default();
         let script = req.argv.get(2).map(String::as_str).unwrap_or_default();
+        if script == PREPARE_SOCKET_SCRIPT {
+            self.remote_socket_present
+                .lock()
+                .unwrap()
+                .insert(req.host_id.clone(), false);
+            return remote_exit(0, "");
+        }
+        if script == WAIT_SOCKET_SCRIPT {
+            let present = self.flag(&self.remote_socket_present, &req.host_id);
+            return remote_exit(if present { 0 } else { 1 }, "");
+        }
         if tag == "dynacho-sharefs-check" {
             return self.handle_remote_check(&req.host_id);
         }
@@ -520,6 +520,7 @@ fn scripts_contain_expected_guards_and_units() {
     assert!(SHARE_NEEDS.contains("/dev/fuse"));
     assert!(SHARE_NEEDS.contains("exit 2"));
     assert!(SHARE_NEEDS.contains("user_allow_other"));
+    assert!(PODMAN_SEES_SCRIPT.starts_with("command -v podman >/dev/null || exit 0"));
     assert!(PODMAN_SEES_SCRIPT.contains("podman-namespace.lock"));
     assert!(PODMAN_SEES_SCRIPT.contains("podman system migrate"));
     assert!(MOUNT_FOLDER_SCRIPT.contains("exit 253"));
@@ -531,4 +532,90 @@ fn scripts_contain_expected_guards_and_units() {
         forward::unit_name("arch/box:1"),
         "dynacho-sharefs-fwd-arch-box-1.service"
     );
+}
+
+#[tokio::test]
+async fn mount_config_empty_object_and_null_preserve_stored_config() {
+    let host = FakeHost::default();
+    let configured: SharedFsConfig = decode(
+        api::dispatch(
+            &host,
+            SERVICE,
+            "configure",
+            json!({ "server_socket": "/run/custom-share.sock" }),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(configured.server_socket, "/run/custom-share.sock");
+
+    apply_mount_config(&host, &Payload::json(&json!({})).unwrap())
+        .await
+        .unwrap();
+    apply_mount_config(&host, &Payload::json(&Value::Null).unwrap())
+        .await
+        .unwrap();
+
+    let status: StatusRes = decode(
+        api::dispatch(&host, SERVICE, "status", json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(status.server_socket, "/run/custom-share.sock");
+
+    apply_mount_config(
+        &host,
+        &Payload::json(&json!({ "server_socket": "/run/updated-share.sock" })).unwrap(),
+    )
+    .await
+    .unwrap();
+    let updated: StatusRes = decode(
+        api::dispatch(&host, SERVICE, "status", json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(updated.server_socket, "/run/updated-share.sock");
+}
+
+#[tokio::test]
+async fn configure_rejects_empty_paths_and_colons_in_sockets() {
+    let host = FakeHost::default();
+    for bad in [
+        json!({ "server_socket": "" }),
+        json!({ "remote_socket": "   " }),
+        json!({ "server_socket": "/tmp/a:b.sock" }),
+        json!({ "remote_socket": "/tmp/c:d.sock" }),
+        json!({ "server_root": "" }),
+    ] {
+        let err = api::dispatch(&host, SERVICE, "configure", bad)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_argument");
+    }
+}
+
+#[tokio::test]
+async fn forward_ensure_prepares_parent_dir_separates_target_and_polls_socket() {
+    let host = FakeHost::with_remote("arch", "-oProxyCommand=bad");
+    let spec = ForwardSpec {
+        host_id: "arch",
+        ssh_target: "-oProxyCommand=bad",
+        local_socket: "/tmp/local.sock",
+        remote_socket: "/tmp/cold-dir/server.sock",
+    };
+    let restarted = forward::ensure(&host, &spec).await.unwrap();
+    assert!(restarted);
+
+    let local = host.local_calls.lock().unwrap();
+    assert!(local.iter().any(|c| {
+        c.command
+            .contains("-R '/tmp/cold-dir/server.sock:/tmp/local.sock' -- '-oProxyCommand=bad'")
+    }));
+
+    let remote = host.remote_calls.lock().unwrap();
+    assert_eq!(remote.len(), 2);
+    assert_eq!(remote[0].argv[2], PREPARE_SOCKET_SCRIPT);
+    assert_eq!(remote[0].argv[4], "/tmp/cold-dir/server.sock");
+    assert_eq!(remote[1].argv[2], WAIT_SOCKET_SCRIPT);
+    assert_eq!(remote[1].argv[4], "/tmp/cold-dir/server.sock");
 }

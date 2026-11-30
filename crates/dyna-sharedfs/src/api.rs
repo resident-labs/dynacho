@@ -49,8 +49,31 @@ pub(crate) async fn dispatch<H: Host>(
 }
 
 async fn configure<H: Host>(host: &H, cfg: SharedFsConfig) -> Result<Value, HostError> {
+    validate_config(&cfg)?;
     store::put_cas(host, NAMESPACE, CONFIG_KEY, &cfg).await?;
     encode(&cfg)
+}
+
+pub(crate) fn validate_config(cfg: &SharedFsConfig) -> Result<(), HostError> {
+    validate_non_empty("local_binary", &cfg.local_binary)?;
+    validate_non_empty("remote_binary", &cfg.remote_binary)?;
+    validate_non_empty("server_root", &cfg.server_root)?;
+    validate_socket_path("server_socket", &cfg.server_socket)?;
+    validate_non_empty("remote_mount_dir", &cfg.remote_mount_dir)?;
+    validate_non_empty("remote_cache_dir", &cfg.remote_cache_dir)?;
+    validate_socket_path("remote_socket", &cfg.remote_socket)?;
+    Ok(())
+}
+
+fn validate_socket_path(field: &str, value: &str) -> Result<(), HostError> {
+    validate_non_empty(field, value)?;
+    if value.contains(':') {
+        return Err(HostError::new(
+            "invalid_argument",
+            format!("{field} must not contain ':'"),
+        ));
+    }
+    Ok(())
 }
 
 async fn assign<H: Host>(host: &H, req: AssignReq) -> Result<Value, HostError> {
