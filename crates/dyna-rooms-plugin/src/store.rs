@@ -130,7 +130,6 @@ pub(crate) async fn append_post<H: Host + ?Sized>(
     let req = LogAppendReq {
         stream: feed_stream(room_id),
         data: encode(entry)?,
-        expected_seq: None,
     };
     let res: LogAppendRes = call_json(host, services::STORAGE, "log_append", &req).await?;
     Ok(res.seq)

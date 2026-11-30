@@ -116,7 +116,7 @@ impl MockHost {
     fn kv_get(&self, req: KvGetReq) -> Result<Value, HostError> {
         let guard = self.kv.lock().unwrap();
         let value = guard.get(&(req.namespace, req.key)).cloned();
-        encode(&KvGetRes { value, version: 0 })
+        encode(&KvGetRes { value })
     }
 
     fn kv_list(&self, req: KvListReq) -> Result<Value, HostError> {

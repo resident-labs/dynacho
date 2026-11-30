@@ -61,7 +61,7 @@ impl FakeHost {
             .unwrap()
             .get(&(req.namespace, req.key))
             .cloned();
-        encode(&KvGetRes { value, version: 0 })
+        encode(&KvGetRes { value })
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {

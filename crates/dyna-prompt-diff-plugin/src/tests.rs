@@ -56,13 +56,13 @@ impl FakeHost {
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
-        let (value, version) = self
+        let value = self
             .kv
             .lock()
             .unwrap()
             .get(&(req.namespace, req.key))
-            .map_or((None, 0), |(v, ver)| (Some(v.clone()), *ver));
-        encode(&KvGetRes { value, version })
+            .map(|(v, _)| v.clone());
+        encode(&KvGetRes { value })
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {

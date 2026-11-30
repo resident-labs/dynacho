@@ -68,7 +68,7 @@ impl MockHost {
             "kv_get" => {
                 let req: KvGetReq = serde_json::from_value(input).unwrap();
                 let value = st.kv.get(&(req.namespace, req.key)).cloned();
-                Ok(serde_json::to_value(KvGetRes { value, version: 0 }).unwrap())
+                Ok(serde_json::to_value(KvGetRes { value }).unwrap())
             }
             "kv_put" => {
                 let req: KvPutReq = serde_json::from_value(input).unwrap();
