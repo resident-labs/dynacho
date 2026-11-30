@@ -28,8 +28,7 @@ async fn page(state: &RoomsState, host: &FakeHost) -> String {
 }
 
 fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.to_owned());
-    *host.ui_session.lock().unwrap_or_else(|e| e.into_inner()) = session_id.map(str::to_owned);
+    host.set_selection(Some(room_id), session_id);
 }
 
 #[tokio::test]

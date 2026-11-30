@@ -14,7 +14,7 @@ async fn post_text(state: &RoomsState, host: &FakeHost, payload: Value) -> UiAct
 }
 
 fn select(host: &FakeHost, room_id: &str) {
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.to_owned());
+    host.set_selection(Some(room_id), None);
 }
 
 #[tokio::test]
@@ -103,9 +103,6 @@ async fn the_composer_sits_below_the_scroll_area() {
     let surface: UiSurface = decode(value).unwrap();
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
-    };
-    let UiNode::Box { children, .. } = &children[0] else {
-        panic!("first child is not the main column");
     };
     let UiNode::Scroll {
         id,

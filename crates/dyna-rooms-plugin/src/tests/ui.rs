@@ -30,7 +30,7 @@ async fn render_ui_renders_header_controls_and_emits_ui_updated() {
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let _child = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     let _ = owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": true }))
         .await
         .unwrap();

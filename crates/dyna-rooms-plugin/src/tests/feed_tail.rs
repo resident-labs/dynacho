@@ -15,9 +15,6 @@ async fn feed_rows(state: &RoomsState, host: &FakeHost) -> Vec<UiNode> {
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
     };
-    let UiNode::Box { children, .. } = &children[0] else {
-        panic!("first child is not the main column");
-    };
     let UiNode::Scroll {
         mode,
         children: rows,
@@ -56,7 +53,7 @@ async fn the_feed_scroll_holds_one_row_per_entry_and_no_sessions_tree() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     let before = store::read_feed(&host, room_id, 0, None)
         .await
         .unwrap()
@@ -75,7 +72,7 @@ async fn the_feed_window_moves_in_steps_and_a_post_only_appends() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some(room_id.clone());
+    host.set_selection(Some(room_id.as_str()), None);
     for n in 0..120 {
         notice(&state, &host, room_id, &format!("post-{n:03}")).await;
     }

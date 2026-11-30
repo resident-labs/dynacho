@@ -1,19 +1,22 @@
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, UiActionTarget, UiNode,
-    UiSurface, WindowRegion,
+    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, BorderSide, ButtonVariant, Justify,
+    NodeStyle, SurfaceBg, UiActionTarget, UiNode, UiSurface, WindowRegion,
 };
 use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
+use crate::models::UiSelection;
 use crate::rooms::{self, RoomView};
 use crate::shell::{
-    self, RAIL_PROVIDER_ID, SHELL_ID, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION, VIEW_SETTINGS,
+    self, RAIL_PROVIDER_ID, SHELL_ID, SLOT_SESSIONS, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
+    VIEW_SETTINGS,
 };
-use crate::store;
+use crate::store::{self, StudioView};
 
 const RAIL_WIDTH: u16 = 56;
+const SESSIONS_WIDTH: u16 = 252;
 
 enum Face {
     Icon(&'static str),
@@ -24,20 +27,54 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let rooms = rooms::list_rooms(host).await?;
     let selection = api::resolve_selection(host).await?;
     let studio = store::studio_view(host).await?;
-    if !studio.sidebar_open {
-        let hidden = UiNode::Box {
-            style: NodeStyle::default(),
-            children: Vec::new(),
-        };
-        return Ok(shell::surface(RAIL_PROVIDER_ID, hidden));
+    let room_view = studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION;
+    let mut children = vec![rail(&rooms, &selection, &studio)];
+    if studio.sidebar_open && room_view {
+        let nodes = shell::slot_nodes(host, SLOT_SESSIONS).await;
+        if !nodes.is_empty() {
+            children.push(sessions_panel(nodes));
+        }
     }
+    let root = UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Horizontal,
+            full_height: true,
+            ..NodeStyle::default()
+        },
+        children,
+    };
+    Ok(shell::surface(RAIL_PROVIDER_ID, root))
+}
+
+fn sessions_panel(children: Vec<UiNode>) -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            width: Some(SESSIONS_WIDTH),
+            full_height: true,
+            bg: Some(SurfaceBg::Panel),
+            border: Some(BorderSide::Right),
+            animation: Some(AnimationSpec {
+                kind: AnimationKind::SlideRight,
+                duration_ms: 160,
+                easing: AnimationEasing::EaseOut,
+                repeat: false,
+                live: false,
+            }),
+            ..NodeStyle::default()
+        },
+        children,
+    }
+}
+
+fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiNode {
     let home_variant = if studio.active_view == VIEW_HOME {
         ButtonVariant::Primary
     } else {
         ButtonVariant::Icon
     };
     let mut children = vec![
-        window_bar(),
+        window_bar(studio.sidebar_open),
         button(
             "dyna.ui.rail.home".to_owned(),
             "Home",
@@ -64,20 +101,38 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             payload: json!({ "view": VIEW_SETTINGS }),
         },
     ));
-    let root = panel(children);
-    Ok(shell::surface(RAIL_PROVIDER_ID, root))
+    panel(children)
 }
 
-fn window_bar() -> UiNode {
+fn window_bar(sidebar_open: bool) -> UiNode {
+    let tooltip = if sidebar_open {
+        "Hide sessions"
+    } else {
+        "Show sessions"
+    };
+    let toggle = button(
+        "dyna.ui.rail.toggle".to_owned(),
+        tooltip,
+        Face::Icon("panel-left"),
+        ButtonVariant::Icon,
+        UiActionTarget {
+            service: UI_SHELL.to_owned(),
+            plugin_id: SHELL_ID.to_owned(),
+            action_id: "toggle_sidebar".to_owned(),
+            payload: Value::Null,
+        },
+    );
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
             width: Some(RAIL_WIDTH),
             height: Some(46),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
             window_region: WindowRegion::Drag,
             ..NodeStyle::default()
         },
-        children: Vec::new(),
+        children: vec![toggle],
     }
 }
 

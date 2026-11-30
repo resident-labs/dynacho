@@ -46,8 +46,6 @@ struct FakeHost {
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
-    ui_room: Mutex<Option<String>>,
-    ui_session: Mutex<Option<String>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -101,10 +99,6 @@ impl FakeHost {
             }
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
-            ("service.dyna_ui", "get_selection") => Ok(json!({
-                "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone(),
-                "active_session_id": self.ui_session.lock().unwrap_or_else(|e| e.into_inner()).clone()
-            })),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::LOOP, "steer") => {
@@ -155,6 +149,13 @@ impl FakeHost {
             .cloned()
             .unwrap_or_default();
         Ok(json!({ "holds": holds }))
+    }
+
+    fn set_selection(&self, room_id: Option<&str>, session_id: Option<&str>) {
+        self.kv.lock().unwrap_or_else(|e| e.into_inner()).insert(
+            ("dyna_ui_state".to_owned(), "selection".to_owned()),
+            json!({ "active_room_id": room_id, "active_session_id": session_id }),
+        );
     }
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
@@ -1140,5 +1141,5 @@ mod ui;
 mod ui_view;
 mod room_composer;
 mod feed_tail;
-mod room_panel;
+mod sessions_sidebar;
 mod session_page;
