@@ -148,7 +148,6 @@ fn rail_children(surface: &UiSurface) -> &[UiNode] {
 fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
     rail_children(surface)
         .iter()
-        .iter()
         .find_map(|node| match node {
             UiNode::ActionButton { id, variant, .. } if id == button_id => Some(*variant),
             _ => None,
