@@ -1,8 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod api;
-mod bridge;
 mod host;
+mod link;
 mod manifest;
 mod models;
 mod native;
