@@ -91,12 +91,7 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
     else {
         return Vec::new();
     };
-    let mut listed = Vec::new();
-    for compute_host in hosts_res.hosts {
-        if let Ok(containers) = podman::list_owned_boxes(host, &compute_host.id, &owner_id).await {
-            listed.push((compute_host.id, containers));
-        }
-    }
+    let listed = list_containers(host, hosts_res, &owner_id).await;
     let Ok(records) = store::list::<_, BoxRecord>(host, NAMESPACE, BOX_KEY_PREFIX).await else {
         return Vec::new();
     };
@@ -135,6 +130,20 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H) -> Vec<(String, String)> {
         }
     }
     removed
+}
+
+async fn list_containers<H: Host>(
+    host: &H,
+    hosts: ListComputeHostsRes,
+    owner_id: &str,
+) -> Vec<(String, Vec<podman::LabelledBox>)> {
+    let mut listed = Vec::new();
+    for compute_host in hosts.hosts {
+        if let Ok(containers) = podman::list_owned_boxes(host, &compute_host.id, owner_id).await {
+            listed.push((compute_host.id, containers));
+        }
+    }
+    listed
 }
 
 fn known_boxes(records: &[(String, BoxRecord)]) -> (BTreeSet<String>, BTreeSet<(String, String)>) {
