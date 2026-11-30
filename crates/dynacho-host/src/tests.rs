@@ -37,7 +37,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.context",
     "dyna.prompt-diff",
     "dyna.owner",
-    "dyna.ui",
 ];
 
 const EXPECTED_NACHO_PLUGINS: &[&str] = &[
@@ -512,4 +511,56 @@ api_key_env = "E2E_PROVIDER_KEY"
         Some("https://example.invalid/v1")
     );
     assert_eq!(mount_cfg.api_key.as_deref(), Some("sk-from-env"));
+}
+
+#[test]
+fn plugins_dir_defaults_under_the_data_dir_and_can_be_set() {
+    let args = ServeArgs {
+        data_dir: Some("/var/lib/dynacho".into()),
+        ..ServeArgs::default()
+    };
+    let default = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
+    assert_eq!(default.plugins_dir, std::path::PathBuf::from("/var/lib/dynacho/plugins"));
+
+    let file = HostFileConfig::from_toml_str("[host]\nplugins_dir = \"/srv/wasm\"\n").unwrap();
+    let set = ResolvedConfig::resolve(&args, file, None).unwrap();
+    assert_eq!(set.plugins_dir, std::path::PathBuf::from("/srv/wasm"));
+}
+
+#[tokio::test]
+async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
+    let dir = std::env::temp_dir().join(format!("dynacho-empty-plugins-{}", std::process::id()));
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
+        .await
+        .unwrap();
+    let ids: Vec<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
+    assert!(!ids.iter().any(|id| id == "dyna.ui"));
+    host.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dyna-ui wasm build in DYNA_UI_WASM"]
+async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
+    let wasm = std::env::var("DYNA_UI_WASM").expect("DYNA_UI_WASM");
+    let dir = std::env::temp_dir().join(format!("dynacho-wasm-plugins-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&wasm, dir.join("dyna_ui_plugin.wasm")).unwrap();
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
+        .await
+        .unwrap();
+    let active: Vec<String> = host
+        .kernel
+        .status()
+        .plugins
+        .into_iter()
+        .filter(|p| p.state == PluginState::Active)
+        .map(|p| p.id)
+        .collect();
+    assert!(active.iter().any(|id| id == "dyna.ui"), "{active:?}");
+    host.shutdown().await;
+    std::fs::remove_dir_all(&dir).ok();
 }

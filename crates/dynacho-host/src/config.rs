@@ -54,6 +54,8 @@ pub struct HostSection {
     pub bind: Option<String>,
     #[serde(default)]
     pub data_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub plugins_dir: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -198,6 +200,7 @@ pub struct ResolvedConfig {
     pub data_dir: PathBuf,
     pub nacho_db_path: PathBuf,
     pub model_pool_db_path: PathBuf,
+    pub plugins_dir: PathBuf,
     pub token: Option<String>,
     pub safe_mode: bool,
     pub plugins: PluginsConfig,
@@ -315,6 +318,11 @@ impl ResolvedConfig {
             .or(file.host.data_dir)
             .unwrap_or_else(default_data_dir);
         let nacho_db_path = data_dir.join("nacho.sqlite");
+        let plugins_dir = file
+            .host
+            .plugins_dir
+            .clone()
+            .unwrap_or_else(|| data_dir.join("plugins"));
         let model_pool_db_path = file
             .plugins
             .model_pool
@@ -326,6 +334,7 @@ impl ResolvedConfig {
             data_dir,
             nacho_db_path,
             model_pool_db_path,
+            plugins_dir,
             token,
             safe_mode: args.safe_mode,
             plugins: file.plugins,

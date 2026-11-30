@@ -4,6 +4,7 @@ pub mod boot;
 pub mod config;
 pub mod http;
 pub mod owner_bridge;
+mod wasm_plugins;
 
 #[cfg(test)]
 mod tests;
