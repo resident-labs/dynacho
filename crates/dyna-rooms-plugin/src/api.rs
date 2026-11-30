@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
-use dyna_room::types::{Principal, SessionState, Surface};
+use dyna_room::types::{Principal, SessionState};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
-    self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
+    self, CloseSessionReq, MoveSessionReq, StartSessionReq,
 };
 use crate::pre_model;
 use crate::store;
@@ -58,16 +58,6 @@ struct SessionIdReq {
 #[derive(Serialize)]
 struct SessionRoomRes {
     room_id: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct OwnerPostReq {
-    room_id: String,
-    text: String,
-    #[serde(default)]
-    mentions: Vec<String>,
-    #[serde(default)]
-    reply_to: String,
 }
 
 pub(crate) struct CallMeta<'a> {
@@ -125,21 +115,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
-        "owner_post" => {
-            let req: OwnerPostReq = decode(input)?;
-            let post_input = PostInput {
-                room_id: req.room_id,
-                from: Principal::Owner,
-                surface: Surface::Feed,
-                req: PostReq {
-                    text: req.text,
-                    mentions: req.mentions,
-                    reply_to: req.reply_to,
-                    end_turn: false,
-                },
-            };
-            encode(&ops::post_message(state, host, post_input).await?)
-        }
+        "owner_post" => encode(&ops::owner_post(state, host, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
             encode(&ops::start_session(state, host, Principal::Owner, req).await?)

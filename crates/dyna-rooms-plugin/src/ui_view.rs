@@ -2,6 +2,7 @@ use dyna_room::types::Principal;
 use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
 
 use crate::host::{Host, HostError};
+use crate::manifest::{ID, SERVICE};
 use crate::models::FeedEntry;
 use crate::ops::{self, SessionSummary};
 use crate::store::{self, NS_INDEX};
@@ -9,6 +10,7 @@ use crate::ui;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
+const COMPOSER_FIELD: &str = "dyna.rooms.composer";
 const FEED_TAIL: u64 = 50;
 const FEED_TEXT_CHARS: usize = 300;
 
@@ -38,6 +40,17 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         entries = entries.split_off(entries.len().saturating_sub(FEED_TAIL as usize));
         children.push(section("Feed", feed_tail(&entries, &sessions)));
     }
+    children.push(UiNode::Composer {
+        field_id: COMPOSER_FIELD.to_owned(),
+        placeholder: format!("Message {}", active.name),
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "rooms.post_text".to_owned(),
+        supports_attachments: false,
+        attachment_hint: None,
+        bottom_left: Vec::new(),
+        bottom_right: Vec::new(),
+    });
     let style = NodeStyle {
         axis: Axis::Vertical,
         gap: Some(16),
