@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use nacho_contracts::agent::{SystemPromptPayload, SystemPromptSection};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
@@ -21,7 +21,7 @@ struct FakeHost {
     sections: Mutex<Vec<SystemPromptSection>>,
     emits: AtomicUsize,
     probes: AtomicUsize,
-    reject_batches: AtomicBool,
+    reject_writes: AtomicBool,
 }
 
 impl FakeHost {
@@ -45,7 +45,7 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
+            (services::STORAGE, "kv_put") => self.kv_put(input),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),
@@ -64,44 +64,16 @@ impl FakeHost {
         encode(&KvGetRes { value, version })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut guard = self.kv.lock().unwrap();
-        let mut versions = Vec::new();
-        for op in req.ops {
-            let KvBatchOp::Put {
-                namespace,
-                key,
-                value,
-                expected_version,
-            } = op
-            else {
-                continue;
-            };
-            let cur = guard
-                .get(&(namespace.clone(), key.clone()))
-                .map_or(0, |(_, v)| *v);
-            let expected = expected_version.unwrap_or(cur);
-            if expected != cur || self.reject_batches.load(Ordering::SeqCst) {
-                return encode(&KvBatchRes {
-                    applied: false,
-                    versions: Vec::new(),
-                    conflicts: vec![KvConflict {
-                        namespace,
-                        key,
-                        expected_version: expected,
-                        actual_version: cur,
-                    }],
-                });
-            }
-            guard.insert((namespace, key), (value, cur + 1));
-            versions.push(cur + 1);
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        if self.reject_writes.load(Ordering::SeqCst) {
+            return Err(HostError::new("storage_failed", "write rejected"));
         }
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+        let mut guard = self.kv.lock().unwrap();
+        let key = (req.namespace, req.key);
+        let writes = guard.get(&key).map_or(0, |(_, writes)| *writes);
+        guard.insert(key, (req.value, writes + 1));
+        Ok(Value::Null)
     }
 }
 
@@ -359,12 +331,12 @@ fn a_rejected_write_appends_nothing_and_keeps_the_baseline() {
     host.set_sections(&[("dyna.context", "branch: main")]);
     emit_prompt(&host);
     host.set_sections(&[("dyna.context", "branch: dev")]);
-    host.reject_batches.store(true, Ordering::SeqCst);
+    host.reject_writes.store(true, Ordering::SeqCst);
 
     assert!(appended(&pre_model(&host, Some("before_step"))).is_empty());
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
 
-    host.reject_batches.store(false, Ordering::SeqCst);
+    host.reject_writes.store(false, Ordering::SeqCst);
     assert_eq!(appended(&pre_model(&host, Some("before_step"))).len(), 1);
 }
 

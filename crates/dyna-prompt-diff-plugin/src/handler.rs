@@ -7,8 +7,6 @@ use crate::manifest::{ID, TOPIC_SYSTEM_PROMPT};
 use crate::models::PreModelPayload;
 use crate::store;
 
-const MAX_UPDATE_ATTEMPTS: usize = 4;
-
 pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     host: &H,
     input: Value,
@@ -17,7 +15,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     let is_probe = payload.sections.iter().any(|s| s.plugin_id == ID);
     if !is_probe {
         let text = join_sections(&payload.sections);
-        let _ = store::overwrite_baseline(host, &payload.session_id, &text).await;
+        let _ = store::save_baseline(host, &payload.session_id, &text).await;
     }
     encode(&payload)
 }
@@ -38,23 +36,16 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
 }
 
 async fn next_update<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
-    for _ in 0..MAX_UPDATE_ATTEMPTS {
-        let current = assemble(host, session_id).await.ok()?;
-        let (stored, version) = store::load_baseline(host, session_id).await.ok()?;
-        let update = stored
-            .as_deref()
-            .and_then(|old| diff::format_update(old, &current));
-        if stored.is_some() && update.is_none() {
-            return None;
-        }
-        if store::put_baseline(host, session_id, &current, version)
-            .await
-            .ok()?
-        {
-            return update;
-        }
+    let current = assemble(host, session_id).await.ok()?;
+    let stored = store::load_baseline(host, session_id).await.ok()?;
+    let update = stored
+        .as_deref()
+        .and_then(|old| diff::format_update(old, &current));
+    if stored.is_some() && update.is_none() {
+        return None;
     }
-    None
+    store::save_baseline(host, session_id, &current).await.ok()?;
+    update
 }
 
 async fn assemble<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<String, HostError> {

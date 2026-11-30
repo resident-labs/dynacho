@@ -31,7 +31,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     match method {
         "status" => {
             let req: StatusReq = decode(input)?;
-            let (text, _) = store::load_baseline(host, &req.session_id).await?;
+            let text = store::load_baseline(host, &req.session_id).await?;
             encode(&StatusRes {
                 tracked: text.is_some(),
                 baseline_bytes: text.map_or(0, |t| t.len()),
