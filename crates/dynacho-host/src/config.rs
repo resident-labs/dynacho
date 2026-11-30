@@ -110,12 +110,16 @@ impl RoomsModelConfig {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct RoomsMountPayload {
     pub model_config: Option<ModelConfig>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RoomsHostConfig {
     #[serde(default)]
     pub model_config: Option<RoomsModelConfig>,
+    #[serde(default)]
+    pub remote_runtime: Option<String>,
 }
 
 impl RoomsHostConfig {
@@ -125,6 +129,7 @@ impl RoomsHostConfig {
                 .model_config
                 .as_ref()
                 .map(RoomsModelConfig::to_model_config),
+            remote_runtime: self.remote_runtime.clone(),
         }
     }
 }

@@ -88,6 +88,10 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
             dispatch_satellite(host, meta.caller, meta.method, input).await
         }
+        "customize_box" => {
+            check_caller(meta.caller, "customize_box")?;
+            encode(&ops::customize_box(host, decode(input)?).await?)
+        }
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -200,6 +204,7 @@ pub fn caller_policy() -> CallerPolicy {
             ],
         )
         .allow("execute_approved", &["dyna.ops"])
+        .allow("customize_box", &["dyna.runtime-podman", ID])
         .allow("invoke_tool", &["nacho.tools.core", "nacho.durable-loop"])
         .allow_methods(
             &["get_room", "list_rooms", "list_sessions", "get_session_room"],

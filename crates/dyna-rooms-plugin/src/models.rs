@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct RoomsConfig {
     #[serde(default)]
     pub model_config: Option<ModelConfig>,
+    #[serde(default)]
+    pub remote_runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

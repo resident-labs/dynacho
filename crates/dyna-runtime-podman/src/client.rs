@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
+use crate::customizer::BoxPluginSpec;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::WORKSPACE_PATH;
 
@@ -228,6 +229,45 @@ pub(crate) async fn remote_git_diff<H: Host>(
         path,
     };
     post_json(host, token, &url, &req).await.unwrap_or_default()
+}
+
+pub(crate) async fn apply_box_plugins<H: Host>(
+    host: &H,
+    local_port: u16,
+    box_token: &str,
+    session_id: &str,
+    plugins: &[BoxPluginSpec],
+) -> Result<(), HostError> {
+    for plugin in plugins {
+        if plugin.wasm_path.trim().is_empty() {
+            continue;
+        }
+        let load_url = box_endpoint(
+            local_port,
+            session_id,
+            "service/service.kernel_control/load_plugin_file",
+        );
+        let _: Value = post_json(
+            host,
+            box_token,
+            &load_url,
+            &serde_json::json!({ "path": plugin.wasm_path }),
+        )
+        .await?;
+        if let (Some(service), Some(method)) = (
+            plugin.configure_service.as_deref(),
+            plugin.configure_method.as_deref(),
+        ) {
+            let cfg_url = box_endpoint(
+                local_port,
+                session_id,
+                &format!("service/{service}/{method}"),
+            );
+            let _: Value =
+                post_json(host, box_token, &cfg_url, &plugin.configure_payload).await?;
+        }
+    }
+    Ok(())
 }
 
 fn http_status_error(url: &str, status: u16, body: &str) -> HostError {

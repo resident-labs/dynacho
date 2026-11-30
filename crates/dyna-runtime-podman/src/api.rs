@@ -13,7 +13,10 @@ use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use std::collections::BTreeMap;
+
 use crate::client;
+use crate::customizer::{self, BoxCustomization};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{
     BOX_KEY_PREFIX, CONFIG_KEY, ID, LOCAL_HOST_ID, NAMESPACE, RUNTIME_ID, SERVICE,
@@ -86,6 +89,8 @@ pub(crate) struct BoxRecord {
     pub proxy_local_port: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_remote_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra_forwards: BTreeMap<String, (u16, u16)>,
     #[serde(default)]
     pub workspace_bound: bool,
 }
@@ -111,6 +116,7 @@ pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
+    caller: Option<&str>,
     service: &str,
     method: &str,
     input: Value,
@@ -121,6 +127,8 @@ pub(crate) async fn dispatch<H: Host>(
     match method {
         "configure" => configure(host, decode(input)?).await,
         "disconnect" => disconnect(host).await,
+        "register_customizer" => customizer::register(host, caller, decode(input)?).await,
+        "unregister_customizer" => customizer::unregister(host, caller, decode(input)?).await,
         "ui_action" => ui_action(host, decode(input)?).await,
         "run_turn" => run_turn(host, decode(input)?).await,
         "resume" => resume(host, decode(input)?).await,
@@ -303,6 +311,7 @@ async fn sleep_compute<H: Host>(
         record.ctl_socket = None;
         record.proxy_local_port = None;
         record.proxy_remote_port = None;
+        record.extra_forwards.clear();
         save_box(host, &record).await?;
     }
     emit_updated(host).await?;
@@ -389,8 +398,7 @@ async fn ensure_box_ready<H: Host>(
     };
     let name = existing
         .as_ref()
-        .map(|rec| rec.container_name.clone())
-        .unwrap_or_else(|| podman::container_name(session_id));
+        .map_or_else(|| podman::container_name(session_id), |rec| rec.container_name.clone());
     let token = match existing.as_ref() {
         Some(rec) => rec.token.clone(),
         None => match podman::generate_token(host).await {
@@ -401,6 +409,8 @@ async fn ensure_box_ready<H: Host>(
             }
         },
     };
+    let customization = customizer::collect(host, session_id, &reservation.host_id).await;
+    let extra_local_forwards = customizer::extract_local_forwards(&customization);
     let params = RunContainerParams {
         host_id: &reservation.host_id,
         session_id,
@@ -411,6 +421,8 @@ async fn ensure_box_ready<H: Host>(
         cpu_milli: config.cpu_milli,
         memory_mb: config.memory_mb,
         pids_limit: config.pids_limit,
+        extra_env: &customization.env,
+        extra_mounts: &customization.mounts,
     };
     let (remote_port, started_by_us) =
         start_and_discover(host, &params, &reservation.reservation_id).await?;
@@ -422,17 +434,17 @@ async fn ensure_box_ready<H: Host>(
         reservation_id: &reservation.reservation_id,
         token: &token,
         remote_port,
-        loopback_port: model_base_url
-            .and_then(tunnel::parse_loopback_url)
-            .map(|(p, _)| p),
+        loopback_port: model_base_url.and_then(tunnel::parse_loopback_url).map(|(p, _)| p),
+        extra_local_forwards: &extra_local_forwards,
     };
-    finalize_wake(host, existing.as_ref(), transport_input, started_by_us).await
+    finalize_wake(host, existing.as_ref(), transport_input, &customization, started_by_us).await
 }
 
 async fn finalize_wake<H: Host>(
     host: &H,
     existing: Option<&BoxRecord>,
     input: TransportInput<'_>,
+    customization: &BoxCustomization,
     started_by_us: bool,
 ) -> Result<BoxRecord, HostError> {
     let host_id = input.host_id.to_owned();
@@ -465,6 +477,21 @@ async fn finalize_wake<H: Host>(
     {
         record.workspace_bound = true;
         let _ = save_box(host, &record).await;
+    }
+    if !customization.plugins.is_empty() {
+        let remote_ports: BTreeMap<String, u16> = record
+            .extra_forwards
+            .iter()
+            .map(|(k, &(_, remote_p))| (k.clone(), remote_p))
+            .collect();
+        let urls = customizer::resolve_forward_urls(
+            customization,
+            &remote_ports,
+            record.ssh_target.is_some(),
+        );
+        let plugins = customizer::substitute_plugins(&customization.plugins, &urls);
+        client::apply_box_plugins(host, record.local_port, &record.token, &session_id, &plugins)
+            .await?;
     }
     Ok(record)
 }
@@ -564,6 +591,7 @@ struct TransportInput<'a> {
     token: &'a str,
     remote_port: u16,
     loopback_port: Option<u16>,
+    extra_local_forwards: &'a BTreeMap<String, u16>,
 }
 
 async fn build_transport<H: Host>(
@@ -579,6 +607,11 @@ async fn build_transport<H: Host>(
 }
 
 fn build_local_record(input: &TransportInput<'_>, workspace_bound: bool) -> BoxRecord {
+    let extra_forwards = input
+        .extra_local_forwards
+        .iter()
+        .map(|(name, &port)| (name.clone(), (port, port)))
+        .collect();
     BoxRecord {
         session_id: input.session_id.to_owned(),
         host_id: input.host_id.to_owned(),
@@ -592,8 +625,19 @@ fn build_local_record(input: &TransportInput<'_>, workspace_bound: bool) -> BoxR
         ctl_socket: None,
         proxy_local_port: input.loopback_port,
         proxy_remote_port: input.loopback_port,
+        extra_forwards,
         workspace_bound,
     }
+}
+
+fn forwards_match(
+    existing: &BTreeMap<String, (u16, u16)>,
+    requested: &BTreeMap<String, u16>,
+) -> bool {
+    existing.len() == requested.len()
+        && requested
+            .iter()
+            .all(|(k, &local_p)| existing.get(k).is_some_and(|&(lp, _)| lp == local_p))
 }
 
 async fn build_ssh_record<H: Host>(
@@ -607,13 +651,18 @@ async fn build_ssh_record<H: Host>(
     let reuse = existing.filter(|rec| {
         rec.remote_port == input.remote_port
             && rec.proxy_local_port == input.loopback_port
+            && forwards_match(&rec.extra_forwards, input.extra_local_forwards)
             && rec.ctl_socket.as_deref() == Some(ctl.as_str())
             && rec.local_port != 0
     });
-    let (local_port, proxy_remote_port) = if let Some(rec) = reuse
+    let ports = if let Some(rec) = reuse
         && tunnel::is_tunnel_alive(host, target, &ctl).await
     {
-        (rec.local_port, rec.proxy_remote_port)
+        tunnel::TunnelPorts {
+            local_port: rec.local_port,
+            proxy_remote_port: rec.proxy_remote_port,
+            extra_remote_ports: rec.extra_forwards.iter().map(|(k, &(_, rp))| (k.clone(), rp)).collect(),
+        }
     } else {
         tunnel::open_tunnel_with_retry(
             host,
@@ -623,10 +672,16 @@ async fn build_ssh_record<H: Host>(
                 session_id: input.session_id,
                 remote_port: input.remote_port,
                 loopback_port: input.loopback_port,
+                extra_local_forwards: input.extra_local_forwards,
             },
         )
         .await?
     };
+    let extra_forwards = input
+        .extra_local_forwards
+        .iter()
+        .filter_map(|(k, &lp)| ports.extra_remote_ports.get(k).map(|&rp| (k.clone(), (lp, rp))))
+        .collect();
     Ok(BoxRecord {
         session_id: input.session_id.to_owned(),
         host_id: input.host_id.to_owned(),
@@ -636,10 +691,11 @@ async fn build_ssh_record<H: Host>(
         reservation_id: input.reservation_id.to_owned(),
         token: input.token.to_owned(),
         remote_port: input.remote_port,
-        local_port,
+        local_port: ports.local_port,
         ctl_socket: Some(ctl),
         proxy_local_port: input.loopback_port,
-        proxy_remote_port,
+        proxy_remote_port: ports.proxy_remote_port,
+        extra_forwards,
         workspace_bound,
     })
 }
