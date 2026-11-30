@@ -77,7 +77,7 @@ async fn try_deliver<H: Host + ?Sized>(
         append.push(msg);
     }
     if claim_steers && let Some(active) = rt_v.value.active_turn.clone() {
-        let steers = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id).await?;
+        let steers = claim_pending_steers(host, room_id, &mut rt_v.value, &active.turn_id, false).await?;
         append.extend(steers.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,
