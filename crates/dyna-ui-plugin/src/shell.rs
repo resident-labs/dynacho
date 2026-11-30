@@ -1,13 +1,15 @@
 use nacho_contracts::ui::{UiActionReq, UiNode, UiSurface};
+use serde::Deserialize;
 use serde_json::json;
 
-use crate::host::{Host, HostError, encode};
+use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{ID, SERVICE};
 
 pub(crate) const UI_SHELL: &str = "service.ui.shell";
 pub(crate) const SHELL_ID: &str = "nacho.ui.shell";
 pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
 pub(crate) const SLOT_HOME: &str = "dyna_home_main";
+pub(crate) const SLOT_HOME_CARDS: &str = "dyna.home";
 pub(crate) const VIEW_HOME: &str = "dyna.home";
 pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
 pub(crate) const VIEW_SETTINGS: &str = "settings";
@@ -40,6 +42,17 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
             .await;
     }
     let _ = set_view(host, VIEW_HOME).await;
+}
+
+#[derive(Deserialize)]
+struct RenderSlotRes {
+    nodes: Vec<UiNode>,
+}
+
+pub(crate) async fn slot_nodes<H: Host + ?Sized>(host: &H, slot: &str) -> Vec<UiNode> {
+    call_json::<_, _, RenderSlotRes>(host, UI_SHELL, "render_slot", &json!({ "slot": slot }))
+        .await
+        .map_or_else(|_| Vec::new(), |res| res.nodes)
 }
 
 pub(crate) async fn unmount<H: Host + ?Sized>(host: &H) {

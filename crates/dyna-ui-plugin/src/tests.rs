@@ -20,6 +20,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
+    home_slot: Mutex<Option<Vec<Value>>>,
     events: Mutex<Vec<(String, Value)>>,
 }
 
@@ -53,6 +54,13 @@ impl FakeHost {
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
+            (crate::shell::UI_SHELL, "render_slot") => {
+                let nodes = self.home_slot.lock().unwrap_or_else(|e| e.into_inner());
+                nodes
+                    .as_ref()
+                    .map(|nodes| json!({ "nodes": nodes }))
+                    .ok_or_else(|| HostError::new("render_failed", "no providers"))
+            }
             (crate::shell::UI_SHELL, m) => {
                 self.shell_calls
                     .lock()
@@ -235,4 +243,5 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r1"));
 }
 
+mod home;
 mod rail;
