@@ -10,6 +10,8 @@ use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_SYSTEM_PROMPT, VERSION,
 };
+use crate::models::ContextConfig;
+use crate::store;
 
 pub struct DynaContextNativePlugin {
     ctx: Mutex<Option<Context>>,
