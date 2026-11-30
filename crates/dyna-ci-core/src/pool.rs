@@ -465,7 +465,7 @@ impl Pool {
         let (surveyed_hosts, failures, failed_names) =
             self.probe_hosts_concurrent(st, to_probe, reclaim, &configured).await;
         unanswered.extend(failed_names);
-        self.publish_placed(&surveyed_hosts, &unanswered);
+        self.publish_placed(&surveyed_hosts, &unanswered).await;
         Ok(Survey {
             repos,
             layers,
@@ -565,12 +565,12 @@ impl Pool {
         (acc.surveyed, acc.failures, acc.failed_names)
     }
 
-    fn publish_placed(
+    async fn publish_placed(
         &self,
         surveyed: &BTreeMap<String, SurveyedHost>,
         unanswered: &BTreeSet<String>,
     ) {
-        let _guard = self.store.lock_admission();
+        let _guard = self.store.lock_admission().await;
         let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
         shown.placed.retain(|b| unanswered.contains(&b.host));
         for host in surveyed.values() {
@@ -718,7 +718,10 @@ impl Pool {
             .filter(|h| {
                 ctx.held.get(&h.name).copied().unwrap_or(0) < RUNNER_SLOTS
                     && st.retry.get(&h.name).is_none_or(|&at| now >= at)
-                    && !waits_for_room(h, view)
+                    && view
+                        .hosts
+                        .get(&h.name)
+                        .is_none_or(|sh| !waits_for_room(&sh.host, view))
             })
             .collect();
         let ready: Vec<HostInfo> = open
@@ -803,12 +806,10 @@ impl Pool {
             if !repos.contains(&runner.repo) {
                 host.driver.remove_runner(&runner.name).await?;
                 self.github.delete_runner(&runner.repo, runner.id).await?;
-                host.runners.retain(|r| r.name != runner.name);
                 continue;
             }
             if !runner.running {
                 host.driver.remove_runner(&runner.name).await?;
-                host.runners.retain(|r| r.name != runner.name);
                 continue;
             }
             alive
@@ -858,7 +859,12 @@ impl Pool {
         if !listening || !has_host {
             return Ok(());
         }
-        self.github.renew_lease(repo, now + LEASE_FOR_SECS).await?;
+        timeout(
+            Duration::from_secs(30),
+            self.github.renew_lease(repo, now + LEASE_FOR_SECS),
+        )
+        .await
+        .map_err(|_| CiError::Timeout)??;
         st.leased.insert(repo.to_owned(), now + LEASE_EVERY_SECS);
         Ok(())
     }

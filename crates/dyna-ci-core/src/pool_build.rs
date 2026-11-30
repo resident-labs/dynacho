@@ -298,6 +298,7 @@ impl Pool {
                 }
             }
         });
+        state.build_tasks.retain(|h| !h.is_finished());
         state.build_tasks.push(handle);
     }
 }

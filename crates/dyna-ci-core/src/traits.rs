@@ -52,7 +52,7 @@ impl Clock for SystemClock {
 }
 
 pub trait CiStore: Send + Sync {
-    fn lock_admission(&self) -> Box<dyn Send + '_>;
+    fn lock_admission<'a>(&'a self) -> BoxFuture<'a, Box<dyn Send + 'a>>;
     fn ci_repos<'a>(&'a self) -> BoxFuture<'a, Result<Vec<CiRepo>, CiError>>;
     fn hosts<'a>(&'a self) -> BoxFuture<'a, Result<Vec<HostInfo>, CiError>>;
     fn lifecycle_boxes<'a>(&'a self) -> BoxFuture<'a, Result<Vec<LifecycleBox>, CiError>>;
@@ -225,7 +225,8 @@ impl<B: ScaleSetBackend + 'static> ScalesetClient for ScalesetAdapter<B> {
         _scale: ScaleCallback,
     ) -> BoxFuture<'a, Result<(), CiError>> {
         Box::pin(async move {
-            let _ = self.open(repo, set, *cancel.borrow()).await?;
+            let canceled = *cancel.borrow();
+            let _ = self.open(repo, set, canceled).await?;
             while !*cancel.borrow() {
                 if cancel.changed().await.is_err() {
                     break;

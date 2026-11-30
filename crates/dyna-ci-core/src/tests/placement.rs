@@ -110,10 +110,13 @@ async fn node_with_runner_not_drained_and_drained_host_takes_none() {
     let f = Fixture::new(0);
     f.scale(1).await;
     let mut drained = false;
-    let err = f.pool.hold("pve", || {
-        drained = true;
-        Ok(())
-    });
+    let err = f
+        .pool
+        .hold("pve", || {
+            drained = true;
+            Ok(())
+        })
+        .await;
     assert!(matches!(err, Err(CiError::HostHeld(_))));
     assert!(!drained);
 
@@ -124,6 +127,7 @@ async fn node_with_runner_not_drained_and_drained_host_takes_none() {
             f.store.data.lock().unwrap().hosts[0].state = HostState::Draining;
             Ok(())
         })
+        .await
         .unwrap();
     let late = runner_box("late", "pve", box_size(BoxSizeName::Large));
     assert!(f.pool.claim(late, None).await.is_err());

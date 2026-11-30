@@ -13,10 +13,11 @@ impl Pool {
         (shown.placed.clone(), waiting)
     }
 
-    pub fn hold<F>(&self, host: &str, drain: F) -> Result<(), CiError>
+    pub async fn hold<F>(&self, host: &str, drain: F) -> Result<(), CiError>
     where
         F: FnOnce() -> Result<(), CiError>,
     {
+        let _guard = self.store.lock_admission().await;
         let shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
         let held: Vec<String> = shown
             .placed
@@ -38,7 +39,7 @@ impl Pool {
         runner: BoxRecord,
         assigned: Option<&str>,
     ) -> Result<(), CiError> {
-        let _guard = self.store.lock_admission();
+        let _guard = self.store.lock_admission().await;
         let mut hosts = self.store.hosts().await?;
         if !runner_hosts(&hosts).iter().any(|h| h.name == runner.host) {
             return Err(CiError::Other(format!(

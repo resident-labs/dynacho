@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::github::{GitHubClient, GitHubError, HttpRequest, HttpResponse, HttpTransport};
 use crate::tests::harness::{FakeClock, REPO};
-use crate::traits::BoxFuture;
+use crate::traits::{BoxFuture, Clock};
 use crate::types::LEASE_VARIABLE;
 
 struct FnTransport<F>(F);
@@ -24,7 +24,11 @@ where
     F: Fn(HttpRequest) -> HttpResponse + Send + Sync,
 {
     let clock = Arc::new(FakeClock::new(1_000_000));
-    let client = GitHubClient::new("token", FnTransport(handler), Arc::clone(&clock));
+    let client = GitHubClient::new(
+        "token",
+        FnTransport(handler),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
     (client, clock)
 }
 

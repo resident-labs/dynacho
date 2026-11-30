@@ -49,14 +49,17 @@ pub(crate) struct StoreData {
 
 #[derive(Default)]
 pub(crate) struct FakeStore {
-    admission: Mutex<()>,
+    admission: Arc<tokio::sync::Mutex<()>>,
     pub data: Mutex<StoreData>,
 }
 
 impl CiStore for FakeStore {
-    fn lock_admission(&self) -> Box<dyn Send + '_> {
-        let guard = self.admission.lock().unwrap_or_else(|e| e.into_inner());
-        Box::new(guard)
+    fn lock_admission<'a>(&'a self) -> BoxFuture<'a, Box<dyn Send + 'a>> {
+        let mu = Arc::clone(&self.admission);
+        Box::pin(async move {
+            let guard = mu.lock_owned().await;
+            Box::new(guard) as Box<dyn Send>
+        })
     }
 
     fn ci_repos<'a>(&'a self) -> BoxFuture<'a, Result<Vec<CiRepo>, CiError>> {
@@ -93,7 +96,7 @@ pub(crate) struct DriverState {
     pub list_err: Option<CiError>,
     pub list_calls: usize,
     pub hang_list: bool,
-    pub reclaimed: bool,
+    pub reclaim_calls: usize,
     pub layer_builds: Vec<String>,
     pub fail_layer: Option<CiError>,
     pub hang_layer: bool,
@@ -206,7 +209,9 @@ impl HostDriver for FakeDriver {
         Box::pin(async move {
             let (hang, cb) = {
                 let mut st = self.state.lock().unwrap();
-                st.reclaimed = reclaim;
+                if reclaim {
+                    st.reclaim_calls += 1;
+                }
                 st.list_calls += 1;
                 (st.hang_list, self.on_list.lock().unwrap().clone())
             };

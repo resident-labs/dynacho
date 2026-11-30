@@ -31,7 +31,7 @@ async fn exec_only_host_never_needs_ci_survey_or_cleanup() {
     f.store.data.lock().unwrap().repos.clear();
     f.tick().await;
     assert_eq!(exec_only.state.lock().unwrap().list_calls, 0);
-    assert!(normal.state.lock().unwrap().reclaimed);
+    assert!(normal.state.lock().unwrap().reclaim_calls > 0);
     assert!(normal.state.lock().unwrap().runners.is_empty());
     f.tick().await;
     let calls = normal.state.lock().unwrap().list_calls;
@@ -171,28 +171,26 @@ async fn runner_skips_host_where_session_box_waits_for_room() {
 #[tokio::test]
 async fn box_waiting_for_disk_reclaims_idle_build_folders() {
     let small = box_size(BoxSizeName::Small);
-    for (image, want) in [("", true), (RUNNER_IMAGE, false)] {
+    for (image, want) in [("", 1usize), (RUNNER_IMAGE, 0)] {
         let f = Fixture::new(0);
         f.scale(1).await;
-        assert!(!f.driver("pve").state.lock().unwrap().reclaimed);
+        assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 0);
         let mut row = waiting_box(PendingReason::Disk, "", small, vec![]);
         row.record.image = image.to_owned();
         f.store.data.lock().unwrap().boxes = vec![row];
         f.scale(1).await;
-        assert_eq!(f.driver("pve").state.lock().unwrap().reclaimed, want);
+        assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, want);
     }
     let f = Fixture::new(0);
     f.scale(1).await;
     f.store.data.lock().unwrap().repos.clear();
     f.tick().await;
-    assert!(f.driver("pve").state.lock().unwrap().reclaimed);
+    assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 1);
     assert!(f.driver("pve").state.lock().unwrap().runners.is_empty());
-    f.driver("pve").state.lock().unwrap().reclaimed = false;
     f.tick().await;
-    assert!(f.driver("pve").state.lock().unwrap().reclaimed);
-    f.driver("pve").state.lock().unwrap().reclaimed = false;
+    assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 2);
     f.tick().await;
-    assert!(!f.driver("pve").state.lock().unwrap().reclaimed);
+    assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 2);
 }
 
 #[tokio::test]
@@ -203,14 +201,13 @@ async fn turning_off_last_repo_reclaims_caches_when_offline_host_returns() {
     let returning = f.add_host(offline);
     f.store.data.lock().unwrap().repos.clear();
     f.tick().await;
-    assert!(!returning.state.lock().unwrap().reclaimed);
-    assert!(f.driver("pve").state.lock().unwrap().reclaimed);
-    f.driver("pve").state.lock().unwrap().reclaimed = false;
+    assert_eq!(returning.state.lock().unwrap().reclaim_calls, 0);
+    assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 1);
     f.tick().await;
-    assert!(!f.driver("pve").state.lock().unwrap().reclaimed);
+    assert_eq!(f.driver("pve").state.lock().unwrap().reclaim_calls, 1);
     f.store.data.lock().unwrap().hosts[1].state = HostState::Ready;
     f.tick().await;
-    assert!(returning.state.lock().unwrap().reclaimed);
+    assert_eq!(returning.state.lock().unwrap().reclaim_calls, 1);
 }
 
 #[tokio::test]

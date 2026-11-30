@@ -99,7 +99,8 @@ async fn stale_proxy_is_replaced_on_start_and_removed_when_idle() {
         let g = Fixture::new(1);
         g.driver("pve").state.lock().unwrap().egress = state;
         g.tick().await;
-        let st = g.driver("pve").state.lock().unwrap();
+        let drv = g.driver("pve");
+        let st = drv.state.lock().unwrap();
         assert_eq!(st.egress, EgressState::Absent);
         assert_eq!(st.egress_removed, 1);
         assert_eq!(st.egress_ensured, 0);
