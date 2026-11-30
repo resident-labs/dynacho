@@ -43,3 +43,24 @@ jobs:
               (cd "$dir" && go vet ./... && go test ./...)
             fi
           done
+
+  wasm-plugins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-wasip2
+      - uses: Swatinem/rust-cache@v2
+      - name: Build wasm plugins
+        run: |
+          mkdir wasm
+          while read -r crate || [ -n "$crate" ]; do
+            cargo build -p "$crate" --target wasm32-wasip2 --release
+            cp "target/wasm32-wasip2/release/${crate//-/_}.wasm" wasm/
+          done < wasm-plugins.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dynacho-wasm-plugins
+          path: wasm/*.wasm
+          if-no-files-found: error
