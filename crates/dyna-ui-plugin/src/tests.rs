@@ -202,6 +202,7 @@ fn navigation_actions_persist_selection_and_emit_ui_updated() {
     let sel2 = selection(&host, "dyna.rooms");
     assert_eq!(sel2.active_room_id.as_deref(), Some("r2"));
     assert_eq!(sel2.active_session_id, None);
+    assert_eq!(sel2.feed_depth_filter, "root");
 
     let events = host.events.lock().unwrap().clone();
     assert_eq!(events.len(), 3);
