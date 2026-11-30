@@ -47,6 +47,7 @@ struct FakeHost {
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
     ui_room: Mutex<Option<String>>,
+    ui_session: Mutex<Option<String>>,
 }
 
 impl FakeHost {
@@ -93,7 +94,8 @@ impl FakeHost {
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             ("service.dyna_ui", "get_selection") => Ok(json!({
-                "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone()
+                "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                "active_session_id": self.ui_session.lock().unwrap_or_else(|e| e.into_inner()).clone()
             })),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
@@ -1130,3 +1132,4 @@ mod ui;
 mod ui_view;
 mod room_composer;
 mod feed_tail;
+mod room_panel;

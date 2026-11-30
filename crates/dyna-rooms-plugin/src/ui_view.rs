@@ -7,10 +7,10 @@ use crate::models::FeedEntry;
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::store::{self, NS_INDEX};
 use crate::ui;
+use crate::ui_panel;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
-const SESSIONS_SCROLL_ID_PREFIX: &str = "dyna.rooms.sessions-scroll.";
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.main-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 const FEED_TAIL: u64 = 50;
@@ -56,12 +56,16 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let children = vec![
-        header(active),
-        sessions_scroll(active, tree),
-        scroll,
-        composer(active),
-    ];
+    let main = UiNode::Box {
+        style,
+        children: vec![header(active), scroll, composer(active)],
+    };
+    let style = NodeStyle {
+        axis: Axis::Horizontal,
+        flex_grow: Some(1),
+        ..NodeStyle::default()
+    };
+    let children = vec![main, ui_panel::panel(active, tree)];
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
 }
 
@@ -74,22 +78,6 @@ fn header(active: &RoomSummary) -> UiNode {
     UiNode::Box {
         style,
         children: vec![ui::header_row(active)],
-    }
-}
-
-fn sessions_scroll(active: &RoomSummary, tree: UiNode) -> UiNode {
-    UiNode::Scroll {
-        id: format!("{SESSIONS_SCROLL_ID_PREFIX}{}", active.id),
-        style: NodeStyle {
-            axis: Axis::Vertical,
-            padding_x: Some(24),
-            max_height_pct: Some(30),
-            ..NodeStyle::default()
-        },
-        mode: ScrollMode::Standard,
-        on_near_start: None,
-        on_near_end: None,
-        children: vec![section("Sessions", tree)],
     }
 }
 
@@ -113,20 +101,6 @@ fn composer(active: &RoomSummary) -> UiNode {
     UiNode::Box {
         style,
         children: vec![composer],
-    }
-}
-
-fn section(label: &str, body: UiNode) -> UiNode {
-    UiNode::Column {
-        gap: 6,
-        children: vec![
-            UiNode::Text {
-                value: label.to_owned(),
-                tone: UiTone::Muted,
-                bold: false,
-            },
-            body,
-        ],
     }
 }
 

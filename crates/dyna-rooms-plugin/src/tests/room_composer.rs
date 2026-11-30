@@ -104,13 +104,16 @@ async fn the_composer_sits_below_the_scroll_area() {
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
     };
+    let UiNode::Box { children, .. } = &children[0] else {
+        panic!("first child is not the main column");
+    };
     let UiNode::Scroll {
         id,
         children: scrolled,
         ..
-    } = &children[2]
+    } = &children[1]
     else {
-        panic!("third child is not the feed scroll");
+        panic!("second child is not the feed scroll");
     };
     assert_eq!(*id, format!("dyna.rooms.main-scroll.{}", created.room.id));
     assert!(
@@ -120,10 +123,10 @@ async fn the_composer_sits_below_the_scroll_area() {
     );
     let UiNode::Box {
         children: bottom, ..
-    } = &children[3]
+    } = &children[2]
     else {
         panic!("last child is not the composer box");
     };
     assert!(matches!(bottom[0], UiNode::Composer { .. }));
-    assert_eq!(children.len(), 4);
+    assert_eq!(children.len(), 3);
 }

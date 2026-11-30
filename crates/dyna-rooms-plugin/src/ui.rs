@@ -10,6 +10,7 @@ use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
+use crate::ui_panel;
 use crate::ui_view;
 
 const UI_PLUGIN_ID: &str = "dyna.ui";
@@ -298,6 +299,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
             Err(err) => Err(err),
         },
         "rooms.post_text" => post_text(state, host, req.payload).await,
+        "rooms.new_session" => ui_panel::new_session(state, host, req.payload).await,
         action_id => {
             return UiActionRes {
                 ok: false,
