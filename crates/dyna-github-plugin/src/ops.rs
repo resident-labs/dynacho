@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, RwLock};
 
 use dyna_github_core::{
@@ -18,9 +18,8 @@ use crate::manifest::{KEY_ISSUES, KEY_PRS, KEY_REPOS, KEY_ROOM_WATCHES, item_key
 #[cfg(test)]
 use crate::store::BranchGrant;
 use crate::store::{
-    MAX_CAS_ATTEMPTS, PluginPollStore, RegisteredRepo, SharedPollStore, cas_batch, cas_exhausted,
-    load_branches, load_issues, load_poll_status, load_prs, load_repos, load_room_watches, put_op,
-    save_poll_status,
+    PluginPollStore, RegisteredRepo, SharedPollStore, load_branches, load_issues, load_poll_status,
+    load_prs, load_repos, load_room_watches, modify, put_kv, save_poll_status,
 };
 use crate::transport::NachoGitHubTransport;
 
@@ -380,6 +379,13 @@ pub(crate) async fn pr_track(
     insert_tracked_pr(host.as_ref(), row.clone()).await?;
     if row.pr.state == PrState::Open {
         let _ = hold_pr(host.as_ref(), &owner_session, &row.pr.repo, row.pr.number, &row.pr.url).await;
+        let still_tracked = load_prs(host.as_ref())
+            .await?
+            .get(&item_key(&row.pr.repo, row.pr.number))
+            .is_some_and(|r| r.session_id == owner_session);
+        if !still_tracked {
+            release_hold(host.as_ref(), &owner_session, "pr", &row.pr.repo, row.pr.number).await;
+        }
     }
     Ok(PrTrackRes {
         pr: pr_for(principal.is_session(), &row, &state.viewer()),
@@ -422,7 +428,7 @@ async fn ensure_pr_repo_in_room(
     repo: &str,
     head_repo: &str,
 ) -> Result<(), HostError> {
-    let (repos, _) = load_repos(host).await?;
+    let repos = load_repos(host).await?;
     let in_room = repos
         .values()
         .any(|r| r.room_id == room_id && (r.repo == repo || r.repo == head_repo));
@@ -447,7 +453,7 @@ async fn recover_subtree_branch<H: Host + ?Sized>(
     {
         return Ok(String::new());
     }
-    let (grants, _) = load_branches(host).await?;
+    let grants = load_branches(host).await?;
     let allowed = grants.iter().any(|g| {
         g.repo.eq_ignore_ascii_case(&pull.repo)
             && g.branch == pull.head_branch
@@ -462,8 +468,7 @@ async fn recover_subtree_branch<H: Host + ?Sized>(
 
 async fn insert_tracked_pr<H: Host + ?Sized>(host: &H, row: TrackedPr) -> Result<(), HostError> {
     let key = item_key(&row.pr.repo, row.pr.number);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut prs, ver) = load_prs(host).await?;
+    modify(host, KEY_PRS, |prs: &mut BTreeMap<String, TrackedPr>| {
         if let Some(existing) = prs.get(&key) {
             return Err(HostError::new(
                 "conflict",
@@ -473,13 +478,10 @@ async fn insert_tracked_pr<H: Host + ?Sized>(host: &H, row: TrackedPr) -> Result
                 ),
             ));
         }
-        prs.insert(key.clone(), row.clone());
-        let op = put_op(KEY_PRS.to_owned(), &prs, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("pr_track"))
+        prs.insert(key.clone(), row);
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn pr_untrack(
@@ -489,21 +491,19 @@ pub(crate) async fn pr_untrack(
 ) -> Result<(), HostError> {
     validate_repo_and_number(&req.repo, req.number)?;
     let key = item_key(&req.repo, req.number);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut prs, ver) = load_prs(host).await?;
-        let Some(existing) = prs.get(&key).cloned() else {
+    let existing = modify(host, KEY_PRS, |prs: &mut BTreeMap<String, TrackedPr>| {
+        let Some(existing) = prs.get(&key) else {
             return Err(HostError::new("not_found", "pull request is not tracked"));
         };
         check_room_access(principal, &existing.room_id)?;
         check_untrack_authority(principal, &existing.session_id, &req.managed_sessions)?;
-        prs.remove(&key);
-        let op = put_op(KEY_PRS.to_owned(), &prs, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            release_hold(host, &existing.session_id, "pr", &req.repo, req.number).await;
-            return Ok(());
-        }
+        Ok(prs.remove(&key))
+    })
+    .await?;
+    if let Some(existing) = existing {
+        release_hold(host, &existing.session_id, "pr", &req.repo, req.number).await;
     }
-    Err(cas_exhausted("pr_untrack"))
+    Ok(())
 }
 
 pub(crate) async fn pr_status(
@@ -513,7 +513,7 @@ pub(crate) async fn pr_status(
     req: PrStatusReq,
 ) -> Result<PrStatusRes, HostError> {
     validate_repo_and_number(&req.repo, req.number)?;
-    let (prs, _) = load_prs(host).await?;
+    let prs = load_prs(host).await?;
     let Some(row) = prs.get(&item_key(&req.repo, req.number)) else {
         return Err(HostError::new("not_found", "pull request is not tracked"));
     };
@@ -533,7 +533,7 @@ pub(crate) async fn pr_list(
     req: PrListReq,
 ) -> Result<PrListRes, HostError> {
     let target_room = resolve_list_room(principal, &req.room_id)?;
-    let (prs, _) = load_prs(host).await?;
+    let prs = load_prs(host).await?;
     let viewer = state.viewer();
     let list = prs
         .values()
@@ -564,7 +564,7 @@ pub(crate) async fn issue_track(
 ) -> Result<IssueTrackRes, HostError> {
     let (owner_session, owner_room) = resolve_tracker(principal, &req.session_id, &req.room_id)?;
     validate_repo_and_number(&req.repo, req.number)?;
-    let (existing_map, _) = load_issues(host.as_ref()).await?;
+    let existing_map = load_issues(host.as_ref()).await?;
     if let Some(held) = existing_map.get(&item_key(&req.repo, req.number))
         && held.session_id == owner_session
         && held.issue.state == IssueState::Open
@@ -599,6 +599,14 @@ pub(crate) async fn issue_track(
     insert_tracked_issue(host.as_ref(), row.clone()).await?;
     if row.issue.state == IssueState::Open {
         let _ = hold_issue(host.as_ref(), &owner_session, &row.issue.repo, row.issue.number, &row.issue.url).await;
+        let still_tracked = load_issues(host.as_ref())
+            .await?
+            .get(&item_key(&row.issue.repo, row.issue.number))
+            .is_some_and(|r| r.session_id == owner_session);
+        if !still_tracked {
+            let (repo, number) = (&row.issue.repo, row.issue.number);
+            release_hold(host.as_ref(), &owner_session, "issue", repo, number).await;
+        }
     }
     Ok(IssueTrackRes {
         issue: issue_for(principal.is_session(), &row, &state.viewer()),
@@ -632,7 +640,7 @@ async fn ensure_issue_repo_in_room(
     room_id: &str,
     repo: &str,
 ) -> Result<(), HostError> {
-    let (repos, _) = load_repos(host).await?;
+    let repos = load_repos(host).await?;
     if !repos.values().any(|r| r.room_id == room_id && r.repo == repo) {
         return Err(HostError::new(
             "forbidden",
@@ -647,21 +655,17 @@ async fn insert_tracked_issue<H: Host + ?Sized>(
     row: TrackedIssue,
 ) -> Result<(), HostError> {
     let key = item_key(&row.issue.repo, row.issue.number);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut issues, ver) = load_issues(host).await?;
+    modify(host, KEY_ISSUES, |issues: &mut BTreeMap<String, TrackedIssue>| {
         if let Some(existing) = issues.get(&key) {
             return Err(HostError::new(
                 "conflict",
                 format!("session {} already tracks this issue", existing.session_id),
             ));
         }
-        issues.insert(key.clone(), row.clone());
-        let op = put_op(KEY_ISSUES.to_owned(), &issues, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("issue_track"))
+        issues.insert(key.clone(), row);
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn issue_untrack(
@@ -671,21 +675,19 @@ pub(crate) async fn issue_untrack(
 ) -> Result<(), HostError> {
     validate_repo_and_number(&req.repo, req.number)?;
     let key = item_key(&req.repo, req.number);
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut issues, ver) = load_issues(host).await?;
-        let Some(existing) = issues.get(&key).cloned() else {
+    let existing = modify(host, KEY_ISSUES, |issues: &mut BTreeMap<String, TrackedIssue>| {
+        let Some(existing) = issues.get(&key) else {
             return Err(HostError::new("not_found", "issue is not tracked"));
         };
         check_room_access(principal, &existing.room_id)?;
         check_untrack_authority(principal, &existing.session_id, &req.managed_sessions)?;
-        issues.remove(&key);
-        let op = put_op(KEY_ISSUES.to_owned(), &issues, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            release_hold(host, &existing.session_id, "issue", &req.repo, req.number).await;
-            return Ok(());
-        }
+        Ok(issues.remove(&key))
+    })
+    .await?;
+    if let Some(existing) = existing {
+        release_hold(host, &existing.session_id, "issue", &req.repo, req.number).await;
     }
-    Err(cas_exhausted("issue_untrack"))
+    Ok(())
 }
 
 pub(crate) async fn issue_status(
@@ -695,7 +697,7 @@ pub(crate) async fn issue_status(
     req: IssueStatusReq,
 ) -> Result<IssueStatusRes, HostError> {
     validate_repo_and_number(&req.repo, req.number)?;
-    let (issues, _) = load_issues(host).await?;
+    let issues = load_issues(host).await?;
     let Some(row) = issues.get(&item_key(&req.repo, req.number)) else {
         return Err(HostError::new("not_found", "issue is not tracked"));
     };
@@ -713,7 +715,7 @@ pub(crate) async fn issue_list(
     req: IssueListReq,
 ) -> Result<IssueListRes, HostError> {
     let target_room = resolve_list_room(principal, &req.room_id)?;
-    let (issues, _) = load_issues(host).await?;
+    let issues = load_issues(host).await?;
     let viewer = state.viewer();
     let list = issues
         .values()
@@ -732,84 +734,82 @@ pub(crate) async fn register_repo(
         return Err(HostError::new("invalid", "repo must be owner/name"));
     }
     let reg_id = format!("reg_{}", host.now_ms());
-    let mut saved = false;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut repos, ver) = load_repos(host).await?;
-        repos.insert(
-            req.repo.clone(),
-            RegisteredRepo {
-                repo: req.repo.clone(),
-                room_id: req.room_id.clone(),
-                registration: reg_id.clone(),
-                pr_events: req.pr_events,
-            },
-        );
-        let op = put_op(KEY_REPOS.to_owned(), &repos, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            saved = true;
-            break;
-        }
-    }
-    if !saved {
-        return Err(cas_exhausted("register_repo"));
-    }
-    if req.pr_events {
-        add_room_watch(host, &req.room_id, &req.repo).await?;
+    let _hold = host.gate().hold().await;
+    let mut repos = load_repos(host).await?;
+    repos.insert(
+        req.repo.clone(),
+        RegisteredRepo {
+            repo: req.repo.clone(),
+            room_id: req.room_id.clone(),
+            registration: reg_id,
+            pr_events: req.pr_events,
+        },
+    );
+    put_kv(host, KEY_REPOS, &repos).await?;
+    let mut watches = load_room_watches(host).await?;
+    if sync_repo_watches(&mut watches, &req.repo, repos.get(&req.repo)) {
+        put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
     }
     Ok(())
 }
 
-async fn add_room_watch(host: &dyn Host, room_id: &str, repo: &str) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut watches, ver) = load_room_watches(host).await?;
-        let list = watches.entry(repo.to_owned()).or_default();
-        if !list.iter().any(|w| w.room == room_id) {
-            list.push(RoomPrWatch {
-                room: room_id.to_owned(),
-                repo: repo.to_owned(),
-                census_at: 0,
-                rows: BTreeMap::new(),
-            });
-        }
-        let op = put_op(KEY_ROOM_WATCHES.to_owned(), &watches, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
+fn sync_repo_watches(
+    watches: &mut BTreeMap<String, Vec<RoomPrWatch>>,
+    repo: &str,
+    reg: Option<&RegisteredRepo>,
+) -> bool {
+    let Some(reg) = reg.filter(|r| r.pr_events) else {
+        return watches.remove(repo).is_some();
+    };
+    let list = watches.entry(repo.to_owned()).or_default();
+    let before = list.len();
+    list.retain(|w| w.room == reg.room_id);
+    let mut changed = list.len() != before;
+    if list.is_empty() {
+        list.push(RoomPrWatch {
+            room: reg.room_id.clone(),
+            repo: repo.to_owned(),
+            census_at: 0,
+            rows: BTreeMap::new(),
+        });
+        changed = true;
     }
-    Err(cas_exhausted("add_room_watch"))
+    changed
 }
 
 pub(crate) async fn unregister_repo(
     host: &dyn Host,
     req: UnregisterRepoReq,
 ) -> Result<(), HostError> {
-    let mut removed = false;
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut repos, ver) = load_repos(host).await?;
-        repos.remove(&req.repo);
-        let op = put_op(KEY_REPOS.to_owned(), &repos, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            removed = true;
-            break;
+    let _hold = host.gate().hold().await;
+    let mut repos = load_repos(host).await?;
+    repos.remove(&req.repo);
+    put_kv(host, KEY_REPOS, &repos).await?;
+    let mut watches = load_room_watches(host).await?;
+    if let Some(list) = watches.get_mut(&req.repo) {
+        list.retain(|w| !req.room_id.is_empty() && w.room != req.room_id);
+        if list.is_empty() {
+            watches.remove(&req.repo);
         }
     }
-    if !removed {
-        return Err(cas_exhausted("unregister_repo"));
+    put_kv(host, KEY_ROOM_WATCHES, &watches).await
+}
+
+pub(crate) async fn reconcile_room_watches(host: &dyn Host) {
+    let _hold = host.gate().hold().await;
+    let (Ok(repos), Ok(mut watches)) = (load_repos(host).await, load_room_watches(host).await)
+    else {
+        host.log("warn", "could not read repos or room watches to reconcile them");
+        return;
+    };
+    let mut changed = false;
+    let names: BTreeSet<String> = repos.keys().chain(watches.keys()).cloned().collect();
+    for repo in &names {
+        changed |= sync_repo_watches(&mut watches, repo, repos.get(repo));
     }
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut watches, ver) = load_room_watches(host).await?;
-        if let Some(list) = watches.get_mut(&req.repo) {
-            list.retain(|w| !req.room_id.is_empty() && w.room != req.room_id);
-            if list.is_empty() {
-                watches.remove(&req.repo);
-            }
-        }
-        let op = put_op(KEY_ROOM_WATCHES.to_owned(), &watches, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
+    if changed && let Err(err) = put_kv(host, KEY_ROOM_WATCHES, &watches).await {
+        host.log("warn", &format!("could not write reconciled room watches: {}", err.message));
     }
-    Err(cas_exhausted("unregister_repo"))
 }
 
 #[cfg(test)]
@@ -817,21 +817,16 @@ pub(crate) async fn record_branch(
     host: &dyn Host,
     grant: BranchGrant,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut grants, ver) = load_branches(host).await?;
+    modify(host, KEY_BRANCHES, |grants: &mut Vec<BranchGrant>| {
         let exists = grants.iter().any(|g| {
             g.repo == grant.repo && g.session_id == grant.session_id && g.branch == grant.branch
         });
-        if exists {
-            return Ok(());
+        if !exists {
+            grants.push(grant);
         }
-        grants.push(grant.clone());
-        let op = put_op(KEY_BRANCHES.to_owned(), &grants, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("record_branch"))
+        Ok(())
+    })
+    .await
 }
 
 pub(crate) async fn poll(state: &PluginState, host: Arc<dyn Host>) -> Result<(), HostError> {
@@ -852,6 +847,6 @@ pub(crate) async fn poll(state: &PluginState, host: Arc<dyn Host>) -> Result<(),
 }
 
 pub(crate) async fn poll_status(host: &dyn Host) -> Result<PollStatusRes, HostError> {
-    let (statuses, _) = load_poll_status(host).await?;
+    let statuses = load_poll_status(host).await?;
     Ok(PollStatusRes { statuses })
 }

@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::api;
 use crate::host::Host;
 use crate::manifest::{SERVICE, TOPIC_TRANSFERRED};
-use crate::ops::{PluginState, PrStatusRes, PrTrackRes, record_branch};
-use crate::store::BranchGrant;
+use crate::ops::{PluginState, PrStatusRes, PrTrackRes, reconcile_room_watches, record_branch};
+use crate::store::{BranchGrant, load_room_watches};
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
 
 #[tokio::test]
@@ -377,4 +377,76 @@ async fn test_graphql_200_error_redacts_token() {
     let err = client.read("owner/repo", &[40]).await.unwrap_err().to_string();
     assert!(err.contains("***"), "expected redaction in {err}");
     assert!(!err.contains("ghp_secret_graphql_token_999"), "token leaked in {err}");
+}
+
+#[tokio::test]
+async fn test_mount_reconcile_restores_missing_watch_and_drops_orphans() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/watched", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/quiet", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    host.raw_put(
+        "dyna.github",
+        "room_watches",
+        json!({ "owner/gone": [{ "room": "room1", "repo": "owner/gone", "census_at": 0 }] }),
+    );
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+
+    reconcile_room_watches(&*h).await;
+
+    let watches = load_room_watches(&*h).await.unwrap();
+    assert_eq!(watches.keys().collect::<Vec<_>>(), ["owner/watched"]);
+    assert_eq!(watches["owner/watched"][0].room, "room1");
+}
+
+#[tokio::test]
+async fn test_watches_follow_the_registered_room() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room2", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+
+    let watches = load_room_watches(&*h).await.unwrap();
+    let rooms: Vec<&str> = watches["owner/repo"].iter().map(|w| w.room.as_str()).collect();
+    assert_eq!(rooms, ["room2"]);
+
+    host.raw_put(
+        "dyna.github",
+        "room_watches",
+        json!({ "owner/repo": [{ "room": "room1", "repo": "owner/repo", "census_at": 0 }] }),
+    );
+    reconcile_room_watches(&*h).await;
+
+    let watches = load_room_watches(&*h).await.unwrap();
+    let rooms: Vec<&str> = watches["owner/repo"].iter().map(|w| w.room.as_str()).collect();
+    assert_eq!(rooms, ["room2"]);
 }

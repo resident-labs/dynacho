@@ -5,16 +5,17 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_timers, schedule_tick};
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
-use crate::ops::PluginState;
+use crate::ops::{PluginState, reconcile_room_watches};
 
 pub struct DynaGithubNativePlugin {
     ctx: Mutex<Option<Context>>,
     state: PluginState,
+    gate: Arc<Gate>,
 }
 
 impl DynaGithubNativePlugin {
@@ -22,6 +23,7 @@ impl DynaGithubNativePlugin {
         Self {
             ctx: Mutex::new(None),
             state: PluginState::new(),
+            gate: Arc::new(Gate::default()),
         }
     }
 
@@ -42,9 +44,18 @@ impl Default for DynaGithubNativePlugin {
 
 struct ContextHost {
     ctx: Context,
+    gate: Arc<Gate>,
 }
 
 impl Host for ContextHost {
+    fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    fn log(&self, level: &str, message: &str) {
+        eprintln!("[{ID}][{level}] {message}");
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,
@@ -83,9 +94,13 @@ impl PluginInstance for DynaGithubNativePlugin {
             let _ = ctx.subscribe(topics::GITHUB_UPDATED)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
-            let host = ContextHost { ctx: ctx.clone() };
+            let host = ContextHost {
+                ctx: ctx.clone(),
+                gate: Arc::clone(&self.gate),
+            };
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             schedule_tick(&host, TICK_INTERVAL_MS).await;
+            reconcile_room_watches(&host).await;
             Ok(())
         })
     }
@@ -98,7 +113,10 @@ impl PluginInstance for DynaGithubNativePlugin {
                 .unwrap_or_else(|error| error.into_inner())
                 .take();
             if let Some(ctx) = prev {
-                let host = ContextHost { ctx };
+                let host = ContextHost {
+                    ctx,
+                    gate: Arc::clone(&self.gate),
+                };
                 cancel_timers(&host).await;
             }
             Ok(())
@@ -117,7 +135,10 @@ impl PluginInstance for DynaGithubNativePlugin {
             if service == SERVICE {
                 api::caller_policy().check_kernel(caller, method)?;
             }
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx,
+                gate: Arc::clone(&self.gate),
+            });
             let value = request_json(&input)?;
             let output = api::dispatch(&self.state, host, caller, (service, method), value)
                 .await
@@ -135,7 +156,10 @@ impl PluginInstance for DynaGithubNativePlugin {
             let Ok(ctx) = self.context() else {
                 return Ok(());
             };
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx,
+                gate: Arc::clone(&self.gate),
+            });
             let value = request_json(&data).unwrap_or(Value::Null);
             let _ = api::on_event(&self.state, host, topic, value).await;
             Ok(())

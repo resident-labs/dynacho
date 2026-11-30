@@ -8,7 +8,7 @@ use crate::ops::{
     IssueStatusRes, IssueUntrackReq, PluginState, PrListRes, PrStatusRes, PrTrackRes,
     PrUntrackReq, Principal, issue_for, issue_untrack, pr_untrack, record_branch,
 };
-use crate::store::{BranchGrant, cas_batch, load_prs, put_op};
+use crate::store::{BranchGrant, load_prs, put_kv};
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
 
 async fn setup_rig() -> (PluginState, Arc<MockHost>) {
@@ -26,7 +26,7 @@ async fn setup_rig() -> (PluginState, Arc<MockHost>) {
 }
 
 async fn seed_open_pr(host: &Arc<MockHost>, repo: &str, number: i64, title: &str) {
-    let (mut prs, ver) = load_prs(host.as_ref()).await.unwrap();
+    let mut prs = load_prs(host.as_ref()).await.unwrap();
     let row = TrackedPr {
         pr: PrSummary {
             repo: repo.to_owned(),
@@ -43,8 +43,7 @@ async fn seed_open_pr(host: &Arc<MockHost>, repo: &str, number: i64, title: &str
         ..TrackedPr::default()
     };
     prs.insert(format!("{repo}#{number}"), row);
-    let op = put_op(KEY_PRS.to_owned(), &prs, Some(ver)).unwrap();
-    assert!(cas_batch(host.as_ref(), vec![op]).await.unwrap());
+    put_kv(host.as_ref(), KEY_PRS, &prs).await.unwrap();
 }
 
 #[tokio::test]

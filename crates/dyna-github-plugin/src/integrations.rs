@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+
+use dyna_github_core::{TrackedIssue, TrackedPr};
 use nacho_contracts::services;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 use nacho_contracts::timer::CancelOwnerTimersReq;
@@ -10,9 +13,7 @@ use crate::manifest::{
     ID, KEY_ISSUES, KEY_PRS, RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, TICK_TIMER_ID, TOPIC_TICK,
     item_key,
 };
-use crate::store::{
-    MAX_CAS_ATTEMPTS, PollEffect, cas_batch, cas_exhausted, load_issues, load_prs, put_op,
-};
+use crate::store::{PollEffect, modify};
 
 #[derive(Debug, Clone, Deserialize)]
 struct TransferredHold {
@@ -195,26 +196,17 @@ async fn transfer_prs<H: Host + ?Sized>(
     to_session_id: &str,
     ids: &[String],
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut prs, ver) = load_prs(host).await?;
-        let mut changed = false;
+    modify(host, KEY_PRS, |prs: &mut BTreeMap<String, TrackedPr>| {
         for id in ids {
             if let Some(row) = prs.get_mut(id)
                 && row.session_id == from_session_id
             {
                 row.session_id = to_session_id.to_owned();
-                changed = true;
             }
         }
-        if !changed {
-            return Ok(());
-        }
-        let op = put_op(KEY_PRS.to_owned(), &prs, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("transfer_prs"))
+        Ok(())
+    })
+    .await
 }
 
 async fn transfer_issues<H: Host + ?Sized>(
@@ -223,24 +215,15 @@ async fn transfer_issues<H: Host + ?Sized>(
     to_session_id: &str,
     ids: &[String],
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut issues, ver) = load_issues(host).await?;
-        let mut changed = false;
+    modify(host, KEY_ISSUES, |issues: &mut BTreeMap<String, TrackedIssue>| {
         for id in ids {
             if let Some(row) = issues.get_mut(id)
                 && row.session_id == from_session_id
             {
                 row.session_id = to_session_id.to_owned();
-                changed = true;
             }
         }
-        if !changed {
-            return Ok(());
-        }
-        let op = put_op(KEY_ISSUES.to_owned(), &issues, Some(ver))?;
-        if cas_batch(host, vec![op]).await? {
-            return Ok(());
-        }
-    }
-    Err(cas_exhausted("transfer_issues"))
+        Ok(())
+    })
+    .await
 }

@@ -27,7 +27,36 @@ pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[cfg(feature = "native")]
+#[derive(Default)]
+pub(crate) struct Gate(tokio::sync::Mutex<()>);
+
+#[cfg(feature = "native")]
+impl Gate {
+    pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.0.lock().await
+    }
+}
+
+#[cfg(not(feature = "native"))]
+#[derive(Default)]
+pub(crate) struct Gate;
+
+#[cfg(not(feature = "native"))]
+pub(crate) struct Held;
+
+#[cfg(not(feature = "native"))]
+impl Gate {
+    pub(crate) async fn hold(&self) -> Held {
+        Held
+    }
+}
+
 pub(crate) trait Host: Send + Sync {
+    fn gate(&self) -> &Gate;
+
+    fn log(&self, _level: &str, _message: &str) {}
+
     fn call<'a>(
         &'a self,
         service: &'a str,

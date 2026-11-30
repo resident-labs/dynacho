@@ -4,11 +4,11 @@ use std::sync::{Arc, Mutex};
 use dyna_github_core::{format_rfc3339_ms, ymd_ms};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvGetReq};
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::ops::PluginState;
 
@@ -65,7 +65,7 @@ pub(crate) struct RecordedNotice {
 }
 
 struct MockState {
-    kv: BTreeMap<(String, String), (Value, u64)>,
+    kv: BTreeMap<(String, String), Value>,
     token: String,
     now_ms: i64,
     tick_ms: i64,
@@ -103,12 +103,16 @@ impl MockState {
 
 pub(crate) struct MockHost {
     state: Mutex<MockState>,
+    gate: Gate,
+    logs: Mutex<Vec<String>>,
 }
 
 impl MockHost {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self {
             state: Mutex::new(MockState::new()),
+            gate: Gate::default(),
+            logs: Mutex::new(Vec::new()),
         })
     }
 
@@ -122,6 +126,11 @@ impl MockHost {
 
     pub(crate) fn cred_fetches(&self) -> usize {
         self.state.lock().unwrap().cred_fetches
+    }
+
+    pub(crate) fn raw_put(&self, namespace: &str, key: &str, value: Value) {
+        let mut s = self.state.lock().unwrap();
+        s.kv.insert((namespace.to_owned(), key.to_owned()), value);
     }
 
     pub(crate) fn holds(&self) -> Vec<RecordedHold> {
@@ -203,56 +212,18 @@ impl MockHost {
         match method {
             "kv_get" => {
                 let req: KvGetReq = serde_json::from_value(input).unwrap();
-                let entry = s.kv.get(&(req.namespace, req.key));
-                match entry {
-                    Some((val, ver)) => Ok(json!({ "value": val, "version": ver })),
-                    None => Ok(json!({ "value": null, "version": 0 })),
-                }
+                let value = s.kv.get(&(req.namespace, req.key)).cloned();
+                Ok(json!({ "value": value, "version": 0 }))
             }
-            "kv_batch" => {
-                let req: KvBatchReq = serde_json::from_value(input).unwrap();
-                for op in &req.ops {
-                    let (ns, key, expected) = match op {
-                        KvBatchOp::Put {
-                            namespace,
-                            key,
-                            expected_version,
-                            ..
-                        } => (namespace, key, *expected_version),
-                        KvBatchOp::Delete {
-                            namespace,
-                            key,
-                            expected_version,
-                        } => (namespace, key, *expected_version),
-                    };
-                    if let Some(exp) = expected {
-                        let cur = s.kv.get(&(ns.clone(), key.clone())).map_or(0, |e| e.1);
-                        if cur != exp {
-                            return Ok(json!({ "applied": false }));
-                        }
-                    }
-                }
-                for op in req.ops {
-                    match op {
-                        KvBatchOp::Put {
-                            namespace,
-                            key,
-                            value,
-                            ..
-                        } => {
-                            let ver = s
-                                .kv
-                                .get(&(namespace.clone(), key.clone()))
-                                .map_or(0, |e| e.1)
-                                + 1;
-                            s.kv.insert((namespace, key), (value, ver));
-                        }
-                        KvBatchOp::Delete { namespace, key, .. } => {
-                            s.kv.remove(&(namespace, key));
-                        }
-                    }
-                }
-                Ok(json!({ "applied": true }))
+            "kv_put" => {
+                let req: KvPutReq = serde_json::from_value(input).unwrap();
+                s.kv.insert((req.namespace, req.key), req.value);
+                Ok(json!({}))
+            }
+            "kv_delete" => {
+                let req: KvDeleteReq = serde_json::from_value(input).unwrap();
+                s.kv.remove(&(req.namespace, req.key));
+                Ok(json!({}))
             }
             _ => Err(HostError::new("unknown_method", method)),
         }
@@ -281,6 +252,14 @@ impl MockHost {
 }
 
 impl Host for MockHost {
+    fn gate(&self) -> &Gate {
+        &self.gate
+    }
+
+    fn log(&self, _level: &str, message: &str) {
+        self.logs.lock().unwrap().push(message.to_owned());
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,
