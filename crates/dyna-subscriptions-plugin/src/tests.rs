@@ -3,13 +3,15 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvConflict, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use nacho_contracts::timer::{CancelTimerReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::domain::parse_duration_ms;
-use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{
     MAX_TIMER_DELAY_MS, PAUSED_BACKOFF_MS, ROOMS_SERVICE, SERVICE, TIMER_ID, TOPIC_FIRED,
     TOPIC_SESSION_CLOSED,
@@ -22,7 +24,7 @@ use crate::where_filter::{matches_where, parse_clause, parse_clauses};
 
 #[derive(Default)]
 struct MockHost {
-    kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
     now: AtomicI64,
     sessions: Mutex<BTreeMap<String, Vec<Value>>>,
     paused_rooms: Mutex<BTreeMap<String, bool>>,
@@ -32,6 +34,7 @@ struct MockHost {
     events: Mutex<Vec<(String, Value)>>,
     deliver_events: Mutex<Vec<(String, Value)>>,
     deliver_lifecycle: Mutex<Vec<(String, Value)>>,
+    logs: Mutex<Vec<String>>,
 }
 
 impl MockHost {
@@ -75,78 +78,60 @@ impl MockHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap();
-        let (value, version) = match guard.get(&(req.namespace, req.key)) {
-            Some((v, ver)) => (Some(v.clone()), *ver),
-            None => (None, 0),
-        };
-        encode(&KvGetRes { value, version })
+        let value = guard.get(&(req.namespace, req.key)).cloned();
+        encode(&KvGetRes { value, version: 0 })
     }
 
-    fn kv_batch(&self, input: Value) -> Result<Value, HostError> {
-        let req: KvBatchReq = decode(input)?;
-        let mut guard = self.kv.lock().unwrap();
-        let mut next = guard.clone();
-        let mut versions = Vec::new();
-        let mut conflicts = Vec::new();
-        for op in req.ops {
-            apply_batch_op(&mut next, op, &mut versions, &mut conflicts);
-        }
-        if !conflicts.is_empty() {
-            return encode(&KvBatchRes {
-                applied: false,
-                versions: Vec::new(),
-                conflicts,
-            });
-        }
-        *guard = next;
-        encode(&KvBatchRes {
-            applied: true,
-            versions,
-            conflicts: Vec::new(),
-        })
+    fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvPutReq = decode(input)?;
+        self.kv.lock().unwrap().insert((req.namespace, req.key), req.value);
+        Ok(Value::Null)
+    }
+
+    fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvDeleteReq = decode(input)?;
+        self.kv.lock().unwrap().remove(&(req.namespace, req.key));
+        Ok(Value::Null)
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let req: KvListReq = decode(input)?;
+        let guard = self.kv.lock().unwrap();
+        let entries = guard
+            .iter()
+            .filter(|((ns, key), _)| ns == &req.namespace && key.starts_with(&req.prefix))
+            .map(|((_, key), value)| KvEntry {
+                key: key.clone(),
+                value: value.clone(),
+            })
+            .collect();
+        encode(&KvListRes { entries })
     }
 }
 
-fn apply_batch_op(
-    store: &mut BTreeMap<(String, String), (Value, u64)>,
-    op: KvBatchOp,
-    versions: &mut Vec<u64>,
-    conflicts: &mut Vec<KvConflict>,
-) {
-    let (ns, key, expected, value) = match op {
-        KvBatchOp::Put {
-            namespace,
-            key,
-            value,
-            expected_version,
-        } => (namespace, key, expected_version, Some(value)),
-        KvBatchOp::Delete {
-            namespace,
-            key,
-            expected_version,
-        } => (namespace, key, expected_version, None),
-    };
-    let cur = store.get(&(ns.clone(), key.clone())).map_or(0, |(_, v)| *v);
-    if let Some(exp) = expected
-        && exp != cur
-    {
-        conflicts.push(KvConflict {
-            namespace: ns,
-            key,
-            expected_version: exp,
-            actual_version: cur,
-        });
-        return;
+impl MockHost {
+    fn list_sessions(&self, input: &Value) -> Value {
+        let room_id = input["room_id"].as_str().unwrap_or("");
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .cloned()
+            .unwrap_or_default();
+        json!({ "room_id": room_id, "sessions": sessions })
     }
-    match value {
-        Some(v) => {
-            store.insert((ns, key), (v, cur + 1));
-            versions.push(cur + 1);
-        }
-        None => {
-            store.remove(&(ns, key));
-            versions.push(0);
-        }
+
+    fn get_room(&self, input: &Value) -> Value {
+        let room_id = input["room_id"].as_str().unwrap_or("");
+        let paused = self
+            .paused_rooms
+            .lock()
+            .unwrap()
+            .get(room_id)
+            .copied()
+            .unwrap_or(false);
+        json!({ "id": room_id, "paused": paused })
     }
 }
 
@@ -159,29 +144,11 @@ impl Host for MockHost {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         let res = match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
-            (services::STORAGE, "kv_batch") => self.kv_batch(input),
-            (ROOMS_SERVICE, "list_sessions") => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let sessions = self
-                    .sessions
-                    .lock()
-                    .unwrap()
-                    .get(room_id)
-                    .cloned()
-                    .unwrap_or_default();
-                Ok(json!({ "room_id": room_id, "sessions": sessions }))
-            }
-            (ROOMS_SERVICE, "get_room") => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let paused = self
-                    .paused_rooms
-                    .lock()
-                    .unwrap()
-                    .get(room_id)
-                    .copied()
-                    .unwrap_or(false);
-                Ok(json!({ "id": room_id, "paused": paused }))
-            }
+            (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
+            (ROOMS_SERVICE, "list_sessions") => Ok(self.list_sessions(&input)),
+            (ROOMS_SERVICE, "get_room") => Ok(self.get_room(&input)),
             (ROOMS_SERVICE, "post_notice") => {
                 let room_id = input["room_id"].as_str().unwrap_or("").to_owned();
                 let target = input["target_session_id"].as_str().map(str::to_owned);
@@ -230,6 +197,10 @@ impl Host for MockHost {
         Box::pin(async { Ok(()) })
     }
 
+    fn log(&self, _level: &str, message: &str) {
+        self.logs.lock().unwrap().push(message.to_owned());
+    }
+
     fn now_ms(&self) -> i64 {
         self.now.load(Ordering::SeqCst)
     }
@@ -259,6 +230,7 @@ fn setup_room(host: &MockHost) {
 fn call(host: &MockHost, caller: Option<&str>, method: &str, input: Value) -> Result<Value, HostError> {
     block_on(api::dispatch(
         host,
+        &Gate::default(),
         CallMeta {
             caller,
             service: SERVICE,
@@ -656,6 +628,7 @@ fn session_closed_removes_session_and_wake_subscriptions() {
 
     block_on(api::on_event(
         &host,
+        &Gate::default(),
         TOPIC_SESSION_CLOSED,
         json!({"room_id": "r1", "closed": ["worker"]}),
     ));
@@ -809,4 +782,58 @@ fn workflows_caller_policy_on_subscriptions() {
             "forbidden"
         );
     }
+}
+
+#[test]
+fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records() {
+    let host = MockHost::new(10_000);
+    setup_room(&host);
+    let added: AddRes = decode(
+        call(
+            &host,
+            Some("dyna.owner"),
+            "add",
+            json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let sub_id = added.subscription.id.clone();
+    {
+        let mut kv = host.kv.lock().unwrap();
+        kv.insert(("dyna_subs_state".to_owned(), "state:sub_99".to_owned()), json!({}));
+        kv.insert(("dyna_subs_digest".to_owned(), "digest:sub_99".to_owned()), json!({}));
+        kv.insert(("dyna_subs_state".to_owned(), format!("state:{sub_id}")), json!({}));
+        kv.insert(("dyna_subs_records".to_owned(), "sub:sub_bad".to_owned()), json!("garbage"));
+        kv.insert(("dyna_subs_state".to_owned(), "state:sub_bad".to_owned()), json!({}));
+        kv.insert(("dyna_subs_digest".to_owned(), "digest:sub_bad".to_owned()), json!({}));
+        kv.remove(&("dyna_subs_index".to_owned(), "index".to_owned()));
+    }
+
+    block_on(api::reconcile_storage(&host, &Gate::default())).unwrap();
+
+    {
+        let kv = host.kv.lock().unwrap();
+        assert!(!kv.contains_key(&("dyna_subs_state".to_owned(), "state:sub_99".to_owned())));
+        assert!(!kv.contains_key(&("dyna_subs_digest".to_owned(), "digest:sub_99".to_owned())));
+        assert!(kv.contains_key(&("dyna_subs_state".to_owned(), format!("state:{sub_id}"))));
+        assert!(kv.contains_key(&("dyna_subs_state".to_owned(), "state:sub_bad".to_owned())));
+        assert!(kv.contains_key(&("dyna_subs_digest".to_owned(), "digest:sub_bad".to_owned())));
+        assert_eq!(kv[&("dyna_subs_index".to_owned(), "index".to_owned())]["next_seq"], 1);
+    }
+    let listed: ListRes =
+        decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    assert_eq!(listed.subscriptions.len(), 1);
+    assert!(host.logs.lock().unwrap().iter().any(|m| m.contains("sub:sub_bad")));
+    let second: AddRes = decode(
+        call(
+            &host,
+            Some("dyna.owner"),
+            "add",
+            json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(second.subscription.id, "sub_2");
 }

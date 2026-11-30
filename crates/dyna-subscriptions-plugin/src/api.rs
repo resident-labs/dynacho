@@ -10,7 +10,7 @@ use crate::domain::{
     format_manual_fire_notice, prune_and_check_rate, validate_feed_input, validate_fire_payload,
     validate_state_value, validate_subscription_shape,
 };
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
     call_deliver_event, call_deliver_lifecycle, cancel_next_timer, emit_fired, is_room_paused,
     load_room_tree, post_notice, register_link_allowlist, schedule_next_timer,
@@ -26,9 +26,7 @@ use crate::models::{
     UpdateRes,
 };
 use crate::store::{
-    self, MAX_CAS_ATTEMPTS, NS_DIGEST, NS_FEED_DEDUP, NS_FEED_RATE, NS_STATE, NS_SUB_INDEX,
-    NS_SUBS, cas_exhausted, commit_batch, dedup_key, delete_op, digest_key, index_key,
-    is_cas_conflict, put_op, rate_key, state_key, sub_key,
+    self, DIGEST_PREFIX, NS_DIGEST, NS_STATE, NS_SUBS, STATE_PREFIX, SUB_PREFIX,
 };
 use crate::where_filter::{matches_where, parse_clauses};
 
@@ -96,6 +94,7 @@ fn resolve_principal(
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
@@ -107,27 +106,28 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
     check_caller(meta.caller, meta.method)?;
     if meta.method == "link_subscription" {
-        return handle_link(host, decode(input)?).await;
+        return handle_link(host, gate, decode(input)?).await;
     }
-    dispatch_method(host, meta.caller, meta.method, input).await
+    dispatch_method(host, gate, meta.caller, meta.method, input).await
 }
 
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "add" => encode(&handle_add(host, caller, decode(input)?).await?),
-        "update" => encode(&handle_update(host, caller, decode(input)?).await?),
-        "fire" => encode(&handle_fire(host, caller, decode(input)?).await?),
-        "set_enabled" => encode(&handle_set_enabled(host, caller, decode(input)?).await?),
-        "state" => encode(&handle_state(host, caller, decode(input)?).await?),
+        "add" => encode(&handle_add(host, gate, caller, decode(input)?).await?),
+        "update" => encode(&handle_update(host, gate, caller, decode(input)?).await?),
+        "fire" => encode(&handle_fire(host, gate, caller, decode(input)?).await?),
+        "set_enabled" => encode(&handle_set_enabled(host, gate, caller, decode(input)?).await?),
+        "state" => encode(&handle_state(host, gate, caller, decode(input)?).await?),
         "list" => encode(&handle_list(host, caller, decode(input)?).await?),
-        "remove" => encode(&handle_remove(host, caller, decode(input)?).await?),
-        "ingest_feed" => encode(&handle_ingest_feed(host, caller, decode(input)?).await?),
-        "deliver_event" => encode(&handle_deliver_event(host, decode(input)?).await?),
+        "remove" => encode(&handle_remove(host, gate, caller, decode(input)?).await?),
+        "ingest_feed" => encode(&handle_ingest_feed(host, gate, caller, decode(input)?).await?),
+        "deliver_event" => encode(&handle_deliver_event(host, gate, decode(input)?).await?),
         "tick" => {
             let req: TickReq = if input.is_null() {
                 TickReq::default()
@@ -135,7 +135,7 @@ async fn dispatch_method<H: Host + ?Sized>(
                 decode(input)?
             };
             let now = req.now_ms.unwrap_or_else(|| host.now_ms());
-            encode(&reconcile_due(host, now).await?)
+            encode(&reconcile_due(host, gate, now).await?)
         }
         _ => Err(HostError::new(
             "unknown_method",
@@ -144,7 +144,11 @@ async fn dispatch_method<H: Host + ?Sized>(
     }
 }
 
-async fn handle_link<H: Host + ?Sized>(host: &H, env: LinkEnvelope) -> Result<Value, HostError> {
+async fn handle_link<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    env: LinkEnvelope,
+) -> Result<Value, HostError> {
     let mut obj = match env.payload {
         Value::Object(map) => map,
         _ => {
@@ -174,7 +178,7 @@ async fn handle_link<H: Host + ?Sized>(host: &H, env: LinkEnvelope) -> Result<Va
     let payload = Value::Object(obj);
     match action.as_str() {
         "add" | "update" | "fire" | "set_enabled" | "state" | "list" | "remove" => {
-            dispatch_method(host, Some("dyna.rooms"), &action, payload).await
+            dispatch_method(host, gate, Some("dyna.rooms"), &action, payload).await
         }
         other => Err(HostError::new(
             "invalid_argument",
@@ -185,6 +189,7 @@ async fn handle_link<H: Host + ?Sized>(host: &H, env: LinkEnvelope) -> Result<Va
 
 async fn handle_add<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     mut req: AddReq,
 ) -> Result<AddRes, HostError> {
@@ -204,7 +209,7 @@ async fn handle_add<H: Host + ?Sized>(
         String::new()
     };
     let now = host.now_ms();
-    let record = commit_new_sub(host, &req, &deliver_owner, every_ms, now).await?;
+    let record = commit_new_sub(host, gate, &req, &deliver_owner, (every_ms, now)).await?;
     if record.every_ms > 0 {
         rearm_timer(host, now).await;
     }
@@ -248,28 +253,25 @@ fn authorize_add(
 
 async fn commit_new_sub<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: &AddReq,
     deliver_owner: &str,
-    every_ms: i64,
-    now_ms: i64,
+    timing: (i64, i64),
 ) -> Result<SubscriptionRecord, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut idx = store::get_index(host).await?;
-        idx.value.next_seq = idx.value.next_seq.saturating_add(1);
-        let id = format!("sub_{}", idx.value.next_seq);
-        idx.value.ids.push(id.clone());
-        let record = build_sub_record(id.clone(), req, deliver_owner, every_ms, now_ms);
-        let ops = vec![
-            put_op(NS_SUBS, sub_key(&id), &record, Some(0))?,
-            put_op(NS_SUB_INDEX, index_key(), &idx.value, Some(idx.version))?,
-        ];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(record),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+    let (every_ms, now_ms) = timing;
+    let _hold = gate.hold().await;
+    let mut counter = store::get_counter(host).await?;
+    let id = loop {
+        counter.next_seq = counter.next_seq.saturating_add(1);
+        let id = format!("sub_{}", counter.next_seq);
+        if store::get_sub(host, &id).await?.is_none() {
+            break id;
         }
-    }
-    Err(cas_exhausted("add"))
+    };
+    let record = build_sub_record(id, req, deliver_owner, every_ms, now_ms);
+    store::put_sub(host, &record).await?;
+    let _ = store::put_counter(host, &counter).await;
+    Ok(record)
 }
 
 fn build_sub_record(
@@ -314,18 +316,18 @@ async fn load_authorized_sub<H: Host + ?Sized>(
     caller: Option<&str>,
     actor_session: Option<&str>,
     id: &str,
-) -> Result<(store::Versioned<SubscriptionRecord>, Principal), HostError> {
-    let sub_v = store::get_sub(host, id)
+) -> Result<(SubscriptionRecord, Principal), HostError> {
+    let sub = store::get_sub(host, id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("subscription '{id}' not found")))?;
     let has_actor = actor_session.is_some_and(|s| !s.trim().is_empty());
     let is_owner_plugin = caller.is_some_and(|c| OWNER_PLUGINS.contains(&c));
     if !has_actor && !is_owner_plugin {
         if let Some(c) = caller
-            && !sub_v.value.deliver_owner.is_empty()
-            && sub_v.value.deliver_owner == c
+            && !sub.deliver_owner.is_empty()
+            && sub.deliver_owner == c
         {
-            return Ok((sub_v, Principal::Service { name: c.to_owned() }));
+            return Ok((sub, Principal::Service { name: c.to_owned() }));
         }
         return Err(HostError::new(
             "forbidden",
@@ -333,69 +335,68 @@ async fn load_authorized_sub<H: Host + ?Sized>(
         ));
     }
     let principal = resolve_principal(caller, actor_session)?;
-    let snapshot = load_room_tree(host, &sub_v.value.room_id).await?;
+    let snapshot = load_room_tree(host, &sub.room_id).await?;
     check_scope_authority(
         &principal,
-        sub_v.value.scope,
-        &sub_v.value.room_id,
-        &sub_v.value.session_id,
+        sub.scope,
+        &sub.room_id,
+        &sub.session_id,
         snapshot.as_ref(),
     )?;
-    Ok((sub_v, principal))
+    Ok((sub, principal))
 }
 
 async fn handle_update<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: UpdateReq,
 ) -> Result<UpdateRes, HostError> {
     let now = host.now_ms();
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut sub_v, principal) =
-            load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
-        let prev_sub = sub_v.value.clone();
-        let every_changed =
-            apply_update_fields(&mut sub_v.value, &req, (&principal, caller), host).await?;
+    let (current, principal) =
+        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+    let snapshot = if req.wake.is_some() || req.deliver_service.is_some() {
+        load_room_tree(host, &current.room_id).await?
+    } else {
+        None
+    };
+    let (prev_sub, sub, every_changed) = {
+        let _hold = gate.hold().await;
+        let mut sub = store::get_sub(host, &req.id).await?.ok_or_else(|| {
+            HostError::new("not_found", format!("subscription '{}' not found", req.id))
+        })?;
+        let prev_sub = sub.clone();
+        let auth = (&principal, caller);
+        let every_changed = apply_update_fields(&mut sub, &req, auth, snapshot.as_ref())?;
         if every_changed {
-            sub_v.value.due_at_ms = if sub_v.value.every_ms > 0 && sub_v.value.is_enabled() {
-                now.saturating_add(sub_v.value.every_ms)
+            sub.due_at_ms = if sub.every_ms > 0 && sub.is_enabled() {
+                now.saturating_add(sub.every_ms)
             } else {
                 0
             };
         }
-        sub_v.value.updated_at_ms = now;
-        let ops = vec![put_op(
-            NS_SUBS,
-            sub_key(&req.id),
-            &sub_v.value,
-            Some(sub_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                if every_changed {
-                    rearm_timer(host, now).await;
-                }
-                if prev_sub.deliver_service != sub_v.value.deliver_service {
-                    call_deliver_lifecycle(host, &prev_sub, "remove").await;
-                }
-                call_deliver_lifecycle(host, &sub_v.value, "update").await;
-                let waiting = store::get_digest(host, &req.id).await?.value.entries.len();
-                return Ok(UpdateRes {
-                    subscription: sub_v.value.to_info(waiting),
-                });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+        sub.updated_at_ms = now;
+        store::put_sub(host, &sub).await?;
+        (prev_sub, sub, every_changed)
+    };
+    if every_changed {
+        rearm_timer(host, now).await;
     }
-    Err(cas_exhausted("update"))
+    if prev_sub.deliver_service != sub.deliver_service {
+        call_deliver_lifecycle(host, &prev_sub, "remove").await;
+    }
+    call_deliver_lifecycle(host, &sub, "update").await;
+    let waiting = store::get_digest(host, &req.id).await?.entries.len();
+    Ok(UpdateRes {
+        subscription: sub.to_info(waiting),
+    })
 }
 
-async fn apply_update_fields<H: Host + ?Sized>(
+fn apply_update_fields(
     sub: &mut SubscriptionRecord,
     req: &UpdateReq,
     auth: (&Principal, Option<&str>),
-    host: &H,
+    snapshot: Option<&crate::domain::RoomTreeSnapshot>,
 ) -> Result<bool, HostError> {
     let (principal, caller) = auth;
     if let Some(on) = &req.on {
@@ -418,13 +419,7 @@ async fn apply_update_fields<H: Host + ?Sized>(
         apply_deliver_service_update(sub, svc, caller);
     }
     if req.wake.is_some() || req.deliver_service.is_some() {
-        let snapshot = load_room_tree(host, &sub.room_id).await?;
-        check_delivery_target(
-            principal,
-            &sub.wake,
-            sub.deliver_service.as_deref(),
-            snapshot.as_ref(),
-        )?;
+        check_delivery_target(principal, &sub.wake, sub.deliver_service.as_deref(), snapshot)?;
     }
     if let Some(key) = &req.key {
         sub.key = key.clone();
@@ -454,70 +449,64 @@ fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, caller:
 
 async fn handle_set_enabled<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: SetEnabledReq,
 ) -> Result<SetEnabledRes, HostError> {
     let now = host.now_ms();
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let (mut sub_v, _) =
-            load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
-        sub_v.value.status = if req.enabled {
+    let _ = load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+    let sub = {
+        let _hold = gate.hold().await;
+        let mut sub = store::get_sub(host, &req.id).await?.ok_or_else(|| {
+            HostError::new("not_found", format!("subscription '{}' not found", req.id))
+        })?;
+        sub.status = if req.enabled {
             SubStatus::Enabled
         } else {
             SubStatus::Disabled
         };
-        sub_v.value.due_at_ms = if req.enabled && sub_v.value.every_ms > 0 {
-            now.saturating_add(sub_v.value.every_ms)
+        sub.due_at_ms = if req.enabled && sub.every_ms > 0 {
+            now.saturating_add(sub.every_ms)
         } else {
             0
         };
-        sub_v.value.updated_at_ms = now;
-        let ops = vec![put_op(
-            NS_SUBS,
-            sub_key(&req.id),
-            &sub_v.value,
-            Some(sub_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                rearm_timer(host, now).await;
-                call_deliver_lifecycle(host, &sub_v.value, "set_enabled").await;
-                let waiting = store::get_digest(host, &req.id).await?.value.entries.len();
-                return Ok(SetEnabledRes {
-                    subscription: sub_v.value.to_info(waiting),
-                });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("set_enabled"))
+        sub.updated_at_ms = now;
+        store::put_sub(host, &sub).await?;
+        sub
+    };
+    rearm_timer(host, now).await;
+    call_deliver_lifecycle(host, &sub, "set_enabled").await;
+    let waiting = store::get_digest(host, &req.id).await?.entries.len();
+    Ok(SetEnabledRes {
+        subscription: sub.to_info(waiting),
+    })
 }
 
 async fn handle_fire<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: FireReq,
 ) -> Result<FireRes, HostError> {
     let (kind, payload) = validate_fire_payload(req.event.as_ref(), req.data.as_ref())?;
-    let (sub_v, _) =
+    let (sub, _) =
         load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
     let now = host.now_ms();
-    let _ = bump_last_fired(host, &req.id, now).await;
-    if sub_v.value.deliver_service.is_some() {
+    let _ = bump_last_fired(host, gate, &req.id, now).await;
+    if sub.deliver_service.is_some() {
         let ev = json!({ "type": kind, "payload": payload });
-        call_deliver_event(host, &sub_v.value, &sub_v.value.room_id, ev).await;
+        call_deliver_event(host, &sub, &sub.room_id, ev).await;
     } else {
-        let notice = format_manual_fire_notice(&sub_v.value.id, kind, payload.as_ref());
-        post_notice(host, &sub_v.value.room_id, Some(&sub_v.value.wake), &notice).await;
+        let notice = format_manual_fire_notice(&sub.id, kind, payload.as_ref());
+        post_notice(host, &sub.room_id, Some(&sub.wake), &notice).await;
     }
     emit_fired(
         host,
         json!({
-            "subscription_id": sub_v.value.id,
-            "room_id": sub_v.value.room_id,
-            "wake": sub_v.value.wake,
-            "deliver_service": sub_v.value.deliver_service,
+            "subscription_id": sub.id,
+            "room_id": sub.room_id,
+            "wake": sub.wake,
+            "deliver_service": sub.deliver_service,
             "kind": kind,
             "late_by_ms": 0,
             "missed_slots": 0
@@ -525,15 +514,16 @@ async fn handle_fire<H: Host + ?Sized>(
     )
     .await;
     Ok(FireRes {
-        subscription_id: sub_v.value.id,
+        subscription_id: sub.id,
         kind: kind.to_owned(),
-        wake: sub_v.value.wake,
+        wake: sub.wake,
         fired_at_ms: now,
     })
 }
 
 async fn handle_state<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: StateReq,
 ) -> Result<StateRes, HostError> {
@@ -545,7 +535,7 @@ async fn handle_state<H: Host + ?Sized>(
                 "key is required when writing state",
             ));
         }
-        let state = store::get_state(host, &req.id).await?.value;
+        let state = store::get_state(host, &req.id).await?;
         return Ok(StateRes {
             values: Some(state.values),
             key: None,
@@ -553,7 +543,7 @@ async fn handle_state<H: Host + ?Sized>(
         });
     };
     let Some(write_opt) = req.value else {
-        let state = store::get_state(host, &req.id).await?.value;
+        let state = store::get_state(host, &req.id).await?;
         return Ok(StateRes {
             values: None,
             key: Some(key.clone()),
@@ -563,44 +553,32 @@ async fn handle_state<H: Host + ?Sized>(
     if let Some(val) = &write_opt {
         validate_state_value(val)?;
     }
-    write_state_key(host, &req.id, key, write_opt).await
+    write_state_key(host, gate, &req.id, key, write_opt).await
 }
 
 async fn write_state_key<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     sub_id: &str,
     key: String,
     write_opt: Option<Value>,
 ) -> Result<StateRes, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut state_v = store::get_state(host, sub_id).await?;
-        match &write_opt {
-            Some(val) => {
-                state_v.value.values.insert(key.clone(), val.clone());
-            }
-            None => {
-                state_v.value.values.remove(&key);
-            }
+    let _hold = gate.hold().await;
+    let mut state = store::get_state(host, sub_id).await?;
+    match &write_opt {
+        Some(val) => {
+            state.values.insert(key.clone(), val.clone());
         }
-        let ops = vec![put_op(
-            NS_STATE,
-            state_key(sub_id),
-            &state_v.value,
-            Some(state_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                return Ok(StateRes {
-                    values: None,
-                    key: Some(key),
-                    value: write_opt,
-                });
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
+        None => {
+            state.values.remove(&key);
         }
     }
-    Err(cas_exhausted("state"))
+    store::put_state(host, sub_id, &state).await?;
+    Ok(StateRes {
+        values: None,
+        key: Some(key),
+        value: write_opt,
+    })
 }
 
 async fn handle_list<H: Host + ?Sized>(
@@ -617,17 +595,13 @@ async fn handle_list<H: Host + ?Sized>(
             ));
         }
     }
-    let idx = store::get_index(host).await?.value;
     let mut subscriptions = Vec::new();
-    for id in idx.ids {
-        let Some(sub) = store::get_sub(host, &id).await?.map(|v| v.value) else {
-            continue;
-        };
+    for sub in store::list_subs(host).await? {
         if !matches_list_filter(&sub, &req) {
             continue;
         }
         let waiting = if !sub.on.is_empty() && sub.every_ms > 0 {
-            store::get_digest(host, &sub.id).await?.value.entries.len()
+            store::get_digest(host, &sub.id).await?.entries.len()
         } else {
             0
         };
@@ -659,19 +633,20 @@ fn matches_list_filter(sub: &SubscriptionRecord, req: &ListReq) -> bool {
 
 async fn handle_remove<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: RemoveReq,
 ) -> Result<RemoveRes, HostError> {
-    let (sub_v, _) =
+    let (sub, _) =
         load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
-    if sub_v.value.is_default {
+    if sub.is_default {
         return Err(HostError::new(
             "forbidden",
             "default subscriptions cannot be removed",
         ));
     }
-    delete_subscription(host, &req.id).await?;
-    call_deliver_lifecycle(host, &sub_v.value, "remove").await;
+    delete_subscription(host, gate, &req.id).await?;
+    call_deliver_lifecycle(host, &sub, "remove").await;
     rearm_timer(host, host.now_ms()).await;
     Ok(RemoveRes {
         id: req.id,
@@ -679,30 +654,21 @@ async fn handle_remove<H: Host + ?Sized>(
     })
 }
 
-async fn delete_subscription<H: Host + ?Sized>(host: &H, id: &str) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(sub_v) = store::get_sub(host, id).await? else {
-            return Ok(());
-        };
-        let mut idx = store::get_index(host).await?;
-        idx.value.ids.retain(|item| item != id);
-        let ops = vec![
-            delete_op(NS_SUBS, sub_key(id), Some(sub_v.version)),
-            delete_op(NS_STATE, state_key(id), None),
-            delete_op(NS_DIGEST, digest_key(id), None),
-            put_op(NS_SUB_INDEX, index_key(), &idx.value, Some(idx.version))?,
-        ];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+async fn delete_subscription<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    id: &str,
+) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
+    if store::get_sub(host, id).await?.is_none() {
+        return Ok(());
     }
-    Err(cas_exhausted("remove"))
+    store::delete_sub(host, id).await
 }
 
 async fn handle_ingest_feed<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     caller: Option<&str>,
     req: IngestFeedReq,
 ) -> Result<IngestFeedRes, HostError> {
@@ -720,7 +686,7 @@ async fn handle_ingest_feed<H: Host + ?Sized>(
             buffered: 0,
         });
     }
-    if !record_feed_dedup_and_rate(host, &req, now).await? {
+    if !record_feed_dedup_and_rate(host, gate, &req, now).await? {
         return Ok(IngestFeedRes {
             duplicate: true,
             matched: 0,
@@ -746,7 +712,7 @@ async fn handle_ingest_feed<H: Host + ?Sized>(
             "data": req.data
         }),
     };
-    let delivered = handle_deliver_event(host, event_req).await?;
+    let delivered = handle_deliver_event(host, gate, event_req).await?;
     Ok(IngestFeedRes {
         duplicate: false,
         matched: delivered.matched,
@@ -757,64 +723,44 @@ async fn handle_ingest_feed<H: Host + ?Sized>(
 
 async fn record_feed_dedup_and_rate<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: &IngestFeedReq,
     now_ms: i64,
 ) -> Result<bool, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        if store::get_feed_dedup(host, &req.room_id, &req.service, &req.msg_id)
-            .await?
-            .is_some()
-        {
-            return Ok(false);
-        }
-        let mut rate_v = store::get_feed_rate(host, &req.room_id, &req.service).await?;
-        prune_and_check_rate(&mut rate_v.value.timestamps_ms, now_ms)?;
-        let dedup = FeedDedupRecord { seen_at_ms: now_ms };
-        let ops = vec![
-            put_op(
-                NS_FEED_DEDUP,
-                dedup_key(&req.room_id, &req.service, &req.msg_id),
-                &dedup,
-                Some(0),
-            )?,
-            put_op(
-                NS_FEED_RATE,
-                rate_key(&req.room_id, &req.service),
-                &rate_v.value,
-                Some(rate_v.version),
-            )?,
-        ];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(true),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    let _hold = gate.hold().await;
+    if store::get_feed_dedup(host, &req.room_id, &req.service, &req.msg_id)
+        .await?
+        .is_some()
+    {
+        return Ok(false);
     }
-    Err(cas_exhausted("ingest_feed"))
+    let mut window = store::get_feed_rate(host, &req.room_id, &req.service).await?;
+    prune_and_check_rate(&mut window.timestamps_ms, now_ms)?;
+    store::put_feed_rate(host, &req.room_id, &req.service, &window).await?;
+    let ids = (req.room_id.as_str(), req.service.as_str(), req.msg_id.as_str());
+    store::put_feed_dedup(host, ids, &FeedDedupRecord { seen_at_ms: now_ms }).await?;
+    Ok(true)
 }
 
 async fn handle_deliver_event<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     req: DeliverEventReq,
 ) -> Result<DeliverEventRes, HostError> {
-    let idx = store::get_index(host).await?.value;
     let now = host.now_ms();
     let mut matched = 0usize;
     let mut fired = 0usize;
     let mut buffered = 0usize;
-    for id in idx.ids {
-        let Some(sub) = store::get_sub(host, &id).await?.map(|v| v.value) else {
-            continue;
-        };
+    for sub in store::list_subs(host).await? {
         if !sub_matches_event(&sub, &req)? {
             continue;
         }
         matched += 1;
         if sub.every_ms > 0 {
-            append_digest_entry(host, &sub.id, &req, now).await?;
+            append_digest_entry(host, gate, &sub.id, &req, now).await?;
             buffered += 1;
         } else {
-            deliver_immediate_event(host, &sub, &req, now).await;
+            deliver_immediate_event(host, gate, &sub, &req, now).await;
             fired += 1;
         }
     }
@@ -841,6 +787,7 @@ fn sub_matches_event(sub: &SubscriptionRecord, req: &DeliverEventReq) -> Result<
 
 async fn append_digest_entry<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     sub_id: &str,
     req: &DeliverEventReq,
     now_ms: i64,
@@ -851,31 +798,20 @@ async fn append_digest_entry<H: Host + ?Sized>(
         payload: req.payload.clone(),
         received_at_ms: now_ms,
     };
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let mut buf_v = store::get_digest(host, sub_id).await?;
-        buf_v.value.entries.push(entry.clone());
-        let ops = vec![put_op(
-            NS_DIGEST,
-            digest_key(sub_id),
-            &buf_v.value,
-            Some(buf_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("append_digest"))
+    let _hold = gate.hold().await;
+    let mut buffer = store::get_digest(host, sub_id).await?;
+    buffer.entries.push(entry);
+    store::put_digest(host, sub_id, &buffer).await
 }
 
 async fn deliver_immediate_event<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     sub: &SubscriptionRecord,
     req: &DeliverEventReq,
     now_ms: i64,
 ) {
-    let _ = bump_last_fired(host, &sub.id, now_ms).await;
+    let _ = bump_last_fired(host, gate, &sub.id, now_ms).await;
     let target_room = if sub.room_id.is_empty() {
         req.room_id.as_str()
     } else {
@@ -909,43 +845,29 @@ async fn deliver_immediate_event<H: Host + ?Sized>(
 
 async fn bump_last_fired<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     sub_id: &str,
     now_ms: i64,
 ) -> Result<(), HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(mut sub_v) = store::get_sub(host, sub_id).await? else {
-            return Ok(());
-        };
-        sub_v.value.last_at_ms = now_ms;
-        sub_v.value.updated_at_ms = now_ms;
-        let ops = vec![put_op(
-            NS_SUBS,
-            sub_key(sub_id),
-            &sub_v.value,
-            Some(sub_v.version),
-        )?];
-        match commit_batch(host, ops).await {
-            Ok(_) => return Ok(()),
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
-    }
-    Err(cas_exhausted("bump_last_fired"))
+    let _hold = gate.hold().await;
+    let Some(mut sub) = store::get_sub(host, sub_id).await? else {
+        return Ok(());
+    };
+    sub.last_at_ms = now_ms;
+    sub.updated_at_ms = now_ms;
+    store::put_sub(host, &sub).await
 }
 
 pub(crate) async fn reconcile_due<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     now_ms: i64,
 ) -> Result<TickRes, HostError> {
-    let idx = store::get_index(host).await?.value;
     let mut paused_cache: BTreeMap<String, bool> = BTreeMap::new();
     let mut fired = 0usize;
     let mut deferred = 0usize;
     let mut earliest: Option<i64> = None;
-    for id in idx.ids {
-        let Some(sub) = store::get_sub(host, &id).await?.map(|v| v.value) else {
-            continue;
-        };
+    for sub in store::list_subs(host).await? {
         if !sub.is_enabled() || sub.every_ms <= 0 || sub.due_at_ms <= 0 {
             continue;
         }
@@ -958,7 +880,9 @@ pub(crate) async fn reconcile_due<H: Host + ?Sized>(
             earliest = min_opt(earliest, now_ms.saturating_add(PAUSED_BACKOFF_MS));
             continue;
         }
-        if let Some((did_fire, next_due)) = fire_due_subscription(host, &id, now_ms).await? {
+        if let Some((did_fire, next_due)) =
+            fire_due_subscription(host, gate, &sub.id, now_ms).await?
+        {
             if did_fire {
                 fired += 1;
             }
@@ -973,84 +897,84 @@ pub(crate) async fn reconcile_due<H: Host + ?Sized>(
     })
 }
 
+struct DueFire {
+    sub: SubscriptionRecord,
+    entries: Vec<DigestEntry>,
+    notify: bool,
+    next_due: i64,
+    late_by_ms: i64,
+    missed_slots: u64,
+}
+
+enum Advance {
+    Gone,
+    NotDue(i64),
+    Fired(Box<DueFire>),
+}
+
 async fn fire_due_subscription<H: Host + ?Sized>(
     host: &H,
+    gate: &Gate,
     sub_id: &str,
     now_ms: i64,
 ) -> Result<Option<(bool, i64)>, HostError> {
-    for _ in 0..MAX_CAS_ATTEMPTS {
-        let Some(mut sub_v) = store::get_sub(host, sub_id).await? else {
-            return Ok(None);
-        };
-        if !sub_v.value.is_enabled() || sub_v.value.every_ms <= 0 || sub_v.value.due_at_ms <= 0 {
-            return Ok(None);
+    let due = {
+        let _hold = gate.hold().await;
+        match advance_due(host, sub_id, now_ms).await? {
+            Advance::Gone => return Ok(None),
+            Advance::NotDue(at_ms) => return Ok(Some((false, at_ms))),
+            Advance::Fired(due) => due,
         }
-        if sub_v.value.due_at_ms > now_ms {
-            return Ok(Some((false, sub_v.value.due_at_ms)));
-        }
-        let (missed_slots, late_by_ms, next_due) =
-            compute_missed_catchup(sub_v.value.due_at_ms, sub_v.value.every_ms, now_ms);
-        let (entries, should_notify, ops) =
-            prepare_due_commit(host, &mut sub_v, next_due, now_ms, missed_slots).await?;
-        match commit_batch(host, ops).await {
-            Ok(_) => {
-                if should_notify {
-                    notify_due_fire(host, &sub_v.value, &entries, late_by_ms, missed_slots).await;
-                }
-                return Ok(Some((should_notify, next_due)));
-            }
-            Err(err) if is_cas_conflict(&err) => continue,
-            Err(err) => return Err(err),
-        }
+    };
+    if due.notify {
+        notify_due_fire(host, &due.sub, &due.entries, due.late_by_ms, due.missed_slots).await;
     }
-    Err(cas_exhausted("fire_due_subscription"))
+    Ok(Some((due.notify, due.next_due)))
 }
 
-async fn prepare_due_commit<H: Host + ?Sized>(
+async fn advance_due<H: Host + ?Sized>(
     host: &H,
-    sub_v: &mut store::Versioned<SubscriptionRecord>,
-    next_due: i64,
+    sub_id: &str,
     now_ms: i64,
-    missed_slots: u64,
-) -> Result<(Vec<DigestEntry>, bool, Vec<nacho_contracts::storage::KvBatchOp>), HostError> {
-    let sub_id = sub_v.value.id.clone();
-    let is_digest = !sub_v.value.on.is_empty();
-    let digest_v = if is_digest {
-        Some(store::get_digest(host, &sub_id).await?)
-    } else {
-        None
+) -> Result<Advance, HostError> {
+    let Some(mut sub) = store::get_sub(host, sub_id).await? else {
+        return Ok(Advance::Gone);
     };
-    let entries = digest_v
-        .as_ref()
-        .map(|d| d.value.entries.clone())
-        .unwrap_or_default();
-    let should_notify = !is_digest || !entries.is_empty();
-    sub_v.value.due_at_ms = next_due;
-    sub_v.value.updated_at_ms = now_ms;
-    if should_notify {
-        sub_v.value.last_at_ms = now_ms;
-        sub_v.value.missed_fires = sub_v
-            .value
+    if !sub.is_enabled() || sub.every_ms <= 0 || sub.due_at_ms <= 0 {
+        return Ok(Advance::Gone);
+    }
+    if sub.due_at_ms > now_ms {
+        return Ok(Advance::NotDue(sub.due_at_ms));
+    }
+    let (missed_slots, late_by_ms, next_due) =
+        compute_missed_catchup(sub.due_at_ms, sub.every_ms, now_ms);
+    let is_digest = !sub.on.is_empty();
+    let entries = if is_digest {
+        store::get_digest(host, sub_id).await?.entries
+    } else {
+        Vec::new()
+    };
+    let notify = !is_digest || !entries.is_empty();
+    sub.due_at_ms = next_due;
+    sub.updated_at_ms = now_ms;
+    if notify {
+        sub.last_at_ms = now_ms;
+        sub.missed_fires = sub
             .missed_fires
             .saturating_add(missed_slots.saturating_sub(1));
     }
-    let mut ops = vec![put_op(
-        NS_SUBS,
-        sub_key(&sub_id),
-        &sub_v.value,
-        Some(sub_v.version),
-    )?];
-    if let Some(dv) = digest_v
-        && !entries.is_empty()
-    {
-        ops.push(put_op(
-            NS_DIGEST,
-            digest_key(&sub_id),
-            &DigestBuffer::default(),
-            Some(dv.version),
-        )?);
+    store::put_sub(host, &sub).await?;
+    if !entries.is_empty() {
+        store::put_digest(host, sub_id, &DigestBuffer::default()).await?;
     }
-    Ok((entries, should_notify, ops))
+    Ok(Advance::Fired(Box::new(DueFire {
+        sub,
+        entries,
+        notify,
+        next_due,
+        late_by_ms,
+        missed_slots,
+    })))
 }
 
 async fn notify_due_fire<H: Host + ?Sized>(
@@ -1103,15 +1027,12 @@ async fn notify_due_fire<H: Host + ?Sized>(
 }
 
 async fn rearm_timer<H: Host + ?Sized>(host: &H, now_ms: i64) {
-    let Ok(idx) = store::get_index(host).await else {
+    let Ok(subs) = store::list_subs(host).await else {
         return;
     };
     let mut paused_cache: BTreeMap<String, bool> = BTreeMap::new();
     let mut earliest: Option<i64> = None;
-    for id in idx.value.ids {
-        let Ok(Some(sub)) = store::get_sub(host, &id).await.map(|o| o.map(|v| v.value)) else {
-            continue;
-        };
+    for sub in subs {
         if !sub.is_enabled() || sub.every_ms <= 0 || sub.due_at_ms <= 0 {
             continue;
         }
@@ -1170,34 +1091,31 @@ fn min_opt(cur: Option<i64>, val: i64) -> Option<i64> {
     })
 }
 
-pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, topic: &str, data: Value) {
+pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &str, data: Value) {
     match topic {
         TOPIC_LINK_READY => register_link_allowlist(host).await,
         TOPIC_TICK => {
-            let _ = reconcile_due(host, host.now_ms()).await;
+            let _ = reconcile_due(host, gate, host.now_ms()).await;
         }
         TOPIC_SESSION_CLOSED => {
             if let Ok(ev) = decode::<SessionClosedEvent>(data) {
-                handle_session_closed(host, ev).await;
+                handle_session_closed(host, gate, ev).await;
             }
         }
         _ => {}
     }
 }
 
-async fn handle_session_closed<H: Host + ?Sized>(host: &H, ev: SessionClosedEvent) {
+async fn handle_session_closed<H: Host + ?Sized>(host: &H, gate: &Gate, ev: SessionClosedEvent) {
     if ev.closed.is_empty() {
         return;
     }
     let closed_set: BTreeSet<&str> = ev.closed.iter().map(String::as_str).collect();
-    let Ok(idx) = store::get_index(host).await else {
+    let Ok(subs) = store::list_subs(host).await else {
         return;
     };
     let mut removed_any = false;
-    for id in idx.value.ids {
-        let Ok(Some(sub)) = store::get_sub(host, &id).await.map(|o| o.map(|v| v.value)) else {
-            continue;
-        };
+    for sub in subs {
         if sub.room_id != ev.room_id {
             continue;
         }
@@ -1205,7 +1123,7 @@ async fn handle_session_closed<H: Host + ?Sized>(host: &H, ev: SessionClosedEven
             && closed_set.contains(sub.session_id.as_str());
         let wake_closed = !sub.wake.is_empty() && closed_set.contains(sub.wake.as_str());
         if owned_closed || wake_closed {
-            let _ = delete_subscription(host, &sub.id).await;
+            let _ = delete_subscription(host, gate, &sub.id).await;
             call_deliver_lifecycle(host, &sub, "remove").await;
             removed_any = true;
         }
@@ -1213,4 +1131,34 @@ async fn handle_session_closed<H: Host + ?Sized>(host: &H, ev: SessionClosedEven
     if removed_any {
         rearm_timer(host, host.now_ms()).await;
     }
+}
+
+pub(crate) async fn reconcile_storage<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
+    let sub_keys = store::list_keys(host, NS_SUBS, SUB_PREFIX).await?;
+    let live: BTreeSet<&str> = sub_keys
+        .iter()
+        .filter_map(|key| key.strip_prefix(SUB_PREFIX))
+        .collect();
+    let max_seq = live
+        .iter()
+        .filter_map(|id| id.strip_prefix("sub_").and_then(|n| n.parse::<u64>().ok()))
+        .max()
+        .unwrap_or(0);
+    let mut counter = store::get_counter(host).await?;
+    if counter.next_seq < max_seq {
+        counter.next_seq = max_seq;
+        store::put_counter(host, &counter).await?;
+    }
+    for (namespace, prefix) in [(NS_STATE, STATE_PREFIX), (NS_DIGEST, DIGEST_PREFIX)] {
+        for key in store::list_keys(host, namespace, prefix).await? {
+            if key.strip_prefix(prefix).is_some_and(|id| !live.contains(id)) {
+                store::delete_key(host, namespace, key).await?;
+            }
+        }
+    }
+    Ok(())
 }

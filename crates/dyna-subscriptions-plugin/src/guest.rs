@@ -2,7 +2,7 @@ use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
-use crate::host::{Host, HostError, HostFuture, block_on};
+use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::register_link_allowlist;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
@@ -42,6 +42,10 @@ impl Host for WasmHost {
             Ok(())
         })
     }
+
+    fn log(&self, level: &str, message: &str) {
+        self.ctx.log(level, message);
+    }
 }
 
 #[derive(Default)]
@@ -64,7 +68,8 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         block_on(register_link_allowlist(&host));
-        let _ = block_on(api::reconcile_due(&host, host.now_ms()));
+        let _ = block_on(api::reconcile_storage(&host, &Gate));
+        let _ = block_on(api::reconcile_due(&host, &Gate, host.now_ms()));
         Ok(())
     }
 
@@ -83,14 +88,14 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
             service,
             method,
         };
-        let output = block_on(api::dispatch(&host, meta, value)).map_err(plugin_error)?;
+        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
         let value = request_json(&data).unwrap_or(Value::Null);
         let host = WasmHost { ctx };
-        block_on(api::on_event(&host, topic, value));
+        block_on(api::on_event(&host, &Gate, topic, value));
         Ok(())
     }
 }

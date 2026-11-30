@@ -180,8 +180,6 @@ pub struct KeyState {
 pub struct SubIndex {
     #[serde(default)]
     pub next_seq: u64,
-    #[serde(default)]
-    pub ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

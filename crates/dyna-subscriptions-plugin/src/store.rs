@@ -1,7 +1,10 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvBatchOp, KvBatchReq, KvBatchRes, KvGetReq, KvGetRes};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
@@ -14,10 +17,12 @@ pub(crate) const NS_STATE: &str = "dyna_subs_state";
 pub(crate) const NS_DIGEST: &str = "dyna_subs_digest";
 pub(crate) const NS_FEED_DEDUP: &str = "dyna_subs_feed_dedup";
 pub(crate) const NS_FEED_RATE: &str = "dyna_subs_feed_rate";
-pub(crate) const MAX_CAS_ATTEMPTS: usize = 8;
+pub(crate) const SUB_PREFIX: &str = "sub:";
+pub(crate) const STATE_PREFIX: &str = "state:";
+pub(crate) const DIGEST_PREFIX: &str = "digest:";
 
 pub(crate) fn sub_key(id: &str) -> String {
-    format!("sub:{id}")
+    format!("{SUB_PREFIX}{id}")
 }
 
 pub(crate) fn index_key() -> String {
@@ -25,11 +30,11 @@ pub(crate) fn index_key() -> String {
 }
 
 pub(crate) fn state_key(sub_id: &str) -> String {
-    format!("state:{sub_id}")
+    format!("{STATE_PREFIX}{sub_id}")
 }
 
 pub(crate) fn digest_key(sub_id: &str) -> String {
-    format!("digest:{sub_id}")
+    format!("{DIGEST_PREFIX}{sub_id}")
 }
 
 pub(crate) fn dedup_key(room_id: &str, service: &str, msg_id: &str) -> String {
@@ -40,70 +45,158 @@ pub(crate) fn rate_key(room_id: &str, service: &str) -> String {
     format!("rate:{room_id}:{service}")
 }
 
-pub(crate) struct Versioned<T> {
-    pub value: T,
-    pub version: u64,
-}
-
 async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,
     namespace: &str,
     key: &str,
-) -> Result<Option<Versioned<T>>, HostError> {
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: namespace.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    match res.value {
-        Some(v) => Ok(Some(Versioned {
-            value: decode(v)?,
-            version: res.version,
-        })),
-        None => Ok(None),
-    }
+    res.value.map(decode).transpose()
 }
 
-pub(crate) async fn get_index<H: Host + ?Sized>(
+async fn put_kv<H: Host + ?Sized, T: Serialize>(
     host: &H,
-) -> Result<Versioned<SubIndex>, HostError> {
+    namespace: &str,
+    key: String,
+    value: &T,
+) -> Result<(), HostError> {
+    let req = KvPutReq {
+        namespace: namespace.to_owned(),
+        key,
+        value: encode(value)?,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    Ok(())
+}
+
+async fn delete_kv<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    key: String,
+) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: namespace.to_owned(),
+        key,
+    };
+    call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
+    Ok(())
+}
+
+async fn list_kv<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    prefix: &str,
+) -> Result<KvListRes, HostError> {
+    let req = KvListReq {
+        namespace: namespace.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    call_json(host, services::STORAGE, "kv_list", &req).await
+}
+
+pub(crate) async fn get_counter<H: Host + ?Sized>(host: &H) -> Result<SubIndex, HostError> {
     Ok(get_kv(host, NS_SUB_INDEX, &index_key())
         .await?
-        .unwrap_or(Versioned {
-            value: SubIndex::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
+}
+
+pub(crate) async fn put_counter<H: Host + ?Sized>(
+    host: &H,
+    counter: &SubIndex,
+) -> Result<(), HostError> {
+    put_kv(host, NS_SUB_INDEX, index_key(), counter).await
 }
 
 pub(crate) async fn get_sub<H: Host + ?Sized>(
     host: &H,
     id: &str,
-) -> Result<Option<Versioned<SubscriptionRecord>>, HostError> {
+) -> Result<Option<SubscriptionRecord>, HostError> {
     get_kv(host, NS_SUBS, &sub_key(id)).await
+}
+
+pub(crate) async fn put_sub<H: Host + ?Sized>(
+    host: &H,
+    sub: &SubscriptionRecord,
+) -> Result<(), HostError> {
+    put_kv(host, NS_SUBS, sub_key(&sub.id), sub).await
+}
+
+pub(crate) async fn list_subs<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<SubscriptionRecord>, HostError> {
+    let res = list_kv(host, NS_SUBS, SUB_PREFIX).await?;
+    let mut subs = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        match decode(entry.value) {
+            Ok(sub) => subs.push(sub),
+            Err(err) => host.log(
+                "warn",
+                &format!("skipping undecodable subscription {}: {}", entry.key, err.message),
+            ),
+        }
+    }
+    Ok(subs)
+}
+
+pub(crate) async fn delete_sub<H: Host + ?Sized>(host: &H, id: &str) -> Result<(), HostError> {
+    delete_kv(host, NS_SUBS, sub_key(id)).await?;
+    delete_kv(host, NS_STATE, state_key(id)).await?;
+    delete_kv(host, NS_DIGEST, digest_key(id)).await
+}
+
+pub(crate) async fn list_keys<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    prefix: &str,
+) -> Result<Vec<String>, HostError> {
+    let res = list_kv(host, namespace, prefix).await?;
+    Ok(res.entries.into_iter().map(|e| e.key).collect())
+}
+
+pub(crate) async fn delete_key<H: Host + ?Sized>(
+    host: &H,
+    namespace: &str,
+    key: String,
+) -> Result<(), HostError> {
+    delete_kv(host, namespace, key).await
 }
 
 pub(crate) async fn get_state<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
-) -> Result<Versioned<KeyState>, HostError> {
+) -> Result<KeyState, HostError> {
     Ok(get_kv(host, NS_STATE, &state_key(sub_id))
         .await?
-        .unwrap_or(Versioned {
-            value: KeyState::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
+}
+
+pub(crate) async fn put_state<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    state: &KeyState,
+) -> Result<(), HostError> {
+    put_kv(host, NS_STATE, state_key(sub_id), state).await
 }
 
 pub(crate) async fn get_digest<H: Host + ?Sized>(
     host: &H,
     sub_id: &str,
-) -> Result<Versioned<DigestBuffer>, HostError> {
+) -> Result<DigestBuffer, HostError> {
     Ok(get_kv(host, NS_DIGEST, &digest_key(sub_id))
         .await?
-        .unwrap_or(Versioned {
-            value: DigestBuffer::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
+}
+
+pub(crate) async fn put_digest<H: Host + ?Sized>(
+    host: &H,
+    sub_id: &str,
+    digest: &DigestBuffer,
+) -> Result<(), HostError> {
+    put_kv(host, NS_DIGEST, digest_key(sub_id), digest).await
 }
 
 pub(crate) async fn get_feed_dedup<H: Host + ?Sized>(
@@ -111,68 +204,34 @@ pub(crate) async fn get_feed_dedup<H: Host + ?Sized>(
     room_id: &str,
     service: &str,
     msg_id: &str,
-) -> Result<Option<Versioned<FeedDedupRecord>>, HostError> {
+) -> Result<Option<FeedDedupRecord>, HostError> {
     get_kv(host, NS_FEED_DEDUP, &dedup_key(room_id, service, msg_id)).await
+}
+
+pub(crate) async fn put_feed_dedup<H: Host + ?Sized>(
+    host: &H,
+    ids: (&str, &str, &str),
+    record: &FeedDedupRecord,
+) -> Result<(), HostError> {
+    let (room_id, service, msg_id) = ids;
+    put_kv(host, NS_FEED_DEDUP, dedup_key(room_id, service, msg_id), record).await
 }
 
 pub(crate) async fn get_feed_rate<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     service: &str,
-) -> Result<Versioned<FeedRateWindow>, HostError> {
+) -> Result<FeedRateWindow, HostError> {
     Ok(get_kv(host, NS_FEED_RATE, &rate_key(room_id, service))
         .await?
-        .unwrap_or(Versioned {
-            value: FeedRateWindow::default(),
-            version: 0,
-        }))
+        .unwrap_or_default())
 }
 
-pub(crate) fn put_op<T: Serialize>(
-    namespace: &str,
-    key: String,
-    value: &T,
-    expected_version: Option<u64>,
-) -> Result<KvBatchOp, HostError> {
-    Ok(KvBatchOp::Put {
-        namespace: namespace.to_owned(),
-        key,
-        value: encode(value)?,
-        expected_version,
-    })
-}
-
-pub(crate) fn delete_op(
-    namespace: &str,
-    key: String,
-    expected_version: Option<u64>,
-) -> KvBatchOp {
-    KvBatchOp::Delete {
-        namespace: namespace.to_owned(),
-        key,
-        expected_version,
-    }
-}
-
-pub(crate) async fn commit_batch<H: Host + ?Sized>(
+pub(crate) async fn put_feed_rate<H: Host + ?Sized>(
     host: &H,
-    ops: Vec<KvBatchOp>,
-) -> Result<KvBatchRes, HostError> {
-    let req = KvBatchReq { ops };
-    let res: KvBatchRes = call_json(host, services::STORAGE, "kv_batch", &req).await?;
-    if !res.applied {
-        return Err(HostError::new("cas_conflict", "storage version conflict"));
-    }
-    Ok(res)
-}
-
-pub(crate) fn is_cas_conflict(err: &HostError) -> bool {
-    err.code == "cas_conflict"
-}
-
-pub(crate) fn cas_exhausted(op: &str) -> HostError {
-    HostError::new(
-        "cas_conflict",
-        format!("{op} exceeded {MAX_CAS_ATTEMPTS} CAS retries"),
-    )
+    room_id: &str,
+    service: &str,
+    window: &FeedRateWindow,
+) -> Result<(), HostError> {
+    put_kv(host, NS_FEED_RATE, rate_key(room_id, service), window).await
 }
