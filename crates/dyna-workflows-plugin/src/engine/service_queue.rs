@@ -2,7 +2,7 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use dyna_workflows_core::{
-    CancelFlag, ClaimRequest, HandlerEvent, LEASE_RENEW_MS, RuntimeError, ScriptRequest,
+    BoxFuture, CancelFlag, ClaimRequest, HandlerEvent, LEASE_RENEW_MS, RuntimeError, ScriptRequest,
     ServiceEventRow, ServiceMode, WorkflowRunRecord, WorkflowState, ack_service_event,
     claim_service_events, renew_service_lease,
 };
@@ -14,7 +14,15 @@ use crate::integrations;
 use crate::store;
 
 impl WorkflowEngine {
-    pub(crate) async fn pump_service_queue(self: &Arc<Self>, host: Arc<dyn Host>, sub_id: &str) {
+    pub(crate) fn pump_service_queue<'a>(
+        self: &'a Arc<Self>,
+        host: Arc<dyn Host>,
+        sub_id: &'a str,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(self.claim_and_spawn(host, sub_id))
+    }
+
+    async fn claim_and_spawn(self: &Arc<Self>, host: Arc<dyn Host>, sub_id: &str) {
         let Ok(Some(run_id)) = store::get_run_by_sub(&*host, sub_id).await else {
             return;
         };
