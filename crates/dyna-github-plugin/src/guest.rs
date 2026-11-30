@@ -82,16 +82,11 @@ impl NachoPlugin for DynaGithubGuestPlugin {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
-        if service == SERVICE {
-            dyna_caller::check_sdk(&api::caller_policy(), method, ctx)?;
-        }
-        let caller = ctx.caller_id();
         let value = request_json(&input)?;
         let host: Arc<dyn Host> = Arc::new(WasmHost { ctx });
         let output = block_on(api::dispatch(
             &self.state,
             host,
-            caller.as_deref(),
             (service, method),
             value,
         ))

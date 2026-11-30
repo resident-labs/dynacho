@@ -8,7 +8,6 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dyna-caller = { workspace = true }
 dyna-github-core = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
@@ -18,11 +17,10 @@ serde_json = { workspace = true }
 tokio = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-dyna-caller = { workspace = true, features = ["guest"] }
 
 [features]
 default = []
-native = ["dep:nacho-kernel", "dep:tokio", "dyna-caller/native"]
+native = ["dep:nacho-kernel", "dep:tokio"]
 
 [dev-dependencies]
 tokio = { workspace = true }

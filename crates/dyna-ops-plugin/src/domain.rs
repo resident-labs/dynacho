@@ -12,8 +12,6 @@ use crate::models::{
     QUESTION_ANSWERED_LIST_LIMIT, QUESTION_TEXT_LIMIT, QuestionRecord, QuestionState,
 };
 
-pub(crate) const OWNER_PLUGINS: [&str; 3] = ["dyna.owner", "dyna.ui", "dyna.ops"];
-
 pub(crate) struct RoomTreeSnapshot {
     pub tree: Tree,
     pub inactive: BTreeSet<String>,
@@ -29,12 +27,7 @@ impl RoomTreeSnapshot {
     }
 }
 
-pub(crate) fn is_owner_plugin(caller: &str) -> bool {
-    OWNER_PLUGINS.contains(&caller)
-}
-
 pub(crate) fn resolve_submit_actor(
-    caller: &str,
     actor: Option<Principal>,
     actor_session: Option<&str>,
 ) -> Result<Principal, HostError> {
@@ -45,58 +38,29 @@ pub(crate) fn resolve_submit_actor(
             None => Principal::Owner,
         },
     };
-    match &candidate {
-        Principal::Owner => {
-            if !is_owner_plugin(caller) {
-                return Err(HostError::new(
-                    "forbidden",
-                    format!("caller '{caller}' cannot submit as owner"),
-                ));
-            }
-            Ok(candidate)
-        }
-        Principal::Session { session } => {
-            if session.trim().is_empty() {
-                return Err(HostError::new("invalid_input", "actor session cannot be empty"));
-            }
-            Ok(candidate)
-        }
-        Principal::Engine | Principal::Service { .. } => {
-            if !is_owner_plugin(caller) {
-                return Err(HostError::new(
-                    "forbidden",
-                    format!("caller '{caller}' cannot submit as engine/service principal"),
-                ));
-            }
-            Ok(candidate)
-        }
+    if let Principal::Session { session } = &candidate
+        && session.trim().is_empty()
+    {
+        return Err(HostError::new("invalid_input", "actor session cannot be empty"));
+    }
+    Ok(candidate)
+}
+
+pub(crate) fn resolve_action_actor(actor_session: Option<&str>) -> Principal {
+    match actor_session.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(sid) => Principal::session(sid),
+        None => Principal::Owner,
     }
 }
 
-pub(crate) fn resolve_action_actor(
-    caller: &str,
-    actor_session: Option<&str>,
-) -> Result<Principal, HostError> {
-    if let Some(sid) = actor_session.map(str::trim).filter(|s| !s.is_empty()) {
-        return Ok(Principal::session(sid));
-    }
-    if is_owner_plugin(caller) {
-        return Ok(Principal::Owner);
-    }
-    Err(HostError::new(
-        "forbidden",
-        format!("caller '{caller}' requires actor_session"),
-    ))
-}
-
-pub(crate) fn caller_scope<'a>(
+pub(crate) fn request_scope<'a>(
     actor: &'a Principal,
-    plugin_caller: &'a str,
+    plugin_id: &'a str,
 ) -> (&'static str, &'a str) {
     match actor {
-        Principal::Owner => ("owner", plugin_caller),
+        Principal::Owner => ("owner", plugin_id),
         Principal::Session { session } => ("session", session.as_str()),
-        Principal::Engine => ("engine", plugin_caller),
+        Principal::Engine => ("engine", plugin_id),
         Principal::Service { name } => ("service", name.as_str()),
     }
 }

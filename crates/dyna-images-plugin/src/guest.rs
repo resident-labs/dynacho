@@ -64,14 +64,9 @@ impl NachoPlugin for DynaImagesGuestPlugin {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
-        if service == SERVICE {
-            dyna_caller::check_sdk(&api::caller_policy(), method, ctx)?;
-        }
-        let caller = ctx.caller_id();
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
         let meta = api::CallMeta {
-            caller: caller.as_deref(),
             service,
             method,
         };

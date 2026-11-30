@@ -13,13 +13,15 @@ const CUSTOMIZERS_KEY: &str = "customizers";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CustomizerEntry {
-    pub caller: String,
+    #[serde(alias = "caller")]
+    pub plugin_id: String,
     pub service: String,
     pub method: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RegisterCustomizerReq {
+    pub plugin_id: String,
     pub service: String,
     pub method: String,
 }
@@ -64,10 +66,8 @@ pub(crate) struct BoxCustomization {
 pub(crate) async fn register<H: Host>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: RegisterCustomizerReq,
 ) -> Result<Value, HostError> {
-    let caller_id = require_caller(caller)?;
     let service = req.service.trim();
     let method = req.method.trim();
     if service.is_empty() || method.is_empty() {
@@ -77,7 +77,7 @@ pub(crate) async fn register<H: Host>(
         ));
     }
     let entry = CustomizerEntry {
-        caller: caller_id.to_owned(),
+        plugin_id: req.plugin_id.clone(),
         service: service.to_owned(),
         method: method.to_owned(),
     };
@@ -87,22 +87,20 @@ pub(crate) async fn register<H: Host>(
         entries.push(entry);
         save_customizers(host, &entries).await?;
     }
-    Ok(json!({ "registered": true, "caller": caller_id }))
+    Ok(json!({ "registered": true, "plugin_id": req.plugin_id }))
 }
 
 pub(crate) async fn unregister<H: Host>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: RegisterCustomizerReq,
 ) -> Result<Value, HostError> {
-    let caller_id = require_caller(caller)?;
     let service = req.service.trim();
     let method = req.method.trim();
     let _hold = gate.hold().await;
     let mut entries = load_customizers(host).await?;
     let before = entries.len();
-    entries.retain(|e| !(e.caller == caller_id && e.service == service && e.method == method));
+    entries.retain(|e| !(e.plugin_id == req.plugin_id && e.service == service && e.method == method));
     if entries.len() == before {
         return Ok(json!({ "unregistered": false }));
     }
@@ -215,18 +213,6 @@ fn parse_local_port(addr: &str) -> Option<u16> {
         .strip_prefix("127.0.0.1:")
         .or_else(|| trimmed.strip_prefix("localhost:"))?;
     port_str.parse::<u16>().ok()
-}
-
-fn require_caller(caller: Option<&str>) -> Result<&str, HostError> {
-    caller
-        .map(str::trim)
-        .filter(|c| !c.is_empty())
-        .ok_or_else(|| {
-            HostError::new(
-                "forbidden",
-                "caller identity is required to register a box customizer",
-            )
-        })
 }
 
 async fn load_customizers<H: Host>(host: &H) -> Result<Vec<CustomizerEntry>, HostError> {

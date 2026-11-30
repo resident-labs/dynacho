@@ -227,12 +227,11 @@ fn setup_room(host: &MockHost) {
     );
 }
 
-fn call(host: &MockHost, caller: Option<&str>, method: &str, input: Value) -> Result<Value, HostError> {
+fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
     block_on(api::dispatch(
         host,
         &Gate::default(),
         CallMeta {
-            caller,
             service: SERVICE,
             method,
         },
@@ -308,23 +307,20 @@ fn scope_and_authority_rules() {
     let host = MockHost::new(1_000);
     setup_room(&host);
 
-    let err = call(&host, Some("dyna.rooms"), "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"})).unwrap_err();
+    let err = call(&host, "add", json!({"scope": "machine", "actor_session": "root", "every": "5m", "wake": "root"})).unwrap_err();
     assert_eq!(err.code, "forbidden");
+    assert!(call(&host, "add", json!({"scope": "machine", "every": "5m", "wake": "root"})).is_ok());
 
-    let err = call(&host, Some("dyna.rooms"), "add", json!({"scope": "machine", "actor_session": "root", "every": "5m", "wake": "root"})).unwrap_err();
+    let err = call(&host, "add", json!({"scope": "room", "room_id": "r1", "actor_session": "lead", "every": "5m", "wake": "lead"})).unwrap_err();
     assert_eq!(err.code, "forbidden");
-    assert!(call(&host, Some("dyna.owner"), "add", json!({"scope": "machine", "every": "5m", "wake": "root"})).is_ok());
+    assert!(call(&host, "add", json!({"scope": "room", "room_id": "r1", "actor_session": "root", "every": "5m", "wake": "worker"})).is_ok());
 
-    let err = call(&host, Some("dyna.rooms"), "add", json!({"scope": "room", "room_id": "r1", "actor_session": "lead", "every": "5m", "wake": "lead"})).unwrap_err();
+    assert!(call(&host, "add", json!({"scope": "session", "room_id": "r1", "session_id": "worker", "actor_session": "lead", "every": "5m", "wake": "worker"})).is_ok());
+    let err = call(&host, "add", json!({"scope": "session", "room_id": "r1", "session_id": "peer", "actor_session": "lead", "every": "5m", "wake": "peer"})).unwrap_err();
     assert_eq!(err.code, "forbidden");
-    assert!(call(&host, Some("dyna.rooms"), "add", json!({"scope": "room", "room_id": "r1", "actor_session": "root", "every": "5m", "wake": "worker"})).is_ok());
-
-    assert!(call(&host, Some("dyna.rooms"), "add", json!({"scope": "session", "room_id": "r1", "session_id": "worker", "actor_session": "lead", "every": "5m", "wake": "worker"})).is_ok());
-    let err = call(&host, Some("dyna.rooms"), "add", json!({"scope": "session", "room_id": "r1", "session_id": "peer", "actor_session": "lead", "every": "5m", "wake": "peer"})).unwrap_err();
+    let err = call(&host, "add", json!({"scope": "session", "room_id": "r1", "session_id": "lead", "actor_session": "lead", "every": "5m", "wake": "peer"})).unwrap_err();
     assert_eq!(err.code, "forbidden");
-    let err = call(&host, Some("dyna.rooms"), "add", json!({"scope": "session", "room_id": "r1", "session_id": "lead", "actor_session": "lead", "every": "5m", "wake": "peer"})).unwrap_err();
-    assert_eq!(err.code, "forbidden");
-    let err = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "closed_s"})).unwrap_err();
+    let err = call(&host, "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "closed_s"})).unwrap_err();
     assert_eq!(err.code, "invalid_argument");
 }
 
@@ -333,28 +329,28 @@ fn crud_add_update_set_enabled_list_remove() {
     let host = MockHost::new(10_000);
     setup_room(&host);
 
-    let added: AddRes = decode(call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root", "default": true})).unwrap()).unwrap();
+    let added: AddRes = decode(call(&host, "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root", "default": true})).unwrap()).unwrap();
     assert_eq!(added.subscription.next_at_ms, 310_000);
 
-    let err = call(&host, Some("dyna.owner"), "remove", json!({"id": added.subscription.id})).unwrap_err();
+    let err = call(&host, "remove", json!({"id": added.subscription.id})).unwrap_err();
     assert_eq!(err.code, "forbidden");
 
     host.set_now(20_000);
-    let updated: UpdateRes = decode(call(&host, Some("dyna.owner"), "update", json!({"id": added.subscription.id, "every": "10m"})).unwrap()).unwrap();
+    let updated: UpdateRes = decode(call(&host, "update", json!({"id": added.subscription.id, "every": "10m"})).unwrap()).unwrap();
     assert_eq!(updated.subscription.next_at_ms, 620_000);
 
-    let disabled: SetEnabledRes = decode(call(&host, Some("dyna.owner"), "set_enabled", json!({"id": added.subscription.id, "enabled": false})).unwrap()).unwrap();
+    let disabled: SetEnabledRes = decode(call(&host, "set_enabled", json!({"id": added.subscription.id, "enabled": false})).unwrap()).unwrap();
     assert!(disabled.subscription.disabled && disabled.subscription.next_at_ms == 0);
 
     host.set_now(30_000);
-    let enabled: SetEnabledRes = decode(call(&host, Some("dyna.owner"), "set_enabled", json!({"id": added.subscription.id, "enabled": true})).unwrap()).unwrap();
+    let enabled: SetEnabledRes = decode(call(&host, "set_enabled", json!({"id": added.subscription.id, "enabled": true})).unwrap()).unwrap();
     assert!(!enabled.subscription.disabled && enabled.subscription.next_at_ms == 630_000);
 
-    let sub2: AddRes = decode(call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "every": "2m", "wake": "root"})).unwrap()).unwrap();
-    let listed: ListRes = decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let sub2: AddRes = decode(call(&host, "add", json!({"scope": "room", "room_id": "r1", "every": "2m", "wake": "root"})).unwrap()).unwrap();
+    let listed: ListRes = decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert_eq!(listed.subscriptions.len(), 2);
 
-    let removed: RemoveRes = decode(call(&host, Some("dyna.owner"), "remove", json!({"id": sub2.subscription.id})).unwrap()).unwrap();
+    let removed: RemoveRes = decode(call(&host, "remove", json!({"id": sub2.subscription.id})).unwrap()).unwrap();
     assert!(removed.removed);
 }
 
@@ -362,25 +358,25 @@ fn crud_add_update_set_enabled_list_remove() {
 fn state_read_write_reset_and_64kib_limit() {
     let host = MockHost::new(1_000);
     setup_room(&host);
-    let sub: AddRes = decode(call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"})).unwrap()).unwrap();
+    let sub: AddRes = decode(call(&host, "add", json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"})).unwrap()).unwrap();
     let id = &sub.subscription.id;
 
-    let set_res: StateRes = decode(call(&host, Some("dyna.owner"), "state", json!({"id": id, "key": "cursor", "value": {"seq": 7}})).unwrap()).unwrap();
+    let set_res: StateRes = decode(call(&host, "state", json!({"id": id, "key": "cursor", "value": {"seq": 7}})).unwrap()).unwrap();
     assert_eq!(set_res.value, Some(json!({"seq": 7})));
 
-    let get_one: StateRes = decode(call(&host, Some("dyna.owner"), "state", json!({"id": id, "key": "cursor"})).unwrap()).unwrap();
+    let get_one: StateRes = decode(call(&host, "state", json!({"id": id, "key": "cursor"})).unwrap()).unwrap();
     assert_eq!(get_one.value, Some(json!({"seq": 7})));
 
-    let get_all: StateRes = decode(call(&host, Some("dyna.owner"), "state", json!({"id": id})).unwrap()).unwrap();
+    let get_all: StateRes = decode(call(&host, "state", json!({"id": id})).unwrap()).unwrap();
     assert_eq!(get_all.values.unwrap().len(), 1);
 
-    let reset: StateRes = decode(call(&host, Some("dyna.owner"), "state", json!({"id": id, "key": "cursor", "value": null})).unwrap()).unwrap();
+    let reset: StateRes = decode(call(&host, "state", json!({"id": id, "key": "cursor", "value": null})).unwrap()).unwrap();
     assert_eq!(reset.value, None);
-    let after: StateRes = decode(call(&host, Some("dyna.owner"), "state", json!({"id": id})).unwrap()).unwrap();
+    let after: StateRes = decode(call(&host, "state", json!({"id": id})).unwrap()).unwrap();
     assert!(after.values.unwrap().is_empty());
 
     let huge = "x".repeat(65 * 1024);
-    let err = call(&host, Some("dyna.owner"), "state", json!({"id": id, "key": "big", "value": huge})).unwrap_err();
+    let err = call(&host, "state", json!({"id": id, "key": "big", "value": huge})).unwrap_err();
     assert_eq!(err.code, "payload_too_large");
 }
 
@@ -391,7 +387,6 @@ fn manual_fire_modes_and_limits() {
     let sub: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({
                 "scope": "room",
@@ -406,15 +401,15 @@ fn manual_fire_modes_and_limits() {
     .unwrap();
     let id = &sub.subscription.id;
 
-    let f1: FireRes = decode(call(&host, Some("dyna.owner"), "fire", json!({"id": id})).unwrap()).unwrap();
+    let f1: FireRes = decode(call(&host, "fire", json!({"id": id})).unwrap()).unwrap();
     assert_eq!(f1.kind, "hook.due");
     let f2: FireRes = decode(
-        call(&host, Some("dyna.owner"), "fire", json!({"id": id, "data": {"k": 1}})).unwrap(),
+        call(&host, "fire", json!({"id": id, "data": {"k": 1}})).unwrap(),
     )
     .unwrap();
     assert_eq!(f2.kind, "hook.fired");
     let f3: FireRes = decode(
-        call(&host, Some("dyna.owner"), "fire", json!({"id": id, "event": {"type": "pr.opened"}})).unwrap(),
+        call(&host, "fire", json!({"id": id, "event": {"type": "pr.opened"}})).unwrap(),
     )
     .unwrap();
     assert_eq!(f3.kind, "hook.event");
@@ -422,7 +417,6 @@ fn manual_fire_modes_and_limits() {
 
     let both_err = call(
         &host,
-        Some("dyna.owner"),
         "fire",
         json!({"id": id, "event": {}, "data": {}}),
     )
@@ -430,7 +424,7 @@ fn manual_fire_modes_and_limits() {
     assert_eq!(both_err.code, "invalid_argument");
 
     let big = "a".repeat(1024 * 1024 + 32);
-    let size_err = call(&host, Some("dyna.owner"), "fire", json!({"id": id, "data": big})).unwrap_err();
+    let size_err = call(&host, "fire", json!({"id": id, "data": big})).unwrap_err();
     assert_eq!(size_err.code, "payload_too_large");
 }
 
@@ -442,7 +436,6 @@ fn durable_timer_coalescing_and_restart_recovery() {
     for _ in 0..70 {
         let _ = call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({"scope": "room", "room_id": "r1", "every": "7d", "wake": "root"}),
         )
@@ -456,7 +449,6 @@ fn durable_timer_coalescing_and_restart_recovery() {
     let fast: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({"scope": "room", "room_id": "r1", "every": "1m", "wake": "worker"}),
         )
@@ -467,7 +459,7 @@ fn durable_timer_coalescing_and_restart_recovery() {
 
     let restart_now = 1_060_000 + 185_000;
     host.set_now(restart_now);
-    let tick: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let tick: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(tick.fired, 1);
 
     let notices = host.notices();
@@ -475,7 +467,7 @@ fn durable_timer_coalescing_and_restart_recovery() {
     assert!(notices[0].2.contains("late by 185s"));
     assert!(notices[0].2.contains("4 missed slot(s)"));
 
-    let listed: ListRes = decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let listed: ListRes = decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     let updated = listed
         .subscriptions
         .iter()
@@ -493,7 +485,6 @@ fn digest_buffering_and_flush_on_schedule() {
     let sub: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({
                 "scope": "room",
@@ -508,14 +499,13 @@ fn digest_buffering_and_flush_on_schedule() {
     .unwrap();
 
     host.set_now(310_000);
-    let empty_tick: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let empty_tick: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(empty_tick.fired, 0);
     assert!(host.notices().is_empty());
 
     let ev: DeliverEventRes = decode(
         call(
             &host,
-            Some("dyna.github"),
             "deliver_event",
             json!({
                 "room_id": "r1",
@@ -529,17 +519,17 @@ fn digest_buffering_and_flush_on_schedule() {
     )
     .unwrap();
     assert_eq!((ev.matched, ev.fired, ev.buffered), (1, 0, 1));
-    let listed: ListRes = decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let listed: ListRes = decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert_eq!(listed.subscriptions[0].waiting, 1);
 
     host.set_now(610_000);
-    let flush_tick: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let flush_tick: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(flush_tick.fired, 1);
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
     assert!(notices[0].2.contains("hook.digest"));
     assert!(notices[0].2.contains("PR #1 opened"));
-    let after: ListRes = decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let after: ListRes = decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert_eq!(after.subscriptions[0].id, sub.subscription.id);
     assert_eq!(after.subscriptions[0].waiting, 0);
 }
@@ -548,25 +538,25 @@ fn digest_buffering_and_flush_on_schedule() {
 fn service_feed_ingestion_dedup_rate_limit_and_wake() {
     let host = MockHost::new(100_000);
     setup_room(&host);
-    let _ = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "on": ["service.message"], "where": ["service=alerts", "text~down"], "wake": "worker"})).unwrap();
+    let _ = call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["service.message"], "where": ["service=alerts", "text~down"], "wake": "worker"})).unwrap();
 
-    let bad = call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m\n1", "author": "mon", "text": "db down"})).unwrap_err();
+    let bad = call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m\n1", "author": "mon", "text": "db down"})).unwrap_err();
     assert_eq!(bad.code, "invalid_argument");
 
     let big_text = "x".repeat(65 * 1024);
-    let oversized = call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m_big", "author": "mon", "text": big_text})).unwrap_err();
+    let oversized = call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m_big", "author": "mon", "text": big_text})).unwrap_err();
     assert_eq!(oversized.code, "payload_too_large");
 
-    let first: IngestFeedRes = decode(call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m0", "author": "mon", "text": "db down"})).unwrap()).unwrap();
+    let first: IngestFeedRes = decode(call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m0", "author": "mon", "text": "db down"})).unwrap()).unwrap();
     assert!(!first.duplicate && first.fired == 1);
 
-    let dup: IngestFeedRes = decode(call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m0", "author": "mon", "text": "db down"})).unwrap()).unwrap();
+    let dup: IngestFeedRes = decode(call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m0", "author": "mon", "text": "db down"})).unwrap()).unwrap();
     assert!(dup.duplicate && dup.fired == 0 && host.notices().len() == 1);
 
     for i in 1..60 {
-        let _ = call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": format!("m{i}"), "author": "mon", "text": "ok"})).unwrap();
+        let _ = call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": format!("m{i}"), "author": "mon", "text": "ok"})).unwrap();
     }
-    let limited = call(&host, Some("dyna.owner"), "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m60", "author": "mon", "text": "ok"})).unwrap_err();
+    let limited = call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m60", "author": "mon", "text": "ok"})).unwrap_err();
     assert_eq!(limited.code, "rate_limited");
 }
 
@@ -577,14 +567,13 @@ fn paused_room_defers_scheduled_wake() {
     host.set_paused("r1", true);
     let _ = call(
         &host,
-        Some("dyna.owner"),
         "add",
         json!({"scope": "room", "room_id": "r1", "every": "1m", "wake": "root"}),
     )
     .unwrap();
 
     host.set_now(75_000);
-    let deferred: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let deferred: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(deferred.fired, 0);
     assert_eq!(deferred.deferred, 1);
     assert_eq!(deferred.next_delay_ms, Some(u64::try_from(PAUSED_BACKOFF_MS).unwrap()));
@@ -592,7 +581,7 @@ fn paused_room_defers_scheduled_wake() {
 
     host.set_paused("r1", false);
     host.set_now(90_000);
-    let resumed: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let resumed: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(resumed.fired, 1);
     assert!(host.notices()[0].2.contains("late by 20s"));
 }
@@ -603,14 +592,12 @@ fn session_closed_removes_session_and_wake_subscriptions() {
     setup_room(&host);
     let _ = call(
         &host,
-        Some("dyna.owner"),
         "add",
         json!({"scope": "session", "room_id": "r1", "session_id": "worker", "every": "5m", "wake": "root"}),
     )
     .unwrap();
     let _ = call(
         &host,
-        Some("dyna.owner"),
         "add",
         json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "worker"}),
     )
@@ -618,7 +605,6 @@ fn session_closed_removes_session_and_wake_subscriptions() {
     let keep: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"}),
         )
@@ -632,28 +618,18 @@ fn session_closed_removes_session_and_wake_subscriptions() {
         TOPIC_SESSION_CLOSED,
         json!({"room_id": "r1", "closed": ["worker"]}),
     ));
-    let listed: ListRes = decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+    let listed: ListRes = decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert_eq!(listed.subscriptions.len(), 1);
     assert_eq!(listed.subscriptions[0].id, keep.subscription.id);
 }
 
 #[test]
-fn caller_policy_enforces_exact_ids_and_fails_closed() {
+fn link_subscription_stamps_room_and_session() {
     let host = MockHost::new(10_000);
     setup_room(&host);
 
-    for method in ["add", "update", "fire", "set_enabled", "state", "list", "remove", "ingest_feed", "deliver_event", "tick", "link_subscription"] {
-        assert_eq!(call(&host, None, method, json!({})).unwrap_err().code, "forbidden");
-        assert_eq!(call(&host, Some("dyna.unknown"), method, json!({})).unwrap_err().code, "forbidden");
-    }
-
-    assert!(call(&host, Some("dyna.ui"), "list", json!({"room_id": "r1"})).is_ok());
-    assert!(call(&host, Some("dyna.context"), "list", json!({"room_id": "r1", "actor_session": "root"})).is_ok());
-    assert_eq!(call(&host, Some("dyna.owner"), "link_subscription", json!({})).unwrap_err().code, "forbidden");
-
     let added = call(
         &host,
-        Some("dyna.link"),
         "link_subscription",
         json!({
             "session_id": "lead",
@@ -680,27 +656,20 @@ fn deliver_service_validation_owner_stamping_and_event_dispatch() {
     let host = MockHost::new(10_000);
     setup_room(&host);
 
-    let both = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root", "deliver_service": "service.dyna_workflows"})).unwrap_err();
+    let both = call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root", "deliver_service": "service.dyna_workflows"})).unwrap_err();
     assert_eq!(both.code, "invalid_argument");
 
-    let neither = call(&host, Some("dyna.owner"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"]})).unwrap_err();
+    let neither = call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"]})).unwrap_err();
     assert_eq!(neither.code, "invalid_argument");
 
-    let wf_machine = call(&host, Some("dyna.workflows"), "add", json!({"scope": "machine", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"})).unwrap_err();
-    assert_eq!(wf_machine.code, "forbidden");
-
-    let wf_wake = call(&host, Some("dyna.workflows"), "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "root"})).unwrap_err();
-    assert_eq!(wf_wake.code, "forbidden");
-
-    let link_deliver = call(&host, Some("dyna.link"), "link_subscription", json!({"room_id": "r1", "session_id": "root", "payload": {"action": "add", "scope": "room", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"}})).unwrap_err();
+    let link_deliver = call(&host, "link_subscription", json!({"room_id": "r1", "session_id": "root", "payload": {"action": "add", "scope": "room", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"}})).unwrap_err();
     assert_eq!(link_deliver.code, "forbidden");
 
     let added: AddRes = decode(
         call(
             &host,
-            Some("dyna.workflows"),
             "add",
-            json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows", "deliver_owner": "spoofed", "key": "pr", "latest": true}),
+            json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows", "deliver_owner": "dyna.workflows", "key": "pr", "latest": true}),
         )
         .unwrap(),
     )
@@ -708,8 +677,8 @@ fn deliver_service_validation_owner_stamping_and_event_dispatch() {
     assert_eq!(added.subscription.deliver_service.as_deref(), Some("service.dyna_workflows"));
     assert_eq!(added.subscription.deliver_owner, "dyna.workflows");
 
-    let _ = call(&host, Some("dyna.github"), "deliver_event", json!({"room_id": "r1", "event_type": "pr.opened", "summary": "PR #1", "payload": {"n": 1}})).unwrap();
-    let _ = call(&host, Some("dyna.workflows"), "fire", json!({"id": &added.subscription.id, "data": {"manual": true}})).unwrap();
+    let _ = call(&host, "deliver_event", json!({"room_id": "r1", "event_type": "pr.opened", "summary": "PR #1", "payload": {"n": 1}})).unwrap();
+    let _ = call(&host, "fire", json!({"id": &added.subscription.id, "data": {"manual": true}})).unwrap();
     assert!(host.notices().is_empty());
 
     let evs = host.deliver_events.lock().unwrap().clone();
@@ -729,9 +698,8 @@ fn deliver_service_lifecycle_due_fire_and_missing_service_degradation() {
     let added: AddRes = decode(
         call(
             &host,
-            Some("dyna.workflows"),
             "add",
-            json!({"scope": "room", "room_id": "r1", "every": "1m", "deliver_service": "service.dyna_workflows"}),
+            json!({"scope": "room", "room_id": "r1", "every": "1m", "deliver_service": "service.dyna_workflows", "deliver_owner": "dyna.workflows"}),
         )
         .unwrap(),
     )
@@ -739,13 +707,13 @@ fn deliver_service_lifecycle_due_fire_and_missing_service_degradation() {
     let id = &added.subscription.id;
 
     host.set_now(75_000);
-    let tick: TickRes = decode(call(&host, Some("dyna.owner"), "tick", json!({})).unwrap()).unwrap();
+    let tick: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
     assert_eq!(tick.fired, 1);
     assert_eq!(host.deliver_events.lock().unwrap()[0].1["event"]["type"], "hook.due");
 
-    let _ = call(&host, Some("dyna.workflows"), "set_enabled", json!({"id": id, "enabled": false})).unwrap();
-    let _ = call(&host, Some("dyna.workflows"), "update", json!({"id": id, "every": "2m"})).unwrap();
-    let _ = call(&host, Some("dyna.workflows"), "remove", json!({"id": id})).unwrap();
+    let _ = call(&host, "set_enabled", json!({"id": id, "enabled": false})).unwrap();
+    let _ = call(&host, "update", json!({"id": id, "every": "2m"})).unwrap();
+    let _ = call(&host, "remove", json!({"id": id})).unwrap();
 
     let lc = host.deliver_lifecycle.lock().unwrap().clone();
     assert_eq!(lc.len(), 3);
@@ -757,31 +725,14 @@ fn deliver_service_lifecycle_due_fire_and_missing_service_degradation() {
     let missing: AddRes = decode(
         call(
             &host,
-            Some("dyna.workflows"),
             "add",
-            json!({"scope": "room", "room_id": "r1", "on": ["x"], "deliver_service": "service.missing_plugin"}),
+            json!({"scope": "room", "room_id": "r1", "on": ["x"], "deliver_service": "service.missing_plugin", "deliver_owner": "dyna.workflows"}),
         )
         .unwrap(),
     )
     .unwrap();
-    assert!(call(&host, Some("dyna.workflows"), "set_enabled", json!({"id": &missing.subscription.id, "enabled": false})).is_ok());
-    assert!(call(&host, Some("dyna.workflows"), "remove", json!({"id": &missing.subscription.id})).is_ok());
-}
-
-#[test]
-fn workflows_caller_policy_on_subscriptions() {
-    let host = MockHost::new(10_000);
-    setup_room(&host);
-
-    assert!(call(&host, Some("dyna.workflows"), "list", json!({"room_id": "r1"})).is_ok());
-    for denied in ["ingest_feed", "deliver_event", "tick", "link_subscription"] {
-        assert_eq!(
-            call(&host, Some("dyna.workflows"), denied, json!({}))
-                .unwrap_err()
-                .code,
-            "forbidden"
-        );
-    }
+    assert!(call(&host, "set_enabled", json!({"id": &missing.subscription.id, "enabled": false})).is_ok());
+    assert!(call(&host, "remove", json!({"id": &missing.subscription.id})).is_ok());
 }
 
 #[test]
@@ -791,7 +742,6 @@ fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records
     let added: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"}),
         )
@@ -822,13 +772,12 @@ fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records
         assert_eq!(kv[&("dyna_subs_index".to_owned(), "index".to_owned())]["next_seq"], 1);
     }
     let listed: ListRes =
-        decode(call(&host, Some("dyna.owner"), "list", json!({"room_id": "r1"})).unwrap()).unwrap();
+        decode(call(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert_eq!(listed.subscriptions.len(), 1);
     assert!(host.logs.lock().unwrap().iter().any(|m| m.contains("sub:sub_bad")));
     let second: AddRes = decode(
         call(
             &host,
-            Some("dyna.owner"),
             "add",
             json!({"scope": "room", "room_id": "r1", "every": "5m", "wake": "root"}),
         )

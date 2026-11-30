@@ -381,13 +381,13 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 ) -> UiActionRes {
     let outcome = match req.action_id.as_str() {
         "ops.decide" => match decode(strip_actor_session(req.payload)) {
-            Ok(decide) => api::handle_op_decide(host, gate, ID, decide)
+            Ok(decide) => api::handle_op_decide(host, gate, decide)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),
         },
         "ops.withdraw" => match decode(strip_actor_session(req.payload)) {
-            Ok(withdraw) => api::handle_op_withdraw(host, gate, ID, withdraw)
+            Ok(withdraw) => api::handle_op_withdraw(host, gate, withdraw)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),

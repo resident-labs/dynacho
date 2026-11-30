@@ -12,7 +12,7 @@ use tokio::net::TcpStream;
 use crate::api::{self, CallMeta, LinkState};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::http;
-use crate::manifest::{ROOMS_PLUGIN_ID, SERVICE};
+use crate::manifest::SERVICE;
 use crate::models::{AllowRes, EndpointRes, LinkEnvelope, MintTokenRes, RevokeSessionRes};
 
 #[derive(Default)]
@@ -102,12 +102,10 @@ impl Host for FakeHost {
 async fn call_link(
     state: &LinkState,
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = CallMeta {
-        caller,
         service: SERVICE,
         method,
     };
@@ -126,7 +124,6 @@ async fn revoke_as_rooms(state: &LinkState, host: &FakeHost, session_id: &str) -
     let res = call_link(
         state,
         host,
-        Some(ROOMS_PLUGIN_ID),
         "revoke_session",
         json!({ "session_id": session_id }),
     )
@@ -136,27 +133,13 @@ async fn revoke_as_rooms(state: &LinkState, host: &FakeHost, session_id: &str) -
 }
 
 #[tokio::test]
-async fn mint_and_revoke_require_dyna_rooms_caller() {
+async fn mint_and_revoke_round_trip() {
     let state = LinkState::new("http://127.0.0.1:9999".to_owned());
     let host = FakeHost::default();
     let mint_req = json!({ "room_id": "r1", "session_id": "s1" });
 
-    assert_eq!(
-        call_link(&state, &host, None, "mint_token", mint_req.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        call_link(&state, &host, Some("other.plugin"), "mint_token", mint_req.clone())
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
     let minted: MintTokenRes = decode(
-        call_link(&state, &host, Some(ROOMS_PLUGIN_ID), "mint_token", mint_req)
+        call_link(&state, &host, "mint_token", mint_req)
             .await
             .unwrap(),
     )
@@ -165,26 +148,19 @@ async fn mint_and_revoke_require_dyna_rooms_caller() {
     assert_eq!(minted.token.len(), 64);
 
     let ep: EndpointRes = decode(
-        call_link(&state, &host, None, "endpoint", Value::Null)
+        call_link(&state, &host, "endpoint", Value::Null)
             .await
             .unwrap(),
     )
     .unwrap();
     assert_eq!(ep.url, "http://127.0.0.1:9999");
 
-    assert_eq!(
-        call_link(&state, &host, None, "revoke_session", json!({"session_id": "s1"}))
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
     assert_eq!(revoke_as_rooms(&state, &host, "s1").await.revoked, 1);
     assert_eq!(revoke_as_rooms(&state, &host, "s1").await.revoked, 0);
 }
 
 #[tokio::test]
-async fn allow_requires_caller_rejects_self_and_blocks_cross_plugin_overwrite() {
+async fn allow_rejects_self_and_records_the_owner_plugin() {
     let state = LinkState::new("http://127.0.0.1:9999".to_owned());
     let host = FakeHost::default();
 
@@ -192,22 +168,8 @@ async fn allow_requires_caller_rejects_self_and_blocks_cross_plugin_overwrite() 
         call_link(
             &state,
             &host,
-            None,
             "allow",
-            json!({"service": "service.dyna_rooms", "methods": ["link_tool"]}),
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "forbidden"
-    );
-    assert_eq!(
-        call_link(
-            &state,
-            &host,
-            Some("dyna.rooms"),
-            "allow",
-            json!({"service": SERVICE, "methods": ["mint_token"]}),
+            json!({"plugin_id": "dyna.rooms", "service": SERVICE, "methods": ["mint_token"]}),
         )
         .await
         .unwrap_err()
@@ -218,29 +180,16 @@ async fn allow_requires_caller_rejects_self_and_blocks_cross_plugin_overwrite() 
         call_link(
             &state,
             &host,
-            Some("dyna.rooms"),
             "allow",
-            json!({"service": "service.dyna_rooms", "methods": ["link_tool"]}),
+            json!({"plugin_id": "dyna.rooms", "service": "service.dyna_rooms", "methods": ["link_tool"]}),
         )
         .await
         .unwrap(),
     )
     .unwrap();
     assert!(ok.allowed);
-
-    assert_eq!(
-        call_link(
-            &state,
-            &host,
-            Some("evil.plugin"),
-            "allow",
-            json!({"service": "service.dyna_rooms", "methods": ["owner_post"]}),
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "forbidden"
-    );
+    let record = crate::store::get_allow(&host, "service.dyna_rooms").await.unwrap().unwrap();
+    assert_eq!(record.owner_plugin, "dyna.rooms");
 }
 
 #[tokio::test]
@@ -251,7 +200,6 @@ async fn link_call_enforces_auth_allowlist_envelope_stamping_and_revocation() {
         call_link(
             &state,
             &host,
-            Some(ROOMS_PLUGIN_ID),
             "mint_token",
             json!({"room_id": "room_1", "session_id": "ses_worker"}),
         )
@@ -262,9 +210,8 @@ async fn link_call_enforces_auth_allowlist_envelope_stamping_and_revocation() {
     let _ = call_link(
         &state,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "allow",
-        json!({"service": "service.dyna_rooms", "methods": ["link_tool"]}),
+        json!({"plugin_id": "dyna.rooms", "service": "service.dyna_rooms", "methods": ["link_tool"]}),
     )
     .await
     .unwrap();
@@ -293,7 +240,6 @@ async fn link_call_enforces_auth_allowlist_envelope_stamping_and_revocation() {
     let _ = call_link(
         &state,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "revoke_session",
         json!({"session_id": "ses_worker"}),
     )
@@ -309,18 +255,16 @@ async fn plugin_deactivated_removes_owned_allowlist_entries() {
     let _ = call_link(
         &state,
         &host,
-        Some("dyna.rooms"),
         "allow",
-        json!({"service": "service.dyna_rooms", "methods": ["link_tool"]}),
+        json!({"plugin_id": "dyna.rooms", "service": "service.dyna_rooms", "methods": ["link_tool"]}),
     )
     .await
     .unwrap();
     let _ = call_link(
         &state,
         &host,
-        Some("dyna.goals"),
         "allow",
-        json!({"service": "service.dyna_goals", "methods": ["set"]}),
+        json!({"plugin_id": "dyna.goals", "service": "service.dyna_goals", "methods": ["set"]}),
     )
     .await
     .unwrap();
@@ -342,7 +286,6 @@ async fn loopback_http_health_and_call_round_trip() {
         call_link(
             &state,
             &host,
-            Some(ROOMS_PLUGIN_ID),
             "mint_token",
             json!({"room_id": "r_http", "session_id": "s_http"}),
         )
@@ -353,9 +296,8 @@ async fn loopback_http_health_and_call_round_trip() {
     let _ = call_link(
         &state,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "allow",
-        json!({"service": "service.dyna_rooms", "methods": ["link_tool"]}),
+        json!({"plugin_id": "dyna.rooms", "service": "service.dyna_rooms", "methods": ["link_tool"]}),
     )
     .await
     .unwrap();
@@ -392,7 +334,6 @@ async fn mint_token_rejects_session_ids_with_a_colon() {
     let err = call_link(
         &state,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "mint_token",
         json!({ "room_id": "r1", "session_id": "a:b" }),
     )

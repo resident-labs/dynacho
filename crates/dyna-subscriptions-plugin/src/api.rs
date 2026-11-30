@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use dyna_caller::CallerPolicy;
 use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
@@ -16,7 +15,7 @@ use crate::integrations::{
     load_room_tree, post_notice, register_link_allowlist, schedule_next_timer,
 };
 use crate::manifest::{
-    ID, PAUSED_BACKOFF_MS, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+    PAUSED_BACKOFF_MS, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
 };
 use crate::models::{
     AddReq, AddRes, DeliverEventReq, DeliverEventRes, DigestBuffer, DigestEntry, EventFields,
@@ -30,66 +29,16 @@ use crate::store::{
 };
 use crate::where_filter::{matches_where, parse_clauses};
 
-const OWNER_PLUGINS: &[&str] = &["dyna.owner", "dyna.ui", ID];
-const CRUD_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", "dyna.workflows", ID];
-const INGEST_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", "dyna.rooms", ID];
-const LIST_CALLERS: &[&str] = &[
-    "dyna.owner",
-    "dyna.ui",
-    "dyna.rooms",
-    "dyna.context",
-    "dyna.workflows",
-    ID,
-];
-const EVENT_CALLERS: &[&str] = &[
-    "dyna.owner",
-    "dyna.ui",
-    "dyna.rooms",
-    "dyna.github",
-    "dyna.ops",
-    ID,
-];
-const TICK_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ID];
-
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(
-            &["add", "update", "fire", "set_enabled", "state", "remove"],
-            CRUD_CALLERS,
-        )
-        .allow("ingest_feed", INGEST_CALLERS)
-        .allow("list", LIST_CALLERS)
-        .allow("deliver_event", EVENT_CALLERS)
-        .allow("tick", TICK_CALLERS)
-        .allow("link_subscription", &["dyna.link"])
-}
-
-fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))
-}
-
-fn resolve_principal(
-    caller: Option<&str>,
-    actor_session: Option<&str>,
-) -> Result<Principal, HostError> {
-    if let Some(session) = actor_session.filter(|s| !s.is_empty()) {
-        return Ok(Principal::session(session.to_owned()));
+fn resolve_principal(actor_session: Option<&str>) -> Principal {
+    match actor_session.filter(|s| !s.is_empty()) {
+        Some(session) => Principal::session(session.to_owned()),
+        None => Principal::Owner,
     }
-    if caller.is_some_and(|c| OWNER_PLUGINS.contains(&c)) {
-        return Ok(Principal::Owner);
-    }
-    Err(HostError::new(
-        "forbidden",
-        "actor_session is required for non-owner callers",
-    ))
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -104,29 +53,27 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    check_caller(meta.caller, meta.method)?;
     if meta.method == "link_subscription" {
         return handle_link(host, gate, decode(input)?).await;
     }
-    dispatch_method(host, gate, meta.caller, meta.method, input).await
+    dispatch_method(host, gate, meta.method, input).await
 }
 
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "add" => encode(&handle_add(host, gate, caller, decode(input)?).await?),
-        "update" => encode(&handle_update(host, gate, caller, decode(input)?).await?),
-        "fire" => encode(&handle_fire(host, gate, caller, decode(input)?).await?),
-        "set_enabled" => encode(&handle_set_enabled(host, gate, caller, decode(input)?).await?),
-        "state" => encode(&handle_state(host, gate, caller, decode(input)?).await?),
-        "list" => encode(&handle_list(host, caller, decode(input)?).await?),
-        "remove" => encode(&handle_remove(host, gate, caller, decode(input)?).await?),
-        "ingest_feed" => encode(&handle_ingest_feed(host, gate, caller, decode(input)?).await?),
+        "add" => encode(&handle_add(host, gate, decode(input)?).await?),
+        "update" => encode(&handle_update(host, gate, decode(input)?).await?),
+        "fire" => encode(&handle_fire(host, gate, decode(input)?).await?),
+        "set_enabled" => encode(&handle_set_enabled(host, gate, decode(input)?).await?),
+        "state" => encode(&handle_state(host, gate, decode(input)?).await?),
+        "list" => encode(&handle_list(host, decode(input)?).await?),
+        "remove" => encode(&handle_remove(host, gate, decode(input)?).await?),
+        "ingest_feed" => encode(&handle_ingest_feed(host, gate, decode(input)?).await?),
         "deliver_event" => encode(&handle_deliver_event(host, gate, decode(input)?).await?),
         "tick" => {
             let req: TickReq = if input.is_null() {
@@ -178,7 +125,7 @@ async fn handle_link<H: Host + ?Sized>(
     let payload = Value::Object(obj);
     match action.as_str() {
         "add" | "update" | "fire" | "set_enabled" | "state" | "list" | "remove" => {
-            dispatch_method(host, gate, Some("dyna.rooms"), &action, payload).await
+            dispatch_method(host, gate, &action, payload).await
         }
         other => Err(HostError::new(
             "invalid_argument",
@@ -190,7 +137,6 @@ async fn handle_link<H: Host + ?Sized>(
 async fn handle_add<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     mut req: AddReq,
 ) -> Result<AddRes, HostError> {
     req.wake = req.wake.trim().to_owned();
@@ -202,9 +148,9 @@ async fn handle_add<H: Host + ?Sized>(
         .map(str::to_owned);
     let every_ms = validate_subscription_shape(&req.on, &req.every, &req.where_clauses)?;
     let snapshot = load_room_tree(host, &req.room_id).await?;
-    authorize_add(caller, &mut req, snapshot.as_ref())?;
+    authorize_add(&mut req, snapshot.as_ref())?;
     let deliver_owner = if req.deliver_service.is_some() {
-        caller.unwrap_or_default().to_owned()
+        req.deliver_owner.clone()
     } else {
         String::new()
     };
@@ -219,31 +165,10 @@ async fn handle_add<H: Host + ?Sized>(
 }
 
 fn authorize_add(
-    caller: Option<&str>,
     req: &mut AddReq,
     snapshot: Option<&crate::domain::RoomTreeSnapshot>,
 ) -> Result<(), HostError> {
-    let has_actor = req
-        .actor_session
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty());
-    let is_owner_plugin = caller.is_some_and(|c| OWNER_PLUGINS.contains(&c));
-    if !has_actor && !is_owner_plugin {
-        if req.scope != SubscriptionScope::Room
-            || req.room_id.trim().is_empty()
-            || !req.session_id.trim().is_empty()
-            || req.is_default
-            || req.deliver_service.is_none()
-            || !req.wake.is_empty()
-        {
-            return Err(HostError::new(
-                "forbidden",
-                "non-owner plugin without actor_session may only add room-scoped deliver_service subscriptions",
-            ));
-        }
-        return Ok(());
-    }
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     if !matches!(principal, Principal::Owner) {
         req.is_default = false;
     }
@@ -313,28 +238,13 @@ fn build_sub_record(
 
 async fn load_authorized_sub<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
     actor_session: Option<&str>,
     id: &str,
 ) -> Result<(SubscriptionRecord, Principal), HostError> {
     let sub = store::get_sub(host, id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("subscription '{id}' not found")))?;
-    let has_actor = actor_session.is_some_and(|s| !s.trim().is_empty());
-    let is_owner_plugin = caller.is_some_and(|c| OWNER_PLUGINS.contains(&c));
-    if !has_actor && !is_owner_plugin {
-        if let Some(c) = caller
-            && !sub.deliver_owner.is_empty()
-            && sub.deliver_owner == c
-        {
-            return Ok((sub, Principal::Service { name: c.to_owned() }));
-        }
-        return Err(HostError::new(
-            "forbidden",
-            "actor_session is required for non-owner callers",
-        ));
-    }
-    let principal = resolve_principal(caller, actor_session)?;
+    let principal = resolve_principal(actor_session);
     let snapshot = load_room_tree(host, &sub.room_id).await?;
     check_scope_authority(
         &principal,
@@ -349,12 +259,11 @@ async fn load_authorized_sub<H: Host + ?Sized>(
 async fn handle_update<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: UpdateReq,
 ) -> Result<UpdateRes, HostError> {
     let now = host.now_ms();
     let (current, principal) =
-        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+        load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     let snapshot = if req.wake.is_some() || req.deliver_service.is_some() {
         load_room_tree(host, &current.room_id).await?
     } else {
@@ -366,8 +275,7 @@ async fn handle_update<H: Host + ?Sized>(
             HostError::new("not_found", format!("subscription '{}' not found", req.id))
         })?;
         let prev_sub = sub.clone();
-        let auth = (&principal, caller);
-        let every_changed = apply_update_fields(&mut sub, &req, auth, snapshot.as_ref())?;
+        let every_changed = apply_update_fields(&mut sub, &req, &principal, snapshot.as_ref())?;
         if every_changed {
             sub.due_at_ms = if sub.every_ms > 0 && sub.is_enabled() {
                 now.saturating_add(sub.every_ms)
@@ -395,10 +303,9 @@ async fn handle_update<H: Host + ?Sized>(
 fn apply_update_fields(
     sub: &mut SubscriptionRecord,
     req: &UpdateReq,
-    auth: (&Principal, Option<&str>),
+    principal: &Principal,
     snapshot: Option<&crate::domain::RoomTreeSnapshot>,
 ) -> Result<bool, HostError> {
-    let (principal, caller) = auth;
     if let Some(on) = &req.on {
         sub.on = on.clone();
     }
@@ -416,7 +323,7 @@ fn apply_update_fields(
         sub.wake = wake.trim().to_owned();
     }
     if let Some(svc) = &req.deliver_service {
-        apply_deliver_service_update(sub, svc, caller);
+        apply_deliver_service_update(sub, svc, req.deliver_owner.as_deref());
     }
     if req.wake.is_some() || req.deliver_service.is_some() {
         check_delivery_target(principal, &sub.wake, sub.deliver_service.as_deref(), snapshot)?;
@@ -434,7 +341,7 @@ fn apply_update_fields(
     Ok(every_changed)
 }
 
-fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, caller: Option<&str>) {
+fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, owner: Option<&str>) {
     let trimmed = svc.trim();
     if trimmed.is_empty() {
         sub.deliver_service = None;
@@ -442,7 +349,7 @@ fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, caller:
         return;
     }
     if sub.deliver_service.as_deref() != Some(trimmed) || sub.deliver_owner.is_empty() {
-        sub.deliver_owner = caller.unwrap_or_default().to_owned();
+        sub.deliver_owner = owner.unwrap_or_default().to_owned();
     }
     sub.deliver_service = Some(trimmed.to_owned());
 }
@@ -450,11 +357,10 @@ fn apply_deliver_service_update(sub: &mut SubscriptionRecord, svc: &str, caller:
 async fn handle_set_enabled<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: SetEnabledReq,
 ) -> Result<SetEnabledRes, HostError> {
     let now = host.now_ms();
-    let _ = load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+    let _ = load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     let sub = {
         let _hold = gate.hold().await;
         let mut sub = store::get_sub(host, &req.id).await?.ok_or_else(|| {
@@ -485,12 +391,11 @@ async fn handle_set_enabled<H: Host + ?Sized>(
 async fn handle_fire<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: FireReq,
 ) -> Result<FireRes, HostError> {
     let (kind, payload) = validate_fire_payload(req.event.as_ref(), req.data.as_ref())?;
     let (sub, _) =
-        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+        load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     let now = host.now_ms();
     let _ = bump_last_fired(host, gate, &req.id, now).await;
     if sub.deliver_service.is_some() {
@@ -524,10 +429,9 @@ async fn handle_fire<H: Host + ?Sized>(
 async fn handle_state<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: StateReq,
 ) -> Result<StateRes, HostError> {
-    let _ = load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+    let _ = load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     let Some(key) = req.key.filter(|k| !k.is_empty()) else {
         if req.value.is_some() {
             return Err(HostError::new(
@@ -583,11 +487,10 @@ async fn write_state_key<H: Host + ?Sized>(
 
 async fn handle_list<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
     req: ListReq,
 ) -> Result<ListRes, HostError> {
     if req.room_id.is_empty() {
-        let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+        let principal = resolve_principal(req.actor_session.as_deref());
         if !matches!(principal, Principal::Owner) {
             return Err(HostError::new(
                 "forbidden",
@@ -634,11 +537,10 @@ fn matches_list_filter(sub: &SubscriptionRecord, req: &ListReq) -> bool {
 async fn handle_remove<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: RemoveReq,
 ) -> Result<RemoveRes, HostError> {
     let (sub, _) =
-        load_authorized_sub(host, caller, req.actor_session.as_deref(), &req.id).await?;
+        load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     if sub.is_default {
         return Err(HostError::new(
             "forbidden",
@@ -669,10 +571,8 @@ async fn delete_subscription<H: Host + ?Sized>(
 async fn handle_ingest_feed<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    caller: Option<&str>,
     req: IngestFeedReq,
 ) -> Result<IngestFeedRes, HostError> {
-    let _ = resolve_principal(caller, req.actor_session.as_deref())?;
     validate_feed_input(&req)?;
     let now = host.now_ms();
     if store::get_feed_dedup(host, &req.room_id, &req.service, &req.msg_id)

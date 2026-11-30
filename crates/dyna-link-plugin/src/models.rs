@@ -52,6 +52,7 @@ pub struct RevokeSessionRes {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AllowReq {
+    pub plugin_id: String,
     pub service: String,
     #[serde(default)]
     pub methods: Vec<String>,

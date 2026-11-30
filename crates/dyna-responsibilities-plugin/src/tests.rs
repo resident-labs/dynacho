@@ -133,12 +133,10 @@ impl Host for FakeHost {
 
 fn call_op(
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     let meta = api::CallMeta {
-        caller,
         service: SERVICE,
         method,
     };
@@ -147,11 +145,10 @@ fn call_op(
 
 fn call_typed<T: serde::de::DeserializeOwned>(
     host: &FakeHost,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<T, HostError> {
-    decode(call_op(host, caller, method, input)?)
+    decode(call_op(host, method, input)?)
 }
 
 #[test]
@@ -163,9 +160,8 @@ fn hold_list_progress_and_release_lifecycle() {
     let host = FakeHost::default();
     let created: HoldRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "s1", "kind": "goal", "id": "g2", "label": "ship", "metadata": {"p": 1}}),
+        json!({"plugin_id": "dyna.goals", "session_id": "s1", "kind": "goal", "id": "g2", "label": "ship", "metadata": {"p": 1}}),
     )
     .unwrap();
     assert_eq!(created.hold.owner_plugin.as_str(), "dyna.goals");
@@ -173,23 +169,21 @@ fn hold_list_progress_and_release_lifecycle() {
 
     let _: HoldRes = call_typed(
         &host,
-        Some("dyna.rooms"),
         "hold",
-        json!({"session_id": "s1", "kind": "child", "id": "c1", "label": "worker"}),
+        json!({"plugin_id": "dyna.rooms", "session_id": "s1", "kind": "child", "id": "c1", "label": "worker"}),
     )
     .unwrap();
-    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
+    let listed: ListRes = call_typed(&host, "list", json!({"session_id": "s1"})).unwrap();
     assert_eq!(listed.holds.len(), 2);
     assert_eq!((listed.holds[0].kind.as_str(), listed.holds[1].kind.as_str()), ("child", "goal"));
 
     let filtered: ListRes =
-        call_typed(&host, None, "list", json!({"session_id": "s1", "kind": "goal"})).unwrap();
+        call_typed(&host, "list", json!({"session_id": "s1", "kind": "goal"})).unwrap();
     assert_eq!(filtered.holds.len(), 1);
 
     host.set_now(1_700_000_005_000);
     let prog: ProgressRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "progress",
         json!({"session_id": "s1", "kind": "goal", "id": "g2", "label": "shipped"}),
     )
@@ -198,14 +192,12 @@ fn hold_list_progress_and_release_lifecycle() {
 
     let rel: ReleaseRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "release",
         json!({"session_id": "s1", "kind": "goal", "id": "g2"}),
     )
     .unwrap();
     let again: ReleaseRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "release",
         json!({"session_id": "s1", "kind": "goal", "id": "g2"}),
     )
@@ -214,26 +206,21 @@ fn hold_list_progress_and_release_lifecycle() {
 }
 
 #[test]
-fn caller_id_ownership_is_enforced_on_mutations() {
+fn hold_by_another_plugin_moves_ownership() {
     let host = FakeHost::default();
     let _ = call_op(
         &host,
-        Some("dyna.rooms"),
         "hold",
-        json!({"session_id": "s1", "kind": "child", "id": "c1", "label": "worker"}),
+        json!({"plugin_id": "dyna.rooms", "session_id": "s1", "kind": "child", "id": "c1", "label": "worker"}),
     )
     .unwrap();
-
-    for (method, body) in [
-        ("hold", json!({"session_id": "s1", "kind": "child", "id": "c1", "label": "hijack"})),
-        ("progress", json!({"session_id": "s1", "kind": "child", "id": "c1"})),
-        ("release", json!({"session_id": "s1", "kind": "child", "id": "c1"})),
-    ] {
-        let err = call_op(&host, Some("dyna.other"), method, body.clone()).unwrap_err();
-        assert_eq!(err.code, "forbidden");
-        let anon_err = call_op(&host, None, method, body).unwrap_err();
-        assert_eq!(anon_err.code, "forbidden");
-    }
+    let moved: HoldRes = call_typed(
+        &host,
+        "hold",
+        json!({"plugin_id": "dyna.other", "session_id": "s1", "kind": "child", "id": "c1", "label": "again"}),
+    )
+    .unwrap();
+    assert_eq!(moved.hold.owner_plugin.as_str(), "dyna.other");
 }
 
 #[test]
@@ -241,9 +228,8 @@ fn transfer_hands_up_holds_and_emits_transferred_event() {
     let host = FakeHost::default();
     let _ = call_op(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "child", "kind": "goal", "id": "g1", "label": "deliver"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "child", "kind": "goal", "id": "g1", "label": "deliver"}),
     )
     .unwrap();
     host.set_now(1_700_000_010_000);
@@ -251,7 +237,6 @@ fn transfer_hands_up_holds_and_emits_transferred_event() {
     let res: TransferRes = decode(
         call_op(
             &host,
-            Some("dyna.rooms"),
             "transfer",
             json!({"from_session_id": "child", "to_session_id": "parent"}),
         )
@@ -265,9 +250,9 @@ fn transfer_hands_up_holds_and_emits_transferred_event() {
     assert_eq!(res.transferred[0].owner_plugin.as_str(), "dyna.goals");
 
     let child_list: ListRes =
-        decode(call_op(&host, None, "list", json!({"session_id": "child"})).unwrap()).unwrap();
+        decode(call_op(&host, "list", json!({"session_id": "child"})).unwrap()).unwrap();
     let parent_list: ListRes =
-        decode(call_op(&host, None, "list", json!({"session_id": "parent"})).unwrap()).unwrap();
+        decode(call_op(&host, "list", json!({"session_id": "parent"})).unwrap()).unwrap();
     assert!(child_list.holds.is_empty());
     assert_eq!(parent_list.holds.len(), 1);
 
@@ -292,15 +277,13 @@ fn transfer_veto_refuses_with_zero_mutation() {
     };
     let _ = call_op(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "child", "kind": "goal", "id": "g1", "label": "deliver"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "child", "kind": "goal", "id": "g1", "label": "deliver"}),
     )
     .unwrap();
 
     let err = call_op(
         &host,
-        Some("dyna.rooms"),
         "transfer",
         json!({"from_session_id": "child", "to_session_id": "parent"}),
     )
@@ -309,9 +292,9 @@ fn transfer_veto_refuses_with_zero_mutation() {
     assert_eq!(err.message, "goal still blocked on owner");
 
     let child_list: ListRes =
-        decode(call_op(&host, None, "list", json!({"session_id": "child"})).unwrap()).unwrap();
+        decode(call_op(&host, "list", json!({"session_id": "child"})).unwrap()).unwrap();
     let parent_list: ListRes =
-        decode(call_op(&host, None, "list", json!({"session_id": "parent"})).unwrap()).unwrap();
+        decode(call_op(&host, "list", json!({"session_id": "parent"})).unwrap()).unwrap();
     assert_eq!(child_list.holds.len(), 1);
     assert!(parent_list.holds.is_empty());
     assert!(host.emitted.lock().unwrap().is_empty());
@@ -322,36 +305,33 @@ fn a_hold_is_unique_across_sessions_and_the_old_session_can_no_longer_release_it
     let host = FakeHost::default();
     let _: HoldRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "old", "kind": "goal", "id": "r:g1", "label": "a"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "old", "kind": "goal", "id": "r:g1", "label": "a"}),
     )
     .unwrap();
     let held: HolderOfRes =
-        call_typed(&host, None, "holder_of", json!({"kind": "goal", "id": "r:g1"})).unwrap();
+        call_typed(&host, "holder_of", json!({"kind": "goal", "id": "r:g1"})).unwrap();
     assert_eq!(held.hold.unwrap().session_id, "old");
 
     let _: HoldRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "new", "kind": "goal", "id": "r:g1", "label": "a"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "new", "kind": "goal", "id": "r:g1", "label": "a"}),
     )
     .unwrap();
     let stale: ReleaseRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "release",
         json!({"session_id": "old", "kind": "goal", "id": "r:g1"}),
     )
     .unwrap();
     assert!(!stale.released);
-    let old: ListRes = call_typed(&host, None, "list", json!({"session_id": "old"})).unwrap();
-    let new: ListRes = call_typed(&host, None, "list", json!({"session_id": "new"})).unwrap();
+    let old: ListRes = call_typed(&host, "list", json!({"session_id": "old"})).unwrap();
+    let new: ListRes = call_typed(&host, "list", json!({"session_id": "new"})).unwrap();
     assert!(old.holds.is_empty());
     assert_eq!(new.holds.len(), 1);
     let missing: HolderOfRes =
-        call_typed(&host, None, "holder_of", json!({"kind": "goal", "id": "nope"})).unwrap();
+        call_typed(&host, "holder_of", json!({"kind": "goal", "id": "nope"})).unwrap();
     assert!(missing.hold.is_none());
 }
 
@@ -360,62 +340,11 @@ fn kind_with_a_colon_is_rejected() {
     let host = FakeHost::default();
     let err = call_op(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "s1", "kind": "a:b", "id": "g1"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "s1", "kind": "a:b", "id": "g1"}),
     )
     .unwrap_err();
     assert_eq!(err.code, "invalid_args");
-}
-
-#[test]
-fn untrusted_none_caller_rejected_for_hold_release_progress() {
-    let host = FakeHost::default();
-    let hold_err = call_op(
-        &host,
-        None,
-        "hold",
-        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "untrusted"}),
-    )
-    .unwrap_err();
-    assert_eq!(hold_err.code, "forbidden");
-
-    let _: HoldRes = call_typed(
-        &host,
-        Some("dyna.goals"),
-        "hold",
-        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "owned"}),
-    )
-    .unwrap();
-
-    let prog_err = call_op(
-        &host,
-        None,
-        "progress",
-        json!({"session_id": "s1", "kind": "goal", "id": "g1"}),
-    )
-    .unwrap_err();
-    assert_eq!(prog_err.code, "forbidden");
-
-    let rel_err = call_op(
-        &host,
-        None,
-        "release",
-        json!({"session_id": "s1", "kind": "goal", "id": "g1"}),
-    )
-    .unwrap_err();
-    assert_eq!(rel_err.code, "forbidden");
-
-    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
-    assert_eq!(listed.holds.len(), 1);
-    let moved: TransferRes = call_typed(
-        &host,
-        None,
-        "transfer",
-        json!({"from_session_id": "s1", "to_session_id": "s2"}),
-    )
-    .unwrap();
-    assert_eq!(moved.transferred.len(), 1);
 }
 
 #[test]
@@ -423,14 +352,13 @@ fn undecodable_hold_record_is_skipped_by_list() {
     let host = FakeHost::default();
     let _: HoldRes = call_typed(
         &host,
-        Some("dyna.goals"),
         "hold",
-        json!({"session_id": "s1", "kind": "goal", "id": "g1", "label": "ok"}),
+        json!({"plugin_id": "dyna.goals", "session_id": "s1", "kind": "goal", "id": "g1", "label": "ok"}),
     )
     .unwrap();
     let bad_key = ("dyna_resp_holds".to_owned(), "hold:goal:bad".to_owned());
     host.kv.lock().unwrap().insert(bad_key, json!("garbage"));
-    let listed: ListRes = call_typed(&host, None, "list", json!({"session_id": "s1"})).unwrap();
+    let listed: ListRes = call_typed(&host, "list", json!({"session_id": "s1"})).unwrap();
     assert_eq!(listed.holds.len(), 1);
     assert_eq!(listed.holds[0].id, "g1");
 }
@@ -441,16 +369,14 @@ fn transfer_that_fails_midway_still_emits_for_the_holds_already_moved() {
     for id in ["g1", "g2"] {
         let _: HoldRes = call_typed(
             &host,
-            Some("dyna.goals"),
             "hold",
-            json!({"session_id": "child", "kind": "goal", "id": id, "label": "x"}),
+            json!({"plugin_id": "dyna.goals", "session_id": "child", "kind": "goal", "id": id, "label": "x"}),
         )
         .unwrap();
     }
     host.put_budget.store(1, Ordering::SeqCst);
     let err = call_op(
         &host,
-        Some("dyna.rooms"),
         "transfer",
         json!({"from_session_id": "child", "to_session_id": "parent"}),
     )

@@ -95,10 +95,8 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         } else {
             input.parse_json()?
         };
-        let caller = ctx.caller_id();
         let host = WasmHost { ctx };
         let meta = api::CallMeta {
-            caller: caller.as_deref(),
             service,
             method,
         };

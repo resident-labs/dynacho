@@ -22,7 +22,6 @@ mod time;
 mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-pub use api::caller_policy;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_SYSTEM_PROMPT};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

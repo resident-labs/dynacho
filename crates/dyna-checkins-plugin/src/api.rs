@@ -1,6 +1,5 @@
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use dyna_caller::CallerPolicy;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -13,15 +12,8 @@ use crate::plan::{self, EscalationTarget, SessionSnapshot};
 use crate::store;
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
-}
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("tick", &["dyna.rooms", "dyna.owner", "dyna.checkins"])
-        .allow_any("status")
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -38,9 +30,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
     match meta.method {
         "tick" => {
-            caller_policy()
-                .check(meta.caller, "tick")
-                .map_err(|err| HostError::new("forbidden", err.to_string()))?;
             let req: TickReq = if input.is_null() {
                 TickReq::default()
             } else {
@@ -49,9 +38,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             encode(&run_tick(cfg, host, req).await?)
         }
         "status" => {
-            caller_policy()
-                .check(meta.caller, "status")
-                .map_err(|err| HostError::new("forbidden", err.to_string()))?;
             let req: StatusReq = decode(input)?;
             let state = store::get_state(host, &req.session_id).await?;
             encode(&StatusRes {

@@ -8,60 +8,10 @@ use serde_json::json;
 
 use crate::api;
 use crate::host::Host;
-use crate::manifest::{SERVICE, TOPIC_TRANSFERRED};
+use crate::manifest::TOPIC_TRANSFERRED;
 use crate::ops::{PluginState, PrStatusRes, PrTrackRes, reconcile_room_watches, record_branch};
 use crate::store::{BranchGrant, load_room_watches};
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
-
-#[tokio::test]
-async fn test_caller_policy_enforces_exact_allowlists() {
-    let state = PluginState::new();
-    let host = MockHost::new();
-    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    assert_eq!(
-        api::dispatch(&state, Arc::clone(&h), None, (SERVICE, "pr_list"), json!({}))
-            .await
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
-    assert_eq!(
-        api::dispatch(
-            &state,
-            Arc::clone(&h),
-            Some("untrusted.plugin"),
-            (SERVICE, "register_repo"),
-            json!({ "repo": "owner/repo", "room_id": "r1" })
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "forbidden"
-    );
-    assert_eq!(
-        api::dispatch(
-            &state,
-            Arc::clone(&h),
-            Some("dyna.owner"),
-            (SERVICE, "link_pr_list"),
-            json!({ "session_id": "s1", "room_id": "r1", "payload": {} })
-        )
-        .await
-        .unwrap_err()
-        .code,
-        "forbidden"
-    );
-    assert!(
-        api::dispatch(&state, Arc::clone(&h), Some("dyna.link"), (SERVICE, "link_pr_list"), json!({ "session_id": "s1", "room_id": "r1", "payload": {} }))
-            .await
-            .is_ok()
-    );
-    assert!(
-        api::dispatch(&state, h, Some("any.authenticated"), (SERVICE, "poll_status"), json!({}))
-            .await
-            .is_ok()
-    );
-}
 
 #[tokio::test]
 async fn test_responsibilities_lifecycle_hold_progress_release() {

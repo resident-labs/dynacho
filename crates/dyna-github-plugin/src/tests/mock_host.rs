@@ -315,7 +315,7 @@ pub(crate) async fn call_owner(
     input: Value,
 ) -> Result<Value, HostError> {
     let h: Arc<dyn Host> = Arc::clone(host) as Arc<dyn Host>;
-    api::dispatch(state, h, Some("dyna.owner"), (SERVICE, method), input).await
+    api::dispatch(state, h, (SERVICE, method), input).await
 }
 
 pub(crate) async fn call_session(
@@ -332,7 +332,7 @@ pub(crate) async fn call_session(
         "payload": payload,
     });
     let link_method = format!("link_{method}");
-    api::dispatch(state, h, Some("dyna.link"), (SERVICE, &link_method), env).await
+    api::dispatch(state, h, (SERVICE, &link_method), env).await
 }
 
 fn ok_json(val: Value) -> HttpResponse {

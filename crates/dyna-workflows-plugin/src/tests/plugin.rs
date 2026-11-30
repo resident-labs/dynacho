@@ -5,12 +5,10 @@ use std::time::Duration;
 use dyna_workflows_core::{StepKind, StepState, WorkflowState, WorkflowStepRecord};
 use serde_json::{Value, json};
 
-use crate::api::{self, CallMeta, caller_policy};
+use crate::api::{self, CallMeta};
 use crate::engine::{RespHoldBrief, RespTransferredEvent, SessionClosedEvent, WorkflowEngine};
 use crate::host::Host;
-use crate::manifest::{
-    ID, LINK_PLUGIN_ID, RESP_SERVICE, ROOMS_PLUGIN_ID, ROOMS_SERVICE, SERVICE, SUBS_PLUGIN_ID,
-};
+use crate::manifest::{ID, RESP_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::store;
 use crate::tests::MockHost;
 use crate::workers::TurnSettledEvent;
@@ -18,13 +16,11 @@ use crate::workers::TurnSettledEvent;
 pub(super) async fn call_api(
     engine: &Arc<WorkflowEngine>,
     host: &Arc<MockHost>,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, String> {
     let host_dyn: Arc<dyn Host> = Arc::clone(host) as Arc<dyn Host>;
     let meta = CallMeta {
-        caller,
         service: SERVICE,
         method,
     };
@@ -76,7 +72,7 @@ pub(super) async fn wait_for_run_state(
     expected: &str,
 ) -> Value {
     for _ in 0..80 {
-        let res = call_api(engine, host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
+        let res = call_api(engine, host, "status", json!({ "run_id": run_id }))
             .await
             .unwrap();
         if res["run"]["state"].as_str() == Some(expected) {
@@ -120,7 +116,6 @@ return { a };
     let started = call_api(
         &engine,
         &host,
-        Some("dyna.rooms"),
         "run",
         json!({ "room_id": "room_1", "actor_session": "ses_root", "script": script }),
     )
@@ -161,7 +156,6 @@ return await agent("return json", { schema: { type: "object", required: ["ok"] }
     let started = call_api(
         &engine,
         &host,
-        Some("dyna.owner"),
         "run",
         json!({ "room_id": "room_1", "script": script }),
     )
@@ -173,7 +167,6 @@ return await agent("return json", { schema: { type: "object", required: ["ok"] }
     let full = call_api(
         &engine,
         &host,
-        Some("dyna.owner"),
         "step",
         json!({ "run_id": run_id, "step_key": step_key }),
     )
@@ -208,7 +201,6 @@ async fn restart_recovery_replays_done_steps_with_zero_duplicate_worker_calls() 
     let started = call_api(
         &engine1,
         &host,
-        Some("dyna.owner"),
         "run",
         json!({ "room_id": "room_1", "script": script }),
     )
@@ -256,12 +248,12 @@ async fn live_reload_joins_running_worker_and_refuses_ended_run() {
     });
     let v1 = "export const meta = { name: 'rel', profiles: ['neon'] };\nconst a = await agent('shared', { name: 'w1' }); return { v: 1, a };";
     let v2 = "export const meta = { name: 'rel', profiles: ['neon'] };\nconst a = await agent('shared', { name: 'w1' }); return { v: 2, a };";
-    let started = call_api(&engine, &host, Some("dyna.owner"), "run", json!({ "room_id": "room_1", "script": v1 }))
+    let started = call_api(&engine, &host, "run", json!({ "room_id": "room_1", "script": v1 }))
         .await
         .unwrap();
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
     wait_for_counter(&starts, 1).await;
-    let reloaded = call_api(&engine, &host, Some("dyna.owner"), "reload", json!({ "run_id": run_id, "script": v2 }))
+    let reloaded = call_api(&engine, &host, "reload", json!({ "run_id": run_id, "script": v2 }))
         .await
         .unwrap();
     assert_eq!(reloaded["run"]["version"], 2);
@@ -275,7 +267,7 @@ async fn live_reload_joins_running_worker_and_refuses_ended_run() {
     let parsed: Value = serde_json::from_str(status["run"]["result"].as_str().unwrap()).unwrap();
     assert_eq!(parsed, json!({ "v": 2, "a": "joined" }));
     assert_eq!(starts.load(Ordering::Relaxed), 1);
-    let err = call_api(&engine, &host, Some("dyna.owner"), "reload", json!({ "run_id": run_id, "script": v2 }))
+    let err = call_api(&engine, &host, "reload", json!({ "run_id": run_id, "script": v2 }))
         .await
         .unwrap_err();
     assert!(err.starts_with("run_ended:"));
@@ -308,7 +300,6 @@ async fn resume_copies_done_steps_excluding_workflow_and_preserves_commit() {
     let resumed = call_api(
         &engine,
         &host,
-        Some("dyna.owner"),
         "run",
         json!({ "room_id": "room_1", "script": script, "resume_of": "wf_prev" }),
     )
@@ -330,7 +321,7 @@ async fn deliver_post_verifies_handler_owner_and_steers_running_workers() {
         r_c.fetch_add(1, Ordering::Relaxed);
     });
     let script = "export const meta = { name: 'steerable', profiles: ['neon'] };\nreturn await agent('wait', { name: 'w1' });";
-    let started = call_api(&engine, &host, Some("dyna.owner"), "run", json!({ "room_id": "room_1", "script": script }))
+    let started = call_api(&engine, &host, "run", json!({ "room_id": "room_1", "script": script }))
         .await
         .unwrap();
     let run_id = started["run"]["id"].as_str().unwrap().to_owned();
@@ -339,7 +330,6 @@ async fn deliver_post_verifies_handler_owner_and_steers_running_workers() {
     let bad = call_api(
         &engine,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "deliver_post",
         json!({ "room_id": "room_1", "session_id": run_session, "text": "hi", "handler_owner": "dyna.other" }),
     )
@@ -349,14 +339,13 @@ async fn deliver_post_verifies_handler_owner_and_steers_running_workers() {
     let ok = call_api(
         &engine,
         &host,
-        Some(ROOMS_PLUGIN_ID),
         "deliver_post",
         json!({ "room_id": "room_1", "session_id": run_session, "text": "steer", "handler_owner": ID }),
     )
     .await
     .unwrap();
     assert_eq!(ok["delivered"], true);
-    let paused = call_api(&engine, &host, Some("dyna.owner"), "pause", json!({ "run_id": run_id }))
+    let paused = call_api(&engine, &host, "pause", json!({ "run_id": run_id }))
         .await
         .unwrap();
     assert_eq!(paused["paused"], true);
@@ -365,7 +354,7 @@ async fn deliver_post_verifies_handler_owner_and_steers_running_workers() {
     engine
         .on_session_closed(&*host_dyn, SessionClosedEvent { room_id: "room_1".to_owned(), closed: vec![run_session] })
         .await;
-    let stopped = call_api(&engine, &host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
+    let stopped = call_api(&engine, &host, "status", json!({ "run_id": run_id }))
         .await
         .unwrap();
     assert_eq!(stopped["run"]["state"], "stopped");
@@ -379,7 +368,6 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     let started = call_api(
         &engine,
         &host,
-        Some("dyna.owner"),
         "run",
         json!({ "room_id": "room_1", "script": script, "subscription_id": "sub_1" }),
     )
@@ -390,7 +378,6 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     let bad = call_api(
         &engine,
         &host,
-        Some(SUBS_PLUGIN_ID),
         "on_subscription_event",
         json!({ "subscription_id": "sub_1", "room_id": "room_1", "key": "pr-1", "event": { "n": 5 }, "deliver_owner": "dyna.other" }),
     )
@@ -400,7 +387,6 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     call_api(
         &engine,
         &host,
-        Some(SUBS_PLUGIN_ID),
         "on_subscription_event",
         json!({ "subscription_id": "sub_1", "room_id": "room_1", "key": "pr-1", "event": { "n": 5 }, "deliver_owner": ID }),
     )
@@ -410,13 +396,12 @@ async fn service_subscription_event_checks_owner_and_handles_serve_and_state() {
     call_api(
         &engine,
         &host,
-        Some(SUBS_PLUGIN_ID),
         "on_subscription_lifecycle",
         json!({ "subscription_id": "sub_1", "room_id": "room_1", "action": "remove", "enabled": false, "deliver_owner": ID }),
     )
     .await
     .unwrap();
-    let ended = call_api(&engine, &host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
+    let ended = call_api(&engine, &host, "status", json!({ "run_id": run_id }))
         .await
         .unwrap();
     assert_eq!(ended["run"]["state"], "stopped");
@@ -431,7 +416,6 @@ pub(super) async fn wait_for_service_ready(
         let st = call_api(
             engine,
             host,
-            Some("dyna.owner"),
             "status",
             json!({ "run_id": run_id }),
         )
@@ -451,7 +435,7 @@ async fn wait_for_service_handled(
     expected: u64,
 ) {
     for _ in 0..50 {
-        let st = call_api(engine, host, Some("dyna.owner"), "status", json!({ "run_id": run_id }))
+        let st = call_api(engine, host, "status", json!({ "run_id": run_id }))
             .await
             .unwrap();
         if st["run"]["served"]["handled"].as_u64() == Some(expected) {
@@ -495,44 +479,13 @@ async fn responsibilities_transferred_updates_run_starter() {
 }
 
 #[tokio::test]
-async fn caller_policy_fails_closed_and_link_workflow_prevents_spoofing() {
-    let policy = caller_policy();
-    for method in [
-        "run",
-        "status",
-        "step",
-        "list",
-        "reload",
-        "steer",
-        "pause",
-        "unpause",
-        "settings_get",
-        "settings_set",
-        "deliver_post",
-        "on_subscription_event",
-        "on_subscription_lifecycle",
-        "link_workflow",
-    ] {
-        assert!(policy.check(None, method).is_err(), "{method} must reject None");
-        assert!(
-            policy.check(Some("dyna.untrusted"), method).is_err(),
-            "{method} must reject untrusted caller"
-        );
-    }
-    assert!(policy.check(Some("dyna.owner"), "deliver_post").is_err());
-    assert!(policy.check(Some(ROOMS_PLUGIN_ID), "deliver_post").is_ok());
-    assert!(policy.check(Some("dyna.owner"), "on_subscription_event").is_err());
-    assert!(policy.check(Some(SUBS_PLUGIN_ID), "on_subscription_event").is_ok());
-    assert!(policy.check(Some("dyna.owner"), "link_workflow").is_err());
-    assert!(policy.check(Some(LINK_PLUGIN_ID), "link_workflow").is_ok());
-
+async fn link_workflow_stamps_the_session_and_prevents_spoofing() {
     let host = MockHost::new();
     let engine = Arc::new(WorkflowEngine::new());
     host.add_session("ses_worker", "worker", Some("ses_root"), true);
     let err = call_api(
         &engine,
         &host,
-        Some(LINK_PLUGIN_ID),
         "link_workflow",
         json!({
             "room_id": "room_1",
@@ -571,7 +524,6 @@ async fn link_workflow_rejects_cross_room_status_and_step() {
     let st_err = call_api(
         &engine,
         &host,
-        Some(LINK_PLUGIN_ID),
         "link_workflow",
         json!({
             "room_id": "room_b",
@@ -585,7 +537,6 @@ async fn link_workflow_rejects_cross_room_status_and_step() {
     let step_err = call_api(
         &engine,
         &host,
-        Some(LINK_PLUGIN_ID),
         "link_workflow",
         json!({
             "room_id": "room_b",
@@ -613,7 +564,6 @@ async fn run_merge_and_nested_workflow_ops_fail_as_unsupported() {
         let started = call_api(
             &engine,
             &host,
-            Some("dyna.owner"),
             "run",
             json!({ "room_id": "room_1", "script": script }),
         )

@@ -1,4 +1,3 @@
-use dyna_caller::CallerPolicy;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 use nacho_contracts::llm::ToolDef;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
@@ -20,23 +19,6 @@ use crate::models::{
 };
 use crate::render;
 use crate::store;
-
-const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.owner", "dyna.rooms"];
-const SHOW_CALLERS: &[&str] = &[
-    "nacho.host",
-    "nacho.tools.core",
-    "nacho.durable-loop",
-    "dyna.rooms",
-    "dyna.context",
-];
-const TOOL_CALLERS: &[&str] = &["nacho.tools.core", "nacho.durable-loop"];
-
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(&["set_profiles", "set_config"], ADMIN_CALLERS)
-        .allow("show", SHOW_CALLERS)
-        .allow("invoke_tool", TOOL_CALLERS)
-}
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H) {
@@ -73,7 +55,6 @@ pub(crate) async fn unregister_tools<H: Host + ?Sized>(host: &H) {
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
-    caller: Option<&str>,
     service: &str,
     method: &str,
     input: Value,
@@ -84,9 +65,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {service}.{method}"),
         ));
     }
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match method {
         "set_profiles" => {
             let req: SetProfilesReq = decode(input)?;

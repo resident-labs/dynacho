@@ -117,7 +117,7 @@ impl PluginInstance for DynaCheckinsNativePlugin {
 
     fn invoke_service_from<'a>(
         &'a self,
-        caller: Option<&'a str>,
+        _caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
@@ -127,7 +127,6 @@ impl PluginInstance for DynaCheckinsNativePlugin {
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
             let meta = CallMeta {
-                caller,
                 service,
                 method,
             };

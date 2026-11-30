@@ -141,9 +141,10 @@ async fn dispatch_session_action<H: Host + ?Sized>(
                 brief: args.brief.unwrap_or_default(),
                 behavior: SessionBehavior::default(),
                 handler_service: None,
+                handler_owner: None,
                 step_budget: None,
             };
-            encode(&ops::start_session(state, host, caller, None, req).await?)
+            encode(&ops::start_session(state, host, caller, req).await?)
         }
         "close" => {
             let session_id = args

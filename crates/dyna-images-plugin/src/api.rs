@@ -1,6 +1,5 @@
 use std::collections::BTreeMap;
 
-use dyna_caller::CallerPolicy;
 use dyna_images_core::{
     BaseImageRef, BuildLease, EnsureState, FileEntry, HostBuildStatus, ImageFiles, ImageMeta,
     ImageSummary, check_scope_limits, compute_ensure_state, def_key, host_build_key, image_tag,
@@ -119,21 +118,8 @@ struct PruneHostRes {
     removed: Vec<String>,
 }
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(
-            &["define", "remove", "build", "prune_host"],
-            &["dyna.ci", "dyna.rooms", "dyna.runtime-podman", "dyna.owner"],
-        )
-        .allow_any("get")
-        .allow_any("list")
-        .allow_any("ensure")
-        .allow_any("status")
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
@@ -145,7 +131,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let CallMeta {
-        caller,
         service,
         method,
     } = meta;
@@ -155,9 +140,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             format!("unsupported service {service}.{method}"),
         ));
     }
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
     match method {
         "define" => encode(&define(host, gate, decode(input)?).await?),
         "remove" => encode(&remove(host, gate, decode(input)?).await?),

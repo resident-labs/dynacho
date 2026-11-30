@@ -31,43 +31,9 @@ use crate::store::{
 };
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
-pub use dyna_caller::CallerPolicy;
-
 pub const PLUGIN_ID: &str = "dyna.model-pool";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const SERVICE_NAME: &str = "service.dyna_model_pool";
-pub const ALLOWED_COMPLETE_CALLER: &str = "nacho.llm";
-
-const ADMIN_CALLERS: &[&str] = &["nacho.host", "dyna.ui.accounts", "dyna.rooms", "dyna.owner"];
-const ADMIN_METHODS: &[&str] = &[
-    "list_accounts",
-    "activate_account",
-    "delete_account",
-    "get_preference",
-    "set_preference",
-    "clear_preference",
-    "set_soft_pin",
-    "clear_soft_pin",
-    "routing_snapshot",
-    "oauth_start",
-    "oauth_callback",
-    "oauth_status",
-    "oauth_cancel",
-];
-
-const CONTEXT_CALLERS: &[&str] = &["dyna.context"];
-const CONTEXT_METHODS: &[&str] = &["list_accounts", "routing_snapshot"];
-
-pub fn default_caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("complete", &[ALLOWED_COMPLETE_CALLER])
-        .allow_methods(ADMIN_METHODS, ADMIN_CALLERS)
-        .allow_methods(CONTEXT_METHODS, CONTEXT_CALLERS)
-}
-
-pub fn caller_policy() -> CallerPolicy {
-    default_caller_policy()
-}
 
 #[derive(Debug, Deserialize)]
 struct ListAccountsReq {
@@ -128,7 +94,6 @@ pub struct DynaModelPoolPlugin {
     quota: Arc<QuotaRouter>,
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
-    caller_policy: CallerPolicy,
 }
 
 impl DynaModelPoolPlugin {
@@ -167,7 +132,6 @@ impl DynaModelPoolPlugin {
             quota,
             oauth,
             vendors: RwLock::new(vendors),
-            caller_policy: default_caller_policy(),
         }
     }
 
@@ -198,7 +162,6 @@ impl DynaModelPoolPlugin {
 
     async fn dispatch(
         &self,
-        caller: Option<&str>,
         service: &str,
         method: &str,
         input: Payload,
@@ -206,7 +169,6 @@ impl DynaModelPoolPlugin {
         if service != SERVICE_NAME {
             return Err(KernelError::ServiceNotFound(service.to_owned()));
         }
-        self.caller_policy.check_kernel(caller, method)?;
         match method {
             "complete" => self.handle_complete(input).await,
             "oauth_start" => self.handle_oauth_start(input).await,
@@ -571,17 +533,7 @@ impl PluginInstance for DynaModelPoolPlugin {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move { self.dispatch(None, service, method, input).await })
-    }
-
-    fn invoke_service_from<'a>(
-        &'a self,
-        caller: Option<&'a str>,
-        service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move { self.dispatch(caller, service, method, input).await })
+        Box::pin(async move { self.dispatch(service, method, input).await })
     }
 }
 

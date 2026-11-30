@@ -1,4 +1,3 @@
-use dyna_caller::CallerPolicy;
 use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
@@ -23,31 +22,6 @@ use crate::types::{
 
 const LOCAL_TIMEOUT_MS: u64 = 15_000;
 const REMOTE_TIMEOUT_MS: u64 = 30_000;
-const ASSIGN_CALLERS: &[&str] = &["dyna.rooms"];
-const CONFIGURE_CALLERS: &[&str] = &[
-    "dyna.owner",
-    "dyna.ui",
-    "dyna.rooms",
-    "nacho.ui.conversation",
-    "nacho.ui.shell",
-];
-const RUNTIME_CALLERS: &[&str] = &[
-    "dyna.runtime-podman",
-    "nacho.runtime.local",
-    "dyna.rooms",
-    "dyna.owner",
-    "dyna.ci",
-    "dyna.images",
-];
-
-pub fn default_caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow("assign", ASSIGN_CALLERS)
-        .allow("configure", CONFIGURE_CALLERS)
-        .allow_methods(&["path_for", "heartbeat_host"], RUNTIME_CALLERS)
-        .allow_any("status")
-}
-
 #[derive(Debug, Deserialize)]
 struct TargetRes {
     #[serde(default)]

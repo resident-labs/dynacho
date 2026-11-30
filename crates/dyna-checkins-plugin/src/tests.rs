@@ -188,16 +188,11 @@ fn pure_recovery_resets_state_on_progress_or_cleared_holds() {
     assert_eq!(p2.state_updates.get("worker"), Some(&CheckinState::default()));
 }
 
-fn dispatch_tick(
-    cfg: &CheckinsConfig,
-    host: &FakeHost,
-    caller: Option<&str>,
-) -> Result<Value, HostError> {
+fn dispatch_tick(cfg: &CheckinsConfig, host: &FakeHost) -> Result<Value, HostError> {
     block_on(api::dispatch(
         cfg,
         host,
         CallMeta {
-            caller,
             service: SERVICE,
             method: "tick",
         },
@@ -206,27 +201,10 @@ fn dispatch_tick(
 }
 
 #[test]
-fn tick_rejects_none_caller_and_degrades_without_deps() {
+fn tick_degrades_without_deps() {
     let cfg = CheckinsConfig::default();
     let host = FakeHost::default();
-    let denied = dispatch_tick(&cfg, &host, None).unwrap_err();
-    assert_eq!(denied.code, "forbidden");
-    let unallowed = dispatch_tick(&cfg, &host, Some("other.plugin")).unwrap_err();
-    assert_eq!(unallowed.code, "forbidden");
-    let anon_status = block_on(api::dispatch(
-        &cfg,
-        &host,
-        CallMeta {
-            caller: None,
-            service: SERVICE,
-            method: "status",
-        },
-        json!({"session_id": "so"}),
-    ))
-    .unwrap_err();
-    assert_eq!(anon_status.code, "forbidden");
-
-    let no_deps: TickRes = decode(dispatch_tick(&cfg, &host, Some("dyna.rooms")).unwrap()).unwrap();
+    let no_deps: TickRes = decode(dispatch_tick(&cfg, &host).unwrap()).unwrap();
     assert_eq!(
         no_deps,
         TickRes {
@@ -265,7 +243,7 @@ fn tick_skips_paused_rooms_and_persists_state() {
     holds.insert("so".to_owned(), vec![json!({"last_progress_at_ms": 1})]);
     *host.holds.lock().unwrap() = Some(holds);
 
-    let res: TickRes = decode(dispatch_tick(&cfg, &host, Some("dyna.rooms")).unwrap()).unwrap();
+    let res: TickRes = decode(dispatch_tick(&cfg, &host).unwrap()).unwrap();
     assert_eq!(
         res,
         TickRes {
@@ -278,7 +256,6 @@ fn tick_skips_paused_rooms_and_persists_state() {
             &cfg,
             &host,
             CallMeta {
-                caller: Some("dyna.rooms"),
                 service: SERVICE,
                 method: "status",
             },

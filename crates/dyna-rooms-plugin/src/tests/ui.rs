@@ -1,25 +1,12 @@
 use super::*;
 
 #[tokio::test]
-async fn render_ui_gates_caller_and_handles_empty_rooms() {
+async fn render_ui_handles_empty_rooms() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let sidebar_req = json!({ "slot": "sidebar_top" });
 
-    for bad in [None, Some("nacho.ui-registry"), Some("dyna.owner"), Some("evil")] {
-        let meta = CallMeta {
-            caller: bad,
-            service: SERVICE,
-            method: "render_ui",
-        };
-        let err = api::dispatch(&state, &host, meta, sidebar_req.clone())
-            .await
-            .unwrap_err();
-        assert_eq!(err.code, "forbidden", "caller {bad:?} must be denied");
-    }
-
     let ok_meta = CallMeta {
-        caller: Some("nacho.ui.shell"),
         service: SERVICE,
         method: "render_ui",
     };
@@ -54,7 +41,7 @@ async fn render_ui_renders_sidebar_tree_header_controls_and_emits_ui_updated() {
 
     let meta = |slot| {
         (
-            CallMeta { caller: Some("nacho.ui.shell"), service: SERVICE, method: "render_ui" },
+            CallMeta { service: SERVICE, method: "render_ui" },
             json!({ "slot": slot }),
         )
     };
@@ -77,7 +64,7 @@ async fn render_ui_renders_sidebar_tree_header_controls_and_emits_ui_updated() {
 }
 
 #[tokio::test]
-async fn ui_action_pauses_a_room_for_the_registry_only() {
+async fn ui_action_pauses_a_room() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -88,12 +75,7 @@ async fn ui_action_pauses_a_room_for_the_registry_only() {
         "action_id": "rooms.set_paused",
         "payload": { "room_id": created.room.id, "paused": true },
     });
-    for bad in [None, Some("dyna.ui"), Some("dyna.owner"), Some("evil")] {
-        let meta = CallMeta { caller: bad, service: SERVICE, method: "ui_action" };
-        let err = api::dispatch(&state, &host, meta, req.clone()).await.unwrap_err();
-        assert_eq!(err.code, "forbidden", "caller {bad:?}");
-    }
-    let meta = || CallMeta { caller: Some("nacho.ui-registry"), service: SERVICE, method: "ui_action" };
+    let meta = || CallMeta { service: SERVICE, method: "ui_action" };
     let res: nacho_contracts::ui::UiActionRes =
         decode(api::dispatch(&state, &host, meta(), req).await.unwrap()).unwrap();
     assert!(res.ok, "{:?}", res.message);

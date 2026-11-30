@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use dyna_caller::CallerPolicy;
 use dyna_room::types::Principal;
 use dyna_workflows_core::{
     Lease, LinkEnvelope, NoopMasker, PauseState, RuleError, ServiceEventRow, ServiceKeyCount,
@@ -18,16 +17,12 @@ use serde_json::{Value, json};
 use crate::engine::WorkflowEngine;
 use crate::host::{Host, HostError, decode, encode};
 use crate::integrations;
-use crate::manifest::{ID, LINK_PLUGIN_ID, ROOMS_PLUGIN_ID, SERVICE, SUBS_PLUGIN_ID};
+use crate::manifest::{ID, SERVICE};
 use crate::store;
 
-const OWNER_PLUGINS: &[&str] = &["dyna.owner", "dyna.ui", ID];
-const CONTROL_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ROOMS_PLUGIN_ID, ID];
-const READ_CALLERS: &[&str] = &["dyna.owner", "dyna.ui", ROOMS_PLUGIN_ID, "dyna.context", ID];
 const DEFAULT_BOX_MEMORY_BYTES: u64 = 4 * WORKER_MEMORY_BYTES;
 
 pub(crate) struct CallMeta<'a> {
-    pub caller: Option<&'a str>,
     pub service: &'a str,
     pub method: &'a str,
 }
@@ -214,50 +209,11 @@ pub(crate) struct SubLifecycleReq {
     pub deliver_owner: String,
 }
 
-pub fn caller_policy() -> CallerPolicy {
-    CallerPolicy::new()
-        .allow_methods(
-            &[
-                "run",
-                "step",
-                "reload",
-                "steer",
-                "pause",
-                "unpause",
-                "settings_get",
-                "settings_set",
-            ],
-            CONTROL_CALLERS,
-        )
-        .allow_methods(&["status", "list"], READ_CALLERS)
-        .allow("deliver_post", &[ROOMS_PLUGIN_ID])
-        .allow_methods(
-            &["on_subscription_event", "on_subscription_lifecycle"],
-            &[SUBS_PLUGIN_ID],
-        )
-        .allow("link_workflow", &[LINK_PLUGIN_ID])
-}
-
-fn check_caller(caller: Option<&str>, method: &str) -> Result<(), HostError> {
-    caller_policy()
-        .check(caller, method)
-        .map_err(|err| HostError::new("forbidden", err.to_string()))
-}
-
-fn resolve_principal(
-    caller: Option<&str>,
-    actor_session: Option<&str>,
-) -> Result<Principal, HostError> {
-    if let Some(session) = actor_session.filter(|s| !s.is_empty()) {
-        return Ok(Principal::session(session.to_owned()));
+fn resolve_principal(actor_session: Option<&str>) -> Principal {
+    match actor_session.filter(|s| !s.is_empty()) {
+        Some(session) => Principal::session(session.to_owned()),
+        None => Principal::Owner,
     }
-    if caller.is_some_and(|c| OWNER_PLUGINS.contains(&c)) {
-        return Ok(Principal::Owner);
-    }
-    Err(HostError::new(
-        "forbidden",
-        "actor_session is required for non-owner callers",
-    ))
 }
 
 pub(crate) async fn dispatch(
@@ -272,31 +228,29 @@ pub(crate) async fn dispatch(
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
     }
-    check_caller(meta.caller, meta.method)?;
     if meta.method == "link_workflow" {
         return handle_link(engine, host, decode(input)?).await;
     }
-    dispatch_method(engine, host, meta.caller, meta.method, input).await
+    dispatch_method(engine, host, meta.method, input).await
 }
 
 async fn dispatch_method(
     engine: &Arc<WorkflowEngine>,
     host: Arc<dyn Host>,
-    caller: Option<&str>,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "run" => encode(&handle_run(engine, host, caller, decode(input)?).await?),
+        "run" => encode(&handle_run(engine, host, decode(input)?).await?),
         "status" => encode(&handle_status(&*host, decode(input)?).await?),
         "step" => encode(&handle_step(&*host, decode(input)?).await?),
         "list" => encode(&handle_list(&*host, decode(input)?).await?),
-        "reload" => encode(&handle_reload(engine, host, caller, decode(input)?).await?),
-        "steer" => encode(&handle_steer(&*host, caller, decode(input)?).await?),
-        "pause" => encode(&handle_pause(engine, &*host, caller, decode(input)?, true).await?),
-        "unpause" => encode(&handle_pause(engine, &*host, caller, decode(input)?, false).await?),
+        "reload" => encode(&handle_reload(engine, host, decode(input)?).await?),
+        "steer" => encode(&handle_steer(&*host, decode(input)?).await?),
+        "pause" => encode(&handle_pause(engine, &*host, decode(input)?, true).await?),
+        "unpause" => encode(&handle_pause(engine, &*host, decode(input)?, false).await?),
         "settings_get" => encode(&handle_settings_get(&*host, decode(input)?).await?),
-        "settings_set" => encode(&handle_settings_set(&*host, caller, decode(input)?).await?),
+        "settings_set" => encode(&handle_settings_set(&*host, decode(input)?).await?),
         "deliver_post" => encode(&handle_deliver_post(&*host, decode(input)?).await?),
         "on_subscription_event" => {
             handle_sub_event(engine, host, decode(input)?).await
@@ -335,7 +289,7 @@ async fn handle_link(
     let payload = Value::Object(obj);
     match action.as_str() {
         "run" | "status" | "step" | "list" | "reload" | "steer" | "pause" | "unpause" => {
-            dispatch_method(engine, host, Some(ROOMS_PLUGIN_ID), &action, payload).await
+            dispatch_method(engine, host, &action, payload).await
         }
         other => Err(HostError::new(
             "invalid_argument",
@@ -364,10 +318,9 @@ async fn fail_started_run(
 async fn handle_run(
     engine: &Arc<WorkflowEngine>,
     host: Arc<dyn Host>,
-    caller: Option<&str>,
     req: RunReq,
 ) -> Result<RunRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     let meta = parse_meta(&req.script).map_err(|err| HostError::new("invalid_meta", err.to_string()))?;
     let effective = load_effective_settings(&*host, &req.room_id).await?;
     let tree_info = integrations::load_room_tree(&*host, &req.room_id).await?;
@@ -643,10 +596,9 @@ async fn handle_list(host: &dyn Host, req: ListReq) -> Result<ListRes, HostError
 async fn handle_reload(
     engine: &Arc<WorkflowEngine>,
     host: Arc<dyn Host>,
-    caller: Option<&str>,
     req: ReloadReq,
 ) -> Result<RunRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     let run = load_managed_run(&*host, &principal, &req.run_id).await?;
     if !run.subscription_id.is_empty() {
         return Err(HostError::new(
@@ -677,10 +629,9 @@ async fn handle_reload(
 
 async fn handle_steer(
     host: &dyn Host,
-    caller: Option<&str>,
     req: SteerReq,
 ) -> Result<SteerRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     let run = load_managed_run(host, &principal, &req.run_id).await?;
     let steps = store::list_run_steps(host, &run.id).await?;
     let step_key = resolve_running_worker(&steps, &req.step).map_err(rule_err)?;
@@ -702,11 +653,10 @@ async fn handle_steer(
 async fn handle_pause(
     engine: &Arc<WorkflowEngine>,
     host: &dyn Host,
-    caller: Option<&str>,
     req: PauseReq,
     want_paused: bool,
 ) -> Result<PauseRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     let run = load_managed_run(host, &principal, &req.run_id).await?;
     let steps = store::list_run_steps(host, &run.id).await?;
     let target_key = match req.step.as_deref().filter(|s| !s.is_empty()) {
@@ -772,10 +722,9 @@ async fn handle_settings_get(
 
 async fn handle_settings_set(
     host: &dyn Host,
-    caller: Option<&str>,
     req: SettingsSetReq,
 ) -> Result<SettingsGetRes, HostError> {
-    let principal = resolve_principal(caller, req.actor_session.as_deref())?;
+    let principal = resolve_principal(req.actor_session.as_deref());
     if let Principal::Session { ref session } = principal {
         let tree_info = integrations::load_room_tree(host, &req.room_id).await?;
         if tree_info.tree.root() != Some(session.as_str()) {

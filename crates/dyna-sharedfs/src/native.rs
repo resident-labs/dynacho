@@ -1,6 +1,5 @@
 use std::sync::Mutex;
 
-use dyna_caller::CallerPolicy;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
@@ -12,18 +11,12 @@ use crate::types::SharedFsConfig;
 
 pub struct DynaSharedFsNativePlugin {
     ctx: Mutex<Option<Context>>,
-    caller_policy: CallerPolicy,
 }
 
 impl DynaSharedFsNativePlugin {
     pub fn new() -> Self {
-        Self::with_caller_policy(api::default_caller_policy())
-    }
-
-    pub fn with_caller_policy(caller_policy: CallerPolicy) -> Self {
         Self {
             ctx: Mutex::new(None),
-            caller_policy,
         }
     }
 
@@ -108,35 +101,22 @@ impl PluginInstance for DynaSharedFsNativePlugin {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        self.invoke_service_from(None, service, method, input)
-    }
-
-    fn invoke_service_from<'a>(
-        &'a self,
-        caller: Option<&'a str>,
-        service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let ctx = self.context()?;
             if service != SERVICE {
                 return Err(KernelError::ServiceNotFound(service.to_owned()));
             }
             let host = ContextHost { ctx };
-            invoke_with_policy(&host, &self.caller_policy, caller, method, input).await
+            invoke(&host, method, input).await
         })
     }
 }
 
-pub(crate) async fn invoke_with_policy<H: Host>(
+pub(crate) async fn invoke<H: Host>(
     host: &H,
-    policy: &CallerPolicy,
-    caller: Option<&str>,
     method: &str,
     input: Payload,
 ) -> Result<Payload, KernelError> {
-    dyna_caller::check_native(policy, method, caller)?;
     let value = request_json(&input)?;
     let output = api::dispatch(host, method, value)
         .await

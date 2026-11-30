@@ -43,11 +43,11 @@ pub(crate) fn grants_key(room_id: &str) -> String {
 
 pub(crate) fn replay_key(
     method: &str,
-    caller_kind: &str,
-    caller_id: &str,
+    scope_kind: &str,
+    scope_id: &str,
     client_id: &str,
 ) -> String {
-    format!("replay:{method}:{caller_kind}:{caller_id}:{client_id}")
+    format!("replay:{method}:{scope_kind}:{scope_id}:{client_id}")
 }
 
 async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(

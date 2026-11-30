@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use nacho_contracts::llm::{ChatMessage, CompleteReq, CompleteRes, ModelConfig};
-use nacho_kernel::{BoxFuture, KernelError, Payload, PluginInstance};
+use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use tokio::sync::Notify;
 
 use crate::quota::{
@@ -21,7 +21,7 @@ use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError, VendorRegistry,
 };
-use crate::{ALLOWED_COMPLETE_CALLER, DynaModelPoolPlugin, SERVICE_NAME};
+use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
 fn unique_temp_db(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -673,7 +673,7 @@ async fn admission_wait_holds_short_cooldown_and_is_cancel_safe() {
 }
 
 #[tokio::test]
-async fn plugin_caller_gate_enforces_complete_caller_and_binds_affinity() {
+async fn plugin_complete_binds_affinity() {
     let store = Arc::new(PoolStore::in_memory().unwrap());
     stage_and_activate(&store, "acc-1", Vendor::Claude, "aria@example.com", 9_000_000_000);
     let mut registry = VendorRegistry::new();
@@ -691,26 +691,8 @@ async fn plugin_caller_gate_enforces_complete_caller_and_binds_affinity() {
     );
     let payload = Payload::json(&sample_complete_req(Some("sess-42"))).unwrap();
 
-    let denied_none = plugin
-        .invoke_service(SERVICE_NAME, "complete", payload.clone())
-        .await
-        .unwrap_err();
-    assert!(matches!(denied_none, KernelError::Plugin { code, .. } if code == "forbidden"));
-
-    let denied = plugin
-        .invoke_service_from(Some("untrusted.plugin"), SERVICE_NAME, "complete", payload.clone())
-        .await
-        .unwrap_err();
-    assert!(matches!(denied, KernelError::Plugin { code, .. } if code == "forbidden"));
-
-    let denied_prefix = plugin
-        .invoke_service_from(Some("nacho.llm.extra"), SERVICE_NAME, "complete", payload.clone())
-        .await
-        .unwrap_err();
-    assert!(matches!(denied_prefix, KernelError::Plugin { code, .. } if code == "forbidden"));
-
     let ok_payload = plugin
-        .invoke_service_from(Some(ALLOWED_COMPLETE_CALLER), SERVICE_NAME, "complete", payload)
+        .invoke_service(SERVICE_NAME, "complete", payload)
         .await
         .unwrap();
     let res: CompleteRes = ok_payload.parse_json().unwrap();
@@ -737,8 +719,7 @@ async fn secrets_never_appear_in_debug_or_service_list_output() {
     assert!(!debug_text.contains("refresh-acc-sec-v1"));
 
     let list_payload = plugin
-        .invoke_service_from(
-            Some("nacho.host"),
+        .invoke_service(
             SERVICE_NAME,
             "list_accounts",
             Payload::empty(),
@@ -797,16 +778,4 @@ fn routing_snapshot_marks_spent_accounts_as_spent() {
     let ok = views.iter().find(|v| v.account_id == "acc-ok").unwrap();
     assert_eq!(ok.state, "eligible");
     assert_eq!(ok.rank, Some(1));
-}
-
-#[test]
-fn context_caller_has_read_only_access_in_default_policy() {
-    let policy = crate::default_caller_policy();
-    assert!(policy.check(Some("dyna.context"), "list_accounts").is_ok());
-    assert!(policy.check(Some("dyna.context"), "routing_snapshot").is_ok());
-    assert!(policy.check(Some("dyna.context"), "complete").is_err());
-    assert!(policy.check(Some("dyna.context"), "activate_account").is_err());
-    assert!(policy.check(Some("dyna.context"), "delete_account").is_err());
-    assert!(policy.check(Some("dyna.context"), "set_preference").is_err());
-    assert!(policy.check(Some("dyna.context"), "set_soft_pin").is_err());
 }

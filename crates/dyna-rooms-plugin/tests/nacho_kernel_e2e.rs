@@ -477,7 +477,7 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "shell_job", "id": "job1", "label": "build"}),
     )
     .await
     .unwrap();
@@ -687,7 +687,7 @@ async fn e2e_responsibilities_child_hold_progress_and_hand_up_on_close() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
     )
     .await
     .unwrap();
@@ -725,7 +725,7 @@ async fn e2e_responsibilities_transfer_veto_blocks_close() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g9", "label": "blocked"}),
     )
     .await
     .unwrap();
@@ -779,7 +779,7 @@ async fn e2e_responsibilities_move_keeps_session_holds_and_moves_child_hold() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker, "kind": "pr", "id": "42", "label": "PR #42"}),
     )
     .await
     .unwrap();
@@ -891,7 +891,7 @@ async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() 
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1", "label": "ship"}),
     )
     .await
     .unwrap();
@@ -914,7 +914,7 @@ async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() 
         &kernel,
         "service.test_satellite",
         "progress",
-        json!({"session_id": &worker_id, "kind": "goal", "id": "g1"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &worker_id, "kind": "goal", "id": "g1"}),
     )
     .await
     .unwrap();
@@ -938,7 +938,7 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
         &kernel,
         "service.test_satellite",
         "hold",
-        json!({"session_id": &root_id, "kind": "goal", "id": "g_root", "label": "lead"}),
+        json!({"plugin_id": "dyna.test_satellite", "session_id": &root_id, "kind": "goal", "id": "g_root", "label": "lead"}),
     )
     .await
     .unwrap();
@@ -1323,7 +1323,7 @@ async fn e2e_ops_anti_forgery_rejects_non_rooms_requested_by() {
     )
     .await
     .unwrap();
-    assert_eq!(forged.operation.requested_by, "dyna.test_forger");
+    assert_eq!(forged.operation.requested_by, "owner");
 
     let decided: OpDecideRes = owner_ops_call(
         &kernel,
@@ -1791,7 +1791,7 @@ async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
     let run = wf
         .call_rooms(
             "start_session",
-            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "parent_only_messaging": true}),
+            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "handler_owner": "dyna.workflows", "parent_only_messaging": true}),
         )
         .await
         .unwrap();
@@ -1842,7 +1842,7 @@ async fn e2e_subscriptions_deliver_service_event_and_lifecycle() {
     let added = wf
         .call_subs(
             "add",
-            json!({"scope": "room", "room_id": &room_id, "on": ["service.message"], "deliver_service": SERVICE_WORKFLOWS, "key": "alerts", "latest": true}),
+            json!({"scope": "room", "room_id": &room_id, "on": ["service.message"], "deliver_service": SERVICE_WORKFLOWS, "deliver_owner": "dyna.workflows", "key": "alerts", "latest": true}),
         )
         .await
         .unwrap();

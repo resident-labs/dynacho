@@ -222,6 +222,8 @@ pub struct AddReq {
     #[serde(default)]
     pub deliver_service: Option<String>,
     #[serde(default)]
+    pub deliver_owner: String,
+    #[serde(default)]
     pub key: String,
     #[serde(default)]
     pub parent: String,
@@ -251,6 +253,8 @@ pub struct UpdateReq {
     pub wake: Option<String>,
     #[serde(default)]
     pub deliver_service: Option<String>,
+    #[serde(default)]
+    pub deliver_owner: Option<String>,
     #[serde(default)]
     pub key: Option<String>,
     #[serde(default)]

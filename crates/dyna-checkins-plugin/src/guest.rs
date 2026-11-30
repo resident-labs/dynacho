@@ -84,9 +84,7 @@ impl NachoPlugin for DynaCheckinsPlugin {
     ) -> Result<Payload, PluginError> {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
-        let caller = ctx.caller_id();
         let meta = CallMeta {
-            caller: caller.as_deref(),
             service,
             method,
         };

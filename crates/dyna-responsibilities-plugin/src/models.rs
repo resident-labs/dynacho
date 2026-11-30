@@ -22,6 +22,7 @@ pub struct HoldRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HoldReq {
+    pub plugin_id: String,
     pub session_id: String,
     pub kind: String,
     pub id: String,

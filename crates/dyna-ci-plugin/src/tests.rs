@@ -175,7 +175,6 @@ impl Host for MockHost {
 
 fn owner_meta(method: &str) -> CallMeta<'_> {
     CallMeta {
-        caller: Some("dyna.owner"),
         service: SERVICE,
         method,
     }
@@ -248,49 +247,6 @@ async fn rpc_host_ci_config_and_hold_host() {
     .await
     .unwrap();
     assert_eq!(hold["can_drain"], true);
-}
-
-#[tokio::test]
-async fn privileged_methods_fail_closed_on_none_and_untrusted_callers() {
-    let host = MockHost::new();
-    let state = CiState::new(Arc::clone(&host) as Arc<dyn Host>, &CiPluginConfig::default());
-    let cases = [
-        ("enable_repo", json!({ "repo": "o/r", "room": "r" })),
-        ("disable_repo", json!({ "repo": "o/r" })),
-        ("set_host_ci", json!({ "host_id": "pve", "ci_enabled": true })),
-        ("hold_host", json!({ "host_id": "pve" })),
-        ("tick", Value::Null),
-    ];
-    for (method, body) in cases {
-        for caller in [None, Some("untrusted.plugin")] {
-            let err = api::dispatch(
-                &state,
-                host.as_ref(),
-                CallMeta {
-                    caller,
-                    service: SERVICE,
-                    method,
-                },
-                body.clone(),
-            )
-            .await
-            .unwrap_err();
-            assert_eq!(err.code, "forbidden", "{method} caller={caller:?}");
-        }
-    }
-    let allowed = api::dispatch(
-        &state,
-        host.as_ref(),
-        CallMeta {
-            caller: Some("dyna.rooms"),
-            service: SERVICE,
-            method: "hold_host",
-        },
-        json!({ "host_id": "pve" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(allowed["can_drain"], true);
 }
 
 #[tokio::test]

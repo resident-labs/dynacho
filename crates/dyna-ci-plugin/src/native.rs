@@ -117,20 +117,16 @@ impl PluginInstance for DynaCiNativePlugin {
 
     fn invoke_service_from<'a>(
         &'a self,
-        caller: Option<&'a str>,
+        _caller: Option<&'a str>,
         service: &'a str,
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
             let (ctx, state) = self.mounted_pair()?;
-            if service == SERVICE {
-                api::caller_policy().check_kernel(caller, method)?;
-            }
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
             let meta = CallMeta {
-                caller,
                 service,
                 method,
             };
