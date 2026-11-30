@@ -10,6 +10,7 @@ use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
+use crate::ui_view;
 
 const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_SERVICE: &str = "service.dyna_ui";
@@ -24,18 +25,34 @@ pub(crate) struct RenderSlotReq {
     slot: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Density {
+    Compact,
+    Full,
+}
+
 #[derive(Debug, Default, Deserialize)]
-struct UiSelectionView {
+pub(crate) struct UiSelectionView {
     #[serde(default)]
-    active_room_id: Option<String>,
+    pub(crate) active_room_id: Option<String>,
     #[serde(default)]
-    active_session_id: Option<String>,
+    pub(crate) active_session_id: Option<String>,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
+    let view = json!({
+        "id": ID,
+        "plugin_id": ID,
+        "title": "Rooms",
+        "icon": "users",
+        "slot": ui_view::SLOT,
+        "order": 10,
+    });
+    let _ = call_void(host, UI_SHELL, "register_view", &view).await;
     for (id, slot) in [
         (SIDEBAR_PROVIDER_ID, SLOT_SIDEBAR_TOP),
         (HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA),
+        (ui_view::PROVIDER_ID, ui_view::SLOT),
     ] {
         let provider = json!({
             "id": id,
@@ -65,6 +82,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     match req.slot.as_str() {
         SLOT_SIDEBAR_TOP => render_sidebar_tree(host).await,
         SLOT_HEADER_EXTRA => render_header_controls(host).await,
+        ui_view::SLOT => ui_view::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms",
@@ -72,20 +90,20 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     }
 }
 
-async fn fetch_selection<H: Host + ?Sized>(host: &H) -> UiSelectionView {
+pub(crate) async fn fetch_selection<H: Host + ?Sized>(host: &H) -> UiSelectionView {
     call_json::<_, _, UiSelectionView>(host, UI_SERVICE, "get_selection", &Value::Null)
         .await
         .unwrap_or_default()
 }
 
-fn select_active_room<'a>(
+pub(crate) fn select_active_room<'a>(
     rooms: &'a [RoomSummary],
     active: Option<&str>,
 ) -> Option<&'a RoomSummary> {
     rooms.iter().find(|r| Some(r.id.as_str()) == active)
 }
 
-fn surface(id: &str, root: UiNode) -> UiSurface {
+pub(crate) fn surface(id: &str, root: UiNode) -> UiSurface {
     UiSurface {
         id: id.to_owned(),
         plugin_id: ID.to_owned(),
@@ -95,7 +113,7 @@ fn surface(id: &str, root: UiNode) -> UiSurface {
     }
 }
 
-fn empty_box() -> UiNode {
+pub(crate) fn empty_box() -> UiNode {
     UiNode::Box {
         style: NodeStyle::default(),
         children: Vec::new(),
@@ -114,7 +132,12 @@ async fn render_sidebar_tree<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Ho
         gap: 8,
         children: vec![
             render_room_switcher(&rooms, &active.id),
-            render_session_tree(&active.id, &ordered, selection.active_session_id.as_deref()),
+            render_session_tree(
+                &active.id,
+                &ordered,
+                selection.active_session_id.as_deref(),
+                Density::Compact,
+            ),
         ],
     };
     Ok(surface(SIDEBAR_PROVIDER_ID, root))
@@ -147,37 +170,50 @@ fn render_room_switcher(rooms: &[RoomSummary], active_room_id: &str) -> UiNode {
     UiNode::Row { gap: 4, children }
 }
 
-fn render_session_tree(
+fn session_row_items(summary: &SessionSummary, density: Density) -> Vec<UiNode> {
+    let sess = &summary.session;
+    let mut row_items = vec![
+        UiNode::StatusDot {
+            tone: if summary.busy {
+                UiTone::Success
+            } else {
+                UiTone::Muted
+            },
+            size: Some(8),
+        },
+        UiNode::Text {
+            value: sess.name.clone(),
+            tone: UiTone::Default,
+            bold: summary.depth == 0,
+        },
+    ];
+    if summary.depth == 0 {
+        row_items.push(UiNode::Badge {
+            label: "root".to_owned(),
+            tone: UiTone::Accent,
+        });
+    }
+    if summary.busy && matches!(density, Density::Full) {
+        row_items.push(UiNode::Badge {
+            label: "busy".to_owned(),
+            tone: UiTone::Success,
+        });
+    }
+    row_items
+}
+
+pub(crate) fn render_session_tree(
     room_id: &str,
     sessions: &[&SessionSummary],
     active_session_id: Option<&str>,
+    density: Density,
 ) -> UiNode {
     let children = sessions
         .iter()
         .map(|summary| {
             let sess = &summary.session;
             let is_active = active_session_id == Some(sess.id.as_str());
-            let mut row_items = vec![
-                UiNode::StatusDot {
-                    tone: if summary.busy {
-                        UiTone::Success
-                    } else {
-                        UiTone::Muted
-                    },
-                    size: Some(8),
-                },
-                UiNode::Text {
-                    value: sess.name.clone(),
-                    tone: UiTone::Default,
-                    bold: summary.depth == 0,
-                },
-            ];
-            if summary.depth == 0 {
-                row_items.push(UiNode::Badge {
-                    label: "root".to_owned(),
-                    tone: UiTone::Accent,
-                });
-            }
+            let row_items = session_row_items(summary, density);
             let indent = u16::try_from(summary.depth)
                 .unwrap_or(u16::MAX)
                 .saturating_mul(12)
@@ -204,7 +240,7 @@ fn render_session_tree(
     UiNode::Column { gap: 4, children }
 }
 
-fn order_open_tree(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
+pub(crate) fn order_open_tree(sessions: &[SessionSummary]) -> Vec<&SessionSummary> {
     let mut open: Vec<&SessionSummary> = sessions
         .iter()
         .filter(|s| s.session.state != SessionState::Closed)
@@ -244,12 +280,16 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Ok(surface(HEADER_PROVIDER_ID, empty_box()));
     };
+    Ok(surface(HEADER_PROVIDER_ID, header_row(active)))
+}
+
+pub(crate) fn header_row(active: &RoomSummary) -> UiNode {
     let (status_label, status_tone, toggle_label) = if active.paused {
         ("Paused", UiTone::Warning, "Resume")
     } else {
         ("Active", UiTone::Success, "Pause")
     };
-    let root = UiNode::Row {
+    UiNode::Row {
         gap: 8,
         children: vec![
             UiNode::Text {
@@ -275,8 +315,7 @@ async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface,
                 disabled: false,
             },
         ],
-    };
-    Ok(surface(HEADER_PROVIDER_ID, root))
+    }
 }
 
 pub(crate) async fn handle_action<H: Host + ?Sized>(

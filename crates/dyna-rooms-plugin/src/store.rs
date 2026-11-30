@@ -25,6 +25,10 @@ pub(crate) fn sess_room_key(session_id: &str) -> String {
     format!("sess_room:{session_id}")
 }
 
+pub(crate) fn feed_head_key(room_id: &str) -> String {
+    format!("feed_head:{room_id}")
+}
+
 pub(crate) fn feed_stream(room_id: &str) -> String {
     format!("dyna.room.{room_id}.feed")
 }
@@ -132,6 +136,7 @@ pub(crate) async fn append_post<H: Host + ?Sized>(
         data: encode(entry)?,
     };
     let res: LogAppendRes = call_json(host, services::STORAGE, "log_append", &req).await?;
+    let _ = put_kv(host, NS_INDEX, &feed_head_key(room_id), &res.seq).await;
     Ok(res.seq)
 }
 
