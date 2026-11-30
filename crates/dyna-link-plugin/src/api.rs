@@ -84,6 +84,12 @@ async fn mint_token<H: Host + ?Sized>(
             "room_id and session_id are required",
         ));
     }
+    if req.session_id.contains(':') {
+        return Err(HostError::new(
+            "invalid_input",
+            "session_id must not contain ':'",
+        ));
+    }
     let token = generate_token()?;
     let hash = sha256_hex(&token);
     let record = TokenRecord {
@@ -93,8 +99,8 @@ async fn mint_token<H: Host + ?Sized>(
         created_at_ms: host.now_ms(),
     };
     let _write = state.write_lock.lock().await;
-    put_kv(host, NS_TOKENS, &token_key(&hash), &record).await?;
     put_kv(host, NS_SESS, &sess_key(&req.session_id, &hash), &true).await?;
+    put_kv(host, NS_TOKENS, &token_key(&hash), &record).await?;
     Ok(MintTokenRes {
         token,
         url: state.url.clone(),

@@ -395,3 +395,19 @@ async fn loopback_http_health_and_call_round_trip() {
     let resp = send_raw_http(server.addr, &req).await.unwrap();
     assert!(resp.contains("200 OK") && resp.contains("\"echo_session\":\"s_http\""));
 }
+
+#[tokio::test]
+async fn mint_token_rejects_session_ids_with_a_colon() {
+    let state = LinkState::new("http://127.0.0.1:9999".to_owned());
+    let host = FakeHost::default();
+    let err = call_link(
+        &state,
+        &host,
+        Some(ROOMS_PLUGIN_ID),
+        "mint_token",
+        json!({ "room_id": "r1", "session_id": "a:b" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_input");
+}

@@ -53,8 +53,13 @@ impl Gate {
 pub(crate) struct Gate;
 
 #[cfg(not(feature = "native"))]
+pub(crate) struct Held;
+
+#[cfg(not(feature = "native"))]
 impl Gate {
-    pub(crate) async fn hold(&self) {}
+    pub(crate) async fn hold(&self) -> Held {
+        Held
+    }
 }
 
 pub(crate) async fn call_json<H, Req, Res>(
