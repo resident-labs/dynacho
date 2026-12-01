@@ -1,31 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::{Axis, UiActionRes, UiNode, UiSurface};
-
-async fn new_session(state: &RoomsState, host: &FakeHost, payload: Value) -> UiActionRes {
-    let req = json!({
-        "surface_id": "dyna.rooms.new-session",
-        "plugin_id": "dyna.rooms",
-        "service": "service.dyna_rooms",
-        "action_id": "rooms.new_session",
-        "payload": payload,
-    });
-    decode(owner_call(state, host, "ui_action", req).await.unwrap()).unwrap()
-}
-
-async fn sessions(
-    state: &RoomsState,
-    host: &FakeHost,
-    room_id: &str,
-) -> Vec<crate::ops::SessionSummary> {
-    let list: ListSessionsRes = decode(
-        owner_call(state, host, "list_sessions", json!({"room_id": room_id}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    list.sessions
-}
+use nacho_contracts::ui::{Axis, UiNode, UiSurface};
 
 fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
     host.set_selection(Some(room_id), session_id);
@@ -40,7 +15,7 @@ async fn render_sidebar(state: &RoomsState, host: &FakeHost) -> UiNode {
 }
 
 #[tokio::test]
-async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
+async fn the_sidebar_has_a_top_bar_and_a_card_per_open_session() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -51,32 +26,14 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
         panic!("root is not a box");
     };
     assert_eq!(style.axis, Axis::Vertical);
-    assert_eq!(children.len(), 3);
+    assert_eq!(children.len(), 2);
     let bar = serde_json::to_string(&children[0]).unwrap();
     assert!(bar.contains(&created.room.name));
-    let UiNode::Box {
-        children: input, ..
-    } = &children[1]
-    else {
-        panic!("second child is not the input box");
-    };
-    let UiNode::TextInput {
-        placeholder,
-        submit_action,
-        field_id,
-        ..
-    } = &input[0]
-    else {
-        panic!("second child does not hold the input");
-    };
-    assert_eq!(placeholder, "New session");
-    assert_eq!(submit_action.as_deref(), Some("rooms.new_session"));
-    assert_eq!(*field_id, format!("dyna.rooms.new-session.{room_id}"));
     let UiNode::Scroll {
         children: cards, ..
-    } = &children[2]
+    } = &children[1]
     else {
-        panic!("third child is not the scroll");
+        panic!("second child is not the scroll");
     };
     assert_eq!(cards.len(), 2);
     let rendered = serde_json::to_string(&cards).unwrap();
@@ -272,9 +229,9 @@ fn cards_of(root: &UiNode) -> &[UiNode] {
     };
     let UiNode::Scroll {
         children: cards, ..
-    } = &children[2]
+    } = &children[1]
     else {
-        panic!("third child is not the scroll");
+        panic!("second child is not the scroll");
     };
     cards
 }
@@ -298,9 +255,9 @@ async fn the_sidebar_renders_without_calling_dyna_ui() {
     };
     let UiNode::Scroll {
         children: cards, ..
-    } = &children[2]
+    } = &children[1]
     else {
-        panic!("third child is not the scroll");
+        panic!("second child is not the scroll");
     };
     assert_eq!(cards.len(), 1);
 }
@@ -335,85 +292,4 @@ async fn no_selected_room_fails_the_sidebar_render() {
     )
     .await;
     assert_eq!(err.unwrap_err().code, "no_room");
-}
-
-#[tokio::test]
-async fn a_typed_name_starts_a_session_under_the_selected_parent() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    select(&host, room_id, Some(&lead.session.id));
-    let res = new_session(
-        &state,
-        &host,
-        json!({ "text": " worker ", "value": " worker " }),
-    )
-    .await;
-    assert!(res.ok, "{:?}", res.message);
-    let listed = sessions(&state, &host, room_id).await;
-    let worker = listed.iter().find(|s| s.session.name == "worker").unwrap();
-    assert_eq!(
-        worker.session.parent.as_deref(),
-        Some(lead.session.id.as_str())
-    );
-
-    select(&host, room_id, None);
-    let res = new_session(&state, &host, json!({ "text": "top" })).await;
-    assert!(res.ok, "{:?}", res.message);
-    let listed = sessions(&state, &host, room_id).await;
-    let top = listed.iter().find(|s| s.session.name == "top").unwrap();
-    assert_eq!(
-        top.session.parent.as_deref(),
-        Some(created.root_session.id.as_str())
-    );
-}
-
-#[tokio::test]
-async fn a_closed_selected_session_gives_a_session_under_the_root() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let _ = owner_call(
-        &state,
-        &host,
-        "owner_close_session",
-        json!({"room_id": room_id, "session_id": &lead.session.id}),
-    )
-    .await
-    .unwrap();
-    select(&host, room_id, Some(&lead.session.id));
-    let res = new_session(&state, &host, json!({ "text": "fresh" })).await;
-    assert!(res.ok, "{:?}", res.message);
-    let listed = sessions(&state, &host, room_id).await;
-    let fresh = listed.iter().find(|s| s.session.name == "fresh").unwrap();
-    assert_eq!(
-        fresh.session.parent.as_deref(),
-        Some(created.root_session.id.as_str())
-    );
-}
-
-#[tokio::test]
-async fn blank_text_starts_nothing() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    select(&host, room_id, None);
-    let before = sessions(&state, &host, room_id).await.len();
-    let res = new_session(&state, &host, json!({ "text": "   " })).await;
-    assert!(res.ok);
-    assert_eq!(sessions(&state, &host, room_id).await.len(), before);
-}
-
-#[tokio::test]
-async fn no_selected_room_is_a_failed_action() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let res = new_session(&state, &host, json!({ "text": "worker" })).await;
-    assert!(!res.ok);
-    assert!(res.message.is_some());
 }
