@@ -1,6 +1,5 @@
 use std::future::Future;
 use std::pin::Pin;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -34,13 +33,6 @@ pub(crate) trait Host: Sync {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>>;
-
-    fn now_secs(&self) -> i64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0)
-    }
 }
 
 pub(crate) async fn call_json<H, Req, Res>(
