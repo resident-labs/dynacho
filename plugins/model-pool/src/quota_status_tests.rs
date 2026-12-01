@@ -13,7 +13,7 @@ use crate::quota::{
 use crate::quota_status::{AccountQuota, account_quota};
 use crate::refresh::{RefreshConfig, RefreshManager};
 use crate::store::{AccountRecord, PoolStore, Vendor};
-use crate::test_support::{TestHost, new_account, stage_and_activate};
+use crate::test_support::{TestHost, cards, new_account, stage_and_activate};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError, VendorRegistry,
@@ -362,7 +362,7 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
         quota("Claude 3", vec![window]),
         quota("Claude 4", Vec::new()),
     ];
-    let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&accounts), 1_000)).unwrap();
     assert!(card.contains("Weekly · resets in 1d 1h"));
     assert!(card.contains("\"value\":57"));
     assert!(card.contains("Claude 3"));
@@ -375,7 +375,7 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
 fn a_usage_error_reads_as_plain_words() {
     let mut account = quota("Claude 3", Vec::new());
     account.error = Some("network_error".to_owned());
-    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
     assert!(card.contains("Couldn't reach Claude for usage."));
     assert!(!card.contains("network_error"));
 }
@@ -384,7 +384,7 @@ fn a_usage_error_reads_as_plain_words() {
 fn a_paused_account_on_home_says_why_on_its_subtitle_line() {
     let mut account = quota("Spare Claude", Vec::new());
     account.state = crate::store::AccountState::Quarantined;
-    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
     assert!(card.contains("Claude refused its sign-in · Reconnect in Settings"));
     assert!(!card.contains("No usage reading yet"));
 }

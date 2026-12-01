@@ -448,3 +448,48 @@ pub(crate) fn stream_updates(log: &KernelLog) -> Vec<Value> {
 pub(crate) fn stream_puts(log: &KernelLog) -> Vec<(String, String, Value)> {
     log.puts_in(STREAM_NS)
 }
+
+pub(crate) fn cards(
+    accounts: &[crate::quota_status::AccountQuota],
+) -> Vec<crate::home_card::CardAccount> {
+    accounts
+        .iter()
+        .map(crate::home_card::CardAccount::from)
+        .collect()
+}
+
+pub(crate) async fn ui_act(
+    plugin: &DynaModelPoolPlugin,
+    action_id: &str,
+    payload: Value,
+) -> nacho_contracts::ui::UiActionRes {
+    let req = serde_json::json!({
+        "surface_id": "dyna.model-pool.accounts",
+        "plugin_id": crate::PLUGIN_ID,
+        "service": crate::SERVICE_NAME,
+        "action_id": action_id,
+        "payload": payload,
+    });
+    plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            "ui_action",
+            Payload::json(&req).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
+pub(crate) async fn ui_render(plugin: &DynaModelPoolPlugin, slot: &str) -> String {
+    let out = plugin
+        .invoke_service(
+            crate::SERVICE_NAME,
+            "render_ui",
+            Payload::json(&serde_json::json!({ "slot": slot })).unwrap(),
+        )
+        .await
+        .unwrap();
+    String::from_utf8(out.body.to_vec()).unwrap()
+}

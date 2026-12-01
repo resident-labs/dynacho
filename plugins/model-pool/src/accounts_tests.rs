@@ -1,51 +1,309 @@
-use crate::accounts::{self, AccountsView};
-use crate::home_card;
-use crate::store::{AccountState, AccountSummary, Vendor};
+use dyna_accounts_contracts::{
+    AccountAction, AccountItem, AccountProvider, AccountState, AccountsSnapshot, PendingSignIn,
+    ProviderCapability, SignInStep,
+};
 
-fn summary(label: &str, state: AccountState, reason: Option<&str>) -> AccountSummary {
-    AccountSummary {
-        id: format!("id-{label}"),
-        vendor: Vendor::Claude,
-        label: label.to_owned(),
-        identity: "aria@example.com".to_owned(),
-        state,
-        expires_at: 0,
-        quarantine_reason: reason.map(str::to_owned),
-        updated_at: 0,
+use crate::SERVICE_NAME;
+use crate::accounts::{self, AccountRef, AccountsUi, AccountsView};
+use crate::home_card;
+
+const CLI: &str = "service.dyna_agent_cli";
+
+fn provider(id: &str, name: &str, service: &str) -> AccountProvider {
+    AccountProvider {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        icon: "sparkles".to_owned(),
+        service: service.to_owned(),
+        runtime_id: None,
+        capabilities: vec![ProviderCapability::Preferred],
     }
 }
 
-fn page(accounts: Vec<AccountSummary>) -> String {
-    let view = AccountsView {
+fn item(
+    id: &str,
+    provider_id: &str,
+    state: AccountState,
+    actions: &[AccountAction],
+) -> AccountItem {
+    AccountItem {
+        id: id.to_owned(),
+        provider_id: provider_id.to_owned(),
+        label: format!("Label {id}"),
+        identity: "aria@example.com".to_owned(),
+        state,
+        state_detail: None,
+        preferred: Some(false),
+        serves: None,
+        actions: actions.to_vec(),
+        usage: None,
+    }
+}
+
+fn pool(accounts: Vec<AccountItem>) -> AccountsSnapshot {
+    AccountsSnapshot {
+        providers: vec![
+            provider("anthropic", "Claude", SERVICE_NAME),
+            provider("openai", "ChatGPT", SERVICE_NAME),
+            provider("opencode-go", "OpenCode Go", SERVICE_NAME),
+        ],
         accounts,
-        signin: Default::default(),
-    };
+        ..AccountsSnapshot::default()
+    }
+}
+
+fn cli(accounts: Vec<AccountItem>) -> AccountsSnapshot {
+    AccountsSnapshot {
+        providers: vec![
+            provider("antigravity", "Antigravity", CLI),
+            provider("mistral-vibe", "Mistral Vibe", CLI),
+        ],
+        accounts,
+        ..AccountsSnapshot::default()
+    }
+}
+
+fn render(sources: Vec<AccountsSnapshot>, ui: AccountsUi) -> String {
+    let view = AccountsView { sources, ui };
     serde_json::to_string(&accounts::surface(&view)).unwrap()
 }
 
+fn pending(provider_id: &str, reconnect: Option<&str>, step: SignInStep) -> Option<PendingSignIn> {
+    Some(PendingSignIn {
+        attempt_id: "att-1".to_owned(),
+        provider_id: provider_id.to_owned(),
+        reconnect_account_id: reconnect.map(str::to_owned),
+        step,
+    })
+}
+
+fn api_key_step() -> SignInStep {
+    SignInStep::ApiKey {
+        instructions: "Paste an OpenCode Go API key.".to_owned(),
+        placeholder: "Paste OpenCode Go API key".to_owned(),
+        label_placeholder: "Optional label".to_owned(),
+    }
+}
+
 #[test]
-fn the_page_lists_each_account_with_its_state_and_a_reason_when_it_needs_one() {
-    let page = page(vec![
-        summary("Claude 1", AccountState::Active, None),
-        summary("Claude 2", AccountState::SignInExpired, None),
-        summary("Claude 3", AccountState::Quarantined, Some("rate limited")),
-    ]);
-    assert!(page.contains("CONNECTED · 3"));
-    assert!(page.contains("Claude 1"));
-    assert!(page.contains("aria@example.com"));
-    assert!(page.contains("Sign-in expired"));
-    assert!(page.contains("Paused after Claude refused it"));
-    assert!(!page.contains("rate limited"));
-    assert!(page.contains("Signed out"));
-    assert!(!page.contains("sign_in_expired"));
-    assert!(page.contains("AVAILABLE"));
+fn every_source_s_providers_are_available_and_accounts_from_both_are_connected() {
+    let page = render(
+        vec![
+            pool(vec![item("a", "anthropic", AccountState::Active, &[])]),
+            cli(vec![item("b", "antigravity", AccountState::Active, &[])]),
+        ],
+        AccountsUi::default(),
+    );
+    assert!(page.contains("Sign in to your accounts or add OpenCode Go keys."));
+    assert!(page.contains("CONNECTED · 2"));
+    for id in [
+        "anthropic",
+        "openai",
+        "opencode-go",
+        "antigravity",
+        "mistral-vibe",
+    ] {
+        assert!(page.contains(&format!("connect-{id}")), "{id}");
+    }
+    assert!(page.contains("Claude · aria@example.com"));
+    assert!(page.contains("Antigravity · aria@example.com"));
+    assert!(page.contains(&format!("\"service\":\"{CLI}\"")));
+    assert!(page.contains("Add an API key"));
 }
 
 #[test]
 fn the_page_without_accounts_has_no_connected_group() {
-    let page = page(Vec::new());
+    let page = render(vec![pool(Vec::new())], AccountsUi::default());
     assert!(!page.contains("CONNECTED"));
     assert!(page.contains("AVAILABLE"));
+    assert!(page.contains(accounts::ACTION_SIGNIN_START));
+    assert!(!page.contains("dyna_accounts."));
+}
+
+#[test]
+fn a_state_detail_replaces_the_identity_and_states_read_as_words() {
+    let mut limited = item("b", "antigravity", AccountState::Active, &[]);
+    limited.state_detail = Some("limit reached, resumes 14:05".to_owned());
+    let expired = item("c", "anthropic", AccountState::SignInExpired, &[]);
+    let page = render(
+        vec![pool(vec![expired]), cli(vec![limited])],
+        AccountsUi::default(),
+    );
+    assert!(page.contains("limit reached, resumes 14:05"));
+    assert!(!page.contains("Antigravity · aria@example.com"));
+    assert!(page.contains("Signed out"));
+    assert!(!page.contains("sign_in_expired"));
+}
+
+#[test]
+fn only_accounts_offering_reconnect_start_a_reconnect_and_keys_say_replace_key() {
+    let page = render(
+        vec![pool(vec![
+            item(
+                "ok",
+                "anthropic",
+                AccountState::Active,
+                &[AccountAction::Remove],
+            ),
+            item(
+                "old",
+                "anthropic",
+                AccountState::Quarantined,
+                &[AccountAction::Reconnect],
+            ),
+            item(
+                "key",
+                "opencode-go",
+                AccountState::Quarantined,
+                &[AccountAction::Reconnect],
+            ),
+        ])],
+        AccountsUi::default(),
+    );
+    assert!(page.contains("\"reconnect_account_id\":\"old\""));
+    assert!(page.contains("\"reconnect_account_id\":\"key\""));
+    assert!(!page.contains("\"reconnect_account_id\":\"ok\""));
+    assert!(page.contains("\"Replace key\""));
+    assert!(page.contains("\"Reconnect\""));
+}
+
+#[test]
+fn rows_offer_prefer_try_again_and_remove_where_the_account_allows_them() {
+    let mut preferred = item(
+        "p",
+        "antigravity",
+        AccountState::Active,
+        &[AccountAction::Remove],
+    );
+    preferred.preferred = Some(true);
+    preferred.serves = Some(vec!["dyna".to_owned()]);
+    let limited = item(
+        "l",
+        "antigravity",
+        AccountState::Active,
+        &[AccountAction::ClearLimit],
+    );
+    let page = render(vec![cli(vec![preferred, limited])], AccountsUi::default());
+    assert!(page.contains("\"id\":\"account-p-prefer\""));
+    assert!(page.contains("\"Preferred\""));
+    assert!(page.contains("\"preferred\":false"));
+    assert!(page.contains("\"Prefer\""));
+    assert!(page.contains("\"preferred\":true"));
+    assert!(page.contains("\"id\":\"account-l-try-again\""));
+    assert!(page.contains(accounts::ACTION_CLEAR_LIMIT));
+    assert!(!page.contains("account-p-try-again"));
+    assert!(page.contains("\"id\":\"account-p-remove-ask\""));
+    assert!(!page.contains("account-l-remove-ask"));
+    assert!(page.contains("\"dyna\""));
+}
+
+#[test]
+fn remove_asks_before_it_removes() {
+    let rows = vec![item(
+        "p",
+        "antigravity",
+        AccountState::Active,
+        &[AccountAction::Remove],
+    )];
+    let ui = AccountsUi {
+        removing: Some(AccountRef {
+            service: CLI.to_owned(),
+            account_id: "p".to_owned(),
+        }),
+        ..AccountsUi::default()
+    };
+    let page = render(vec![cli(rows)], ui);
+    assert!(page.contains("\"id\":\"account-p-keep\""));
+    assert!(page.contains("\"id\":\"account-p-remove\""));
+    assert!(page.contains("\"variant\":\"danger\""));
+    assert!(!page.contains("account-p-remove-ask"));
+}
+
+#[test]
+fn an_oauth_link_panel_has_the_link_a_paste_box_and_finish() {
+    let mut source = cli(Vec::new());
+    source.pending_signin = pending(
+        "antigravity",
+        None,
+        SignInStep::OAuthLink {
+            auth_url: "https://accounts.example.test/o".to_owned(),
+            instructions: "Open the link and sign in.".to_owned(),
+            placeholder: "Paste the code".to_owned(),
+        },
+    );
+    let page = render(vec![source], AccountsUi::default());
+    assert!(page.contains("https://accounts.example.test/o"));
+    assert!(page.contains("Copy sign-in link"));
+    assert!(page.contains("dyna_accounts.att-1.input"));
+    assert!(page.contains("\"Finish\""));
+    assert!(!page.contains("dyna_accounts.att-1.label"));
+}
+
+#[test]
+fn an_api_key_panel_masks_the_key_takes_a_label_and_shows_its_error() {
+    let mut source = pool(Vec::new());
+    source.pending_signin = pending("opencode-go", None, api_key_step());
+    let ui = AccountsUi {
+        error: Some("OpenCode Go didn't accept that key".to_owned()),
+        ..AccountsUi::default()
+    };
+    let page = render(vec![source], ui);
+    assert!(page.contains("\"masked\":true"));
+    assert!(page.contains("dyna_accounts.att-1.label"));
+    assert!(page.contains("Optional label"));
+    assert!(page.contains("\"Add\""));
+    let panel = page.find("dyna_accounts.att-1.input").unwrap();
+    let error = page.find("didn't accept that key").unwrap();
+    assert!(panel < error);
+    assert!(!page.contains("API KEYS"));
+    assert_eq!(page.matches("didn't accept that key").count(), 1);
+}
+
+#[test]
+fn replacing_a_key_has_no_label_field() {
+    let rows = vec![item(
+        "k",
+        "opencode-go",
+        AccountState::Quarantined,
+        &[AccountAction::Reconnect],
+    )];
+    let mut source = pool(rows);
+    source.pending_signin = pending("opencode-go", Some("k"), api_key_step());
+    let page = render(vec![source], AccountsUi::default());
+    assert!(page.contains("dyna_accounts.att-1.input"));
+    assert!(!page.contains("dyna_accounts.att-1.label"));
+    assert!(page.contains("\"Replace key\""));
+}
+
+#[test]
+fn a_browser_poll_panel_has_the_link_a_label_and_no_paste_box() {
+    let mut source = cli(Vec::new());
+    source.pending_signin = pending(
+        "mistral-vibe",
+        None,
+        SignInStep::BrowserPoll {
+            auth_url: "https://auth.example.test/vibe".to_owned(),
+            instructions: "Sign in in your browser.".to_owned(),
+        },
+    );
+    let page = render(vec![source], AccountsUi::default());
+    assert!(page.contains("https://auth.example.test/vibe"));
+    assert!(page.contains("I've signed in"));
+    assert!(page.contains("dyna_accounts.att-1.label"));
+    assert!(!page.contains("dyna_accounts.att-1.input"));
+    assert!(page.contains("\"id\":\"signin-cancel\""));
+}
+
+#[test]
+fn an_error_with_no_panel_open_shows_under_available() {
+    let ui = AccountsUi {
+        error: Some("Could not start sign-in: down".to_owned()),
+        ..AccountsUi::default()
+    };
+    let page = render(vec![pool(Vec::new())], ui);
+    let available = page.find("AVAILABLE").unwrap();
+    let error = page.find("Could not start sign-in").unwrap();
+    assert!(available < error);
 }
 
 #[test]
@@ -54,20 +312,8 @@ fn the_home_card_with_no_accounts_links_to_the_page_and_has_no_sign_in() {
     assert!(card.contains("Add account"));
     assert!(card.contains("set_settings_tab"));
     assert!(card.contains("\"tab\":\"accounts\""));
-    assert!(!card.contains("model_pool.signin_start"));
-    assert!(!card.contains("dyna_pool_callback"));
-}
-
-#[test]
-fn an_expired_or_paused_account_can_be_reconnected_and_a_healthy_one_cannot() {
-    let page = page(vec![
-        summary("Claude 1", AccountState::Active, None),
-        summary("Claude 2", AccountState::SignInExpired, None),
-        summary("Claude 3", AccountState::Quarantined, Some("rate limited")),
-    ]);
-    assert!(page.contains("\"reconnect_account_id\":\"id-Claude 2\""));
-    assert!(page.contains("\"reconnect_account_id\":\"id-Claude 3\""));
-    assert!(!page.contains("\"reconnect_account_id\":\"id-Claude 1\""));
+    assert!(!card.contains(accounts::ACTION_SIGNIN_START));
+    assert!(!card.contains("dyna_accounts."));
 }
 
 #[test]

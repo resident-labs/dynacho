@@ -65,7 +65,7 @@ fn pool_providers() -> Vec<contracts::AccountProvider> {
         .collect()
 }
 
-fn map_state(state: StoreAccountState) -> contracts::AccountState {
+pub(crate) fn map_state(state: StoreAccountState) -> contracts::AccountState {
     match state {
         StoreAccountState::Active => contracts::AccountState::Active,
         StoreAccountState::SignInExpired => contracts::AccountState::SignInExpired,
@@ -115,6 +115,24 @@ fn oauth_pending_signin(
             placeholder: "Paste the address or code".to_owned(),
         },
     }
+}
+
+fn finish_error(vendor: Option<Vendor>, error: KernelError) -> KernelError {
+    let (code, message) = match error {
+        KernelError::Plugin { code, message } => (code, message),
+        other => return other,
+    };
+    let name = vendor.map_or("The provider", vendor_name);
+    let friendly = match code.as_str() {
+        "invalid" => "That address or code doesn't match this sign-in. Paste the whole address you land on after signing in from this link.".to_owned(),
+        "oauth_error" => format!(
+            "{name} didn't accept that code. Codes work once, so sign in again from the link and paste the new address."
+        ),
+        "expired" => "This sign-in expired. Connect again to get a new link.".to_owned(),
+        "wrong_account" => "That's a different account from the one being reconnected. Reconnect and sign in with the same account.".to_owned(),
+        _ => format!("Sign-in failed: {message}"),
+    };
+    KernelError::plugin(code, friendly)
 }
 
 fn key_pending_signin(pending: &PendingKeySignIn) -> contracts::PendingSignIn {
@@ -194,22 +212,17 @@ impl DynaModelPoolPlugin {
 
     pub(crate) async fn handle_list_account_providers(&self) -> Result<Payload, KernelError> {
         let mut providers = pool_providers();
-        let sources = self.registered_sources()?;
-        if let Some(ctx) = self.ctx.get() {
-            for source in sources {
-                if let Ok(out) = ctx
-                    .call_service(&source, contracts::ACCOUNTS_SNAPSHOT, Payload::empty())
-                    .await
-                    && let Ok(snapshot) = out.parse_json::<contracts::AccountsSnapshot>()
-                {
-                    providers.extend(snapshot.providers);
-                }
-            }
+        for snapshot in self.external_snapshots().await {
+            providers.extend(snapshot.providers);
         }
         Payload::json(&contracts::ListAccountProvidersRes { providers })
     }
 
     pub(crate) fn handle_accounts_snapshot(&self) -> Result<Payload, KernelError> {
+        Payload::json(&self.own_accounts_snapshot()?)
+    }
+
+    pub(crate) fn own_accounts_snapshot(&self) -> Result<contracts::AccountsSnapshot, KernelError> {
         let now = now_unix_secs();
         let accounts = self
             .store
@@ -219,13 +232,12 @@ impl DynaModelPoolPlugin {
         for account in &accounts {
             items.push(self.account_item(account, now)?);
         }
-        let snapshot = contracts::AccountsSnapshot {
+        Ok(contracts::AccountsSnapshot {
             providers: pool_providers(),
             accounts: items,
             pending_signin: self.pending_source_signin(),
-            error: self.signin_view().error,
-        };
-        Payload::json(&snapshot)
+            error: None,
+        })
     }
 
     pub(crate) async fn handle_source_signin_start(
@@ -259,15 +271,12 @@ impl DynaModelPoolPlugin {
             "reconnect_account_id": req.reconnect_account_id,
         }))?;
         let started: StartSignInRes = self.handle_oauth_start(body).await?.parse_json()?;
-        self.set_signin(
-            Some(OAuthPendingSignIn {
-                attempt_id: started.attempt_id.clone(),
-                vendor,
-                auth_url: started.auth_url.clone(),
-                reconnect_account_id: req.reconnect_account_id.clone(),
-            }),
-            None,
-        );
+        self.set_oauth_signin(Some(OAuthPendingSignIn {
+            attempt_id: started.attempt_id.clone(),
+            vendor,
+            auth_url: started.auth_url.clone(),
+            reconnect_account_id: req.reconnect_account_id.clone(),
+        }));
         Payload::json(&oauth_pending_signin(
             started.attempt_id,
             vendor,
@@ -290,11 +299,16 @@ impl DynaModelPoolPlugin {
                 account_id: res.account_id,
             });
         }
+        let vendor = self.oauth.attempt_vendor(&req.attempt_id).ok();
         let body = Payload::json(&json!({
             "attempt_id": req.attempt_id,
             "input": req.input.trim(),
         }))?;
-        let res: SignInStatusRes = self.handle_oauth_callback(body).await?.parse_json()?;
+        let res: SignInStatusRes = self
+            .handle_oauth_callback(body)
+            .await
+            .map_err(|error| finish_error(vendor, error))?
+            .parse_json()?;
         self.clear_matching_oauth_signin(&req.attempt_id);
         let account_id = res.account_id.ok_or_else(|| {
             KernelError::plugin("oauth_error", "sign-in completed without an account id")
@@ -359,7 +373,7 @@ impl DynaModelPoolPlugin {
         Payload::json(&contracts::ListModelsRes { models })
     }
 
-    fn registered_sources(&self) -> Result<Vec<String>, KernelError> {
+    pub(crate) fn registered_sources(&self) -> Result<Vec<String>, KernelError> {
         let guard = self
             .account_sources
             .read()
@@ -400,7 +414,7 @@ impl DynaModelPoolPlugin {
         if let Some(pending) = key_pending {
             return Some(key_pending_signin(&pending));
         }
-        self.signin_view().pending.map(|pending| {
+        self.oauth_signin().map(|pending| {
             oauth_pending_signin(
                 pending.attempt_id,
                 pending.vendor,
@@ -415,10 +429,10 @@ impl DynaModelPoolPlugin {
             .pending_key_signin
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
-        if let Some(pending) = self.signin_view().pending {
+        if let Some(pending) = self.oauth_signin() {
             let _ = self.oauth.cancel_sign_in(&pending.attempt_id);
         }
-        self.set_signin(None, None);
+        self.set_oauth_signin(None);
     }
 
     fn has_pending_key_attempt(&self, attempt_id: &str) -> bool {
@@ -446,11 +460,10 @@ impl DynaModelPoolPlugin {
 
     fn clear_matching_oauth_signin(&self, attempt_id: &str) {
         let matches = self
-            .signin_view()
-            .pending
+            .oauth_signin()
             .is_some_and(|pending| pending.attempt_id == attempt_id);
         if matches {
-            self.set_signin(None, None);
+            self.set_oauth_signin(None);
         }
     }
 

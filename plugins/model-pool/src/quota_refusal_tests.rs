@@ -11,7 +11,7 @@ use crate::quota::{
     REFRESH_INTERVAL_SECS, REFUSAL_WINDOW_SECS, RouteRequest, now_unix_secs,
 };
 use crate::store::{AccountRecord, Vendor};
-use crate::test_support::{TestHost, complete_req, stage_and_activate};
+use crate::test_support::{TestHost, cards, complete_req, stage_and_activate};
 use crate::vendor::claude::classify_claude_error;
 use crate::vendor::codex::classify_codex_vendor_error;
 use crate::vendor::{
@@ -400,7 +400,7 @@ async fn a_refusal_keeps_the_accounts_other_windows_for_home() {
     let names: Vec<&str> = aria.windows.iter().map(|w| w.name.as_str()).collect();
     assert_eq!(names, ["5-hour", "weekly", "refused"]);
     assert_eq!(aria.windows[2].used_percent, 100.0);
-    let card = serde_json::to_string(&home_card::surface(&accounts, now)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&accounts), now)).unwrap();
     assert!(card.contains("Refused"));
 }
 
