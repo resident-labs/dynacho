@@ -92,6 +92,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_dm"
         | "owner_pending"
         | "owner_set_paused"
+        | "owner_set_profile"
         | "update_room"
         | "read_feed"
         | "mint_bridge_token"
@@ -167,6 +168,21 @@ pub(crate) async fn owner_dm<H: Host + ?Sized>(
     owner_post(state, host, Surface::Dm, post).await
 }
 
+async fn owner_create_room<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: ops::CreateRoomReq,
+) -> Result<Value, HostError> {
+    if req.name.trim().is_empty() || req.root_profile.trim().is_empty() {
+        return Err(HostError::new(
+            "invalid_args",
+            "room name and root profile are required",
+        ));
+    }
+    profile::require_known(host, &req.root_profile).await?;
+    encode(&ops::create_room(state, host, req).await?)
+}
+
 async fn dispatch_owner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -174,17 +190,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "create_room" => {
-            let req: ops::CreateRoomReq = decode(input)?;
-            if req.name.trim().is_empty() || req.root_profile.trim().is_empty() {
-                return Err(HostError::new(
-                    "invalid_args",
-                    "room name and root profile are required",
-                ));
-            }
-            profile::require_known(host, &req.root_profile).await?;
-            encode(&ops::create_room(state, host, req).await?)
-        }
+        "create_room" => owner_create_room(state, host, decode(input)?).await,
         "owner_post" => encode(&owner_post(state, host, Surface::Feed, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
@@ -200,6 +206,10 @@ async fn dispatch_owner<H: Host + ?Sized>(
         }
         "owner_set_paused" => {
             encode(&room_settings::set_paused(state, host, decode(input)?).await?)
+        }
+        "owner_set_profile" => {
+            let req: profile::SetProfileReq = decode(input)?;
+            encode(&profile::set_profile(state, host, Principal::Owner, req, false).await?)
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
