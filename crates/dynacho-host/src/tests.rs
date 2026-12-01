@@ -368,20 +368,7 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     assert_eq!(accounts_resp.0, StatusCode::OK);
     assert_eq!(accounts_resp.1, json!([]));
 
-    let profile_resp = send_owner_post(
-        &router,
-        "top-secret",
-        "service.dyna_profiles",
-        "create",
-        json!({ "profile": {
-            "name": "smoke",
-            "provider": "mock",
-            "route": "api_key",
-            "model": "mock"
-        } }),
-    )
-    .await;
-    assert_eq!(profile_resp.0, StatusCode::OK);
+    create_smoke_profile(&router).await;
 
     let create_resp = send_owner_post(
         &router,
@@ -421,6 +408,23 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     assert_eq!(missing_resp.0, StatusCode::NOT_FOUND);
 
     host.shutdown().await;
+}
+
+async fn create_smoke_profile(router: &axum::Router) {
+    let resp = send_owner_post(
+        router,
+        "top-secret",
+        "service.dyna_profiles",
+        "create",
+        json!({ "profile": {
+            "name": "smoke",
+            "provider": "mock",
+            "route": "api_key",
+            "model": "mock"
+        } }),
+    )
+    .await;
+    assert_eq!(resp.0, StatusCode::OK);
 }
 
 async fn send_owner_post(
