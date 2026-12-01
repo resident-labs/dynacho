@@ -21,9 +21,9 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-dyna-responsibilities = { path = "../../responsibilities", features = ["native"] }
+dyna-responsibilities = { path = "../responsibilities", features = ["native"] }
 dyna-rooms = { path = ".." }
-dyna-subscriptions = { path = "../../subscriptions", features = ["native"] }
+dyna-subscriptions = { path = "../subscriptions", features = ["native"] }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }
 
 [lints]

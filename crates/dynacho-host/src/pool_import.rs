@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, IMPORT_ACCOUNTS, ImportAccountEntry, ImportAccountsReq, ImportPreferenceEntry,
 };
-use dyna_model_pool::DynaModelPoolPlugin;
-use dyna_model_pool::store::{
+use dyna_proxy_providers::DynaModelPoolPlugin;
+use dyna_proxy_providers::store::{
     ImportGrant, SecretString, StoreError, TokenGrant, Vendor, parse_account_state,
 };
 use nacho_kernel::{Kernel, KernelError, Payload};

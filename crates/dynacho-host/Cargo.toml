@@ -15,33 +15,33 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { workspace = true }
-dyna-accounts = { path = "../../plugins/accounts" }
+dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
-dyna-acp-agent = { path = "../../plugins/acp-agent" }
-dyna-agents-md = { path = "../../plugins/agents-md", features = ["native"] }
-dyna-checkins = { path = "../../plugins/checkins", features = ["native"] }
-dyna-ci = { path = "../../plugins/ci" }
-dyna-connect = { path = "../../plugins/connect" }
-dyna-context = { path = "../../plugins/rooms/context", features = ["native"] }
-dyna-file-store-sharedfs = { path = "../../plugins/file-store-sharedfs" }
-dyna-github = { path = "../../plugins/rooms/github", features = ["native"] }
-dyna-goals = { path = "../../plugins/goals", features = ["native"] }
-dyna-images = { path = "../../plugins/images", features = ["native"] }
-dyna-jobs = { path = "../../plugins/jobs", features = ["native"] }
-dyna-compute-host-ssh = { path = "../../plugins/compute-host-ssh", features = ["native"] }
-dyna-compute-hosts = { path = "../../plugins/compute-hosts", features = ["native"] }
-dyna-link = { path = "../../plugins/link" }
-dyna-model-pool = { path = "../../plugins/model-pool" }
-dyna-office-preview = { path = "../../plugins/office-preview" }
-dyna-ops = { path = "../../plugins/rooms/ops", features = ["native"] }
-dyna-profiles = { path = "../../plugins/rooms/profiles" }
-dyna-prompt-diff = { path = "../../plugins/prompt-diff", features = ["native"] }
-dyna-responsibilities = { path = "../../plugins/responsibilities", features = ["native"] }
-dyna-rooms = { path = "../../plugins/rooms" }
-dyna-runtime-podman = { path = "../../plugins/runtime-podman", features = ["native"] }
-dyna-sharedfs = { path = "../../plugins/sharedfs" }
-dyna-subscriptions = { path = "../../plugins/subscriptions", features = ["native"] }
-dyna-workflows = { path = "../../plugins/rooms/workflows" }
+dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
+dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native"] }
+dyna-checkins = { path = "../../plugins/dyna/checkins", features = ["native"] }
+dyna-ci = { path = "../../plugins/machines/ci" }
+dyna-connect = { path = "../../plugins/remote/connect" }
+dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
+dyna-file-store-sharedfs = { path = "../../plugins/files/file-store-sharedfs" }
+dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
+dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
+dyna-images = { path = "../../plugins/machines/images", features = ["native"] }
+dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
+dyna-compute-host-ssh = { path = "../../plugins/machines/compute-host-ssh", features = ["native"] }
+dyna-compute-hosts = { path = "../../plugins/machines/compute-hosts", features = ["native"] }
+dyna-link = { path = "../../plugins/remote/link" }
+dyna-proxy-providers = { path = "../../plugins/providers/proxy-providers" }
+dyna-office-preview = { path = "../../plugins/files/office-preview" }
+dyna-ops = { path = "../../plugins/dyna/ops", features = ["native"] }
+dyna-profiles = { path = "../../plugins/dyna/profiles" }
+dyna-prompt-diff = { path = "../../plugins/prompts/prompt-diff", features = ["native"] }
+dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features = ["native"] }
+dyna-rooms = { path = "../../plugins/dyna" }
+dyna-runtime-podman = { path = "../../plugins/machines/runtime-podman", features = ["native"] }
+dyna-sharedfs = { path = "../../plugins/files/sharedfs" }
+dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
+dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }

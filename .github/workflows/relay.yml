@@ -4,11 +4,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'plugins/connect/relay/**'
+      - 'plugins/remote/connect/relay/**'
       - '.github/workflows/relay.yml'
   pull_request:
     paths:
-      - 'plugins/connect/relay/**'
+      - 'plugins/remote/connect/relay/**'
       - '.github/workflows/relay.yml'
 
 permissions:
@@ -20,14 +20,14 @@ jobs:
     timeout-minutes: 10
     defaults:
       run:
-        working-directory: plugins/connect/relay
+        working-directory: plugins/remote/connect/relay
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: plugins/connect/relay/package-lock.json
+          cache-dependency-path: plugins/remote/connect/relay/package-lock.json
       - name: Install dependencies
         run: npm ci
       - name: Typecheck

@@ -1,72 +1,74 @@
-undeclared	plugins/acp-agent	service.dyna_profiles	optional fallback when profiles absent
-undeclared	plugins/acp-agent	service.dyna_rooms	optional fallback (unwrap_or_default) for non-room execution
-undeclared	plugins/acp-agent	service.runtime.podman	optional boxed-session check
-undeclared	plugins/checkins	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/checkins	service.runtimes	optional turn_status check (defaults false)
-undeclared	plugins/compute-hosts	service.kernel_control	optional UI refresh control
-undeclared	plugins/compute-hosts	service.ui.shell	optional UI slot registration
-undeclared	plugins/connect	service.ui.shell	optional UI registration
-undeclared	plugins/file-store-sharedfs	service.runtimes	optional runtime resolution
-undeclared	plugins/goals	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/jobs	service.compute_hosts	optional remote host execution
-undeclared	plugins/jobs	service.dyna_link	optional remote box bridge
-undeclared	plugins/jobs	service.dyna_link_client	optional remote box bridge
-undeclared	plugins/jobs	service.dyna_ops	optional approval gate
-undeclared	plugins/jobs	service.session_tree	optional ancestor lookup
-undeclared	plugins/link-client	service.storage	optional in minimal box kernels
-undeclared	plugins/link-client	service.tools	optional in minimal box kernels
-undeclared	plugins/model-pool	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
-undeclared	plugins/model-pool	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
-undeclared	plugins/rooms	service.commands	optional slash-command registration
-undeclared	plugins/rooms	service.dyna_link	optional remote box bridge allowlist and customizer
-undeclared	plugins/rooms	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms	service.dyna_profiles	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/rooms	service.dyna_sharedfs	optional sharedfs folder assignment
-undeclared	plugins/rooms	service.fs_local	optional local transcript export
-undeclared	plugins/rooms	service.loop	optional local loop fallback
-undeclared	plugins/rooms	service.projects	optional project context
-undeclared	plugins/rooms	service.runtime.podman	optional remote box runtime
-undeclared	plugins/rooms	service.runtimes	optional runtime routing
-undeclared	plugins/rooms	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
-undeclared	plugins/rooms	service.tools	optional tool registration
-undeclared	plugins/rooms/github	service.dyna_link	optional remote box bridge allowlist
-undeclared	plugins/rooms/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/ops	service.dyna_link	optional remote box bridge allowlist
-undeclared	plugins/rooms/ops	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/rooms/ops	service.dyna_rooms	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/ops	service.timer	optional approval expiry timer
-undeclared	plugins/rooms/ops	service.tools	optional tool registration
-undeclared	plugins/rooms/ops	service.ui.shell	optional UI registration
-undeclared	plugins/rooms/profiles	service.dyna_link	optional remote box bridge allowlist
-undeclared	plugins/rooms/profiles	service.dyna_model_pool	accounts-lead refactor
-undeclared	plugins/rooms/profiles	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/profiles	service.model_catalog	optional catalog lookup
-undeclared	plugins/rooms/profiles	service.tools	optional tool registration
-undeclared	plugins/rooms/profiles	service.ui.shell	optional UI registration
-undeclared	plugins/rooms/rooms-ui	service.commands	optional slash-command invocation
-undeclared	plugins/rooms/rooms-ui	service.dyna_context	optional owner clock lookup
-undeclared	plugins/rooms/rooms-ui	service.dyna_github	optional PR/issue panel data
-undeclared	plugins/rooms/rooms-ui	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/rooms-ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/rooms-ui	service.loop	optional turn status/cancel
-undeclared	plugins/rooms/rooms-ui	service.runtime.podman	optional box stats
-undeclared	plugins/rooms/rooms-ui	service.runtimes	optional turn cancel
-undeclared	plugins/rooms/rooms-ui	service.session	optional transcript events
-undeclared	plugins/rooms/rooms-ui	service.ui	optional UI redraw
-undeclared	plugins/rooms/ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
-undeclared	plugins/rooms/ui	service.ui	optional UI theme/snapshot
-undeclared	plugins/rooms/ui	service.ui.shell	optional shell slot/view registration
-hardcoded_peer	plugins/rooms/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling design
-hardcoded_peer	plugins/rooms/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
-hardcoded_peer	plugins/rooms/ui	dyna.rooms	rooms-ops-profiles-ui untangling design
-hardcoded_peer	plugins/rooms/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_ops)--> plugins/rooms/ops --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_ops)--> plugins/rooms/ops --(service.dyna_ui)--> plugins/rooms/ui --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_ops)--> plugins/rooms/ops --(service.dyna_ui)--> plugins/rooms/ui --(service.dyna_profiles)--> plugins/rooms/profiles --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_profiles)--> plugins/rooms/profiles --(service.dyna_ops)--> plugins/rooms/ops --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_profiles)--> plugins/rooms/profiles --(service.dyna_ops)--> plugins/rooms/ops --(service.dyna_ui)--> plugins/rooms/ui --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms --(service.dyna_profiles)--> plugins/rooms/profiles --(service.dyna_rooms)--> plugins/rooms	rooms-ops-profiles-ui untangling design
-cycle	plugins/rooms/ops --(service.dyna_ui)--> plugins/rooms/ui --(service.dyna_profiles)--> plugins/rooms/profiles --(service.dyna_ops)--> plugins/rooms/ops	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna	service.commands	optional slash-command registration
+undeclared	plugins/dyna	service.dyna_link	optional remote box bridge allowlist and customizer
+undeclared	plugins/dyna	service.dyna_ops	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna	service.dyna_profiles	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna	service.dyna_responsibilities	optional holds integration
+undeclared	plugins/dyna	service.dyna_sharedfs	optional sharedfs folder assignment
+undeclared	plugins/dyna	service.fs_local	optional local transcript export
+undeclared	plugins/dyna	service.loop	optional local loop fallback
+undeclared	plugins/dyna	service.projects	optional project context
+undeclared	plugins/dyna	service.runtime.podman	optional remote box runtime
+undeclared	plugins/dyna	service.runtimes	optional runtime routing
+undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
+undeclared	plugins/dyna	service.tools	optional tool registration
+undeclared	plugins/dyna/checkins	service.dyna_responsibilities	optional holds integration
+undeclared	plugins/dyna/checkins	service.runtimes	optional turn_status check (defaults false)
+undeclared	plugins/dyna/github	service.dyna_link	optional remote box bridge allowlist
+undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
+undeclared	plugins/dyna/jobs	service.compute_hosts	optional remote host execution
+undeclared	plugins/dyna/jobs	service.dyna_link	optional remote box bridge
+undeclared	plugins/dyna/jobs	service.dyna_link_client	optional remote box bridge
+undeclared	plugins/dyna/jobs	service.dyna_ops	optional approval gate
+undeclared	plugins/dyna/jobs	service.session_tree	optional ancestor lookup
+undeclared	plugins/dyna/ops	service.dyna_link	optional remote box bridge allowlist
+undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
+undeclared	plugins/dyna/ops	service.dyna_rooms	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
+undeclared	plugins/dyna/ops	service.tools	optional tool registration
+undeclared	plugins/dyna/ops	service.ui.shell	optional UI registration
+undeclared	plugins/dyna/profiles	service.dyna_link	optional remote box bridge allowlist
+undeclared	plugins/dyna/profiles	service.dyna_model_pool	accounts-lead refactor
+undeclared	plugins/dyna/profiles	service.dyna_ops	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/profiles	service.model_catalog	optional catalog lookup
+undeclared	plugins/dyna/profiles	service.tools	optional tool registration
+undeclared	plugins/dyna/profiles	service.ui.shell	optional UI registration
+undeclared	plugins/dyna/rooms-ui	service.commands	optional slash-command invocation
+undeclared	plugins/dyna/rooms-ui	service.dyna_context	optional owner clock lookup
+undeclared	plugins/dyna/rooms-ui	service.dyna_github	optional PR/issue panel data
+undeclared	plugins/dyna/rooms-ui	service.dyna_ops	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/rooms-ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/rooms-ui	service.loop	optional turn status/cancel
+undeclared	plugins/dyna/rooms-ui	service.runtime.podman	optional box stats
+undeclared	plugins/dyna/rooms-ui	service.runtimes	optional turn cancel
+undeclared	plugins/dyna/rooms-ui	service.session	optional transcript events
+undeclared	plugins/dyna/rooms-ui	service.ui	optional UI redraw
+undeclared	plugins/dyna/ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
+undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
+undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
+undeclared	plugins/files/file-store-sharedfs	service.runtimes	optional runtime resolution
+undeclared	plugins/machines/compute-hosts	service.kernel_control	optional UI refresh control
+undeclared	plugins/machines/compute-hosts	service.ui.shell	optional UI slot registration
+undeclared	plugins/providers/acp-providers	service.dyna_profiles	optional fallback when profiles absent
+undeclared	plugins/providers/acp-providers	service.dyna_rooms	optional fallback (unwrap_or_default) for non-room execution
+undeclared	plugins/providers/acp-providers	service.runtime.podman	optional boxed-session check
+undeclared	plugins/providers/proxy-providers	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
+undeclared	plugins/providers/proxy-providers	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
+undeclared	plugins/remote/connect	service.ui.shell	optional UI registration
+undeclared	plugins/remote/link-client	service.storage	optional in minimal box kernels
+undeclared	plugins/remote/link-client	service.tools	optional in minimal box kernels
+dyna_leak	plugins/providers/acp-providers	service.dyna_profiles	pass profile/account routing via service.dyna_accounts or RunTurnReq instead of calling service.dyna_profiles
+dyna_leak	plugins/providers/acp-providers	service.dyna_rooms	pass session/room context via RunTurnReq or a generic hook instead of calling service.dyna_rooms
+hardcoded_peer	plugins/dyna/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling design
+hardcoded_peer	plugins/dyna/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
+hardcoded_peer	plugins/dyna/ui	dyna.rooms	rooms-ops-profiles-ui untangling design
+hardcoded_peer	plugins/dyna/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops	rooms-ops-profiles-ui untangling design

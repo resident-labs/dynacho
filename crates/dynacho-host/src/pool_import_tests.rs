@@ -4,7 +4,7 @@ use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountSummary, LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS,
     ListAccountProvidersRes, ListAccountsRes,
 };
-use dyna_model_pool::store::NAMESPACE as POOL_NS;
+use dyna_proxy_providers::store::NAMESPACE as POOL_NS;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvListReq, KvListRes, KvPutReq};
 use nacho_kernel::{Kernel, Payload};

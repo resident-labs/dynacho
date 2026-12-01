@@ -7,43 +7,43 @@ members = [
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
-    "plugins/accounts",
-    "plugins/acp-agent",
-    "plugins/agents-md",
-    "plugins/checkins",
-    "plugins/ci",
-    "plugins/ci/core",
-    "plugins/ci/egress",
-    "plugins/compute-host-ssh",
-    "plugins/compute-hosts",
-    "plugins/connect",
-    "plugins/file-store-sharedfs",
-    "plugins/goals",
-    "plugins/home",
-    "plugins/images",
-    "plugins/images/core",
-    "plugins/jobs",
-    "plugins/link",
-    "plugins/link-client",
-    "plugins/model-pool",
-    "plugins/office-preview",
-    "plugins/prompt-diff",
-    "plugins/responsibilities",
-    "plugins/rooms",
-    "plugins/rooms/context",
-    "plugins/rooms/github",
-    "plugins/rooms/github/core",
-    "plugins/rooms/ops",
-    "plugins/rooms/profiles",
-    "plugins/rooms/rooms-ui",
-    "plugins/rooms/ui",
-    "plugins/rooms/workflows",
-    "plugins/rooms/workflows/core",
-    "plugins/runtime-podman",
-    "plugins/session-inbox",
-    "plugins/session-tree",
-    "plugins/sharedfs",
-    "plugins/subscriptions",
+    "plugins/dyna",
+    "plugins/dyna/checkins",
+    "plugins/dyna/context",
+    "plugins/dyna/github",
+    "plugins/dyna/github/core",
+    "plugins/dyna/goals",
+    "plugins/dyna/jobs",
+    "plugins/dyna/ops",
+    "plugins/dyna/profiles",
+    "plugins/dyna/responsibilities",
+    "plugins/dyna/rooms-ui",
+    "plugins/dyna/session-inbox",
+    "plugins/dyna/session-tree",
+    "plugins/dyna/subscriptions",
+    "plugins/dyna/ui",
+    "plugins/dyna/workflows",
+    "plugins/dyna/workflows/core",
+    "plugins/files/file-store-sharedfs",
+    "plugins/files/office-preview",
+    "plugins/files/sharedfs",
+    "plugins/machines/ci",
+    "plugins/machines/ci/core",
+    "plugins/machines/ci/egress",
+    "plugins/machines/compute-host-ssh",
+    "plugins/machines/compute-hosts",
+    "plugins/machines/images",
+    "plugins/machines/images/core",
+    "plugins/machines/runtime-podman",
+    "plugins/prompts/agents-md",
+    "plugins/prompts/prompt-diff",
+    "plugins/providers/accounts",
+    "plugins/providers/acp-providers",
+    "plugins/providers/proxy-providers",
+    "plugins/remote/connect",
+    "plugins/remote/link",
+    "plugins/remote/link-client",
+    "plugins/ui/home",
 ]
 
 [workspace.package]
@@ -71,13 +71,13 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
 dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
-dyna-ci-core = { path = "plugins/ci/core" }
-dyna-github-core = { path = "plugins/rooms/github/core" }
-dyna-images-core = { path = "plugins/images/core" }
+dyna-ci-core = { path = "plugins/machines/ci/core" }
+dyna-github-core = { path = "plugins/dyna/github/core" }
+dyna-images-core = { path = "plugins/machines/images/core" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-session-contracts = { path = "crates/dyna-session-contracts" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
-dyna-workflows-core = { path = "plugins/rooms/workflows/core" }
+dyna-workflows-core = { path = "plugins/dyna/workflows/core" }
 futures-util = "0.3"
 getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }
@@ -86,7 +86,7 @@ nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
-sha2 = "0.10"
-thiserror = "2.0"
+sha2 = { version = "0.10" }
+thiserror = { version = "2.0" }
 tokio = { version = "1", features = ["full"] }
 wreq = { version = "6.0.0-rc.31", default-features = false, features = ["tokio-rt", "webpki-roots", "gzip", "deflate", "brotli", "zstd", "stream"] }

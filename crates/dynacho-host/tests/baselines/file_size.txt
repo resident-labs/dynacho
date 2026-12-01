@@ -1,5 +1,5 @@
-plugins/ci/core/src/pool.rs	1050
-plugins/rooms/github/core/src/client.rs	1099
-plugins/model-pool/src/vendor/claude.rs	1777
-plugins/model-pool/src/vendor/codex.rs	1540
-plugins/rooms/src/ops.rs	1140
+plugins/machines/ci/core/src/pool.rs	1050
+plugins/dyna/github/core/src/client.rs	1099
+plugins/providers/proxy-providers/src/vendor/claude.rs	1777
+plugins/providers/proxy-providers/src/vendor/codex.rs	1540
+plugins/dyna/src/ops.rs	1140

@@ -1,4 +1,4 @@
-module github.com/resident-labs/dynacho/plugins/ci/scaleset
+module github.com/resident-labs/dynacho/plugins/machines/ci/scaleset
 
 go 1.25.3
 

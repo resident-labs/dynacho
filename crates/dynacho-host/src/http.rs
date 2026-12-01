@@ -35,7 +35,7 @@ pub enum ServeError {
 
 const APP_FILE: &str = "nacho-app";
 const CHUNK: usize = 64 * 1024;
-const OFFICE_HTML: &[u8] = include_bytes!("../../../plugins/office-preview/web/dist/office.html");
+const OFFICE_HTML: &[u8] = include_bytes!("../../../plugins/files/office-preview/web/dist/office.html");
 pub(crate) const OFFICE_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src blob: data:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 #[derive(Clone)]

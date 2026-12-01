@@ -20,48 +20,58 @@ dynacho/
 │   ├── dyna-compute-hosts-contracts/
 │   ├── dyna-room/
 │   └── dyna-ui-nodes/
-└── plugins/                    # One directory per plugin, matching dyna.<name> IDs
-    ├── acp-agent/
-    ├── agents-md/
-    ├── checkins/
-    ├── ci/
-    │   ├── core/               # Pure CI logic (single-owner sub-crate)
-    │   ├── egress/             # Per-host HTTPS egress proxy binary
-    │   └── scaleset/           # Go scale-set helper binary (dyna-ci-scaleset)
-    ├── compute-host-ssh/
-    ├── compute-hosts/
-    ├── connect/
-    │   └── relay/              # Connect relay (TypeScript Cloudflare Worker + DO)
-    ├── goals/
-    ├── images/
-    │   └── core/               # Pure image build logic (single-owner sub-crate)
-    ├── jobs/
-    ├── link/
-    ├── link-client/            # Dual-target wasm plugin shipped into boxes
-    ├── model-pool/
-    ├── prompt-diff/
-    ├── responsibilities/
-    ├── rooms/                  # dyna.rooms core + rooms-dependent plugins
+└── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
+    ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
+    │   ├── checkins/
     │   ├── context/
     │   ├── github/
     │   │   └── core/           # Pure GitHub logic (single-owner sub-crate)
+    │   ├── goals/
+    │   ├── jobs/
     │   ├── ops/
     │   ├── profiles/
+    │   ├── responsibilities/
     │   ├── rooms-ui/
+    │   ├── session-inbox/
+    │   ├── session-tree/
+    │   ├── subscriptions/
     │   ├── ui/
     │   └── workflows/
     │       └── core/           # Pure workflow replay logic (single-owner sub-crate)
-    ├── runtime-podman/
-    ├── session-inbox/
-    ├── session-tree/
-    ├── sharedfs/
-    │   └── sharefs/            # Go FUSE/rclone helper binary (dynacho-sharefs)
-    └── subscriptions/
+    ├── files/
+    │   ├── file-store-sharedfs/
+    │   ├── office-preview/
+    │   └── sharedfs/
+    │       └── sharefs/        # Go FUSE/rclone helper binary (dynacho-sharefs)
+    ├── machines/
+    │   ├── ci/
+    │   │   ├── core/           # Pure CI logic (single-owner sub-crate)
+    │   │   ├── egress/         # Per-host HTTPS egress proxy binary
+    │   │   └── scaleset/       # Go scale-set helper binary (dyna-ci-scaleset)
+    │   ├── compute-host-ssh/
+    │   ├── compute-hosts/
+    │   ├── images/
+    │   │   └── core/           # Pure image build logic (single-owner sub-crate)
+    │   └── runtime-podman/
+    ├── prompts/
+    │   ├── agents-md/
+    │   └── prompt-diff/
+    ├── providers/
+    │   ├── accounts/
+    │   ├── acp-providers/      # Package dyna-acp-providers (plugin ID dyna.acp-agent)
+    │   └── proxy-providers/    # Package dyna-proxy-providers (plugin ID dyna.model-pool)
+    ├── remote/
+    │   ├── connect/
+    │   │   └── relay/          # Connect relay (TypeScript Cloudflare Worker + DO)
+    │   ├── link/
+    │   └── link-client/        # Dual-target wasm plugin shipped into boxes
+    └── ui/
+        └── home/
 ```
 
 ### Layout Rules
 - **`crates/`** holds only `dynacho-host` and shared libraries/contracts imported by multiple plugins. Never add feature or plugin crates under `crates/`.
-- **`plugins/<name>/`** holds one directory per plugin, named for what it does without `dyna-` or `-plugin` prefixes/suffixes (matching its `dyna.<name>` plugin ID).
+- **`plugins/<domain>/<name>/`** groups plugins by domain. `plugins/dyna/` holds Dyna's rooms and coordination plugins; plugins outside `plugins/dyna/` may not require or call services provided inside `plugins/dyna/` (enforced by `plugin_boundaries`).
 - **Single-owner helpers** (`core/` logic crates, per-host daemons, Go helpers, Cloudflare Workers) nest inside the plugin directory that owns them, matching Nacho's `plugins/runtime-cloudflare/worker/` and `plugins/plugin-repos/publisher/`.
 - **Workspace membership:** All Rust crates stay in root `[workspace] members` so `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, shared `Cargo.lock`, and `[lints] workspace = true` run in one pass.
 
