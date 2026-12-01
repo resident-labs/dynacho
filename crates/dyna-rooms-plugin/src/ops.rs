@@ -185,6 +185,7 @@ pub(crate) struct RoomSummary {
     pub id: String,
     pub name: String,
     pub paused: bool,
+    pub feed_head: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1251,6 +1252,7 @@ pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRe
         }
         if let Some(meta) = get_meta(host, &id).await? {
             rooms.push(RoomSummary {
+                feed_head: store::feed_head(host, &id).await?,
                 id: meta.id,
                 name: meta.name,
                 paused: meta.paused,
@@ -1310,13 +1312,6 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
         room_id: room_id.to_owned(),
         sessions,
     })
-}
-
-pub(crate) async fn read_feed<H: Host + ?Sized>(
-    host: &H,
-    req: ReadFeedReq,
-) -> Result<Vec<FeedEntry>, HostError> {
-    store::read_feed(host, &req.room_id, req.after_seq, req.limit).await
 }
 
 fn resolve_mentions(
@@ -1386,7 +1381,7 @@ async fn load_meta<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("not_found", format!("room '{room_id}' not found")))
 }
 
-async fn load_tree<H: Host + ?Sized>(
+pub(crate) async fn load_tree<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<RoomTree, HostError> {
