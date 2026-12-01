@@ -80,16 +80,20 @@ impl DynaModelPoolPlugin {
             .iter()
             .find(|preset| preset.id == provider_id)
             .ok_or_else(|| format!("No provider named {provider_id}."))?;
-        let check = KeyCheck {
-            provider_id: &provider_id,
-            label: &preset.label,
-            was_ready: ready(preset),
-        };
         let request = save_request_from_payload(&provider_id, payload);
-        let key_entered = request.api_key.is_some();
         let result = match view::call::<ProviderStateRes>(&ctx, "save_provider", &request).await {
-            Ok(state) if key_entered => check.verify(&ctx, &state).await,
-            Ok(state) => Ok(connected_banner(&state, &provider_id, &preset.label)),
+            Ok(state) => match request.api_key.as_deref() {
+                Some(key) => {
+                    let check = KeyCheck {
+                        provider_id: &provider_id,
+                        label: &preset.label,
+                        was_ready: ready(preset),
+                        key: key.trim(),
+                    };
+                    check.verify(&ctx, &state).await
+                }
+                None => Ok(connected_banner(&state, &provider_id, &preset.label)),
+            },
             Err(error) => Err(reason(&error.to_string())),
         };
         self.report(&provider_id, &result);
@@ -130,6 +134,7 @@ struct KeyCheck<'a> {
     provider_id: &'a str,
     label: &'a str,
     was_ready: bool,
+    key: &'a str,
 }
 
 impl KeyCheck<'_> {
@@ -137,15 +142,17 @@ impl KeyCheck<'_> {
         let Err(detail) = run_test(ctx, self.provider_id).await else {
             return Ok(connected_banner(state, self.provider_id, self.label));
         };
-        if !self.was_ready {
-            let request = json!({ "provider_id": self.provider_id });
-            let _ = view::call::<Value>(ctx, "clear_key", &request).await;
-        }
-        Err(format!(
-            "{} didn't accept that key: {}",
-            self.label,
-            reason(&detail)
-        ))
+        let request = json!({ "provider_id": self.provider_id });
+        let _ = view::call::<Value>(ctx, "clear_key", &request).await;
+        let why = reason(&detail.replace(self.key, "***"));
+        Err(if self.was_ready {
+            format!(
+                "{} didn't accept the new key, so it wasn't kept. {why} Add a working key to reconnect.",
+                self.label
+            )
+        } else {
+            format!("{} didn't accept that key: {why}", self.label)
+        })
     }
 }
 

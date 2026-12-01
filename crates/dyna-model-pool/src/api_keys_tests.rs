@@ -375,3 +375,54 @@ async fn a_long_provider_error_is_cut_at_a_word() {
     assert!(list.contains(&format!("key: {words}…\"")));
     assert!(!list.contains("second line"));
 }
+
+#[tokio::test]
+async fn a_refused_replacement_key_is_not_kept() {
+    let providers = Arc::new(FakeProviders::new(true, "Connected — model-a"));
+    let kernel = kernel(Arc::clone(&providers)).await;
+    act(&kernel, "model_pool.api_providers_open", json!({})).await;
+    act(
+        &kernel,
+        "model_pool.api_provider_save",
+        key_payload("sk-good"),
+    )
+    .await;
+    *providers.test.lock().unwrap() = TestProviderRes {
+        ok: false,
+        message: "Incorrect API key provided.".to_owned(),
+    };
+    let res = act(
+        &kernel,
+        "model_pool.api_provider_save",
+        key_payload("sk-typo"),
+    )
+    .await;
+    assert!(!res.ok);
+    assert_eq!(
+        providers.methods().last().map(String::as_str),
+        Some("clear_key")
+    );
+    let list = page(&kernel).await;
+    assert!(list.contains(
+        "OpenAI didn't accept the new key, so it wasn't kept. Incorrect API key provided. \
+         Add a working key to reconnect."
+    ));
+    assert!(!list.contains("CONNECTED"));
+}
+
+#[tokio::test]
+async fn the_entered_key_is_masked_in_the_reason() {
+    let detail =
+        "request to https://gemini.example.test/v1/models?key=sk-leak-12345 failed with 400";
+    let kernel = kernel(Arc::new(FakeProviders::new(false, detail))).await;
+    act(&kernel, "model_pool.api_providers_open", json!({})).await;
+    act(
+        &kernel,
+        "model_pool.api_provider_save",
+        key_payload(" sk-leak-12345 "),
+    )
+    .await;
+    let list = page(&kernel).await;
+    assert!(list.contains("models?key=*** failed with 400."));
+    assert!(!list.contains("sk-leak-12345"));
+}
