@@ -1,16 +1,18 @@
 # Dynacho Plugins Reference
 
-Complete catalog of the 28 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
+Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
 
 | Directory | Plugin ID | Mode | Provided Service(s) | Service Methods | Topics (sub / emit / intercept) |
 |---|---|---|---|---|---|
 | `plugins/agent-cli` | `dyna.agent-cli` | native | `service.dyna_agent_cli` | `run_turn`, `resume`, `steer`, `cancel_turn`, `turn_status`, `clear`, `compute_status`, `sleep_compute`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `accounts_snapshot`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `signin_start`, `signin_finish`, `signin_cancel` | `dyna.model_pool.account_switch`, `ui.updated` |
 | `plugins/agents-md` | `dyna.agents-md` | wasm + native | — | — | `agent.system_prompt` |
+| `plugins/attachments` | `dyna.attachments` | wasm + native | `service.attachments` | `attach_from_session`, `prepare_turn` | — |
 | `plugins/checkins` | `dyna.checkins` | wasm + native | `service.dyna_checkins` | `tick`, `status` | `dyna.checkins.tick` |
 | `plugins/ci` | `dyna.ci` | native | `service.dyna_ci` | `enable_repo`, `disable_repo`, `set_host_ci`, `hold_host`, `tick`, `list_repos`, `list_hosts`, `status`, `problems` | `dyna.ci.tick`, `github.updated` |
 | `plugins/compute-host-ssh` | `dyna.compute-host-ssh` | wasm + native | `service.compute_host.ssh` | `add_host`, `add_local`, `enable_local`, `exec`, `get_target`, `list_configs`, `refresh`, `remove_host` | `exec.output` |
 | `plugins/compute-hosts` | `dyna.compute-hosts` | wasm + native | `service.compute_hosts` | `register`, `unregister`, `list`, `set_agents`, `reserve`, `renew`, `release`, `list_reservations`, `exec`, `render_ui` | `compute_hosts.updated`, `ui.updated` |
 | `plugins/connect` | `dyna.connect` | native | `service.connect` | `status`, `start_link`, `cancel_link`, `unlink`, `get_routes`, `set_settings`, `list_devices`, `approve_device`, `revoke_device`, `list_sessions`, `revoke_session` | `dyna.connect.sweep` |
+| `plugins/file-store-sharedfs` | `dyna.file-store-sharedfs` | native | `service.file_store` | `put`, `import_path`, `get_meta`, `resolve_local`, `resolve_for_session`, `delete` | — |
 | `plugins/goals` | `dyna.goals` | wasm + native | `service.dyna_goals` | `set`, `item`, `done`, `journal`, `list` | `responsibilities.transferred` |
 | `plugins/images` | `dyna.images` | wasm + native | `service.dyna_images` | `define`, `get`, `list`, `remove`, `build`, `ensure`, `status`, `prune_host` | `dyna.images.reconcile`, `compute_hosts.updated` |
 | `plugins/jobs` | `dyna.jobs` | wasm + native | `service.dyna_jobs` | `invoke_tool` | `dyna.jobs.poll`, `dyna.session.closed` |

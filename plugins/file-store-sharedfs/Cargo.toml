@@ -1,0 +1,20 @@
+[package]
+name = "dyna-file-store-sharedfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "dynacho service.file_store implementation backed by plugins/sharedfs."
+
+[dependencies]
+base64 = { workspace = true }
+getrandom = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true
