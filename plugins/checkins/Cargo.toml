@@ -8,12 +8,20 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+dyna-session-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+dyna-responsibilities-plugin = { path = "../responsibilities", features = ["native"] }
+dyna-session-inbox = { path = "../session-inbox" }
+dyna-session-tree = { path = "../session-tree", features = ["native"] }
+nacho-kernel = { workspace = true }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 
 [features]
 default = []
