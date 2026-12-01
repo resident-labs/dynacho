@@ -1,0 +1,28 @@
+[package]
+name = "dyna-connect-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+base64 = { workspace = true }
+ed25519-dalek = "2.2"
+getrandom = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+p256 = "0.13"
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = "2.5"
+wreq = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tempfile = "3"
+
+[lints]
+workspace = true
