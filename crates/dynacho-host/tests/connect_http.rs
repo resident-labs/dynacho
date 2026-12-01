@@ -14,7 +14,8 @@ use dyna_connect_plugin::crypto::{
 };
 use dyna_connect_plugin::{MachineInfo, Owner, ReportedEndpoint};
 use dynacho_host::{
-    DynachoHost, HostFileConfig, PluginsConfig, ResolvedConfig, ServeArgs, build_router,
+    DynachoHost, HostFileConfig, PluginsConfig, ResolvedConfig, ServeArgs, build_connect_router,
+    build_router,
 };
 use ed25519_dalek::{SigningKey, VerifyingKey};
 use http_body_util::BodyExt;
@@ -252,7 +253,7 @@ fn mint_claims(relay: &FakeRelay, jkt: &str, nonce: &str) -> RelayClaims {
         iss: relay.base_url.clone(),
         aud: TEST_MACHINE_ID.to_owned(),
         sub: TEST_OWNER_ID.to_owned(),
-        dev: "rdev_1".to_owned(),
+        dev: "dev_1".to_owned(),
         origin: TEST_ORIGIN.to_owned(),
         jkt: jkt.to_owned(),
         epoch: 1,
@@ -580,10 +581,32 @@ async fn verify_cors_preflight(router: &Router) {
     );
 }
 
-async fn verify_unauthenticated_and_hello(router: &Router) {
+async fn verify_owner_routes_absent_on_connect(router: &Router) {
+    for (method, path) in [
+        ("POST", "/owner/service/service.connect/status"),
+        ("GET", "/owner/app"),
+        ("GET", "/owner/app.sha256"),
+    ] {
+        let (status, _, _) = send(
+            router,
+            Request::builder()
+                .method(method)
+                .uri(path)
+                .header(header::HOST, TEST_HOST)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
+    }
+}
+
+async fn verify_unauthenticated_connect_routes(router: &Router) {
     for (method, path) in [
         ("GET", "/status"),
         ("GET", "/ui"),
+        ("POST", "/rpc"),
+        ("GET", "/ws"),
         ("POST", "/auth/ws-ticket"),
     ] {
         let (status, _, _) = send(
@@ -612,7 +635,9 @@ async fn verify_unauthenticated_and_hello(router: &Router) {
     .await;
     assert_eq!(funnel_status, StatusCode::FORBIDDEN);
     assert_eq!(funnel_body["error"], json!("funnel_blocked"));
+}
 
+async fn verify_linked_hello(router: &Router) {
     let (hello_status, hello_headers, hello_body) = send(
         router,
         Request::builder()
@@ -634,137 +659,124 @@ async fn verify_unauthenticated_and_hello(router: &Router) {
     assert_eq!(hello_body["origin"], json!(TEST_ORIGIN));
 }
 
+async fn verify_main_loopback_unauthenticated_works(main_router: &Router, expect_linked: bool) {
+    for path in ["/status", "/ui"] {
+        let (status, _, _) = send(
+            main_router,
+            Request::builder()
+                .method("GET")
+                .uri(path)
+                .header(header::HOST, "127.0.0.1:7420")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "GET {path}");
+    }
+    let (owner_status, _, owner_body) = send(
+        main_router,
+        Request::builder()
+            .method("POST")
+            .uri("/owner/service/service.connect/status")
+            .header(header::HOST, "127.0.0.1:7420")
+            .body(Body::from("{}"))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(owner_status, StatusCode::OK);
+    assert_eq!(owner_body["linked"], Value::Bool(expect_linked));
+}
+
 #[tokio::test]
-async fn unlinked_host_allows_local_loopback_and_hello_returns_404() {
+async fn unlinked_connect_router_enforces_auth_and_main_router_allows_loopback() {
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
-    let router = build_router(&host, None);
+    let main_router = build_router(&host, None);
+    let connect_router = build_connect_router(&host);
 
-    let (st_status, _, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/status")
-            .header(header::HOST, "127.0.0.1:7420")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(st_status, StatusCode::OK);
-
-    let (ui_status, _, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/ui")
-            .header(header::HOST, "127.0.0.1:7420")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(ui_status, StatusCode::OK);
+    verify_main_loopback_unauthenticated_works(&main_router, false).await;
+    verify_unauthenticated_connect_routes(&connect_router).await;
+    verify_owner_routes_absent_on_connect(&connect_router).await;
 
     let (hello_status, _, _) = send(
-        &router,
+        &connect_router,
         Request::builder()
             .method("GET")
             .uri("/connect/v1/hello?nonce=0123456789abcdef")
-            .header(header::HOST, "127.0.0.1:7420")
+            .header(header::HOST, "127.0.0.1:7421")
             .body(Body::empty())
             .unwrap(),
     )
     .await;
     assert_eq!(hello_status, StatusCode::NOT_FOUND);
 
-    let (funnel_status, _, funnel_body) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/status")
-            .header(header::HOST, "127.0.0.1:7420")
-            .header("tailscale-funnel-request", "1")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(funnel_status, StatusCode::FORBIDDEN);
-    assert_eq!(funnel_body["error"], json!("funnel_blocked"));
+    let err = host
+        .kernel
+        .call_service("service.connect", "start_link", Payload::json(&json!({})).unwrap())
+        .await;
+    assert!(err.is_err(), "start_link without connect_port must fail");
 
     host.shutdown().await;
 }
 
 #[tokio::test]
-async fn linked_host_enforces_auth_and_runs_full_cookie_dpop_cors_flow() {
+async fn linked_connect_router_runs_full_flow_while_main_router_stays_local() {
     let relay = FakeRelay::start().await;
     let tmp = tempfile::tempdir().unwrap();
     let host = boot_linked_host(&relay, &tmp).await;
-    let router = build_router(&host, None);
+    let main_router = build_router(&host, None);
+    let connect_router = build_connect_router(&host);
 
-    verify_unauthenticated_and_hello(&router).await;
+    verify_main_loopback_unauthenticated_works(&main_router, true).await;
+    verify_unauthenticated_connect_routes(&connect_router).await;
+    verify_owner_routes_absent_on_connect(&connect_router).await;
+    verify_linked_hello(&connect_router).await;
 
     let browser = TestBrowserKey::from_seed([9u8; 32]);
-    let (access_token, cookie_pair) = run_mint_and_exchange(&router, &relay, &browser).await;
+    let (access_token, cookie_pair) =
+        run_mint_and_exchange(&connect_router, &relay, &browser).await;
 
-    verify_cookie_and_ws_ticket(&router, &cookie_pair).await;
-    verify_dpop_status_and_routes(&router, &browser, &access_token).await;
-    let new_token = verify_dpop_renew_and_handoff(&router, &browser, &access_token).await;
-    verify_dpop_logout(&router, &browser, &new_token).await;
-    verify_cors_preflight(&router).await;
-
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn static_token_bearer_auth_still_works_when_configured() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
-    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
-    let router = build_router(&host, Some("static-secret".to_owned()));
-
-    let (missing, _, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/status")
-            .header(header::HOST, "127.0.0.1:7420")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(missing, StatusCode::UNAUTHORIZED);
-
-    let (ok, headers, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/api/connect/routes")
-            .header(header::HOST, "127.0.0.1:7420")
-            .header(header::ORIGIN, "https://evil.example")
-            .header(header::AUTHORIZATION, "Bearer static-secret")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(ok, StatusCode::OK);
-    assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+    verify_cookie_and_ws_ticket(&connect_router, &cookie_pair).await;
+    verify_dpop_status_and_routes(&connect_router, &browser, &access_token).await;
+    let new_token = verify_dpop_renew_and_handoff(&connect_router, &browser, &access_token).await;
+    verify_dpop_logout(&connect_router, &browser, &new_token).await;
+    verify_cors_preflight(&connect_router).await;
 
     host.shutdown().await;
 }
 
 #[test]
-fn cli_no_tunnel_flag_wires_into_connect_config() {
-    let args = ServeArgs::parse(&["--port".to_owned(), "7430".to_owned(), "--no-tunnel".to_owned()])
-        .unwrap();
-    assert!(args.no_tunnel);
-    let resolved = ResolvedConfig::resolve(
-        &args,
+fn connect_port_and_no_tunnel_config_resolve_explicitly() {
+    let unset = ResolvedConfig::resolve(
+        &ServeArgs::default(),
         HostFileConfig::default(),
-        Some("tok-123".to_owned()),
+        None,
     )
     .unwrap();
+    assert_eq!(unset.connect_port, None);
+    assert_eq!(unset.plugins.connect.app_port, 0);
+
+    let from_toml = HostFileConfig::from_toml_str("[host]\nconnect_port = 7421\n").unwrap();
+    let resolved_toml =
+        ResolvedConfig::resolve(&ServeArgs::default(), from_toml.clone(), None).unwrap();
+    assert_eq!(resolved_toml.connect_port, Some(7421));
+    assert_eq!(resolved_toml.plugins.connect.app_port, 7421);
+
+    let args = ServeArgs::parse(&[
+        "--port".to_owned(),
+        "7430".to_owned(),
+        "--connect-port".to_owned(),
+        "7431".to_owned(),
+        "--no-tunnel".to_owned(),
+    ])
+    .unwrap();
+    assert!(args.no_tunnel);
+    let resolved =
+        ResolvedConfig::resolve(&args, from_toml, Some("tok-123".to_owned())).unwrap();
+    assert_eq!(resolved.connect_port, Some(7431));
     assert!(resolved.plugins.connect.no_tunnel);
-    assert_eq!(resolved.plugins.connect.app_port, 7430);
+    assert_eq!(resolved.plugins.connect.app_port, 7431);
     assert_eq!(
         resolved.plugins.connect.static_token.as_deref(),
         Some("tok-123")

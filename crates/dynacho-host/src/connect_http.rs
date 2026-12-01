@@ -7,7 +7,6 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dyna_connect_plugin::crypto::constant_time_eq_str;
 use dyna_connect_plugin::{
     AuthCredentials, AuthOutcome, ConnectError, ConnectSession, DynaConnectNativePlugin,
     ExchangeOutcome, ExchangeReq, HandoffReq, RenewReq,
@@ -26,30 +25,17 @@ const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
 
 pub struct ConnectAuthorizer {
     connect: Arc<DynaConnectNativePlugin>,
-    static_token: Option<Arc<String>>,
 }
 
 enum DetailedAuth {
     Session(Box<ConnectSession>),
-    StaticOrUnlinked,
+    StaticToken,
     Deny { status: StatusCode, body: Value },
 }
 
 impl ConnectAuthorizer {
-    pub fn new(connect: Arc<DynaConnectNativePlugin>, static_token: Option<String>) -> Self {
-        let static_token = static_token
-            .filter(|value| !value.trim().is_empty())
-            .map(Arc::new);
-        Self {
-            connect,
-            static_token,
-        }
-    }
-
-    async fn allow_unlinked_open(&self) -> bool {
-        self.static_token.is_none()
-            && !self.connect.has_static_token()
-            && !self.connect.is_linked().await
+    pub fn new(connect: Arc<DynaConnectNativePlugin>) -> Self {
+        Self { connect }
     }
 
     async fn authorize_detailed(
@@ -64,13 +50,10 @@ impl ConnectAuthorizer {
                 body: json!({ "error": "funnel_blocked" }),
             };
         }
-        if matches_static_bearer(headers, self.static_token.as_deref()) {
-            return DetailedAuth::StaticOrUnlinked;
-        }
         let creds = build_credentials(method, headers, uri);
         match self.connect.authenticate(creds).await {
             Ok(AuthOutcome::Session(session)) => DetailedAuth::Session(session),
-            Ok(AuthOutcome::StaticToken) => DetailedAuth::StaticOrUnlinked,
+            Ok(AuthOutcome::StaticToken) => DetailedAuth::StaticToken,
             Ok(AuthOutcome::Forbidden(_)) => DetailedAuth::Deny {
                 status: StatusCode::FORBIDDEN,
                 body: json!({ "error": "funnel_blocked" }),
@@ -79,26 +62,14 @@ impl ConnectAuthorizer {
                 status: StatusCode::UNAUTHORIZED,
                 body: json!({ "error": "session_expired", "code": "renew" }),
             },
-            Ok(AuthOutcome::Ended) => {
-                if self.allow_unlinked_open().await {
-                    DetailedAuth::StaticOrUnlinked
-                } else {
-                    DetailedAuth::Deny {
-                        status: StatusCode::UNAUTHORIZED,
-                        body: json!({ "error": "session_ended", "code": "connect-ended" }),
-                    }
-                }
-            }
-            Ok(AuthOutcome::Unauthorized) | Err(_) => {
-                if self.allow_unlinked_open().await {
-                    DetailedAuth::StaticOrUnlinked
-                } else {
-                    DetailedAuth::Deny {
-                        status: StatusCode::UNAUTHORIZED,
-                        body: json!({ "error": "unauthorized" }),
-                    }
-                }
-            }
+            Ok(AuthOutcome::Ended) => DetailedAuth::Deny {
+                status: StatusCode::UNAUTHORIZED,
+                body: json!({ "error": "session_ended", "code": "connect-ended" }),
+            },
+            Ok(AuthOutcome::Unauthorized) | Err(_) => DetailedAuth::Deny {
+                status: StatusCode::UNAUTHORIZED,
+                body: json!({ "error": "unauthorized" }),
+            },
         }
     }
 }
@@ -112,7 +83,7 @@ impl RequestAuthorizer for ConnectAuthorizer {
     ) -> BoxFuture<'a, AuthDecision> {
         Box::pin(async move {
             match self.authorize_detailed(method, headers, uri).await {
-                DetailedAuth::Session(_) | DetailedAuth::StaticOrUnlinked => AuthDecision::Allow,
+                DetailedAuth::Session(_) | DetailedAuth::StaticToken => AuthDecision::Allow,
                 DetailedAuth::Deny { status, body } => AuthDecision::Deny { status, body },
             }
         })
@@ -367,7 +338,7 @@ async fn handle_routes(
     let origin = derive_origin(&headers, &uri);
     let session = match auth.authorize_detailed(&Method::GET, &headers, &uri).await {
         DetailedAuth::Session(session) => Some(session),
-        DetailedAuth::StaticOrUnlinked => None,
+        DetailedAuth::StaticToken => None,
         DetailedAuth::Deny { status, body } => return (status, Json(body)).into_response(),
     };
     match auth.connect.routes(&origin, session.as_deref()).await {
@@ -396,7 +367,7 @@ async fn handle_handoff(
         .await
     {
         DetailedAuth::Session(session) => session,
-        DetailedAuth::StaticOrUnlinked => {
+        DetailedAuth::StaticToken => {
             return (
                 StatusCode::UNAUTHORIZED,
                 Json(json!({ "error": "session_required" })),
@@ -445,7 +416,7 @@ async fn handle_logout(
         DetailedAuth::Session(session) => {
             let _ = auth.connect.logout(&session.id).await;
         }
-        DetailedAuth::StaticOrUnlinked => {}
+        DetailedAuth::StaticToken => {}
         DetailedAuth::Deny { status, body } => return (status, Json(body)).into_response(),
     }
     let mut response = (
@@ -483,15 +454,6 @@ fn build_credentials(method: &Method, headers: &HeaderMap, uri: &Uri) -> AuthCre
 
 fn is_tailscale_funnel(headers: &HeaderMap) -> bool {
     headers.contains_key(FUNNEL_HEADER)
-}
-
-fn matches_static_bearer(headers: &HeaderMap, expected: Option<&String>) -> bool {
-    let Some(expected) = expected else {
-        return false;
-    };
-    header_str(headers, header::AUTHORIZATION.as_str())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .is_some_and(|provided| constant_time_eq_str(expected, provided.trim()))
 }
 
 fn derive_origin(headers: &HeaderMap, uri: &Uri) -> String {

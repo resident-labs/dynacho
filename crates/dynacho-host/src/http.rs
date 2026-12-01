@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -45,13 +45,9 @@ pub(crate) fn app_path() -> Option<PathBuf> {
 }
 
 pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
-    let authorizer = Arc::new(ConnectAuthorizer::new(
-        Arc::clone(&host.connect),
-        token.clone(),
-    ));
     let owner_state = OwnerHttpState {
         owner: Arc::clone(&host.owner),
-        token: token.map(Arc::new),
+        token: token.clone().map(Arc::new),
         app: host.app_path.clone(),
     };
     let owner_router = Router::new()
@@ -63,13 +59,18 @@ pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
             require_auth,
         ))
         .with_state(owner_state);
+    nacho_host_local::build_router_with_token(host.kernel.clone(), Arc::clone(&host.rpc), token)
+        .merge(owner_router)
+}
+
+pub fn build_connect_router(host: &DynachoHost) -> Router {
+    let authorizer = Arc::new(ConnectAuthorizer::new(Arc::clone(&host.connect)));
     let connect_router = connect_routes(Arc::clone(&authorizer));
     nacho_host_local::build_router_with_authorizer(
         host.kernel.clone(),
         Arc::clone(&host.rpc),
         authorizer,
     )
-    .merge(owner_router)
     .merge(connect_router)
     .layer(axum::middleware::from_fn_with_state(
         Arc::clone(&host.connect),
@@ -97,12 +98,48 @@ where
     validate_bind_security(addr, token.as_deref())?;
     let router = build_router(&host, token);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let serve_result = axum::serve(listener, router)
-        .with_graceful_shutdown(signal)
-        .await;
+    let serve_result = match host.connect_port {
+        Some(port) => serve_dual(listener, router, &host, port, signal).await,
+        None => axum::serve(listener, router)
+            .with_graceful_shutdown(signal)
+            .await,
+    };
     host.shutdown().await;
     serve_result?;
     Ok(())
+}
+
+async fn serve_dual<F>(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    host: &DynachoHost,
+    connect_port: u16,
+    signal: F,
+) -> Result<(), std::io::Error>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let connect_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, connect_port));
+    let connect_listener = tokio::net::TcpListener::bind(connect_addr).await?;
+    let connect_router = build_connect_router(host);
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        signal.await;
+        let _ = tx.send(true);
+    });
+    let main_srv = axum::serve(listener, router).with_graceful_shutdown(wait_shutdown(rx.clone()));
+    let connect_srv =
+        axum::serve(connect_listener, connect_router).with_graceful_shutdown(wait_shutdown(rx));
+    let (main_res, connect_res) = tokio::join!(main_srv, connect_srv);
+    main_res?;
+    connect_res
+}
+
+async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
+    if *rx.borrow() {
+        return;
+    }
+    let _ = rx.changed().await;
 }
 
 async fn require_auth(

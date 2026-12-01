@@ -59,6 +59,7 @@ pub struct DynachoHost {
     pub rpc: Arc<RpcAcpPlugin>,
     pub owner: Arc<OwnerBridgePlugin>,
     pub connect: Arc<DynaConnectNativePlugin>,
+    pub connect_port: Option<u16>,
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     mounted_ids: Vec<String>,
@@ -119,22 +120,9 @@ impl DynachoHost {
             let loaded = load_wasm_dir(&kernel, dir).await;
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
-        mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
-        let model_pool = mount_stage_2_core(&kernel, plugins, &mut mounted_ids).await?;
-        import_legacy_pool_file(&model_pool, legacy_pool_db).await;
-        mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
-        let (connect, ephemeral_connect_dir) =
-            mount_connect(&kernel, &plugins.connect, nacho_db.is_none(), &mut mounted_ids).await?;
-        mount_stage_4_coordination(&kernel, plugins, &mut mounted_ids).await?;
-        mount_stage_5_prompt_hooks(&kernel, plugins, &mut mounted_ids).await?;
-        let owner = Arc::new(OwnerBridgePlugin::new());
-        register(
-            &kernel,
-            Arc::clone(&owner) as Arc<dyn PluginInstance>,
-            Payload::empty(),
-            &mut mounted_ids,
-        )
-        .await?;
+        let (connect, ephemeral_connect_dir, owner) =
+            mount_all_stages(&kernel, plugins, legacy_pool_db, nacho_db.is_none(), &mut mounted_ids)
+                .await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }
@@ -143,6 +131,7 @@ impl DynachoHost {
             rpc,
             owner,
             connect,
+            connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
             app_path: crate::http::app_path(),
             ephemeral_connect_dir,
             mounted_ids,
@@ -161,6 +150,38 @@ impl DynachoHost {
             let _ = std::fs::remove_dir_all(dir);
         }
     }
+}
+
+type MountedCore = (
+    Arc<DynaConnectNativePlugin>,
+    Option<PathBuf>,
+    Arc<OwnerBridgePlugin>,
+);
+
+async fn mount_all_stages(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    legacy_pool_db: Option<&Path>,
+    in_memory: bool,
+    mounted_ids: &mut Vec<String>,
+) -> Result<MountedCore, BootError> {
+    mount_stage_1_compute_hosts(kernel, mounted_ids).await?;
+    let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
+    import_legacy_pool_file(&model_pool, legacy_pool_db).await;
+    mount_stage_3_infra(kernel, plugins, mounted_ids).await?;
+    let (connect, ephemeral_connect_dir) =
+        mount_connect(kernel, &plugins.connect, in_memory, mounted_ids).await?;
+    mount_stage_4_coordination(kernel, plugins, mounted_ids).await?;
+    mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
+    let owner = Arc::new(OwnerBridgePlugin::new());
+    register(
+        kernel,
+        Arc::clone(&owner) as Arc<dyn PluginInstance>,
+        Payload::empty(),
+        mounted_ids,
+    )
+    .await?;
+    Ok((connect, ephemeral_connect_dir, owner))
 }
 
 async fn mount_stage_1_compute_hosts(

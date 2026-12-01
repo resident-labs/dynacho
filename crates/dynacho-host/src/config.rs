@@ -45,6 +45,8 @@ pub struct HostSection {
     #[serde(default)]
     pub bind: Option<String>,
     #[serde(default)]
+    pub connect_port: Option<u16>,
+    #[serde(default)]
     pub data_dir: Option<PathBuf>,
     #[serde(default)]
     pub plugins_dir: Option<PathBuf>,
@@ -150,6 +152,7 @@ pub struct ModelPoolHostConfig {
 pub struct ServeArgs {
     pub host: Option<IpAddr>,
     pub port: Option<u16>,
+    pub connect_port: Option<u16>,
     pub data_dir: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub token: Option<String>,
@@ -160,6 +163,7 @@ pub struct ServeArgs {
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
     pub bind_addr: SocketAddr,
+    pub connect_port: Option<u16>,
     pub data_dir: PathBuf,
     pub nacho_db_path: PathBuf,
     pub model_pool_db_path: PathBuf,
@@ -213,6 +217,13 @@ fn apply_cli_flag<'a>(
                 .parse::<u16>()
                 .map_err(|e| ConfigError::InvalidArg(format!("--port '{value}': {e}")))?;
             parsed.port = Some(port);
+        }
+        "--connect-port" => {
+            let value = next_flag_value(arg, iter)?;
+            let port = value
+                .parse::<u16>()
+                .map_err(|e| ConfigError::InvalidArg(format!("--connect-port '{value}': {e}")))?;
+            parsed.connect_port = Some(port);
         }
         "--data-dir" => {
             parsed.data_dir = Some(PathBuf::from(next_flag_value(arg, iter)?));
@@ -279,16 +290,21 @@ impl ResolvedConfig {
             .db_path
             .clone()
             .unwrap_or_else(|| data_dir.join("model-pool.sqlite"));
+        let connect_port = args
+            .connect_port
+            .or(file.host.connect_port)
+            .filter(|&port| port > 0);
         let mut plugins = file.plugins;
         apply_connect_defaults(
             &mut plugins.connect,
             &data_dir,
-            bind_addr.port(),
+            connect_port,
             args.no_tunnel,
             token.as_deref(),
         );
         Ok(Self {
             bind_addr,
+            connect_port,
             data_dir,
             nacho_db_path,
             model_pool_db_path,
@@ -303,14 +319,14 @@ impl ResolvedConfig {
 fn apply_connect_defaults(
     connect: &mut ConnectConfig,
     data_dir: &Path,
-    port: u16,
+    connect_port: Option<u16>,
     no_tunnel: bool,
     token: Option<&str>,
 ) {
     if connect.data_dir.is_none() {
         connect.data_dir = Some(data_dir.to_string_lossy().into_owned());
     }
-    if connect.app_port == 0 {
+    if let Some(port) = connect_port {
         connect.app_port = port;
     }
     if no_tunnel {

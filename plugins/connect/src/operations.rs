@@ -105,8 +105,10 @@ impl LinkOperations {
             validate_relay_url(relay_raw).map_err(|err| ConnectError::Relay(err.to_string()))?;
         let app_port = req.app_port.unwrap_or(self.app_port);
         if app_port == 0 {
-            return Err(ConnectError::InvalidState(
-                "app_port must be non-zero".to_owned(),
+            return Err(ConnectError::http(
+                400,
+                "connect_port_unset",
+                "connect_port must be configured before linking",
             ));
         }
         let name = resolve_machine_name(req.name);

@@ -20,5 +20,5 @@ pub use config::{
     ServeArgs, TOKEN_ENV_VAR, validate_bind_security,
 };
 pub use connect_http::ConnectAuthorizer;
-pub use http::{ServeError, build_router, serve, serve_with_shutdown};
+pub use http::{ServeError, build_connect_router, build_router, serve, serve_with_shutdown};
 pub use owner_bridge::{OWNER_PLUGIN_ID, OWNER_PLUGIN_VERSION, OwnerBridgePlugin};

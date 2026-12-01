@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn print_usage(bin: &str) {
     eprintln!(
-        "Usage:\n  {bin} serve [--host 127.0.0.1] [--port 7420] [--data-dir path] [--config path] [--token secret] [--safe-mode] [--no-tunnel]"
+        "Usage:\n  {bin} serve [--host 127.0.0.1] [--port 7420] [--connect-port port] [--data-dir path] [--config path] [--token secret] [--safe-mode] [--no-tunnel]"
     );
 }
 
@@ -47,6 +47,9 @@ async fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let resolved = ResolvedConfig::resolve(&cli, file_cfg, env_token)?;
     let host = DynachoHost::boot(&resolved).await?;
     println!("dynacho-host listening on http://{}", resolved.bind_addr);
+    if let Some(port) = host.connect_port {
+        println!("dynacho-host connect listening on http://127.0.0.1:{port}");
+    }
     serve(resolved.bind_addr, host, resolved.token).await?;
     Ok(())
 }
