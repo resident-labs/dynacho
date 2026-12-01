@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
 use dyna_checkins_plugin::DynaCheckinsNativePlugin;
 use dyna_ci_plugin::DynaCiNativePlugin;
+use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
+use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_context_plugin::DynaContextNativePlugin;
 use dyna_github_plugin::DynaGithubNativePlugin;
 use dyna_goals_plugin::DynaGoalsNativePlugin;
@@ -21,8 +23,6 @@ use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use dyna_runtime_podman::{REPLACED_NACHO_PLUGINS, RuntimePodmanNativePlugin};
 use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
-use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
-use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_workflows_plugin::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use rpc_acp::RpcAcpPlugin;
@@ -31,6 +31,7 @@ use thiserror::Error;
 
 use crate::config::{PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
+use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
@@ -56,7 +57,6 @@ pub struct DynachoHost {
 impl DynachoHost {
     pub async fn boot(config: &ResolvedConfig) -> Result<Self, BootError> {
         ensure_parent_dir(&config.nacho_db_path)?;
-        ensure_parent_dir(&config.model_pool_db_path)?;
         Self::boot_internal(
             Some(config.nacho_db_path.as_path()),
             Some(config.model_pool_db_path.as_path()),
@@ -82,9 +82,19 @@ impl DynachoHost {
         Self::boot_internal(None, None, Some(plugins_dir), false, plugins).await
     }
 
+    #[cfg(test)]
+    pub(crate) async fn boot_with_legacy_pool(
+        nacho_db: &Path,
+        legacy_pool_db: &Path,
+        plugins: &PluginsConfig,
+    ) -> Result<Self, BootError> {
+        ensure_parent_dir(nacho_db)?;
+        Self::boot_internal(Some(nacho_db), Some(legacy_pool_db), None, false, plugins).await
+    }
+
     async fn boot_internal(
         nacho_db: Option<&Path>,
-        model_pool_db: Option<&Path>,
+        legacy_pool_db: Option<&Path>,
         wasm_dir: Option<&Path>,
         safe_mode: bool,
         plugins: &PluginsConfig,
@@ -99,7 +109,12 @@ impl DynachoHost {
             mounted_ids.extend(load_wasm_dir(&kernel, dir).await);
         }
         mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
-        mount_stage_2_core(&kernel, model_pool_db, plugins, &mut mounted_ids).await?;
+        let model_pool = mount_stage_2_core(&kernel, plugins, &mut mounted_ids).await?;
+        if let Some(path) = legacy_pool_db.filter(|path| path.exists())
+            && let Err(err) = import_legacy_pool(&model_pool, path).await
+        {
+            eprintln!("warning: {err}; the file was left in place");
+        }
         mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
         mount_stage_4_coordination(&kernel, plugins, &mut mounted_ids).await?;
         mount_stage_5_prompt_hooks(&kernel, plugins, &mut mounted_ids).await?;
@@ -156,12 +171,17 @@ async fn mount_stage_1_compute_hosts(
 
 async fn mount_stage_2_core(
     kernel: &Kernel,
-    model_pool_db: Option<&Path>,
     plugins: &PluginsConfig,
     mounted: &mut Vec<String>,
-) -> Result<(), BootError> {
-    let model_pool = build_model_pool(model_pool_db)?;
-    register(kernel, Arc::new(model_pool), Payload::empty(), mounted).await?;
+) -> Result<Arc<DynaModelPoolPlugin>, BootError> {
+    let model_pool = Arc::new(build_model_pool()?);
+    register(
+        kernel,
+        Arc::clone(&model_pool) as Arc<dyn PluginInstance>,
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
     register(
         kernel,
         Arc::new(DynaResponsibilitiesNativePlugin::new()),
@@ -183,7 +203,7 @@ async fn mount_stage_2_core(
         mounted,
     )
     .await?;
-    Ok(())
+    Ok(model_pool)
 }
 
 async fn mount_stage_3_infra(
@@ -318,16 +338,13 @@ async fn mount_stage_5_prompt_hooks(
     Ok(())
 }
 
-fn build_model_pool(db_path: Option<&Path>) -> Result<DynaModelPoolPlugin, BootError> {
-    let plugin = match db_path {
-        Some(path) => DynaModelPoolPlugin::open(path)?,
-        None => DynaModelPoolPlugin::in_memory()?,
-    };
+fn build_model_pool() -> Result<DynaModelPoolPlugin, BootError> {
+    let plugin = DynaModelPoolPlugin::new();
     let http = Arc::new(PoolHttpClient::claude_default()?);
     let claude_http = Arc::clone(&http);
     let claude_transport: Arc<dyn HttpTransport> = claude_http;
     let codex_transport: Arc<dyn CodexTransport> = http;
-    let stream_ctx = plugin.stream_context().clone();
+    let stream_ctx = plugin.context().clone();
     let claude = Arc::new(
         ClaudeAdapter::with_transport(claude_transport).with_stream_context(stream_ctx.clone()),
     );

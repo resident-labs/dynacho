@@ -57,12 +57,6 @@ impl QuotaReading {
 }
 
 #[derive(Debug, Clone)]
-struct StoredReading {
-    registration_epoch: u64,
-    reading: QuotaReading,
-}
-
-#[derive(Debug, Clone)]
 struct CooldownEntry {
     until_ms: i64,
     reason: String,
@@ -135,7 +129,9 @@ impl RoutingPolicy {
         let Some(reset_at) = window.reset_at else {
             return false;
         };
-        let elapsed = window.window_secs.saturating_sub(reset_at.saturating_sub(now_secs));
+        let elapsed = window
+            .window_secs
+            .saturating_sub(reset_at.saturating_sub(now_secs));
         if elapsed < PACE_MINIMUM_SECS {
             return false;
         }
@@ -220,7 +216,7 @@ pub enum QuotaError {
 
 #[derive(Default)]
 struct QuotaState {
-    readings: HashMap<String, StoredReading>,
+    readings: HashMap<String, QuotaReading>,
     cooldowns: HashMap<(String, Option<String>), CooldownEntry>,
     soft_pins: HashMap<(String, Vendor), String>,
 }
@@ -243,61 +239,49 @@ impl QuotaRouter {
     pub fn publish_reading(
         &self,
         account_id: &str,
-        expected_epoch: u64,
         reading: QuotaReading,
     ) -> Result<bool, QuotaError> {
-        let Some(account) = self.store.get_account(account_id)? else {
-            return Ok(false);
-        };
-        if account.registration_epoch != expected_epoch {
+        if self.store.get_account(account_id)?.is_none() {
             return Ok(false);
         }
         let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
         if let Some(current) = state.readings.get(account_id)
-            && current.registration_epoch == expected_epoch
-            && current.reading.observed_at > reading.observed_at
+            && current.observed_at > reading.observed_at
         {
             return Ok(false);
         }
-        state.readings.insert(
-            account_id.to_owned(),
-            StoredReading {
-                registration_epoch: expected_epoch,
-                reading,
-            },
-        );
+        state.readings.insert(account_id.to_owned(), reading);
         Ok(true)
     }
 
     pub fn get_reading(
         &self,
         account_id: &str,
-        expected_epoch: u64,
         now_secs: i64,
     ) -> Result<Option<QuotaReading>, QuotaError> {
         let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
-        let Some(stored) = state.readings.get(account_id) else {
-            return Ok(None);
-        };
-        if stored.registration_epoch != expected_epoch || !stored.reading.is_current(now_secs) {
-            return Ok(None);
-        }
-        Ok(Some(stored.reading.clone()))
+        Ok(state
+            .readings
+            .get(account_id)
+            .filter(|reading| reading.is_current(now_secs))
+            .cloned())
     }
 
-    pub fn record_quota_refusal(
-        &self,
-        account_id: &str,
-        expected_epoch: u64,
-        now_secs: i64,
-    ) -> Result<(), QuotaError> {
+    pub fn record_quota_refusal(&self, account_id: &str, now_secs: i64) -> Result<(), QuotaError> {
         let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
-        if let Some(current) = state.readings.get(account_id)
-            && current.registration_epoch == expected_epoch
-            && current.reading.observed_at <= now_secs
+        if state
+            .readings
+            .get(account_id)
+            .is_some_and(|reading| reading.observed_at <= now_secs)
         {
             state.readings.remove(account_id);
         }
+        Ok(())
+    }
+
+    pub fn clear_readings(&self, account_id: &str) -> Result<(), QuotaError> {
+        let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
+        state.readings.remove(account_id);
         Ok(())
     }
 
@@ -373,10 +357,13 @@ impl QuotaRouter {
         vendor: Vendor,
     ) -> Result<Option<String>, QuotaError> {
         let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
-        Ok(state.soft_pins.get(&(session_id.to_owned(), vendor)).cloned())
+        Ok(state
+            .soft_pins
+            .get(&(session_id.to_owned(), vendor))
+            .cloned())
     }
 
-    pub fn bind_session_affinity(
+    pub async fn bind_session_affinity(
         &self,
         session_id: &str,
         vendor: Vendor,
@@ -384,7 +371,8 @@ impl QuotaRouter {
         now_secs: i64,
     ) -> Result<(), QuotaError> {
         self.store
-            .set_session_affinity(session_id, vendor, account_id, now_secs)?;
+            .set_session_affinity(session_id, vendor, account_id, now_secs)
+            .await?;
         Ok(())
     }
 
@@ -439,7 +427,8 @@ impl QuotaRouter {
                 Err(QuotaError::Cooldown { retry_after })
                     if !retry_after.is_zero() && retry_after <= self.admission.max_cooldown =>
                 {
-                    let delay = retry_after + compute_jitter(retry_after, self.admission.max_jitter);
+                    let delay =
+                        retry_after + compute_jitter(retry_after, self.admission.max_jitter);
                     if tokio::time::Instant::now() + delay > deadline {
                         return Err(QuotaError::Cooldown { retry_after });
                     }
@@ -634,15 +623,8 @@ fn rank_candidates(
     ranked
 }
 
-fn reading_for_account<'a>(
-    state: &'a QuotaState,
-    acc: &AccountRecord,
-) -> Option<&'a QuotaReading> {
-    let stored = state.readings.get(&acc.id)?;
-    if stored.registration_epoch != acc.registration_epoch {
-        return None;
-    }
-    Some(&stored.reading)
+fn reading_for_account<'a>(state: &'a QuotaState, acc: &AccountRecord) -> Option<&'a QuotaReading> {
+    state.readings.get(&acc.id)
 }
 
 fn freshly_spent(
@@ -711,7 +693,13 @@ pub fn compute_rank(
         rank.health = QuotaHealth::Spent;
     }
     let unstarted_long = scan.long_state == LongWindowState::Unstarted;
-    finalize_rank_class(&mut rank, reading.balance, scan.running, scan.short, unstarted_long);
+    finalize_rank_class(
+        &mut rank,
+        reading.balance,
+        scan.running,
+        scan.short,
+        unstarted_long,
+    );
     rank
 }
 
@@ -755,13 +743,12 @@ fn scan_windows<'a>(
     Some(scan)
 }
 
-fn record_window_in_scan<'a>(
-    scan: &mut WindowScan<'a>,
-    window: &'a QuotaWindow,
-    is_long: bool,
-) {
+fn record_window_in_scan<'a>(scan: &mut WindowScan<'a>, window: &'a QuotaWindow, is_long: bool) {
     if !is_long {
-        if scan.short.is_none_or(|s| window.window_secs > s.window_secs) {
+        if scan
+            .short
+            .is_none_or(|s| window.window_secs > s.window_secs)
+        {
             scan.short = Some(window);
         }
         return;

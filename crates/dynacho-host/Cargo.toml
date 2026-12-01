@@ -38,6 +38,7 @@ dyna-workflows-plugin = { path = "../dyna-workflows-plugin" }
 nacho-contracts = { workspace = true }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 nacho-kernel = { workspace = true }
+rusqlite = { workspace = true }
 rpc-acp = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 serde = { workspace = true }
 serde_json = { workspace = true }

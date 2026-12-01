@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
 use thiserror::Error;
-use tokio::sync::{Mutex as AsyncMutex, Notify};
+use tokio::sync::Notify;
 
 use crate::store::{
-    AccountRecord, AccountState, PoolStore, QuarantineRequest, StoreError,
+    AccountRecord, AccountState, PoolStore, QuarantineRequest, SecretString, StoreError,
 };
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 
@@ -33,12 +33,12 @@ impl Default for RefreshConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RefreshMode {
     Scheduled,
     OnDemand,
     Force,
-    ForceIfUnchanged { expected_updated_at: i64 },
+    ForceIfUnchanged { expected_access_token: SecretString },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +78,6 @@ pub enum RefreshError {
 pub struct RefreshManager {
     store: Arc<PoolStore>,
     config: RefreshConfig,
-    account_locks: StdMutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     backoff: StdMutex<HashMap<String, BackoffState>>,
     draining: AtomicBool,
     in_flight: AtomicUsize,
@@ -90,7 +89,6 @@ impl RefreshManager {
         Self {
             store,
             config,
-            account_locks: StdMutex::new(HashMap::new()),
             backoff: StdMutex::new(HashMap::new()),
             draining: AtomicBool::new(false),
             in_flight: AtomicUsize::new(0),
@@ -111,24 +109,24 @@ impl RefreshManager {
     }
 
     pub fn backoff_state(&self, account_id: &str) -> Result<Option<BackoffState>, RefreshError> {
-        let map = self.backoff.lock().map_err(|_| RefreshError::LockPoisoned)?;
+        let map = self
+            .backoff
+            .lock()
+            .map_err(|_| RefreshError::LockPoisoned)?;
         Ok(map.get(account_id).cloned())
     }
 
     pub fn reset_backoff(&self, account_id: &str) -> Result<(), RefreshError> {
-        let mut map = self.backoff.lock().map_err(|_| RefreshError::LockPoisoned)?;
+        let mut map = self
+            .backoff
+            .lock()
+            .map_err(|_| RefreshError::LockPoisoned)?;
         map.remove(account_id);
         Ok(())
     }
 
     pub fn evict_account(&self, account_id: &str) -> Result<(), RefreshError> {
-        self.reset_backoff(account_id)?;
-        let mut locks = self
-            .account_locks
-            .lock()
-            .map_err(|_| RefreshError::LockPoisoned)?;
-        locks.remove(account_id);
-        Ok(())
+        self.reset_backoff(account_id)
     }
 
     pub async fn begin_shutdown_drain(&self, timeout: Duration) -> bool {
@@ -154,10 +152,10 @@ impl RefreshManager {
         mode: RefreshMode,
         now: i64,
     ) -> Result<AccountRecord, RefreshError> {
-        let _drain_guard = self.admit_refresh(mode)?;
-        let lock = self.account_lock(account_id)?;
+        let _drain_guard = self.admit_refresh(&mode)?;
+        let lock = self.store.account_lock(account_id)?;
         let _guard = lock.lock().await;
-        self.execute_locked_refresh(account_id, adapter, mode, now)
+        self.execute_locked_refresh(account_id, adapter, &mode, now)
             .await
     }
 
@@ -165,7 +163,7 @@ impl RefreshManager {
         &self,
         account_id: &str,
         adapter: &dyn VendorAdapter,
-        mode: RefreshMode,
+        mode: &RefreshMode,
         now: i64,
     ) -> Result<AccountRecord, RefreshError> {
         let account = self
@@ -178,78 +176,70 @@ impl RefreshManager {
         if should_skip_refresh(&account, mode, now, self.config.fresh_margin_secs) {
             return Ok(account);
         }
-        if mode == RefreshMode::Scheduled {
+        if *mode == RefreshMode::Scheduled {
             self.check_backoff(account_id, now)?;
         }
         match adapter.refresh(&account).await {
             Ok(outcome) => {
-                let saved = self.persist_outcome(
-                    &account,
-                    outcome.grant,
-                    outcome.vendor_meta_json,
-                    now,
-                )?;
+                let saved = self
+                    .persist_outcome(&account, outcome.grant, outcome.vendor_meta_json, now)
+                    .await?;
                 self.reset_backoff(account_id)?;
                 Ok(saved)
             }
-            Err(err) => self.handle_refresh_error(&account, adapter, err, now),
+            Err(err) => self.handle_refresh_error(&account, adapter, err, now).await,
         }
     }
 
-    fn persist_outcome(
+    async fn persist_outcome(
         &self,
         account: &AccountRecord,
         grant: crate::store::TokenGrant,
         vendor_meta_json: Option<String>,
         now: i64,
     ) -> Result<AccountRecord, RefreshError> {
-        let saved = match self.store.save_refreshed_grant(
-            &account.id,
-            account.registration_epoch,
-            grant,
-            now,
-        ) {
+        let saved = match self.store.save_grant(&account.id, grant).await {
             Ok(record) => record,
             Err(err) => {
-                if !matches!(err, StoreError::EpochMismatch { .. }) {
-                    let _ = self.record_backoff(&account.id, now);
-                }
+                let _ = self.record_backoff(&account.id, now);
                 return Err(RefreshError::PersistFailed(err));
             }
         };
         if let Some(meta) = vendor_meta_json
-            && let Ok(updated) = self.store.update_vendor_meta(
-                &saved.id,
-                saved.registration_epoch,
-                meta,
-                now,
-            )
+            && let Ok(updated) = self.store.update_vendor_meta(&saved.id, meta).await
         {
             return Ok(updated);
         }
         Ok(saved)
     }
 
-    fn handle_refresh_error(
+    async fn handle_refresh_error(
         &self,
         account: &AccountRecord,
         adapter: &dyn VendorAdapter,
         err: VendorError,
         now: i64,
     ) -> Result<AccountRecord, RefreshError> {
-        if let ErrorClassification::Quarantine { permanent, reason } = adapter.classify_error(&err) {
+        if let ErrorClassification::Quarantine { permanent, reason } = adapter.classify_error(&err)
+        {
             let state = if permanent {
                 AccountState::SignInExpired
             } else {
                 AccountState::Quarantined
             };
-            self.store.quarantine_account(QuarantineRequest {
-                id: account.id.clone(),
-                expected_epoch: account.registration_epoch,
-                state,
-                reason: reason.clone(),
-                now,
-            })?;
+            let quarantined = self
+                .store
+                .quarantine_account(QuarantineRequest {
+                    id: account.id.clone(),
+                    failed_access_token: account.grant.access_token.clone(),
+                    state,
+                    reason: reason.clone(),
+                    now,
+                })
+                .await?;
+            let Some(quarantined) = quarantined else {
+                return self.current_record(account);
+            };
             self.reset_backoff(&account.id)?;
             return Err(RefreshError::Quarantined {
                 account_id: account.id.clone(),
@@ -261,32 +251,31 @@ impl RefreshManager {
         Err(RefreshError::Vendor(err))
     }
 
-    fn admit_refresh(&self, mode: RefreshMode) -> Result<InFlightDrainGuard<'_>, RefreshError> {
-        if mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
+    fn current_record(&self, account: &AccountRecord) -> Result<AccountRecord, RefreshError> {
+        Ok(self
+            .store
+            .get_account(&account.id)?
+            .unwrap_or_else(|| account.clone()))
+    }
+
+    fn admit_refresh(&self, mode: &RefreshMode) -> Result<InFlightDrainGuard<'_>, RefreshError> {
+        if *mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
             return Err(RefreshError::ShuttingDown);
         }
         self.in_flight.fetch_add(1, Ordering::SeqCst);
         let guard = InFlightDrainGuard { manager: self };
-        if mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
+        if *mode == RefreshMode::Scheduled && self.draining.load(Ordering::SeqCst) {
             drop(guard);
             return Err(RefreshError::ShuttingDown);
         }
         Ok(guard)
     }
 
-    fn account_lock(&self, account_id: &str) -> Result<Arc<AsyncMutex<()>>, RefreshError> {
-        let mut locks = self
-            .account_locks
+    fn check_backoff(&self, account_id: &str, now: i64) -> Result<(), RefreshError> {
+        let map = self
+            .backoff
             .lock()
             .map_err(|_| RefreshError::LockPoisoned)?;
-        let lock = locks
-            .entry(account_id.to_owned())
-            .or_insert_with(|| Arc::new(AsyncMutex::new(())));
-        Ok(Arc::clone(lock))
-    }
-
-    fn check_backoff(&self, account_id: &str, now: i64) -> Result<(), RefreshError> {
-        let map = self.backoff.lock().map_err(|_| RefreshError::LockPoisoned)?;
         if let Some(state) = map.get(account_id)
             && now < state.next_allowed_at
         {
@@ -299,7 +288,10 @@ impl RefreshManager {
     }
 
     fn record_backoff(&self, account_id: &str, now: i64) -> Result<(), RefreshError> {
-        let mut map = self.backoff.lock().map_err(|_| RefreshError::LockPoisoned)?;
+        let mut map = self
+            .backoff
+            .lock()
+            .map_err(|_| RefreshError::LockPoisoned)?;
         let entry = map.entry(account_id.to_owned()).or_insert(BackoffState {
             failures: 0,
             next_allowed_at: now,
@@ -319,15 +311,15 @@ impl RefreshManager {
 
 fn should_skip_refresh(
     account: &AccountRecord,
-    mode: RefreshMode,
+    mode: &RefreshMode,
     now: i64,
     fresh_margin_secs: i64,
 ) -> bool {
     match mode {
         RefreshMode::Force => false,
-        RefreshMode::ForceIfUnchanged { expected_updated_at } => {
-            account.updated_at != expected_updated_at
-        }
+        RefreshMode::ForceIfUnchanged {
+            expected_access_token,
+        } => &account.grant.access_token != expected_access_token,
         RefreshMode::Scheduled | RefreshMode::OnDemand => {
             account.grant.expires_at > now.saturating_add(fresh_margin_secs)
         }

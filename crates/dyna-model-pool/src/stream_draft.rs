@@ -1,37 +1,17 @@
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nacho_contracts::storage::KvPutReq;
 use nacho_contracts::{services, topics};
-use nacho_kernel::{Context, Payload};
+use nacho_kernel::Payload;
 use serde_json::{Value, json};
+
+use crate::context_cell::ContextCell;
 
 pub const STREAM_NS: &str = "loop_stream";
 pub const FLUSH_INTERVAL: Duration = Duration::from_millis(16);
 
-#[derive(Clone, Default)]
-pub struct StreamContext(Arc<Mutex<Option<Context>>>);
-
-impl StreamContext {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn set(&self, ctx: Context) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
-    }
-
-    pub fn take(&self) -> Option<Context> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
-    pub fn get(&self) -> Option<Context> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-}
-
 pub struct StreamDraft {
-    ctx: StreamContext,
+    ctx: ContextCell,
     session_id: Option<String>,
     interval: Duration,
     text: String,
@@ -40,7 +20,7 @@ pub struct StreamDraft {
 }
 
 impl StreamDraft {
-    pub fn new(ctx: &StreamContext, session_id: Option<&str>) -> Self {
+    pub fn new(ctx: &ContextCell, session_id: Option<&str>) -> Self {
         Self {
             ctx: ctx.clone(),
             session_id: session_id

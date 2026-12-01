@@ -17,7 +17,7 @@ use crate::http_client::{
 };
 use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
-use crate::stream_draft::{StreamContext, StreamDraft};
+use crate::{context_cell::ContextCell, stream_draft::StreamDraft};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
     StartOAuthRes, VendorAdapter, VendorError, claude_stream, claude_token,
@@ -132,7 +132,7 @@ pub struct ClaudeAdapter {
     profile_url: String,
     usage_url: String,
     tool_aliases: ToolAliasStore,
-    stream_ctx: StreamContext,
+    stream_ctx: ContextCell,
 }
 
 impl ClaudeAdapter {
@@ -149,7 +149,7 @@ impl ClaudeAdapter {
             profile_url: CLAUDE_OAUTH_PROFILE_URL.to_owned(),
             usage_url: CLAUDE_OAUTH_USAGE_URL.to_owned(),
             tool_aliases: ToolAliasStore::default(),
-            stream_ctx: StreamContext::new(),
+            stream_ctx: ContextCell::new(),
         }
     }
 
@@ -167,11 +167,11 @@ impl ClaudeAdapter {
             profile_url: profile_url.into(),
             usage_url: usage_url.into(),
             tool_aliases: ToolAliasStore::default(),
-            stream_ctx: StreamContext::new(),
+            stream_ctx: ContextCell::new(),
         }
     }
 
-    pub fn with_stream_context(mut self, stream_ctx: StreamContext) -> Self {
+    pub fn with_stream_context(mut self, stream_ctx: ContextCell) -> Self {
         self.stream_ctx = stream_ctx;
         self
     }

@@ -240,7 +240,11 @@ impl OAuthManager {
                     "[{PLUGIN_ID}][warn] {} sign-in code exchange failed: {e}",
                     snapshot.vendor.as_str()
                 );
-                self.reopen_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string()))
+                self.reopen_attempt(
+                    &req.attempt_id,
+                    e.to_string(),
+                    OAuthError::Vendor(e.to_string()),
+                )
             })?;
         self.finalize_exchange(&req.attempt_id, snapshot, exchanged, now)
     }
@@ -365,7 +369,9 @@ impl OAuthManager {
                 OAuthError::AttemptInactive,
             ));
         }
-        let account_id = self.persist_oauth_account(attempt_id, snapshot, exchanged, now)?;
+        let account_id = self
+            .persist_oauth_account(attempt_id, snapshot, exchanged, now)
+            .await?;
         let mut attempts = self.attempts.lock().map_err(|_| OAuthError::LockPoisoned)?;
         if let Some(attempt) = attempts.get_mut(attempt_id) {
             attempt.status = SignInStatus::Connected;
@@ -380,7 +386,7 @@ impl OAuthManager {
         })
     }
 
-    fn persist_oauth_account(
+    async fn persist_oauth_account(
         &self,
         attempt_id: &str,
         snapshot: ExchangeSnapshot,
@@ -388,39 +394,55 @@ impl OAuthManager {
         now: i64,
     ) -> Result<String, OAuthError> {
         if let Some(target_id) = snapshot.reconnect_account_id {
-            return match self.store.reconnect_account(ReconnectRequest {
+            return self
+                .reconnect_account(attempt_id, target_id, exchanged, now)
+                .await;
+        }
+        let new_id = generate_opaque_id("acc");
+        self.store
+            .stage_account(
+                NewAccount {
+                    id: new_id.clone(),
+                    vendor: snapshot.vendor,
+                    label: snapshot.label,
+                    identity: exchanged.identity,
+                    grant: exchanged.grant,
+                    vendor_meta_json: exchanged.vendor_meta_json,
+                },
+                now,
+            )
+            .await?;
+        Ok(self.store.activate_account(&new_id, now).await?.id)
+    }
+
+    async fn reconnect_account(
+        &self,
+        attempt_id: &str,
+        target_id: String,
+        exchanged: crate::vendor::ExchangeOAuthRes,
+        now: i64,
+    ) -> Result<String, OAuthError> {
+        let lock = self.store.account_lock(&target_id)?;
+        let _guard = lock.lock().await;
+        match self
+            .store
+            .reconnect_account(ReconnectRequest {
                 id: target_id,
                 expected_identity: exchanged.identity,
                 grant: exchanged.grant,
                 vendor_meta_json: Some(exchanged.vendor_meta_json),
                 now,
-            }) {
-                Ok(record) => Ok(record.id),
-                Err(StoreError::IdentityMismatch { .. }) => Err(self.fail_attempt(
-                    attempt_id,
-                    "wrong_account".to_owned(),
-                    OAuthError::WrongAccount,
-                )),
-                Err(err) => Err(self.fail_attempt(
-                    attempt_id,
-                    err.to_string(),
-                    OAuthError::Store(err),
-                )),
-            };
+            })
+            .await
+        {
+            Ok(record) => Ok(record.id),
+            Err(StoreError::IdentityMismatch { .. }) => Err(self.fail_attempt(
+                attempt_id,
+                "wrong_account".to_owned(),
+                OAuthError::WrongAccount,
+            )),
+            Err(err) => Err(self.fail_attempt(attempt_id, err.to_string(), OAuthError::Store(err))),
         }
-        let new_id = generate_opaque_id("acc");
-        self.store.stage_account(
-            NewAccount {
-                id: new_id.clone(),
-                vendor: snapshot.vendor,
-                label: snapshot.label,
-                identity: exchanged.identity,
-                grant: exchanged.grant,
-                vendor_meta_json: exchanged.vendor_meta_json,
-            },
-            now,
-        )?;
-        Ok(self.store.activate_account(&new_id, now)?.id)
     }
 
     fn reopen_attempt(&self, attempt_id: &str, reason: String, err: OAuthError) -> OAuthError {
@@ -537,7 +559,10 @@ pub async fn await_loopback_via_ctx(
     out.parse_json()
 }
 
-pub async fn cancel_loopback_via_ctx(ctx: &Context, callback_id: String) -> Result<(), KernelError> {
+pub async fn cancel_loopback_via_ctx(
+    ctx: &Context,
+    callback_id: String,
+) -> Result<(), KernelError> {
     let input = Payload::json(&CancelLoopbackReq { callback_id })?;
     let _ = ctx
         .call_service(services::BROWSER_AUTH, "cancel_loopback", input)

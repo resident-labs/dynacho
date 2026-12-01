@@ -12,9 +12,8 @@ use crate::quota::{
 };
 use crate::quota_status::{AccountQuota, account_quota};
 use crate::refresh::{RefreshConfig, RefreshManager};
-use crate::store::{
-    AccountRecord, NewAccount, PoolStore, SecretString, TokenGrant, Vendor,
-};
+use crate::store::{AccountRecord, PoolStore, Vendor};
+use crate::test_support::{TestHost, new_account, stage_and_activate};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError, VendorRegistry,
@@ -106,36 +105,45 @@ fn weekly(observed_at: i64, used: f64) -> QuotaReading {
     }
 }
 
-fn plugin_with(adapter: &Arc<UsageAdapter>, activate: bool) -> (DynaModelPoolPlugin, Arc<PoolStore>) {
-    let store = Arc::new(PoolStore::in_memory().unwrap());
-    store
-        .stage_account(
-            NewAccount {
-                id: "acc-1".to_owned(),
-                vendor: Vendor::Claude,
-                label: "Claude 1".to_owned(),
-                identity: "aria@example.com".to_owned(),
-                grant: TokenGrant {
-                    access_token: SecretString::new("access"),
-                    refresh_token: SecretString::new("refresh"),
-                    expires_at: 9_000_000_000,
-                },
-                vendor_meta_json: "{}".to_owned(),
-            },
-            1_000,
-        )
-        .unwrap();
+async fn plugin_with(
+    adapter: &Arc<UsageAdapter>,
+    activate: bool,
+) -> (Arc<DynaModelPoolPlugin>, Arc<PoolStore>) {
+    let host = TestHost::new().await;
+    let store = host.store().await;
     if activate {
-        store.activate_account("acc-1", 1_001).unwrap();
+        stage_and_activate(
+            &store,
+            "acc-1",
+            Vendor::Claude,
+            "aria@example.com",
+            9_000_000_000,
+        )
+        .await;
+    } else {
+        store
+            .stage_account(
+                new_account("acc-1", Vendor::Claude, "aria@example.com", 9_000_000_000),
+                1_000,
+            )
+            .await
+            .unwrap();
     }
     let mut registry = VendorRegistry::new();
     registry.register(Arc::clone(adapter) as Arc<dyn VendorAdapter>);
     let plugin = DynaModelPoolPlugin::with_parts(
         Arc::clone(&store),
-        Arc::new(RefreshManager::new(Arc::clone(&store), RefreshConfig::default())),
-        Arc::new(QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default())),
+        Arc::new(RefreshManager::new(
+            Arc::clone(&store),
+            RefreshConfig::default(),
+        )),
+        Arc::new(QuotaRouter::new(
+            Arc::clone(&store),
+            AdmissionConfig::default(),
+        )),
         registry,
     );
+    host.mount_pool(Arc::clone(&plugin)).await;
     (plugin, store)
 }
 
@@ -173,7 +181,7 @@ async fn wait_for_fetches(adapter: &UsageAdapter, count: usize) {
 #[tokio::test]
 async fn a_plain_status_call_fetches_nothing() {
     let adapter = UsageAdapter::new(Ok(weekly(now_unix_secs(), 40.0)));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     let accounts = plugin.quota_status(false).await.unwrap();
     assert_eq!(adapter.fetch_count(), 0);
     assert_eq!(accounts.len(), 1);
@@ -182,9 +190,9 @@ async fn a_plain_status_call_fetches_nothing() {
 }
 
 #[tokio::test]
-async fn force_fetches_and_publishes_with_the_account_epoch() {
+async fn a_forced_fetch_publishes_the_reading_and_a_plain_call_reuses_it() {
     let adapter = UsageAdapter::new(Ok(weekly(now_unix_secs(), 40.0)));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     let accounts = plugin.quota_status(true).await.unwrap();
     assert_eq!(adapter.fetch_count(), 1);
     assert_eq!(accounts[0].windows.len(), 1);
@@ -199,7 +207,7 @@ async fn force_fetches_and_publishes_with_the_account_epoch() {
 #[tokio::test]
 async fn a_failing_fetch_keeps_the_old_reading_and_reports_the_error() {
     let adapter = UsageAdapter::new(Ok(weekly(now_unix_secs(), 40.0)));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     plugin.quota_status(true).await.unwrap();
     *adapter.usage.lock().unwrap() = Err(VendorError::Network("down".to_owned()));
     let accounts = plugin.quota_status(true).await.unwrap();
@@ -211,7 +219,7 @@ async fn a_failing_fetch_keeps_the_old_reading_and_reports_the_error() {
 #[tokio::test]
 async fn an_account_that_is_not_active_is_not_fetched() {
     let adapter = UsageAdapter::new(Ok(weekly(now_unix_secs(), 40.0)));
-    let (plugin, _) = plugin_with(&adapter, false);
+    let (plugin, _) = plugin_with(&adapter, false).await;
     let accounts = plugin.quota_status(true).await.unwrap();
     assert_eq!(adapter.fetch_count(), 0);
     assert_eq!(accounts.len(), 1);
@@ -221,7 +229,7 @@ async fn an_account_that_is_not_active_is_not_fetched() {
 #[tokio::test]
 async fn a_completion_with_a_stale_reading_fetches_once_and_a_fresh_one_does_not() {
     let adapter = UsageAdapter::new(Ok(weekly(now_unix_secs(), 40.0)));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     let payload = || Payload::json(&complete_req()).unwrap();
     plugin
         .invoke_service(SERVICE_NAME, "complete", payload())
@@ -240,7 +248,7 @@ async fn a_completion_with_a_stale_reading_fetches_once_and_a_fresh_one_does_not
 #[tokio::test]
 async fn a_failed_background_fetch_is_not_retried_on_every_completion() {
     let adapter = UsageAdapter::new(Err(VendorError::Network("down".to_owned())));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     for _ in 0..3 {
         plugin
             .invoke_service(
@@ -260,7 +268,7 @@ async fn a_failed_background_fetch_is_not_retried_on_every_completion() {
 #[tokio::test]
 async fn the_refresh_action_fetches_and_reports_a_failure() {
     let adapter = UsageAdapter::new(Err(VendorError::Network("down".to_owned())));
-    let (plugin, _) = plugin_with(&adapter, true);
+    let (plugin, _) = plugin_with(&adapter, true).await;
     let action = json!({
         "surface_id": "dyna.model-pool.home-card",
         "plugin_id": "dyna.model-pool",
@@ -277,25 +285,13 @@ async fn the_refresh_action_fetches_and_reports_a_failure() {
     assert_eq!(adapter.fetch_count(), 1);
 }
 
-#[test]
-fn window_names_and_elapsed_come_from_the_window_length() {
-    let store = PoolStore::in_memory().unwrap();
+#[tokio::test]
+async fn window_names_and_elapsed_come_from_the_window_length() {
+    let host = TestHost::new().await;
+    let store = host.store().await;
     store
-        .stage_account(
-            NewAccount {
-                id: "a".to_owned(),
-                vendor: Vendor::Claude,
-                label: "A".to_owned(),
-                identity: "x".to_owned(),
-                grant: TokenGrant {
-                    access_token: SecretString::new("t"),
-                    refresh_token: SecretString::new("r"),
-                    expires_at: 9_000_000_000,
-                },
-                vendor_meta_json: "{}".to_owned(),
-            },
-            1,
-        )
+        .stage_account(new_account("a", Vendor::Claude, "x", 9_000_000_000), 1)
+        .await
         .unwrap();
     let summary = store.list_summaries(None).unwrap().remove(0);
     let reading = QuotaReading {
@@ -361,7 +357,10 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
         elapsed_percent: Some(40.0),
         reset_at: Some(1_000 + 90_000),
     };
-    let accounts = [quota("Claude 3", vec![window]), quota("Claude 4", Vec::new())];
+    let accounts = [
+        quota("Claude 3", vec![window]),
+        quota("Claude 4", Vec::new()),
+    ];
     let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
     assert!(card.contains("Weekly · resets in 1d 1h"));
     assert!(card.contains("\"value\":57"));

@@ -9,8 +9,9 @@ use crate::SERVICE_NAME;
 use crate::http_client::BodyStream;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::stream_draft::{STREAM_NS, StreamDraft};
-use crate::stream_draft_tests::{
-    KernelLog, capture_context, complete_req, mount_kernel, pool_with, stream_updates,
+use crate::test_support::{
+    KernelLog, TestHost, capture_context, complete_req, mount_kernel, pool_with_account,
+    stream_puts, stream_updates,
 };
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
@@ -73,7 +74,6 @@ fn account() -> AccountRecord {
         label: "codex@example.com".to_owned(),
         identity: "codex@example.com".to_owned(),
         state: AccountState::Active,
-        registration_epoch: 1,
         grant: TokenGrant {
             access_token: SecretString::new("secret-access-token-xyz"),
             refresh_token: SecretString::new("secret-refresh-token-abc"),
@@ -270,16 +270,13 @@ async fn read_response_feeds_the_draft_and_finishes_it() {
 #[tokio::test]
 async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() {
     let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let plugin = pool_with(Vendor::Codex, Vec::new());
+    let host = TestHost::with_log(&log).await;
+    let kernel = host.kernel.clone();
+    let plugin = pool_with_account(&host, Vendor::Codex, Vec::new()).await;
     let transport = QueueTransport::with_response(sse_response(200, TEXT_STREAM));
     let codex = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>)
-        .with_stream_context(plugin.stream_context().clone());
+        .with_stream_context(plugin.context().clone());
     plugin.register_vendor(Arc::new(codex)).unwrap();
-    kernel
-        .register_plugin(Arc::new(plugin), Payload::empty())
-        .await
-        .unwrap();
 
     let res: Value = kernel
         .call_service(
@@ -298,7 +295,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() 
     assert_eq!(body["stream"], true);
     assert_eq!(sent[0].header("Accept"), Some("text/event-stream"));
 
-    let puts = log.puts();
+    let puts = stream_puts(&log);
     assert_eq!(puts.len(), 1);
     assert_eq!(
         puts[0],

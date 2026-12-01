@@ -7,12 +7,15 @@ use nacho_kernel::{BoxFuture, Payload};
 use serde_json::{Value, json};
 
 use crate::SERVICE_NAME;
+use crate::context_cell::ContextCell;
 use crate::http_client::{
     BodyStream, HttpClientError, HttpRequest, HttpResponse, HttpStreamResponse, HttpTransport,
 };
 use crate::store::Vendor;
-use crate::stream_draft::{STREAM_NS, StreamContext, StreamDraft};
-use crate::stream_draft_tests::{KernelLog, complete_req, mount_kernel, pool_with, stream_updates};
+use crate::stream_draft::{STREAM_NS, StreamDraft};
+use crate::test_support::{
+    KernelLog, TestHost, complete_req, pool_with_account, stream_puts, stream_updates,
+};
 use crate::vendor::claude::{ClaudeAdapter, classify_claude_error};
 use crate::vendor::claude_stream::{ClaudeSseStream, parse_claude_sse_response, read_response};
 use crate::vendor::{ErrorClassification, VendorError};
@@ -289,7 +292,7 @@ fn other_error_events_and_streams_without_message_stop_stay_stream_truncated() {
 
 #[tokio::test]
 async fn non_sse_and_error_responses_collect_the_body_as_before() {
-    let detached = StreamContext::new();
+    let detached = ContextCell::new();
     let mut draft = StreamDraft::new(&detached, Some("sess-json"));
     let json_body = serde_json::to_vec(&json!({
         "id": "msg_1",
@@ -341,20 +344,17 @@ async fn non_sse_and_error_responses_collect_the_body_as_before() {
 #[tokio::test]
 async fn adapter_streams_the_draft_through_the_pool_and_asks_upstream_to_stream() {
     let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let plugin = pool_with(Vendor::Claude, Vec::new());
+    let host = TestHost::with_log(&log).await;
+    let kernel = host.kernel.clone();
+    let plugin = pool_with_account(&host, Vendor::Claude, Vec::new()).await;
     let emoji = TEXT_STREAM.find("🌍").unwrap();
     let transport = ChunkTransport::sse(split_inside_bytes(
         TEXT_STREAM,
         &[9, emoji + 2, TEXT_STREAM.len() - 7],
     ));
     let claude = ClaudeAdapter::with_transport(Arc::clone(&transport) as Arc<dyn HttpTransport>)
-        .with_stream_context(plugin.stream_context().clone());
+        .with_stream_context(plugin.context().clone());
     plugin.register_vendor(Arc::new(claude)).unwrap();
-    kernel
-        .register_plugin(Arc::new(plugin), Payload::empty())
-        .await
-        .unwrap();
 
     let res: Value = kernel
         .call_service(
@@ -374,7 +374,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_asks_upstream_to_stream(
     assert_eq!(body["stream"], true);
     assert!(sent[0].url.ends_with("/v1/messages?beta=true"));
 
-    let puts = log.puts();
+    let puts = stream_puts(&log);
     assert!(!puts.is_empty());
     assert!(puts.len() <= 4);
     for (namespace, key, value) in &puts {

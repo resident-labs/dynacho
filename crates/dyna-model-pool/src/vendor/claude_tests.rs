@@ -62,7 +62,6 @@ fn sample_account() -> AccountRecord {
         label: "aria".to_owned(),
         identity: "aria@example.com".to_owned(),
         state: AccountState::Active,
-        registration_epoch: 1,
         grant: TokenGrant {
             access_token: SecretString::new("sk-ant-oat01-secret-access"),
             refresh_token: SecretString::new("sk-ant-ort01-secret-refresh"),

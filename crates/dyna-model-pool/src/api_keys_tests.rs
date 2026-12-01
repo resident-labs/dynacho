@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 
 use crate::accounts::{self, AccountsView};
 use crate::api_keys::Summary;
+use crate::test_support::TestHost;
 use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
 fn preset(id: &str, label: &str, requires_key: bool) -> ProviderPreset {
@@ -141,19 +142,13 @@ impl PluginInstance for FakeProviders {
 }
 
 async fn kernel(providers: Arc<FakeProviders>) -> Kernel {
-    let kernel = Kernel::new();
-    kernel
+    let host = TestHost::new().await;
+    host.kernel
         .register_plugin(providers, Payload::empty())
         .await
         .unwrap();
-    kernel
-        .register_plugin(
-            Arc::new(DynaModelPoolPlugin::in_memory().unwrap()),
-            Payload::empty(),
-        )
-        .await
-        .unwrap();
-    kernel
+    host.mount_pool(Arc::new(DynaModelPoolPlugin::new())).await;
+    host.kernel
 }
 
 async fn act(kernel: &Kernel, action_id: &str, payload: Value) -> UiActionRes {
