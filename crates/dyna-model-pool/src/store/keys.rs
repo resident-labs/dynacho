@@ -77,7 +77,10 @@ impl RawEntries {
 
     fn into_state(mut self) -> Loaded {
         let mut loaded = Loaded {
-            imported: self.imported,
+            state: StoreState {
+                imported: self.imported,
+                ..StoreState::default()
+            },
             ..Loaded::default()
         };
         let mut known = HashSet::new();
@@ -117,7 +120,6 @@ impl RawEntries {
 #[derive(Default)]
 pub(super) struct Loaded {
     pub(super) state: StoreState,
-    pub(super) imported: bool,
     pub(super) skipped: Vec<String>,
     pub(super) orphans: Vec<String>,
 }
