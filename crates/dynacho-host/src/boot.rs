@@ -14,6 +14,7 @@ use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
 use dyna_model_pool::vendor::claude::ClaudeAdapter;
 use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
 use dyna_ops_plugin::DynaOpsNativePlugin;
+use dyna_profiles_plugin::DynaProfilesNativePlugin;
 use dyna_prompt_diff_plugin::DynaPromptDiffNativePlugin;
 use dyna_responsibilities_plugin::DynaResponsibilitiesNativePlugin;
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
@@ -172,6 +173,13 @@ async fn mount_stage_2_core(
         kernel,
         Arc::new(DynaLinkNativePlugin::new()),
         json_payload(&plugins.link)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaProfilesNativePlugin::new()),
+        Payload::empty(),
         mounted,
     )
     .await?;

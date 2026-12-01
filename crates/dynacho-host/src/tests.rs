@@ -22,6 +22,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.model-pool",
     "dyna.responsibilities",
     "dyna.link",
+    "dyna.profiles",
     "dyna.sharedfs",
     "dyna.runtime-podman",
     "dyna.images",

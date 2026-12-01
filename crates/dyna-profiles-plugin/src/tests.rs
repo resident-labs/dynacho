@@ -1,0 +1,204 @@
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use nacho_contracts::services;
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
+use serde_json::{Value, json};
+
+use crate::api;
+use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
+use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE};
+
+mod calls;
+mod edits;
+mod tools_and_prompt;
+
+struct FakeHost {
+    kv: Mutex<BTreeMap<(String, String), Value>>,
+    sessions: Mutex<BTreeMap<String, Value>>,
+    calls: Mutex<Vec<(String, String, Value)>>,
+    provider_ready: bool,
+    op_state: &'static str,
+}
+
+impl FakeHost {
+    fn new() -> Self {
+        Self {
+            kv: Mutex::new(BTreeMap::new()),
+            sessions: Mutex::new(BTreeMap::new()),
+            calls: Mutex::new(Vec::new()),
+            provider_ready: true,
+            op_state: "done",
+        }
+    }
+
+    fn add_session(&self, id: &str, room_id: &str, profile: &str) {
+        self.sessions.lock().unwrap().insert(
+            id.to_owned(),
+            json!({ "id": id, "room_id": room_id, "profile": profile }),
+        );
+    }
+
+    fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, m, _)| s == service && m == method)
+            .map(|(_, _, input)| input.clone())
+            .collect()
+    }
+
+    fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            (services::STORAGE, _) => self.storage(method, input),
+            (ROOMS_SERVICE, "get_session") => self.get_session(&input),
+            (ROOMS_SERVICE, "get_session_room") => Ok(json!({
+                "room_id": self.get_session(&input).ok().and_then(|s| s.get("room_id").cloned())
+            })),
+            (services::MODEL_CATALOG, "lookup") => Ok(json!({
+                "capabilities": { "vision": true, "context_window": 200_000 }
+            })),
+            (services::PROVIDERS, "resolve_model") => Ok(self.resolve_model(&input)),
+            (POOL_SERVICE, "complete") => Ok(completion("from pool")),
+            (services::LLM, "complete") => Ok(completion("from llm")),
+            (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
+            (services::TOOLS, _) | (LINK_SERVICE, "allow") => Ok(Value::Null),
+            _ => Err(HostError::new(
+                "service_not_found",
+                format!("{service}.{method}"),
+            )),
+        }
+    }
+
+    fn storage(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let mut kv = self.kv.lock().unwrap();
+        match method {
+            "kv_get" => {
+                let req: KvGetReq = decode(input)?;
+                encode(&KvGetRes {
+                    value: kv.get(&(req.namespace, req.key)).cloned(),
+                })
+            }
+            "kv_put" => {
+                let req: KvPutReq = decode(input)?;
+                kv.insert((req.namespace, req.key), req.value);
+                Ok(Value::Null)
+            }
+            "kv_delete" => {
+                let req: KvDeleteReq = decode(input)?;
+                kv.remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
+            "kv_list" => {
+                let req: KvListReq = decode(input)?;
+                let entries = kv
+                    .iter()
+                    .filter(|((ns, key), _)| *ns == req.namespace && key.starts_with(&req.prefix))
+                    .map(|((_, key), value)| KvEntry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                encode(&KvListRes { entries })
+            }
+            other => Err(HostError::new("unknown_method", other)),
+        }
+    }
+
+    fn get_session(&self, input: &Value) -> Result<Value, HostError> {
+        let id = input["session_id"].as_str().unwrap_or_default();
+        self.sessions
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| HostError::new("session_not_found", id))
+    }
+
+    fn resolve_model(&self, input: &Value) -> Value {
+        json!({
+            "config": {
+                "provider": "anthropic",
+                "model": input["model"],
+                "base_url": "https://api.example.test/v1",
+                "api_key": "fake-key-for-tests",
+                "reasoning_effort": input["reasoning_effort"],
+            },
+            "provider_label": "Anthropic",
+            "supports_vision": false,
+            "context_window": 64_000,
+            "ready": self.provider_ready,
+        })
+    }
+
+    fn op_submit(&self) -> Value {
+        json!({
+            "operation": {
+                "id": "op_1",
+                "state": self.op_state,
+                "result": { "ok": true, "summary": "ok", "output": { "applied": true } }
+            }
+        })
+    }
+}
+
+fn completion(content: &str) -> Value {
+    json!({ "content": content, "tool_calls": [], "finish_reason": "stop" })
+}
+
+impl Host for FakeHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((service.to_owned(), method.to_owned(), input.clone()));
+        let result = self.handle(service, method, input);
+        Box::pin(async move { result })
+    }
+}
+
+fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
+    block_on(api::dispatch(host, method, input))
+}
+
+fn profile(name: &str, provider: &str, route: &str, model: &str) -> Value {
+    json!({
+        "name": name,
+        "provider": provider,
+        "route": route,
+        "model": model,
+        "thinking": "high",
+        "description": "for tests",
+        "ratings": { "taste": 8, "diagnostics": 7, "intelligence": 9, "cost": 3 },
+        "max_concurrent": 2
+    })
+}
+
+fn create(host: &FakeHost, value: Value) {
+    call(host, "create", json!({ "profile": value })).unwrap();
+}
+
+fn seed(host: &FakeHost) {
+    create(
+        host,
+        profile("opus", "anthropic", "accounts", "claude-opus-4-5"),
+    );
+    create(
+        host,
+        profile("router", "openrouter", "api_key", "some/model"),
+    );
+}
+
+#[test]
+fn the_plugin_names_its_service() {
+    assert_eq!(ID, "dyna.profiles");
+    assert_eq!(SERVICE, "service.dyna_profiles");
+}
