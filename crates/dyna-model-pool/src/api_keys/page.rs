@@ -1,13 +1,11 @@
 use nacho_contracts::providers::ProviderPreset;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, DropdownItem, DropdownPin, Justify, MenuDivider,
-    NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
-use crate::chat;
 use crate::manifest::{ID, SERVICE};
-use crate::nodes::{self, Action, Dropdown};
+use crate::nodes::{self, Action};
 use crate::providers::{self, ProvidersView};
 
 use super::{section_title, settings_group_style};
@@ -20,9 +18,6 @@ pub(super) fn providers_section(view: &ProvidersView) -> UiNode {
     if view.state.providers.is_empty() {
         children.push(empty_providers_card());
     } else {
-        if view.state.ready && !view.state.active_model.is_empty() {
-            children.push(default_model_card(view));
-        }
         let connected: Vec<&ProviderPreset> = view
             .state
             .providers
@@ -67,47 +62,6 @@ fn empty_providers_card() -> UiNode {
             UiTone::Muted,
         )],
     }
-}
-
-fn default_model_card(view: &ProvidersView) -> UiNode {
-    let label = providers::model_label(&view.state);
-    let icon = providers::active_provider_icon(&view.state);
-    let picker = Dropdown::new("settings-default-model-dd", label.as_str())
-        .icon(icon.as_deref().unwrap_or("sparkles"))
-        .variant(ButtonVariant::Secondary)
-        .items(chat::model_choice_items(view, "settings-default"))
-        .build();
-    let copy = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(2),
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![
-            nodes::bold("Default model", TextSize::Sm, UiTone::Default),
-            nodes::text(
-                "Used for new threads and subagents",
-                TextSize::Xs,
-                UiTone::Muted,
-            ),
-        ],
-    );
-    nodes::boxed(
-        settings_group_style(),
-        vec![nodes::boxed(
-            NodeStyle {
-                axis: Axis::Horizontal,
-                align: Some(Align::Center),
-                justify: Some(Justify::Between),
-                padding_x: Some(16),
-                padding_y: Some(14),
-                gap: Some(12),
-                ..NodeStyle::default()
-            },
-            vec![copy, picker],
-        )],
-    )
 }
 
 fn provider_group(
@@ -223,9 +177,6 @@ fn provider_row_header(
         TextSize::Sm,
         UiTone::Default,
     )];
-    if is_active {
-        title_row.push(nodes::badge("Active", UiTone::Success));
-    }
     let subtitle = provider_row_subtitle(view, provider, connected, is_active);
     let info = nodes::boxed(
         NodeStyle {
@@ -275,13 +226,6 @@ fn provider_row_subtitle(
         };
     }
     let mut parts = Vec::new();
-    if is_active && !view.state.active_model.is_empty() {
-        parts.push(
-            providers::split_model_display(&view.state.active_model)
-                .0
-                .to_owned(),
-        );
-    }
     parts.push(format!("{} models", provider.models.len()));
     if let Some(masked) = provider.masked_key.as_deref() {
         parts.push(masked.to_owned());
@@ -303,7 +247,7 @@ pub(super) fn expanded_panel_style() -> NodeStyle {
 }
 
 fn connected_panel(view: &ProvidersView, provider: &ProviderPreset, is_active: bool) -> UiNode {
-    let mut children = vec![model_field(view, provider)];
+    let mut children = Vec::new();
     if provider.requires_key {
         children.push(update_key_field(provider));
     }
@@ -478,18 +422,6 @@ fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
 
 fn connected_footer(provider: &ProviderPreset, is_active: bool) -> UiNode {
     let mut left = Vec::new();
-    if !is_active
-        && let Some(first_model) = provider.models.first()
-    {
-        left.push(
-            Action::new("provider-set-default", SERVICE, "set_model")
-                .icon("check")
-                .label("Set as default")
-                .variant(ButtonVariant::Primary)
-                .payload(json!({ "provider_id": &provider.id, "model": first_model }))
-                .build(),
-        );
-    }
     left.push(
         Action::new("provider-test", SERVICE, "test_provider")
             .icon("zap")
@@ -520,83 +452,5 @@ fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
         },
         vec![nodes::justify_row(8, Justify::Between, top), control],
     )
-}
-
-fn model_field(view: &ProvidersView, provider: &ProviderPreset) -> UiNode {
-    let active_model = if view.state.active_provider_id == provider.id {
-        view.state.active_model.as_str()
-    } else {
-        ""
-    };
-    let current = if active_model.is_empty() {
-        provider
-            .models
-            .first()
-            .map_or("Select a model", String::as_str)
-    } else {
-        active_model
-    };
-    let items = provider
-        .models
-        .iter()
-        .map(|model| model_item(view, provider, model, active_model))
-        .collect();
-    let picker = Dropdown::new("settings-model-dd", current)
-        .variant(ButtonVariant::Secondary)
-        .items(items)
-        .side_panel(crate::chat::reasoning_side_panel(view))
-        .build();
-    let refresh = Action::new("provider-refresh-models", SERVICE, "refresh_models")
-        .icon("refresh-cw")
-        .label(&format!("Refresh ({})", provider.models.len()))
-        .variant(ButtonVariant::Ghost)
-        .payload(json!({ "provider_id": &provider.id }))
-        .build();
-    let top = nodes::justify_row(
-        8,
-        Justify::Between,
-        vec![nodes::bold("Model", TextSize::Xs, UiTone::Default), refresh],
-    );
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        vec![top, picker],
-    )
-}
-
-fn model_item(
-    view: &ProvidersView,
-    provider: &ProviderPreset,
-    model: &str,
-    active_model: &str,
-) -> DropdownItem {
-    let (label, vendor) = providers::split_model_display(model);
-    let pinned = providers::is_pinned(&view.pinned, &provider.id, model);
-    let payload = json!({ "provider_id": &provider.id, "model": model });
-    DropdownItem {
-        id: format!("settings-model-{}-{model}", provider.id),
-        label: label.to_owned(),
-        subtitle: None,
-        icon: provider.icon.clone(),
-        badge: vendor.map(str::to_owned),
-        group: Some(provider.label.clone()),
-        group_icon: provider.icon.clone(),
-        divider: MenuDivider::None,
-        active: model == active_model,
-        disabled: false,
-        tone: UiTone::Default,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: "set_model".to_owned(),
-        payload: payload.clone(),
-        pin: Some(DropdownPin {
-            pinned,
-            action_id: "toggle_pin_model".to_owned(),
-            payload,
-        }),
-    }
 }
 

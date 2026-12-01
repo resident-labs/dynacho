@@ -22,11 +22,8 @@ async fn provider_action<H: Host>(
         "set_provider" => set_provider(host, &request.payload).await,
         "save_provider" => save_provider(host, &request.payload).await,
         "test_provider" => test_provider(host, &request.payload).await,
-        "refresh_models" => refresh_models(host, &request.payload).await,
         "clear_provider_key" => clear_provider_key(host, &request.payload).await,
-        "set_reasoning" => set_reasoning(host, &request.payload).await,
-        "toggle_pin_model" => toggle_pin_model(host, &request.payload).await,
-        _ => set_model(host, &request.payload).await,
+        _ => Ok(failed(format!("unsupported action {}", request.action_id))),
     }
 }
 
@@ -45,57 +42,6 @@ async fn set_provider<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes,
     })
     .await?;
     Ok(done(json!({ "provider_id": expanded })))
-}
-
-async fn toggle_pin_model<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let Some(model) = state::payload_string(payload, "model") else {
-        return Ok(failed("missing model".to_owned()));
-    };
-    let pinned = state::toggle_pinned_model(host, &provider_id, &model).await?;
-    state::emit_updated(host).await?;
-    Ok(done(json!({
-        "provider_id": provider_id,
-        "model": model,
-        "pinned": pinned
-    })))
-}
-
-async fn refresh_models<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    match host
-        .call(
-            services::PROVIDERS,
-            "refresh_models",
-            json!({ "provider_id": provider_id }),
-        )
-        .await
-    {
-        Ok(value) => {
-            let (label, count) = serde_json::from_value::<
-                nacho_contracts::providers::ProviderStateRes,
-            >(value)
-            .ok()
-            .and_then(|state| {
-                state
-                    .providers
-                    .into_iter()
-                    .find(|p| p.id == provider_id)
-                    .map(|p| (p.label, p.models.len()))
-            })
-            .unwrap_or_else(|| (provider_id.clone(), 0));
-            update(host, |studio| {
-                studio.status_banner = Some(format!("Synced {count} models for {label}."));
-            })
-            .await?;
-            Ok(done(json!({ "provider_id": provider_id, "count": count })))
-        }
-        Err(error) => Ok(failure(error)),
-    }
 }
 
 fn provider_id_from_payload(payload: &Value) -> Option<String> {
@@ -248,31 +194,6 @@ async fn clear_provider_key<H: Host>(host: &H, payload: &Value) -> Result<UiActi
         return Ok(done(json!({ "cleared": provider_id })));
     }
     Ok(failed("Could not disconnect provider.".to_owned()))
-}
-
-async fn set_model<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let Some(model) = state::payload_string(payload, "model") else {
-        return Ok(failed("missing model".to_owned()));
-    };
-    let request = SelectModelReq {
-        provider_id: provider_id.clone(),
-        model: model.clone(),
-        reasoning_effort: None,
-    };
-    call_json::<_, _, Value>(host, services::PROVIDERS, "select_model", &request).await?;
-    update(host, |studio| studio.selected_provider_id = provider_id).await?;
-    Ok(done(json!({ "model": model })))
-}
-
-async fn set_reasoning<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let request: SetReasoningReq = serde_json::from_value(payload.clone())
-        .map_err(|error| HostError::new("decode", error.to_string()))?;
-    call_json::<_, _, Value>(host, services::PROVIDERS, "set_reasoning", &request).await?;
-    state::emit_updated(host).await?;
-    Ok(done(json!({ "reasoning_effort": request.reasoning_effort })))
 }
 
 pub(super) fn field(payload: &Value, key: &str) -> Option<String> {
