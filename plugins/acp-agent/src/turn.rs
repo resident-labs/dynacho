@@ -12,13 +12,14 @@ use dyna_accounts_contracts::{
 use nacho_contracts::agent::{
     ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, SystemPromptPayload, TurnRes,
 };
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::acp::AcpClient;
+use crate::acp::{AcpClient, PromptInput};
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, call_json, decode, encode, random_hex};
 use crate::installer::UiNotifier;
@@ -149,7 +150,7 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
         host,
         &vendor,
         &ctx,
-        (&req.session_id, &ctx.effective_prompt, turn_id),
+        (&req.session_id, &ctx.effective_prompt, &req.images, turn_id),
     )
     .await
 }
@@ -187,7 +188,7 @@ pub(crate) async fn steer<H: Host + ?Sized>(
     }
     match managed
         .client
-        .session_steer(&managed.acp_session_id, &req.content)
+        .session_steer(&managed.acp_session_id, &req.content, &req.images)
         .await
     {
         Ok(_) => Ok(SteerRes { queued: 1 }),
@@ -475,17 +476,22 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     ctx: &TurnContext,
-    turn: (&str, &str, u64),
+    turn: (&str, &str, &[ImageAttachment], u64),
 ) -> Result<TurnRes, HostError> {
-    let (session_id, prompt, turn_id) = turn;
+    let (session_id, prompt, images, turn_id) = turn;
     let _guard = ctx.managed.enter_prompt();
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let prompt_fut = ctx
-            .managed
-            .client
-            .session_prompt(&ctx.managed.acp_session_id, prompt, None, tx);
+        let prompt_fut = ctx.managed.client.session_prompt(
+            &ctx.managed.acp_session_id,
+            PromptInput {
+                text: prompt,
+                images,
+            },
+            None,
+            tx,
+        );
         let mut projection = TurnProjection::default();
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
         match res {
