@@ -350,7 +350,7 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     caller: Principal,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
-    let req = crate::profile::with_start_profile(host, &caller, req).await?;
+    crate::profile::check_start_profile(host, &req).await?;
     let ctx = StartCaller { principal: caller, pre_approved: false };
     start_session_inner(state, host, ctx, req).await
 }

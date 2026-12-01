@@ -105,7 +105,7 @@ async fn a_new_session_record_does_not_redeliver_old_posts() {
             &state,
             &host,
             "owner_start_session",
-            json!({"room_id": room_id, "name": "late", "parent": &created.root_session.id, "brief": "go"}),
+            json!({"room_id": room_id, "name": "late", "parent": &created.root_session.id, "profile": "test", "brief": "go"}),
         )
         .await
         .unwrap(),

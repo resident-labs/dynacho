@@ -1,7 +1,4 @@
-use nacho_contracts::llm::ModelConfig;
-
 use super::*;
-use crate::migrate::{self, Plan, plan};
 use crate::profile::SET_PROFILE_KIND;
 
 fn completed(session_id: &str) -> TurnRes {
@@ -72,27 +69,25 @@ async fn a_turn_runs_on_the_sessions_own_profile() {
     run_one_turn(&state, &host, &created.room.id, &created.root_session.id).await;
     let resolved = host.profiles_calls_to("resolve");
     assert_eq!(resolved[0]["name"], "opus");
-    assert!(host.profiles_calls_to("get_room_default").is_empty());
     let reqs = host.turn_reqs.lock().unwrap();
     assert_eq!(reqs[0].model_config.provider, "mock");
 }
 
 #[tokio::test]
-async fn a_session_without_a_profile_runs_on_its_rooms_default() {
+async fn a_turn_for_a_session_with_an_empty_profile_errors_without_a_model_call() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    run_one_turn(&state, &host, &created.room.id, &created.root_session.id).await;
-    assert_eq!(host.profiles_calls_to("resolve")[0]["name"], "test");
-}
-
-#[tokio::test]
-async fn a_session_with_no_profile_to_run_on_fails_its_turn_without_a_model_call() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    *host.no_room_default.lock().unwrap() = true;
-    let created = setup_room(&state, &host).await;
+    let created = room_with_root_profile(&state, &host, "opus").await;
     let room_id = &created.room.id;
+    let mut tree = store::get_tree(&host, room_id).await.unwrap().unwrap();
+    tree.sessions
+        .get_mut(&created.root_session.id)
+        .unwrap()
+        .profile
+        .clear();
+    store::put_kv(&host, store::NS_TREE, &store::room_key(room_id), &tree)
+        .await
+        .unwrap();
     let _ = owner_call(
         &state,
         &host,
@@ -101,21 +96,37 @@ async fn a_session_with_no_profile_to_run_on_fails_its_turn_without_a_model_call
     )
     .await
     .unwrap();
-    wake::wake_session(&state, &host, room_id, &created.root_session.id)
+    let err = wake::wake_session(&state, &host, room_id, &created.root_session.id)
         .await
-        .unwrap();
+        .unwrap_err();
+    assert_eq!(err.code, "no_profile");
+    assert!(
+        err.message.contains(
+            "has no profile; pick one in its About panel, or with the session tool's set_profile"
+        ),
+        "{}",
+        err.message
+    );
     assert!(host.turn_reqs.lock().unwrap().is_empty());
     assert!(host.profiles_calls_to("resolve").is_empty());
 }
 
 #[tokio::test]
-async fn a_session_started_without_a_profile_takes_its_callers_or_the_rooms_default() {
+async fn a_session_started_without_a_profile_is_refused_for_the_owner_and_for_a_session() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = room_with_root_profile(&state, &host, "opus").await;
     let room_id = &created.room.id;
-    let by_owner = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    assert_eq!(by_owner.session.profile, "test");
+    let req = json!({"room_id": room_id, "name": "lead", "parent": &created.root_session.id});
+    let by_owner = owner_call(&state, &host, "owner_start_session", req.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(by_owner.code, "invalid_args");
+    assert_eq!(by_owner.message, "name and profile are required");
+    let by_link = link_call(&state, &host, "start_session", req)
+        .await
+        .unwrap_err();
+    assert_eq!(by_link.code, "invalid_args");
     let res = tool_call(
         &state,
         &host,
@@ -124,22 +135,30 @@ async fn a_session_started_without_a_profile_takes_its_callers_or_the_rooms_defa
         json!({"action": "start", "name": "worker"}),
     )
     .await;
-    assert!(res.ok, "{}", res.output);
-    let started: StartSessionRes = serde_json::from_str(&res.output).unwrap();
-    assert_eq!(started.session.profile, "opus");
-    let typo = tool_call(
-        &state,
-        &host,
-        &created.root_session.id,
-        "session",
-        json!({"action": "start", "name": "other", "profile": "missing"}),
-    )
-    .await;
-    assert!(
-        typo.summary.contains("profile_not_found"),
-        "{}",
-        typo.summary
-    );
+    assert!(!res.ok);
+    assert!(res.summary.contains("invalid_args"), "{}", res.summary);
+    assert!(res.output.contains("name and profile are required"));
+    assert!(host.profiles_calls_to("get").is_empty());
+    let tree = store::get_tree(&host, room_id).await.unwrap().unwrap();
+    assert_eq!(tree.sessions.len(), 1);
+}
+
+#[tokio::test]
+async fn create_room_refuses_an_empty_root_profile() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    for req in [
+        json!({"name": "dyna"}),
+        json!({"name": "dyna", "root_profile": "  "}),
+    ] {
+        let err = owner_call(&state, &host, "create_room", req)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_args");
+        assert_eq!(err.message, "room name and root profile are required");
+    }
+    assert!(host.profiles_calls_to("get").is_empty());
+    assert!(crate::store::get_room_ids(&host).await.unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -296,123 +315,6 @@ async fn an_approved_profile_change_is_applied() {
     assert_eq!(
         session_profile(&state, &host, &lead.session.id).await,
         "haiku"
-    );
-}
-
-fn model_config(provider: &str, model: &str, base_url: Option<&str>) -> ModelConfig {
-    ModelConfig {
-        provider: provider.to_owned(),
-        model: model.to_owned(),
-        base_url: base_url.map(str::to_owned),
-        api_key: None,
-        max_tokens: None,
-        reasoning_effort: None,
-    }
-}
-
-#[test]
-fn the_migration_rule_prefers_accounts_then_a_stock_preset() {
-    let presets = vec!["anthropic".to_owned(), "openrouter".to_owned()];
-    let proxy = Some("http://127.0.0.1:7791/v1");
-    assert_eq!(
-        plan(
-            &model_config("anthropic", "claude-haiku-4-5", proxy),
-            &presets
-        ),
-        Plan::Accounts("anthropic")
-    );
-    assert_eq!(
-        plan(&model_config("openai-compatible", "gpt-5", proxy), &presets),
-        Plan::Accounts("openai")
-    );
-    assert_eq!(
-        plan(&model_config("openrouter", "some/model", None), &presets),
-        Plan::ApiKey("openrouter".to_owned())
-    );
-    assert!(matches!(
-        plan(&model_config("openrouter", "some/model", proxy), &presets),
-        Plan::Skip(_)
-    ));
-    assert!(matches!(
-        plan(&model_config("mock", "default", None), &presets),
-        Plan::Skip(_)
-    ));
-}
-
-#[tokio::test]
-async fn the_migration_runs_once_sets_the_host_default_and_leaves_sessions_on_it() {
-    let config = RoomsConfig {
-        model_config: Some(model_config(
-            "anthropic",
-            "claude-haiku-4-5",
-            Some("http://127.0.0.1:7791/v1"),
-        )),
-        ..RoomsConfig::default()
-    };
-    let state = RoomsState::new(config);
-    let host = FakeHost::default();
-    *host.no_host_default.lock().unwrap() = true;
-    let created = room_with_root_profile(&state, &host, "dyna-haiku").await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    migrate::run(&state, &host).await;
-    let created_profiles = host.profiles_calls_to("create");
-    assert_eq!(created_profiles.len(), 1);
-    let profile = &created_profiles[0]["profile"];
-    assert_eq!(profile["name"], migrate::MIGRATED_PROFILE);
-    assert_eq!(profile["route"], "accounts");
-    assert_eq!(profile["provider"], "anthropic");
-    assert_eq!(profile["model"], "claude-haiku-4-5");
-    assert!(profile.get("base_url").is_none());
-    let host_defaults = host.profiles_calls_to("set_host_default");
-    assert_eq!(
-        host_defaults,
-        vec![json!({"profile": migrate::MIGRATED_PROFILE})]
-    );
-    assert!(host.profiles_calls_to("set_room_default").is_empty());
-    for id in [&created.root_session.id, &lead.session.id] {
-        assert_eq!(session_profile(&state, &host, id).await, "");
-    }
-    migrate::run(&state, &host).await;
-    assert_eq!(host.profiles_calls_to("create").len(), 1);
-}
-
-#[tokio::test]
-async fn the_migration_keeps_a_host_default_already_set() {
-    let config = RoomsConfig {
-        model_config: Some(model_config("anthropic", "claude-haiku-4-5", None)),
-        ..RoomsConfig::default()
-    };
-    let state = RoomsState::new(config);
-    let host = FakeHost::default();
-    setup_room(&state, &host).await;
-    migrate::run(&state, &host).await;
-    assert_eq!(host.profiles_calls_to("create").len(), 1);
-    assert!(!host.profiles_calls_to("get_host_default").is_empty());
-    assert!(host.profiles_calls_to("set_host_default").is_empty());
-}
-
-#[tokio::test]
-async fn a_host_migrated_before_host_defaults_gets_default_as_its_host_default() {
-    let config = RoomsConfig {
-        model_config: Some(model_config("anthropic", "claude-haiku-4-5", None)),
-        ..RoomsConfig::default()
-    };
-    let state = RoomsState::new(config);
-    let host = FakeHost::default();
-    *host.no_host_default.lock().unwrap() = true;
-    crate::store::put_kv(&host, crate::store::NS_META, migrate::MIGRATED_KEY, &true)
-        .await
-        .unwrap();
-    migrate::run(&state, &host).await;
-    assert!(host.profiles_calls_to("create").is_empty());
-    assert_eq!(
-        host.profiles_calls_to("get"),
-        vec![json!({"name": migrate::MIGRATED_PROFILE})]
-    );
-    assert_eq!(
-        host.profiles_calls_to("set_host_default"),
-        vec![json!({"profile": migrate::MIGRATED_PROFILE})]
     );
 }
 

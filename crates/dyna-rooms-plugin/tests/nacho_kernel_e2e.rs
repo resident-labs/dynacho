@@ -197,9 +197,8 @@ async fn mount_rooms_kernel(
 ) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>), KernelError> {
     let kernel = mount_base_kernel(llm, codemode).await?;
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
-    let cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
     let _ = kernel
-        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
+        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, Payload::empty())
         .await?;
     Ok((kernel, rooms))
 }
@@ -213,7 +212,7 @@ async fn mount_rooms_with_link_kernel(
     let link = Arc::new(DynaLinkNativePlugin::new());
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
     let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
-    let rooms_cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
+    let rooms_cfg = Payload::empty();
     if link_first {
         let _ = kernel
             .register_plugin(link.clone() as Arc<dyn PluginInstance>, link_cfg)
@@ -289,9 +288,8 @@ async fn mount_rooms_with_resp_kernel(
         .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
         .await?;
     let rooms = Arc::new(DynaRoomsNativePlugin::new());
-    let cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
     let _ = kernel
-        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, cfg)
+        .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, Payload::empty())
         .await?;
     Ok((kernel, rooms))
 }
@@ -376,7 +374,7 @@ async fn start_session_id(
         kernel,
         SERVICE_ROOMS,
         "owner_start_session",
-        json!({"room_id": room_id, "name": name, "parent": parent, "brief": brief}),
+        json!({"room_id": room_id, "name": name, "parent": parent, "profile": "mock", "brief": brief}),
     )
     .await?;
     res["session"]["id"]
@@ -1373,7 +1371,7 @@ async fn create_approval_room_ids(kernel: &Kernel) -> Result<(String, String), K
         kernel,
         SERVICE_ROOMS,
         "create_room",
-        json!({"name": "dyna-approval", "approval_required": true}),
+        json!({"name": "dyna-approval", "root_profile": "mock", "approval_required": true}),
     )
     .await?;
     let room_id = created["room"]["id"]
@@ -2070,7 +2068,7 @@ async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
     let run = wf
         .call_rooms(
             "start_session",
-            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "handler_service": SERVICE_WORKFLOWS, "handler_owner": "dyna.workflows", "parent_only_messaging": true}),
+            json!({"room_id": &room_id, "name": "wf-1", "parent": &root_id, "profile": "mock", "handler_service": SERVICE_WORKFLOWS, "handler_owner": "dyna.workflows", "parent_only_messaging": true}),
         )
         .await
         .unwrap();
@@ -2092,7 +2090,7 @@ async fn e2e_workflow_hooks_handler_service_step_budget_and_events() {
     let worker = wf
         .call_rooms(
             "start_session",
-            json!({"room_id": &room_id, "name": "w1", "parent": run["session"]["id"], "brief": "run steps", "step_budget": 1, "isolated_context": true}),
+            json!({"room_id": &room_id, "name": "w1", "parent": run["session"]["id"], "profile": "mock", "brief": "run steps", "step_budget": 1, "isolated_context": true}),
         )
         .await
         .unwrap();
@@ -2171,8 +2169,7 @@ async fn mount_restartable_rooms_kernel(
         let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
         let _ = kernel.register_plugin(Arc::new(DynaLinkNativePlugin::new()), link_cfg).await?;
     }
-    let rooms_cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
-    let _ = kernel.register_plugin(Arc::new(DynaRoomsNativePlugin::new()), rooms_cfg).await?;
+    let _ = kernel.register_plugin(Arc::new(DynaRoomsNativePlugin::new()), Payload::empty()).await?;
     Ok(kernel)
 }
 

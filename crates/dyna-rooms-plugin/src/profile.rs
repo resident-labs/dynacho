@@ -23,12 +23,6 @@ pub(crate) struct TurnModel {
     pub context_window: Option<u32>,
 }
 
-#[derive(Debug, Deserialize)]
-struct RoomDefaultRes {
-    #[serde(default)]
-    profile: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SetProfileReq {
     pub room_id: String,
@@ -54,70 +48,46 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     tree.sessions.get(session_id).cloned().ok_or_else(missing)
 }
 
-async fn room_default<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-) -> Result<Option<String>, HostError> {
-    let res: RoomDefaultRes = call_json(
-        host,
-        PROFILES_SERVICE,
-        "get_room_default",
-        &json!({ "room_id": room_id }),
-    )
-    .await?;
-    Ok(res.profile.filter(|name| !name.trim().is_empty()))
-}
-
 pub(crate) async fn turn_model<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<TurnModel, HostError> {
     let record = get_session(host, session_id).await?;
-    let own = record.profile.trim();
-    let name = if own.is_empty() {
-        room_default(host, &record.room_id).await?
-    } else {
-        Some(own.to_owned())
-    };
-    let name = name.ok_or_else(|| {
-        HostError::new(
-            "no_profile",
-            format!(
-                "session {session_id} has no profile and its room has no default; pick one in the session's About panel, or set the room's default in Settings > Profiles"
-            ),
-        )
-    })?;
+    let name = record.profile.trim();
+    if name.is_empty() {
+        return Err(no_profile(session_id));
+    }
     call_json(host, PROFILES_SERVICE, "resolve", &json!({ "name": name })).await
 }
 
-pub(crate) async fn with_start_profile<H: Host + ?Sized>(
+fn no_profile(session_id: &str) -> HostError {
+    HostError::new(
+        "no_profile",
+        format!(
+            "session {session_id} has no profile; pick one in its About panel, or with the session tool's set_profile"
+        ),
+    )
+}
+
+pub(crate) async fn check_start_profile<H: Host + ?Sized>(
     host: &H,
-    caller: &Principal,
-    mut req: StartSessionReq,
-) -> Result<StartSessionReq, HostError> {
-    if req.profile.trim().is_empty() {
-        let inherited = match caller {
-            Principal::Session { session } => store::get_tree(host, &req.room_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|tree| tree.sessions.get(session).map(|s| s.profile.clone())),
-            _ => room_default(host, &req.room_id).await.ok().flatten(),
-        };
-        req.profile = inherited.unwrap_or_default();
+    req: &StartSessionReq,
+) -> Result<(), HostError> {
+    let name = req.profile.trim();
+    if name.is_empty() {
+        return Err(HostError::new(
+            "invalid_args",
+            "name and profile are required",
+        ));
     }
-    require_known(host, &req.profile).await?;
-    Ok(req)
+    require_known(host, name).await
 }
 
 pub(crate) async fn require_known<H: Host + ?Sized>(
     host: &H,
     profile: &str,
 ) -> Result<(), HostError> {
-    if !profile.trim().is_empty() {
-        call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile }))
-            .await?;
-    }
+    call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
     Ok(())
 }
 

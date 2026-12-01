@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{FakeHost, call, create, edit, profile, seed};
+use super::{FakeHost, call, edit, seed};
 
 #[test]
 fn a_created_profile_is_listed_and_read_back() {
@@ -83,45 +83,31 @@ fn remove_reports_whether_the_profile_existed() {
 }
 
 #[test]
-fn a_room_default_must_name_an_existing_profile_and_can_be_cleared() {
+fn remove_is_refused_while_an_open_session_uses_the_profile_and_allowed_once_it_is_closed() {
     let host = FakeHost::new();
-    let err = edit(
-        &host,
-        json!({ "action": "set_room_default", "profile": "opus" }),
-    )
-    .unwrap_err();
-    assert_eq!(err.code, "profile_not_found");
-    create(
-        &host,
-        profile("opus", "anthropic", "accounts", "claude-opus-4-5"),
+    seed(&host);
+    host.add_session("ses_lead", "room_1", "opus");
+    host.add_session("ses_old", "room_2", "router");
+    host.set_session_state("ses_old", "closed");
+    let refused = edit(&host, json!({ "action": "remove", "name": "opus" })).unwrap_err();
+    assert_eq!(refused.code, "profile_in_use");
+    assert!(
+        refused
+            .message
+            .contains("open session dyna/ses_lead; move them with the session tool's set_profile, or close them, first"),
+        "{}",
+        refused.message
     );
-    edit(
-        &host,
-        json!({ "action": "set_room_default", "profile": "opus" }),
-    )
-    .unwrap();
-    let got = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
-    assert_eq!(got["profile"], "opus");
-    edit(&host, json!({ "action": "set_room_default" })).unwrap();
-    let cleared = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
-    assert!(cleared["profile"].is_null());
-}
-
-#[test]
-fn the_migration_creates_a_profile_and_room_default_directly() {
-    let host = FakeHost::new();
-    call(
-        &host,
-        "create",
-        json!({ "profile": profile("default", "anthropic", "accounts", "claude-haiku-4-5") }),
-    )
-    .unwrap();
-    call(
-        &host,
-        "set_room_default",
-        json!({ "room_id": "room_9", "profile": "default" }),
-    )
-    .unwrap();
-    let got = call(&host, "get_room_default", json!({ "room_id": "room_9" })).unwrap();
-    assert_eq!(got["profile"], "default");
+    assert_eq!(
+        host.calls_to(crate::manifest::ROOMS_SERVICE, "list_sessions")
+            .len(),
+        2
+    );
+    let kept = call(&host, "get", json!({ "name": "opus" })).unwrap();
+    assert_eq!(kept["profile"]["name"], "opus");
+    host.set_session_state("ses_lead", "closed");
+    let removed = edit(&host, json!({ "action": "remove", "name": "opus" })).unwrap();
+    assert_eq!(removed["removed"], true);
+    let closed_only = edit(&host, json!({ "action": "remove", "name": "router" })).unwrap();
+    assert_eq!(closed_only["removed"], true);
 }

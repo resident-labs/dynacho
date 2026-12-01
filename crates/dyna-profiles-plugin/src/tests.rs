@@ -13,7 +13,6 @@ use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE
 
 mod calls;
 mod edits;
-mod host_default;
 mod settings;
 mod settings_actions;
 mod tools_and_prompt;
@@ -40,8 +39,26 @@ impl FakeHost {
     fn add_session(&self, id: &str, room_id: &str, profile: &str) {
         self.sessions.lock().unwrap().insert(
             id.to_owned(),
-            json!({ "id": id, "room_id": room_id, "profile": profile }),
+            json!({ "id": id, "room_id": room_id, "profile": profile, "state": "open" }),
         );
+    }
+
+    fn set_session_state(&self, id: &str, state: &str) {
+        self.sessions
+            .lock()
+            .unwrap()
+            .get_mut(id)
+            .expect("a seeded session")["state"] = json!(state);
+    }
+
+    fn sessions_in(&self, room_id: &str) -> Vec<Value> {
+        self.sessions
+            .lock()
+            .unwrap()
+            .values()
+            .filter(|s| s["room_id"] == room_id)
+            .map(|s| json!({ "session": s, "depth": 1, "busy": false }))
+            .collect()
     }
 
     fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
@@ -58,6 +75,10 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, _) => self.storage(method, input),
             (ROOMS_SERVICE, "get_session") => self.get_session(&input),
+            (ROOMS_SERVICE, "list_sessions") => Ok(json!({
+                "room_id": input["room_id"],
+                "sessions": self.sessions_in(input["room_id"].as_str().unwrap_or_default()),
+            })),
             (ROOMS_SERVICE, "get_session_room") => Ok(json!({
                 "room_id": self.get_session(&input).ok().and_then(|s| s.get("room_id").cloned())
             })),

@@ -12,11 +12,11 @@ async fn creation_with_the_tree_missing_is_not_a_room() {
     let host = FakeHost::default();
     *host.fail_put.lock().unwrap() = Some(store::NS_TREE.to_owned());
 
-    let failed = owner_call(&state, &host, "create_room", json!({"id": "room_x", "name": "x"})).await;
+    let failed = owner_call(&state, &host, "create_room", json!({"id": "room_x", "name": "x", "root_profile": "test"})).await;
 
     assert!(failed.is_err());
     assert!(listed_rooms(&state, &host).await.is_empty());
-    let retried = owner_call(&state, &host, "create_room", json!({"id": "room_x", "name": "x"})).await;
+    let retried = owner_call(&state, &host, "create_room", json!({"id": "room_x", "name": "x", "root_profile": "test"})).await;
     assert!(retried.is_ok());
     assert_eq!(listed_rooms(&state, &host).await, vec!["room_x".to_owned()]);
 }
@@ -81,7 +81,7 @@ async fn a_start_that_failed_after_its_brief_leaves_no_session_and_the_next_star
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    let start = json!({"room_id": room_id, "name": "late", "parent": &created.root_session.id, "brief": "go"});
+    let start = json!({"room_id": room_id, "name": "late", "parent": &created.root_session.id, "profile": "test", "brief": "go"});
     *host.fail_put.lock().unwrap() = Some(store::NS_TREE.to_owned());
 
     let failed = owner_call(&state, &host, "owner_start_session", start.clone()).await;

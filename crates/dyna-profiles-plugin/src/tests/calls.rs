@@ -1,7 +1,7 @@
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, create, edit, profile, seed};
+use super::{FakeHost, call, create, profile, seed};
 use crate::manifest::{POOL_SERVICE, SERVICE};
 
 fn complete_req(session: Option<&str>) -> Value {
@@ -83,20 +83,6 @@ fn an_api_key_profile_runs_on_the_host_llm_with_the_key_added_there() {
 }
 
 #[test]
-fn a_session_without_a_profile_runs_on_its_rooms_default() {
-    let host = FakeHost::new();
-    seed(&host);
-    host.add_session("ses_1", "room_1", "");
-    edit(
-        &host,
-        json!({ "action": "set_room_default", "profile": "router" }),
-    )
-    .unwrap();
-    let res = call(&host, "complete", complete_req(Some("ses_1"))).unwrap();
-    assert_eq!(res["content"], "from llm");
-}
-
-#[test]
 fn a_call_with_no_profile_to_run_on_fails_with_where_to_pick_one() {
     let host = FakeHost::new();
     seed(&host);
@@ -104,7 +90,16 @@ fn a_call_with_no_profile_to_run_on_fails_with_where_to_pick_one() {
     host.add_session("ses_gone", "room_1", "deleted");
     let none = call(&host, "complete", complete_req(Some("ses_none"))).unwrap_err();
     assert_eq!(none.code, "no_profile");
-    assert!(none.message.contains("About panel"));
+    assert!(
+        none.message
+            .contains("session ses_none has no profile; pick one in its About panel, or with the session tool's set_profile"),
+        "{}",
+        none.message
+    );
+    assert!(
+        host.calls_to(crate::manifest::ROOMS_SERVICE, "list_rooms")
+            .is_empty()
+    );
     let gone = call(&host, "complete", complete_req(Some("ses_gone"))).unwrap_err();
     assert_eq!(gone.code, "profile_not_found");
     let anonymous = call(&host, "complete", complete_req(None)).unwrap_err();
