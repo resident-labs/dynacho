@@ -193,8 +193,8 @@ async fn every_profile_change_by_a_session_is_a_session_set_profile_request() {
     .await;
     assert!(!res.ok);
     assert!(res.summary.contains("approval_pending"));
-    let ops = submitted.lock().unwrap();
-    assert_eq!(ops[0]["kind"], SET_PROFILE_KIND);
+    let first_kind = submitted.lock().unwrap()[0]["kind"].clone();
+    assert_eq!(first_kind, SET_PROFILE_KIND);
     assert_eq!(
         session_profile(&state, &host, &lead.session.id).await,
         "test"
@@ -208,7 +208,6 @@ async fn every_profile_change_by_a_session_is_a_session_set_profile_request() {
     )
     .await;
     assert!(denied.summary.contains("forbidden"));
-    drop(ops);
     let own = tool_call(
         &state,
         &host,
@@ -218,7 +217,7 @@ async fn every_profile_change_by_a_session_is_a_session_set_profile_request() {
     )
     .await;
     assert!(own.summary.contains("approval_pending"));
-    let ops = submitted.lock().unwrap();
+    let ops = submitted.lock().unwrap().clone();
     assert_eq!(ops.len(), 2);
     assert_eq!(ops[1]["actor"]["session"], json!(lead.session.id));
 }
