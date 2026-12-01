@@ -14,13 +14,14 @@ pub(crate) const WAIT_SOCKET_SCRIPT: &str =
     "for _ in {1..50}; do [ -S \"$1\" ] && exit 0; sleep 0.1; done; exit 1";
 
 pub(crate) struct ForwardSpec<'a> {
+    pub instance_id: &'a str,
     pub host_id: &'a str,
     pub ssh_target: &'a str,
     pub local_socket: &'a str,
     pub remote_socket: &'a str,
 }
 
-pub(crate) fn unit_name(host_id: &str) -> String {
+pub(crate) fn unit_name(instance_id: &str, host_id: &str) -> String {
     let sanitized: String = host_id
         .chars()
         .map(|ch| {
@@ -31,11 +32,11 @@ pub(crate) fn unit_name(host_id: &str) -> String {
             }
         })
         .collect();
-    format!("{FORWARD_UNIT_PREFIX}{sanitized}.service")
+    format!("{FORWARD_UNIT_PREFIX}{instance_id}-{sanitized}.service")
 }
 
 pub(crate) fn restart_command(spec: &ForwardSpec<'_>) -> String {
-    let unit = unit_name(spec.host_id);
+    let unit = unit_name(spec.instance_id, spec.host_id);
     let forward_arg = format!("{}:{}", spec.remote_socket, spec.local_socket);
     format!(
         "systemctl --user stop {unit} 2>/dev/null || true; \
@@ -50,8 +51,12 @@ pub(crate) fn restart_command(spec: &ForwardSpec<'_>) -> String {
     )
 }
 
-pub(crate) async fn is_active<H: Host>(host: &H, host_id: &str) -> Result<bool, HostError> {
-    let unit = unit_name(host_id);
+pub(crate) async fn is_active<H: Host>(
+    host: &H,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<bool, HostError> {
+    let unit = unit_name(instance_id, host_id);
     let req = ShellRunReq {
         cwd: "/tmp".to_owned(),
         command: format!("systemctl --user -q is-active {unit}"),
@@ -152,7 +157,7 @@ pub(crate) async fn ensure<H: Host>(
     host: &H,
     spec: &ForwardSpec<'_>,
 ) -> Result<bool, HostError> {
-    let active = is_active(host, spec.host_id).await?;
+    let active = is_active(host, spec.instance_id, spec.host_id).await?;
     let socket_ok = if active {
         remote_socket_exists(host, spec.host_id, spec.remote_socket).await?
     } else {

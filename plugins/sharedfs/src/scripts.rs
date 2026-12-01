@@ -1,4 +1,4 @@
-use crate::manifest::{MOUNT_UNIT, SERVER_UNIT};
+use crate::manifest::{MOUNT_UNIT_PREFIX, SERVER_UNIT_PREFIX};
 
 pub(crate) const SHARE_NEEDS: &str = concat!(
     "[ -c /dev/fuse ] || { echo \"/dev/fuse is missing\"; exit 1; }\n",
@@ -37,26 +37,36 @@ pub(crate) const REMOTE_HEALTH_SCRIPT: &str = concat!(
     "mountpoint -q -- \"$2\" 2>/dev/null || { echo \"mount is down\"; exit 12; }\n",
 );
 
-pub(crate) fn share_server_script() -> String {
+pub(crate) fn server_unit(instance_id: &str) -> String {
+    format!("{SERVER_UNIT_PREFIX}{instance_id}.service")
+}
+
+pub(crate) fn mount_unit(instance_id: &str) -> String {
+    format!("{MOUNT_UNIT_PREFIX}{instance_id}.service")
+}
+
+pub(crate) fn share_server_script(instance_id: &str) -> String {
+    let unit = server_unit(instance_id);
     format!(
-        "systemctl --user -q is-active {SERVER_UNIT} && exit 0\n\
-         systemd-run --user --quiet --collect --unit={SERVER_UNIT} -- \"$1\" serve --rooms \"$2\" --listen \"$3\"\n"
+        "systemctl --user -q is-active {unit} && exit 0\n\
+         systemd-run --user --quiet --collect --unit={unit} -- \"$1\" serve --rooms \"$2\" --listen \"$3\"\n"
     )
 }
 
-pub(crate) fn share_script() -> String {
+pub(crate) fn share_script(instance_id: &str) -> String {
+    let unit = mount_unit(instance_id);
     format!(
         "{SHARE_NEEDS}up() {{ mountpoint -q -- \"$1\" 2>/dev/null; }}\n\
          if ! up \"$1\"; then\n\
-           if ! systemctl --user -q is-active {MOUNT_UNIT}; then\n\
+           if ! systemctl --user -q is-active {unit}; then\n\
              fusermount3 -uz -- \"$1\" 2>/dev/null\n\
              mkdir -p -- \"$1\" \"$2\" || exit 1\n\
-             systemd-run --user --quiet --collect --unit={MOUNT_UNIT} -- \"$3\" mount --server \"$4\" --dir \"$1\" --cache \"$2\" || exit 1\n\
+             systemd-run --user --quiet --collect --unit={unit} -- \"$3\" mount --server \"$4\" --dir \"$1\" --cache \"$2\" || exit 1\n\
            fi\n\
            for _ in {{1..100}}; do up \"$1\" && break; sleep 0.1; done\n\
            if ! up \"$1\"; then\n\
              echo \"the mount did not come up\"\n\
-             journalctl --user -u {MOUNT_UNIT} -n 5 -o cat --no-pager 2>/dev/null\n\
+             journalctl --user -u {unit} -n 5 -o cat --no-pager 2>/dev/null\n\
              exit 1\n\
            fi\n\
          fi\n\
@@ -64,12 +74,17 @@ pub(crate) fn share_script() -> String {
     )
 }
 
-pub(crate) fn server_active_command() -> String {
-    format!("systemctl --user -q is-active {SERVER_UNIT}")
+pub(crate) fn server_active_command(instance_id: &str) -> String {
+    format!("systemctl --user -q is-active {}", server_unit(instance_id))
 }
 
-pub(crate) fn share_server_command(binary: &str, rooms: &str, socket: &str) -> String {
-    let script = share_server_script();
+pub(crate) fn share_server_command(
+    instance_id: &str,
+    binary: &str,
+    rooms: &str,
+    socket: &str,
+) -> String {
+    let script = share_server_script(instance_id);
     format!(
         "bash -c {} dynacho-share-server {} {} {}",
         shell_quote(&script),
