@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 dyna-accounts-contracts = { workspace = true }
+dyna-session-contracts = { workspace = true }
 dyna-ui-nodes = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }

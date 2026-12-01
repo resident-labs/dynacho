@@ -148,6 +148,7 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
     assert_eq!(worker_node.scope_id, *room_id);
     assert_eq!(worker_node.name.as_deref(), Some("worker"));
     assert_eq!(worker_node.scope_name.as_deref(), Some(created.room.name.as_str()));
+    assert_eq!(worker_node.profile.as_deref(), Some("test"));
     assert_eq!(worker_node.parent_id.as_deref(), Some(lead.session.id.as_str()));
     assert_eq!(
         worker_node.ancestors,

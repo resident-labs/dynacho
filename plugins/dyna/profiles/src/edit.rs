@@ -1,8 +1,8 @@
-use serde_json::{Value, json};
+use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
+use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::manifest::ROOMS_SERVICE;
-use crate::models::{Edit, Profile, ProfileRes, RemovedRes, RoomsList, SessionsList, valid_name};
+use crate::models::{Edit, Profile, ProfileRes, RemovedRes, valid_name};
 use crate::route;
 use crate::store;
 
@@ -67,25 +67,28 @@ async fn open_sessions_on<H: Host + ?Sized>(
     host: &H,
     profile: &str,
 ) -> Result<Vec<String>, HostError> {
-    let listed: RoomsList = call_json(host, ROOMS_SERVICE, "list_rooms", &json!({})).await?;
-    let mut open = Vec::new();
-    for room in &listed.rooms {
-        let res: SessionsList = call_json(
-            host,
-            ROOMS_SERVICE,
-            "list_sessions",
-            &json!({ "room_id": room.id }),
-        )
-        .await?;
-        open.extend(
-            res.sessions
-                .into_iter()
-                .map(|s| s.session)
-                .filter(|s| s.profile.trim() == profile && s.state != "closed")
-                .map(|s| format!("{}/{}", room.name, s.name)),
-        );
-    }
-    Ok(open)
+    let listed: ListNodesRes = match call_json(
+        host,
+        SESSION_TREE,
+        METHOD_LIST_NODES,
+        &ListNodesReq::default(),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(err) if err.code == "service_not_found" => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    Ok(listed
+        .nodes
+        .into_iter()
+        .filter(|node| node.profile.as_deref().map(str::trim) == Some(profile))
+        .map(|node| {
+            let scope = node.scope_name.as_deref().unwrap_or(&node.scope_id);
+            let name = node.name.as_deref().unwrap_or(&node.session_id);
+            format!("{scope}/{name}")
+        })
+        .collect())
 }
 
 pub(crate) async fn require<H: Host + ?Sized>(host: &H, name: &str) -> Result<Profile, HostError> {

@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use dyna_accounts_contracts::{AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
+use dyna_session_contracts::{
+    GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
+    SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
@@ -10,9 +14,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{
-    ACCOUNTS_SERVICE, ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE,
-};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, SERVICE};
 
 mod account_providers;
 mod calls;
@@ -23,7 +25,7 @@ mod tools_and_prompt;
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
-    sessions: Mutex<BTreeMap<String, Value>>,
+    sessions: Mutex<BTreeMap<String, (SessionTreeNode, bool)>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
     op_state: &'static str,
@@ -45,9 +47,25 @@ impl FakeHost {
     }
 
     fn add_session(&self, id: &str, room_id: &str, profile: &str) {
+        let scope_name = match room_id {
+            "room_1" => Some("dyna".to_owned()),
+            "room_2" => Some("web".to_owned()),
+            _ => None,
+        };
+        let profile = (!profile.is_empty()).then(|| profile.to_owned());
         self.sessions.lock().unwrap().insert(
             id.to_owned(),
-            json!({ "id": id, "room_id": room_id, "name": id, "profile": profile, "state": "open" }),
+            (
+                SessionTreeNode {
+                    session_id: id.to_owned(),
+                    scope_id: room_id.to_owned(),
+                    scope_name,
+                    name: Some(id.to_owned()),
+                    profile,
+                    ..SessionTreeNode::default()
+                },
+                true,
+            ),
         );
     }
 
@@ -56,17 +74,21 @@ impl FakeHost {
             .lock()
             .unwrap()
             .get_mut(id)
-            .expect("a seeded session")["state"] = json!(state);
+            .expect("a seeded session")
+            .1 = state == "open";
     }
 
-    fn sessions_in(&self, room_id: &str) -> Vec<Value> {
-        self.sessions
+    fn list_nodes(&self, input: Value) -> Result<Value, HostError> {
+        let req: ListNodesReq = decode(input)?;
+        let nodes = self
+            .sessions
             .lock()
             .unwrap()
             .values()
-            .filter(|s| s["room_id"] == room_id)
-            .map(|s| json!({ "session": s, "depth": 1, "busy": false }))
-            .collect()
+            .filter(|(n, open)| *open && req.scope_id.as_deref().is_none_or(|s| n.scope_id == s))
+            .map(|(n, _)| n.clone())
+            .collect();
+        encode(&ListNodesRes { nodes })
     }
 
     fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
@@ -82,24 +104,14 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, _) => self.storage(method, input),
-            (ROOMS_SERVICE, "get_session") => self.get_session(&input),
-            (ROOMS_SERVICE, "list_sessions") => Ok(json!({
-                "room_id": input["room_id"],
-                "sessions": self.sessions_in(input["room_id"].as_str().unwrap_or_default()),
-            })),
-            (ROOMS_SERVICE, "get_session_room") => Ok(json!({
-                "room_id": self.get_session(&input).ok().and_then(|s| s.get("room_id").cloned())
-            })),
+            (SESSION_TREE, METHOD_GET_NODE) => self.get_node(input),
+            (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(input),
             (services::MODEL_CATALOG, "lookup") => Ok(json!({
                 "capabilities": { "vision": true, "context_window": 200_000 }
             })),
             (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
-            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
-                { "id": "room_1", "name": "dyna", "paused": false },
-                { "id": "room_2", "name": "web", "paused": true },
-            ] })),
             (services::TOOLS, _) | (LINK_SERVICE, "allow") | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
                 "service_not_found",
@@ -143,14 +155,16 @@ impl FakeHost {
         }
     }
 
-    fn get_session(&self, input: &Value) -> Result<Value, HostError> {
-        let id = input["session_id"].as_str().unwrap_or_default();
-        self.sessions
+    fn get_node(&self, input: Value) -> Result<Value, HostError> {
+        let req: GetNodeReq = decode(input)?;
+        let (node, _) = self
+            .sessions
             .lock()
             .unwrap()
-            .get(id)
+            .get(&req.session_id)
             .cloned()
-            .ok_or_else(|| HostError::new("session_not_found", id))
+            .ok_or_else(|| HostError::new("session_not_found", &req.session_id))?;
+        encode(&node)
     }
 
     fn op_submit(&self) -> Value {

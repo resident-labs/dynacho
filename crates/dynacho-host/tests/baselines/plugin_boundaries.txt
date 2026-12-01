@@ -64,10 +64,10 @@ hardcoded_peer	plugins/dyna/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling de
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
-cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops	rooms-ops-profiles-ui untangling design

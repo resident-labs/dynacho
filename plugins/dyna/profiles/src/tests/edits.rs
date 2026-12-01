@@ -105,9 +105,12 @@ fn remove_is_refused_while_an_open_session_uses_the_profile_and_allowed_once_it_
         refused.message
     );
     assert_eq!(
-        host.calls_to(crate::manifest::ROOMS_SERVICE, "list_sessions")
-            .len(),
-        2
+        host.calls_to(
+            dyna_session_contracts::SESSION_TREE,
+            dyna_session_contracts::METHOD_LIST_NODES,
+        )
+        .len(),
+        1
     );
     let kept = call(&host, "get", json!({ "name": "opus" })).unwrap();
     assert_eq!(kept["profile"]["name"], "opus");

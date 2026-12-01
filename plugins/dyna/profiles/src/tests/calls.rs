@@ -73,8 +73,11 @@ fn a_call_with_no_profile_to_run_on_fails_with_where_to_pick_one() {
         none.message
     );
     assert!(
-        host.calls_to(crate::manifest::ROOMS_SERVICE, "list_rooms")
-            .is_empty()
+        host.calls_to(
+            dyna_session_contracts::SESSION_TREE,
+            dyna_session_contracts::METHOD_LIST_NODES,
+        )
+        .is_empty()
     );
     let gone = call(&host, "complete", complete_req(Some("ses_gone"))).unwrap_err();
     assert_eq!(gone.code, "profile_not_found");

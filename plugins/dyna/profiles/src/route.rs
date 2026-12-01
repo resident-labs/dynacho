@@ -1,15 +1,16 @@
 use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability,
 };
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
 use nacho_contracts::services;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode};
-use crate::manifest::{ACCOUNTS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE};
-use crate::models::{LinkEnvelope, Profile, ResolveRes, RoomsSession};
+use crate::manifest::{ACCOUNTS_SERVICE, POOL_SERVICE, SERVICE};
+use crate::models::{LinkEnvelope, Profile, ResolveRes};
 use crate::store;
 
 pub(crate) async fn list_account_providers<H: Host + ?Sized>(
@@ -131,7 +132,7 @@ pub(crate) async fn link_complete<H: Host + ?Sized>(
 ) -> Result<CompleteRes, HostError> {
     let mut req: CompleteReq = decode(env.payload)?;
     let session = load_session(host, &env.session_id).await?;
-    if session.room_id != env.room_id {
+    if session.scope_id != env.room_id {
         return Err(HostError::new(
             "unauthorized",
             "the session is not in the room its link token names",
@@ -145,12 +146,14 @@ pub(crate) async fn link_complete<H: Host + ?Sized>(
 async fn load_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<RoomsSession, HostError> {
+) -> Result<SessionTreeNode, HostError> {
     call_json(
         host,
-        ROOMS_SERVICE,
-        "get_session",
-        &json!({ "session_id": session_id }),
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: session_id.to_owned(),
+        },
     )
     .await
 }
@@ -158,9 +161,9 @@ async fn load_session<H: Host + ?Sized>(
 async fn session_profile<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    session: &RoomsSession,
+    session: &SessionTreeNode,
 ) -> Result<Profile, HostError> {
-    let name = session.profile.trim();
+    let name = session.profile.as_deref().map(str::trim).unwrap_or("");
     if name.is_empty() {
         return Err(HostError::new(
             "no_profile",

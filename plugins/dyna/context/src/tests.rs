@@ -97,6 +97,7 @@ fn node(
         ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
         children: Vec::new(),
         has_children,
+        ..SessionTreeNode::default()
     }
 }
 
