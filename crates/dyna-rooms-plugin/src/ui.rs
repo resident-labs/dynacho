@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, RoomsState};
+use crate::commands;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::mentions::parse_mentions;
@@ -181,6 +182,10 @@ async fn post_text<H: Host + ?Sized>(
     if text.trim().is_empty() && quote.is_none() {
         return Ok(Value::Null);
     }
+    let Some(text) = commands::from_composer(host, &active.id, text).await? else {
+        emit_ui_updated(host, "room_banner").await;
+        return Ok(Value::Null);
+    };
     let tree = store::get_tree(host, &active.id).await?.unwrap_or_default();
     let parsed = parse_mentions(&text, tree.sessions.values());
     let req = api::OwnerPostReq {
@@ -202,32 +207,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
     host: &H,
     req: UiActionReq,
 ) -> UiActionRes {
-    let outcome = match req.action_id.as_str() {
-        "rooms.set_paused" => match decode(req.payload) {
-            Ok(paused) => room_settings::set_paused(state, host, paused)
-                .await
-                .and_then(|res| encode(&res)),
-            Err(err) => Err(err),
-        },
-        "rooms.post_text" => post_text(state, host, req.payload).await,
-        "rooms.forward_post" => ui_forward::choose(host, req.payload).await,
-        "rooms.remove_forward" => ui_forward::remove(host).await,
-        "rooms.escape" => ui_escape::escape(host).await,
-        "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
-        "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
-        "rooms.stop_turn" => ui_session::stop_turn(host).await,
-        "rooms.toggle_panel" => panel::toggle::toggle(host).await,
-        "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
-        "rooms.close_hold_modal" => panel::holds::close(host).await,
-        action_id => {
-            return UiActionRes {
-                ok: false,
-                message: Some(format!("unknown action '{action_id}'")),
-                data: Value::Null,
-            };
-        }
-    };
-    match outcome {
+    match room_action(state, host, req).await {
         Ok(data) => UiActionRes {
             ok: true,
             message: None,
@@ -238,6 +218,43 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
             message: Some(format!("{}: {}", err.code, err.message)),
             data: Value::Null,
         },
+    }
+}
+
+async fn room_action<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: UiActionReq,
+) -> Result<Value, HostError> {
+    match req.action_id.as_str() {
+        "rooms.set_paused" => {
+            encode(&room_settings::set_paused(state, host, decode(req.payload)?).await?)
+        }
+        "rooms.post_text" => post_text(state, host, req.payload).await,
+        "rooms.forward_post" => ui_forward::choose(host, req.payload).await,
+        "rooms.remove_forward" => ui_forward::remove(host).await,
+        "rooms.escape" => ui_escape::escape(host).await,
+        commands::ACTION_DISMISS_BANNER => commands::dismiss(host).await,
+        _ => session_action(state, host, req).await,
+    }
+}
+
+async fn session_action<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: UiActionReq,
+) -> Result<Value, HostError> {
+    match req.action_id.as_str() {
+        "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
+        "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
+        "rooms.stop_turn" => ui_session::stop_turn(host).await,
+        "rooms.toggle_panel" => panel::toggle::toggle(host).await,
+        "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
+        "rooms.close_hold_modal" => panel::holds::close(host).await,
+        action_id => Err(HostError::new(
+            "unknown_action",
+            format!("unknown action '{action_id}'"),
+        )),
     }
 }
 

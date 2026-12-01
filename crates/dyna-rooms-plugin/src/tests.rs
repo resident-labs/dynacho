@@ -56,6 +56,7 @@ struct FakeHost {
     get_events_fails: Mutex<bool>,
     box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
+    commands_calls: Mutex<Vec<(String, Value)>>,
     no_room_default: Mutex<bool>,
     no_host_default: Mutex<bool>,
 }
@@ -92,6 +93,7 @@ impl FakeHost {
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
+            (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -172,6 +174,22 @@ impl FakeHost {
             .filter(|(m, _)| m == method)
             .map(|(_, input)| input.clone())
             .collect()
+    }
+
+    fn commands_call(&self, method: &str, input: Value) -> Value {
+        let mut calls = self.commands_calls.lock().unwrap_or_else(|e| e.into_inner());
+        calls.push((method.to_owned(), input.clone()));
+        if method != "run" {
+            return Value::Null;
+        }
+        let mut found = false;
+        for (called, req) in calls.iter() {
+            if called == "register_command" && req["def"]["name"] == input["name"] {
+                found = true;
+            }
+        }
+        let name = input["name"].as_str().unwrap_or_default();
+        json!({ "found": found, "banner": format!("ran /{name}") })
     }
 
     fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -1281,3 +1299,4 @@ mod mentions;
 mod steer_during_tool_call;
 mod forward;
 mod post_body;
+mod commands;
