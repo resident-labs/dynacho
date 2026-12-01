@@ -6,6 +6,7 @@ mod commands;
 mod fold;
 mod forward;
 mod host;
+mod interrupt;
 mod link;
 mod live_context;
 mod manifest;

@@ -23,7 +23,7 @@ pub const RUN_COMMAND: &str = "run_command";
 pub const JOB: &str = "job";
 
 pub const FOREGROUND_MS: i64 = 30_000;
-pub const STEP_MS: u64 = 200;
+pub const SLICE_SECS: u64 = 2;
 pub const GONE_RECHECK_MS: u64 = 500;
 pub const POLL_FIRST_MS: u64 = 30_000;
 pub const POLL_CAP_MS: u64 = 300_000;

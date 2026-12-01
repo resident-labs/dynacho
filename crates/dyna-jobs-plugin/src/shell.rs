@@ -11,6 +11,8 @@ use crate::manifest::READ_CAP;
 struct ShellOut {
     #[serde(default)]
     stdout: String,
+    #[serde(default)]
+    stderr: String,
     exit_code: i32,
 }
 
@@ -61,14 +63,46 @@ fn kill_command(pgid: i64) -> String {
     )
 }
 
-async fn run(host: &dyn Host, cwd: &str, command: String) -> Result<ShellOut, HostError> {
+async fn run_as(
+    host: &dyn Host,
+    cwd: &str,
+    command: String,
+    session_id: Option<&str>,
+) -> Result<ShellOut, HostError> {
     call_json(
         host,
         services::SHELL_LOCAL,
         "run",
-        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000 }),
+        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
     )
     .await
+}
+
+async fn run(host: &dyn Host, cwd: &str, command: String) -> Result<ShellOut, HostError> {
+    run_as(host, cwd, command, None).await
+}
+
+pub(crate) enum Slice {
+    Exited,
+    Waiting,
+    Cancelled,
+}
+
+pub(crate) async fn wait_slice(
+    host: &dyn Host,
+    dir: &str,
+    session_id: &str,
+    secs: u64,
+) -> Result<Slice, HostError> {
+    let exit = quote(&format!("{dir}/exit"));
+    let command =
+        format!("timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit}");
+    let out = run_as(host, "/", command, Some(session_id)).await?;
+    Ok(match out.exit_code {
+        0 => Slice::Exited,
+        130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
+        _ => Slice::Waiting,
+    })
 }
 
 pub(crate) async fn start(

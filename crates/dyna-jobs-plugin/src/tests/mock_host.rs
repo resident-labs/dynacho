@@ -23,6 +23,10 @@ struct MockState {
     alive: BTreeSet<i64>,
     kills: Vec<i64>,
     removed: Vec<String>,
+    sessions: Vec<Option<String>>,
+    cancel_slices: usize,
+    interrupt: Option<(String, String)>,
+    interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
@@ -64,6 +68,10 @@ impl MockHost {
                 alive: BTreeSet::new(),
                 kills: Vec::new(),
                 removed: Vec::new(),
+                sessions: Vec::new(),
+                cancel_slices: 0,
+                interrupt: None,
+                interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
                 next_pid: 4000,
                 finish_on_start: None,
@@ -148,6 +156,22 @@ impl MockHost {
 
     pub(crate) fn fail_exit_checks(&self) {
         self.state.lock().unwrap().fail_exit_checks = true;
+    }
+
+    pub(crate) fn cancel_slices(&self, count: usize) {
+        self.state.lock().unwrap().cancel_slices = count;
+    }
+
+    pub(crate) fn set_interrupt(&self, kind: &str, name: &str) {
+        self.state.lock().unwrap().interrupt = Some((kind.to_owned(), name.to_owned()));
+    }
+
+    pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().interrupt_calls.clone()
+    }
+
+    pub(crate) fn sessions(&self) -> Vec<Option<String>> {
+        self.state.lock().unwrap().sessions.clone()
     }
 
     pub(crate) fn kills(&self) -> Vec<i64> {
@@ -265,11 +289,29 @@ impl MockHost {
         STANDARD.encode(&rest[..rest.len().min(cap)])
     }
 
+    fn slice(s: &mut MockState, command: &str) -> Value {
+        if s.cancel_slices > 0 {
+            s.cancel_slices -= 1;
+            return json!({ "stdout": "", "stderr": "Command cancelled.", "exit_code": 130 });
+        }
+        let path = command.rsplit('\'').nth(1).unwrap_or("").to_owned();
+        if !s.files.contains_key(&path) {
+            s.now_ms += number_after(command, "timeout ") * 1000;
+            return json!({ "stdout": "", "stderr": "", "exit_code": 124 });
+        }
+        json!({ "stdout": "", "stderr": "", "exit_code": 0 })
+    }
+
     fn shell(&self, input: &Value) -> Result<Value, HostError> {
         let command = input["command"].as_str().unwrap_or("").to_owned();
         let mut s = self.state.lock().unwrap();
         s.shells.push(command.clone());
         s.cwds.push(input["cwd"].as_str().unwrap_or("").to_owned());
+        s.sessions
+            .push(input["session_id"].as_str().map(str::to_owned));
+        if command.starts_with("timeout ") {
+            return Ok(Self::slice(&mut s, &command));
+        }
         if s.fail_exit_checks && command.starts_with("test -f ") {
             return Err(HostError::new("unavailable", "shell is down"));
         }
@@ -317,6 +359,14 @@ impl MockHost {
                     .as_ref()
                     .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
                 Ok(json!({ "session_id": input["session_id"], "project": project }))
+            }
+            (ROOMS_SERVICE, "interrupt_pending") => {
+                s.interrupt_calls.push(input);
+                let from = s
+                    .interrupt
+                    .as_ref()
+                    .map(|(kind, name)| json!({ "kind": kind, "name": name }));
+                Ok(json!({ "from": from }))
             }
             (ROOMS_SERVICE, "get_session_room") => {
                 let room = if input["session_id"] == "ghost" {
