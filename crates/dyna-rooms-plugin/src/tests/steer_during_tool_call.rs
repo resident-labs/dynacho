@@ -131,10 +131,10 @@ async fn state_of(
 
 async fn bridge_step(state: &RoomsState, host: &FakeHost, sid: &str) -> Vec<String> {
     let payload = pre_model_payload(sid.to_owned(), 1, 1, Vec::new());
-    let res = pre_model::on_pre_model_bridge(state, host, payload)
+    let res = pre_model::on_pre_model_local(state, host, payload)
         .await
         .unwrap();
-    res.append.into_iter().map(|m| m.content).collect()
+    res.messages.into_iter().map(|m| m.content).collect()
 }
 
 async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str) {
@@ -151,7 +151,7 @@ async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, si
 }
 
 #[tokio::test]
-async fn a_remote_bound_session_collects_the_dm_at_link_pre_model() {
+async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
     let (state, host, room_id, sid) = boxed_session().await;
     let ids = (room_id.as_str(), sid.as_str());
 

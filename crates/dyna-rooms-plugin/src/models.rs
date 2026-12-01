@@ -86,9 +86,3 @@ pub(crate) struct SteerItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct BridgePreModelRes {
-    #[serde(default)]
-    pub append: Vec<PreModelMessage>,
-}

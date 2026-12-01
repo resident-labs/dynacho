@@ -1,4 +1,4 @@
-use nacho_contracts::agent::SystemPromptPayload;
+use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::topics;
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,6 @@ fn prompt_shape(payload: &SystemPromptPayload) -> String {
 pub(crate) struct LinkToolDefs {
     pub service: String,
     pub defs: Vec<ToolDef>,
-    pub methods: Vec<String>,
 }
 
 pub(crate) async fn host_route<H: Host + ?Sized>(
@@ -51,6 +50,7 @@ pub(crate) async fn host_route<H: Host + ?Sized>(
     match method {
         "tools" => encode(&link_tools(host, token).await?),
         "system_prompt" => system_prompt(host, token, payload).await,
+        "pre_model" => pre_model(host, token, payload).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {HOST}.{method}"),
@@ -87,7 +87,6 @@ async fn link_tools<H: Host + ?Sized>(
         out.push(LinkToolDefs {
             service: record.service,
             defs,
-            methods: record.methods,
         });
     }
     Ok(out)
@@ -125,6 +124,21 @@ async fn system_prompt<H: Host + ?Sized>(
         );
     }
     Ok(resolved)
+}
+
+async fn pre_model<H: Host + ?Sized>(
+    host: &H,
+    token: &TokenRecord,
+    payload: Value,
+) -> Result<Value, HostError> {
+    let mut payload: PreModelPayload = decode(payload)?;
+    payload.session_id = token.session_id.clone();
+    payload.messages.clear();
+    let resolved = host
+        .emit(topics::AGENT_PRE_MODEL, encode(&payload)?)
+        .await?;
+    let resolved: PreModelPayload = decode(resolved)?;
+    encode(&resolved)
 }
 
 pub(crate) struct LinkState {

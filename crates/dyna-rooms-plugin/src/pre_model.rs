@@ -4,7 +4,7 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError};
 use crate::live_context::{render_live_context, turn_started};
-use crate::models::{BridgePreModelRes, PreModelDelivery, RoomTree, SessionRuntime};
+use crate::models::{PreModelDelivery, RoomTree, SessionRuntime};
 use crate::store::{get_session_room, get_tree};
 use crate::wake::claim_pending_steers;
 
@@ -19,18 +19,6 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     let append = deliver(state, host, &room_id, &payload).await?;
     payload.messages.extend(append);
     Ok(payload)
-}
-
-pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    payload: PreModelPayload,
-) -> Result<BridgePreModelRes, HostError> {
-    let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
-        return Ok(BridgePreModelRes { append: Vec::new() });
-    };
-    let append = deliver(state, host, &room_id, &payload).await?;
-    Ok(BridgePreModelRes { append })
 }
 
 async fn deliver<H: Host + ?Sized>(

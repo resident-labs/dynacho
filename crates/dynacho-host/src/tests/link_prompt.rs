@@ -8,7 +8,7 @@ use tokio::net::TcpStream;
 use crate::boot::DynachoHost;
 use crate::config::PluginsConfig;
 
-fn marker_file() -> (PathBuf, String) {
+pub(super) fn marker_file() -> (PathBuf, String) {
     let dir = std::env::temp_dir().join(format!("dynacho-link-prompt-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let marker = "e2e-rule-linkprompt".to_owned();
@@ -20,7 +20,7 @@ fn marker_file() -> (PathBuf, String) {
     (dir, marker)
 }
 
-async fn post_link(url: &str, token: &str, body: &Value) -> Value {
+pub(super) async fn post_link(url: &str, token: &str, body: &Value) -> Value {
     let authority = url.trim_start_matches("http://");
     let mut stream = TcpStream::connect(authority).await.unwrap();
     let body = body.to_string();
@@ -51,7 +51,7 @@ async fn call_json(host: &DynachoHost, service: &str, method: &str, req: Value) 
         .unwrap()
 }
 
-async fn room_with_root(host: &DynachoHost) -> (String, String) {
+pub(super) async fn room_with_root(host: &DynachoHost) -> (String, String) {
     call_json(
         host,
         "service.dyna_profiles",
@@ -73,7 +73,7 @@ async fn room_with_root(host: &DynachoHost) -> (String, String) {
     )
 }
 
-async fn mint(host: &DynachoHost, room_id: &str, session_id: &str) -> (String, String) {
+pub(super) async fn mint(host: &DynachoHost, room_id: &str, session_id: &str) -> (String, String) {
     let minted = call_json(
         host,
         "service.dyna_link",

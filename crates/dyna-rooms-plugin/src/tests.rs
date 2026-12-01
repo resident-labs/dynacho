@@ -17,7 +17,7 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
-use crate::models::{ActiveTurn, BridgePreModelRes, RoomsConfig};
+use crate::models::{ActiveTurn, RoomsConfig};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
     SetSessionPausedRes, StartSessionRes, SteerSessionRes,
@@ -589,17 +589,17 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     .await
     .unwrap();
 
-    let updated = pre_model::on_pre_model_bridge(
+    let updated = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 1, Vec::new()),
     )
     .await
     .unwrap();
-    assert_eq!(updated.append.len(), 2);
-    assert!(updated.append[0].content.contains("Contacts: you=worker"));
-    assert!(updated.append[0].content.contains("cargo test"));
-    assert_eq!(updated.append[1].content, "change direction");
+    assert_eq!(updated.messages.len(), 2);
+    assert!(updated.messages[0].content.contains("Contacts: you=worker"));
+    assert!(updated.messages[0].content.contains("cargo test"));
+    assert_eq!(updated.messages[1].content, "change direction");
     let rt_after = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
 
@@ -750,26 +750,21 @@ async fn link_call(
 }
 
 #[tokio::test]
-async fn link_entrypoints_require_open_session() {
+async fn link_tool_requires_an_open_session() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
-    let pre_env = json!({
+    let tool_env = json!({
         "session_id": &worker.session.id,
         "room_id": room_id,
-        "payload": {"session_id": "spoofed_other", "turn_id": 1, "step": 0}
+        "payload": {"tool_name": "session", "arguments": {"action": "list"}}
     });
 
-    let pre: BridgePreModelRes = decode(
-        link_call(&state, &host, "link_pre_model", pre_env.clone())
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(pre.append.len(), 1);
-    assert!(pre.append[0].content.contains("Contacts: you=worker"));
+    link_call(&state, &host, "link_tool", tool_env.clone())
+        .await
+        .unwrap();
 
     let _ = owner_call(
         &state,
@@ -780,7 +775,7 @@ async fn link_entrypoints_require_open_session() {
     .await
     .unwrap();
     assert_eq!(
-        link_call(&state, &host, "link_pre_model", pre_env)
+        link_call(&state, &host, "link_tool", tool_env)
             .await
             .unwrap_err()
             .code,
@@ -844,7 +839,7 @@ fn pre_model_payload(
 }
 
 #[tokio::test]
-async fn bridge_pre_model_does_not_duplicate_prior_append() {
+async fn pre_model_appends_only_the_new_delivery_once_per_step_and_keeps_earlier_messages() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -856,33 +851,34 @@ async fn bridge_pre_model_does_not_duplicate_prior_append() {
         visible: false,
     };
 
-    let first = pre_model::on_pre_model_bridge(
+    let first = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 1, vec![prior.clone()]),
     )
     .await
     .unwrap();
-    assert_eq!(first.append.len(), 1);
-    assert!(!first.append[0].content.contains("from earlier interceptor"));
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.messages[0].content, "from earlier interceptor");
+    assert!(first.messages[1].content.contains("Contacts: you=worker"));
 
-    let unchanged = pre_model::on_pre_model_bridge(
+    let unchanged = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload(worker.session.id.clone(), 1, 2, vec![prior.clone()]),
     )
     .await
     .unwrap();
-    assert!(unchanged.append.is_empty());
+    assert_eq!(unchanged.messages.len(), 1);
 
-    let unknown = pre_model::on_pre_model_bridge(
+    let unknown = pre_model::on_pre_model_local(
         &state,
         &host,
         pre_model_payload("ses_unknown".to_owned(), 1, 1, vec![prior]),
     )
     .await
     .unwrap();
-    assert!(unknown.append.is_empty());
+    assert_eq!(unknown.messages.len(), 1);
 }
 
 #[tokio::test]
