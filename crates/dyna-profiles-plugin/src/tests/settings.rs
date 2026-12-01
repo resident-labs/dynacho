@@ -98,7 +98,12 @@ fn room_defaults_list_every_room_with_a_picker_of_profiles() {
     .unwrap();
     let root = render(&host, &Ui::default());
     assert!(has(&root, "ROOM DEFAULTS"));
-    assert!(has(&root, "New sessions run on opus"));
+    assert!(has(&root, "Its own default"));
+    assert!(has(&root, "Host default"));
+    assert!(has(
+        &root,
+        "Not set: a room without its own default has none"
+    ));
     assert!(has(&root, "No default profile"));
     assert!(has(&root, "Paused"));
     let picker = find(&root, "id", "room-default-room_1").unwrap();
@@ -111,21 +116,31 @@ fn room_defaults_list_every_room_with_a_picker_of_profiles() {
 }
 
 #[test]
-fn a_default_naming_a_deleted_profile_says_so() {
+fn rooms_without_their_own_default_show_the_host_default() {
     let host = FakeHost::new();
     seed(&host);
+    call(&host, "set_host_default", json!({ "profile": "opus" })).unwrap();
     call(
         &host,
         "set_room_default",
-        json!({ "room_id": "room_1", "profile": "opus" }),
+        json!({ "room_id": "room_1", "profile": "router" }),
     )
     .unwrap();
-    call(&host, "remove", json!({ "name": "opus" })).unwrap();
     let root = render(&host, &Ui::default());
-    assert!(has(&root, "Its default, opus, no longer exists"));
+    let all = texts(&root);
+    let host_row = all.iter().position(|t| t == "Host default").unwrap();
+    let first_room = all.iter().position(|t| t == "dyna").unwrap();
+    assert!(host_row < first_room);
+    assert!(has(&root, "Used by web"));
+    assert_eq!(find(&root, "id", "host-default").unwrap()["label"], "opus");
+    assert!(has(&root, "Uses the host default"));
+    let web = find(&root, "id", "room-default-room_2").unwrap();
+    assert_eq!(web["label"], "opus");
+    assert_eq!(web["items"][0]["label"], "Use the host default");
+    assert_eq!(web["items"][0]["active"], true);
     assert_eq!(
         find(&root, "id", "room-default-room_1").unwrap()["label"],
-        "No default"
+        "router"
     );
 }
 
@@ -141,6 +156,10 @@ fn update_and_remove_are_direct_owner_methods() {
     let missing = super::profile("ghost", "anthropic", "accounts", "claude-sonnet-4-5");
     let err = call(&host, "update", json!({ "profile": missing })).unwrap_err();
     assert_eq!(err.code, "profile_not_found");
+    call(&host, "set_host_default", json!({ "profile": "opus" })).unwrap();
+    let in_use = call(&host, "remove", json!({ "name": "opus" })).unwrap_err();
+    assert_eq!(in_use.code, "profile_in_use");
+    call(&host, "set_host_default", json!({ "profile": null })).unwrap();
     let removed = call(&host, "remove", json!({ "name": "opus" })).unwrap();
     assert_eq!(removed["removed"], true);
     assert!(call(&host, "get", json!({ "name": "opus" })).is_err());

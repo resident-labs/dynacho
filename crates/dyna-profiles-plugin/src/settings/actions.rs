@@ -5,11 +5,11 @@ use serde_json::Value;
 
 use super::editor::RATINGS;
 use super::{
-    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_NEW, ACTION_OPEN,
-    ACTION_PROVIDER, ACTION_ROOM_DEFAULT, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Choice,
-    Editor, Field, Ui, UiState, field_id, outcome,
+    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_HOST_DEFAULT,
+    ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER, ACTION_ROOM_DEFAULT, ACTION_SAVE, ACTION_SEARCH,
+    ACTION_THINKING, Choice, Editor, Field, Ui, UiState, field_id, outcome,
 };
-use crate::edit::{apply_edit, set_room_default};
+use crate::edit::{apply_edit, set_host_default, set_room_default};
 use crate::host::{Host, HostError};
 use crate::models::{Edit, MAX_RATING, Profile, Ratings, valid_name};
 use crate::store;
@@ -36,6 +36,12 @@ struct PickThinking {
 #[derive(Deserialize)]
 struct Open {
     name: String,
+}
+
+#[derive(Deserialize)]
+struct HostDefault {
+    #[serde(default)]
+    profile: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -101,7 +107,9 @@ async fn apply<H: Host + ?Sized>(
             Ok(())
         }
         ACTION_DELETE => delete(host, state, parse(payload)?).await,
-        ACTION_ROOM_DEFAULT => room_default(host, state, parse(payload)?).await,
+        ACTION_ROOM_DEFAULT | ACTION_HOST_DEFAULT => {
+            set_default(host, state, action_id, payload).await
+        }
         other => Err(format!("dyna.profiles has no action {other}")),
     }
 }
@@ -352,13 +360,25 @@ async fn delete<H: Host + ?Sized>(
     }
 }
 
-async fn room_default<H: Host + ?Sized>(
+async fn set_default<H: Host + ?Sized>(
     host: &H,
     state: &mut UiState,
-    req: RoomDefault,
+    action_id: &str,
+    payload: Value,
 ) -> Result<(), String> {
-    match set_room_default(host, &req.room_id, req.profile.as_deref()).await {
-        Ok(_) => {
+    let result = if action_id == ACTION_HOST_DEFAULT {
+        let req: HostDefault = parse(payload)?;
+        set_host_default(host, req.profile.as_deref())
+            .await
+            .map(|_| ())
+    } else {
+        let req: RoomDefault = parse(payload)?;
+        set_room_default(host, &req.room_id, req.profile.as_deref())
+            .await
+            .map(|_| ())
+    };
+    match result {
+        Ok(()) => {
             state.room_error = None;
             Ok(())
         }

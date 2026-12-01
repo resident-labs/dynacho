@@ -214,6 +214,7 @@ pub(crate) fn dropdown_item(
         plugin_id: ID.to_owned(),
         action_id: action_id.to_owned(),
         payload,
+        pin: None,
     }
 }
 

@@ -36,6 +36,7 @@ pub(crate) const ACTION_DELETE_ASK: &str = "profiles.delete_ask";
 pub(crate) const ACTION_DELETE_KEEP: &str = "profiles.delete_keep";
 pub(crate) const ACTION_DELETE: &str = "profiles.delete";
 pub(crate) const ACTION_ROOM_DEFAULT: &str = "profiles.room_default";
+pub(crate) const ACTION_HOST_DEFAULT: &str = "profiles.host_default";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Choice {
@@ -131,6 +132,22 @@ pub(crate) struct Data {
     pub profiles: Result<Vec<Profile>, String>,
     pub presets: Vec<ProviderPreset>,
     pub rooms: Vec<RoomRow>,
+    pub host_default: Option<String>,
+}
+
+impl Data {
+    pub(crate) fn defaults_of(&self, name: &str) -> Vec<String> {
+        let mut places: Vec<String> = self
+            .rooms
+            .iter()
+            .filter(|room| room.default.as_deref() == Some(name))
+            .map(|room| room.name.clone())
+            .collect();
+        if self.host_default.as_deref() == Some(name) {
+            places.insert(0, "the host".to_owned());
+        }
+        places
+    }
 }
 
 #[derive(Deserialize)]
@@ -159,20 +176,24 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
         .await
         .map(|list| list.rooms)
         .unwrap_or_default();
-    let mut rooms = Vec::with_capacity(listed.len());
-    for room in listed {
-        let default = store::get_room_default(host, &room.id).await.ok().flatten();
-        rooms.push(RoomRow {
+    let own = store::own_room_defaults(host).await.unwrap_or_default();
+    let rooms = listed
+        .into_iter()
+        .map(|room| RoomRow {
+            default: own
+                .iter()
+                .find(|(room_id, _)| *room_id == room.id)
+                .map(|(_, name)| name.clone()),
             id: room.id,
             name: room.name,
             paused: room.paused,
-            default,
-        });
-    }
+        })
+        .collect();
     Data {
         profiles,
         presets,
         rooms,
+        host_default: store::get_host_default(host).await.ok().flatten(),
     }
 }
 

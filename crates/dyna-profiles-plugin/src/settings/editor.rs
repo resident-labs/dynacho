@@ -85,8 +85,9 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         children.push(nodes::text(message, TextSize::Xs, UiTone::Danger));
     }
     children.push(match profile {
-        Some(profile) if editor.confirming => confirm_delete(editor, profile, data),
-        _ => footer(editor),
+        Some(profile) if editor.confirming => confirm_delete(editor, profile),
+        Some(profile) => footer(editor, &data.defaults_of(&profile.name)),
+        None => footer(editor, &[]),
     });
     nodes::panel(children)
 }
@@ -267,7 +268,7 @@ pub(crate) fn form_fields(editor: &Editor) -> Vec<String> {
     kinds.into_iter().map(|kind| field_id(kind, g)).collect()
 }
 
-fn footer(editor: &Editor) -> UiNode {
+fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
     let g = editor.generation;
     let save_label = if editor.existing.is_some() {
         "Save"
@@ -289,7 +290,16 @@ fn footer(editor: &Editor) -> UiNode {
         left.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
     }
     let mut items = vec![nodes::row(8, left)];
-    if editor.existing.is_some() {
+    if !defaults_of.is_empty() {
+        items.push(nodes::text(
+            format!(
+                "Default of {}, so it can't be deleted",
+                defaults_of.join(", ")
+            ),
+            TextSize::Xs,
+            UiTone::Muted,
+        ));
+    } else if editor.existing.is_some() {
         items.push(
             Action::new(&format!("profile-delete-ask-{g}"), ACTION_DELETE_ASK)
                 .icon("trash")
@@ -302,21 +312,9 @@ fn footer(editor: &Editor) -> UiNode {
     nodes::justify_row(8, Justify::Between, items)
 }
 
-fn confirm_delete(editor: &Editor, profile: &Profile, data: &Data) -> UiNode {
+fn confirm_delete(editor: &Editor, profile: &Profile) -> UiNode {
     let g = editor.generation;
-    let rooms: Vec<&str> = data
-        .rooms
-        .iter()
-        .filter(|room| room.default.as_deref() == Some(profile.name.as_str()))
-        .map(|room| room.name.as_str())
-        .collect();
-    let mut message = format!("Delete {}? This can't be undone.", profile.name);
-    if !rooms.is_empty() {
-        message.push_str(&format!(
-            " It's the default of {}, which will need a new one.",
-            rooms.join(", ")
-        ));
-    }
+    let message = format!("Delete {}? This can't be undone.", profile.name);
     let delete = Action::new(&format!("profile-delete-{g}"), ACTION_DELETE)
         .icon("trash")
         .label("Delete profile")
