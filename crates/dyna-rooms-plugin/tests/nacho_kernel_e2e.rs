@@ -27,7 +27,7 @@ use dyna_subscriptions_plugin::{
 };
 use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::llm::ToolCall;
+use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
 use nacho_contracts::{services, topics};
 use nacho_contracts::timer::{
     CancelOwnerTimersReq, CancelOwnerTimersRes, CancelTimerReq, CancelTimerRes, ScheduleTimerReq,
@@ -546,6 +546,47 @@ async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
     .await
     .unwrap();
     assert!(!rejected.ok && rejected.summary.contains("401"));
+}
+
+#[tokio::test]
+async fn e2e_box_model_call_is_forwarded_to_the_hosts_profiles_over_the_link() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
+        .await
+        .unwrap();
+    let _: Value = call_json(
+        &kernel,
+        "service.dyna_link",
+        "allow",
+        json!({"plugin_id": "dyna.profiles", "service": SERVICE_PROFILES, "methods": ["link_complete"]}),
+    )
+    .await
+    .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
+    let request = |model: &str| {
+        let mut config = mock_model_config();
+        config.provider = SERVICE_PROFILES.to_owned();
+        config.model = model.to_owned();
+        json!(CompleteReq {
+            config,
+            messages: Vec::new(),
+            tools: Vec::new(),
+            stream_session_id: Some("spoofed".to_owned()),
+        })
+    };
+    let answered: CompleteRes = call_json(&box_kernel, SERVICE_PROFILES, "complete", request("worker"))
+        .await
+        .unwrap();
+    assert_eq!(answered.content, format!("host answered {worker_id}"));
+    let err = call_json::<CompleteRes>(&box_kernel, SERVICE_PROFILES, "complete", request("missing"))
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("profile_not_found"), "{err}");
 }
 
 #[tokio::test]

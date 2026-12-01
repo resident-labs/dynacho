@@ -316,6 +316,15 @@ impl PluginInstance for MockProfilesPlugin {
                 "get_room_default" => json!({ "room_id": input["room_id"], "profile": "mock" }),
                 "get" => json!({ "profile": { "name": input["name"] } }),
                 "list" => json!({ "profiles": [{ "name": "mock" }] }),
+                "link_complete" if input["payload"]["config"]["model"] == "missing" => {
+                    return Err(KernelError::plugin("profile_not_found", "profile 'missing' not found"));
+                }
+                "link_complete" => json!(CompleteRes {
+                    content: format!("host answered {}", input["session_id"].as_str().unwrap_or_default()),
+                    tool_calls: Vec::new(),
+                    finish_reason: "stop".to_owned(),
+                    usage: None,
+                }),
                 other => return Err(KernelError::plugin("unknown_method", other)),
             };
             Payload::json(&out)

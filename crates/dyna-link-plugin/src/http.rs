@@ -16,8 +16,8 @@ use crate::manifest::SERVICE;
 use crate::models::{LinkCallReq, LinkEnvelope};
 use crate::store;
 
-const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const HANDLER_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+const HANDLER_TIMEOUT: Duration = Duration::from_secs(600);
 
 pub(crate) struct LinkServerHandle {
     pub addr: SocketAddr,

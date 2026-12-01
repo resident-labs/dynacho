@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::llm::CompleteReq;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_kernel::{
@@ -10,7 +11,7 @@ use serde_json::Value;
 
 use crate::api::{self, ClientConfig};
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, VERSION};
 
 struct MountedClient {
     ctx: Context,
@@ -92,6 +93,7 @@ impl PluginInstance for DynaRoomsClientPlugin {
                 config.parse_json()?
             };
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.provide_service(PROFILES_SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedClient {
                 ctx: ctx.clone(),
@@ -125,14 +127,8 @@ impl PluginInstance for DynaRoomsClientPlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
-            if service != SERVICE {
-                return Err(KernelError::plugin(
-                    "unknown_method",
-                    format!("unsupported call {service}.{method}"),
-                ));
-            }
-            match method {
-                "configure" => {
+            match (service, method) {
+                (SERVICE, "configure") => {
                     let next: ClientConfig = input.parse_json()?;
                     if !next.is_configured() {
                         return Err(KernelError::plugin(
@@ -147,11 +143,20 @@ impl PluginInstance for DynaRoomsClientPlugin {
                     mounted.config = next;
                     Payload::json(&serde_json::json!({ "configured": true }))
                 }
-                "invoke_tool" => {
+                (SERVICE, "invoke_tool") => {
                     let (ctx, cfg) = self.mounted_pair()?;
                     let req: InvokeToolReq = input.parse_json()?;
                     let host = ContextHost { ctx };
                     let res = api::invoke_tool(&host, &cfg, req)
+                        .await
+                        .map_err(kernel_error)?;
+                    Payload::json(&res)
+                }
+                (PROFILES_SERVICE, "complete") => {
+                    let (ctx, cfg) = self.mounted_pair()?;
+                    let req: CompleteReq = input.parse_json()?;
+                    let host = ContextHost { ctx };
+                    let res = api::complete(&host, &cfg, req)
                         .await
                         .map_err(kernel_error)?;
                     Payload::json(&res)
