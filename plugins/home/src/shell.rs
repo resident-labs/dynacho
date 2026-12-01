@@ -5,10 +5,10 @@ use serde_json::json;
 use crate::host::{Host, call_json};
 use crate::manifest::{ID, SERVICE, UI_SHELL};
 
-pub(crate) const VIEW_HOME: &str = "dyna.home";
+pub(crate) const VIEW_HOME: &str = "home";
 pub(crate) const SLOT_HOME_MAIN: &str = "dyna_home_main";
-pub(crate) const SLOT_HOME_NOTICES: &str = "dyna.home.notices";
-pub(crate) const SLOT_HOME_CARDS: &str = "dyna.home";
+pub(crate) const SLOT_HOME_NOTICES: &str = "home_notices";
+pub(crate) const SLOT_HOME_CARDS: &str = "home_cards";
 pub(crate) const PROVIDER_ID: &str = "dyna.home.view";
 pub(crate) const PRIORITY: i32 = 10;
 

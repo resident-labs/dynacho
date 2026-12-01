@@ -51,7 +51,7 @@ fn pausing_the_room_on_screen_selects_home_with_a_notice() {
     let host = FakeHost::default();
     on_a_session_of_a_paused_room(&host);
     room_paused(&host);
-    assert_eq!(last_view(&host), "dyna.home");
+    assert_eq!(last_view(&host), "home");
     assert_eq!(selection(&host).active_session_id, None);
     assert_eq!(last_notice(&host), "Paused work. It's in Settings > Rooms.");
 }
@@ -66,14 +66,14 @@ fn notice_slot_renders_when_present_and_dismiss_clears_it() {
     let empty = block_on(api::dispatch(
         &host,
         meta,
-        json!({ "slot": "dyna.home.notices" }),
+        json!({ "slot": "home_notices" }),
     ))
     .unwrap_err();
     assert_eq!(empty.code, "empty");
 
     on_a_session_of_a_paused_room(&host);
     room_paused(&host);
-    let rendered = drawn(&host, "dyna.home.notices");
+    let rendered = drawn(&host, "home_notices");
     assert!(rendered.contains("Paused work. It's in Settings > Rooms."));
     assert!(rendered.contains("ui.dismiss_notice"));
 

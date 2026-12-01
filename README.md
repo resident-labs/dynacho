@@ -18,7 +18,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.goals` | `plugins/goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. | Implemented |
 | `dyna.ops` | `plugins/rooms/ops` | Approval queue (`grant: true` on `op decide`), session questions that climb the session tree (each session above may answer or forward; only what root forwards reaches the owner), and `execute_approved` callbacks. | Implemented |
 | `dyna.profiles` | `plugins/rooms/profiles` | Named agent profiles (provider, model, thinking, ratings, cap), host-side model completion, `profile` tool gated via `dyna.ops`, and Settings > Profiles UI. Calls `dyna.rooms` lazily (mounts before rooms). | Implemented |
-| `dyna.home` | `plugins/home` | Standalone Home host view (`dyna.home` / `dyna_home_main`), notice slot (`dyna.home.notices`), empty state, and `"dyna.home"` card slot, loaded as a hot-swappable WASM component. | Implemented |
+| `dyna.home` | `plugins/home` | Standalone Home host view (`home` / `dyna_home_main`), notice slot (`home_notices`), empty state, and `home_cards` slot, loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.ui` | `plugins/rooms/ui` | Dyna's app frame (rail, New room modal, Settings view, active selection, paused-room notice slot provider), loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.rooms-ui` | `plugins/rooms/rooms-ui` | Dyna's rooms screens (room feed, sessions sidebar, session page with transcript/DM composer/Details panel, and `ROOMS` Home card), loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.subscriptions` | `plugins/subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with coalesced `service.timer` recovery and `where` filtering. | Implemented |
@@ -42,7 +42,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.agents-md` | `plugins/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | Implemented |
 | `dyna.prompt-diff` | `plugins/prompt-diff` | Appends hidden compact diffs when the system prompt changes after turn 1 instead of rewriting the prompt. | Implemented |
 
-A plugin adds a card to Home by registering a slot provider for `dyna.home` on `service.ui.shell`; `dyna.home` renders cards in priority order (Rooms at 0, Machines at 10, Model Usage at 20).
+A plugin adds a card to Home by registering a slot provider for `home_cards` on `service.ui.shell`; `dyna.home` renders cards in priority order (Rooms at 0, Machines at 10, Model Usage at 20).
 
 Plugins build their UI nodes with `dyna-ui-nodes`, a library of pure `UiNode` builders (rows, text, buttons, settings groups) that each plugin links statically; it holds no state, calls no service and names no plugin, so plugins stay independent and hot-swappable.
 

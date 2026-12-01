@@ -10,7 +10,7 @@ use crate::manifest::{ID, SERVICE, UI_SHELL};
 use crate::rooms;
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 
-pub(crate) const SLOT: &str = "dyna.home";
+pub(crate) const SLOT: &str = "home_cards";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms-ui.home-card";
 pub(crate) const PRIORITY: i32 = 0;
 

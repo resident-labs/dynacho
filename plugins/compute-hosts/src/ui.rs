@@ -12,7 +12,7 @@ use crate::manifest::ID;
 
 const UI_SHELL: &str = "service.ui.shell";
 const PROVIDER_ID: &str = "dyna.compute-hosts.home";
-const SLOT_HOME_CARDS: &str = "dyna.home";
+const SLOT_HOME_CARDS: &str = "home_cards";
 const PRIORITY: i32 = 10;
 
 #[derive(Deserialize)]

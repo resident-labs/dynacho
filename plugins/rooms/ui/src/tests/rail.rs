@@ -66,7 +66,7 @@ fn selecting_a_room_and_home_update_the_selection_and_the_view() {
     let sel = selection(&host);
     assert_eq!(sel.active_room_id.as_deref(), Some("r2"));
     assert_eq!(sel.active_session_id, None);
-    assert_eq!(last_view(&host), "dyna.home");
+    assert_eq!(last_view(&host), "home");
 }
 
 #[test]
@@ -99,8 +99,8 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
     assert_eq!(calls[0].1["id"], "dyna.settings");
     assert_eq!(calls[1].1["slot"], "left_rail");
     assert_eq!(calls[2].1["slot"], "dyna_settings_main");
-    assert_eq!(calls[3].1["slot"], "dyna.home.notices");
-    assert_eq!(calls[4].1["payload"]["view"], "dyna.home");
+    assert_eq!(calls[3].1["slot"], "home_notices");
+    assert_eq!(calls[4].1["payload"]["view"], "home");
 }
 
 #[test]
@@ -185,7 +185,7 @@ fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
     assert_eq!(sessions_panel_children(&host), 1);
     seed_studio(&host, json!({ "active_view": "dyna.session" }));
     assert_eq!(sessions_panel_children(&host), 1);
-    seed_studio(&host, json!({ "active_view": "dyna.home" }));
+    seed_studio(&host, json!({ "active_view": "home" }));
     assert_eq!(sessions_panel_children(&host), 0);
     seed_studio(&host, json!({ "active_view": "dyna.settings" }));
     assert_eq!(sessions_panel_children(&host), 0);
@@ -251,7 +251,7 @@ fn tile_and_home_highlights_follow_the_active_view() {
         ButtonVariant::Primary
     );
 
-    seed_studio(&host, json!({ "active_view": "dyna.home" }));
+    seed_studio(&host, json!({ "active_view": "home" }));
     let home_open = render(&host, "left_rail");
     assert_eq!(
         variant_of(&home_open, "dyna.ui.rail.room.r1"),

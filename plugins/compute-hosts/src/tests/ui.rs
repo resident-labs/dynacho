@@ -23,7 +23,7 @@ fn a_healthy_machine_shows_its_name_and_reserved_percentages_only() {
     let host = FakeHost::default();
     register(&host, make_host("local", 4000, 8192, true));
     reserve(&host, "r1", "local");
-    let rendered = render(&host, "dyna.home").unwrap();
+    let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("MACHINES"));
     assert!(rendered.contains("CPU 25% · Mem 25% reserved"));
     assert!(rendered.contains("\"tone\":\"success\""));
@@ -48,7 +48,7 @@ fn only_the_exception_gets_a_muted_word() {
     let mut far = make_host("far", 2000, 4096, false);
     far.agents_enabled = false;
     register(&host, far);
-    let rendered = render(&host, "dyna.home").unwrap();
+    let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("\"value\":\"Down · Agents off\""));
     assert!(rendered.contains("\"tone\":\"danger\""));
     assert_eq!(rendered.matches("Down").count(), 1);
@@ -61,7 +61,7 @@ fn only_the_exception_gets_a_muted_word() {
 fn a_host_with_zero_totals_shows_only_its_name() {
     let host = FakeHost::default();
     register(&host, make_host("local", 0, 0, true));
-    let rendered = render(&host, "dyna.home").unwrap();
+    let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("local"));
     assert!(!rendered.contains("CPU"));
     assert!(!rendered.contains("Mem"));
@@ -70,7 +70,7 @@ fn a_host_with_zero_totals_shows_only_its_name() {
 #[test]
 fn no_hosts_shows_a_muted_line_and_another_slot_is_an_error() {
     let host = FakeHost::default();
-    let rendered = render(&host, "dyna.home").unwrap();
+    let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("MACHINES"));
     assert!(rendered.contains("No machines registered"));
     register(&host, make_host("local", 4000, 8192, true));
@@ -111,7 +111,7 @@ fn changes_to_hosts_and_reservations_emit_ui_updated() {
 fn rendering_calls_only_storage_and_kernel_status() {
     let host = FakeHost::default();
     register(&host, make_host("local", 4000, 8192, true));
-    let _ = render(&host, "dyna.home").unwrap();
+    let _ = render(&host, "home_cards").unwrap();
     assert!(host.calls().iter().all(|(service, _, _)| {
         service == services::STORAGE || service == services::KERNEL_CONTROL
     }));
