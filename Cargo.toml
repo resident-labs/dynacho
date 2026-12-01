@@ -16,9 +16,6 @@ members = [
     "plugins/compute-host-ssh",
     "plugins/compute-hosts",
     "plugins/connect",
-    "plugins/context",
-    "plugins/github",
-    "plugins/github/core",
     "plugins/goals",
     "plugins/images",
     "plugins/images/core",
@@ -26,20 +23,23 @@ members = [
     "plugins/link",
     "plugins/link-client",
     "plugins/model-pool",
-    "plugins/ops",
-    "plugins/profiles",
     "plugins/prompt-diff",
     "plugins/responsibilities",
     "plugins/rooms",
-    "plugins/rooms-ui",
+    "plugins/rooms/context",
+    "plugins/rooms/github",
+    "plugins/rooms/github/core",
+    "plugins/rooms/ops",
+    "plugins/rooms/profiles",
+    "plugins/rooms/rooms-ui",
+    "plugins/rooms/ui",
+    "plugins/rooms/workflows",
+    "plugins/rooms/workflows/core",
     "plugins/runtime-podman",
     "plugins/session-inbox",
     "plugins/session-tree",
     "plugins/sharedfs",
     "plugins/subscriptions",
-    "plugins/ui",
-    "plugins/workflows",
-    "plugins/workflows/core",
 ]
 
 [workspace.package]
@@ -68,12 +68,12 @@ base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
 dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
 dyna-ci-core = { path = "plugins/ci/core" }
-dyna-github-core = { path = "plugins/github/core" }
+dyna-github-core = { path = "plugins/rooms/github/core" }
 dyna-images-core = { path = "plugins/images/core" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-session-contracts = { path = "crates/dyna-session-contracts" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
-dyna-workflows-core = { path = "plugins/workflows/core" }
+dyna-workflows-core = { path = "plugins/rooms/workflows/core" }
 futures-util = "0.3"
 getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }

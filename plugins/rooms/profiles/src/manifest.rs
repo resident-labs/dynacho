@@ -4,7 +4,7 @@ pub const ID: &str = "dyna.profiles";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_profiles";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 1] = [services::STORAGE];
+pub const REQUIRES: [&str; 2] = [services::STORAGE, ROOMS_SERVICE];
 
 pub const NAMESPACE: &str = "dyna_profiles";
 pub const POOL_SERVICE: &str = "service.dyna_model_pool";
