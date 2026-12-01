@@ -2,6 +2,7 @@
 
 pub mod boot;
 pub mod config;
+pub mod connect_http;
 pub mod http;
 pub mod owner_bridge;
 pub mod pool_import;
@@ -18,5 +19,6 @@ pub use config::{
     PluginsConfig, PodmanRuntimeHostConfig, ResolvedConfig, RoomsHostConfig, RoomsMountPayload,
     ServeArgs, TOKEN_ENV_VAR, validate_bind_security,
 };
+pub use connect_http::ConnectAuthorizer;
 pub use http::{ServeError, build_router, serve, serve_with_shutdown};
 pub use owner_bridge::{OWNER_PLUGIN_ID, OWNER_PLUGIN_VERSION, OwnerBridgePlugin};

@@ -18,6 +18,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::boot::DynachoHost;
 use crate::config::{ConfigError, validate_bind_security};
+use crate::connect_http::{ConnectAuthorizer, cors_middleware, routes as connect_routes};
 use crate::owner_bridge::OwnerBridgePlugin;
 
 #[derive(Debug, Error)]
@@ -44,9 +45,13 @@ pub(crate) fn app_path() -> Option<PathBuf> {
 }
 
 pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
+    let authorizer = Arc::new(ConnectAuthorizer::new(
+        Arc::clone(&host.connect),
+        token.clone(),
+    ));
     let owner_state = OwnerHttpState {
         owner: Arc::clone(&host.owner),
-        token: token.clone().map(Arc::new),
+        token: token.map(Arc::new),
         app: host.app_path.clone(),
     };
     let owner_router = Router::new()
@@ -58,8 +63,18 @@ pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
             require_auth,
         ))
         .with_state(owner_state);
-    nacho_host_local::build_router_with_token(host.kernel.clone(), Arc::clone(&host.rpc), token)
-        .merge(owner_router)
+    let connect_router = connect_routes(Arc::clone(&authorizer));
+    nacho_host_local::build_router_with_authorizer(
+        host.kernel.clone(),
+        Arc::clone(&host.rpc),
+        authorizer,
+    )
+    .merge(owner_router)
+    .merge(connect_router)
+    .layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&host.connect),
+        cors_middleware,
+    ))
 }
 
 pub async fn serve(

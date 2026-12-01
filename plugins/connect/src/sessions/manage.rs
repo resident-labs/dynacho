@@ -127,4 +127,34 @@ impl SessionManager {
             expires,
         })
     }
+
+    pub async fn is_verified_origin(&self, host: &dyn Host, origin: &str) -> bool {
+        let Ok(parsed) = url::Url::parse(origin) else {
+            return false;
+        };
+        if parsed.origin().ascii_serialization() != origin {
+            return false;
+        }
+        if parsed.scheme() == "http" && is_loopback_url_host(parsed.host_str()) {
+            return true;
+        }
+        let Ok(routes) = self.get_routes(host, "", None).await else {
+            return false;
+        };
+        routes
+            .routes
+            .iter()
+            .any(|ep| ep.http_base_url.trim_end_matches('/') == origin)
+    }
+}
+
+fn is_loopback_url_host(host: Option<&str>) -> bool {
+    let Some(h) = host else {
+        return false;
+    };
+    h == "localhost"
+        || h.ends_with(".localhost")
+        || h == "127.0.0.1"
+        || h == "[::1]"
+        || h == "::1"
 }

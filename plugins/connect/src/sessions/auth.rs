@@ -17,6 +17,57 @@ struct RotateInput<'a> {
 }
 
 impl SessionManager {
+    pub fn has_static_token(&self) -> bool {
+        self.static_token
+            .as_deref()
+            .is_some_and(|token| !token.trim().is_empty())
+    }
+
+    pub async fn find_session_for_renew(
+        &self,
+        host: &dyn Host,
+        creds: &AuthCredentials,
+    ) -> Result<Option<ConnectSession>, ConnectError> {
+        if creds.tailscale_funnel {
+            return Err(ConnectError::http(
+                403,
+                "funnel_blocked",
+                "tailscale funnel requests are rejected",
+            ));
+        }
+        let dpop_token = creds
+            .authorization
+            .as_deref()
+            .and_then(|auth| auth.strip_prefix("DPoP "))
+            .map(str::trim)
+            .filter(|t| !t.is_empty());
+        let (token, require_origin) = match dpop_token {
+            Some(tok) => (tok, false),
+            None => match creds.cookie.as_deref().filter(|c| !c.is_empty()) {
+                Some(tok) => (tok, true),
+                None => return Ok(None),
+            },
+        };
+        let now = host.now_secs();
+        let hash = sha256_b64url(token.as_bytes());
+        let Some(session) = store::find_session_by_token_hash(host, &hash, now).await? else {
+            return Ok(None);
+        };
+        if require_origin && !creds.origin.is_empty() && session.origin != creds.origin {
+            return Ok(None);
+        }
+        let Some(link) = store::get_link(host).await? else {
+            return Ok(None);
+        };
+        if !link.linked || link.generation != session.generation || session.epoch < link.epoch {
+            return Ok(None);
+        }
+        if now >= session.end {
+            return Ok(None);
+        }
+        Ok(Some(session))
+    }
+
     pub async fn renew(
         &self,
         host: &dyn Host,

@@ -1,12 +1,14 @@
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
 use dyna_checkins_plugin::DynaCheckinsNativePlugin;
 use dyna_ci_plugin::DynaCiNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
 use dyna_compute_hosts::ComputeHostsNativePlugin;
+use dyna_connect_plugin::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context_plugin::DynaContextNativePlugin;
 use dyna_github_plugin::DynaGithubNativePlugin;
 use dyna_goals_plugin::DynaGoalsNativePlugin;
@@ -38,6 +40,8 @@ use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
+static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Debug, Error)]
 pub enum BootError {
     #[error("failed to prepare data directory: {0}")]
@@ -54,7 +58,9 @@ pub struct DynachoHost {
     pub kernel: Kernel,
     pub rpc: Arc<RpcAcpPlugin>,
     pub owner: Arc<OwnerBridgePlugin>,
+    pub connect: Arc<DynaConnectNativePlugin>,
     pub(crate) app_path: Option<PathBuf>,
+    ephemeral_connect_dir: Option<PathBuf>,
     mounted_ids: Vec<String>,
 }
 
@@ -117,6 +123,8 @@ impl DynachoHost {
         let model_pool = mount_stage_2_core(&kernel, plugins, &mut mounted_ids).await?;
         import_legacy_pool_file(&model_pool, legacy_pool_db).await;
         mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
+        let (connect, ephemeral_connect_dir) =
+            mount_connect(&kernel, &plugins.connect, nacho_db.is_none(), &mut mounted_ids).await?;
         mount_stage_4_coordination(&kernel, plugins, &mut mounted_ids).await?;
         mount_stage_5_prompt_hooks(&kernel, plugins, &mut mounted_ids).await?;
         let owner = Arc::new(OwnerBridgePlugin::new());
@@ -134,7 +142,9 @@ impl DynachoHost {
             kernel,
             rpc,
             owner,
+            connect,
             app_path: crate::http::app_path(),
+            ephemeral_connect_dir,
             mounted_ids,
         })
     }
@@ -146,6 +156,9 @@ impl DynachoHost {
     pub async fn shutdown(&self) {
         for plugin_id in self.mounted_ids.iter().rev() {
             let _ = self.kernel.unload(plugin_id).await;
+        }
+        if let Some(dir) = self.ephemeral_connect_dir.as_deref() {
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 }
@@ -248,6 +261,37 @@ async fn mount_stage_3_infra(
     )
     .await?;
     Ok(())
+}
+
+async fn mount_connect(
+    kernel: &Kernel,
+    base: &ConnectConfig,
+    in_memory: bool,
+    mounted: &mut Vec<String>,
+) -> Result<(Arc<DynaConnectNativePlugin>, Option<PathBuf>), BootError> {
+    let mut cfg = base.clone();
+    let mut ephemeral = None;
+    if in_memory {
+        cfg.no_tunnel = true;
+        if cfg.data_dir.as_deref().is_none_or(|d| d.trim().is_empty()) {
+            let seq = EPHEMERAL_CONNECT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dynacho-connect-mem-{}-{seq}",
+                std::process::id()
+            ));
+            cfg.data_dir = Some(dir.to_string_lossy().into_owned());
+            ephemeral = Some(dir);
+        }
+    }
+    let connect = Arc::new(DynaConnectNativePlugin::new());
+    register(
+        kernel,
+        Arc::clone(&connect) as Arc<dyn PluginInstance>,
+        json_payload(&cfg)?,
+        mounted,
+    )
+    .await?;
+    Ok((connect, ephemeral))
 }
 
 async fn mount_stage_4_coordination(

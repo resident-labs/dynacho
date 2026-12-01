@@ -33,7 +33,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 fn print_usage(bin: &str) {
     eprintln!(
-        "Usage:\n  {bin} serve [--host 127.0.0.1] [--port 7420] [--data-dir path] [--config path] [--token secret] [--safe-mode]"
+        "Usage:\n  {bin} serve [--host 127.0.0.1] [--port 7420] [--data-dir path] [--config path] [--token secret] [--safe-mode] [--no-tunnel]"
     );
 }
 

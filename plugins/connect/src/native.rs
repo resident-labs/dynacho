@@ -15,7 +15,7 @@ use crate::models::{
     ApproveDeviceReq, AuthCredentials, AuthOutcome, ConnectConfig, ConnectError, ConnectSession,
     ExchangeOutcome, ExchangeReq, HandoffReq, HandoffRes, HelloRes, MintRes, RenewRes,
     ReportedEndpoint, RevokeDeviceReq, RevokeRes, RevokeSessionReq, RoutesRes, SetSettingsReq,
-    StartLinkReq,
+    StartLinkReq, StatusRes,
 };
 use crate::operations::LinkOperations;
 use crate::sessions::SessionManager;
@@ -126,6 +126,49 @@ impl DynaConnectNativePlugin {
     ) -> Result<RoutesRes, ConnectError> {
         let (host, sessions) = self.session_handles()?;
         sessions.get_routes(host.as_ref(), origin, session).await
+    }
+
+    pub async fn status(&self) -> Result<StatusRes, ConnectError> {
+        let (host, ops, _) = self
+            .all_handles()
+            .map_err(|err| ConnectError::InvalidState(err.to_string()))?;
+        ops.status(host.as_ref()).await
+    }
+
+    pub async fn is_linked(&self) -> bool {
+        self.status().await.is_ok_and(|s| s.linked)
+    }
+
+    pub fn has_static_token(&self) -> bool {
+        self.session_handles()
+            .is_ok_and(|(_, sessions)| sessions.has_static_token())
+    }
+
+    pub async fn find_session_for_renew(
+        &self,
+        creds: &AuthCredentials,
+    ) -> Result<Option<ConnectSession>, ConnectError> {
+        let (host, sessions) = self.session_handles()?;
+        sessions.find_session_for_renew(host.as_ref(), creds).await
+    }
+
+    pub async fn issue_handoff(
+        &self,
+        origin: &str,
+        session: &ConnectSession,
+        target: String,
+    ) -> Result<HandoffRes, ConnectError> {
+        let (host, sessions) = self.session_handles()?;
+        sessions
+            .issue_handoff(host.as_ref(), origin, session, target)
+            .await
+    }
+
+    pub async fn is_verified_origin(&self, origin: &str) -> bool {
+        let Ok((host, sessions)) = self.session_handles() else {
+            return false;
+        };
+        sessions.is_verified_origin(host.as_ref(), origin).await
     }
 
     fn session_handles(&self) -> Result<(Arc<dyn Host>, Arc<SessionManager>), ConnectError> {

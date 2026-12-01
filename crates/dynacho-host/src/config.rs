@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use dyna_agents_md_plugin::AgentsMdConfig;
 use dyna_checkins_plugin::CheckinsConfig;
 use dyna_ci_plugin::CiPluginConfig;
+use dyna_connect_plugin::ConnectConfig;
 use dyna_context_plugin::ContextConfig;
 use dyna_link_plugin::LinkConfig;
 use dyna_sharedfs::SharedFsConfig;
@@ -67,6 +68,8 @@ pub struct PluginsConfig {
     pub runtime_podman: Option<PodmanRuntimeHostConfig>,
     #[serde(default)]
     pub ci: CiPluginConfig,
+    #[serde(default)]
+    pub connect: ConnectConfig,
     #[serde(default)]
     pub model_pool: ModelPoolHostConfig,
 }
@@ -151,6 +154,7 @@ pub struct ServeArgs {
     pub config: Option<PathBuf>,
     pub token: Option<String>,
     pub safe_mode: bool,
+    pub no_tunnel: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -222,6 +226,9 @@ fn apply_cli_flag<'a>(
         "--safe-mode" => {
             parsed.safe_mode = true;
         }
+        "--no-tunnel" => {
+            parsed.no_tunnel = true;
+        }
         other => {
             return Err(ConfigError::InvalidArg(format!("unknown option: {other}")));
         }
@@ -272,6 +279,14 @@ impl ResolvedConfig {
             .db_path
             .clone()
             .unwrap_or_else(|| data_dir.join("model-pool.sqlite"));
+        let mut plugins = file.plugins;
+        apply_connect_defaults(
+            &mut plugins.connect,
+            &data_dir,
+            bind_addr.port(),
+            args.no_tunnel,
+            token.as_deref(),
+        );
         Ok(Self {
             bind_addr,
             data_dir,
@@ -280,8 +295,29 @@ impl ResolvedConfig {
             plugins_dir,
             token,
             safe_mode: args.safe_mode,
-            plugins: file.plugins,
+            plugins,
         })
+    }
+}
+
+fn apply_connect_defaults(
+    connect: &mut ConnectConfig,
+    data_dir: &Path,
+    port: u16,
+    no_tunnel: bool,
+    token: Option<&str>,
+) {
+    if connect.data_dir.is_none() {
+        connect.data_dir = Some(data_dir.to_string_lossy().into_owned());
+    }
+    if connect.app_port == 0 {
+        connect.app_port = port;
+    }
+    if no_tunnel {
+        connect.no_tunnel = true;
+    }
+    if connect.static_token.is_none() {
+        connect.static_token = token.map(ToOwned::to_owned);
     }
 }
 

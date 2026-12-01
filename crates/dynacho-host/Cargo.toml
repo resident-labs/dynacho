@@ -18,6 +18,7 @@ axum = { workspace = true }
 dyna-agents-md-plugin = { path = "../../plugins/agents-md", features = ["native"] }
 dyna-checkins-plugin = { path = "../../plugins/checkins", features = ["native"] }
 dyna-ci-plugin = { path = "../../plugins/ci" }
+dyna-connect-plugin = { path = "../../plugins/connect" }
 dyna-context-plugin = { path = "../../plugins/context", features = ["native"] }
 dyna-github-plugin = { path = "../../plugins/github", features = ["native"] }
 dyna-goals-plugin = { path = "../../plugins/goals", features = ["native"] }
@@ -51,7 +52,10 @@ toml = "0.8"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+ed25519-dalek = "2.2"
 http-body-util = "0.1"
+p256 = "0.13"
+tempfile = "3"
 tower = { version = "0.5", features = ["util"] }
 
 [lints]
