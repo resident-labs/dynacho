@@ -3,7 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{
+    ForwardCheckRes, ForwardIdReq, ForwardOpenReq, ForwardOpenRes, ForwardSpec, HostExecReq,
+    HostExecRes,
+};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvEntry, KvGetReq, KvListReq, KvListRes, KvPutReq};
@@ -12,7 +15,6 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::forward::{self, ForwardSpec, PREPARE_SOCKET_SCRIPT, WAIT_SOCKET_SCRIPT};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{CONTAINER_SHARED_PATH, ID, SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT};
 use crate::native::{DynaSharedFsNativePlugin, apply_mount_config, invoke};
@@ -28,9 +30,10 @@ use crate::types::{
 #[derive(Default)]
 struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
-    ssh_targets: Mutex<BTreeMap<String, String>>,
     local_calls: Mutex<Vec<ShellRunReq>>,
     remote_calls: Mutex<Vec<HostExecReq>>,
+    forward_opens: Mutex<Vec<ForwardOpenReq>>,
+    forward_closes: Mutex<Vec<ForwardIdReq>>,
     server_active: Mutex<bool>,
     forward_active: Mutex<BTreeMap<String, bool>>,
     remote_socket_present: Mutex<BTreeMap<String, bool>>,
@@ -42,13 +45,8 @@ struct FakeHost {
 }
 
 impl FakeHost {
-    fn with_remote(host_id: &str, ssh_target: &str) -> Self {
-        let host = Self::default();
-        host.ssh_targets
-            .lock()
-            .unwrap()
-            .insert(host_id.to_owned(), ssh_target.to_owned());
-        host
+    fn with_remote(_host_id: &str, _target: &str) -> Self {
+        Self::default()
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
@@ -58,7 +56,15 @@ impl FakeHost {
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (services::SHELL_LOCAL, "run") => self.shell_run(input),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => self.remote_exec(input),
-            ("service.compute_host.ssh", "get_target") => self.get_target(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_open") => {
+                self.forward_open(input)
+            }
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_check") => {
+                self.forward_check(input)
+            }
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_close") => {
+                self.forward_close(input)
+            }
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         }
     }
@@ -93,13 +99,39 @@ impl FakeHost {
         Ok(serde_json::to_value(KvListRes { entries }).unwrap())
     }
 
-    fn get_target(&self, input: Value) -> Result<Value, HostError> {
-        let host_id = input
-            .get("host_id")
-            .and_then(Value::as_str)
-            .unwrap_or_default();
-        let target = self.ssh_targets.lock().unwrap().get(host_id).cloned();
-        Ok(json!({ "ssh_target": target }))
+    fn forward_open(&self, input: Value) -> Result<Value, HostError> {
+        let req: ForwardOpenReq = decode(input);
+        self.forward_opens.lock().unwrap().push(req.clone());
+        self.forward_active
+            .lock()
+            .unwrap()
+            .insert(req.forward_id.clone(), true);
+        self.remote_socket_present
+            .lock()
+            .unwrap()
+            .insert(req.host_id.clone(), true);
+        Ok(serde_json::to_value(ForwardOpenRes {
+            forward_id: req.forward_id,
+            active: true,
+            ..ForwardOpenRes::default()
+        })
+        .unwrap())
+    }
+
+    fn forward_check(&self, input: Value) -> Result<Value, HostError> {
+        let req: ForwardIdReq = decode(input);
+        let active = self.flag(&self.forward_active, &req.forward_id);
+        Ok(serde_json::to_value(ForwardCheckRes { active }).unwrap())
+    }
+
+    fn forward_close(&self, input: Value) -> Result<Value, HostError> {
+        let req: ForwardIdReq = decode(input);
+        self.forward_closes.lock().unwrap().push(req.clone());
+        self.forward_active
+            .lock()
+            .unwrap()
+            .insert(req.forward_id, false);
+        Ok(Value::Null)
     }
 
     fn shell_run(&self, input: Value) -> Result<Value, HostError> {
@@ -118,69 +150,18 @@ impl FakeHost {
             let active = *self.server_active.lock().unwrap();
             return shell_exit(if active { 0 } else { 3 }, "");
         }
-        if let Some(host_id) = extract_fwd_host(cmd) {
-            return self.handle_forward_local(cmd, &host_id);
-        }
         ok_shell("")
-    }
-
-    fn handle_forward_local(&self, cmd: &str, host_id: &str) -> Result<Value, HostError> {
-        if cmd.contains("systemd-run") {
-            self.forward_active
-                .lock()
-                .unwrap()
-                .insert(host_id.to_owned(), true);
-            self.remote_socket_present
-                .lock()
-                .unwrap()
-                .insert(host_id.to_owned(), true);
-            return ok_shell("");
-        }
-        if cmd.starts_with("systemctl --user stop ") {
-            self.forward_active
-                .lock()
-                .unwrap()
-                .insert(host_id.to_owned(), false);
-            self.remote_socket_present
-                .lock()
-                .unwrap()
-                .insert(host_id.to_owned(), false);
-            return ok_shell("");
-        }
-        let active = self
-            .forward_active
-            .lock()
-            .unwrap()
-            .get(host_id)
-            .copied()
-            .unwrap_or(false);
-        shell_exit(if active { 0 } else { 3 }, "")
     }
 
     fn remote_exec(&self, input: Value) -> Result<Value, HostError> {
         let req: HostExecReq = decode(input);
         self.remote_calls.lock().unwrap().push(req.clone());
-        if req.argv.first().map(String::as_str) == Some("test") {
-            let present = self.flag(&self.remote_socket_present, &req.host_id);
-            return remote_exit(if present { 0 } else { 1 }, "");
-        }
         self.handle_remote_bash(&req)
     }
 
     fn handle_remote_bash(&self, req: &HostExecReq) -> Result<Value, HostError> {
         let tag = req.argv.get(3).map(String::as_str).unwrap_or_default();
         let script = req.argv.get(2).map(String::as_str).unwrap_or_default();
-        if script == PREPARE_SOCKET_SCRIPT {
-            self.remote_socket_present
-                .lock()
-                .unwrap()
-                .insert(req.host_id.clone(), false);
-            return remote_exit(0, "");
-        }
-        if script == WAIT_SOCKET_SCRIPT {
-            let present = self.flag(&self.remote_socket_present, &req.host_id);
-            return remote_exit(if present { 0 } else { 1 }, "");
-        }
         if tag == "dynacho-sharefs-unmount" {
             let code = *self.unmount_exit.lock().unwrap();
             if code == 0 {
@@ -238,14 +219,6 @@ impl Host for FakeHost {
     }
 }
 
-fn extract_fwd_host(cmd: &str) -> Option<String> {
-    let idx = cmd.find("dynacho-sharefs-fwd-")?;
-    let rest = &cmd[idx + "dynacho-sharefs-fwd-".len()..];
-    let end = rest.find(".service")?;
-    let (_, host) = rest[..end].split_once('-')?;
-    Some(host.to_owned())
-}
-
 fn ok_shell(stdout: &str) -> Result<Value, HostError> {
     shell_exit(0, stdout)
 }
@@ -293,7 +266,6 @@ fn native_manifest_matches_contract() {
         vec![
             services::STORAGE.to_owned(),
             dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
-            crate::manifest::SSH_PROVIDER_SERVICE.to_owned(),
             services::SHELL_LOCAL.to_owned(),
         ]
     );
@@ -357,10 +329,14 @@ async fn path_for_remote_ensures_server_forward_mount_and_folder() {
 
     let local = host.local_calls.lock().unwrap();
     assert!(local.iter().any(|c| c.command.contains(&server_unit(&id))));
-    assert!(local.iter().any(|c| {
-        c.command.contains(&forward::unit_name(&id, "arch"))
-            && c.command.contains("Restart=always")
-            && c.command.contains("StreamLocalBindUnlink=yes")
+    let opens = host.forward_opens.lock().unwrap();
+    assert!(opens.iter().any(|req| {
+        req.host_id == "arch"
+            && matches!(
+                &req.spec,
+                ForwardSpec::ReverseUnix { unit_name, .. }
+                    if unit_name == &api::forward_unit_name(&id, "arch")
+            )
     }));
     let remote = host.remote_calls.lock().unwrap();
     assert!(
@@ -488,7 +464,7 @@ fn scripts_contain_expected_guards_and_units() {
         share_server_script("abc123def456").contains("dynacho-share-server-abc123def456.service")
     );
     assert_eq!(
-        forward::unit_name("abc123def456", "arch/box:1"),
+        api::forward_unit_name("abc123def456", "arch/box:1"),
         "dynacho-sharefs-fwd-abc123def456-arch-box-1.service"
     );
 }
@@ -590,33 +566,6 @@ async fn path_for_heartbeat_and_status_through_the_native_entry() {
 }
 
 #[tokio::test]
-async fn forward_ensure_prepares_parent_dir_separates_target_and_polls_socket() {
-    let host = FakeHost::with_remote("arch", "-oProxyCommand=bad");
-    let spec = ForwardSpec {
-        instance_id: "abc123def456",
-        host_id: "arch",
-        ssh_target: "-oProxyCommand=bad",
-        local_socket: "/tmp/local.sock",
-        remote_socket: "/tmp/cold-dir/server.sock",
-    };
-    let restarted = forward::ensure(&host, &spec).await.unwrap();
-    assert!(restarted);
-
-    let local = host.local_calls.lock().unwrap();
-    assert!(local.iter().any(|c| {
-        c.command
-            .contains("-R '/tmp/cold-dir/server.sock:/tmp/local.sock' -- '-oProxyCommand=bad'")
-    }));
-
-    let remote = host.remote_calls.lock().unwrap();
-    assert_eq!(remote.len(), 2);
-    assert_eq!(remote[0].argv[2], PREPARE_SOCKET_SCRIPT);
-    assert_eq!(remote[0].argv[4], "/tmp/cold-dir/server.sock");
-    assert_eq!(remote[1].argv[2], WAIT_SOCKET_SCRIPT);
-    assert_eq!(remote[1].argv[4], "/tmp/cold-dir/server.sock");
-}
-
-#[tokio::test]
 async fn customize_box_returns_mount_for_assigned_session_and_empty_otherwise() {
     let host = FakeHost::default();
     let unassigned = api::dispatch(
@@ -665,8 +614,8 @@ fn different_server_roots_produce_disjoint_units_and_paths() {
     assert_ne!(server_unit(&id_a), server_unit(&id_b));
     assert_ne!(mount_unit(&id_a), mount_unit(&id_b));
     assert_ne!(
-        forward::unit_name(&id_a, "ovh-rise5"),
-        forward::unit_name(&id_b, "ovh-rise5")
+        api::forward_unit_name(&id_a, "ovh-rise5"),
+        api::forward_unit_name(&id_b, "ovh-rise5")
     );
     assert_ne!(cfg_a.server_socket, cfg_b.server_socket);
     assert_ne!(cfg_a.remote_mount_dir, cfg_b.remote_mount_dir);
@@ -758,8 +707,9 @@ async fn uninstall_stops_remote_mount_forward_and_server_for_instance() {
         assert_eq!(remote[0].argv[5], cfg.remote_socket);
 
         let local = host.local_calls.lock().unwrap();
-        assert!(local.iter().any(|c| c.command == forward::stop_command(&id, "ovh-rise5")));
         assert!(local.iter().any(|c| c.command == stop_server_command(&id, &cfg.server_socket)));
+        let closes = host.forward_closes.lock().unwrap();
+        assert!(closes.iter().any(|req| req.forward_id == format!("sharedfs:{id}:ovh-rise5")));
     }
 
     let status: StatusRes = decode(api::dispatch(&host, "status", json!({})).await.unwrap());
@@ -799,7 +749,8 @@ async fn uninstall_continues_local_teardown_on_remote_error_and_stays_instance_s
     assert!(res.errors[0].contains("ovh-rise5"));
 
     let local = host.local_calls.lock().unwrap();
-    assert!(local.iter().any(|c| c.command == forward::stop_command(&id, "ovh-rise5")));
     assert!(local.iter().any(|c| c.command == stop_server_command(&id, &cfg.server_socket)));
     assert!(!local.iter().any(|c| c.command.contains(&other_id)));
+    let closes = host.forward_closes.lock().unwrap();
+    assert!(closes.iter().any(|req| req.forward_id == format!("sharedfs:{id}:ovh-rise5")));
 }

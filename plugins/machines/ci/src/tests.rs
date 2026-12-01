@@ -45,8 +45,6 @@ impl MockHost {
             built_image_ref: "dyna-img-ci-runner:abc".to_owned(),
             hosts: vec![ComputeHost {
                 id: "pve".to_owned(),
-                plugin_id: "test".to_owned(),
-                service: "service.test".to_owned(),
                 label: "pve".to_owned(),
                 cpu_milli_total: 8000,
                 cpu_milli_free: 8000,

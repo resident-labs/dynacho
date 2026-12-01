@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod api;
-mod forward;
 mod host;
 mod manifest;
 mod native;

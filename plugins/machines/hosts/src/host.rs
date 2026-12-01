@@ -85,6 +85,22 @@ where
     serde_json::from_value(output).map_err(|error| HostError::new("deserialize", error.to_string()))
 }
 
+pub(crate) async fn call_void<H, Req>(
+    host: &H,
+    service: &str,
+    method: &str,
+    request: &Req,
+) -> Result<(), HostError>
+where
+    H: Host,
+    Req: Serialize,
+{
+    let input = serde_json::to_value(request)
+        .map_err(|error| HostError::new("serialize", error.to_string()))?;
+    let _ = host.call(service, method, input).await?;
+    Ok(())
+}
+
 pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Value, HostError> {
     serde_json::to_value(value).map_err(|error| HostError::new("serialize", error.to_string()))
 }

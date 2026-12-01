@@ -1,8 +1,6 @@
 use std::collections::BTreeMap;
 
-use dyna_compute_hosts_contracts::{
-    ComputeHost, HostExecReq, HostExecRes, RegisterComputeHostReq, UnregisterComputeHostReq,
-};
+use dyna_compute_hosts_contracts::{ComputeHost, HostExecReq, HostExecRes};
 use nacho_contracts::exec::ExecOutputChunk;
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
@@ -10,9 +8,11 @@ use nacho_contracts::topics;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::host::{Gate, Host, HostError, call_json, call_void, decode, encode};
+use crate::api::{emit_updated, load_hosts, load_overrides};
+use crate::host::{Gate, Host, HostError, call_json, encode};
 use crate::manifest::{
-    CONFIGS_KEY, ID, LOCAL_ENABLED_KEY, LOCAL_ID, LOCAL_LABEL, NAMESPACE, PROBE_TIMEOUT_MS, SERVICE,
+    CONFIGS_KEY, HOSTS_KEY, LEGACY_SSH_NAMESPACE, LOCAL_ENABLED_KEY, LOCAL_ID, LOCAL_LABEL,
+    NAMESPACE, PROBE_TIMEOUT_MS,
 };
 use crate::shell;
 use crate::store;
@@ -25,26 +25,14 @@ pub(crate) struct SshHostConfig {
 }
 
 #[derive(Debug, Deserialize)]
-struct RemoveHostReq {
-    id: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct GetTargetReq {
-    host_id: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct GetTargetRes {
-    host_id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    ssh_target: Option<String>,
+pub(crate) struct RemoveHostReq {
+    pub id: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct RefreshReq {
+pub(crate) struct RefreshReq {
     #[serde(default)]
-    host_id: Option<String>,
+    pub host_id: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -58,90 +46,66 @@ struct RefreshRes {
 }
 
 #[derive(Debug, Default, Deserialize)]
-struct EnableLocalReq {
+pub(crate) struct EnableLocalReq {
     #[serde(default = "default_true")]
-    enabled: bool,
+    pub enabled: bool,
 }
 
 fn default_true() -> bool {
     true
 }
 
-pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn migrate_legacy_state<H: Host>(host: &H) -> Result<(), HostError> {
+    let existing_configs: Option<BTreeMap<String, SshHostConfig>> =
+        store::get(host, NAMESPACE, CONFIGS_KEY).await?;
+    if existing_configs.is_none()
+        && let Some(legacy) =
+            store::get::<H, BTreeMap<String, SshHostConfig>>(host, LEGACY_SSH_NAMESPACE, CONFIGS_KEY)
+                .await?
+    {
+        store::put(host, NAMESPACE, CONFIGS_KEY, &legacy).await?;
+    }
+    let existing_local: Option<bool> = store::get(host, NAMESPACE, LOCAL_ENABLED_KEY).await?;
+    if existing_local.is_none()
+        && let Some(legacy_local) =
+            store::get::<H, bool>(host, LEGACY_SSH_NAMESPACE, LOCAL_ENABLED_KEY).await?
+    {
+        store::put(host, NAMESPACE, LOCAL_ENABLED_KEY, &legacy_local).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn mount<H: Host>(host: &H, gate: &Gate) -> Result<(), HostError> {
+    migrate_legacy_state(host).await?;
     if is_local_enabled(host).await? {
         let local = probe_and_build(host, LOCAL_ID, LOCAL_LABEL, None).await;
-        let _ = register_host(host, local).await;
+        let _ = upsert_host(host, gate, local).await;
     }
     let configs = load_configs(host).await?;
     for cfg in configs.values() {
         let entry = probe_and_build(host, &cfg.id, &cfg.label, Some(&cfg.ssh_target)).await;
-        let _ = register_host(host, entry).await;
+        let _ = upsert_host(host, gate, entry).await;
     }
     Ok(())
 }
 
-pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
-    if is_local_enabled(host).await.unwrap_or(false) {
-        unregister_host(host, LOCAL_ID).await;
-    }
-    if let Ok(configs) = load_configs(host).await {
-        for id in configs.keys() {
-            unregister_host(host, id).await;
-        }
-    }
-    Ok(())
-}
-
-pub(crate) async fn dispatch<H: Host>(
+pub(crate) async fn enable_local<H: Host>(
     host: &H,
     gate: &Gate,
-    service: &str,
-    method: &str,
-    input: Value,
+    request: EnableLocalReq,
 ) -> Result<Value, HostError> {
-    if service != SERVICE {
-        return Err(unknown(service, method));
-    }
-    match method {
-        "add_host" => add_host(host, gate, decode(input)?).await,
-        "add_local" => enable_local(host, EnableLocalReq { enabled: true }).await,
-        "enable_local" => {
-            let req = if input.is_null() {
-                EnableLocalReq { enabled: true }
-            } else {
-                decode(input)?
-            };
-            enable_local(host, req).await
-        }
-        "remove_host" => remove_host(host, gate, decode(input)?).await,
-        "list_configs" => list_configs(host).await,
-        "get_target" => get_target(host, decode(input)?).await,
-        "refresh" => {
-            let req = if input.is_null() {
-                RefreshReq::default()
-            } else {
-                decode(input)?
-            };
-            refresh(host, req).await
-        }
-        "exec" => exec(host, decode(input)?).await,
-        _ => Err(unknown(SERVICE, method)),
-    }
-}
-
-async fn enable_local<H: Host>(host: &H, request: EnableLocalReq) -> Result<Value, HostError> {
     store::put(host, NAMESPACE, LOCAL_ENABLED_KEY, &request.enabled).await?;
     if request.enabled {
         let local = probe_and_build(host, LOCAL_ID, LOCAL_LABEL, None).await;
-        register_host(host, local.clone()).await?;
+        upsert_host(host, gate, local.clone()).await?;
         encode(&local)
     } else {
-        unregister_host(host, LOCAL_ID).await;
+        remove_host_entry(host, gate, LOCAL_ID).await?;
         Ok(Value::Null)
     }
 }
 
-async fn add_host<H: Host>(
+pub(crate) async fn add_host<H: Host>(
     host: &H,
     gate: &Gate,
     config: SshHostConfig,
@@ -154,18 +118,18 @@ async fn add_host<H: Host>(
         store::put(host, NAMESPACE, CONFIGS_KEY, &configs).await?;
     }
     let entry = probe_and_build(host, &config.id, &config.label, Some(&config.ssh_target)).await;
-    register_host(host, entry.clone()).await?;
+    upsert_host(host, gate, entry.clone()).await?;
     encode(&entry)
 }
 
-async fn remove_host<H: Host>(
+pub(crate) async fn remove_host<H: Host>(
     host: &H,
     gate: &Gate,
     request: RemoveHostReq,
 ) -> Result<Value, HostError> {
     if request.id == LOCAL_ID {
         store::put(host, NAMESPACE, LOCAL_ENABLED_KEY, &false).await?;
-        unregister_host(host, LOCAL_ID).await;
+        remove_host_entry(host, gate, LOCAL_ID).await?;
         return Ok(Value::Null);
     }
     {
@@ -174,52 +138,36 @@ async fn remove_host<H: Host>(
         configs.remove(&request.id);
         store::put(host, NAMESPACE, CONFIGS_KEY, &configs).await?;
     }
-    unregister_host(host, &request.id).await;
+    remove_host_entry(host, gate, &request.id).await?;
     Ok(Value::Null)
 }
 
-async fn list_configs<H: Host>(host: &H) -> Result<Value, HostError> {
+pub(crate) async fn list_configs<H: Host>(host: &H) -> Result<Value, HostError> {
     let hosts = load_configs(host).await?.into_values().collect();
     encode(&ListConfigsRes { hosts })
 }
 
-async fn get_target<H: Host>(host: &H, request: GetTargetReq) -> Result<Value, HostError> {
-    if request.host_id == LOCAL_ID {
-        return encode(&GetTargetRes {
-            host_id: LOCAL_ID.to_owned(),
-            ssh_target: None,
-        });
-    }
-    let configs = load_configs(host).await?;
-    let Some(cfg) = configs.get(&request.host_id) else {
-        return Err(HostError::new(
-            "host_not_found",
-            format!("ssh host {} not found", request.host_id),
-        ));
-    };
-    encode(&GetTargetRes {
-        host_id: cfg.id.clone(),
-        ssh_target: Some(cfg.ssh_target.clone()),
-    })
-}
-
-async fn refresh<H: Host>(host: &H, request: RefreshReq) -> Result<Value, HostError> {
+pub(crate) async fn refresh<H: Host>(
+    host: &H,
+    gate: &Gate,
+    request: RefreshReq,
+) -> Result<Value, HostError> {
     let configs = load_configs(host).await?;
     let local_enabled = is_local_enabled(host).await?;
     let mut updated = Vec::new();
     if let Some(host_id) = request.host_id {
-        let entry = refresh_one(host, &configs, local_enabled, &host_id).await?;
+        let entry = refresh_one(host, gate, &configs, local_enabled, &host_id).await?;
         updated.push(entry);
         return encode(&RefreshRes { hosts: updated });
     }
     if local_enabled {
         let local = probe_and_build(host, LOCAL_ID, LOCAL_LABEL, None).await;
-        register_host(host, local.clone()).await?;
+        upsert_host(host, gate, local.clone()).await?;
         updated.push(local);
     }
     for cfg in configs.values() {
         let entry = probe_and_build(host, &cfg.id, &cfg.label, Some(&cfg.ssh_target)).await;
-        register_host(host, entry.clone()).await?;
+        upsert_host(host, gate, entry.clone()).await?;
         updated.push(entry);
     }
     encode(&RefreshRes { hosts: updated })
@@ -227,6 +175,7 @@ async fn refresh<H: Host>(host: &H, request: RefreshReq) -> Result<Value, HostEr
 
 async fn refresh_one<H: Host>(
     host: &H,
+    gate: &Gate,
     configs: &BTreeMap<String, SshHostConfig>,
     local_enabled: bool,
     host_id: &str,
@@ -243,50 +192,81 @@ async fn refresh_one<H: Host>(
         let Some(cfg) = configs.get(host_id) else {
             return Err(HostError::new(
                 "host_not_found",
-                format!("ssh host {host_id} not found"),
+                format!("compute host {host_id} not found"),
             ));
         };
         probe_and_build(host, &cfg.id, &cfg.label, Some(&cfg.ssh_target)).await
     };
-    register_host(host, entry.clone()).await?;
+    upsert_host(host, gate, entry.clone()).await?;
     Ok(entry)
 }
 
-async fn exec<H: Host>(host: &H, request: HostExecReq) -> Result<Value, HostError> {
+pub(crate) async fn exec<H: Host>(host: &H, request: HostExecReq) -> Result<Value, HostError> {
     if request.argv.is_empty() {
         return Err(HostError::new(
             "invalid_request",
             "exec argv must be non-empty",
         ));
     }
+    let hosts = load_hosts(host).await?;
+    let Some(entry) = hosts.get(&request.host_id) else {
+        return Err(HostError::new(
+            "host_not_found",
+            format!("compute host {} not found", request.host_id),
+        ));
+    };
+    if !entry.reachable {
+        return Err(HostError::new(
+            "host_unavailable",
+            format!("compute host {} is unreachable", request.host_id),
+        ));
+    }
+    let res = run_on_host(host, &request).await?;
+    encode(&res)
+}
+
+pub(crate) async fn run_on_host<H: Host>(
+    host: &H,
+    request: &HostExecReq,
+) -> Result<HostExecRes, HostError> {
     let command = if request.host_id == LOCAL_ID {
         shell::join_argv(&request.argv)
     } else {
-        let configs = load_configs(host).await?;
-        let Some(cfg) = configs.get(&request.host_id) else {
-            return Err(HostError::new(
-                "host_not_found",
-                format!("ssh host {} not found", request.host_id),
-            ));
-        };
-        shell::ssh_command(&cfg.ssh_target, &request.argv)
+        let target = resolve_ssh_target(host, &request.host_id).await?;
+        shell::ssh_command(&target, &request.argv)
     };
     let shell_req = ShellRunReq {
         cwd: "/tmp".to_owned(),
         command,
         timeout_ms: request.timeout_ms,
         session_id: None,
-        stdin: request.stdin,
+        stdin: request.stdin.clone(),
     };
     let res: ShellRunRes = call_json(host, services::SHELL_LOCAL, "run", &shell_req).await?;
     if let Some(session_id) = request.stream_session_id.as_deref() {
         emit_exec_output(host, session_id, &request.host_id, &res).await;
     }
-    encode(&HostExecRes {
+    Ok(HostExecRes {
         stdout: res.stdout,
         stderr: res.stderr,
         exit_code: res.exit_code,
     })
+}
+
+pub(crate) async fn resolve_ssh_target<H: Host>(
+    host: &H,
+    host_id: &str,
+) -> Result<String, HostError> {
+    let configs = load_configs(host).await?;
+    configs
+        .get(host_id)
+        .map(|cfg| cfg.ssh_target.clone())
+        .ok_or_else(|| {
+            HostError::new(
+                "host_not_found",
+                format!("ssh host {host_id} not found"),
+            )
+        })
 }
 
 async fn emit_exec_output<H: Host>(
@@ -350,8 +330,6 @@ async fn probe_and_build<H: Host>(
     };
     ComputeHost {
         id: id.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SERVICE.to_owned(),
         label: label.to_owned(),
         cpu_milli_total: cpu_milli,
         cpu_milli_free: cpu_milli,
@@ -362,30 +340,38 @@ async fn probe_and_build<H: Host>(
     }
 }
 
+async fn upsert_host<H: Host>(
+    host: &H,
+    gate: &Gate,
+    mut entry: ComputeHost,
+) -> Result<(), HostError> {
+    {
+        let _hold = gate.hold().await;
+        let overrides = load_overrides(host).await?;
+        let mut hosts = load_hosts(host).await?;
+        if let Some(&enabled) = overrides.get(&entry.id) {
+            entry.agents_enabled = enabled;
+        }
+        hosts.insert(entry.id.clone(), entry);
+        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
+    }
+    emit_updated(host).await
+}
+
+async fn remove_host_entry<H: Host>(host: &H, gate: &Gate, id: &str) -> Result<(), HostError> {
+    {
+        let _hold = gate.hold().await;
+        let mut hosts = load_hosts(host).await?;
+        hosts.remove(id);
+        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
+    }
+    emit_updated(host).await
+}
+
 async fn is_local_enabled<H: Host>(host: &H) -> Result<bool, HostError> {
     Ok(store::get(host, NAMESPACE, LOCAL_ENABLED_KEY)
         .await?
         .unwrap_or(false))
-}
-
-async fn register_host<H: Host>(host: &H, entry: ComputeHost) -> Result<(), HostError> {
-    call_void(
-        host,
-        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
-        "register",
-        &RegisterComputeHostReq { host: entry },
-    )
-    .await
-}
-
-async fn unregister_host<H: Host>(host: &H, id: &str) {
-    let _ = call_void(
-        host,
-        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
-        "unregister",
-        &UnregisterComputeHostReq { id: id.to_owned() },
-    )
-    .await;
 }
 
 async fn load_configs<H: Host>(host: &H) -> Result<BTreeMap<String, SshHostConfig>, HostError> {
@@ -429,11 +415,4 @@ fn validate_config(config: SshHostConfig) -> Result<SshHostConfig, HostError> {
         label,
         ssh_target,
     })
-}
-
-fn unknown(service: &str, method: &str) -> HostError {
-    HostError::new(
-        "unknown_method",
-        format!("unsupported call {service}.{method}"),
-    )
 }

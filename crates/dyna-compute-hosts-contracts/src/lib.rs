@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
 
 fn default_true() -> bool {
@@ -7,8 +9,6 @@ fn default_true() -> bool {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputeHost {
     pub id: String,
-    pub plugin_id: String,
-    pub service: String,
     pub label: String,
     #[serde(default)]
     pub cpu_milli_total: u32,
@@ -22,16 +22,6 @@ pub struct ComputeHost {
     pub agents_enabled: bool,
     #[serde(default)]
     pub reachable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegisterComputeHostReq {
-    pub host: ComputeHost,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnregisterComputeHostReq {
-    pub id: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -114,6 +104,61 @@ pub struct ListReservationsRes {
     pub reservations: Vec<HostReservation>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ForwardSpec {
+    Tcp {
+        remote_port: u16,
+        #[serde(default)]
+        reverse_tcp: BTreeMap<String, u16>,
+    },
+    ReverseUnix {
+        local_socket: String,
+        remote_socket: String,
+        unit_name: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardOpenReq {
+    pub forward_id: String,
+    pub host_id: String,
+    pub spec: ForwardSpec,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ForwardOpenRes {
+    pub forward_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_addr: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reverse_ports: BTreeMap<String, u16>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardRenewReq {
+    pub forward_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardIdReq {
+    pub forward_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ForwardCheckRes {
+    pub active: bool,
+}
+
 pub const COMPUTE_HOSTS: &str = "service.compute_hosts";
-pub const COMPUTE_HOST_SSH: &str = "service.compute_host.ssh";
 pub const COMPUTE_HOSTS_UPDATED: &str = "compute_hosts.updated";

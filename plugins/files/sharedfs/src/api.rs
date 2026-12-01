@@ -1,14 +1,15 @@
-use dyna_compute_hosts_contracts::{HostExecReq, HostExecRes};
+use dyna_compute_hosts_contracts::{
+    ForwardCheckRes, ForwardIdReq, ForwardOpenReq, ForwardOpenRes, ForwardSpec, HostExecReq,
+    HostExecRes,
+};
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::forward::{self, ForwardSpec};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{
-    ASSIGN_PREFIX, CONFIG_KEY, CONTAINER_SHARED_PATH, HOST_PREFIX, LOCAL_HOST_ID, NAMESPACE,
-    SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT, SSH_PROVIDER_SERVICE,
+    ASSIGN_PREFIX, CONFIG_KEY, CONTAINER_SHARED_PATH, FORWARD_UNIT_PREFIX, HOST_PREFIX,
+    LOCAL_HOST_ID, NAMESPACE, SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT,
 };
 use crate::scripts::{
     MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, REMOTE_HEALTH_SCRIPT, local_mkdir_command,
@@ -22,11 +23,6 @@ use crate::types::{
 
 const LOCAL_TIMEOUT_MS: u64 = 15_000;
 const REMOTE_TIMEOUT_MS: u64 = 30_000;
-#[derive(Debug, Deserialize)]
-struct TargetRes {
-    #[serde(default)]
-    ssh_target: Option<String>,
-}
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
@@ -195,7 +191,7 @@ async fn teardown_remote_host<H: Host>(
     if let Err(err) = stop_remote_mount(host, cfg, instance_id, host_id).await {
         host_errors.push(format!("mount: {}", err.message));
     }
-    if let Err(err) = forward::stop(host, instance_id, host_id).await {
+    if let Err(err) = close_forward(host, instance_id, host_id).await {
         host_errors.push(format!("forward: {}", err.message));
     }
     let last_error = if host_errors.is_empty() {
@@ -292,16 +288,8 @@ async fn ensure_remote_path<H: Host>(
     host_id: &str,
     folder_id: &str,
 ) -> Result<String, HostError> {
-    let ssh_target = resolve_ssh_target(host, host_id).await?;
     let id = cfg.instance_id();
-    let spec = ForwardSpec {
-        instance_id: &id,
-        host_id,
-        ssh_target: &ssh_target,
-        local_socket: &cfg.server_socket,
-        remote_socket: &cfg.remote_socket,
-    };
-    if let Err(err) = forward::ensure(host, &spec).await {
+    if let Err(err) = open_forward(host, cfg, &id, host_id).await {
         record_host_failure(host, host_id, false, &err.message).await;
         return Err(err);
     }
@@ -353,7 +341,7 @@ async fn heartbeat_remote<H: Host>(
     host_id: &str,
 ) -> Result<HeartbeatHostRes, HostError> {
     let id = cfg.instance_id();
-    let forward_ok = forward::is_active(host, &id, host_id).await?;
+    let forward_ok = check_forward(host, &id, host_id).await?;
     let probe = probe_remote_health(host, cfg, host_id).await?;
     if forward_ok && probe.is_ok() {
         let state = HostMountStatus {
@@ -380,16 +368,8 @@ async fn repair_remote<H: Host>(
     host_id: &str,
 ) -> Result<HeartbeatHostRes, HostError> {
     ensure_share_server(host, cfg).await?;
-    let ssh_target = resolve_ssh_target(host, host_id).await?;
     let id = cfg.instance_id();
-    let spec = ForwardSpec {
-        instance_id: &id,
-        host_id,
-        ssh_target: &ssh_target,
-        local_socket: &cfg.server_socket,
-        remote_socket: &cfg.remote_socket,
-    };
-    if let Err(err) = forward::ensure(host, &spec).await {
+    if let Err(err) = open_forward(host, cfg, &id, host_id).await {
         record_host_failure(host, host_id, false, &err.message).await;
         return Ok(unhealthy_heartbeat(host_id, err.message));
     }
@@ -549,20 +529,79 @@ async fn is_server_active<H: Host>(host: &H, instance_id: &str) -> Result<bool, 
     Ok(res.exit_code == 0)
 }
 
-async fn resolve_ssh_target<H: Host>(host: &H, host_id: &str) -> Result<String, HostError> {
-    let res: TargetRes = call_json(
+pub(crate) fn forward_unit_name(instance_id: &str, host_id: &str) -> String {
+    let sanitized: String = host_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '_' | '-') {
+                ch
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    format!("{FORWARD_UNIT_PREFIX}{instance_id}-{sanitized}.service")
+}
+
+fn forward_id(instance_id: &str, host_id: &str) -> String {
+    format!("sharedfs:{instance_id}:{host_id}")
+}
+
+async fn open_forward<H: Host>(
+    host: &H,
+    cfg: &SharedFsConfig,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<(), HostError> {
+    let req = ForwardOpenReq {
+        forward_id: forward_id(instance_id, host_id),
+        host_id: host_id.to_owned(),
+        spec: ForwardSpec::ReverseUnix {
+            local_socket: cfg.server_socket.clone(),
+            remote_socket: cfg.remote_socket.clone(),
+            unit_name: forward_unit_name(instance_id, host_id),
+        },
+        ttl_secs: None,
+    };
+    let _: ForwardOpenRes =
+        call_json(host, dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_open", &req).await?;
+    Ok(())
+}
+
+async fn check_forward<H: Host>(
+    host: &H,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<bool, HostError> {
+    let req = ForwardIdReq {
+        forward_id: forward_id(instance_id, host_id),
+    };
+    let res: ForwardCheckRes = call_json(
         host,
-        SSH_PROVIDER_SERVICE,
-        "get_target",
-        &json!({ "host_id": host_id }),
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+        "forward_check",
+        &req,
     )
     .await?;
-    res.ssh_target.ok_or_else(|| {
-        HostError::new(
-            "ssh_target_missing",
-            format!("no SSH target configured for compute host {host_id}"),
-        )
-    })
+    Ok(res.active)
+}
+
+async fn close_forward<H: Host>(
+    host: &H,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<(), HostError> {
+    let req = ForwardIdReq {
+        forward_id: forward_id(instance_id, host_id),
+    };
+    let _: Value = call_json(
+        host,
+        dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+        "forward_close",
+        &req,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn resolve_folder_id<H: Host>(host: &H, session_id: &str) -> Result<String, HostError> {

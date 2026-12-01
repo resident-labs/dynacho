@@ -159,7 +159,6 @@ fn a_second_write_ahead_for_the_same_session_conflicts() {
             "memory_mb": 4096
         }))
         .unwrap(),
-        ssh_target: None,
         name: "nacho-box-twice".to_owned(),
         owner_id: "inst-ours".to_owned(),
         token: "tok".to_owned(),

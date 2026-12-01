@@ -1,14 +1,15 @@
 use nacho_contracts::runtime::{ComputeSessionReq, ComputeState, ComputeStatus, RemoteGitDiffReq};
 use serde_json::Value;
 
-use crate::api::{emit_updated, load_box, load_config, release_reservation};
+use crate::api::{
+    close_record_forward, emit_updated, load_box, load_config, release_reservation,
+};
 use crate::client;
 use crate::host::{Gate, Host, HostError, encode};
 use crate::manifest::{BOX_KEY_PREFIX, NAMESPACE, RUNTIME_ID};
 use crate::podman;
 use crate::store;
 use crate::sync;
-use crate::tunnel;
 
 pub(crate) async fn status<H: Host>(
     host: &H,
@@ -57,15 +58,11 @@ pub(crate) async fn sleep<H: Host>(
     request: ComputeSessionReq,
 ) -> Result<Value, HostError> {
     if let Some(record) = load_box(host, &request.session_id).await? {
-        if let (Some(target), Some(ctl)) = (record.ssh_target.as_deref(), record.ctl_socket.as_deref())
-        {
-            tunnel::close_tunnel(host, target, ctl).await;
-        }
+        close_record_forward(host, &record).await;
         let _ = podman::stop_container(host, &record.host_id, &record.container_name).await;
         release_reservation(host, &record.reservation_id).await;
         let _hold = gate.hold().await;
         if let Some(mut current) = load_box(host, &request.session_id).await? {
-            current.ctl_socket = None;
             current.proxy_local_port = None;
             current.proxy_remote_port = None;
             current.extra_forwards.clear();

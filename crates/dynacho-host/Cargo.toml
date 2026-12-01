@@ -26,10 +26,9 @@ dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
 dyna-file-store-sharedfs = { path = "../../plugins/files/file-store-sharedfs" }
 dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
+dyna-hosts = { path = "../../plugins/machines/hosts", features = ["native"] }
 dyna-images = { path = "../../plugins/machines/images", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
-dyna-compute-host-ssh = { path = "../../plugins/machines/compute-host-ssh", features = ["native"] }
-dyna-compute-hosts = { path = "../../plugins/machines/compute-hosts", features = ["native"] }
 dyna-link = { path = "../../plugins/remote/link" }
 dyna-proxy-providers = { path = "../../plugins/providers/proxy-providers" }
 dyna-office-preview = { path = "../../plugins/files/office-preview" }

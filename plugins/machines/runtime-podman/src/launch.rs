@@ -21,7 +21,6 @@ pub(crate) enum BoxState {
 pub(crate) struct LaunchPlan {
     pub session_id: String,
     pub reservation: HostReservation,
-    pub ssh_target: Option<String>,
     pub name: String,
     pub owner_id: String,
     pub token: String,
@@ -36,14 +35,12 @@ pub(crate) async fn write_ahead_launching<H: Host>(
     let launching = BoxRecord {
         session_id: plan.session_id.clone(),
         host_id: reservation.host_id.clone(),
-        ssh_target: plan.ssh_target.clone(),
         container_name: plan.name.clone(),
         volume_name: plan.name.clone(),
         reservation_id: reservation.reservation_id.clone(),
         token: plan.token.clone(),
         remote_port: 0,
         local_port: 0,
-        ctl_socket: None,
         proxy_local_port: None,
         proxy_remote_port: None,
         extra_forwards: BTreeMap::new(),

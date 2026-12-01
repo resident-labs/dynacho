@@ -1,9 +1,9 @@
 [package]
-name = "dyna-compute-hosts"
+name = "dyna-hosts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Compute host registry with atomic capacity reservations and TTL leases."
+description = "Compute host management, capacity reservations, remote exec, and leased SSH forwarding."
 
 [lib]
 crate-type = ["cdylib", "rlib"]

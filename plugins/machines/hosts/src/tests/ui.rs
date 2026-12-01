@@ -21,7 +21,7 @@ fn reserve(host: &FakeHost, id: &str, host_id: &str) {
 #[test]
 fn a_healthy_machine_shows_its_name_and_reserved_percentages_only() {
     let host = FakeHost::default();
-    register(&host, make_host("local", 4000, 8192, true));
+    seed_host(&host, make_host("local", 4000, 8192, true));
     reserve(&host, "r1", "local");
     let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("MACHINES"));
@@ -44,10 +44,10 @@ fn percentages_are_whole_numbers_of_what_is_reserved() {
 #[test]
 fn only_the_exception_gets_a_muted_word() {
     let host = FakeHost::default();
-    register(&host, make_host("local", 4000, 8192, true));
+    seed_host(&host, make_host("local", 4000, 8192, true));
     let mut far = make_host("far", 2000, 4096, false);
     far.agents_enabled = false;
-    register(&host, far);
+    seed_host(&host, far);
     let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("\"value\":\"Down · Agents off\""));
     assert!(rendered.contains("\"tone\":\"danger\""));
@@ -60,7 +60,7 @@ fn only_the_exception_gets_a_muted_word() {
 #[test]
 fn a_host_with_zero_totals_shows_only_its_name() {
     let host = FakeHost::default();
-    register(&host, make_host("local", 0, 0, true));
+    seed_host(&host, make_host("local", 0, 0, true));
     let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("local"));
     assert!(!rendered.contains("CPU"));
@@ -73,7 +73,7 @@ fn no_hosts_shows_a_muted_line_and_another_slot_is_an_error() {
     let rendered = render(&host, "home_cards").unwrap();
     assert!(rendered.contains("MACHINES"));
     assert!(rendered.contains("No machines registered"));
-    register(&host, make_host("local", 4000, 8192, true));
+    seed_host(&host, make_host("local", 4000, 8192, true));
     assert_eq!(
         render(&host, "status_bar").unwrap_err().code,
         "unknown_slot"
@@ -89,9 +89,13 @@ fn changes_to_hosts_and_reservations_emit_ui_updated() {
             .filter(|topic| *topic == topics::UI_UPDATED)
             .count()
     };
-    register(&host, make_host("local", 4000, 8192, true));
+    let _ = ok(
+        &host,
+        "add_host",
+        json!({ "id": "ovh", "label": "OVH", "ssh_target": "dyna@ovh" }),
+    );
     assert_eq!(ui_updates(&host), 1);
-    reserve(&host, "r1", "local");
+    reserve(&host, "r1", "ovh");
     assert_eq!(ui_updates(&host), 2);
     let _ = ok(&host, "renew", json!({ "reservation_id": "r1" }));
     assert_eq!(ui_updates(&host), 2);
@@ -99,20 +103,18 @@ fn changes_to_hosts_and_reservations_emit_ui_updated() {
     let _ = ok(
         &host,
         "set_agents",
-        json!({ "host_id": "local", "enabled": false }),
+        json!({ "host_id": "ovh", "enabled": false }),
     );
-    let _ = ok(&host, "unregister", json!({ "id": "local" }));
+    let _ = ok(&host, "remove_host", json!({ "id": "ovh" }));
     assert_eq!(ui_updates(&host), 5);
     let _ = call(&host, "reserve", json!({ "reservation_id": "" }));
     assert_eq!(ui_updates(&host), 5);
 }
 
 #[test]
-fn rendering_calls_only_storage_and_kernel_status() {
+fn rendering_calls_only_storage() {
     let host = FakeHost::default();
-    register(&host, make_host("local", 4000, 8192, true));
+    seed_host(&host, make_host("local", 4000, 8192, true));
     let _ = render(&host, "home_cards").unwrap();
-    assert!(host.calls().iter().all(|(service, _, _)| {
-        service == services::STORAGE || service == services::KERNEL_CONTROL
-    }));
+    assert!(host.calls().iter().all(|(service, _, _)| service == services::STORAGE));
 }

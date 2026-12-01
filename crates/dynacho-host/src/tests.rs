@@ -18,7 +18,6 @@ use crate::http::{ServeError, build_router, serve_with_shutdown};
 
 const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.compute-hosts",
-    "dyna.compute-host-ssh",
     "dyna.accounts",
     "dyna.model-pool",
     "dyna.responsibilities",
