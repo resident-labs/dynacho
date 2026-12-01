@@ -15,7 +15,7 @@ const APP: &[u8] = b"#!/bin/sh\necho dynacho app\n";
 
 #[tokio::test]
 async fn the_owner_routes_serve_the_app_beside_the_host_and_its_sha256() {
-    let (host, router, _dir) = host_with_app(APP).await;
+    let (host, router, dir) = host_with_app("with-app", APP).await;
 
     let (status, digest) = get_owner(&router, "/owner/app.sha256").await;
     assert_eq!(status, StatusCode::OK);
@@ -40,11 +40,12 @@ async fn the_owner_routes_serve_the_app_beside_the_host_and_its_sha256() {
         .unwrap();
     assert_eq!(unauth.status(), StatusCode::UNAUTHORIZED);
     host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn without_an_app_beside_the_host_the_routes_answer_404() {
-    let (mut host, _router, _dir) = host_with_app(APP).await;
+    let (mut host, _router, dir) = host_with_app("without-app", APP).await;
     host.app_path = None;
     let router = build_router(&host, Some(TOKEN.to_owned()));
 
@@ -54,10 +55,11 @@ async fn without_an_app_beside_the_host_the_routes_answer_404() {
     let (status, _) = get_owner(&router, "/owner/app.sha256").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
     host.shutdown().await;
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
-async fn host_with_app(app: &[u8]) -> (DynachoHost, axum::Router, PathBuf) {
-    let dir = std::env::temp_dir().join(format!("dynacho-launcher-{}", std::process::id()));
+async fn host_with_app(name: &str, app: &[u8]) -> (DynachoHost, axum::Router, PathBuf) {
+    let dir = std::env::temp_dir().join(format!("dynacho-launcher-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("nacho-app");
     std::fs::write(&path, app).unwrap();
