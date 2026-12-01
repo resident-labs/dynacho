@@ -1,0 +1,66 @@
+pub(crate) fn frame(children: Vec<UiNode>) -> UiNode {
+    let card = UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            max_height_pct: Some(100),
+            bg: Some(SurfaceBg::Panel),
+            border: Some(BorderSide::All),
+            radius: Some(12),
+            animation: Some(AnimationSpec {
+                kind: AnimationKind::SlideLeft,
+                duration_ms: 160,
+                easing: AnimationEasing::EaseOut,
+                repeat: false,
+                live: false,
+            }),
+            ..NodeStyle::default()
+        },
+        children,
+    };
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            width: Some(312),
+            full_height: true,
+            justify: Some(Justify::Start),
+            padding_x: Some(12),
+            padding_y: Some(12),
+            ..NodeStyle::default()
+        },
+        children: vec![card],
+    }
+}
+
+pub(crate) fn mono(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {
+    UiNode::RichText {
+        value: value.into(),
+        size,
+        tone,
+        bold: false,
+        mono: true,
+        color: None,
+        size_px: None,
+        weight: None,
+    }
+}
+
+pub(crate) fn icon(name: &str, size: u16, tone: UiTone) -> UiNode {
+    UiNode::Icon {
+        name: name.to_owned(),
+        size: Some(size),
+        tone,
+        color: None,
+    }
+}
+
+pub(crate) fn header_style() -> NodeStyle {
+    NodeStyle {
+        axis: Axis::Horizontal,
+        height: Some(40),
+        padding_x: Some(8),
+        border: Some(BorderSide::Bottom),
+        align: Some(Align::Center),
+        justify: Some(Justify::Start),
+        ..NodeStyle::default()
+    }
+}
