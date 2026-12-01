@@ -43,9 +43,11 @@ fn feed_renders_single_image_and_file_card_with_media_viewer_action() {
     assert!(raw.contains("/files/att_doc1"));
     assert!(raw.contains("\"service\":\"service.media_viewer\""));
     assert!(raw.contains("\"action_id\":\"open\""));
-    assert!(raw.contains("\"width\":420"));
-    assert!(raw.contains("\"height\":300"));
+    assert!(raw.contains("\"max_width\":420"));
+    assert!(!raw.contains("\"width\":420"));
+    assert!(!raw.contains("\"height\":300"));
     assert!(raw.contains(&serde_json::to_string(&ImageFit::Contain).unwrap()));
+    assert!(raw.contains(&format!("\"timestamp\":\"{}\"", clock.stamp(NOW_MS))));
     assert!(raw.contains("\"PDF\""));
     assert!(raw.contains("report.pdf"));
     assert!(raw.contains("1.5 MB"));
