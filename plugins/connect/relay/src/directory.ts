@@ -94,6 +94,15 @@ export interface Credential {
   lastUsed: number;
 }
 
+export interface TotpRecord {
+  userId: string;
+  secretEnc: string;
+  kid: string;
+  created: number;
+  lastUsed: number;
+  lastStep: number;
+}
+
 export interface AuditEntry {
   at: number;
   actor: string;
@@ -117,6 +126,8 @@ export class Directory extends DurableObject {
       create table if not exists users (id text primary key, name text not null, role text not null, created integer not null);
       create table if not exists credentials (id text primary key, user_id text not null, public_key text not null, counter integer not null,
         transports text not null, name text not null, created integer not null, last_used integer not null);
+      create table if not exists totp (user_id text primary key, secret_enc text not null, kid text not null, created integer not null,
+        last_used integer not null, last_step integer not null);
       create table if not exists invites (hash text primary key, name text not null, role text not null, kind text not null, user_id text,
         created_by text not null, created integer not null, expires integer not null, used_at integer);
       create table if not exists recovery_codes (hash text primary key, user_id text not null, used_at integer);
@@ -215,6 +226,20 @@ export class Directory extends DurableObject {
     return { challenge: r.challenge as string, userId: (r.user_id as string) ?? null, data: r.data as string };
   }
 
+  peekChallenge(id: string, kind: string): { challenge: string; userId: string | null; data: string } | null {
+    const r = this.one("select challenge, user_id, data, expires from challenges where id = ? and kind = ?", id, kind);
+    if (!r) return null;
+    if ((r.expires as number) < Date.now()) {
+      this.sql.exec("delete from challenges where id = ?", id);
+      return null;
+    }
+    return { challenge: r.challenge as string, userId: (r.user_id as string) ?? null, data: r.data as string };
+  }
+
+  deleteChallenge(id: string) {
+    this.sql.exec("delete from challenges where id = ?", id);
+  }
+
   // --- users and passkeys ---
 
   userCount(): number {
@@ -224,6 +249,13 @@ export class Directory extends DurableObject {
   user(id: string): User | null {
     const r = this.one("select * from users where id = ?", id);
     return r ? { id: r.id as string, name: r.name as string, role: r.role as Role, created: r.created as number } : null;
+  }
+
+  userByName(name: string): User | null {
+    const rows = this.all("select * from users where lower(name) = lower(?)", name);
+    if (rows.length !== 1) return null;
+    const r = rows[0];
+    return { id: r.id as string, name: r.name as string, role: r.role as Role, created: r.created as number };
   }
 
   users(): User[] {
@@ -364,9 +396,51 @@ export class Directory extends DurableObject {
     return this.user(userId);
   }
 
+  // --- TOTP ---
+
+  totp(userId: string): TotpRecord | null {
+    const r = this.one("select * from totp where user_id = ?", userId);
+    if (!r) return null;
+    return {
+      userId: r.user_id as string,
+      secretEnc: r.secret_enc as string,
+      kid: r.kid as string,
+      created: r.created as number,
+      lastUsed: r.last_used as number,
+      lastStep: r.last_step as number,
+    };
+  }
+
+  setTotp(userId: string, secretEnc: string, kid: string, step: number): boolean {
+    if (this.one("select 1 from totp where user_id = ?", userId)) return false;
+    const now = Date.now();
+    this.sql.exec(
+      "insert into totp (user_id, secret_enc, kid, created, last_used, last_step) values (?, ?, ?, ?, ?, ?)",
+      userId,
+      secretEnc,
+      kid,
+      now,
+      now,
+      step,
+    );
+    this.audit(userId, userId, "totp.enable", "authenticator app");
+    return true;
+  }
+
+  acceptTotpStep(userId: string, step: number) {
+    this.sql.exec("update totp set last_step = ?, last_used = ? where user_id = ?", step, Date.now(), userId);
+  }
+
+  removeTotp(userId: string, actor: string): boolean {
+    const c = this.sql.exec("delete from totp where user_id = ?", userId);
+    if (c.rowsWritten === 0) return false;
+    this.audit(userId, actor, "totp.remove", "authenticator app");
+    return true;
+  }
+
   // --- relay devices (sessions) ---
 
-  createSession(hash: string, id: string, userId: string, name: string): Session {
+  createSession(hash: string, id: string, userId: string, name: string, steppedUp = true, auditAction = "device.sign-in"): Session {
     const now = Date.now();
     this.sql.exec(
       "insert into sessions (hash, id, user_id, name, created, last_seen, expires, stepped_up_at) values (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -377,9 +451,9 @@ export class Directory extends DurableObject {
       now,
       now,
       now + SESSION_LIFE,
-      now,
+      steppedUp ? now : 0,
     );
-    this.audit(userId, id, "device.sign-in", name);
+    this.audit(userId, id, auditAction, name);
     return this.sessionById(id)!;
   }
 

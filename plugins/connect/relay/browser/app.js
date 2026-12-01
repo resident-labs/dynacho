@@ -22,6 +22,8 @@ function el(tag, attrs = {}, ...kids) {
 function show(...kids) { app.replaceChildren(...kids.flat()); }
 /** @param {string | number | null} t */
 function when(t) { return t ? new Date(t).toLocaleString() : "never"; }
+/** @param {string} s */
+function groupSecret(s) { return s.replace(/(.{4})(?=.)/g, "$1 "); }
 
 class ApiError extends Error {
   /** @param {string} msg @param {string} code @param {number} status */
@@ -111,8 +113,33 @@ function busy(btn, fn) {
 function signInView(after) {
   const b = el("button", { class: "primary", id: "signin" }, "Sign in with a passkey");
   b.addEventListener("click", busy(b, async () => { await signIn(); await after(); }));
+
+  const name = el("input", { id: "totp-name", autocomplete: "username", placeholder: "Your account name", required: true });
+  const code = el("input", { id: "totp-code", class: "mono code-input", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "000 000", maxlength: "10", required: true });
+  const submit = el("button", { type: "submit", class: "primary", id: "totp-signin" }, "Sign in with code");
+  const form = el("form", { class: "totp-form", id: "totp-form", hidden: true },
+    el("label", { class: "field" }, el("span", {}, "Account name"), name),
+    el("label", { class: "field" }, el("span", {}, "6-digit code"), code),
+    el("div", { class: "actions" }, submit));
+  const submitTotp = busy(submit, async () => {
+    await api("/v1/auth/totp", { name: name.value, code: code.value });
+    await after();
+  });
+  form.addEventListener("submit", (e) => { e.preventDefault(); submitTotp(); });
+
+  const toggle = el("button", { type: "button", id: "totp-toggle", "aria-expanded": "false" }, "Use an authenticator app");
+  toggle.addEventListener("click", () => {
+    const open = form.hidden;
+    form.hidden = !open;
+    toggle.setAttribute("aria-expanded", open ? "true" : "false");
+    if (open) name.focus();
+  });
+
   show(el("h1", {}, "Sign in"),
-    el("section", {}, el("p", {}, "Use the passkey you made when you joined."), b,
+    el("section", {},
+      el("p", {}, "Use the passkey you made when you joined."),
+      b,
+      el("div", { class: "totp-section" }, toggle, form),
       el("p", { class: "muted small" }, "Lost every passkey? ", el("a", { href: "/recover" }, "Use a recovery code"), ".")));
 }
 
@@ -163,6 +190,25 @@ async function dashboard() {
 
   const ps = el("section", {}, el("h2", {}, "Passkeys"));
   for (const p of me.passkeys) ps.append(el("div", { class: "row" }, el("div", {}, p.name, el("div", { class: "muted small" }, "added " + when(p.created) + " · used " + when(p.lastUsed)))));
+  if (me.totp) {
+    const rm = el("button", { class: "danger", id: "totp-remove" }, "Remove");
+    rm.addEventListener("click", busy(rm, async () => {
+      if (!confirm("Remove your authenticator app? You will need a passkey or recovery code to sign in.")) return;
+      await withStepUp(() => api("/v1/totp/remove"));
+      dashboard();
+    }));
+    ps.append(el("div", { class: "row" },
+      el("div", {}, el("b", {}, "Authenticator app"), " ", el("span", { class: "pill ok" }, "enabled"),
+        el("div", { class: "muted small" }, "added " + when(me.totp.created) + " · used " + when(me.totp.lastUsed))), rm));
+  } else {
+    const setup = el("button", { id: "totp-setup" }, "Set up authenticator app");
+    setup.addEventListener("click", busy(setup, async () => {
+      const r = await withStepUp(() => api("/v1/totp/setup"));
+      showTotpSetup(r);
+    }));
+    ps.append(el("div", { class: "row" },
+      el("div", {}, el("b", {}, "Authenticator app"), el("div", { class: "muted small" }, "Not set up. Sign in with a 6-digit code when a passkey isn't available.")), setup));
+  }
   const add = el("button", {}, "Add a passkey");
   add.addEventListener("click", busy(add, async () => {
     const o = await withStepUp(() => api("/v1/passkeys/options"));
@@ -204,6 +250,50 @@ async function dashboard() {
   for (const a of me.audit) as.append(el("div", { class: "row small" }, el("span", {}, a.action, " ", el("span", { class: "muted" }, a.detail)), el("span", { class: "muted" }, when(a.at))));
   out.push(as);
   show(out);
+}
+
+/** @param {{ id: string, secret: string, otpauth: string, qr: string }} setup */
+function showTotpSetup(setup) {
+  const copy = el("button", { type: "button", id: "totp-copy-secret" }, "Copy secret");
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let copyTimer;
+  copy.addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(setup.secret);
+      copy.textContent = "Copied!";
+      copy.classList.add("ok");
+      clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => { copy.textContent = "Copy secret"; copy.classList.remove("ok"); }, 2000);
+    } catch {
+      copy.textContent = "Select key below";
+    }
+  });
+
+  const code = el("input", { id: "totp-confirm-code", class: "mono code-input", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "000 000", maxlength: "10", required: true });
+  const confirmBtn = el("button", { type: "submit", class: "primary", id: "totp-confirm" }, "Confirm");
+  const cancelBtn = el("button", { type: "button", id: "totp-cancel", onclick: () => { dashboard(); } }, "Cancel");
+  const form = el("form", { class: "totp-confirm", id: "totp-confirm-form" },
+    el("label", { class: "field" }, el("span", {}, "Enter the 6-digit code from your app to confirm"), code),
+    el("div", { class: "actions" }, confirmBtn, cancelBtn));
+  const submitConfirm = busy(confirmBtn, async () => {
+    await withStepUp(() => api("/v1/totp/confirm", { id: setup.id, code: code.value }));
+    dashboard();
+  });
+  form.addEventListener("submit", (e) => { e.preventDefault(); submitConfirm(); });
+
+  show(el("h1", {}, "Set up authenticator app"),
+    el("section", {},
+      el("p", {}, "Scan this QR code with Google Authenticator or another TOTP app, or open it directly on this device."),
+      el("div", { class: "totp-setup" },
+        el("div", { class: "qr-frame" }, el("img", { class: "qr", src: setup.qr, alt: "Authenticator app QR code", width: "192", height: "192" })),
+        el("div", { class: "totp-setup-side" },
+          el("div", { class: "actions" },
+            el("a", { class: "btn primary", id: "totp-open-app", href: setup.otpauth }, "Open in authenticator app"),
+            copy),
+          el("div", {},
+            el("p", { class: "muted small" }, "Or enter this key manually:"),
+            el("code", { class: "secret-key mono", id: "totp-secret" }, groupSecret(setup.secret))))),
+      form));
 }
 
 /** @param {string[]} codes @param {() => unknown} next */

@@ -140,3 +140,42 @@ export async function fingerprint(raw: Uint8Array): Promise<string> {
   for (let i = 0; i < 16; i++) s += codeAlphabet[h[i] % 32];
   return s.match(/.{4}/g)!.join("-");
 }
+
+// --- AES-256-GCM encryption at rest (HKDF-SHA256 from RELAY_SIGNING_KEYS) ---
+
+const totpHkdfInfo = enc.encode("rl-connect-totp-v1");
+
+async function deriveTotpKey(rawKeys: string, kid?: string): Promise<{ kid: string; key: CryptoKey }> {
+  const list = JSON.parse(rawKeys) as (JsonWebKey & { kid: string })[];
+  if (!Array.isArray(list) || list.length === 0) throw new Error("RELAY_SIGNING_KEYS is empty");
+  const j = kid ? list.find((k) => k.kid === kid) : list[0];
+  if (!j || j.kty !== "OKP" || j.crv !== "Ed25519" || !j.d || !j.kid) {
+    throw new Error(kid ? `RELAY_SIGNING_KEYS: unknown signing key ${kid}` : "RELAY_SIGNING_KEYS: want Ed25519 private JWKs with kid");
+  }
+  const ikm = await crypto.subtle.importKey("raw", unb64url(j.d), "HKDF", false, ["deriveKey"]);
+  const key = await crypto.subtle.deriveKey(
+    { name: "HKDF", hash: "SHA-256", salt: new Uint8Array(0), info: totpHkdfInfo },
+    ikm,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"],
+  );
+  return { kid: j.kid, key };
+}
+
+export async function encryptSecret(rawKeys: string, aad: string, plaintext: Uint8Array<ArrayBuffer>): Promise<{ ciphertext: string; kid: string }> {
+  const { kid, key } = await deriveTotpKey(rawKeys);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, key, plaintext);
+  return { ciphertext: b64url(iv) + "." + b64url(ct), kid };
+}
+
+export async function decryptSecret(rawKeys: string, kid: string, aad: string, ciphertext: string): Promise<Uint8Array<ArrayBuffer>> {
+  const parts = ciphertext.split(".");
+  if (parts.length !== 2) throw new Error("bad encrypted secret");
+  const iv = unb64url(parts[0]);
+  if (iv.length !== 12) throw new Error("bad encrypted secret iv");
+  const { key } = await deriveTotpKey(rawKeys, kid);
+  const pt = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: enc.encode(aad) }, key, unb64url(parts[1]));
+  return new Uint8Array(pt);
+}
