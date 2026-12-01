@@ -5,7 +5,7 @@ use nacho_contracts::ui::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::github::{self, Held, Item};
+use super::github::{Held, Item};
 use super::nodes;
 use crate::chat::nodes::Action;
 use crate::host::{Host, HostError, decode};
@@ -161,32 +161,29 @@ fn blocked_pill() -> UiNode {
 }
 
 fn item_line(item: &Item, icon: &str, blocked: bool) -> UiNode {
+    let label = item.label();
     let mut children = vec![
         nodes::icon(icon, 13, UiTone::Muted),
-        nodes::text(item.label(), TextSize::Sm, UiTone::Accent),
+        UiNode::Markdown {
+            id: format!("dyna.rooms.hold-item.{label}"),
+            content: format!("[{label}]({})", item.url()),
+            stream_smooth: false,
+        },
     ];
     if blocked {
         children.push(blocked_pill());
     }
-    UiNode::Clickable {
-        id: format!("dyna.rooms.hold-item.{}", item.label()),
-        style: NodeStyle {
+    nodes::boxed(
+        NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
             padding_x: Some(8),
             padding_y: Some(5),
-            radius: Some(7),
             gap: Some(8),
             ..NodeStyle::default()
         },
-        active: false,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: "rooms.open_url".to_owned(),
-        payload: json!({ "url": item.url() }),
         children,
-        context_menu: Vec::new(),
-    }
+    )
 }
 
 pub(crate) async fn open<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
@@ -218,6 +215,7 @@ pub(crate) async fn modal<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     sessions: &[SessionSummary],
+    held: &Held,
 ) -> Option<UiNode> {
     let stored: HoldModal = store::get_kv(host, NS_META, MODAL_KEY)
         .await
@@ -234,7 +232,6 @@ pub(crate) async fn modal<H: Host + ?Sized>(
             session_cards(room_id, &all, &children(sessions, session_id))
         }
         HoldKind::Prs | HoldKind::Issues => {
-            let held = github::load(host, room_id, session_id).await;
             let items = if matches!(kind, HoldKind::Prs) {
                 &held.prs
             } else {

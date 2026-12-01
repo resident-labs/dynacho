@@ -1,8 +1,7 @@
-use nacho_contracts::services;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
-use crate::host::{Host, HostError, call_json, decode};
+use crate::host::{Host, call_json};
 use crate::manifest::OPS_SERVICE;
 
 const GITHUB_SERVICE: &str = "service.dyna_github";
@@ -47,11 +46,7 @@ struct Question {
     state: String,
 }
 
-#[derive(Deserialize)]
-struct OpenUrlPayload {
-    url: String,
-}
-
+#[derive(Default)]
 pub(crate) struct Held {
     pub(crate) prs: Vec<Item>,
     pub(crate) issues: Vec<Item>,
@@ -78,13 +73,4 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H, room_id: &str, session_id: 
                 .any(|q| q.session_id == session_id && q.state == "pending" && q.blocked)
         }),
     }
-}
-
-pub(crate) async fn open_url<H: Host + ?Sized>(
-    host: &H,
-    payload: Value,
-) -> Result<Value, HostError> {
-    let OpenUrlPayload { url } = decode(payload)?;
-    let req = json!({ "url": url });
-    call_json::<_, _, Value>(host, services::BROWSER_AUTH, "open_url", &req).await
 }

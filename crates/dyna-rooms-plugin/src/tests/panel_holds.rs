@@ -8,7 +8,7 @@ struct World {
     prs: Vec<Value>,
     issues: Vec<Value>,
     questions: Vec<Value>,
-    opened: Vec<String>,
+    pr_calls: usize,
 }
 
 fn held(items: &[Value], input: &Value) -> Vec<Value> {
@@ -23,15 +23,14 @@ fn held(items: &[Value], input: &Value) -> Vec<Value> {
 fn answer(world: &Mutex<World>, service: &str, method: &str, input: &Value) -> Option<Value> {
     let mut world = world.lock().unwrap();
     match (service, method) {
-        ("service.dyna_github", "pr_list") => Some(json!({ "prs": held(&world.prs, input) })),
+        ("service.dyna_github", "pr_list") => {
+            world.pr_calls += 1;
+            Some(json!({ "prs": held(&world.prs, input) }))
+        }
         ("service.dyna_github", "issue_list") => {
             Some(json!({ "issues": held(&world.issues, input) }))
         }
         ("service.dyna_ops", "question_list") => Some(json!({ "questions": world.questions })),
-        (services::BROWSER_AUTH, "open_url") => {
-            world.opened.push(input["url"].as_str().unwrap().to_owned());
-            Some(json!({ "opened": true }))
-        }
         _ => None,
     }
 }
@@ -73,6 +72,11 @@ async fn lead_with_children(state: &RoomsState, host: &FakeHost, children: usize
 fn row_text(page: &Value, id: &str) -> (Value, Value) {
     let left = &find(page, "id", id).unwrap()["children"][0]["children"];
     (left[1]["value"].clone(), left[2]["value"].clone())
+}
+
+fn line(page: &Value, label: &str) -> Option<Value> {
+    let id = format!("dyna.rooms.hold-item.{label}");
+    find(page, "id", &id).map(|node| node["content"].clone())
 }
 
 #[tokio::test]
@@ -122,17 +126,21 @@ async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
         json!({ "kind": "prs" }),
     )
     .await;
+    let before = world.lock().unwrap().pr_calls;
     let rendered = page(&state, &host).await;
-    let line = find(&rendered, "id", "dyna.rooms.hold-item.owner/repo#1").unwrap();
-    assert_eq!(line["action_id"], "rooms.open_url");
+    assert_eq!(world.lock().unwrap().pr_calls, before + 1);
     assert_eq!(
-        line["payload"]["url"],
-        "https://github.com/owner/repo/pull/1"
+        line(&rendered, "owner/repo#1"),
+        Some(json!(
+            "[owner/repo#1](https://github.com/owner/repo/pull/1)"
+        ))
     );
-    assert!(find(&rendered, "value", "owner/repo#2").is_some());
-    assert!(find(&rendered, "value", "owner/repo#3").is_none());
-    assert!(find(&rendered, "value", "owner/repo#4").is_none());
-    assert!(!rendered.to_string().contains("Item 1"));
+    assert!(line(&rendered, "owner/repo#2").is_some());
+    assert!(line(&rendered, "owner/repo#3").is_none());
+    assert!(line(&rendered, "owner/repo#4").is_none());
+    let text = rendered.to_string();
+    assert!(!text.contains("Item 1"));
+    assert!(!text.contains("rooms.open_url"));
     let _ = act(
         &state,
         &host,
@@ -141,8 +149,8 @@ async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
     )
     .await;
     let rendered = page(&state, &host).await;
-    assert!(find(&rendered, "value", "owner/repo#11").is_some());
-    assert!(find(&rendered, "value", "owner/repo#12").is_none());
+    assert!(line(&rendered, "owner/repo#11").is_some());
+    assert!(line(&rendered, "owner/repo#12").is_none());
 }
 
 #[tokio::test]
@@ -184,15 +192,4 @@ async fn a_blocked_question_marks_each_line_until_it_is_answered() {
     assert_eq!(blocked(page(&state, &host).await.to_string()), 3);
     world.lock().unwrap().questions[0]["state"] = json!("answered");
     assert_eq!(blocked(page(&state, &host).await.to_string()), 0);
-}
-
-#[tokio::test]
-async fn a_line_opens_its_url_in_the_browser() {
-    let world = Arc::new(Mutex::new(World::default()));
-    let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let url = "https://github.com/owner/repo/pull/1";
-    let res = act(&state, &host, "rooms.open_url", json!({ "url": url })).await;
-    assert!(res.ok);
-    assert_eq!(world.lock().unwrap().opened, [url]);
 }

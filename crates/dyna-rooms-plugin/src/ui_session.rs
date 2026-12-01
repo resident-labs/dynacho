@@ -74,8 +74,13 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     };
     let session_id = selected.session.id.as_str();
     let panel_open = panel::toggle::is_open(host).await;
+    let held = if panel_open {
+        panel::github::load(host, &active.id, session_id).await
+    } else {
+        panel::github::Held::default()
+    };
     let side = if panel_open {
-        Some(panel::render::render(host, &active.id, session_id, &sessions).await)
+        Some(panel::render::render(host, session_id, &sessions, &held).await)
     } else {
         None
     };
@@ -91,7 +96,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     };
     let stage = stage::stage(host, &place, &selected.session.name, side).await?;
     let mut children = vec![header::header(active, selected, panel_open), stage];
-    children.extend(panel::holds::modal(host, &active.id, session_id, &sessions).await);
+    children.extend(panel::holds::modal(host, &active.id, session_id, &sessions, &held).await);
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
 }
 
