@@ -258,9 +258,12 @@ async fn a_long_name_ends_with_an_ellipsis_inside_its_width() {
     select(&host, room_id, None);
     let cards = render_sidebar(&state, &host).await;
     let (idle_top, _) = row_text(&cards, 1);
-    assert!(idle_top.contains("a-session-with-a-ver…"), "{idle_top}");
+    assert!(idle_top.contains("\"a-session-with-a-ve…\""), "{idle_top}");
     let (nested_top, _) = row_text(&cards, 2);
-    assert!(nested_top.contains("nested-busy-name-wi…"), "{nested_top}");
+    assert!(
+        nested_top.contains("\"nested-busy-name-…\""),
+        "{nested_top}"
+    );
 }
 
 fn cards_of(root: &UiNode) -> &[UiNode] {

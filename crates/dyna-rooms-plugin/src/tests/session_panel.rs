@@ -426,17 +426,18 @@ async fn modal_rows_show_a_busy_child_and_a_child_with_busy_children() {
     open_modal(&state, &host).await;
     let rendered = page(&state, &host).await;
     let modal = overlay(&rendered).unwrap();
-    let card = |id: &str| {
-        let card = find(modal, "id", &format!("dyna.rooms.select_session.{id}")).unwrap();
-        card.to_string()
-    };
+    let card = |id: &str| find(modal, "id", &format!("dyna.rooms.select_session.{id}")).unwrap();
     let busy = card(tree.workers[1].as_str());
-    assert!(busy.contains("Working"));
-    assert!(busy.contains("circle cx"));
-    assert!(!busy.contains("child session"));
+    assert_eq!(find(busy, "type", "status_dot").unwrap()["tone"], "accent");
+    assert_eq!(find_text(busy, "Working").unwrap()["tone"], "muted");
+    assert!(!busy.to_string().contains("circle cx"));
     let parent = card(tree.workers[0].as_str());
-    assert!(parent.contains("1 child session working"));
-    assert!(!parent.contains("Working"));
+    assert_eq!(find(parent, "type", "status_dot").unwrap()["tone"], "muted");
+    assert_eq!(
+        find_text(parent, "Waiting on 1 child").unwrap()["tone"],
+        "muted"
+    );
+    assert!(!parent.to_string().contains("Working"));
 }
 
 #[tokio::test]
