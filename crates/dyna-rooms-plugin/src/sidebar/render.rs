@@ -226,7 +226,7 @@ fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, selected: bo
     );
     let mut right_items = Vec::new();
     if running {
-        right_items.push(crate::ui::busy_marker());
+        right_items.push(crate::ui::busy_marker(None));
         right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
     }
     nodes::boxed(
