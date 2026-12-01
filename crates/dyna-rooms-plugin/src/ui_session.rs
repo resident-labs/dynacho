@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
 use dyna_room::types::{SessionState, Surface};
+use nacho_contracts::services;
+use nacho_contracts::tools::CancelTurnReq;
 use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, OwnerPostReq, RoomsState};
 use crate::chat::stage;
-use crate::host::{Host, HostError, call_void, decode, encode};
+use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::ui::{self, UI_PLUGIN_ID, UI_SERVICE, UI_SHELL};
@@ -166,4 +168,21 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
         reply_to: String::new(),
     };
     encode(&api::owner_post(state, host, Surface::Dm, req).await?)
+}
+
+pub(crate) async fn stop_turn<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
+    let selection = ui::fetch_selection(host).await;
+    let Some(session_id) = selection.active_session_id else {
+        return Err(HostError::new("no_session", "no session is selected"));
+    };
+    let req = CancelTurnReq { session_id };
+    match call_json::<_, _, Value>(host, services::RUNTIMES, "cancel_turn", &req).await {
+        Ok(_) => {}
+        Err(err) if err.code == "service_not_found" => {
+            call_json::<_, _, Value>(host, services::LOOP, "cancel_turn", &req).await?;
+        }
+        Err(err) => return Err(err),
+    }
+    ui::emit_ui_updated(host, "turn_stopped").await;
+    Ok(Value::Null)
 }

@@ -242,6 +242,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
         "rooms.post_text" => post_text(state, host, req.payload).await,
         "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
+        "rooms.stop_turn" => ui_session::stop_turn(host).await,
         action_id => {
             return UiActionRes {
                 ok: false,

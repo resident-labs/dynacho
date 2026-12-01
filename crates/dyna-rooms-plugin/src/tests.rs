@@ -48,6 +48,9 @@ struct FakeHost {
     ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
+    loop_running: Mutex<bool>,
+    runtimes_cancel: Mutex<bool>,
+    cancels: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeHost {
@@ -105,6 +108,21 @@ impl FakeHost {
             (services::SESSION, "get_events") => Ok(json!({
                 "events": *self.session_events.lock().unwrap_or_else(|e| e.into_inner())
             })),
+            (services::LOOP, "turn_status") => Ok(json!({
+                "session_id": input["session_id"],
+                "running": *self.loop_running.lock().unwrap_or_else(|e| e.into_inner()),
+                "step": 0
+            })),
+            (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
+                if svc == services::LOOP
+                    || *self.runtimes_cancel.lock().unwrap_or_else(|e| e.into_inner()) =>
+            {
+                self.cancels
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((svc.to_owned(), input));
+                Ok(Value::Null)
+            }
             (services::LOOP, "steer") => {
                 self.loop_steers
                     .lock()
@@ -1148,3 +1166,4 @@ mod feed_tail;
 mod sessions_sidebar;
 mod session_chat;
 mod session_page;
+mod session_stop;

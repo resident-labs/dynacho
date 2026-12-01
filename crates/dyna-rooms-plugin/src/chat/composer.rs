@@ -15,7 +15,7 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
     } else {
         format!("Message {}", data.session_name)
     };
-    let bottom_right = composer_right(data.running);
+    let bottom_right = composer_right(&data.field_id, data.running);
     UiNode::Composer {
         field_id: data.field_id,
         placeholder,
@@ -29,8 +29,8 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
     }
 }
 
-fn composer_right(running: bool) -> Vec<UiNode> {
-    let send = Action::new("conv-send", SERVICE, "send_prompt")
+fn composer_right(field_id: &str, running: bool) -> Vec<UiNode> {
+    let send = Action::new(&format!("conv-send-{field_id}"), SERVICE, "rooms.post_dm")
         .icon("arrow-up")
         .tooltip(if running {
             "Queue follow-up (Enter)"
@@ -38,12 +38,12 @@ fn composer_right(running: bool) -> Vec<UiNode> {
             "Send message (Enter)"
         })
         .variant(ButtonVariant::CircleSend)
-        .fields(&["prompt"])
+        .fields(&[field_id])
         .build();
     if !running {
         return vec![send];
     }
-    let stop = Action::new("conv-stop", SERVICE, "stop_turn")
+    let stop = Action::new(&format!("conv-stop-{field_id}"), SERVICE, "rooms.stop_turn")
         .icon("square")
         .tooltip("Stop generating")
         .variant(ButtonVariant::CircleStop)
