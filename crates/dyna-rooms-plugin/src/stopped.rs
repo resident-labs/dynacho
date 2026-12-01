@@ -43,7 +43,7 @@ async fn cancelled_this_turn<H: Host + ?Sized>(
         let Ok(res) =
             call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req).await
         else {
-            return false;
+            return cancelled;
         };
         cancelled |= res
             .events
