@@ -1,3 +1,6 @@
+use dyna_session_contracts::{
+    InterruptPendingReq, InterruptPendingRes, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
+};
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -5,8 +8,8 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::host_job;
 use crate::manifest::{
-    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, ROOMS_SERVICE,
-    SERVICE, SLICE_SECS, TIMEOUT_CAP_MS,
+    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, SERVICE,
+    SLICE_SECS, TIMEOUT_CAP_MS,
 };
 use crate::poll::{capped, schedule};
 use crate::shell::{self, Slice};
@@ -23,11 +26,6 @@ pub(crate) struct RunArgs {
     pub(crate) timeout_ms: Option<i64>,
     #[serde(default)]
     pub(crate) host: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct SessionRoom {
-    room_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -75,22 +73,6 @@ async fn project_root(host: &dyn Host, session_id: &str) -> Result<String, HostE
                 "this session has no project, so there is no directory to run the command in",
             )
         })
-}
-
-pub(crate) async fn session_room(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
-    let found: SessionRoom = call_json(
-        host,
-        ROOMS_SERVICE,
-        "get_session_room",
-        &json!({ "session_id": session_id }),
-    )
-    .await?;
-    found.room_id.ok_or_else(|| {
-        HostError::new(
-            "session_not_found",
-            format!("session '{session_id}' is not registered in any room"),
-        )
-    })
 }
 
 pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
@@ -153,14 +135,12 @@ pub(crate) async fn run_command(
         return run_on_host(host, session_id, target, args, arguments).await;
     }
     let cwd = project_root(host, session_id).await?;
-    let room_id = session_room(host, session_id).await?;
     check_capacity(host, session_id).await?;
     let id = state.next_id(host.now_ms());
     let started = shell::start(host, &cwd, &id, &args.command).await?;
     let job = Job {
         id,
         session_id: session_id.to_owned(),
-        room_id,
         command: args.command,
         description: args.description.unwrap_or_default(),
         started_ms: host.now_ms(),
@@ -181,32 +161,14 @@ pub(crate) async fn run_command(
     wait_foreground(host, &job).await
 }
 
-#[derive(Deserialize)]
-struct Sender {
-    kind: String,
-    name: String,
-}
-
-#[derive(Deserialize)]
-struct Interrupt {
-    from: Option<Sender>,
-}
-
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
-    let res: Interrupt = call_json(
-        host,
-        ROOMS_SERVICE,
-        "interrupt_pending",
-        &json!({ "session_id": session_id }),
-    )
-    .await
-    .ok()?;
-    let from = res.from?;
-    Some(match from.kind.as_str() {
-        "owner" => "The owner".to_owned(),
-        "parent" => format!("Your parent {}", from.name),
-        _ => format!("{}, above you,", from.name),
-    })
+    let req = InterruptPendingReq {
+        session_id: session_id.to_owned(),
+    };
+    let res: InterruptPendingRes = call_json(host, SESSION_INBOX, METHOD_INTERRUPT_PENDING, &req)
+        .await
+        .ok()?;
+    if res.pending { res.reason } else { None }
 }
 
 fn slice_secs(job: &Job, now_ms: i64) -> u64 {

@@ -179,13 +179,12 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<(), HostError> {
     #[derive(Deserialize)]
     struct Closed {
-        room_id: String,
         #[serde(default)]
         closed: Vec<String>,
     }
     let event: Closed = decode(payload)?;
     for job in list_jobs(host).await? {
-        if job.room_id == event.room_id && event.closed.contains(&job.session_id) {
+        if event.closed.contains(&job.session_id) {
             cancel(host, &job.id).await?;
             delete_job(host, &job).await?;
         }

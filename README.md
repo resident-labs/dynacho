@@ -11,7 +11,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | Plugin | Path | What it does | Status |
 |---|---|---|---|
 | `dyna.link` | `plugins/link` | Authenticated loopback HTTP bridge (`POST /link/call`) for box-to-kernel service forwarding with bearer tokens, per-service allowlists, and session identity stamping; forwards host tools (`link_tool_defs`), `agent.system_prompt`, and `agent.pre_model`. | Implemented |
-| `dyna.rooms` | `plugins/rooms` | Session tree and posts: routing, waking and steering sessions, owed replies, turn settlement, live context, and profile-backed turns. Uses pure `crates/dyna-room`. | Implemented |
+| `dyna.rooms` | `plugins/rooms` | Session tree and posts: routing, waking and steering sessions, owed replies, turn settlement, live context, profile-backed turns, and `service.session_inbox` (`deliver`/`interrupt_pending`, `link_deliver`/`link_interrupt`) / `service.session_tree`. Uses pure `crates/dyna-room`. | Implemented |
 | `dyna.link-client` | `plugins/link-client` | Dual-target WASM plugin shipped into each box at wake to forward host tools, `service.dyna_profiles complete`, `agent.system_prompt`, and `agent.pre_model` over `dyna.link`. | Implemented |
 | `dyna.responsibilities` | `plugins/responsibilities` | Single source of truth for open session holds, progress timestamps, and parent hand-up transfers with veto hooks. | Implemented |
 | `dyna.checkins` | `plugins/checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. | Implemented |
@@ -33,7 +33,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.images` | `plugins/images` | Shared per-host container image definitions, content-addressed tagging, and leased Podman builds (`plugins/images/core`). | Implemented |
 | `dyna.ci` | `plugins/ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) with `plugins/ci/core`, `plugins/ci/egress`, and Go helper `plugins/ci/scaleset`. | Implemented |
 | `dyna.github` | `plugins/github` | GitHub PR/issue tracking, ETag/GraphQL polling, `pr`/`issue`/`github` tools gated through `dyna.ops`, and pure `plugins/github/core`. | Implemented |
-| `dyna.jobs` | `plugins/jobs` | Session shell tool: 30 s foreground wait then background job with wake on exit, early backgrounding on ancestor message, named compute host runs (`host` argument, `host.exec.<host>` ops gate, `link_host_job`/`link_host_manage`), replacing Nacho's built-in `run_command`. | Implemented |
+| `dyna.jobs` | `plugins/jobs` | Session shell tool over `service.session_inbox` (`deliver`/`interrupt_pending`, `link_deliver`/`link_interrupt`): 30 s foreground wait then background job with wake on exit, early backgrounding on pending interrupt, named compute host runs (`host` argument, `host.exec.<host>` ops gate, `link_host_job`/`link_host_manage`), replacing Nacho's built-in `run_command`. | Implemented |
 | `dyna.sharedfs` | `plugins/sharedfs` | One shared folder per room mounted at `/box/shared` across hosts, backed by Go helper `plugins/sharedfs/sharefs`. | Implemented |
 | `dyna.context` | `plugins/context` | Dyna's base system prompt for room sessions and `owner_clock` UTC offset service. | Implemented |
 | `dyna.agents-md` | `plugins/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | Implemented |

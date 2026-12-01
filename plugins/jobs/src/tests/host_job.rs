@@ -49,6 +49,8 @@ async fn host_command_without_grant_submits_delegated_op_and_warns_on_local() {
     assert_eq!(submits.len(), 1);
     assert_eq!(submits[0]["kind"], "host.exec.ovh-rise5");
     assert_eq!(submits[0]["class"], "delegated");
+    assert_eq!(submits[0]["room_id"], "room1");
+    assert!(submits[0]["args"].get("room_id").is_none());
     assert_eq!(submits[0]["execute_service"], SERVICE);
     assert_eq!(
         submits[0]["card"]["title"],

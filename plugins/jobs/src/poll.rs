@@ -1,9 +1,10 @@
+use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
 use nacho_contracts::services;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
-    GONE_RECHECK_MS, ID, POLL_CAP_MS, POLL_FIRST_MS, ROOMS_SERVICE, TOPIC_POLL, WAKE_TAIL, timer_id,
+    GONE_RECHECK_MS, ID, POLL_CAP_MS, POLL_FIRST_MS, TOPIC_POLL, WAKE_TAIL, timer_id,
 };
 use crate::shell;
 use crate::store::{Job, JobState, finish, get_job, list_jobs, update};
@@ -83,15 +84,16 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         return Ok(true);
     }
     let fresh = get_job(host, &job.id).await?.unwrap_or_else(|| job.clone());
-    let req = json!({
-        "job_id": fresh.id,
-        "room_id": fresh.room_id,
-        "target_session_id": fresh.session_id,
-        "text": notice_text(host, &fresh).await,
-        "client_id": format!("job_end:{}", fresh.id),
-        "immediate": true,
-    });
-    let posted = call_void(host, ROOMS_SERVICE, "post_notice", &req)
+    let text = notice_text(host, &fresh).await;
+    let req = DeliverReq {
+        session_id: fresh.session_id,
+        text,
+        kind: "job".to_owned(),
+        wake: true,
+        immediate: true,
+        dedupe_key: Some(fresh.id),
+    };
+    let posted = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
         .await
         .is_ok();
     if !posted {

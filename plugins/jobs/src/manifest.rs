@@ -1,10 +1,10 @@
+use dyna_session_contracts::SESSION_INBOX;
 use nacho_contracts::services;
 
 pub const ID: &str = "dyna.jobs";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_jobs";
 pub const NAMESPACE: &str = "dyna.jobs";
-pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 pub const OPS_SERVICE: &str = "service.dyna_ops";
 pub const LINK_SERVICE: &str = "service.dyna_link";
@@ -17,7 +17,7 @@ pub const REQUIRES: [&str; 6] = [
     services::TOOLS,
     services::SHELL_LOCAL,
     services::PROJECTS,
-    ROOMS_SERVICE,
+    SESSION_INBOX,
 ];
 pub const GUEST_REQUIRES: [&str; 5] = [
     services::STORAGE,

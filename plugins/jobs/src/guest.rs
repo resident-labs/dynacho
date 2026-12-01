@@ -1,12 +1,16 @@
 use std::time::Duration;
 
+use dyna_session_contracts::{
+    METHOD_DELIVER, METHOD_INTERRUPT_PENDING, METHOD_LINK_DELIVER, METHOD_LINK_INTERRUPT,
+    SESSION_INBOX,
+};
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::manifest::{
-    GUEST_REQUIRES, ID, LINK_CLIENT_SERVICE, PROVIDES, ROOMS_SERVICE, SERVICE, TOPIC_POLL, VERSION,
+    GUEST_REQUIRES, ID, LINK_CLIENT_SERVICE, PROVIDES, SERVICE, TOPIC_POLL, VERSION,
 };
 use crate::state::JobsState;
 use crate::tools;
@@ -29,8 +33,8 @@ impl Host for WasmHost<'_> {
     ) -> HostFuture<'a, Result<Value, HostError>> {
         let ctx = self.ctx;
         Box::pin(async move {
-            if service == ROOMS_SERVICE {
-                call_rooms(ctx, method, &input)
+            if service == SESSION_INBOX {
+                call_inbox(ctx, method, &input)
             } else {
                 call_ctx(ctx, service, method, &input)
             }
@@ -119,31 +123,33 @@ fn call_ctx(
     response_json(&response)
 }
 
-fn call_rooms(ctx: PluginCtx, method: &str, input: &Value) -> Result<Value, HostError> {
+fn call_inbox(ctx: PluginCtx, method: &str, input: &Value) -> Result<Value, HostError> {
     match method {
-        "get_session_room" => Ok(json!({ "room_id": "" })),
-        "interrupt_pending" => {
+        METHOD_INTERRUPT_PENDING => {
             let body = json!({
-                "service": ROOMS_SERVICE,
-                "method": "link_interrupt",
+                "service": SESSION_INBOX,
+                "method": METHOD_LINK_INTERRUPT,
                 "payload": {},
             });
             call_ctx(ctx, LINK_CLIENT_SERVICE, "call", &body)
         }
-        "post_notice" => {
+        METHOD_DELIVER => {
             let body = json!({
-                "service": ROOMS_SERVICE,
-                "method": "link_wake",
+                "service": SESSION_INBOX,
+                "method": METHOD_LINK_DELIVER,
                 "payload": {
-                    "job_id": input["job_id"],
                     "text": input["text"],
+                    "kind": input["kind"],
+                    "wake": input["wake"],
+                    "immediate": input["immediate"],
+                    "dedupe_key": input["dedupe_key"],
                 },
             });
             call_ctx(ctx, LINK_CLIENT_SERVICE, "call", &body)
         }
         other => Err(HostError::new(
             "unsupported",
-            format!("unsupported rooms method '{other}'"),
+            format!("unsupported session_inbox method '{other}'"),
         )),
     }
 }
