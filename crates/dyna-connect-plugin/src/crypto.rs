@@ -138,6 +138,15 @@ pub fn sha256_b64url(bytes: &[u8]) -> String {
     b64url_encode(&digest)
 }
 
+pub fn constant_time_eq_str(a: &str, b: &str) -> bool {
+    let da = Sha256::digest(a.as_bytes());
+    let db = Sha256::digest(b.as_bytes());
+    da.iter()
+        .zip(db.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
 pub fn sha256_hex(bytes: &[u8]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let digest = Sha256::digest(bytes);
@@ -392,7 +401,11 @@ fn validate_dpop_claims(
     }
     if let Some(access_token) = expect.access_token {
         let expected_ath = sha256_b64url(access_token.as_bytes());
-        if claims.ath.as_deref() != Some(expected_ath.as_str()) {
+        let matches = claims
+            .ath
+            .as_deref()
+            .is_some_and(|ath| constant_time_eq_str(ath, &expected_ath));
+        if !matches {
             return Err(ConnectError::Crypto("proof ath mismatch".to_owned()));
         }
     }

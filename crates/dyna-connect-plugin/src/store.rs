@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use crate::crypto::sha256_hex;
+use crate::crypto::{constant_time_eq_str, sha256_hex};
 use crate::host::{Host, HostError, call_json, encode};
 use crate::models::{
     ConnectError, ConnectSession, ConnectSettings, LinkAttempt, LinkRecord, NonceEntry,
@@ -169,10 +169,13 @@ pub async fn find_session_by_token_hash<H: Host + ?Sized>(
 ) -> Result<Option<ConnectSession>, ConnectError> {
     let sessions = list_sessions(host).await?;
     for session in sessions {
-        if session.token_hash == token_hash {
+        if constant_time_eq_str(&session.token_hash, token_hash) {
             return Ok(Some(session));
         }
-        if session.prev_token_hash.as_deref() == Some(token_hash)
+        if session
+            .prev_token_hash
+            .as_deref()
+            .is_some_and(|prev| constant_time_eq_str(prev, token_hash))
             && session
                 .prev_valid_until
                 .is_some_and(|until| now_secs < until)

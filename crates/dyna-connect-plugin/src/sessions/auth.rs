@@ -1,4 +1,4 @@
-use crate::crypto::{DpopExpect, random_b64url, sha256_b64url};
+use crate::crypto::{DpopExpect, constant_time_eq_str, random_b64url, sha256_b64url};
 use crate::host::Host;
 use crate::models::{
     AuthCredentials, AuthOutcome, ConnectError, ConnectSession, ConnectSettings, RenewRes,
@@ -72,7 +72,10 @@ impl SessionManager {
                 return self.authenticate_dpop(host, &creds, token.trim()).await;
             }
             if let Some(token) = auth.strip_prefix("Bearer ")
-                && self.static_token.as_deref() == Some(token.trim())
+                && self
+                    .static_token
+                    .as_deref()
+                    .is_some_and(|expected| constant_time_eq_str(expected, token.trim()))
             {
                 return Ok(AuthOutcome::StaticToken);
             }
