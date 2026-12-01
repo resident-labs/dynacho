@@ -339,3 +339,16 @@ fn parse_probe_output_handles_linux_and_macos() {
         Some((4000, 8192, 1024))
     );
 }
+
+#[test]
+fn ssh_command_enables_control_master_and_user_scoped_control_path() {
+    let cmd = shell::ssh_command("ops@worker-1", &["podman".to_owned(), "ps".to_owned()]);
+    assert!(
+        cmd.starts_with("mkdir -p -m 700 \"${XDG_RUNTIME_DIR:-/tmp}/dyna-ssh-$(id -u)\" && ssh ")
+    );
+    assert!(cmd.contains("-o ControlMaster=auto"));
+    assert!(cmd.contains("-o ControlPersist=60s"));
+    assert!(cmd.contains("-o ControlPath=\"${XDG_RUNTIME_DIR:-/tmp}/dyna-ssh-$(id -u)/%C\""));
+    assert!(cmd.contains("-o BatchMode=yes"));
+    assert!(cmd.contains("'ops@worker-1' -- "));
+}

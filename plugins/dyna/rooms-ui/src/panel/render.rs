@@ -4,17 +4,15 @@ use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 use super::github::Held;
 use super::usage::{self, Usage};
 use super::{holds, nodes};
-use crate::host::Host;
 
-pub(crate) async fn render<H: Host + ?Sized>(
-    host: &H,
+pub(crate) fn render(
     session_id: &str,
     sessions: &[SessionSummary],
     held: &Held,
+    usage: &Usage,
 ) -> UiNode {
-    let usage = usage::load(host, session_id).await;
     let child_count = holds::children(sessions, session_id).len();
-    nodes::frame(vec![header(), body(&usage, held, child_count)])
+    nodes::frame(vec![header(), body(usage, held, child_count)])
 }
 
 fn header() -> UiNode {

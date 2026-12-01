@@ -38,6 +38,10 @@ pub(crate) trait Host: Sync {
 
     fn log(&self, _level: &str, _message: &str) {}
 
+    fn spawn_box_stats(&self, _record: crate::api::BoxRecord, _key: String) -> bool {
+        false
+    }
+
     fn now_ms(&self) -> u64 {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

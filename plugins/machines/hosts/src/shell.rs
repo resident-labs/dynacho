@@ -13,7 +13,7 @@ pub(crate) fn join_argv(argv: &[String]) -> String {
 pub(crate) fn ssh_command(target: &str, argv: &[String]) -> String {
     let remote = join_argv(argv);
     format!(
-        "ssh -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 {} -- {}",
+        "mkdir -p -m 700 \"${{XDG_RUNTIME_DIR:-/tmp}}/dyna-ssh-$(id -u)\" && ssh -o ControlMaster=auto -o ControlPersist=60s -o ControlPath=\"${{XDG_RUNTIME_DIR:-/tmp}}/dyna-ssh-$(id -u)/%C\" -o BatchMode=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 {} -- {}",
         quote(target),
         quote(&remote)
     )

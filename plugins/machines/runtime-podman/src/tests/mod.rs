@@ -86,6 +86,7 @@ struct FakeHost {
     host_unavailable: Mutex<bool>,
     file_store_resolved: Mutex<BTreeMap<String, Value>>,
     file_store_bytes: Mutex<BTreeMap<String, Value>>,
+    spawned_stats: Mutex<Vec<(api::BoxRecord, String)>>,
 }
 
 impl FakeHost {
@@ -663,6 +664,11 @@ impl Host for FakeHost {
 
     fn log(&self, level: &str, message: &str) {
         self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
+
+    fn spawn_box_stats(&self, record: api::BoxRecord, key: String) -> bool {
+        self.spawned_stats.lock().unwrap().push((record, key));
+        true
     }
 
     fn now_ms(&self) -> u64 {
