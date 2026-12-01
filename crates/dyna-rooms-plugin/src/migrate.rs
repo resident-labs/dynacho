@@ -38,7 +38,7 @@ pub(crate) fn plan(config: &ModelConfig, stock_presets: &[String]) -> Plan {
         .base_url
         .as_deref()
         .is_some_and(|url| !url.trim().is_empty());
-    if !custom_url && stock_presets.iter().any(|id| *id == config.provider) {
+    if !custom_url && stock_presets.contains(&config.provider) {
         return Plan::ApiKey(config.provider.clone());
     }
     Plan::Skip(format!(

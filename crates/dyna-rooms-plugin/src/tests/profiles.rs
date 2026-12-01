@@ -350,7 +350,7 @@ async fn the_migration_makes_one_profile_and_gives_it_to_every_room_and_session(
             "claude-haiku-4-5",
             Some("http://127.0.0.1:7791/v1"),
         )),
-        remote_runtime: None,
+        ..RoomsConfig::default()
     };
     let state = RoomsState::new(config);
     let host = FakeHost::default();
