@@ -157,9 +157,9 @@ async fn a_long_name_ends_with_an_ellipsis_inside_its_width() {
     select(&host, room_id, None);
     let cards = render_sidebar(&state, &host).await;
     let idle_top = serde_json::to_string(&card_rows_nth(&cards, 1)[0]).unwrap();
-    assert!(idle_top.contains("'a-session-with-a-very…'"), "{idle_top}");
+    assert!(idle_top.contains("a-session-with-a-very…"), "{idle_top}");
     let nested_top = serde_json::to_string(&card_rows_nth(&cards, 2)[0]).unwrap();
-    assert!(nested_top.contains("'nested-bus…'"), "{nested_top}");
+    assert!(nested_top.contains("nested-bus…"), "{nested_top}");
 }
 
 fn card_rows_nth(root: &UiNode, n: usize) -> &[UiNode] {
