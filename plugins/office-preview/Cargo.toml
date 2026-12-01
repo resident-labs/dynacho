@@ -1,0 +1,16 @@
+[package]
+name = "dyna-office-preview"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Registers the sandboxed /dyna/office.html previewer for .pptx, .docx, and .xlsx with service.media_viewer."
+
+[dependencies]
+nacho-kernel = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true }
+
+[lints]
+workspace = true

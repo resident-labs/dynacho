@@ -39,6 +39,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.sharedfs` | `plugins/sharedfs` | One shared folder per room mounted at `/box/shared` across hosts, backed by Go helper `plugins/sharedfs/sharefs`. Registers with `service.runtime.podman` as a box customizer when present. | Implemented |
 | `dyna.file-store-sharedfs` | `plugins/file-store-sharedfs` | `service.file_store` implementation backed by `plugins/sharedfs` with zero-copy `/box/shared` imports, Podman private-path staging, and host confinement. | Implemented |
 | `dyna.attachments` | `plugins/attachments` | Stock-Nacho-compatible `service.attachments` (`attach_from_session`, `prepare_turn`) over `service.file_store` with inline vision image loading and path framing. | Implemented |
+| `dyna.office-preview` | `plugins/office-preview` | Registers the sandboxed `/dyna/office.html` previewer (`pptxviewjs`, `docx-preview`, `xlsx`) for `.pptx`, `.docx`, and `.xlsx` with `service.media_viewer` when present. | Implemented |
 | `dyna.context` | `plugins/rooms/context` | Dyna's base system prompt for room sessions and `owner_clock` UTC offset service. | Implemented |
 | `dyna.agents-md` | `plugins/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | Implemented |
 | `dyna.prompt-diff` | `plugins/prompt-diff` | Appends hidden compact diffs when the system prompt changes after turn 1 instead of rewriting the prompt. | Implemented |
