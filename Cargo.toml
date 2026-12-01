@@ -15,6 +15,7 @@ members = [
     "crates/dyna-subscriptions-plugin",
     "crates/dyna-ui-plugin",
     "crates/dyna-model-pool",
+    "crates/dyna-accounts-contracts",
     "crates/dyna-compute-hosts",
     "crates/dyna-compute-hosts-contracts",
     "crates/dyna-compute-host-ssh",
@@ -59,6 +60,7 @@ dbg_macro = "deny"
 [workspace.dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
+dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
 dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
 dyna-ci-core = { path = "crates/dyna-ci-core" }
 dyna-github-core = { path = "crates/dyna-github-core" }

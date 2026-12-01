@@ -1,0 +1,15 @@
+[package]
+name = "dyna-accounts-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared account-source contract types and service methods for Settings > Accounts and profile pickers."
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

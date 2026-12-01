@@ -3,9 +3,9 @@ use nacho_kernel::{KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::DynaModelPoolPlugin;
 use crate::oauth::{SignInStatusRes, StartSignInRes};
 use crate::store::Vendor;
-use crate::DynaModelPoolPlugin;
 
 pub(crate) const ACTION_START: &str = "model_pool.signin_start";
 pub(crate) const ACTION_FINISH: &str = "model_pool.signin_finish";
@@ -80,10 +80,13 @@ pub(crate) fn outcome(ok: bool, message: Option<String>) -> Payload {
 
 impl DynaModelPoolPlugin {
     pub(crate) fn signin_view(&self) -> SignInView {
-        self.signin.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.signin
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
-    fn set_signin(&self, pending: Option<PendingSignIn>, error: Option<String>) {
+    pub(crate) fn set_signin(&self, pending: Option<PendingSignIn>, error: Option<String>) {
         *self.signin.lock().unwrap_or_else(|e| e.into_inner()) = SignInView { pending, error };
     }
 
@@ -123,11 +126,14 @@ impl DynaModelPoolPlugin {
             .len();
         let label = format!("{} {}", vendor_name(start.vendor), existing + 1);
         let started = self
-            .handle_oauth_start(Payload::json(&json!({
-                "vendor": start.vendor.as_str(),
-                "label": label,
-                "reconnect_account_id": start.reconnect_account_id,
-            })).map_err(|e| e.to_string())?)
+            .handle_oauth_start(
+                Payload::json(&json!({
+                    "vendor": start.vendor.as_str(),
+                    "label": label,
+                    "reconnect_account_id": start.reconnect_account_id,
+                }))
+                .map_err(|e| e.to_string())?,
+            )
             .await
             .and_then(|out| out.parse_json::<StartSignInRes>());
         match started {
@@ -163,7 +169,12 @@ impl DynaModelPoolPlugin {
         let finish: FinishPayload = serde_json::from_value(payload).unwrap_or_default();
         let input = finish
             .text
-            .or_else(|| finish.fields.get(&callback_field(&pending.attempt_id)).cloned())
+            .or_else(|| {
+                finish
+                    .fields
+                    .get(&callback_field(&pending.attempt_id))
+                    .cloned()
+            })
             .unwrap_or_default();
         if input.trim().is_empty() {
             return Ok(());

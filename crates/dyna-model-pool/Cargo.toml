@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+dyna-accounts-contracts = { workspace = true }
 dyna-ui-nodes = { workspace = true }
 base64 = { workspace = true }
 futures-util = { workspace = true }
