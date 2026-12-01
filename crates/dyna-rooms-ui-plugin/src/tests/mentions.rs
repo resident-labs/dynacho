@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::mentions::parse_mentions;
-use crate::models::SessionRecord;
+use dyna_room::api::SessionRecord;
 use nacho_contracts::ui::UiActionRes;
 
 fn session(name: &str, parent: Option<&str>, state: &str) -> SessionRecord {
@@ -83,12 +83,11 @@ fn group_names_and_a_non_root_root_are_not_mentionable() {
 
 #[tokio::test]
 async fn the_feed_composer_delivers_to_the_session_it_names() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let runner = start_child(&state, &host, room_id, "runner2", &created.root_session.id).await;
-    set_active_turn(&state, &host, room_id, &runner.session.id, "turn_1").await;
+    let runner = start_child(&host, room_id, "runner2", &created.root_session.id).await;
+    set_active_turn(&host, &runner.session.id, "turn_1").await;
     host.set_selection(Some(room_id.as_str()), None);
     let req = json!({
         "surface_id": "dyna.rooms.composer",
@@ -98,9 +97,9 @@ async fn the_feed_composer_delivers_to_the_session_it_names() {
         "payload": { "text": "@runner2 room steer" },
     });
     let res: UiActionRes =
-        decode(owner_call(&state, &host, "ui_action", req).await.unwrap()).unwrap();
+        decode(owner_call(&host, "ui_action", req).await.unwrap()).unwrap();
     assert!(res.ok, "{:?}", res.message);
-    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
     let post = feed
         .iter()
         .find(|e| e.post.text == "@runner2 room steer")

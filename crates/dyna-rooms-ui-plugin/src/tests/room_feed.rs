@@ -1,29 +1,19 @@
 use super::*;
 
+use dyna_room::api::FeedEntry;
 use dyna_room::time::Clock;
 use dyna_room::types::{Conversation, PostCreated};
 use nacho_contracts::ui::{SurfaceBg, UiNode, UiTone};
 
 use super::feed_tail::feed_rows;
-use crate::models::FeedEntry;
 use crate::ui_feed;
 use crate::ui_identity::{hue, initials};
 
 const NOW_MS: i64 = 1_700_000_000_000;
 
-async fn session_post(state: &RoomsState, host: &FakeHost, room_id: &str, from: &str, text: &str) {
-    let input = PostInput {
-        room_id: room_id.to_owned(),
-        from: Principal::session(from),
-        surface: Surface::Feed,
-        req: PostReq {
-            text: text.to_owned(),
-            mentions: Vec::new(),
-            reply_to: String::new(),
-            end_turn: false,
-        },
-    };
-    ops::post_message(state, host, input).await.unwrap();
+async fn session_post(host: &FakeHost, from: &str, text: &str) {
+    let res = tool_call(host, from, "post", json!({ "text": text })).await;
+    assert!(res.ok, "{}", res.output);
 }
 
 fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> FeedEntry {
@@ -56,14 +46,13 @@ fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
 
 #[tokio::test]
 async fn an_owner_post_is_a_row_named_you_with_the_accent_tile() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
     let body = json!({"room_id": room_id, "text": "hi from aria"});
-    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
-    let (_, json) = row_with(&feed_rows(&state, &host).await, "hi from aria");
+    let _ = owner_call(&host, "owner_post", body).await.unwrap();
+    let (_, json) = row_with(&feed_rows(&host).await, "hi from aria");
     let accent = serde_json::to_string(&SurfaceBg::Accent).unwrap();
     let bubble = serde_json::to_string(&SurfaceBg::UserBubble).unwrap();
     assert!(json.contains("\"value\":\"you\""));
@@ -75,17 +64,16 @@ async fn an_owner_post_is_a_row_named_you_with_the_accent_tile() {
 
 #[tokio::test]
 async fn consecutive_root_posts_are_one_run_with_one_name_line() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let root = &created.root_session;
-    let lead = start_child(&state, &host, room_id, "planner-two", &root.id).await;
+    let lead = start_child(&host, room_id, "planner-two", &root.id).await;
     host.set_selection(Some(room_id.as_str()), None);
-    session_post(&state, &host, room_id, &root.id, "first **point**").await;
-    session_post(&state, &host, room_id, &root.id, "second point").await;
-    session_post(&state, &host, room_id, &lead.session.id, "from the lead").await;
-    let rows = feed_rows(&state, &host).await;
+    session_post(&host, &root.id, "first **point**").await;
+    session_post(&host, &root.id, "second point").await;
+    session_post(&host, &lead.session.id, "from the lead").await;
+    let rows = feed_rows(&host).await;
 
     let (_, run) = row_with(&rows, "first **point**");
     assert!(run.contains("second point"));
@@ -105,34 +93,32 @@ async fn consecutive_root_posts_are_one_run_with_one_name_line() {
 
 #[tokio::test]
 async fn a_post_with_mentions_names_its_recipients() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let _ = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let _ = start_child(&host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), None);
     let body = json!({"room_id": room_id, "text": "both of you", "mentions": ["lead", "root"]});
-    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
-    let (_, json) = row_with(&feed_rows(&state, &host).await, "both of you");
+    let _ = owner_call(&host, "owner_post", body).await.unwrap();
+    let (_, json) = row_with(&feed_rows(&host).await, "both of you");
     assert!(json.contains("→ lead, root"));
 }
 
 #[tokio::test]
 async fn a_long_recipient_list_ends_with_an_ellipsis() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let mut names = Vec::new();
     for idx in 0..6 {
         let name = format!("reviewer-with-a-long-name-{idx}");
-        let _ = start_child(&state, &host, room_id, &name, &created.root_session.id).await;
+        let _ = start_child(&host, room_id, &name, &created.root_session.id).await;
         names.push(name);
     }
     host.set_selection(Some(room_id.as_str()), None);
     let body = json!({"room_id": room_id, "text": "all of you", "mentions": names});
-    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
-    let (_, json) = row_with(&feed_rows(&state, &host).await, "all of you");
+    let _ = owner_call(&host, "owner_post", body).await.unwrap();
+    let (_, json) = row_with(&feed_rows(&host).await, "all of you");
     assert!(json.contains("\"→ reviewer-with-a-long-name-0, "));
     assert!(json.contains("…\""));
     assert!(!json.contains("reviewer-with-a-long-name-5"));
@@ -169,18 +155,25 @@ fn a_run_breaks_on_new_recipients_or_a_new_local_day() {
 
 #[tokio::test]
 async fn the_time_is_in_the_owner_zone() {
-    let config = RoomsConfig {
-        owner_utc_offset_minutes: -360,
-        ..RoomsConfig::default()
-    };
-    let state = RoomsState::new(config);
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    *host.owner_offset.lock().unwrap() = -360;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
-    session_post(&state, &host, room_id, &created.root_session.id, "on time").await;
-    let (_, json) = row_with(&feed_rows(&state, &host).await, "on time");
-    assert!(json.contains("\"value\":\"4:13 PM\""));
+    session_post(&host, &created.root_session.id, "on time").await;
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
+    let at = feed.iter().find(|e| e.post.text == "on time").unwrap().created_at_ms;
+    let owner = Clock {
+        now_ms: host.now_ms(),
+        offset_minutes: -360,
+    };
+    let utc = Clock {
+        offset_minutes: 0,
+        ..owner
+    };
+    let (_, json) = row_with(&feed_rows(&host).await, "on time");
+    assert!(json.contains(&format!("\"value\":\"{}\"", owner.stamp(at))));
+    assert!(!json.contains(&format!("\"value\":\"{}\"", utc.stamp(at))));
 }
 
 #[test]
@@ -220,20 +213,18 @@ fn hue_and_initials_match_dyna() {
 
 #[tokio::test]
 async fn an_engine_post_is_a_muted_line() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
     let _ = link_call(
-        &state,
         &host,
         "post_notice",
         json!({"room_id": room_id, "text": "room notice"}),
     )
     .await
     .unwrap();
-    let (row, _) = row_with(&feed_rows(&state, &host).await, "room notice");
+    let (row, _) = row_with(&feed_rows(&host).await, "room notice");
     assert!(matches!(
         row,
         UiNode::RichText {
@@ -245,14 +236,13 @@ async fn an_engine_post_is_a_muted_line() {
 
 #[tokio::test]
 async fn a_long_post_is_not_cut() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
     let text = "é".repeat(2000);
-    session_post(&state, &host, room_id, &created.root_session.id, &text).await;
-    let (_, json) = row_with(&feed_rows(&state, &host).await, &"é".repeat(100));
+    session_post(&host, &created.root_session.id, &text).await;
+    let (_, json) = row_with(&feed_rows(&host).await, &"é".repeat(100));
     assert!(json.contains(&text));
     assert!(!json.contains('…'));
 }

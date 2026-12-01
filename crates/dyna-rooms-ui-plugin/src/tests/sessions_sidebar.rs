@@ -6,8 +6,8 @@ fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
     host.set_selection(Some(room_id), session_id);
 }
 
-async fn render_sidebar(state: &RoomsState, host: &FakeHost) -> UiNode {
-    let value = owner_call(state, host, "render_ui", json!({ "slot": "dyna.sessions" }))
+async fn render_sidebar(host: &FakeHost) -> UiNode {
+    let value = owner_call(host, "render_ui", json!({ "slot": "dyna.sessions" }))
         .await
         .unwrap();
     let surface: UiSurface = decode(value).unwrap();
@@ -16,13 +16,12 @@ async fn render_sidebar(state: &RoomsState, host: &FakeHost) -> UiNode {
 
 #[tokio::test]
 async fn the_sidebar_has_a_top_bar_and_a_card_per_open_session() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, None);
-    let UiNode::Box { style, children } = render_sidebar(&state, &host).await else {
+    let UiNode::Box { style, children } = render_sidebar(&host).await else {
         panic!("root is not a box");
     };
     assert_eq!(style.axis, Axis::Vertical);
@@ -81,20 +80,19 @@ fn row_dot(root: &UiNode, n: usize) -> Value {
 
 #[tokio::test]
 async fn each_row_says_its_state_in_one_muted_line() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     let lead_id = lead.session.id.clone();
     for name in ["worker-a", "worker-b"] {
-        let worker = start_child(&state, &host, room_id, name, &lead_id).await;
-        set_active_turn(&state, &host, room_id, &worker.session.id, "turn_1").await;
+        let worker = start_child(&host, room_id, name, &lead_id).await;
+        set_active_turn(&host, &worker.session.id, "turn_1").await;
     }
-    let solo = start_child(&state, &host, room_id, "solo", &created.root_session.id).await;
-    set_active_turn(&state, &host, room_id, &solo.session.id, "turn_2").await;
+    let solo = start_child(&host, room_id, "solo", &created.root_session.id).await;
+    set_active_turn(&host, &solo.session.id, "turn_2").await;
     select(&host, room_id, None);
-    let root = render_sidebar(&state, &host).await;
+    let root = render_sidebar(&host).await;
     let mut states = Vec::new();
     for n in 0..5 {
         states.push(row_text(&root, n));
@@ -116,14 +114,13 @@ async fn each_row_says_its_state_in_one_muted_line() {
 
 #[tokio::test]
 async fn the_dot_is_accent_while_working_and_muted_otherwise() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    set_active_turn(&state, &host, room_id, &lead.session.id, "turn_1").await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    set_active_turn(&host, &lead.session.id, "turn_1").await;
     select(&host, room_id, None);
-    let root = render_sidebar(&state, &host).await;
+    let root = render_sidebar(&host).await;
     assert_eq!(row_dot(&root, 0)["tone"], "muted");
     assert_eq!(row_dot(&root, 1)["tone"], "accent");
     assert_eq!(row_text(&root, 0).1, "Waiting on 1 child");
@@ -131,28 +128,26 @@ async fn the_dot_is_accent_while_working_and_muted_otherwise() {
 
 #[tokio::test]
 async fn an_idle_leaf_reads_idle_and_the_working_pill_is_gone() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    set_active_turn(&state, &host, room_id, &lead.session.id, "turn_1").await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    set_active_turn(&host, &lead.session.id, "turn_1").await;
     select(&host, room_id, None);
-    let root = render_sidebar(&state, &host).await;
+    let root = render_sidebar(&host).await;
     let rendered = serde_json::to_string(&root).unwrap();
     assert_eq!(rendered.matches("\"Working\"").count(), 1);
     assert!(!rendered.contains("<circle"));
     assert!(!rendered.contains("child session"));
     assert!(!rendered.contains("\"bot\""));
     start_child(
-        &state,
         &host,
         room_id,
         "idle-leaf",
         &created.root_session.id,
     )
     .await;
-    let root = render_sidebar(&state, &host).await;
+    let root = render_sidebar(&host).await;
     let mut leaf = (String::new(), String::new());
     for n in 0..3 {
         let row = row_text(&root, n);
@@ -165,13 +160,12 @@ async fn an_idle_leaf_reads_idle_and_the_working_pill_is_gone() {
 
 #[tokio::test]
 async fn the_tile_is_the_feed_tile_at_row_size_and_the_name_takes_its_hue() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, None);
-    let root = render_sidebar(&state, &host).await;
+    let root = render_sidebar(&host).await;
     let row = card_rows_nth(&root, 1);
     let UiNode::Box { children, .. } = &row[0] else {
         panic!("the tile comes first");
@@ -197,23 +191,21 @@ async fn the_tile_is_the_feed_tile_at_row_size_and_the_name_takes_its_hue() {
 
 #[tokio::test]
 async fn a_long_name_ends_with_an_ellipsis_inside_its_width() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let long = "a-session-with-a-very-long-name-of-thirty";
-    let idle = start_child(&state, &host, room_id, long, &created.root_session.id).await;
+    let idle = start_child(&host, room_id, long, &created.root_session.id).await;
     let nested = start_child(
-        &state,
         &host,
         room_id,
         "nested-busy-name-with-forty-chars",
         &idle.session.id,
     )
     .await;
-    set_active_turn(&state, &host, room_id, &nested.session.id, "turn_1").await;
+    set_active_turn(&host, &nested.session.id, "turn_1").await;
     select(&host, room_id, None);
-    let cards = render_sidebar(&state, &host).await;
+    let cards = render_sidebar(&host).await;
     let (idle_top, _) = row_text(&cards, 1);
     assert!(idle_top.contains("\"a-session-with-a-ve…\""), "{idle_top}");
     let (nested_top, _) = row_text(&cards, 2);
@@ -242,15 +234,14 @@ fn card_rows_nth(root: &UiNode, n: usize) -> &[UiNode] {
 
 #[tokio::test]
 async fn the_sidebar_renders_without_calling_dyna_ui() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     select(&host, &created.room.id, None);
     let err = host
         .handle("service.dyna_ui", "get_selection", Value::Null)
         .unwrap_err();
     assert_eq!(err.code, "service_not_found");
-    let UiNode::Box { children, .. } = render_sidebar(&state, &host).await else {
+    let UiNode::Box { children, .. } = render_sidebar(&host).await else {
         panic!("root is not a box");
     };
     let UiNode::Scroll {
@@ -264,12 +255,10 @@ async fn the_sidebar_renders_without_calling_dyna_ui() {
 
 #[tokio::test]
 async fn the_main_view_no_longer_lists_sessions() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     select(&host, &created.room.id, None);
     let value = owner_call(
-        &state,
         &host,
         "render_ui",
         json!({ "slot": "dyna_rooms_main" }),
@@ -282,10 +271,8 @@ async fn the_main_view_no_longer_lists_sessions() {
 
 #[tokio::test]
 async fn no_selected_room_fails_the_sidebar_render() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let err = owner_call(
-        &state,
         &host,
         "render_ui",
         json!({ "slot": "dyna.sessions" }),

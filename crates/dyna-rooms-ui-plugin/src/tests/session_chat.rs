@@ -2,9 +2,8 @@ use super::*;
 
 use nacho_contracts::ui::UiSurface;
 
-pub(super) async fn page(state: &RoomsState, host: &FakeHost) -> String {
+pub(super) async fn page(host: &FakeHost) -> String {
     let value = owner_call(
-        state,
         host,
         "render_ui",
         json!({ "slot": "dyna_rooms_session" }),
@@ -20,14 +19,13 @@ pub(super) fn event(seq: u64, session_id: &str, kind: &str, payload: Value) -> V
 }
 
 async fn selected_page(events: impl FnOnce(&str) -> Vec<Value>) -> String {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     *host.session_events.lock().unwrap() = events(&lead.session.id);
-    page(&state, &host).await
+    page(&host).await
 }
 
 #[tokio::test]
@@ -97,15 +95,14 @@ async fn an_empty_log_renders_the_composer_and_no_stream_rows() {
 
 #[tokio::test]
 async fn the_page_renders_without_dyna_ui_available() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     let err = host
         .handle("service.dyna_ui", "get_selection", Value::Null)
         .unwrap_err();
     assert_eq!(err.code, "service_not_found");
-    assert!(page(&state, &host).await.contains("Message lead"));
+    assert!(page(&host).await.contains("Message lead"));
 }

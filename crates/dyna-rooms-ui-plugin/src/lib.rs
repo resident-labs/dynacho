@@ -14,7 +14,7 @@ mod host;
 mod manifest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod mentions;
-#[cfg(feature = "native")]
+#[cfg(any(feature = "native", test))]
 mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod panel;
@@ -40,6 +40,9 @@ mod ui_session;
 mod ui_sessions;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_view;
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, SERVICE};

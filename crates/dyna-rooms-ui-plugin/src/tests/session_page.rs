@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 
-async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
+async fn act(host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
     let req = json!({
         "surface_id": "dyna.rooms.session-composer",
         "plugin_id": "dyna.rooms",
@@ -10,12 +10,11 @@ async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Valu
         "action_id": action_id,
         "payload": payload,
     });
-    decode(owner_call(state, host, "ui_action", req).await.unwrap()).unwrap()
+    decode(owner_call(host, "ui_action", req).await.unwrap()).unwrap()
 }
 
-async fn page(state: &RoomsState, host: &FakeHost) -> String {
+async fn page(host: &FakeHost) -> String {
     let value = owner_call(
-        state,
         host,
         "render_ui",
         json!({ "slot": "dyna_rooms_session" }),
@@ -33,13 +32,12 @@ fn select(host: &FakeHost, room_id: &str, session_id: Option<&str>) {
 
 #[tokio::test]
 async fn the_page_has_a_header_with_a_way_back_and_a_composer_for_the_session() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, Some(&lead.session.id));
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     assert!(rendered.contains(&created.room.name));
     assert!(rendered.contains("\"lead\""));
     assert!(rendered.contains("\"idle\""));
@@ -55,21 +53,19 @@ async fn the_page_has_a_header_with_a_way_back_and_a_composer_for_the_session() 
 
 #[tokio::test]
 async fn post_dm_posts_a_dm_to_the_selected_session_as_the_owner() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, Some(&lead.session.id));
     let res = act(
-        &state,
         &host,
         "rooms.post_dm",
         json!({ "text": "hello", "value": "hello" }),
     )
     .await;
     assert!(res.ok, "{:?}", res.message);
-    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
     let dm = feed.iter().find(|e| e.post.text == "hello").unwrap();
     assert_eq!(dm.from, Principal::Owner);
     assert_eq!(dm.surface, Surface::Dm);
@@ -82,23 +78,22 @@ async fn post_dm_posts_a_dm_to_the_selected_session_as_the_owner() {
 
 #[tokio::test]
 async fn blank_text_posts_nothing_and_no_selected_session_fails() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, Some(&lead.session.id));
-    let before = store::read_feed(&host, room_id, 0, None)
+    let before = rooms::read_feed(&host, room_id, 0, None)
         .await
         .unwrap()
         .len();
     assert!(
-        act(&state, &host, "rooms.post_dm", json!({ "text": "  " }))
+        act(&host, "rooms.post_dm", json!({ "text": "  " }))
             .await
             .ok
     );
     assert_eq!(
-        store::read_feed(&host, room_id, 0, None)
+        rooms::read_feed(&host, room_id, 0, None)
             .await
             .unwrap()
             .len(),
@@ -106,11 +101,11 @@ async fn blank_text_posts_nothing_and_no_selected_session_fails() {
     );
 
     select(&host, room_id, None);
-    let res = act(&state, &host, "rooms.post_dm", json!({ "text": "hello" })).await;
+    let res = act(&host, "rooms.post_dm", json!({ "text": "hello" })).await;
     assert!(!res.ok);
     assert!(res.message.is_some());
     assert_eq!(
-        store::read_feed(&host, room_id, 0, None)
+        rooms::read_feed(&host, room_id, 0, None)
             .await
             .unwrap()
             .len(),
@@ -120,11 +115,10 @@ async fn blank_text_posts_nothing_and_no_selected_session_fails() {
 
 #[tokio::test]
 async fn without_a_selected_session_the_page_is_one_muted_line() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     select(&host, &created.room.id, Some("ses_gone"));
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     assert!(rendered.contains("No session selected"));
     assert!(!rendered.contains("rooms.post_dm"));
 }
@@ -146,21 +140,19 @@ async fn registering_adds_the_session_view_and_its_provider() {
 
 #[tokio::test]
 async fn post_dm_reads_the_text_from_the_send_button_fields() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, Some(&lead.session.id));
     let field = format!("dyna.rooms.session-composer.{}", lead.session.id);
     let res = act(
-        &state,
         &host,
         "rooms.post_dm",
         json!({ "fields": { field: "from the button" } }),
     )
     .await;
     assert!(res.ok, "{:?}", res.message);
-    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text == "from the button"));
 }

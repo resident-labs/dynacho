@@ -56,13 +56,13 @@ fn item(session_id: &str, number: i64, state: &str) -> Value {
     })
 }
 
-async fn lead_with_children(state: &RoomsState, host: &FakeHost, children: usize) -> String {
-    let created = setup_room(state, host).await;
+async fn lead_with_children(host: &FakeHost, children: usize) -> String {
+    let created = setup_room(host).await;
     let room_id = &created.room.id;
-    let lead = start_child(state, host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(host, room_id, "lead", &created.root_session.id).await;
     for idx in 0..children {
         let name = format!("worker-{idx}");
-        let _ = start_child(state, host, room_id, &name, &lead.session.id).await;
+        let _ = start_child(host, room_id, &name, &lead.session.id).await;
     }
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     open_panel(host);
@@ -83,14 +83,13 @@ fn line(page: &Value, label: &str) -> Option<Value> {
 async fn two_open_prs_and_one_issue_give_rows_before_child_sessions() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 3).await;
+    let lead = lead_with_children(&host, 3).await;
     {
         let mut world = world.lock().unwrap();
         world.prs = vec![item(&lead, 1, "open"), item(&lead, 2, "open")];
         world.issues = vec![item(&lead, 11, "open")];
     }
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     let text = rendered.to_string();
     let at = |id: &str| text.find(id).unwrap();
     assert!(at("dyna.rooms.holds.prs") < at("dyna.rooms.holds.issues"));
@@ -107,8 +106,7 @@ async fn two_open_prs_and_one_issue_give_rows_before_child_sessions() {
 async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 0).await;
+    let lead = lead_with_children(&host, 0).await;
     {
         let mut world = world.lock().unwrap();
         world.prs = vec![
@@ -120,14 +118,13 @@ async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
         world.issues = vec![item(&lead, 11, "open"), item(&lead, 12, "closed")];
     }
     let _ = act(
-        &state,
         &host,
         "rooms.open_hold_modal",
         json!({ "kind": "prs" }),
     )
     .await;
     let before = world.lock().unwrap().pr_calls;
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     assert_eq!(world.lock().unwrap().pr_calls, before + 1);
     assert_eq!(
         line(&rendered, "owner/repo#1"),
@@ -142,13 +139,12 @@ async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
     assert!(!text.contains("Item 1"));
     assert!(!text.contains("rooms.open_url"));
     let _ = act(
-        &state,
         &host,
         "rooms.open_hold_modal",
         json!({ "kind": "issues" }),
     )
     .await;
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     assert!(line(&rendered, "owner/repo#11").is_some());
     assert!(line(&rendered, "owner/repo#12").is_none());
 }
@@ -157,11 +153,10 @@ async fn a_modal_lists_open_items_as_links_and_leaves_out_merged_and_closed() {
 async fn a_kind_with_nothing_open_has_no_row() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 0).await;
+    let lead = lead_with_children(&host, 0).await;
     world.lock().unwrap().issues = vec![item(&lead, 11, "open")];
     world.lock().unwrap().prs = vec![item(&lead, 3, "merged")];
-    let text = page(&state, &host).await.to_string();
+    let text = page(&host).await.to_string();
     assert!(!text.contains("dyna.rooms.holds.prs"));
     assert!(text.contains("dyna.rooms.holds.issues"));
     assert!(text.contains("dyna.rooms.holds.child-sessions"));
@@ -171,8 +166,7 @@ async fn a_kind_with_nothing_open_has_no_row() {
 async fn a_blocked_question_marks_each_line_until_it_is_answered() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 0).await;
+    let lead = lead_with_children(&host, 0).await;
     {
         let mut world = world.lock().unwrap();
         world.prs = vec![item(&lead, 1, "open"), item(&lead, 2, "open")];
@@ -182,41 +176,38 @@ async fn a_blocked_question_marks_each_line_until_it_is_answered() {
         ];
     }
     let _ = act(
-        &state,
         &host,
         "rooms.open_hold_modal",
         json!({ "kind": "prs" }),
     )
     .await;
     let blocked = |text: String| text.matches("\"label\":\"Blocked\"").count();
-    assert_eq!(blocked(page(&state, &host).await.to_string()), 3);
+    assert_eq!(blocked(page(&host).await.to_string()), 3);
     world.lock().unwrap().questions[0]["state"] = json!("answered");
-    assert_eq!(blocked(page(&state, &host).await.to_string()), 0);
+    assert_eq!(blocked(page(&host).await.to_string()), 0);
 }
 
 #[tokio::test]
 async fn closing_the_panel_closes_its_hold_modal() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 0).await;
+    let lead = lead_with_children(&host, 0).await;
     world.lock().unwrap().prs = vec![item(&lead, 1, "open")];
     let _ = act(
-        &state,
         &host,
         "rooms.open_hold_modal",
         json!({ "kind": "prs" }),
     )
     .await;
     assert!(
-        page(&state, &host)
+        page(&host)
             .await
             .to_string()
             .contains("dyna.rooms.hold-modal")
     );
-    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
+    let res = act(&host, "rooms.toggle_panel", Value::Null).await;
     assert!(res.ok, "{:?}", res.message);
-    let text = page(&state, &host).await.to_string();
+    let text = page(&host).await.to_string();
     assert!(!text.contains("dyna.rooms.hold-modal"));
     assert!(!text.contains("dyna.rooms.panel-scroll"));
 }
@@ -225,14 +216,13 @@ async fn closing_the_panel_closes_its_hold_modal() {
 async fn a_blocked_row_is_as_tall_as_one_without_a_pill() {
     let world = Arc::new(Mutex::new(World::default()));
     let host = github_host(&world);
-    let state = RoomsState::new(RoomsConfig::default());
-    let lead = lead_with_children(&state, &host, 1).await;
+    let lead = lead_with_children(&host, 1).await;
     {
         let mut world = world.lock().unwrap();
         world.prs = vec![item(&lead, 1, "open")];
         world.questions = vec![json!({ "session_id": &lead, "blocked": true, "state": "pending" })];
     }
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     let style = |id: &str| find(&rendered, "id", id).unwrap()["style"].clone();
     let blocked = style("dyna.rooms.holds.prs");
     let plain = style("dyna.rooms.holds.child-sessions");

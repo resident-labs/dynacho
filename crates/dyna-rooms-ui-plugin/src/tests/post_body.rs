@@ -34,15 +34,13 @@ fn a_forwarded_quote_keeps_its_lines() {
 
 #[tokio::test]
 async fn a_three_line_post_shows_three_lines_in_the_feed() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = created.room.id.clone();
     host.set_selection(Some(room_id.as_str()), None);
     let post = json!({ "room_id": room_id, "text": "one\ntwo\nthree" });
-    owner_call(&state, &host, "owner_post", post).await.unwrap();
+    owner_call(&host, "owner_post", post).await.unwrap();
     let view = owner_call(
-        &state,
         &host,
         "render_ui",
         json!({ "slot": "dyna_rooms_main" }),
@@ -58,11 +56,10 @@ async fn a_three_line_post_shows_three_lines_in_the_feed() {
 
 #[tokio::test]
 async fn an_owner_post_on_a_session_page_is_markdown_in_its_bubble() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     let text = "> **Forwarded from lead** · Dec 1, 03:37 UTC\n>\n> stub reply\n\nis this right?";
     let message = event(
@@ -72,7 +69,7 @@ async fn an_owner_post_on_a_session_page_is_markdown_in_its_bubble() {
         json!({ "content": text }),
     );
     *host.session_events.lock().unwrap() = vec![message];
-    let rendered = page(&state, &host).await;
+    let rendered = page(&host).await;
     assert!(
         rendered.contains(&markdown("user-9", &hard_breaks(text))),
         "{rendered}"

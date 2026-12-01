@@ -9,13 +9,12 @@ struct Ids {
 }
 
 async fn lead_page(events: impl FnOnce(&Ids) -> Vec<Value>) -> String {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let root_id = &created.root_session.id;
-    let lead = start_child(&state, &host, room_id, "rooms-lead", root_id).await;
-    let ci = start_child(&state, &host, room_id, "ci-lead", root_id).await;
+    let lead = start_child(&host, room_id, "rooms-lead", root_id).await;
+    let ci = start_child(&host, room_id, "ci-lead", root_id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     let ids = Ids {
         lead: lead.session.id.clone(),
@@ -23,7 +22,7 @@ async fn lead_page(events: impl FnOnce(&Ids) -> Vec<Value>) -> String {
         ci: ci.session.id,
     };
     *host.session_events.lock().unwrap() = events(&ids);
-    page(&state, &host).await
+    page(&host).await
 }
 
 fn post_call(seq: u64, sid: &str, text: &str, mentions: &[&str]) -> Value {

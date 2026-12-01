@@ -2,7 +2,6 @@ use super::*;
 
 #[tokio::test]
 async fn render_ui_handles_empty_rooms() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let header_req = json!({ "slot": "dyna_rooms_main" });
 
@@ -11,7 +10,7 @@ async fn render_ui_handles_empty_rooms() {
         method: "render_ui",
     };
     let empty_surface: nacho_contracts::ui::UiSurface = decode(
-        api::dispatch(&state, &host, ok_meta, header_req)
+        api::dispatch(&host.ui_state, &host, ok_meta, header_req)
             .await
             .unwrap(),
     )
@@ -25,13 +24,12 @@ async fn render_ui_handles_empty_rooms() {
 
 #[tokio::test]
 async fn render_ui_renders_header_controls_and_emits_ui_updated() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
-    let _child = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let _child = start_child(&host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), None);
-    let _ = owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": true }))
+    let _ = owner_call(&host, "owner_set_paused", json!({ "room_id": room_id, "paused": true }))
         .await
         .unwrap();
 
@@ -47,7 +45,7 @@ async fn render_ui_renders_header_controls_and_emits_ui_updated() {
     };
     let (m2, r2) = meta("dyna_rooms_main");
     let header: nacho_contracts::ui::UiSurface =
-        decode(api::dispatch(&state, &host, m2, r2).await.unwrap()).unwrap();
+        decode(api::dispatch(&host.ui_state, &host, m2, r2).await.unwrap()).unwrap();
     let header_json = serde_json::to_string(&header).unwrap();
     assert!(header_json.contains(&created.room.name));
     assert!(!header_json.contains("Paused"));
@@ -57,9 +55,8 @@ async fn render_ui_renders_header_controls_and_emits_ui_updated() {
 
 #[tokio::test]
 async fn ui_action_pauses_a_room() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let req = json!({
         "surface_id": "dyna.rooms.main-view",
         "plugin_id": "dyna.rooms",
@@ -69,12 +66,12 @@ async fn ui_action_pauses_a_room() {
     });
     let meta = || CallMeta { service: SERVICE, method: "ui_action" };
     let res: nacho_contracts::ui::UiActionRes =
-        decode(api::dispatch(&state, &host, meta(), req).await.unwrap()).unwrap();
+        decode(api::dispatch(&host.ui_state, &host, meta(), req).await.unwrap()).unwrap();
     assert!(res.ok, "{:?}", res.message);
 
     let mut unknown = json!({ "surface_id": "s", "plugin_id": "dyna.rooms", "service": "service.dyna_rooms", "action_id": "nope", "payload": {} });
     unknown["payload"] = json!({});
     let res: nacho_contracts::ui::UiActionRes =
-        decode(api::dispatch(&state, &host, meta(), unknown).await.unwrap()).unwrap();
+        decode(api::dispatch(&host.ui_state, &host, meta(), unknown).await.unwrap()).unwrap();
     assert!(!res.ok);
 }

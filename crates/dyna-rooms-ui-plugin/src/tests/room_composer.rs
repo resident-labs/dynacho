@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{UiActionRes, UiNode, UiSurface};
 
-async fn post_text(state: &RoomsState, host: &FakeHost, payload: Value) -> UiActionRes {
+async fn post_text(host: &FakeHost, payload: Value) -> UiActionRes {
     let req = json!({
         "surface_id": "dyna.rooms.composer",
         "plugin_id": "dyna.rooms",
@@ -10,7 +10,7 @@ async fn post_text(state: &RoomsState, host: &FakeHost, payload: Value) -> UiAct
         "action_id": "rooms.post_text",
         "payload": payload,
     });
-    decode(owner_call(state, host, "ui_action", req).await.unwrap()).unwrap()
+    decode(owner_call(host, "ui_action", req).await.unwrap()).unwrap()
 }
 
 fn select(host: &FakeHost, room_id: &str) {
@@ -19,14 +19,13 @@ fn select(host: &FakeHost, room_id: &str) {
 
 #[tokio::test]
 async fn submitted_text_posts_to_the_active_room_as_the_owner() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     select(&host, room_id);
-    let res = post_text(&state, &host, json!({ "text": "hello room" })).await;
+    let res = post_text(&host, json!({ "text": "hello room" })).await;
     assert!(res.ok, "{:?}", res.message);
-    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
     let posted: Vec<_> = feed
         .iter()
         .filter(|e| e.post.text == "hello room")
@@ -38,18 +37,17 @@ async fn submitted_text_posts_to_the_active_room_as_the_owner() {
 
 #[tokio::test]
 async fn empty_text_posts_nothing() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     select(&host, room_id);
-    let before = store::read_feed(&host, room_id, 0, None)
+    let before = rooms::read_feed(&host, room_id, 0, None)
         .await
         .unwrap()
         .len();
-    let res = post_text(&state, &host, json!({ "text": "  " })).await;
+    let res = post_text(&host, json!({ "text": "  " })).await;
     assert!(res.ok);
-    let after = store::read_feed(&host, room_id, 0, None)
+    let after = rooms::read_feed(&host, room_id, 0, None)
         .await
         .unwrap()
         .len();
@@ -58,21 +56,18 @@ async fn empty_text_posts_nothing() {
 
 #[tokio::test]
 async fn no_selected_room_is_a_failed_action() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let res = post_text(&state, &host, json!({ "text": "hello" })).await;
+    let res = post_text(&host, json!({ "text": "hello" })).await;
     assert!(!res.ok);
     assert!(res.message.is_some());
 }
 
 #[tokio::test]
 async fn the_main_view_ends_with_a_composer_for_the_active_room() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     select(&host, &created.room.id);
     let value = owner_call(
-        &state,
         &host,
         "render_ui",
         json!({ "slot": "dyna_rooms_main" }),
@@ -88,12 +83,10 @@ async fn the_main_view_ends_with_a_composer_for_the_active_room() {
 
 #[tokio::test]
 async fn the_composer_sits_below_the_scroll_area() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     select(&host, &created.room.id);
     let value = owner_call(
-        &state,
         &host,
         "render_ui",
         json!({ "slot": "dyna_rooms_main" }),
@@ -140,19 +133,17 @@ async fn the_composer_sits_below_the_scroll_area() {
 
 #[tokio::test]
 async fn the_send_button_payload_posts_to_the_room() {
-    let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
+    let created = setup_room(&host).await;
     let room_id = &created.room.id;
     select(&host, room_id);
     let field = format!("dyna.rooms.composer.{room_id}");
     let res = post_text(
-        &state,
         &host,
         json!({ "fields": { field: "from the button" } }),
     )
     .await;
     assert!(res.ok, "{:?}", res.message);
-    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let feed = rooms::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(feed.iter().any(|e| e.post.text == "from the button"));
 }
