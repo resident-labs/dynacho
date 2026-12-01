@@ -17,9 +17,10 @@ use crate::http_client::{
 };
 use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
+use crate::stream_draft::{StreamContext, StreamDraft};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
-    StartOAuthRes, VendorAdapter, VendorError, claude_token,
+    StartOAuthRes, VendorAdapter, VendorError, claude_stream, claude_token,
 };
 
 pub const CLAUDE_API_BASE: &str = "https://api.anthropic.com";
@@ -131,6 +132,7 @@ pub struct ClaudeAdapter {
     profile_url: String,
     usage_url: String,
     tool_aliases: ToolAliasStore,
+    stream_ctx: StreamContext,
 }
 
 impl ClaudeAdapter {
@@ -147,6 +149,7 @@ impl ClaudeAdapter {
             profile_url: CLAUDE_OAUTH_PROFILE_URL.to_owned(),
             usage_url: CLAUDE_OAUTH_USAGE_URL.to_owned(),
             tool_aliases: ToolAliasStore::default(),
+            stream_ctx: StreamContext::new(),
         }
     }
 
@@ -164,7 +167,13 @@ impl ClaudeAdapter {
             profile_url: profile_url.into(),
             usage_url: usage_url.into(),
             tool_aliases: ToolAliasStore::default(),
+            stream_ctx: StreamContext::new(),
         }
+    }
+
+    pub fn with_stream_context(mut self, stream_ctx: StreamContext) -> Self {
+        self.stream_ctx = stream_ctx;
+        self
     }
 
     pub fn tool_aliases(&self) -> &ToolAliasStore {
@@ -225,9 +234,10 @@ impl ClaudeAdapter {
             has_mid_sys,
             &stable_uuid_v4(&format!("req|{session_id}|{}", next_entropy())),
         );
+        let mut draft = StreamDraft::new(&self.stream_ctx, req.stream_session_id.as_deref());
         let resp = self
             .transport
-            .send(HttpRequest {
+            .send_stream(HttpRequest {
                 method: HttpMethod::Post,
                 url: format!("{}{CLAUDE_MESSAGES_PATH}", self.api_base),
                 headers,
@@ -237,17 +247,7 @@ impl ClaudeAdapter {
             })
             .await
             .map_err(http_to_vendor_err)?;
-        if !(200..300).contains(&resp.status) {
-            return Err(parse_claude_http_error(&req.config.model, &resp));
-        }
-        let is_sse = resp
-            .header_ci("content-type")
-            .is_some_and(|ct| ct.to_ascii_lowercase().contains("text/event-stream"));
-        if is_sse {
-            parse_claude_sse_response(&resp.body, &reverse_map)
-        } else {
-            parse_claude_json_response(&resp.body, &reverse_map)
-        }
+        claude_stream::read_response(resp, &req.config.model, &reverse_map, &mut draft).await
     }
 
     async fn execute_refresh(
@@ -599,7 +599,7 @@ pub fn build_messages_payload(
             "user_id": format!("user_{device_id}_account_{account_uuid}_session_{session_id}")
         }),
     );
-    root.insert("stream".to_owned(), Value::Bool(false));
+    root.insert("stream".to_owned(), Value::Bool(true));
     (Value::Object(root), has_mid_sys)
 }
 
@@ -785,35 +785,6 @@ pub fn unalias_tool_name(name: &str, reverse_map: &HashMap<String, String>) -> S
         return original.clone();
     }
     name.to_owned()
-}
-
-pub fn unalias_sse_line(line: &str, reverse_map: &HashMap<String, String>) -> String {
-    let trimmed = line.trim();
-    let Some(raw) = trimmed.strip_prefix("data:") else {
-        return line.to_owned();
-    };
-    let json_str = raw.trim();
-    let Ok(mut val) = serde_json::from_str::<Value>(json_str) else {
-        return line.to_owned();
-    };
-    let Some(block) = val.get_mut("content_block").and_then(Value::as_object_mut) else {
-        return line.to_owned();
-    };
-    let field = match block.get("type").and_then(Value::as_str) {
-        Some("tool_use") => "name",
-        Some("tool_reference") => "tool_name",
-        _ => return line.to_owned(),
-    };
-    if let Some(name) = block.get(field).and_then(Value::as_str).map(str::to_owned) {
-        let restored = unalias_tool_name(&name, reverse_map);
-        if restored != name {
-            block.insert(field.to_owned(), Value::String(restored));
-            if let Ok(serialized) = serde_json::to_string(&val) {
-                return format!("data: {serialized}");
-            }
-        }
-    }
-    line.to_owned()
 }
 
 pub fn apply_cache_control_rules(payload: &mut Value, use_1h_ttl: bool) {
@@ -1397,161 +1368,6 @@ pub fn parse_claude_json_response(
     })
 }
 
-struct SseAccumulator {
-    text: String,
-    tool_calls: HashMap<usize, (String, String, String)>,
-    finish_reason: String,
-    prompt_tokens: u32,
-    completion_tokens: u32,
-    stage: u8,
-}
-
-pub fn parse_claude_sse_response(
-    body: &[u8],
-    reverse_map: &HashMap<String, String>,
-) -> Result<CompleteRes, VendorError> {
-    let raw = std::str::from_utf8(body).map_err(|_| truncated_502("non-utf8 stream body"))?;
-    let mut acc = SseAccumulator {
-        text: String::new(),
-        tool_calls: HashMap::new(),
-        finish_reason: "end_turn".to_owned(),
-        prompt_tokens: 0,
-        completion_tokens: 0,
-        stage: 0,
-    };
-    for line in raw.lines() {
-        let unaliased = unalias_sse_line(line, reverse_map);
-        let Some(data) = unaliased.trim().strip_prefix("data:") else {
-            continue;
-        };
-        let payload = data.trim();
-        if payload.is_empty() || payload == "[DONE]" {
-            continue;
-        }
-        let event: Value = serde_json::from_str(payload)
-            .map_err(|_| truncated_502("malformed claude stream json"))?;
-        apply_sse_event(&mut acc, &event, reverse_map)?;
-    }
-    if acc.stage != 7 {
-        return Err(truncated_502(
-            "upstream stream closed before message_stop",
-        ));
-    }
-    let mut indexed: Vec<(usize, (String, String, String))> = acc.tool_calls.into_iter().collect();
-    indexed.sort_by_key(|(idx, _)| *idx);
-    let tool_calls = indexed
-        .into_iter()
-        .map(|(_, (id, name, arguments))| ToolCall {
-            id,
-            name,
-            arguments: if arguments.is_empty() {
-                "{}".to_owned()
-            } else {
-                arguments
-            },
-        })
-        .collect();
-    Ok(CompleteRes {
-        content: acc.text,
-        tool_calls,
-        finish_reason: acc.finish_reason,
-        usage: Some(TokenUsage {
-            prompt_tokens: acc.prompt_tokens,
-            completion_tokens: acc.completion_tokens,
-            ..TokenUsage::default()
-        }),
-    })
-}
-
-fn apply_sse_event(
-    acc: &mut SseAccumulator,
-    event: &Value,
-    reverse_map: &HashMap<String, String>,
-) -> Result<(), VendorError> {
-    match event.get("type").and_then(Value::as_str) {
-        Some("error") => {
-            let msg = event
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("upstream stream error");
-            return Err(truncated_502(msg));
-        }
-        Some("message_start") => {
-            let id = event.pointer("/message/id").and_then(Value::as_str).unwrap_or("");
-            let model = event.pointer("/message/model").and_then(Value::as_str).unwrap_or("");
-            if id.trim().is_empty() || model.trim().is_empty() {
-                return Err(truncated_502("message_start missing id or model"));
-            }
-            if let Some(u) = parse_token_usage(event.pointer("/message/usage")) {
-                acc.prompt_tokens = u.prompt_tokens;
-            }
-            acc.stage |= 1;
-        }
-        Some("content_block_start") => handle_sse_block_start(acc, event, reverse_map),
-        Some("content_block_delta") => handle_sse_block_delta(acc, event),
-        Some("message_delta") => {
-            if let Some(reason) = event.pointer("/delta/stop_reason").and_then(Value::as_str) {
-                acc.finish_reason = reason.to_owned();
-            }
-            if let Some(out) = event.pointer("/usage/output_tokens").and_then(Value::as_u64) {
-                acc.completion_tokens = u32::try_from(out).unwrap_or(u32::MAX);
-            }
-            acc.stage |= 2;
-        }
-        Some("message_stop") => {
-            acc.stage |= 4;
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn handle_sse_block_start(
-    acc: &mut SseAccumulator,
-    event: &Value,
-    reverse_map: &HashMap<String, String>,
-) {
-    let idx = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let Some(block) = event.get("content_block") else {
-        return;
-    };
-    if block.get("type").and_then(Value::as_str) == Some("tool_use") {
-        let id = block.get("id").and_then(Value::as_str).unwrap_or("").to_owned();
-        let raw_name = block.get("name").and_then(Value::as_str).unwrap_or("");
-        let name = unalias_tool_name(raw_name, reverse_map);
-        acc.tool_calls.insert(idx, (id, name, String::new()));
-    }
-}
-
-fn handle_sse_block_delta(acc: &mut SseAccumulator, event: &Value) {
-    let idx = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
-    let Some(delta) = event.get("delta") else {
-        return;
-    };
-    match delta.get("type").and_then(Value::as_str) {
-        Some("text_delta") => {
-            if let Some(t) = delta.get("text").and_then(Value::as_str) {
-                acc.text.push_str(t);
-            }
-        }
-        Some("input_json_delta") => {
-            if let Some(part) = delta.get("partial_json").and_then(Value::as_str)
-                && let Some(entry) = acc.tool_calls.get_mut(&idx)
-            {
-                entry.2.push_str(part);
-            }
-        }
-        _ => {}
-    }
-}
-
-fn truncated_502(message: &str) -> VendorError {
-    VendorError::HttpStatus {
-        status: 502,
-        code: "stream_truncated".to_owned(),
-        message: message.to_owned(),
-        retry_after_secs: None,
-    }
 }
 
 #[derive(Default)]
@@ -1837,7 +1653,7 @@ fn merge_profile_into_meta(target: &mut ClaudeVendorMeta, profile: &ClaudeVendor
     }
 }
 
-fn parse_token_usage(val: Option<&Value>) -> Option<TokenUsage> {
+pub(crate) fn parse_token_usage(val: Option<&Value>) -> Option<TokenUsage> {
     let obj = val?.as_object()?;
     let prompt = obj.get("input_tokens").and_then(Value::as_u64).unwrap_or(0);
     let completion = obj.get("output_tokens").and_then(Value::as_u64).unwrap_or(0);
@@ -1848,7 +1664,7 @@ fn parse_token_usage(val: Option<&Value>) -> Option<TokenUsage> {
     })
 }
 
-fn http_to_vendor_err(err: HttpClientError) -> VendorError {
+pub(crate) fn http_to_vendor_err(err: HttpClientError) -> VendorError {
     VendorError::Network(err.to_string())
 }
 

@@ -1,11 +1,17 @@
 pub mod claude;
+mod claude_stream;
 mod claude_token;
 pub mod codex;
+mod codex_stream;
 
+#[cfg(test)]
+mod claude_stream_tests;
 #[cfg(test)]
 mod claude_tests;
 #[cfg(test)]
 mod claude_token_tests;
+#[cfg(test)]
+mod codex_stream_tests;
 
 use std::collections::HashMap;
 use std::fmt;

@@ -15,9 +15,10 @@ use crate::vendor::claude::{
     CLAUDE_LOW_CREDIT_COOLDOWN_SECS, ClaudeAdapter, ClaudeVendorMeta, ToolAliasStore,
     alias_tool_name, apply_cache_control_rules, apply_tool_aliasing, build_claude_headers,
     build_messages_payload, classify_claude_error, compute_fingerprint, generate_billing_header,
-    is_valid_device_id, parse_claude_sse_response, parse_claude_usage_response, parse_rfc3339_unix,
-    sign_anthropic_messages_body, unalias_sse_line, unalias_tool_name, xxh64,
+    is_valid_device_id, parse_claude_usage_response, parse_rfc3339_unix, sign_anthropic_messages_body,
+    unalias_tool_name, xxh64,
 };
+use crate::vendor::claude_stream::parse_claude_sse_response;
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 
 struct QueueTransport {
@@ -175,9 +176,14 @@ fn tool_aliasing_unaliasing_and_dropped_prefix_recovery() {
     assert_eq!(unalias_tool_name("read_file", &rev), "read_file");
     assert!(store.load("thread-9").is_some());
 
-    let sse = r#"data: {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"tu_1","name":"mcp__dyna__read_file"}}"#;
-    let restored = unalias_sse_line(sse, &rev);
-    assert!(restored.contains(r#""name":"read_file""#));
+    let sse = concat!(
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"model\":\"claude-sonnet-4\"}}\n\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"tu_1\",\"name\":\"mcp__dyna__read_file\"}}\n\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"}}\n\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    );
+    let restored = parse_claude_sse_response(sse.as_bytes(), &rev).unwrap();
+    assert_eq!(restored.tool_calls[0].name, "read_file");
 }
 
 #[test]

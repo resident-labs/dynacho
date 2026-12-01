@@ -327,8 +327,11 @@ fn build_model_pool(db_path: Option<&Path>) -> Result<DynaModelPoolPlugin, BootE
     let claude_http = Arc::clone(&http);
     let claude_transport: Arc<dyn HttpTransport> = claude_http;
     let codex_transport: Arc<dyn CodexTransport> = http;
-    let claude = Arc::new(ClaudeAdapter::with_transport(claude_transport));
-    let codex = Arc::new(CodexAdapter::new(codex_transport));
+    let stream_ctx = plugin.stream_context().clone();
+    let claude = Arc::new(
+        ClaudeAdapter::with_transport(claude_transport).with_stream_context(stream_ctx.clone()),
+    );
+    let codex = Arc::new(CodexAdapter::new(codex_transport).with_stream_context(stream_ctx));
     plugin.register_vendor(claude)?;
     plugin.register_vendor(codex)?;
     Ok(plugin)
