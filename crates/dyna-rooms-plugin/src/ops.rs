@@ -486,7 +486,7 @@ async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id
         .await;
 }
 
-const ROOMS_CLIENT_WASM_PATH: &str = "/usr/local/lib/dynacho/dyna_rooms_client.wasm";
+const LINK_CLIENT_WASM_PATH: &str = "/usr/local/lib/dynacho/dyna_link_client.wasm";
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomizeBoxReq {
@@ -558,8 +558,8 @@ pub(crate) async fn customize_box<H: Host + ?Sized>(
             "local_addr": minted.url,
         }],
         "plugins": [{
-            "wasm_path": ROOMS_CLIENT_WASM_PATH,
-            "configure_service": "service.dyna_rooms_client",
+            "wasm_path": LINK_CLIENT_WASM_PATH,
+            "configure_service": "service.dyna_link_client",
             "configure_method": "configure",
             "configure_payload": {
                 "bridge_url": "{{forward:dyna_link}}",

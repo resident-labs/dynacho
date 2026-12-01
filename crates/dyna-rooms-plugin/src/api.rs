@@ -100,7 +100,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
         "invoke_tool" => dispatch_tool(state, host, input).await,
-        "link_tool" | "link_pre_model" => dispatch_link(state, host, meta.method, input).await,
+        "link_tool" | "link_pre_model" | "link_tool_defs" => {
+            dispatch_link(state, host, meta.method, input).await
+        }
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session" => {
@@ -262,6 +264,7 @@ async fn dispatch_link<H: Host + ?Sized>(
             payload.session_id = env.session_id;
             encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
+        "link_tool_defs" => encode(&tools::tool_defs()),
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }
