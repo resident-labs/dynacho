@@ -20,6 +20,7 @@ fn page(accounts: Vec<AccountSummary>) -> String {
     let view = AccountsView {
         accounts,
         signin: Default::default(),
+        api: Default::default(),
     };
     serde_json::to_string(&accounts::surface(&view)).unwrap()
 }

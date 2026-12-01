@@ -1,4 +1,5 @@
 mod accounts;
+mod api_keys;
 mod home_card;
 mod signin;
 pub mod http_client;
@@ -11,6 +12,8 @@ pub mod vendor;
 
 #[cfg(test)]
 mod accounts_tests;
+#[cfg(test)]
+mod api_keys_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
@@ -107,6 +110,7 @@ pub struct DynaModelPoolPlugin {
     vendors: RwLock<VendorRegistry>,
     usage: UsageFetcher,
     signin: Mutex<signin::SignInView>,
+    api_keys: Mutex<api_keys::ApiKeysView>,
 }
 
 impl DynaModelPoolPlugin {
@@ -148,6 +152,7 @@ impl DynaModelPoolPlugin {
             usage,
             vendors: RwLock::new(vendors),
             signin: Mutex::new(signin::SignInView::default()),
+            api_keys: Mutex::new(api_keys::ApiKeysView::default()),
         }
     }
 

@@ -5,6 +5,7 @@ use serde_json::json;
 
 use super::nodes::{self, Action};
 use super::{AccountsView, section_title, settings_group_style};
+use crate::api_keys;
 use crate::home_card::{state_label, state_tone};
 use crate::signin::{
     ACTION_CANCEL, ACTION_FINISH, ACTION_START, PendingSignIn, callback_field, vendor_name,
@@ -14,23 +15,24 @@ use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
 const VENDORS: [Vendor; 2] = [Vendor::Claude, Vendor::Codex];
 
-struct Row {
-    id: String,
-    icon: &'static str,
-    title: String,
-    badge: Option<(String, UiTone)>,
-    subtitle: String,
-    connected: bool,
-    expanded: bool,
-    action: Option<(&'static str, serde_json::Value)>,
-    hint: &'static str,
-    panel: Option<UiNode>,
+pub(crate) struct Row {
+    pub id: String,
+    pub icon: String,
+    pub title: String,
+    pub badge: Option<(String, UiTone)>,
+    pub subtitle: String,
+    pub connected: bool,
+    pub expanded: bool,
+    pub action: Option<(&'static str, serde_json::Value)>,
+    pub hint: Option<&'static str>,
+    pub dot: Option<UiTone>,
+    pub panel: Option<UiNode>,
 }
 
 pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     let mut children = vec![section_title(
         "Accounts",
-        "Sign in to the Claude and ChatGPT accounts your sessions use.",
+        "Sign in to Claude and ChatGPT, or add API keys for other providers.",
     )];
     if !view.accounts.is_empty() {
         let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();
@@ -43,6 +45,7 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     {
         children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
+    children.push(api_keys::entry_group(view.api));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -87,7 +90,7 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
     };
     Row {
         id: format!("account-{}", account.id),
-        icon: vendor_icon(account.vendor),
+        icon: vendor_icon(account.vendor).to_owned(),
         title: account.label.clone(),
         badge: Some((
             state_label(account.state).to_owned(),
@@ -97,7 +100,8 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
         connected: true,
         expanded: pending.is_some(),
         action,
-        hint: "Reconnect",
+        hint: reconnectable.then_some("Reconnect"),
+        dot: Some(state_tone(account.state)),
         panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
     }
 }
@@ -110,7 +114,7 @@ fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
         .filter(|pending| pending.vendor == vendor && pending.reconnect_account_id.is_none());
     Row {
         id: format!("connect-{}", vendor.as_str()),
-        icon: vendor_icon(vendor),
+        icon: vendor_icon(vendor).to_owned(),
         title: vendor_name(vendor).to_owned(),
         badge: None,
         subtitle: "Sign in with your account".to_owned(),
@@ -121,7 +125,8 @@ fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
         } else {
             (ACTION_START, json!({ "vendor": vendor.as_str() }))
         }),
-        hint: "Connect",
+        hint: Some("Connect"),
+        dot: None,
         panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
     }
 }
@@ -210,7 +215,7 @@ pub(crate) fn group(label: UiNode, items: Vec<UiNode>) -> UiNode {
     )
 }
 
-fn provider_row(mut row: Row) -> UiNode {
+pub(crate) fn provider_row(mut row: Row) -> UiNode {
     let panel = row.panel.take();
     let mut blocks = vec![provider_row_header(row)];
     blocks.extend(panel);
@@ -245,32 +250,29 @@ pub(crate) fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
 }
 
 fn provider_row_right(row: &Row) -> UiNode {
-    if row.action.is_none() {
-        return nodes::row(
-            8,
-            vec![UiNode::StatusDot {
-                tone: row.badge.as_ref().map_or(UiTone::Muted, |(_, tone)| *tone),
-                size: Some(6),
-            }],
-        );
+    let mut right = Vec::new();
+    if let Some(hint) = row.hint {
+        let hint = if row.expanded { "Cancel" } else { hint };
+        right.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
+    } else if let Some(tone) = row.dot {
+        right.push(UiNode::StatusDot {
+            tone,
+            size: Some(6),
+        });
     }
-    let chevron = if row.expanded {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    };
-    let hint = if row.expanded { "Cancel" } else { row.hint };
-    nodes::row(
-        8,
-        vec![
-            nodes::text(hint, TextSize::Xs, UiTone::Muted),
-            nodes::icon(chevron, 14, UiTone::Muted),
-        ],
-    )
+    if row.action.is_some() {
+        let chevron = if row.expanded {
+            "chevron-down"
+        } else {
+            "chevron-right"
+        };
+        right.push(nodes::icon(chevron, 14, UiTone::Muted));
+    }
+    nodes::row(8, right)
 }
 
 fn provider_row_header(row: Row) -> UiNode {
-    let icon_tile = provider_icon_tile(row.icon, row.connected);
+    let icon_tile = provider_icon_tile(&row.icon, row.connected);
     let right = provider_row_right(&row);
     let mut title_row = vec![nodes::bold(
         row.title.as_str(),
@@ -318,7 +320,7 @@ fn provider_row_header(row: Row) -> UiNode {
     }
 }
 
-fn expanded_panel_style() -> NodeStyle {
+pub(crate) fn expanded_panel_style() -> NodeStyle {
     NodeStyle {
         axis: Axis::Vertical,
         gap: Some(14),
@@ -331,7 +333,7 @@ fn expanded_panel_style() -> NodeStyle {
     }
 }
 
-fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
+pub(crate) fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
     let mut top = vec![nodes::bold(label, TextSize::Xs, UiTone::Default)];
     if let Some(text) = hint {
         top.push(nodes::text(text, TextSize::Xs, UiTone::Muted));

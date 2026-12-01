@@ -2,7 +2,9 @@
 pub(crate) mod nodes;
 mod providers;
 
-pub(crate) use providers::{group, provider_icon_tile, vendor_icon};
+pub(crate) use providers::{
+    Row, expanded_panel_style, field_group, group, provider_icon_tile, provider_row, vendor_icon,
+};
 
 use nacho_contracts::ui::{
     Axis, BorderSide, NodeStyle, SurfaceBg, TextSize, UiNode, UiSurface, UiTone,
@@ -11,6 +13,7 @@ use nacho_kernel::Context;
 use nacho_kernel::Payload;
 use serde_json::json;
 
+use crate::api_keys::Summary;
 use crate::home_card::SHELL;
 use crate::signin::SignInView;
 use crate::store::AccountSummary;
@@ -24,15 +27,20 @@ const PRIORITY: i32 = 0;
 pub(crate) struct AccountsView {
     pub accounts: Vec<AccountSummary>,
     pub signin: SignInView,
+    pub api: Summary,
 }
 
 pub(crate) fn surface(view: &AccountsView) -> UiSurface {
+    wrap(providers::accounts_section(view))
+}
+
+pub(crate) fn wrap(root: UiNode) -> UiSurface {
     UiSurface {
         id: PROVIDER_ID.to_owned(),
         plugin_id: PLUGIN_ID.to_owned(),
         service: SERVICE_NAME.to_owned(),
         priority: PRIORITY,
-        root: providers::accounts_section(view),
+        root,
     }
 }
 
@@ -61,7 +69,7 @@ pub(crate) async fn register(ctx: &Context) {
     }
 }
 
-pub(super) fn section_title(title: &str, subtitle: &str) -> UiNode {
+pub(crate) fn section_title(title: &str, subtitle: &str) -> UiNode {
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
