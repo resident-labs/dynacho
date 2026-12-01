@@ -82,14 +82,16 @@ fn wakes_of(host: &FakeHost, sid: &str) -> usize {
     wakes.iter().filter(|(_, s)| s == sid).count()
 }
 
+const FRAMED_STEER: &str = "[Dyna] From the owner, in the room feed.\n\nchange direction";
+
 #[tokio::test]
 async fn a_steer_whose_answer_was_lost_is_sent_again_until_applied() {
     let (state, host, room_id, sid) = box_worker().await;
     steer_active(&state, &host, &room_id, &sid, "turn_1").await;
-    assert_eq!(step(&state, &host, &sid, (1, 1)).await, ["change direction"]);
+    assert_eq!(step(&state, &host, &sid, (1, 1)).await, [FRAMED_STEER]);
     let sent = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(sent.state, DeliveryState::Sent { turn_id: 1, step: 1 });
-    assert_eq!(step(&state, &host, &sid, (1, 2)).await, ["change direction"]);
+    assert_eq!(step(&state, &host, &sid, (1, 2)).await, [FRAMED_STEER]);
     let again = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(again.state, DeliveryState::Sent { turn_id: 1, step: 2 });
     applied(&state, &host, &sid, (1, 2)).await;
@@ -119,7 +121,7 @@ async fn an_unacknowledged_steer_of_a_finished_turn_goes_out_at_the_next_turns_f
     assert_eq!(left.state, DeliveryState::Sent { turn_id: 1, step: 3 });
     assert_eq!(wakes_of(&host, &sid), 0);
     set_active_turn(&state, &host, &room_id, &sid, "turn_2").await;
-    assert_eq!(step(&state, &host, &sid, (2, 1)).await, ["change direction"]);
+    assert_eq!(step(&state, &host, &sid, (2, 1)).await, [FRAMED_STEER]);
     applied(&state, &host, &sid, (2, 1)).await;
     let taken = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(taken.state, DeliveryState::Taken);
@@ -145,7 +147,7 @@ async fn a_host_session_claims_its_steer_taken_and_never_sends_it_again() {
     let worker = start_child(&state, &host, &room_id, "worker", &created.root_session.id).await;
     let sid = worker.session.id;
     steer_active(&state, &host, &room_id, &sid, "turn_1").await;
-    assert_eq!(step(&state, &host, &sid, (1, 1)).await, ["change direction"]);
+    assert_eq!(step(&state, &host, &sid, (1, 1)).await, [FRAMED_STEER]);
     let taken = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(taken.state, DeliveryState::Taken);
     assert!(step(&state, &host, &sid, (1, 2)).await.is_empty());

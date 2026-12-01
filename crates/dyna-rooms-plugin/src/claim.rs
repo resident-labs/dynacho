@@ -1,13 +1,16 @@
 use std::collections::HashMap;
 
-use dyna_room::render::render_post;
+use dyna_room::render::{input_frame_for_delivery, render_input};
 use dyna_room::types::{Delivery, DeliveryState};
 
 use crate::host::{Host, HostError};
-use crate::models::{FeedEntry, SessionRuntime, SteerItem};
+use crate::models::{FeedEntry, RoomTree, SessionRuntime, SteerItem};
 use crate::store;
 
 pub(crate) struct Claim<'a> {
+    pub room_id: &'a str,
+    pub viewer: &'a str,
+    pub tree: &'a RoomTree,
     pub turn_id: &'a str,
     pub steered: bool,
     pub sent_at: Option<(u64, u32)>,
@@ -15,7 +18,6 @@ pub(crate) struct Claim<'a> {
 
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
 ) -> Result<Vec<SteerItem>, HostError> {
@@ -33,7 +35,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     let Some(min_seq) = min_seq else {
         return Ok(items);
     };
-    let feed = store::read_feed(host, room_id, min_seq.saturating_sub(1), None).await?;
+    let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;
     let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
     for delivery in &mut rt.open_deliveries {
         if !resendable(delivery) {
@@ -49,8 +51,9 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.queue = None;
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
+            let frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
             items.push(SteerItem {
-                prompt: render_post(&entry.post),
+                prompt: render_input(&frame, &entry.post),
                 images: Vec::new(),
             });
         }

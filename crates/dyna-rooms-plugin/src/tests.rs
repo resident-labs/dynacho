@@ -604,7 +604,10 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     assert_eq!(updated.messages.len(), 2);
     assert!(updated.messages[0].content.contains("Contacts: you=worker"));
     assert!(updated.messages[0].content.contains("cargo test"));
-    assert_eq!(updated.messages[1].content, "change direction");
+    assert_eq!(
+        updated.messages[1].content,
+        "[Dyna] From the owner, in the room feed.\n\nchange direction"
+    );
     let rt_after = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
 
@@ -1248,6 +1251,7 @@ mod commands;
 mod failed_turn_wake;
 mod fold;
 mod forward;
+mod input_frame;
 mod interrupt_pending;
 mod jobs_link;
 mod lifecycle;

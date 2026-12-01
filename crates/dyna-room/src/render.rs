@@ -1,5 +1,7 @@
+use crate::api::{FeedEntry, RoomTree};
 use crate::types::{
-    GoalId, PostCreated, Responsibility, ResponsibilityKind, TurnOutcome,
+    Delivery, GoalId, PostCreated, Principal, Responsibility, ResponsibilityKind, Surface,
+    TurnOutcome,
 };
 
 pub fn responsibility_name(item: &Responsibility) -> String {
@@ -143,6 +145,116 @@ pub fn wrap_outside(source: &str, author: &str, text: &str) -> String {
         format!("<outside source=\"{src}\">\n{body}\n</outside>")
     } else {
         format!("<outside source=\"{src}\" author=\"{auth}\">\n{body}\n</outside>")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputFrame {
+    pub sender: String,
+    pub surface: String,
+    pub reroute: Option<String>,
+}
+
+pub fn frame_field(text: &str) -> String {
+    text.replace(['\r', '\n'], " ")
+}
+
+pub fn surface_label(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Feed | Surface::Service => "in the room feed",
+        Surface::Dm => "in your DM",
+        Surface::Session => "as a session brief or result",
+        Surface::Card => "through a card",
+        Surface::Engine => "as a system notice",
+    }
+}
+
+pub fn frame_principal(tree: &RoomTree, viewer: &str, principal: &Principal) -> String {
+    match principal {
+        Principal::Owner => "the owner".to_owned(),
+        Principal::Engine => "the Dyna engine".to_owned(),
+        Principal::Service { name } => {
+            if name.is_empty() {
+                "the Dyna engine".to_owned()
+            } else {
+                format!("service {}", frame_field(name))
+            }
+        }
+        Principal::Session { session } => {
+            let sender = tree.sessions.get(session);
+            let viewer_parent = tree
+                .sessions
+                .get(viewer)
+                .and_then(|s| s.parent.as_deref());
+            let name = sender.map_or(session.as_str(), |s| s.name.as_str());
+            let quoted = format!("\"{}\"", frame_field(name));
+            if viewer_parent == Some(session.as_str()) {
+                format!("your parent {quoted}")
+            } else if sender.and_then(|s| s.parent.as_deref()) == Some(viewer) {
+                format!("your child {quoted}")
+            } else {
+                quoted
+            }
+        }
+    }
+}
+
+pub fn input_frame_for_delivery(
+    tree: &RoomTree,
+    viewer: &str,
+    entry: &FeedEntry,
+    delivery: &Delivery,
+) -> InputFrame {
+    let sender = if !entry.post.hook.is_empty() {
+        format!("the script of subscription {}", frame_field(&entry.post.hook))
+    } else if let Some(src) = &entry.post.source {
+        let room_label = if src.room_name.is_empty() {
+            &src.room
+        } else {
+            &src.room_name
+        };
+        format!(
+            "your sibling {}:{}",
+            frame_field(room_label),
+            frame_field(&src.session_name)
+        )
+    } else {
+        frame_principal(tree, viewer, &entry.from)
+    };
+    let reroute = delivery
+        .meant_for
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            let name = tree.sessions.get(id).map_or(id, |s| s.name.as_str());
+            format!(
+                "For {}, which can't receive ({}).",
+                frame_field(name),
+                frame_field(&delivery.why)
+            )
+        });
+    InputFrame {
+        sender,
+        surface: surface_label(delivery.surface).to_owned(),
+        reroute,
+    }
+}
+
+pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
+    let mut header = format!(
+        "[Dyna] From {}, {}.",
+        frame_field(&frame.sender),
+        frame_field(&frame.surface),
+    );
+    if let Some(reroute) = frame.reroute.as_deref().filter(|s| !s.is_empty()) {
+        header.push(' ');
+        header.push_str(&frame_field(reroute));
+    }
+    let body = render_post(post);
+    if body.is_empty() {
+        header
+    } else {
+        format!("{header}\n\n{body}")
     }
 }
 

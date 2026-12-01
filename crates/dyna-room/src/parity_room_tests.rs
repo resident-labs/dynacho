@@ -1,11 +1,16 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
+use crate::api::{FeedEntry, RoomTree, SessionBehavior, SessionRecord};
 use crate::deliver::{DeliveryInput, Destination, Recipient, final_replies, posts_for_replies};
-use crate::render::{box_update_notice, render_post, responsibility_name, with_continue};
+use crate::render::{
+    box_update_notice, input_frame_for_delivery, render_input, render_post, responsibility_name,
+    with_continue,
+};
 use crate::tree::{Node, Tree};
 use crate::types::{
-    Conversation, CrossRoomSource, Delivery, DeliveryState, PostCreated, PostEvent, Principal,
-    ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind, Surface,
+    BoxState, BoxWant, Conversation, CrossRoomSource, Delivery, DeliveryState, PostCreated,
+    PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
+    SessionState, Surface,
 };
 
 fn node(id: &str, parent: Option<&str>) -> Node {
@@ -120,5 +125,182 @@ fn parity_box_update_all_cases_and_cross_room_outside() {
     assert_eq!(
         render_post(&cross),
         "<outside source=\"room ops\" author=\"root\">\nfrom other\n</outside>"
+    );
+}
+
+fn session_record(id: &str, name: &str, parent: Option<&str>) -> (String, SessionRecord) {
+    (
+        id.to_owned(),
+        SessionRecord {
+            id: id.to_owned(),
+            room_id: "room_1".to_owned(),
+            name: name.to_owned(),
+            parent: parent.map(str::to_owned),
+            host: String::new(),
+            profile: String::new(),
+            state: SessionState::Open,
+            box_state: BoxState::Ready,
+            pending_reason: None,
+            box_want: BoxWant::None,
+            behavior: SessionBehavior::default(),
+            handler_service: None,
+            handler_owner: None,
+            step_budget: None,
+            created_at_ms: 0,
+        },
+    )
+}
+
+fn plain_post(text: &str) -> PostCreated {
+    PostCreated {
+        text: text.to_owned(),
+        home: Conversation::Feed,
+        mentions: Vec::new(),
+        context: String::new(),
+        spoken: false,
+        source: None,
+        hook: String::new(),
+    }
+}
+
+fn entry_for(from: Principal, surface: Surface, post: PostCreated) -> FeedEntry {
+    FeedEntry {
+        id: "ev_1".to_owned(),
+        seq: 1,
+        from,
+        surface,
+        post,
+        created_at_ms: 0,
+        deliveries: Vec::new(),
+        end_turn: false,
+    }
+}
+
+fn delivery_for(to: &str, surface: Surface) -> Delivery {
+    Delivery {
+        seq: 1,
+        to: Principal::session(to),
+        surface,
+        reply: ReplyChannel::none(),
+        wake: true,
+        state: DeliveryState::Pending,
+        turn: None,
+        queue: None,
+        meant_for: None,
+        why: String::new(),
+        steered: false,
+    }
+}
+
+fn frame_tree() -> RoomTree {
+    RoomTree {
+        sessions: BTreeMap::from([
+            session_record("s_root", "root", None),
+            session_record("s_child", "chat-buddy", Some("s_root")),
+            session_record("s_nl", "bad\nname\rhere", Some("s_root")),
+            session_record("s_dead", "helper", Some("s_root")),
+        ]),
+    }
+}
+
+#[test]
+fn render_input_names_child_parent_and_owner_surfaces() {
+    let tree = frame_tree();
+
+    let child_entry = entry_for(
+        Principal::session("s_child"),
+        Surface::Feed,
+        plain_post("hello from child"),
+    );
+    let child_del = delivery_for("s_root", Surface::Feed);
+    let frame = input_frame_for_delivery(&tree, "s_root", &child_entry, &child_del);
+    assert_eq!(
+        render_input(&frame, &child_entry.post),
+        "[Dyna] From your child \"chat-buddy\", in the room feed.\n\nhello from child"
+    );
+
+    let owner_dm = entry_for(Principal::Owner, Surface::Dm, plain_post("psst"));
+    let dm_del = delivery_for("s_child", Surface::Dm);
+    let frame = input_frame_for_delivery(&tree, "s_child", &owner_dm, &dm_del);
+    assert_eq!(
+        render_input(&frame, &owner_dm.post),
+        "[Dyna] From the owner, in your DM.\n\npsst"
+    );
+
+    let owner_feed = entry_for(Principal::Owner, Surface::Feed, plain_post("hi room"));
+    let feed_del = delivery_for("s_child", Surface::Feed);
+    let frame = input_frame_for_delivery(&tree, "s_child", &owner_feed, &feed_del);
+    assert_eq!(
+        render_input(&frame, &owner_feed.post),
+        "[Dyna] From the owner, in the room feed.\n\nhi room"
+    );
+
+    let brief = entry_for(
+        Principal::session("s_root"),
+        Surface::Session,
+        plain_post("do the thing"),
+    );
+    let brief_del = delivery_for("s_child", Surface::Session);
+    let frame = input_frame_for_delivery(&tree, "s_child", &brief, &brief_del);
+    assert_eq!(
+        render_input(&frame, &brief.post),
+        "[Dyna] From your parent \"root\", as a session brief or result.\n\ndo the thing"
+    );
+}
+
+#[test]
+fn render_input_handles_cross_room_reroute_hook_and_newlines() {
+    let tree = frame_tree();
+    let feed_del = delivery_for("s_root", Surface::Feed);
+
+    let cross_post = PostCreated {
+        source: Some(CrossRoomSource {
+            room: "r_dyna".to_owned(),
+            room_name: "dyna".to_owned(),
+            session_name: "ops-root".to_owned(),
+        }),
+        ..plain_post("heads up")
+    };
+    let cross_entry = entry_for(Principal::Engine, Surface::Feed, cross_post);
+    let frame = input_frame_for_delivery(&tree, "s_root", &cross_entry, &feed_del);
+    assert_eq!(
+        render_input(&frame, &cross_entry.post),
+        "[Dyna] From your sibling dyna:ops-root, in the room feed.\n\n<outside source=\"room dyna\" author=\"ops-root\">\nheads up\n</outside>"
+    );
+
+    let child_entry = entry_for(
+        Principal::session("s_child"),
+        Surface::Feed,
+        plain_post("hello from child"),
+    );
+    let mut rerouted = delivery_for("s_root", Surface::Feed);
+    rerouted.meant_for = Some("s_dead".to_owned());
+    rerouted.why = "closed".to_owned();
+    let frame = input_frame_for_delivery(&tree, "s_root", &child_entry, &rerouted);
+    assert_eq!(
+        render_input(&frame, &child_entry.post),
+        "[Dyna] From your child \"chat-buddy\", in the room feed. For helper, which can't receive (closed).\n\nhello from child"
+    );
+
+    let nl_entry = entry_for(
+        Principal::session("s_nl"),
+        Surface::Feed,
+        plain_post("body"),
+    );
+    let frame = input_frame_for_delivery(&tree, "s_root", &nl_entry, &feed_del);
+    assert_eq!(
+        render_input(&frame, &nl_entry.post),
+        "[Dyna] From your child \"bad name here\", in the room feed.\n\nbody"
+    );
+
+    let hook_post = PostCreated {
+        hook: "ci".to_owned(),
+        ..plain_post("build red")
+    };
+    let hook_entry = entry_for(Principal::Engine, Surface::Feed, hook_post);
+    let frame = input_frame_for_delivery(&tree, "s_root", &hook_entry, &feed_del);
+    assert_eq!(
+        render_input(&frame, &hook_entry.post),
+        "[Dyna] From the script of subscription ci, in the room feed.\n\n<outside source=\"subscription ci\">\nbuild red\n</outside>"
     );
 }

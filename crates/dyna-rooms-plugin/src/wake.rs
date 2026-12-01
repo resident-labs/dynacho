@@ -278,7 +278,7 @@ async fn claim_turn<H: Host + ?Sized>(
     if !has_pending_wake(&rt.value) {
         return Ok(None);
     }
-    claim_fresh_turn(host, (room_id, &turn_id), step_budget, &mut rt).await
+    claim_fresh_turn(host, &tree, (room_id, session_id, &turn_id), step_budget, &mut rt).await
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(
@@ -303,17 +303,21 @@ async fn try_unpark_turn<H: Host + ?Sized>(
 
 async fn claim_fresh_turn<H: Host + ?Sized>(
     host: &H,
-    ids: (&str, &str),
+    tree: &RoomTree,
+    ids: (&str, &str, &str),
     step_budget: Option<u32>,
     rt: &mut Session,
 ) -> Result<Option<WakeAction>, HostError> {
-    let (room_id, turn_id) = ids;
+    let (room_id, session_id, turn_id) = ids;
     let claim = Claim {
+        room_id,
+        viewer: session_id,
+        tree,
         turn_id,
         steered: false,
         sent_at: None,
     };
-    let items = claim_pending_steers(host, room_id, &mut rt.value, &claim).await?;
+    let items = claim_pending_steers(host, &mut rt.value, &claim).await?;
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
