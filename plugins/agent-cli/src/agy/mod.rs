@@ -1,0 +1,183 @@
+pub mod binary;
+pub mod config;
+pub mod errors;
+pub mod hook;
+pub mod login;
+pub mod session_db;
+
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use dyna_accounts_contracts::{
+    AccountProvider, ModelOption, PendingSignIn, ProviderCapability, SignInCancelReq,
+    SignInFinishReq, SignInStartReq,
+};
+use serde_json::{Value, json};
+
+use crate::agy::login::LoginManager;
+use crate::host::{HostError, HostFuture};
+use crate::manifest::{RUNTIME_ID, SERVICE};
+use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
+
+pub const PROVIDER_ID: &str = "antigravity";
+
+pub struct AgyVendor {
+    binary_path: PathBuf,
+    hook_binary: String,
+    login: LoginManager,
+}
+
+impl AgyVendor {
+    pub fn new(binary_path: PathBuf, hook_binary: impl Into<String>) -> Self {
+        Self {
+            binary_path,
+            hook_binary: hook_binary.into(),
+            login: LoginManager::default(),
+        }
+    }
+}
+
+impl AcpVendor for AgyVendor {
+    fn provider(&self) -> AccountProvider {
+        AccountProvider {
+            id: PROVIDER_ID.to_owned(),
+            name: "Antigravity".to_owned(),
+            icon: "sparkles".to_owned(),
+            service: SERVICE.to_owned(),
+            runtime_id: Some(RUNTIME_ID.to_owned()),
+            capabilities: vec![ProviderCapability::Preferred],
+        }
+    }
+
+    fn supports_mid_turn_steer(&self) -> bool {
+        true
+    }
+
+    fn prepare_launch(
+        &self,
+        account_dir: &Path,
+        session_cwd: &Path,
+        _session_id: &str,
+    ) -> Result<VendorLaunchSpec, HostError> {
+        config::write_account_config(account_dir, &self.hook_binary)?;
+        let tmp_dir = session_cwd
+            .parent()
+            .unwrap_or(session_cwd)
+            .join("tmp");
+        std::fs::create_dir_all(&tmp_dir)
+            .map_err(|err| HostError::new("agy_launch", err.to_string()))?;
+        let base_env: Vec<(String, String)> = std::env::vars().collect();
+        let env = config::build_clean_env(&base_env, account_dir, &tmp_dir, false);
+        Ok(VendorLaunchSpec {
+            program: self.binary_path.to_string_lossy().into_owned(),
+            args: config::acp_args(account_dir, &[]),
+            env,
+            clear_env: true,
+        })
+    }
+
+    fn classify_error(
+        &self,
+        account_dir: &Path,
+        acp_session_id: &str,
+        raw_error: &str,
+    ) -> TurnErrorKind {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Some(db_error) = session_db::read_last_error_step(account_dir, acp_session_id) {
+            return errors::classify_text(&db_error, now);
+        }
+        errors::classify_text(raw_error, now)
+    }
+
+    fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption> {
+        if let Some(dir) = account_dir
+            && let Some(models) = read_cached_models(dir)
+            && !models.is_empty()
+        {
+            return models;
+        }
+        default_models()
+    }
+
+    fn system_prompt_meta(&self, system_prompt: &str) -> Option<Value> {
+        let trimmed = system_prompt.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        Some(json!({
+            "antigravity": {
+                "systemPrompt": {
+                    "append": trimmed,
+                }
+            }
+        }))
+    }
+
+    fn strip_tool_args(&self, mut args: Value) -> Value {
+        if let Some(obj) = args.as_object_mut() {
+            obj.remove("toolSummary");
+        }
+        args
+    }
+
+    fn pending_signin(&self) -> Option<PendingSignIn> {
+        self.login.pending()
+    }
+
+    fn signin_start<'a>(
+        &'a self,
+        data_dir: &'a Path,
+        req: &'a SignInStartReq,
+    ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
+        Box::pin(async move {
+            self.login
+                .start_login(&self.binary_path, data_dir, req.reconnect_account_id.clone())
+                .await
+        })
+    }
+
+    fn signin_finish<'a>(
+        &'a self,
+        data_dir: &'a Path,
+        req: &'a SignInFinishReq,
+    ) -> HostFuture<'a, Result<SignInCompleted, HostError>> {
+        Box::pin(async move {
+            let (account_id, label) = self.login.finish_login(req, data_dir).await?;
+            Ok(SignInCompleted {
+                account_id,
+                provider_id: PROVIDER_ID.to_owned(),
+                label,
+                identity: String::new(),
+            })
+        })
+    }
+
+    fn signin_cancel<'a>(
+        &'a self,
+        req: &'a SignInCancelReq,
+    ) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async move { self.login.cancel_login(&req.attempt_id).await })
+    }
+}
+
+fn read_cached_models(account_dir: &Path) -> Option<Vec<ModelOption>> {
+    let bytes = std::fs::read(account_dir.join("models.json")).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
+fn default_models() -> Vec<ModelOption> {
+    [
+        ("gemini-3-pro", "Gemini 3 Pro"),
+        ("gemini-2.5-pro", "Gemini 2.5 Pro"),
+        ("gemini-2.5-flash", "Gemini 2.5 Flash"),
+    ]
+    .into_iter()
+    .map(|(id, label)| ModelOption {
+        id: id.to_owned(),
+        label: Some(label.to_owned()),
+    })
+    .collect()
+}

@@ -83,12 +83,49 @@ pub(crate) async fn accounts_snapshot<H: Host + ?Sized>(
             .filter(|ts| *ts > now);
         accounts.push(to_account_item(acct, avoid_until));
     }
+    let pending_signin = vendors.values().find_map(|v| v.pending_signin());
     Ok(AccountsSnapshot {
         providers,
         accounts,
-        pending_signin: None,
+        pending_signin,
         error: None,
     })
+}
+
+pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
+    host: &H,
+    completed: &crate::vendor::SignInCompleted,
+) -> Result<(), HostError> {
+    let existing = kv_get::<H, StoredAccount>(host, NS, &acct_key(&completed.account_id)).await?;
+    let preferred = existing.as_ref().is_some_and(|a| a.preferred);
+    let label = completed
+        .label
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .or_else(|| existing.as_ref().map(|a| a.label.clone()))
+        .unwrap_or_else(|| completed.account_id.clone());
+    let identity = if !completed.identity.is_empty() {
+        completed.identity.clone()
+    } else {
+        existing.map_or_else(String::new, |a| a.identity)
+    };
+    let record = StoredAccount {
+        id: completed.account_id.clone(),
+        provider_id: completed.provider_id.clone(),
+        label,
+        identity,
+        state: AccountState::Active,
+        state_detail: None,
+        preferred,
+    };
+    put_account(host, &record).await?;
+    clear_limit(host, &completed.account_id).await?;
+    let _ = host
+        .emit(TOPIC_UI_UPDATED, json!({ "reason": "account_signed_in" }))
+        .await;
+    Ok(())
 }
 
 fn to_account_item(acct: StoredAccount, avoid_until: Option<i64>) -> AccountItem {

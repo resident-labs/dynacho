@@ -1,7 +1,8 @@
 use dyna_accounts_contracts::{
     ACCOUNT_CLEAR_LIMIT, ACCOUNT_REMOVE, ACCOUNT_SET_PREFERRED, ACCOUNTS_SNAPSHOT, LIST_MODELS,
     REGISTER_ACCOUNT_SOURCE, RegisterAccountSourceReq, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_START,
-    UNREGISTER_ACCOUNT_SOURCE, UnregisterAccountSourceReq,
+    SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInStartReq, UNREGISTER_ACCOUNT_SOURCE,
+    UnregisterAccountSourceReq,
 };
 use nacho_contracts::runtime::{
     RegisterRuntimeReq, RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
@@ -126,13 +127,76 @@ async fn dispatch_accounts<H: Host + ?Sized>(
             &state.data_dir,
             &decode(input)?,
         )?),
-        SIGNIN_START | SIGNIN_FINISH | SIGNIN_CANCEL => Err(HostError::new(
-            "unsupported",
-            format!("{method} requires a vendor sign-in adapter"),
-        )),
+        SIGNIN_START => signin_start(state, host, decode(input)?).await,
+        SIGNIN_FINISH => signin_finish(state, host, decode(input)?).await,
+        SIGNIN_CANCEL => signin_cancel(state, host, decode(input)?).await,
         other => Err(HostError::new(
             "unknown_method",
             format!("unknown method {SERVICE}.{other}"),
         )),
     }
+}
+
+async fn signin_start<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    req: SignInStartReq,
+) -> Result<Value, HostError> {
+    let vendor = state.vendors.get(&req.provider_id).ok_or_else(|| {
+        HostError::new(
+            "unknown_provider",
+            format!("unknown provider '{}'", req.provider_id),
+        )
+    })?;
+    let pending = vendor.signin_start(&state.data_dir, &req).await?;
+    let _ = host
+        .emit(
+            crate::manifest::TOPIC_UI_UPDATED,
+            json!({ "reason": "signin_started" }),
+        )
+        .await;
+    encode(&pending)
+}
+
+async fn signin_finish<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    req: SignInFinishReq,
+) -> Result<Value, HostError> {
+    let vendor = state
+        .vendors
+        .values()
+        .find(|v| {
+            v.pending_signin()
+                .is_some_and(|p| p.attempt_id == req.attempt_id)
+        })
+        .ok_or_else(|| HostError::new("no_attempt", "no sign-in attempt matches that id"))?;
+    let completed = vendor.signin_finish(&state.data_dir, &req).await?;
+    accounts::record_signin_completed(host, &completed).await?;
+    encode(&SignInFinishRes {
+        account_id: completed.account_id,
+    })
+}
+
+async fn signin_cancel<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    req: SignInCancelReq,
+) -> Result<Value, HostError> {
+    for vendor in state.vendors.values() {
+        if vendor
+            .pending_signin()
+            .is_some_and(|p| p.attempt_id == req.attempt_id)
+        {
+            vendor.signin_cancel(&req).await?;
+            let _ = host
+                .emit(
+                    crate::manifest::TOPIC_UI_UPDATED,
+                    json!({ "reason": "signin_cancelled" }),
+                )
+                .await;
+            return Ok(json!({ "ok": true }));
+        }
+    }
+    Ok(json!({ "ok": true }))
 }
