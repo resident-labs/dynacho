@@ -191,14 +191,13 @@ impl FakeHost {
 
     fn get_session_meta(&self, input: Value) -> Result<Value, HostError> {
         let req: nacho_contracts::session::GetSessionReq = decode(input)?;
-        let meta = self
+        let session = self
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&req.id)
-            .cloned()
-            .ok_or_else(|| HostError::new("not_found", format!("session '{}' not found", req.id)))?;
-        encode(&meta)
+            .cloned();
+        encode(&nacho_contracts::session::GetSessionRes { session })
     }
 
     fn list_session_metas(&self) -> Result<Value, HostError> {
