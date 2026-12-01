@@ -340,6 +340,7 @@ fn official_install_specs_use_documented_scripts_and_isolated_env() {
 
     let agy = agy_install_spec(&data, &data.join("cli/bin/agy"));
     assert_eq!(agy.program, "bash");
+    assert_eq!(&agy.args[..3], ["-o", "pipefail", "-c"]);
     assert!(
         agy.args
             .iter()
@@ -357,6 +358,7 @@ fn official_install_specs_use_documented_scripts_and_isolated_env() {
 
     let vibe = vibe_install_spec(&data, &data.join("cli/bin/vibe-acp"));
     assert_eq!(vibe.program, "bash");
+    assert_eq!(&vibe.args[..3], ["-o", "pipefail", "-c"]);
     assert!(
         vibe.args
             .iter()

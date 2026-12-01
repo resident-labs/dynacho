@@ -149,6 +149,8 @@ pub fn agy_install_spec(data_dir: &Path, binary_path: &Path) -> InstallSpec {
     InstallSpec {
         program: "bash".to_owned(),
         args: vec![
+            "-o".to_owned(),
+            "pipefail".to_owned(),
             "-c".to_owned(),
             "curl -fsSL https://antigravity.google/cli/install.sh | bash -s -- --dir \"$1\""
                 .to_owned(),
@@ -171,6 +173,8 @@ pub fn vibe_install_spec(data_dir: &Path, binary_path: &Path) -> InstallSpec {
     InstallSpec {
         program: "bash".to_owned(),
         args: vec![
+            "-o".to_owned(),
+            "pipefail".to_owned(),
             "-c".to_owned(),
             "curl -LsSf https://mistral.ai/vibe/install.sh | bash".to_owned(),
         ],
@@ -328,9 +332,14 @@ fn prepare_install_dirs(
 ) -> Result<(), String> {
     let bin_dir = target_bin_dir(data_dir, binary_path);
     let home_dir = data_dir.join("cli").join("home");
-    create_private_dir(&bin_dir)?;
+    if bin_dir.starts_with(data_dir) {
+        create_private_dir(&bin_dir)?;
+    } else {
+        fs::create_dir_all(&bin_dir)
+            .map_err(|err| format!("Could not create {}: {err}", bin_dir.display()))?;
+    }
     create_private_dir(&home_dir)?;
-    if remove_existing && binary_path.exists() {
+    if remove_existing {
         let _ = fs::remove_file(binary_path);
     }
     Ok(())
