@@ -1,8 +1,8 @@
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeColors, NodeStyle, OverflowMode,
-    PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeColors, NodeStyle,
+    OverflowMode, PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
@@ -174,7 +174,7 @@ impl Feed<'_> {
             mono: false,
             color: hue,
             size_px: None,
-            weight: None,
+            weight: Some(FontWeightSpec::Bold),
         };
         let time = nodes::text(stamp, TextSize::Xs, UiTone::Muted);
         let mut children = vec![
