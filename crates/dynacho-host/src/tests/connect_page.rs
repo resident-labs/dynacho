@@ -132,3 +132,60 @@ async fn only_the_connect_listener_serves_transport_module() {
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn only_the_connect_listener_serves_connect_js_modules() {
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+    let connect_router = build_connect_router(&host);
+    let main_router = build_router(&host, None);
+
+    for file in [
+        "host_classification.js",
+        "routes.js",
+        "driver.js",
+        "supervisor.js",
+        "diagnosis.js",
+    ] {
+        let uri = format!("/connect/js/{file}");
+        let req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::HOST, "127.0.0.1:7421")
+            .body(Body::empty())
+            .unwrap();
+        let resp = connect_router.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        assert_eq!(
+            resp.headers()[header::CONTENT_TYPE],
+            "application/javascript; charset=utf-8"
+        );
+        assert_eq!(resp.headers()[header::CACHE_CONTROL], "no-store");
+        assert_eq!(resp.headers()[header::X_FRAME_OPTIONS], "DENY");
+
+        let main_req = Request::builder()
+            .method(Method::GET)
+            .uri(&uri)
+            .header(header::HOST, "127.0.0.1:7420")
+            .body(Body::empty())
+            .unwrap();
+        assert_eq!(
+            main_router.clone().oneshot(main_req).await.unwrap().status(),
+            StatusCode::NOT_FOUND,
+            "{uri}"
+        );
+    }
+
+    let missing_req = Request::builder()
+        .method(Method::GET)
+        .uri("/connect/js/nope.js")
+        .header(header::HOST, "127.0.0.1:7421")
+        .body(Body::empty())
+        .unwrap();
+    assert_eq!(
+        connect_router.oneshot(missing_req).await.unwrap().status(),
+        StatusCode::NOT_FOUND
+    );
+    host.shutdown().await;
+}
