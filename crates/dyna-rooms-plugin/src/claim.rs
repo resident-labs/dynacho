@@ -48,7 +48,6 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
                 step,
             });
         delivery.turn = Some(claim.turn_id.to_owned());
-        delivery.queue = None;
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
             let frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);

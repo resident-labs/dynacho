@@ -766,7 +766,6 @@ async fn recover_unposted_orphan<H: Host + ?Sized>(
         {
             d.state = DeliveryState::Pending;
             d.turn = None;
-            d.queue = None;
             d.wake = true;
         }
     }

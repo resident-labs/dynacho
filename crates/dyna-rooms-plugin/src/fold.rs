@@ -81,7 +81,6 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
                         wake: d.wake,
                         state: DeliveryState::Pending,
                         turn: None,
-                        queue: None,
                         meant_for: d.meant_for.clone(),
                         why: d.why.clone(),
                         steered: false,
