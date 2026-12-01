@@ -6,6 +6,8 @@ mod cancel;
 mod client;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod customizer;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod compute;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
@@ -21,6 +23,8 @@ mod podman;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod stats;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod replaced;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod sweep;
@@ -31,5 +35,7 @@ mod tunnel;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+pub use manifest::REPLACED_NACHO_PLUGINS;
 #[cfg(feature = "native")]
 pub use native::RuntimePodmanNativePlugin;

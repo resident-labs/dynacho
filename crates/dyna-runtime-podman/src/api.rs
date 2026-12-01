@@ -3,8 +3,7 @@ use dyna_compute_hosts_contracts::{
     HostReservation, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
 };
 use nacho_contracts::runtime::{
-    ComputeSessionReq, ComputeState, ComputeStatus, RegisterRuntimeReq, RemoteGitDiffReq,
-    RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
+    RegisterRuntimeReq, RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
 };
 use nacho_contracts::services;
 use nacho_contracts::session::AppendEventReq;
@@ -17,6 +16,7 @@ use std::collections::BTreeMap;
 
 use crate::cancel;
 use crate::client;
+use crate::compute;
 use crate::customizer::{self, BoxCustomization};
 use crate::host::{Gate, Host, HostError, call_json, call_void, decode, encode};
 use crate::launch::{self, BoxState, LaunchPlan};
@@ -25,6 +25,7 @@ use crate::manifest::{
     SSH_PROVIDER_SERVICE,
 };
 use crate::podman::{self, RunContainerParams};
+use crate::replaced;
 use crate::store;
 use crate::sweep;
 use crate::sync;
@@ -157,11 +158,11 @@ pub(crate) async fn dispatch<H: Host>(
         "run_turn" => run_turn(host, gate, decode(input)?).await,
         "resume" => resume(host, gate, decode(input)?).await,
         "cancel_turn" => cancel::cancel_turn(host, decode(input)?).await,
-        "compute_status" => compute_status(host, decode(input)?).await,
-        "sleep_compute" => sleep_compute(host, gate, decode(input)?).await,
-        "pull_changes" => pull_changes(host, decode(input)?).await,
-        "remote_git_status" => remote_git_status(host, decode(input)?).await,
-        "remote_git_diff" => remote_git_diff(host, decode(input)?).await,
+        "compute_status" => compute::status(host, decode(input)?).await,
+        "sleep_compute" => compute::sleep(host, gate, decode(input)?).await,
+        "pull_changes" => compute::pull_changes(host, decode(input)?).await,
+        "remote_git_status" => compute::remote_git_status(host, decode(input)?).await,
+        "remote_git_diff" => compute::remote_git_diff(host, decode(input)?).await,
         "box_stats" => crate::stats::box_stats(host, decode(input)?).await,
         _ => Err(unknown(SERVICE, method)),
     }
@@ -285,141 +286,6 @@ async fn resume<H: Host>(host: &H, gate: &Gate, request: ResumeReq) -> Result<Va
     client::sync_remote_events(host, record.local_port, &record.token, &request.session_id).await;
     emit_updated(host).await?;
     encode(&response)
-}
-
-async fn compute_status<H: Host>(
-    host: &H,
-    request: ComputeSessionReq,
-) -> Result<Value, HostError> {
-    let config = load_config(host).await?;
-    let Some(record) = load_box(host, &request.session_id).await? else {
-        return encode(&ComputeStatus {
-            session_id: request.session_id,
-            runtime_id: RUNTIME_ID.to_owned(),
-            state: ComputeState::None,
-            tier: Some("container".to_owned()),
-            instance_size: Some(format!(
-                "{}m CPU / {}MB",
-                config.cpu_milli, config.memory_mb
-            )),
-            detail: None,
-            can_sleep: false,
-            can_pull_changes: false,
-        });
-    };
-    let status = podman::inspect_status(host, &record.host_id, &record.container_name).await;
-    let state = match status.as_deref() {
-        Some("running") => ComputeState::Awake,
-        Some("exited" | "stopped" | "created") => ComputeState::Sleeping,
-        _ => ComputeState::None,
-    };
-    encode(&ComputeStatus {
-        session_id: request.session_id,
-        runtime_id: RUNTIME_ID.to_owned(),
-        state,
-        tier: Some("container".to_owned()),
-        instance_size: Some(format!(
-            "{}m CPU / {}MB",
-            config.cpu_milli, config.memory_mb
-        )),
-        detail: Some(format!("{} on {}", record.container_name, record.host_id)),
-        can_sleep: state == ComputeState::Awake,
-        can_pull_changes: state == ComputeState::Awake,
-    })
-}
-
-async fn sleep_compute<H: Host>(
-    host: &H,
-    gate: &Gate,
-    request: ComputeSessionReq,
-) -> Result<Value, HostError> {
-    if let Some(record) = load_box(host, &request.session_id).await? {
-        if let (Some(target), Some(ctl)) = (record.ssh_target.as_deref(), record.ctl_socket.as_deref())
-        {
-            tunnel::close_tunnel(host, target, ctl).await;
-        }
-        let _ = podman::stop_container(host, &record.host_id, &record.container_name).await;
-        release_reservation(host, &record.reservation_id).await;
-        let _hold = gate.hold().await;
-        if let Some(mut current) = load_box(host, &request.session_id).await? {
-            current.ctl_socket = None;
-            current.proxy_local_port = None;
-            current.proxy_remote_port = None;
-            current.extra_forwards.clear();
-            store::put(
-                host,
-                NAMESPACE,
-                &format!("{BOX_KEY_PREFIX}{}", current.session_id),
-                &current,
-            )
-            .await?;
-        }
-    }
-    emit_updated(host).await?;
-    encode(&ComputeStatus {
-        session_id: request.session_id,
-        runtime_id: RUNTIME_ID.to_owned(),
-        state: ComputeState::Sleeping,
-        tier: Some("container".to_owned()),
-        instance_size: None,
-        detail: Some("Container stopped".to_owned()),
-        can_sleep: false,
-        can_pull_changes: false,
-    })
-}
-
-async fn pull_changes<H: Host>(
-    host: &H,
-    request: ComputeSessionReq,
-) -> Result<Value, HostError> {
-    let Some(record) = load_box(host, &request.session_id).await? else {
-        return Err(HostError::new(
-            "box_not_found",
-            "No Podman box exists for this session",
-        ));
-    };
-    let status = podman::inspect_status(host, &record.host_id, &record.container_name).await;
-    if status.as_deref() != Some("running") {
-        return Err(HostError::new(
-            "box_not_awake",
-            "Podman box is not running; wake it before pulling changes",
-        ));
-    }
-    let res = sync::pull_changes(host, &record, &request.session_id).await?;
-    emit_updated(host).await?;
-    encode(&res)
-}
-
-async fn remote_git_status<H: Host>(
-    host: &H,
-    request: ComputeSessionReq,
-) -> Result<Value, HostError> {
-    let Some(record) = load_box(host, &request.session_id).await? else {
-        return encode(&nacho_contracts::projects::GitStatusRes::default());
-    };
-    encode(
-        &client::remote_git_status(host, record.local_port, &record.token, &request.session_id)
-            .await,
-    )
-}
-
-async fn remote_git_diff<H: Host>(
-    host: &H,
-    request: RemoteGitDiffReq,
-) -> Result<Value, HostError> {
-    let Some(record) = load_box(host, &request.session_id).await? else {
-        return encode(&nacho_contracts::projects::GitDiffRes::default());
-    };
-    encode(
-        &client::remote_git_diff(
-            host,
-            record.local_port,
-            &record.token,
-            &request.session_id,
-            request.path,
-        )
-        .await,
-    )
 }
 
 async fn ensure_box_ready<H: Host>(
@@ -553,31 +419,41 @@ async fn finalize_wake<H: Host>(
     let host_id = input.host_id.to_owned();
     let container_name = input.container_name.to_owned();
     let reservation_id = input.reservation_id.to_owned();
-    let session_id = input.session_id.to_owned();
-    let mut record = match build_transport(host, existing, input).await {
-        Ok(rec) => rec,
-        Err(err) => {
-            cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us)
-                .await;
-            return Err(err);
-        }
-    };
+    let built = build_transport(host, existing, input).await;
+    if built.is_err() {
+        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+    }
+    let mut record = built?;
+    settle_wake(host, gate, &mut record, customization, started_by_us).await?;
+    Ok(record)
+}
+
+async fn settle_wake<H: Host>(
+    host: &H,
+    gate: &Gate,
+    record: &mut BoxRecord,
+    customization: &BoxCustomization,
+    started_by_us: bool,
+) -> Result<(), HostError> {
+    let session_id = record.session_id.clone();
     if let Err(err) = client::wait_ready(host, record.local_port, &record.token, &session_id).await
     {
-        close_record_tunnel(host, &record).await;
-        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+        abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = save_box(host, gate, &record).await {
-        close_record_tunnel(host, &record).await;
-        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+    if let Err(err) = save_box(host, gate, record).await {
+        abandon_wake(host, record, started_by_us).await;
+        return Err(err);
+    }
+    if let Err(err) = replaced::disable_in_box(host, record).await {
+        abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
     if !record.workspace_bound {
         match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
             Ok(()) => {
                 record.workspace_bound = true;
-                let _ = save_box(host, gate, &record).await;
+                let _ = save_box(host, gate, record).await;
             }
             Err(err) => host.log(
                 "warn",
@@ -603,7 +479,19 @@ async fn finalize_wake<H: Host>(
         client::apply_box_plugins(host, record.local_port, &record.token, &session_id, &plugins)
             .await?;
     }
-    Ok(record)
+    Ok(())
+}
+
+async fn abandon_wake<H: Host>(host: &H, record: &BoxRecord, started_by_us: bool) {
+    close_record_tunnel(host, record).await;
+    cleanup_failed_wake(
+        host,
+        &record.host_id,
+        &record.container_name,
+        &record.reservation_id,
+        started_by_us,
+    )
+    .await;
 }
 
 async fn close_record_tunnel<H: Host>(host: &H, record: &BoxRecord) {
@@ -858,7 +746,7 @@ async fn resolve_ssh_target<H: Host>(host: &H, host_id: &str) -> Result<Option<S
     })
 }
 
-async fn release_reservation<H: Host>(host: &H, reservation_id: &str) {
+pub(crate) async fn release_reservation<H: Host>(host: &H, reservation_id: &str) {
     let _ = call_void(
         host,
         dyna_compute_hosts_contracts::COMPUTE_HOSTS,
@@ -985,7 +873,7 @@ async fn register_target<H: Host>(
     .await
 }
 
-async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
     host.emit(
         topics::UI_UPDATED,
         json!({ "kind": "runtime", "id": RUNTIME_ID }),

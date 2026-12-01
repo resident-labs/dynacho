@@ -5,5 +5,4 @@ crates/dyna-model-pool/src/vendor/codex.rs	2038
 crates/dyna-ops-plugin/src/api.rs	1093
 crates/dyna-rooms-plugin/src/ops.rs	1455
 crates/dyna-rooms-plugin/src/wake.rs	1151
-crates/dyna-runtime-podman/src/api.rs	1001
 crates/dyna-subscriptions-plugin/src/api.rs	1064
