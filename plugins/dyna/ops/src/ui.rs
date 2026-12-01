@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use dyna_room::types::Principal;
+use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
     ButtonVariant, NodeStyle, UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
@@ -12,7 +13,7 @@ use crate::api;
 use crate::authority::load_room_view;
 use crate::domain::is_expired;
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::question_climb;
 use crate::store::{get_op_bucket, get_room_questions};
@@ -34,24 +35,6 @@ pub(crate) struct RenderSlotReq {
 struct UiSelectionView {
     #[serde(default)]
     active_room_id: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ListSessionsLite {
-    #[serde(default)]
-    sessions: Vec<SessionSummaryLite>,
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionSummaryLite {
-    session: SessionNameOnly,
-}
-
-#[derive(Debug, Deserialize)]
-struct SessionNameOnly {
-    id: String,
-    #[serde(default)]
-    name: String,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
@@ -226,13 +209,16 @@ async fn session_names<H: Host + ?Sized>(
 ) -> BTreeMap<String, String> {
     let mut names = BTreeMap::new();
     for room_id in room_ids.iter().filter(|id| !id.is_empty()) {
-        let req = json!({ "room_id": room_id });
+        let req = ListNodesReq {
+            scope_id: Some(room_id.clone()),
+            include_inactive: true,
+        };
         if let Ok(listed) =
-            call_json::<_, _, ListSessionsLite>(host, ROOMS_SERVICE, "list_sessions", &req).await
+            call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req).await
         {
-            for entry in listed.sessions {
-                if !entry.session.name.is_empty() {
-                    names.insert(entry.session.id, entry.session.name);
+            for node in listed.nodes {
+                if let Some(name) = node.name.filter(|n| !n.is_empty()) {
+                    names.insert(node.session_id, name);
                 }
             }
         }

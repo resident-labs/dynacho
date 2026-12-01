@@ -1,6 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::tree::{Node, Tree};
+use dyna_session_contracts::{
+    DeliverReq, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX,
+    SESSION_TREE,
+};
 use nacho_contracts::services;
 #[cfg(feature = "native")]
 use nacho_contracts::timer::CancelOwnerTimersReq;
@@ -10,10 +14,9 @@ use serde_json::{Value, json};
 use crate::domain::RoomTreeSnapshot;
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::{
-    ID, LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID,
-    TOPIC_TICK,
+    ID, LINK_SERVICE, RESP_SERVICE, SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK,
 };
-use crate::models::{ExecuteApprovedReq, ListSessionsRes};
+use crate::models::ExecuteApprovedReq;
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
     err.code == "service_not_found"
@@ -62,25 +65,30 @@ pub(crate) async fn load_room_tree<H: Host + ?Sized>(
     if room_id.is_empty() {
         return Ok(None);
     }
-    let req = json!({ "room_id": room_id });
-    let res = match call_json::<_, _, ListSessionsRes>(host, ROOMS_SERVICE, "list_sessions", &req)
+    let req = ListNodesReq {
+        scope_id: Some(room_id.to_owned()),
+        include_inactive: true,
+    };
+    let res = match call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req)
         .await
     {
         Ok(r) => r,
         Err(err) if is_service_not_found(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
-    let mut nodes = Vec::with_capacity(res.sessions.len());
+    let mut nodes = Vec::with_capacity(res.nodes.len());
     let mut inactive = BTreeSet::new();
     let mut names = BTreeMap::new();
-    for entry in res.sessions {
-        names.insert(entry.session.id.clone(), entry.session.name.clone());
-        if entry.session.state != "open" {
-            inactive.insert(entry.session.id.clone());
+    for entry in res.nodes {
+        if let Some(name) = entry.name {
+            names.insert(entry.session_id.clone(), name);
+        }
+        if !entry.active {
+            inactive.insert(entry.session_id.clone());
         }
         nodes.push(Node {
-            id: entry.session.id,
-            parent: entry.session.parent,
+            id: entry.session_id,
+            parent: entry.parent_id,
             host: String::new(),
         });
     }
@@ -119,13 +127,18 @@ async fn post_notice_with_timing<H: Host + ?Sized>(
     if room_id.is_empty() {
         return;
     }
-    let req = json!({
-        "room_id": room_id,
-        "target_session_id": target_session_id,
-        "text": text,
-        "immediate": immediate
-    });
-    let _ = host.call(ROOMS_SERVICE, "post_notice", req).await;
+    let req = DeliverReq {
+        session_id: target_session_id.unwrap_or_default().to_owned(),
+        scope_id: target_session_id.is_none().then(|| room_id.to_owned()),
+        text: text.to_owned(),
+        kind: "ops".to_owned(),
+        wake: target_session_id.is_some(),
+        immediate,
+        ..DeliverReq::default()
+    };
+    if let Ok(payload) = encode(&req) {
+        let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
+    }
 }
 
 pub(crate) async fn resp_hold_question<H: Host + ?Sized>(

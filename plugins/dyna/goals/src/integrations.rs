@@ -21,6 +21,7 @@ pub(crate) async fn load_tree<H: Host + ?Sized>(
 ) -> Result<Option<TreeSnapshot>, HostError> {
     let req = ListNodesReq {
         scope_id: (!scope_id.is_empty()).then(|| scope_id.to_owned()),
+        ..ListNodesReq::default()
     };
     let res = match call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req)
         .await

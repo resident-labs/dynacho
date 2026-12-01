@@ -3,7 +3,6 @@ use nacho_contracts::services;
 pub const ID: &str = "dyna.ops";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_ops";
-pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 pub const LINK_SERVICE: &str = "service.dyna_link";
 

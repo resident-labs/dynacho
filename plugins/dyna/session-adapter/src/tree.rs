@@ -115,5 +115,6 @@ fn build_node(
         ancestors,
         children,
         has_children,
+        active: true,
     })
 }

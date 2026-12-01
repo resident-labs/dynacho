@@ -14,9 +14,12 @@ pub const METHOD_LIST_NODES: &str = "list_nodes";
 
 pub use nacho_contracts::file_store::AttachmentRef;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliverReq {
+    #[serde(default)]
     pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<String>,
     pub text: String,
     pub kind: String,
     pub wake: bool,
@@ -51,13 +54,19 @@ pub struct GetNodeReq {
     pub session_id: String,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListNodesReq {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_id: Option<String>,
+    #[serde(default)]
+    pub include_inactive: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionTreeNode {
     pub session_id: String,
     pub scope_id: String,
@@ -75,6 +84,25 @@ pub struct SessionTreeNode {
     pub children: Vec<String>,
     #[serde(default)]
     pub has_children: bool,
+    #[serde(default = "default_true")]
+    pub active: bool,
+}
+
+impl Default for SessionTreeNode {
+    fn default() -> Self {
+        Self {
+            session_id: String::new(),
+            scope_id: String::new(),
+            name: None,
+            scope_name: None,
+            profile: None,
+            parent_id: None,
+            ancestors: Vec::new(),
+            children: Vec::new(),
+            has_children: false,
+            active: true,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -3,13 +3,17 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
 use dyna_room::types::Principal;
+use dyna_session_contracts::{
+    DeliverRes, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_INBOX,
+    SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SERVICE, TOPIC_SESSION_CLOSED};
+use crate::manifest::{RESP_SERVICE, SERVICE, TOPIC_SESSION_CLOSED};
 use crate::models::{
     OpBucket, OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
     Operation, QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
@@ -64,6 +68,49 @@ impl FakeHost {
         *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
     }
 
+    fn entry_to_node(entry: &Value) -> SessionTreeNode {
+        let s = &entry["session"];
+        SessionTreeNode {
+            session_id: s["id"].as_str().unwrap_or_default().to_owned(),
+            scope_id: "r1".to_owned(),
+            name: s["name"]
+                .as_str()
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
+            parent_id: s["parent"].as_str().map(str::to_owned),
+            active: s["state"].as_str().unwrap_or("open") == "open",
+            ..SessionTreeNode::default()
+        }
+    }
+
+    fn list_nodes(&self, input: &Value) -> Result<Value, HostError> {
+        let include_inactive = input["include_inactive"].as_bool().unwrap_or(false);
+        let nodes: Vec<SessionTreeNode> = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(Self::entry_to_node)
+            .filter(|n| include_inactive || n.active)
+            .collect();
+        encode(&ListNodesRes { nodes })
+    }
+
+    fn get_node(&self, input: &Value) -> Result<Value, HostError> {
+        let id = input["session_id"].as_str().unwrap_or_default();
+        let found = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|s| s["session"]["id"].as_str() == Some(id))
+            .cloned();
+        match found {
+            Some(entry) => encode(&Self::entry_to_node(&entry)),
+            None => Err(HostError::new("session_not_found", id)),
+        }
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
@@ -72,24 +119,16 @@ impl FakeHost {
             ("service.dyna_ui", "get_selection") => Ok(json!({
                 "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone()
             })),
-            (ROOMS_SERVICE, "list_sessions") => {
-                let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                Ok(json!({ "sessions": sessions }))
-            }
-            (ROOMS_SERVICE, "post_notice") => {
+            (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(&input),
+            (SESSION_INBOX, METHOD_DELIVER) => {
+                let wake = input["wake"].as_bool().unwrap_or(false);
                 self.notices.lock().unwrap_or_else(|e| e.into_inner()).push(input);
-                Ok(json!({}))
+                encode(&DeliverRes {
+                    delivered: true,
+                    woke: wake,
+                })
             }
-            (ROOMS_SERVICE, "get_session_room") => {
-                let id = input["session_id"].as_str().unwrap_or_default();
-                let known = self
-                    .sessions
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .iter()
-                    .any(|s| s["session"]["id"].as_str() == Some(id));
-                Ok(json!({ "room_id": known.then_some("r1") }))
-            }
+            (SESSION_TREE, METHOD_GET_NODE) => self.get_node(&input),
             (RESP_SERVICE, "hold") => {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
                 Ok(json!({}))

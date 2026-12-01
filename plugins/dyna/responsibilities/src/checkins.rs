@@ -34,6 +34,7 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
 ) -> Result<CheckinTickRes, HostError> {
     let list_req = ListNodesReq {
         scope_id: req.room_id.filter(|s| !s.trim().is_empty()),
+        ..ListNodesReq::default()
     };
     let nodes = match call_json::<_, _, ListNodesRes>(
         host,
@@ -148,9 +149,7 @@ async fn deliver_notice<H: Host + ?Sized>(
         text: text.to_owned(),
         kind: "checkin".to_owned(),
         wake,
-        immediate: false,
-        dedupe_key: None,
-        attachments: Vec::new(),
+        ..DeliverReq::default()
     };
     match host.call(SESSION_INBOX, METHOD_DELIVER, encode(&req)?).await {
         Ok(_) => Ok(()),

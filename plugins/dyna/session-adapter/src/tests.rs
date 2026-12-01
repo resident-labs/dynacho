@@ -308,6 +308,19 @@ async fn deliver_clears_dedupe_on_model_not_ready_and_supports_silent_notice() {
     assert_eq!(silent, DeliverRes { delivered: true, woke: false });
     assert_eq!(host.appended.lock().unwrap().len(), 1);
 
+    let scope_noop: DeliverRes = decode(
+        api::dispatch(
+            &host,
+            SESSION_INBOX,
+            METHOD_DELIVER,
+            json!({ "scope_id": DEFAULT_SCOPE, "text": "room feed notice", "kind": "ops", "wake": false }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scope_noop, DeliverRes { delivered: false, woke: false });
+
     let interrupt: InterruptPendingRes = decode(
         api::dispatch(&host, SESSION_INBOX, METHOD_INTERRUPT_PENDING, json!({ "session_id": "s1" }))
             .await

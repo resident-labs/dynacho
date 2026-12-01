@@ -77,32 +77,57 @@ fn decode_or_default<T: serde::de::DeserializeOwned + Default>(
     decode(value)
 }
 
+async fn resolve_deliver_target<H: Host + ?Sized>(
+    host: &H,
+    req: &DeliverReq,
+) -> Result<(String, Option<String>, String), HostError> {
+    if req.text.trim().is_empty() && req.attachments.is_empty() {
+        return Err(HostError::new(
+            "invalid_input",
+            "session_id or scope_id and text or attachments are required",
+        ));
+    }
+    let session_id = req.session_id.trim();
+    if !session_id.is_empty() {
+        let Some(room_id) = store::get_session_room(host, session_id).await? else {
+            return Err(HostError::new(
+                "session_not_found",
+                format!("session '{session_id}' is not registered in any room"),
+            ));
+        };
+        return Ok((room_id, Some(session_id.to_owned()), session_id.to_owned()));
+    }
+    let scope_id = req
+        .scope_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HostError::new(
+                "invalid_input",
+                "session_id or scope_id and text or attachments are required",
+            )
+        })?;
+    Ok((scope_id.to_owned(), None, format!("scope:{scope_id}")))
+}
+
 async fn deliver<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: DeliverReq,
 ) -> Result<DeliverRes, HostError> {
-    let session_id = req.session_id.trim();
-    if session_id.is_empty() || (req.text.trim().is_empty() && req.attachments.is_empty()) {
-        return Err(HostError::new(
-            "invalid_input",
-            "session_id and text or attachments are required",
-        ));
-    }
-    let Some(room_id) = store::get_session_room(host, session_id).await? else {
-        return Err(HostError::new(
-            "session_not_found",
-            format!("session '{session_id}' is not registered in any room"),
-        ));
-    };
+    let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
     let dedupe_key = req
         .dedupe_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .map(|k| format!("inbox_dedupe:{session_id}:{k}"));
+        .map(|k| format!("inbox_dedupe:{dedupe_scope}:{k}"));
     if let Some(key) = &dedupe_key {
-        let _guard = state.gate(&format!("inbox_dedupe:{session_id}")).hold_owned().await;
+        let _guard = state
+            .gate(&format!("inbox_dedupe:{dedupe_scope}"))
+            .hold_owned()
+            .await;
         if has_dedupe(host, key).await? {
             return Ok(DeliverRes {
                 delivered: false,
@@ -111,12 +136,13 @@ async fn deliver<H: Host + ?Sized>(
         }
         store::put_kv(host, NS_INDEX, key, &true).await?;
     }
+    let has_target = target_session_id.is_some();
     let posted = ops::post_notice(
         state,
         host,
         PostNoticeReq {
             room_id,
-            target_session_id: Some(session_id.to_owned()),
+            target_session_id,
             text: req.text,
             notice_kind: None,
             client_id: None,
@@ -133,7 +159,7 @@ async fn deliver<H: Host + ?Sized>(
     }
     Ok(DeliverRes {
         delivered: true,
-        woke: req.wake,
+        woke: has_target && req.wake,
     })
 }
 
@@ -153,6 +179,7 @@ async fn link_deliver<H: Host + ?Sized>(
         host,
         DeliverReq {
             session_id: env.session_id,
+            scope_id: None,
             text: payload.text,
             kind: payload.kind,
             wake: payload.wake,
@@ -254,7 +281,7 @@ async fn list_nodes<H: Host + ?Sized>(
     for (room_id, scope_name) in rooms {
         let room = ops::load_tree(host, &room_id).await?;
         for session in room.sessions.values() {
-            if session.state == SessionState::Closed {
+            if !req.include_inactive && session.state == SessionState::Closed {
                 continue;
             }
             if let Some(node) = build_node(&room_id, scope_name.as_deref(), &room, &session.id) {
@@ -276,25 +303,24 @@ fn build_node(
     room: &RoomTree,
     session_id: &str,
 ) -> Option<SessionTreeNode> {
-    let tree = room.tree();
-    if !tree.contains(session_id) {
-        return None;
-    }
     let session = room.sessions.get(session_id)?;
-    let parent_id = tree.parent(session_id).map(str::to_owned);
+    let parent_id = session.parent.clone();
     let mut ancestors = Vec::new();
-    let mut cur = session_id;
-    while let Some(parent) = tree.parent(cur) {
-        if ancestors.iter().any(|seen| seen == parent) {
+    let mut cur = session.parent.as_deref();
+    while let Some(parent) = cur {
+        if parent == session_id || ancestors.iter().any(|seen| seen == parent) {
             break;
         }
         ancestors.push(parent.to_owned());
-        cur = parent;
+        cur = room
+            .sessions
+            .get(parent)
+            .and_then(|s| s.parent.as_deref());
     }
     let mut children: Vec<String> = room
         .sessions
         .values()
-        .filter(|s| s.state != SessionState::Closed && tree.parent(&s.id) == Some(session_id))
+        .filter(|s| s.state != SessionState::Closed && s.parent.as_deref() == Some(session_id))
         .map(|s| s.id.clone())
         .collect();
     children.sort();
@@ -314,5 +340,6 @@ fn build_node(
         ancestors,
         children,
         has_children,
+        active: session.state != SessionState::Closed,
     })
 }

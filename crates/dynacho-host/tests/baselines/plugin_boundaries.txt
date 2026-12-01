@@ -21,7 +21,6 @@ undeclared	plugins/dyna/jobs	service.dyna_ops	optional approval gate
 undeclared	plugins/dyna/jobs	service.session_tree	optional ancestor lookup
 undeclared	plugins/dyna/ops	service.dyna_link	optional remote box bridge allowlist
 undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/dyna/ops	service.dyna_rooms	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
 undeclared	plugins/dyna/ops	service.tools	optional tool registration
@@ -62,11 +61,11 @@ hardcoded_peer	plugins/dyna/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling de
 hardcoded_peer	plugins/dyna/ui	dyna.rooms	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
