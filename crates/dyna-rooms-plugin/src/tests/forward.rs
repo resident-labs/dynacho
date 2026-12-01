@@ -311,3 +311,22 @@ async fn escape_removes_the_quote_of_the_room_on_screen() {
     assert!(!view.contains("Forwarding a post from"));
     assert_eq!(escape_bindings(&host), json!([]));
 }
+
+#[tokio::test]
+async fn the_owners_own_post_is_forwarded_from_you_as_the_feed_says() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    quoting_room(&state, &host).await;
+    let view = main_view(&state, &host).await;
+    let line = &view[view.find("Forwarding a post from").unwrap()..];
+    let you = crate::chat::nodes::bold(
+        "you",
+        nacho_contracts::ui::TextSize::Xs,
+        nacho_contracts::ui::UiTone::Default,
+    );
+    assert!(
+        line.contains(&serde_json::to_string(&you).unwrap()),
+        "{line}"
+    );
+    assert!(!line.contains("\"owner\""), "{line}");
+}

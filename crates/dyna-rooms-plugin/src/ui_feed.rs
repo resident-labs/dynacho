@@ -23,6 +23,7 @@ const LINE_HEIGHT: u16 = 18;
 const LINE_GAP: u16 = 8;
 pub(crate) const COLUMN_AT_920: u16 = 564;
 const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16;
+pub(crate) const OWNER_LABEL: &str = "you";
 pub(crate) const CHAR_TENTHS_PX: u16 = 66;
 
 struct Author {
@@ -75,7 +76,7 @@ impl Feed<'_> {
                 return Some(nodes::text(line, TextSize::Xs, UiTone::Muted));
             }
             Principal::Owner => Author {
-                name: "you".to_owned(),
+                name: OWNER_LABEL.to_owned(),
                 face: Face::Owner,
             },
             Principal::Session { session } => self.author(session),
@@ -108,7 +109,7 @@ impl Feed<'_> {
 
     fn label(&self, principal: &Principal) -> String {
         match principal {
-            Principal::Owner => "you".to_owned(),
+            Principal::Owner => OWNER_LABEL.to_owned(),
             Principal::Engine => "engine".to_owned(),
             Principal::Service { name } => name.clone(),
             Principal::Session { session } => self.author(session).name,

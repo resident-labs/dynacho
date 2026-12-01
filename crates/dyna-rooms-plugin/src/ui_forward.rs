@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use dyna_room::types::Principal;
 use nacho_contracts::ui::{Align, Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,7 @@ use crate::manifest::SERVICE;
 use crate::ops;
 use crate::store::{self, NS_META};
 use crate::ui;
+use crate::ui_feed::OWNER_LABEL;
 
 const QUOTES_KEY: &str = "ui_forward";
 
@@ -51,7 +53,10 @@ pub(crate) async fn choose<H: Host + ?Sized>(host: &H, payload: Value) -> Result
     let post: ForwardRef = decode(payload)?;
     let room_id = active_room(host).await?;
     let entry = forward::find(host, &room_id, &post).await?;
-    let author = forward::author(host, &room_id, &entry.from).await?;
+    let author = match entry.from {
+        Principal::Owner => OWNER_LABEL.to_owned(),
+        _ => forward::author(host, &room_id, &entry.from).await?,
+    };
     let mut all = quotes(host).await;
     all.insert(room_id, Quote { post, author });
     save(host, &all).await?;
