@@ -107,20 +107,28 @@ pub(crate) async fn get_room_default<H: Host + ?Sized>(
     }
 }
 
+pub(crate) async fn own_room_defaults<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<(String, String)>, HostError> {
+    Ok(list_kv(host, ROOM_DEFAULT_PREFIX)
+        .await?
+        .into_iter()
+        .filter_map(|entry| {
+            let room_id = entry.key.strip_prefix(ROOM_DEFAULT_PREFIX)?.to_owned();
+            Some((room_id, entry.value.as_str()?.to_owned()))
+        })
+        .collect())
+}
+
 pub(crate) async fn rooms_defaulting_to<H: Host + ?Sized>(
     host: &H,
     profile: &str,
 ) -> Result<Vec<String>, HostError> {
-    Ok(list_kv(host, ROOM_DEFAULT_PREFIX)
+    Ok(own_room_defaults(host)
         .await?
         .into_iter()
-        .filter(|entry| entry.value.as_str() == Some(profile))
-        .filter_map(|entry| {
-            entry
-                .key
-                .strip_prefix(ROOM_DEFAULT_PREFIX)
-                .map(str::to_owned)
-        })
+        .filter(|(_, name)| name == profile)
+        .map(|(room_id, _)| room_id)
         .collect())
 }
 

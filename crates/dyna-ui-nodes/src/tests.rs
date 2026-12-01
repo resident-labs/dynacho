@@ -1,0 +1,108 @@
+use nacho_contracts::ui::{ButtonVariant, TextSize, UiNode, UiTone};
+use serde_json::json;
+
+use crate::{Action, Dropdown, MenuItem, field_group, group, group_heading, menu_slide_down, text};
+
+#[test]
+fn an_action_carries_the_plugin_and_service_it_names() {
+    let node = Action::new("dyna.test", "save", "service.test", "test.save")
+        .label("Save")
+        .payload(json!({ "id": 1 }))
+        .build();
+    let UiNode::ActionButton {
+        plugin_id,
+        service,
+        action_id,
+        variant,
+        label,
+        payload,
+        disabled,
+        ..
+    } = node
+    else {
+        panic!("not an action button");
+    };
+    assert_eq!(plugin_id, "dyna.test");
+    assert_eq!(service, "service.test");
+    assert_eq!(action_id, "test.save");
+    assert_eq!(variant, ButtonVariant::Secondary);
+    assert_eq!(label.as_deref(), Some("Save"));
+    assert_eq!(payload, json!({ "id": 1 }));
+    assert!(!disabled);
+}
+
+#[test]
+fn action_fields_take_borrowed_or_owned_ids() {
+    let borrowed = Action::new("p", "a", "s", "x")
+        .fields(["name", "key"])
+        .build();
+    let owned = Action::new("p", "a", "s", "x")
+        .fields(vec!["name".to_owned(), "key".to_owned()])
+        .build();
+    for node in [borrowed, owned] {
+        let UiNode::ActionButton { field_ids, .. } = node else {
+            panic!("not an action button");
+        };
+        assert_eq!(field_ids, vec!["name", "key"]);
+    }
+}
+
+#[test]
+fn a_group_puts_dividers_between_its_rows() {
+    let rows = vec![
+        text("a", TextSize::Sm, UiTone::Default),
+        text("b", TextSize::Sm, UiTone::Default),
+    ];
+    let UiNode::Box { children, .. } = group(group_heading("HEADING"), rows) else {
+        panic!("not a box");
+    };
+    let UiNode::Box { children: card, .. } = &children[1] else {
+        panic!("no card");
+    };
+    assert_eq!(card.len(), 3);
+    assert!(matches!(card[1], UiNode::Divider));
+}
+
+#[test]
+fn a_field_group_shows_its_error_last() {
+    let control = text("input", TextSize::Sm, UiTone::Default);
+    let UiNode::Box { children, .. } = field_group("Key", None, control, Some("bad key")) else {
+        panic!("not a box");
+    };
+    assert_eq!(children.len(), 3);
+    assert!(
+        matches!(&children[2], UiNode::RichText { value, tone: UiTone::Danger, .. } if value == "bad key")
+    );
+}
+
+#[test]
+fn a_menu_item_targets_the_action_it_names() {
+    let item = MenuItem::new("pick-a", "A", "dyna.test", "service.test", "test.pick")
+        .payload(json!({ "pick": "a" }))
+        .build();
+    assert_eq!(item.id, "pick-a");
+    assert_eq!(item.label, "A");
+    assert_eq!(item.plugin_id, "dyna.test");
+    assert_eq!(item.service, "service.test");
+    assert_eq!(item.action_id, "test.pick");
+    assert_eq!(item.payload, json!({ "pick": "a" }));
+    assert!(!item.active);
+}
+
+#[test]
+fn a_dropdown_is_a_secondary_button_with_its_items() {
+    let item = MenuItem::new("a", "A", "p", "s", "x").build();
+    let secondary = Dropdown::new("pick", "Pick").items(vec![item]).build();
+    let UiNode::Dropdown {
+        variant,
+        items,
+        menu_animation,
+        ..
+    } = secondary
+    else {
+        panic!("not a dropdown");
+    };
+    assert_eq!(variant, ButtonVariant::Secondary);
+    assert_eq!(items.len(), 1);
+    assert_eq!(menu_animation, Some(menu_slide_down()));
+}

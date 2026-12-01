@@ -415,3 +415,21 @@ async fn a_host_migrated_before_host_defaults_gets_default_as_its_host_default()
         vec![json!({"profile": migrate::MIGRATED_PROFILE})]
     );
 }
+
+#[tokio::test]
+async fn a_room_whose_root_profile_does_not_exist_is_refused() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let err = owner_call(
+        &state,
+        &host,
+        "create_room",
+        json!({"name": "dyna", "root_profile": "missing"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "profile_not_found");
+    assert!(crate::store::get_room_ids(&host).await.unwrap().is_empty());
+    let created = room_with_root_profile(&state, &host, "opus").await;
+    assert_eq!(created.root_session.profile, "opus");
+}

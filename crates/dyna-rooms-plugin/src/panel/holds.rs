@@ -1,15 +1,14 @@
 use dyna_room::types::SessionState;
-use nacho_contracts::services;
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, KeybindingScope, NodeStyle, RegisterKeybindingsReq,
-    TextSize, UiActionTarget, UiKeybinding, UiNode, UiTone,
+    Align, Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiActionTarget, UiNode, UiTone,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::github::{Held, Item};
 use super::nodes;
 use crate::chat::nodes::Action;
-use crate::host::{Host, HostError, call_void, decode};
+use crate::host::{Host, HostError, decode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::SessionSummary;
 use crate::sidebar::render::session_cards;
@@ -17,11 +16,50 @@ use crate::store::{self, NS_META};
 use crate::ui;
 
 const MODAL_KEY: &str = "ui_hold_modal";
+const ROW_HEIGHT: u16 = 31;
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum HoldKind {
+    Prs,
+    Issues,
     ChildSessions,
+}
+
+impl HoldKind {
+    fn icon(self) -> &'static str {
+        match self {
+            Self::Prs => "git-pull-request",
+            Self::Issues => "circle-dot",
+            Self::ChildSessions => "users",
+        }
+    }
+
+    fn label(self, count: usize) -> &'static str {
+        match (self, count) {
+            (Self::Prs, 1) => "PR",
+            (Self::Prs, _) => "PRs",
+            (Self::Issues, 1) => "Issue",
+            (Self::Issues, _) => "Issues",
+            (Self::ChildSessions, _) => "Child sessions",
+        }
+    }
+
+    fn empty(self) -> &'static str {
+        match self {
+            Self::Prs => "No open PRs",
+            Self::Issues => "No open issues",
+            Self::ChildSessions => "No child sessions",
+        }
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Prs => "prs",
+            Self::Issues => "issues",
+            Self::ChildSessions => "child_sessions",
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -53,7 +91,7 @@ pub(crate) fn children<'a>(
     children
 }
 
-pub(crate) fn section(child_count: usize) -> UiNode {
+pub(crate) fn section(held: &Held, child_count: usize) -> UiNode {
     let heading = nodes::boxed(
         NodeStyle {
             padding_x: Some(8),
@@ -62,28 +100,46 @@ pub(crate) fn section(child_count: usize) -> UiNode {
         },
         vec![nodes::bold("Holds", TextSize::Xs, UiTone::Default)],
     );
-    let left = nodes::row(
-        6,
-        vec![
-            nodes::icon("users", 13, UiTone::Muted),
-            nodes::text("Child sessions", TextSize::Xs, UiTone::Default),
-        ],
-    );
-    let right = nodes::row(
-        6,
-        vec![
-            nodes::mono(child_count.to_string(), TextSize::Xs, UiTone::Muted),
-            nodes::icon("chevron-right", 12, UiTone::Muted),
-        ],
-    );
-    let row = UiNode::Clickable {
-        id: "dyna.rooms.holds.child-sessions".to_owned(),
+    let mut rows = vec![heading];
+    for (kind, count) in [
+        (HoldKind::Prs, held.prs.len()),
+        (HoldKind::Issues, held.issues.len()),
+    ] {
+        if count > 0 {
+            rows.push(hold_row(kind, count, held.blocked));
+        }
+    }
+    rows.push(hold_row(HoldKind::ChildSessions, child_count, false));
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            padding_y: Some(2),
+            gap: Some(2),
+            ..NodeStyle::default()
+        },
+        rows,
+    )
+}
+
+fn hold_row(kind: HoldKind, count: usize, blocked: bool) -> UiNode {
+    let left = vec![
+        nodes::icon(kind.icon(), 13, UiTone::Muted),
+        nodes::text(kind.label(count), TextSize::Xs, UiTone::Default),
+        nodes::mono(count.to_string(), TextSize::Xs, UiTone::Muted),
+    ];
+    let mut right = Vec::new();
+    if blocked {
+        right.push(blocked_pill());
+    }
+    right.push(nodes::icon("chevron-right", 12, UiTone::Muted));
+    UiNode::Clickable {
+        id: format!("dyna.rooms.holds.{}", kind.key().replace('_', "-")),
         style: NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
             justify: Some(Justify::Between),
             padding_x: Some(8),
-            padding_y: Some(5),
+            height: Some(ROW_HEIGHT),
             radius: Some(7),
             gap: Some(8),
             ..NodeStyle::default()
@@ -92,18 +148,45 @@ pub(crate) fn section(child_count: usize) -> UiNode {
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: "rooms.open_hold_modal".to_owned(),
-        payload: json!({ "kind": "child_sessions" }),
-        children: vec![left, right],
+        payload: json!({ "kind": kind.key() }),
+        children: vec![nodes::row(6, left), nodes::row(6, right)],
         context_menu: Vec::new(),
-    };
+    }
+}
+
+fn blocked_pill() -> UiNode {
+    UiNode::Badge {
+        label: "Blocked".to_owned(),
+        tone: UiTone::Danger,
+    }
+}
+
+fn item_line(item: &Item, icon: &str, blocked: bool) -> UiNode {
+    let label = item.label();
+    let mut children = vec![
+        nodes::icon(icon, 13, UiTone::Muted),
+        nodes::boxed(
+            NodeStyle::default(),
+            vec![UiNode::Markdown {
+                id: format!("dyna.rooms.hold-item.{label}"),
+                content: format!("[{label}]({})", item.url()),
+                stream_smooth: false,
+            }],
+        ),
+    ];
+    if blocked {
+        children.push(blocked_pill());
+    }
     nodes::boxed(
         NodeStyle {
-            axis: Axis::Vertical,
-            padding_y: Some(2),
-            gap: Some(2),
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            padding_x: Some(8),
+            height: Some(ROW_HEIGHT),
+            gap: Some(8),
             ..NodeStyle::default()
         },
-        vec![heading, row],
+        children,
     )
 }
 
@@ -114,38 +197,21 @@ pub(crate) async fn open<H: Host + ?Sized>(host: &H, payload: Value) -> Result<V
     };
     let modal = HoldModal { kind, session_id };
     store::put_kv(host, NS_META, MODAL_KEY, &modal).await?;
-    bind_escape(host, true).await;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
 }
 
 pub(crate) async fn close<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     store::del_kv(host, NS_META, MODAL_KEY).await?;
-    bind_escape(host, false).await;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
 }
 
-async fn bind_escape<H: Host + ?Sized>(host: &H, open: bool) {
-    let bindings = if open {
-        vec![UiKeybinding {
-            id: "dyna.rooms.hold-modal.escape".to_owned(),
-            plugin_id: ID.to_owned(),
-            chord: "escape".to_owned(),
-            scope: KeybindingScope::Global,
-            service: SERVICE.to_owned(),
-            action_id: "rooms.close_hold_modal".to_owned(),
-            payload: Value::Null,
-            priority: 1,
-        }]
-    } else {
-        Vec::new()
+pub(crate) async fn shown<H: Host + ?Sized>(host: &H) -> bool {
+    let Ok(Some(stored)) = store::get_kv::<_, HoldModal>(host, NS_META, MODAL_KEY).await else {
+        return false;
     };
-    let req = RegisterKeybindingsReq {
-        plugin_id: ID.to_owned(),
-        bindings,
-    };
-    let _ = call_void(host, services::UI, "register_keybindings", &req).await;
+    ui::fetch_selection(host).await.active_session_id == Some(stored.session_id)
 }
 
 pub(crate) async fn modal<H: Host + ?Sized>(
@@ -153,6 +219,7 @@ pub(crate) async fn modal<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     sessions: &[SessionSummary],
+    held: &Held,
 ) -> Option<UiNode> {
     let stored: HoldModal = store::get_kv(host, NS_META, MODAL_KEY)
         .await
@@ -160,19 +227,25 @@ pub(crate) async fn modal<H: Host + ?Sized>(
         .flatten()?;
     if stored.session_id != session_id {
         let _ = store::del_kv(host, NS_META, MODAL_KEY).await;
-        bind_escape(host, false).await;
         return None;
     }
-    let all: Vec<&SessionSummary> = sessions.iter().collect();
-    let shown = children(sessions, session_id);
-    let (title, empty, rows) = match stored.kind {
-        HoldKind::ChildSessions => (
-            "Child sessions",
-            "No child sessions",
-            session_cards(room_id, &all, &shown),
-        ),
+    let kind = stored.kind;
+    let rows = match kind {
+        HoldKind::ChildSessions => {
+            let all: Vec<&SessionSummary> = sessions.iter().collect();
+            session_cards(room_id, &all, &children(sessions, session_id))
+        }
+        HoldKind::Prs | HoldKind::Issues => {
+            let items = if matches!(kind, HoldKind::Prs) {
+                &held.prs
+            } else {
+                &held.issues
+            };
+            let line = |item: &Item| item_line(item, kind.icon(), held.blocked);
+            items.iter().map(line).collect()
+        }
     };
-    Some(overlay(title, empty, rows))
+    Some(overlay(kind.label(rows.len()), kind.empty(), rows))
 }
 
 fn overlay(title: &str, empty: &str, rows: Vec<UiNode>) -> UiNode {

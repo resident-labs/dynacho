@@ -65,11 +65,10 @@ pub(super) fn sent(
             opacity: Some(BODY_OPACITY),
             ..NodeStyle::default()
         },
-        vec![UiNode::Markdown {
-            id: format!("sent-post-{}", event.seq),
-            content: arg_str(event, "text").unwrap_or_default().to_owned(),
-            stream_smooth: false,
-        }],
+        vec![nodes::post_body(
+            format!("sent-post-{}", event.seq),
+            arg_str(event, "text").unwrap_or_default(),
+        )],
     );
     let mut column = vec![
         ui_feed::target_line(&place.destination(event, result), budget),

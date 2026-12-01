@@ -49,9 +49,10 @@ async fn render_ui_renders_header_controls_and_emits_ui_updated() {
     let header: nacho_contracts::ui::UiSurface =
         decode(api::dispatch(&state, &host, m2, r2).await.unwrap()).unwrap();
     let header_json = serde_json::to_string(&header).unwrap();
-    assert!(header_json.contains("Paused"));
-    assert!(header_json.contains("Resume"));
-    assert!(header_json.contains("rooms.set_paused"));
+    assert!(header_json.contains(&created.room.name));
+    assert!(!header_json.contains("Paused"));
+    assert!(!header_json.contains("Resume"));
+    assert!(!header_json.contains("rooms.set_paused"));
 }
 
 #[tokio::test]

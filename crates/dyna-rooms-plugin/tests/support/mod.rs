@@ -20,7 +20,7 @@ use session_log::SessionLogNativePlugin;
 use tokio::sync::Notify;
 
 pub const SERVICE_ROOMS: &str = "service.dyna_rooms";
-pub const SERVICE_CLIENT: &str = "service.dyna_rooms_client";
+pub const SERVICE_CLIENT: &str = "service.dyna_link_client";
 pub const SERVICE_PROFILES: &str = "service.dyna_profiles";
 
 #[derive(Default)]

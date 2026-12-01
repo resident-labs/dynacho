@@ -140,6 +140,13 @@ pub(crate) async fn append_post<H: Host + ?Sized>(
     Ok(res.seq)
 }
 
+pub(crate) async fn feed_head<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Option<u64>, HostError> {
+    get_kv(host, NS_INDEX, &feed_head_key(room_id)).await
+}
+
 pub(crate) async fn read_feed<H: Host + ?Sized>(
     host: &H,
     room_id: &str,

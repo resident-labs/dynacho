@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 
-async fn page(state: &RoomsState, host: &FakeHost) -> Value {
+pub(super) async fn page(state: &RoomsState, host: &FakeHost) -> Value {
     let value = owner_call(
         state,
         host,
@@ -23,7 +23,7 @@ async fn selected_lead(state: &RoomsState, host: &FakeHost) -> String {
     lead.session.id
 }
 
-async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
+pub(super) async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
     let req = json!({
         "surface_id": "dyna.rooms.session-view",
         "plugin_id": "dyna.rooms",
@@ -42,14 +42,14 @@ fn stored(host: &FakeHost, key: &str) -> Option<Value> {
         .cloned()
 }
 
-fn open_panel(host: &FakeHost) {
+pub(super) fn open_panel(host: &FakeHost) {
     host.kv.lock().unwrap().insert(
         ("dyna_rooms_meta".to_owned(), "ui_panel_open".to_owned()),
         json!(true),
     );
 }
 
-fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
+pub(super) fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
     if node[key] == value {
         return Some(node);
     }
@@ -272,7 +272,7 @@ fn holds_count(page: &Value) -> Value {
     let row = find(page, "id", "dyna.rooms.holds.child-sessions").unwrap();
     assert_eq!(row["type"], "clickable");
     assert_eq!(row["action_id"], "rooms.open_hold_modal");
-    row["children"][1]["children"][0]["value"].clone()
+    row["children"][0]["children"][2]["value"].clone()
 }
 
 fn overlay(page: &Value) -> Option<&Value> {
@@ -408,7 +408,7 @@ async fn an_unknown_hold_kind_opens_nothing() {
         &state,
         &host,
         "rooms.open_hold_modal",
-        json!({ "kind": "prs" }),
+        json!({ "kind": "terminals" }),
     )
     .await;
     assert!(!res.ok);
@@ -426,17 +426,18 @@ async fn modal_rows_show_a_busy_child_and_a_child_with_busy_children() {
     open_modal(&state, &host).await;
     let rendered = page(&state, &host).await;
     let modal = overlay(&rendered).unwrap();
-    let card = |id: &str| {
-        let card = find(modal, "id", &format!("dyna.rooms.select_session.{id}")).unwrap();
-        card.to_string()
-    };
+    let card = |id: &str| find(modal, "id", &format!("dyna.rooms.select_session.{id}")).unwrap();
     let busy = card(tree.workers[1].as_str());
-    assert!(busy.contains("Working"));
-    assert!(busy.contains("circle cx"));
-    assert!(!busy.contains("child session"));
+    assert_eq!(find(busy, "type", "status_dot").unwrap()["tone"], "accent");
+    assert_eq!(find_text(busy, "Working").unwrap()["tone"], "muted");
+    assert!(!busy.to_string().contains("circle cx"));
     let parent = card(tree.workers[0].as_str());
-    assert!(parent.contains("1 child session working"));
-    assert!(!parent.contains("Working"));
+    assert_eq!(find(parent, "type", "status_dot").unwrap()["tone"], "muted");
+    assert_eq!(
+        find_text(parent, "Waiting on 1 child").unwrap()["tone"],
+        "muted"
+    );
+    assert!(!parent.to_string().contains("Working"));
 }
 
 #[tokio::test]
@@ -516,32 +517,60 @@ async fn escape_is_bound_only_while_the_modal_is_open() {
     let host = FakeHost::default();
     let tree = tree(&state, &host).await;
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
-    assert!(keybinding_calls(&host).is_empty());
-    open_modal(&state, &host).await;
+    page(&state, &host).await;
     let calls = keybinding_calls(&host);
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["plugin_id"], "dyna.rooms");
-    let binding = &calls[0]["bindings"][0];
+    assert_eq!(calls[0]["bindings"], json!([]));
+    page(&state, &host).await;
+    assert_eq!(keybinding_calls(&host).len(), 1);
+    open_modal(&state, &host).await;
+    page(&state, &host).await;
+    let calls = keybinding_calls(&host);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["plugin_id"], "dyna.rooms");
+    let binding = &calls[1]["bindings"][0];
     assert_eq!(binding["chord"], "escape");
     assert_eq!(binding["scope"], "global");
     assert_eq!(binding["priority"], json!(1));
     assert_eq!(binding["service"], "service.dyna_rooms");
-    assert_eq!(binding["action_id"], "rooms.close_hold_modal");
+    assert_eq!(binding["action_id"], "rooms.escape");
     page(&state, &host).await;
-    assert_eq!(keybinding_calls(&host).len(), 1);
+    assert_eq!(keybinding_calls(&host).len(), 2);
 
     let res = act(&state, &host, "rooms.close_hold_modal", Value::Null).await;
     assert!(res.ok, "{:?}", res.message);
+    page(&state, &host).await;
     let calls = keybinding_calls(&host);
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1]["bindings"], json!([]));
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2]["bindings"], json!([]));
+}
 
+#[tokio::test]
+async fn leaving_the_session_releases_escape() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
     open_modal(&state, &host).await;
+    page(&state, &host).await;
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.workers[0].as_str()));
     page(&state, &host).await;
     let calls = keybinding_calls(&host);
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls[3]["bindings"], json!([]));
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["bindings"], json!([]));
     page(&state, &host).await;
-    assert_eq!(keybinding_calls(&host).len(), 4);
+    assert_eq!(keybinding_calls(&host).len(), 2);
+}
+
+#[tokio::test]
+async fn escape_closes_the_open_modal() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
+    open_modal(&state, &host).await;
+    assert!(overlay(&page(&state, &host).await).is_some());
+    let res = act(&state, &host, "rooms.escape", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert!(overlay(&page(&state, &host).await).is_none());
 }

@@ -386,12 +386,7 @@ pub(crate) fn user_bubble(
         });
     }
     if !display_text.trim().is_empty() {
-        bubble_children.push(UiNode::SelectableText {
-            id: format!("user-{key}"),
-            value: display_text.clone(),
-            size: TextSize::Sm,
-            tone: UiTone::Default,
-        });
+        bubble_children.push(nodes::post_body(format!("user-{key}"), &display_text));
     }
     let bubble = nodes::boxed(
         NodeStyle {

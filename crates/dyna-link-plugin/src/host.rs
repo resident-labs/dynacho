@@ -31,6 +31,8 @@ pub(crate) trait Host: Send + Sync {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>>;
 
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<Value, HostError>>;
+
     fn now_ms(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

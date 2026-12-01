@@ -7,15 +7,19 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::commands;
+use crate::forward::{self, ForwardRef};
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
-    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
+    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
+    StartSessionReq,
 };
 use crate::pre_model;
 use crate::profile;
+use crate::room_settings;
 use crate::store;
 use crate::tools::{self, ToolTarget};
 use crate::ui;
@@ -23,6 +27,7 @@ use crate::ui;
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
+    escape: Mutex<Option<bool>>,
 }
 
 impl RoomsState {
@@ -30,7 +35,13 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
+            escape: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
+        let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
+        bound.replace(wanted) != Some(wanted)
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
@@ -84,7 +95,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_start_session"
         | "owner_close_session"
         | "owner_move_session"
+        | "owner_dm"
         | "owner_set_paused"
+        | "update_room"
         | "read_feed"
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.method, input).await,
@@ -92,13 +105,16 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
         "invoke_tool" => dispatch_tool(state, host, input).await,
-        "link_tool" | "link_pre_model" => dispatch_link(state, host, meta.method, input).await,
+        "link_tool" | "link_pre_model" | "link_tool_defs" => {
+            dispatch_link(state, host, meta.method, input).await
+        }
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
         "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session" => {
             dispatch_satellite(host, meta.method, input).await
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
+        "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
         "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
         "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
@@ -116,6 +132,8 @@ pub(crate) struct OwnerPostReq {
     pub(crate) mentions: Vec<String>,
     #[serde(default)]
     pub(crate) reply_to: String,
+    #[serde(default)]
+    pub(crate) forward: Option<ForwardRef>,
 }
 
 pub(crate) async fn owner_post<H: Host + ?Sized>(
@@ -124,18 +142,53 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
     surface: Surface,
     req: OwnerPostReq,
 ) -> Result<ops::PostRes, HostError> {
+    let text = match req.forward.as_ref() {
+        Some(post) => forward::quote(host, &req.room_id, post, &req.text).await?,
+        None => req.text,
+    };
     let post_input = PostInput {
         room_id: req.room_id,
         from: Principal::Owner,
         surface,
         req: PostReq {
-            text: req.text,
+            text,
             mentions: req.mentions,
             reply_to: req.reply_to,
             end_turn: false,
         },
     };
     ops::post_message(state, host, post_input).await
+}
+
+#[derive(Deserialize)]
+pub(crate) struct OwnerDmReq {
+    pub(crate) room_id: String,
+    pub(crate) session_id: String,
+    pub(crate) text: String,
+}
+
+pub(crate) async fn owner_dm<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: OwnerDmReq,
+) -> Result<ops::PostRes, HostError> {
+    if req.text.trim().is_empty() {
+        return Err(HostError::new("invalid_input", "a message needs text"));
+    }
+    let room_tree = ops::load_tree(host, &req.room_id).await?;
+    let target = room_tree
+        .sessions
+        .get(&req.session_id)
+        .filter(|s| s.state != SessionState::Closed)
+        .ok_or_else(|| HostError::new("no_session", "no open session with that id in this room"))?;
+    let post = OwnerPostReq {
+        room_id: req.room_id,
+        text: req.text,
+        mentions: vec![target.name.clone()],
+        reply_to: String::new(),
+        forward: None,
+    };
+    owner_post(state, host, Surface::Dm, post).await
 }
 
 async fn dispatch_owner<H: Host + ?Sized>(
@@ -145,7 +198,11 @@ async fn dispatch_owner<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
+        "create_room" => {
+            let req: ops::CreateRoomReq = decode(input)?;
+            profile::require_known(host, &req.root_profile).await?;
+            encode(&ops::create_room(state, host, req).await?)
+        }
         "owner_post" => encode(&owner_post(state, host, Surface::Feed, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
@@ -159,8 +216,15 @@ async fn dispatch_owner<H: Host + ?Sized>(
             let req: MoveSessionReq = decode(input)?;
             encode(&ops::move_session(state, host, Principal::Owner, req).await?)
         }
-        "owner_set_paused" => encode(&ops::set_paused(state, host, decode(input)?).await?),
-        "read_feed" => encode(&ops::read_feed(host, decode(input)?).await?),
+        "owner_set_paused" => {
+            encode(&room_settings::set_paused(state, host, decode(input)?).await?)
+        }
+        "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
+        "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "read_feed" => {
+            let req: ReadFeedReq = decode(input)?;
+            encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
+        }
         "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
         "revoke_bridge_token" => {
             encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
@@ -244,6 +308,7 @@ async fn dispatch_link<H: Host + ?Sized>(
             payload.session_id = env.session_id;
             encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
+        "link_tool_defs" => encode(&tools::tool_defs()),
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }

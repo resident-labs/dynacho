@@ -1,28 +1,33 @@
 use std::sync::Mutex;
 
 use nacho_contracts::topics;
+use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
 use serde_json::Value;
 
 use crate::api;
+use crate::host::decode;
 use crate::host::{Host, HostError, HostFuture};
 use crate::link;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY, VERSION,
 };
 use crate::prompt;
+use crate::settings::{self, Ui};
 use crate::tools;
 
 pub struct DynaProfilesNativePlugin {
     ctx: Mutex<Option<Context>>,
+    ui: Ui,
 }
 
 impl DynaProfilesNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            ui: Ui::default(),
         }
     }
 
@@ -88,6 +93,7 @@ impl PluginInstance for DynaProfilesNativePlugin {
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             link::register_allowlist(&host).await;
             tools::register_tools(&host).await;
+            settings::register(&host).await;
             Ok(())
         })
     }
@@ -100,7 +106,9 @@ impl PluginInstance for DynaProfilesNativePlugin {
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
             if let Some(ctx) = prev {
-                tools::unregister_tools(&ContextHost { ctx }).await;
+                let host = ContextHost { ctx };
+                tools::unregister_tools(&host).await;
+                settings::unregister(&host).await;
             }
             Ok(())
         })
@@ -115,10 +123,29 @@ impl PluginInstance for DynaProfilesNativePlugin {
         Box::pin(async move {
             let host = self.host()?;
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, method, value)
-                .await
-                .map_err(kernel_error)?;
-            Payload::json(&output)
+            match method {
+                "render_ui" => {
+                    let req: RenderReq = decode(value).map_err(kernel_error)?;
+                    if req.slot != settings::SLOT {
+                        return Err(kernel_error(settings::unknown_slot(&req.slot)));
+                    }
+                    Payload::json(&settings::render(&host, &self.ui).await)
+                }
+                "ui_action" => {
+                    let req: UiActionReq = decode(value).map_err(kernel_error)?;
+                    let res = settings::handle_action(&host, &self.ui, req).await;
+                    let updated =
+                        Payload::json(&serde_json::json!({ "kind": "profiles", "plugin_id": ID }))?;
+                    let _ = host.ctx.emit(topics::UI_UPDATED, updated).await;
+                    Payload::json(&res)
+                }
+                _ => {
+                    let output = api::dispatch(&host, method, value)
+                        .await
+                        .map_err(kernel_error)?;
+                    Payload::json(&output)
+                }
+            }
         })
     }
 
@@ -156,6 +183,11 @@ impl PluginInstance for DynaProfilesNativePlugin {
             }
         })
     }
+}
+
+#[derive(serde::Deserialize)]
+struct RenderReq {
+    slot: String,
 }
 
 fn request_json(payload: &Payload) -> Result<Value, KernelError> {

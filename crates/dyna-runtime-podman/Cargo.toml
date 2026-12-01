@@ -9,6 +9,8 @@ description = "Podman container runtime provider for Nacho's per-thread runtime 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+sha2 = { workspace = true }
+base64 = { workspace = true }
 dyna-compute-hosts-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }

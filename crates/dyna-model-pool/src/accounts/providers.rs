@@ -1,10 +1,12 @@
+use dyna_ui_nodes::{
+    self as nodes, Action, field_group, group, group_heading, icon_tile, section_title,
+};
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
-use super::nodes::{self, Action};
-use super::{AccountsView, section_title, settings_group_style};
+use super::AccountsView;
 use crate::api_keys;
 use crate::home_card::{state_label, state_tone};
 use crate::signin::{
@@ -150,24 +152,20 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
             submit_action: Some(ACTION_FINISH.to_owned()),
         }],
     );
-    let copy = Action::new("signin-copy-link", "client.clipboard", "copy")
+    let copy = Action::new(ID, "signin-copy-link", "client.clipboard", "copy")
         .icon("copy")
         .label("Copy sign-in link")
         .variant(ButtonVariant::Secondary)
         .payload(json!({ "text": &pending.auth_url }))
         .build();
-    let finish = Action::new("signin-finish", SERVICE, ACTION_FINISH)
+    let finish = Action::new(ID, "signin-finish", SERVICE, ACTION_FINISH)
         .label("Finish")
         .variant(ButtonVariant::Primary)
         .payload(json!({}))
-        .fields(&[&field])
+        .fields([&field])
         .build();
-    let steps = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(10),
-            ..NodeStyle::default()
-        },
+    let steps = nodes::column(
+        10,
         vec![
             nodes::text(
                 format!(
@@ -182,7 +180,12 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
     );
     let mut children = vec![
         steps,
-        field_group("Address or code", None, nodes::row(8, vec![input, finish])),
+        field_group(
+            "Address or code",
+            None,
+            nodes::row(8, vec![input, finish]),
+            None,
+        ),
     ];
     if let Some(error) = error {
         children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
@@ -192,26 +195,8 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
 
 fn provider_group(heading: &str, items: Vec<Row>) -> UiNode {
     group(
-        nodes::bold(heading, TextSize::Xs, UiTone::Muted),
+        group_heading(heading),
         items.into_iter().map(provider_row).collect(),
-    )
-}
-
-pub(crate) fn group(label: UiNode, items: Vec<UiNode>) -> UiNode {
-    let mut rows = Vec::new();
-    for (idx, row) in items.into_iter().enumerate() {
-        if idx > 0 {
-            rows.push(UiNode::Divider);
-        }
-        rows.push(row);
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(8),
-            ..NodeStyle::default()
-        },
-        vec![label, nodes::boxed(settings_group_style(), rows)],
     )
 }
 
@@ -225,27 +210,6 @@ pub(crate) fn provider_row(mut row: Row) -> UiNode {
             ..NodeStyle::default()
         },
         blocks,
-    )
-}
-
-pub(crate) fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
-    let icon_tone = if connected {
-        UiTone::Default
-    } else {
-        UiTone::Muted
-    };
-    nodes::boxed(
-        NodeStyle {
-            width: Some(32),
-            height: Some(32),
-            radius: Some(8),
-            bg: Some(SurfaceBg::Card),
-            border: Some(BorderSide::All),
-            align: Some(Align::Center),
-            justify: Some(Justify::Center),
-            ..NodeStyle::default()
-        },
-        vec![nodes::icon(icon, 15, icon_tone)],
     )
 }
 
@@ -272,7 +236,7 @@ fn provider_row_right(row: &Row) -> UiNode {
 }
 
 fn provider_row_header(row: Row) -> UiNode {
-    let icon_tile = provider_icon_tile(&row.icon, row.connected);
+    let tile = icon_tile(&row.icon, !row.connected);
     let right = provider_row_right(&row);
     let mut title_row = vec![nodes::bold(
         row.title.as_str(),
@@ -303,7 +267,7 @@ fn provider_row_header(row: Row) -> UiNode {
         padding_y: Some(13),
         ..NodeStyle::default()
     };
-    let children = vec![nodes::row(12, vec![icon_tile, info]), right];
+    let children = vec![nodes::row(12, vec![tile, info]), right];
     let Some((action_id, payload)) = row.action else {
         return nodes::boxed(style, children);
     };
@@ -331,19 +295,4 @@ pub(crate) fn expanded_panel_style() -> NodeStyle {
         animation: Some(nodes::slide_up()),
         ..NodeStyle::default()
     }
-}
-
-pub(crate) fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
-    let mut top = vec![nodes::bold(label, TextSize::Xs, UiTone::Default)];
-    if let Some(text) = hint {
-        top.push(nodes::text(text, TextSize::Xs, UiTone::Muted));
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        vec![nodes::justify_row(8, Justify::Between, top), control],
-    )
 }

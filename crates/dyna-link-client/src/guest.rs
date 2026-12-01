@@ -1,15 +1,18 @@
 use std::sync::Mutex;
 
-use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload};
 use nacho_contracts::llm::CompleteReq;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
-use crate::api::{self, ClientConfig};
+use crate::api::{self, ClientConfig, LinkRoutes};
 use crate::host::{Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{
+    ID, PRE_MODEL_PRIORITY, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY,
+    VERSION,
+};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -37,21 +40,31 @@ impl Host for WasmHost {
     }
 }
 
-#[derive(Default)]
-struct DynaRoomsClientGuest {
-    config: Mutex<ClientConfig>,
+#[derive(Clone, Default)]
+struct ClientState {
+    config: ClientConfig,
+    routes: LinkRoutes,
 }
 
-impl DynaRoomsClientGuest {
-    fn config(&self) -> ClientConfig {
-        self.config
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-            .clone()
+#[derive(Default)]
+struct DynaLinkClientGuest {
+    state: Mutex<ClientState>,
+}
+
+impl DynaLinkClientGuest {
+    fn with_state<R>(&self, read: impl FnOnce(&ClientState) -> R) -> R {
+        read(&self.state.lock().unwrap_or_else(|err| err.into_inner()))
+    }
+
+    fn connect(&self, host: WasmHost, config: ClientConfig) -> Result<(), PluginError> {
+        let routes = block_on(api::fetch_routes(&host, &config)).map_err(plugin_error)?;
+        block_on(api::register_tools(&host, &routes));
+        *self.state.lock().unwrap_or_else(|err| err.into_inner()) = ClientState { config, routes };
+        Ok(())
     }
 }
 
-impl NachoPlugin for DynaRoomsClientGuest {
+impl NachoPlugin for DynaLinkClientGuest {
     fn describe(&self) -> Manifest {
         Manifest {
             id: ID.to_owned(),
@@ -69,16 +82,16 @@ impl NachoPlugin for DynaRoomsClientGuest {
         };
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.provide_service(PROFILES_SERVICE)?;
-        let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
-        *self.config.lock().unwrap_or_else(|err| err.into_inner()) = parsed;
-        let host = WasmHost { ctx };
-        block_on(api::register_tools(&host));
+        let _ = ctx.intercept(topics::AGENT_PRE_MODEL, PRE_MODEL_PRIORITY)?;
+        let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
+        if parsed.is_configured() {
+            return self.connect(WasmHost { ctx }, parsed);
+        }
         Ok(())
     }
 
     fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
-        let host = WasmHost { ctx };
-        block_on(api::unregister_tools(&host));
+        block_on(api::unregister_tools(&WasmHost { ctx }));
         Ok(())
     }
 
@@ -89,6 +102,7 @@ impl NachoPlugin for DynaRoomsClientGuest {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
+        let host = WasmHost { ctx };
         match (service, method) {
             (SERVICE, "configure") => {
                 let next: ClientConfig = input.parse_json()?;
@@ -98,20 +112,22 @@ impl NachoPlugin for DynaRoomsClientGuest {
                         "bridge_url and token are required",
                     ));
                 }
-                *self.config.lock().unwrap_or_else(|err| err.into_inner()) = next;
+                self.connect(host, next)?;
                 Payload::json(&serde_json::json!({ "configured": true }))
             }
             (SERVICE, "invoke_tool") => {
                 let req: InvokeToolReq = input.parse_json()?;
-                let host = WasmHost { ctx };
-                let res = block_on(api::invoke_tool(&host, &self.config(), req))
+                let res = self
+                    .with_state(|state| {
+                        block_on(api::invoke_tool(&host, &state.config, &state.routes, req))
+                    })
                     .map_err(plugin_error)?;
                 Payload::json(&res)
             }
             (PROFILES_SERVICE, "complete") => {
                 let req: CompleteReq = input.parse_json()?;
-                let host = WasmHost { ctx };
-                let res = block_on(api::complete(&host, &self.config(), req))
+                let res = self
+                    .with_state(|state| block_on(api::complete(&host, &state.config, req)))
                     .map_err(plugin_error)?;
                 Payload::json(&res)
             }
@@ -128,15 +144,34 @@ impl NachoPlugin for DynaRoomsClientGuest {
         topic: &str,
         data: Payload,
     ) -> Result<InterceptOutcome, PluginError> {
-        if topic != topics::AGENT_PRE_MODEL {
-            return Ok(InterceptOutcome::Pass(data));
-        }
-        let Ok(payload) = data.parse_json::<PreModelPayload>() else {
-            return Ok(InterceptOutcome::Pass(data));
-        };
         let host = WasmHost { ctx };
-        let updated = block_on(api::on_pre_model(&host, &self.config(), payload));
-        Ok(InterceptOutcome::Pass(Payload::json(&updated)?))
+        let outcome = match topic {
+            topics::AGENT_PRE_MODEL => {
+                let Ok(payload) = data.parse_json::<PreModelPayload>() else {
+                    return Ok(InterceptOutcome::Pass(data));
+                };
+                let updated = self.with_state(|state| {
+                    block_on(api::on_pre_model(
+                        &host,
+                        &state.config,
+                        &state.routes,
+                        payload,
+                    ))
+                });
+                InterceptOutcome::Pass(Payload::json(&updated)?)
+            }
+            topics::AGENT_SYSTEM_PROMPT => {
+                let payload = data.parse_json::<SystemPromptPayload>()?;
+                let merged = self
+                    .with_state(|state| {
+                        block_on(api::on_system_prompt(&host, &state.config, payload))
+                    })
+                    .map_err(plugin_error)?;
+                InterceptOutcome::Pass(Payload::json(&merged)?)
+            }
+            _ => InterceptOutcome::Pass(data),
+        };
+        Ok(outcome)
     }
 }
 
@@ -148,4 +183,4 @@ fn plugin_error(error: HostError) -> PluginError {
     PluginError::new(error.code, error.message)
 }
 
-nacho_sdk::export_plugin!(DynaRoomsClientGuest);
+nacho_sdk::export_plugin!(DynaLinkClientGuest);

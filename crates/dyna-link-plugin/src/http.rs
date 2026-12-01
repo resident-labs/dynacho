@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
+use crate::api;
 use crate::host::{Host, HostError, encode};
 use crate::manifest::SERVICE;
 use crate::models::{LinkCallReq, LinkEnvelope};
@@ -100,6 +101,12 @@ pub(crate) async fn handle_link_call<H: Host + ?Sized>(
         Ok(parsed) => parsed,
         Err(err) => return error_response(400, "invalid_request", &err.to_string()),
     };
+    if req.service == api::HOST {
+        return match api::host_route(host, &token, &req.method, req.payload).await {
+            Ok(result) => (200, json!({ "ok": true, "result": result })),
+            Err(err) => error_response(status_for_error(&err.code), &err.code, &err.message),
+        };
+    }
     if let Err(err) = check_allowlist(host, &req.service, &req.method).await {
         return error_response(403, &err.code, &err.message);
     }

@@ -264,9 +264,9 @@ pub(crate) async fn apply_box_plugins<H: Host>(
     plugins: &[BoxPluginSpec],
 ) -> Result<(), HostError> {
     for plugin in plugins {
-        if plugin.wasm_path.trim().is_empty() {
+        let Some(dest) = plugin.dest() else {
             continue;
-        }
+        };
         let load_url = box_endpoint(
             local_port,
             session_id,
@@ -276,7 +276,7 @@ pub(crate) async fn apply_box_plugins<H: Host>(
             host,
             box_token,
             &load_url,
-            &serde_json::json!({ "path": plugin.wasm_path }),
+            &serde_json::json!({ "path": dest }),
         )
         .await?;
         if let (Some(service), Some(method)) = (

@@ -10,6 +10,7 @@ use dyna_checkins_plugin::{
     TOPIC_TICK as TOPIC_CHECKINS_TICK,
 };
 use dyna_goals_plugin::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
+use dyna_link_client::{ClientConfig, DynaLinkClientPlugin};
 use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_ops_plugin::{
     DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
@@ -19,13 +20,14 @@ use dyna_responsibilities_plugin::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
     TransferHookPayload,
 };
-use dyna_rooms_client::{ClientConfig, DynaRoomsClientPlugin};
 use dyna_rooms_plugin::{DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use dyna_subscriptions_plugin::{
     AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
     SERVICE as SERVICE_SUBS, TickRes,
 };
-use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
+use nacho_contracts::agent::{
+    LoopPhase, RunTurnReq, SystemPromptPayload, SystemPromptSection, TurnRes,
+};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
 use nacho_contracts::{services, topics};
@@ -33,11 +35,12 @@ use nacho_contracts::timer::{
     CancelOwnerTimersReq, CancelOwnerTimersRes, CancelTimerReq, CancelTimerRes, ScheduleTimerReq,
     ScheduleTimerRes,
 };
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsRes};
 use nacho_durable_loop::DurableLoopNativePlugin;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
 };
+use nacho_tools_core::ToolsCoreNativePlugin;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
@@ -78,6 +81,53 @@ impl PluginInstance for LoopbackHttpPlugin {
             let req: HttpRequest = input.parse_json()?;
             let res = send_loopback_http(req).await?;
             Payload::json(&res)
+        })
+    }
+}
+
+struct TestPromptPlugin {
+    id: &'static str,
+    base: Option<&'static str>,
+    content: &'static str,
+}
+
+impl PluginInstance for TestPromptPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: self.id.to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, 10)?;
+            Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        _topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            let mut payload: SystemPromptPayload = data.parse_json()?;
+            if let Some(base) = self.base {
+                payload.base = base.to_owned();
+            }
+            payload.sections.push(SystemPromptSection {
+                id: format!("{}.section", self.id),
+                priority: 10,
+                content: self.content.to_owned(),
+            });
+            Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
         })
     }
 }
@@ -359,14 +409,18 @@ async fn mount_box_client(
     let _ = box_kernel
         .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
         .await?;
+    let _ = box_kernel
+        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
+        .await?;
+    let _ = box_kernel
+        .register_plugin(Arc::new(ToolsCoreNativePlugin::new()), Payload::empty())
+        .await?;
     let cfg = Payload::json(&ClientConfig {
         bridge_url: url,
         token,
-        room_id: room_id.to_owned(),
-        session_id: session_id.to_owned(),
     })?;
     let _ = box_kernel
-        .register_plugin(Arc::new(DynaRoomsClientPlugin::new()), cfg)
+        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), cfg)
         .await?;
     Ok(box_kernel)
 }
@@ -587,6 +641,149 @@ async fn e2e_box_model_call_is_forwarded_to_the_hosts_profiles_over_the_link() {
         .await
         .unwrap_err();
     assert!(err.to_string().contains("profile_not_found"), "{err}");
+}
+
+async fn add_prompt_section(
+    kernel: &Kernel,
+    id: &'static str,
+    base: Option<&'static str>,
+    content: &'static str,
+) -> Result<(), KernelError> {
+    kernel
+        .register_plugin(
+            Arc::new(TestPromptPlugin { id, base, content }),
+            Payload::empty(),
+        )
+        .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_box_client_registers_the_link_tools() -> Result<(), KernelError> {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
+        .await
+        .unwrap();
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id)
+        .await
+        .unwrap();
+
+    let listed: ListToolsRes = call_json(&box_kernel, services::TOOLS, "list_defs", json!({}))
+        .await
+        .unwrap();
+    let post = listed.tools.iter().find(|def| def.name == "post").unwrap();
+    assert!(post.description.contains("Post a message"));
+    assert!(listed.tools.iter().any(|def| def.name == "session"));
+    assert_eq!(
+        listed.tools.iter().filter(|def| def.name == "post").count(),
+        1
+    );
+
+    let invoked: InvokeToolRes = invoke_box_tool(&box_kernel, "worker", "post", json!({"text": "hi"}))
+        .await?;
+    assert!(invoked.ok, "{:?}", invoked.summary);
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_box_client_merges_the_hosts_prompt_into_the_boxs() -> Result<(), KernelError> {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
+        .await
+        .unwrap();
+    add_prompt_section(&kernel, "nacho.projects", None, "Active project: host").await?;
+    add_prompt_section(
+        &kernel,
+        "dyna.context",
+        Some("You are a Dyna agent."),
+        "<dyna_time>02:00 UTC</dyna_time>",
+    )
+    .await?;
+    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
+    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
+        .await
+        .unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id)
+        .await
+        .unwrap();
+    add_prompt_section(&box_kernel, "nacho.projects", None, "Active project: box").await?;
+
+    let payload = SystemPromptPayload {
+        session_id: "box-local".to_owned(),
+        base: "You are Nacho.".to_owned(),
+        sections: Vec::new(),
+    };
+    let merged: SystemPromptPayload = box_kernel
+        .emit(topics::AGENT_SYSTEM_PROMPT, Payload::json(&payload)?)
+        .await?
+        .parse_json()?;
+    assert_eq!(merged.session_id, "box-local");
+    assert_eq!(merged.base, "You are a Dyna agent.");
+    let sections: Vec<(&str, &str)> = merged
+        .sections
+        .iter()
+        .map(|section| (section.id.as_str(), section.content.as_str()))
+        .collect();
+    assert_eq!(
+        sections,
+        [
+            ("nacho.projects.section", "Active project: box"),
+            ("dyna.context.section", "<dyna_time>02:00 UTC</dyna_time>"),
+        ]
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn e2e_box_client_fails_the_prompt_emit_while_the_host_is_unreachable()
+-> Result<(), KernelError> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let box_kernel = Kernel::new();
+    let _ = box_kernel
+        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
+        .await?;
+    let cfg = Payload::json(&ClientConfig {
+        bridge_url: url,
+        token: "tok".to_owned(),
+    })?;
+    let _ = box_kernel
+        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), cfg)
+        .await?;
+    let state = box_kernel
+        .status()
+        .plugins
+        .into_iter()
+        .find(|plugin| plugin.id == "dyna.link-client")
+        .unwrap()
+        .state;
+    assert!(format!("{state:?}").contains("http_connect"), "{state:?}");
+
+    let box_kernel = Kernel::new();
+    let _ = box_kernel
+        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
+        .await?;
+    let _ = box_kernel
+        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), Payload::empty())
+        .await?;
+    let payload = SystemPromptPayload {
+        session_id: "box-local".to_owned(),
+        base: "You are Nacho.".to_owned(),
+        sections: Vec::new(),
+    };
+    let err = box_kernel
+        .emit(topics::AGENT_SYSTEM_PROMPT, Payload::json(&payload)?)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not_configured"), "{err}");
+    Ok(())
 }
 
 #[tokio::test]

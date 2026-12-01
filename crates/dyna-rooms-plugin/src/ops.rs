@@ -134,12 +134,6 @@ pub(crate) struct PostRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SetPausedReq {
-    pub room_id: String,
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct SteerSessionReq {
     pub room_id: String,
     pub session_id: String,
@@ -191,6 +185,7 @@ pub(crate) struct RoomSummary {
     pub id: String,
     pub name: String,
     pub paused: bool,
+    pub feed_head: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -486,7 +481,7 @@ async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id
         .await;
 }
 
-const ROOMS_CLIENT_WASM_PATH: &str = "/usr/local/lib/dynacho/dyna_rooms_client.wasm";
+const LINK_CLIENT_HOST_FILE: &str = "dyna_link_client.wasm";
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomizeBoxReq {
@@ -558,8 +553,8 @@ pub(crate) async fn customize_box<H: Host + ?Sized>(
             "local_addr": minted.url,
         }],
         "plugins": [{
-            "wasm_path": ROOMS_CLIENT_WASM_PATH,
-            "configure_service": "service.dyna_rooms_client",
+            "host_path": LINK_CLIENT_HOST_FILE,
+            "configure_service": "service.dyna_link_client",
             "configure_method": "configure",
             "configure_payload": {
                 "bridge_url": "{{forward:dyna_link}}",
@@ -1142,22 +1137,6 @@ fn route_delivery_target(
     }
 }
 
-pub(crate) async fn set_paused<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: SetPausedReq,
-) -> Result<RoomMeta, HostError> {
-    let meta = {
-        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
-        let mut meta = load_meta(host, &req.room_id).await?;
-        meta.paused = req.paused;
-        put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
-        meta
-    };
-    ui::emit_ui_updated(host, "room_paused").await;
-    Ok(meta)
-}
-
 pub(crate) async fn steer_session<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -1273,6 +1252,7 @@ pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRe
         }
         if let Some(meta) = get_meta(host, &id).await? {
             rooms.push(RoomSummary {
+                feed_head: store::feed_head(host, &id).await?,
                 id: meta.id,
                 name: meta.name,
                 paused: meta.paused,
@@ -1332,13 +1312,6 @@ pub(crate) async fn list_sessions<H: Host + ?Sized>(
         room_id: room_id.to_owned(),
         sessions,
     })
-}
-
-pub(crate) async fn read_feed<H: Host + ?Sized>(
-    host: &H,
-    req: ReadFeedReq,
-) -> Result<Vec<FeedEntry>, HostError> {
-    store::read_feed(host, &req.room_id, req.after_seq, req.limit).await
 }
 
 fn resolve_mentions(
@@ -1408,7 +1381,7 @@ async fn load_meta<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("not_found", format!("room '{room_id}' not found")))
 }
 
-async fn load_tree<H: Host + ?Sized>(
+pub(crate) async fn load_tree<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<RoomTree, HostError> {

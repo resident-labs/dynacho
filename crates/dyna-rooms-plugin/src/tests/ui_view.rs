@@ -28,7 +28,7 @@ async fn main_view_renders_header_feed_and_one_row_per_session() {
     assert_eq!(surface.id, "dyna.rooms.main-view");
     let rendered = serde_json::to_string(&surface).unwrap();
     assert!(rendered.contains("hello feed"));
-    assert!(rendered.contains("rooms.set_paused"));
+    assert!(!rendered.contains("rooms.set_paused"));
     assert!(!rendered.contains("ui.select_session"));
 }
 
@@ -75,7 +75,7 @@ async fn a_post_writes_the_feed_head() {
 }
 
 #[tokio::test]
-async fn main_view_header_carries_the_pause_button() {
+async fn main_view_header_is_the_room_name_alone() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -87,7 +87,7 @@ async fn main_view_header_carries_the_pause_button() {
     };
     let header = serde_json::to_string(&children[0]).unwrap();
     assert!(header.contains(&created.room.name));
-    assert!(header.contains("Active"));
-    assert!(header.contains(&format!("dyna.rooms.toggle_pause.{room_id}")));
-    assert!(header.contains("rooms.set_paused"));
+    assert!(!header.contains("Active"));
+    assert!(!header.contains(&format!("dyna.rooms.toggle_pause.{room_id}")));
+    assert!(!header.contains("rooms.set_paused"));
 }

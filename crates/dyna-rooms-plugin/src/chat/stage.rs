@@ -115,6 +115,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
             session_name,
             "rooms.post_dm",
             running,
+            None,
         ),
     ];
     Ok(stage_body(main, panel))
@@ -139,10 +140,11 @@ pub(crate) fn feed_stage(
     children: Vec<UiNode>,
     field_id: String,
     room_name: &str,
+    quote: Option<UiNode>,
 ) -> UiNode {
     nodes::stage(vec![
         stream(scroll_id, children, false, None, None),
-        dock(field_id, room_name, "rooms.post_text", false),
+        dock(field_id, room_name, "rooms.post_text", false, quote),
     ])
 }
 
@@ -376,14 +378,22 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     crate::ui::busy_marker(Some(label))
 }
 
-fn dock(field_id: String, name: &str, action_id: &'static str, running: bool) -> UiNode {
+fn dock(
+    field_id: String,
+    name: &str,
+    action_id: &'static str,
+    running: bool,
+    above: Option<UiNode>,
+) -> UiNode {
     let surface = composer_surface(ComposerData {
         field_id,
         name: name.to_owned(),
         action_id,
         running,
     });
-    let inner = nodes::centered(736, 8, vec![surface]);
+    let mut rows: Vec<UiNode> = above.into_iter().collect();
+    rows.push(surface);
+    let inner = nodes::centered(736, 8, rows);
     nodes::boxed(
         NodeStyle {
             padding_x: Some(24),

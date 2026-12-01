@@ -1,5 +1,6 @@
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 
+use super::github::Held;
 use super::usage::{self, Usage};
 use super::{holds, nodes};
 use crate::host::Host;
@@ -9,10 +10,11 @@ pub(crate) async fn render<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     sessions: &[SessionSummary],
+    held: &Held,
 ) -> UiNode {
     let usage = usage::load(host, session_id).await;
     let child_count = holds::children(sessions, session_id).len();
-    nodes::frame(vec![header(), body(&usage, child_count)])
+    nodes::frame(vec![header(), body(&usage, held, child_count)])
 }
 
 fn header() -> UiNode {
@@ -33,7 +35,7 @@ fn header() -> UiNode {
     nodes::boxed(nodes::header_style(), vec![inset])
 }
 
-fn body(usage: &Usage, child_count: usize) -> UiNode {
+fn body(usage: &Usage, held: &Held, child_count: usize) -> UiNode {
     UiNode::Scroll {
         id: "dyna.rooms.panel-scroll".to_owned(),
         style: NodeStyle {
@@ -49,7 +51,7 @@ fn body(usage: &Usage, child_count: usize) -> UiNode {
         children: vec![
             usage::section(usage),
             UiNode::Divider,
-            holds::section(child_count),
+            holds::section(held, child_count),
         ],
     }
 }

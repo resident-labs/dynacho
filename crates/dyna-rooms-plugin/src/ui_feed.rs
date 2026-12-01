@@ -1,18 +1,19 @@
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeColors, NodeStyle,
-    OverflowMode, PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, NodeStyle, OverflowMode, PositionSpec,
+    ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
 use crate::chat::header::clean_title;
-use crate::chat::nodes::{self, Action};
+use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::host::{Host, HostError};
+use crate::manifest::SERVICE;
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
-use crate::store::{self, NS_INDEX};
-use crate::ui_identity::{ACCENT_INK, TINT_OPACITY, color, initials};
+use crate::store;
+use crate::ui_identity::{Face, color, tile};
 
 const FEED_TAIL: u64 = 50;
 const TILE: u16 = 40;
@@ -22,13 +23,8 @@ const LINE_HEIGHT: u16 = 18;
 const LINE_GAP: u16 = 8;
 pub(crate) const COLUMN_AT_920: u16 = 564;
 const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16;
+pub(crate) const OWNER_LABEL: &str = "you";
 pub(crate) const CHAR_TENTHS_PX: u16 = 66;
-
-enum Face {
-    Owner,
-    Root,
-    Hue,
-}
 
 struct Author {
     name: String,
@@ -44,8 +40,7 @@ pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(room_id)).await?;
-    let Some(head) = head else {
+    let Some(head) = store::feed_head(host, room_id).await? else {
         return Ok(Vec::new());
     };
     let tail = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
@@ -80,7 +75,7 @@ impl Feed<'_> {
                 return Some(nodes::text(line, TextSize::Xs, UiTone::Muted));
             }
             Principal::Owner => Author {
-                name: "you".to_owned(),
+                name: OWNER_LABEL.to_owned(),
                 face: Face::Owner,
             },
             Principal::Session { session } => self.author(session),
@@ -113,7 +108,7 @@ impl Feed<'_> {
 
     fn label(&self, principal: &Principal) -> String {
         match principal {
-            Principal::Owner => "you".to_owned(),
+            Principal::Owner => OWNER_LABEL.to_owned(),
             Principal::Engine => "engine".to_owned(),
             Principal::Service { name } => name.clone(),
             Principal::Session { session } => self.author(session).name,
@@ -125,14 +120,13 @@ impl Feed<'_> {
         if first {
             column.push(self.name_line(entry, author));
         }
-        column.push(UiNode::Markdown {
-            id: format!("post-body-{}", entry.seq),
-            content: entry.post.text.clone(),
-            stream_smooth: false,
-        });
+        column.push(nodes::post_body(
+            format!("post-body-{}", entry.seq),
+            &entry.post.text,
+        ));
         let group = format!("post-{}", entry.seq);
         let gutter = if first {
-            tile(author)
+            tile(&author.name, author.face, TILE)
         } else {
             self.follow_time(entry, &group)
         };
@@ -247,6 +241,20 @@ pub(crate) fn target_line(to: &str, max_chars: usize) -> UiNode {
 }
 
 fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
+    let mut buttons = Vec::new();
+    if !entry.post.text.trim().is_empty() {
+        let forward = Action::new(
+            &format!("msg-forward-{}", entry.seq),
+            SERVICE,
+            "rooms.forward_post",
+        )
+        .icon(FORWARD_ICON)
+        .tooltip("Forward")
+        .variant(ButtonVariant::CompactIcon)
+        .payload(json!({ "seq": entry.seq, "event_id": entry.id }))
+        .build();
+        buttons.push(forward);
+    }
     let copy = Action::new(
         &format!("msg-copy-{}", entry.seq),
         "client.clipboard",
@@ -257,8 +265,11 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
     .variant(ButtonVariant::CompactIcon)
     .payload(json!({ "text": entry.post.text }))
     .build();
+    buttons.push(copy);
     nodes::boxed(
         NodeStyle {
+            axis: Axis::Horizontal,
+            gap: Some(2),
             position: Some(PositionSpec::Absolute {
                 top: Some(-6),
                 right: Some(0),
@@ -274,7 +285,7 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
             reveal_on_hover_group: Some(group.to_owned()),
             ..NodeStyle::default()
         },
-        vec![copy],
+        buttons,
     )
 }
 
@@ -287,73 +298,4 @@ fn line_box(style: NodeStyle, child: UiNode) -> UiNode {
         },
         vec![child],
     )
-}
-
-fn tile(author: &Author) -> UiNode {
-    let mut style = NodeStyle {
-        width: Some(TILE),
-        height: Some(TILE),
-        radius: Some(TILE / 2),
-        align: Some(Align::Center),
-        justify: Some(Justify::Center),
-        ..NodeStyle::default()
-    };
-    let children = match author.face {
-        Face::Owner => {
-            style.bg = Some(SurfaceBg::Accent);
-            vec![face_icon("user", Some(ACCENT_INK))]
-        }
-        Face::Root => {
-            style.bg = Some(SurfaceBg::Card);
-            style.border = Some(BorderSide::All);
-            vec![face_icon("box", None)]
-        }
-        Face::Hue => {
-            let hue = color(&author.name);
-            let label = UiNode::RichText {
-                value: initials(&author.name),
-                size: TextSize::Sm,
-                tone: UiTone::Default,
-                bold: true,
-                mono: false,
-                color: Some(hue.clone()),
-                size_px: Some(14),
-                weight: None,
-            };
-            vec![tint(hue), label]
-        }
-    };
-    nodes::boxed(style, children)
-}
-
-fn tint(hue: String) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            width: Some(TILE),
-            height: Some(TILE),
-            radius: Some(TILE / 2),
-            position: Some(PositionSpec::Absolute {
-                top: Some(0),
-                right: None,
-                bottom: None,
-                left: Some(0),
-            }),
-            opacity: Some(TINT_OPACITY),
-            colors: Some(NodeColors {
-                bg: Some(hue),
-                ..NodeColors::default()
-            }),
-            ..NodeStyle::default()
-        },
-        Vec::new(),
-    )
-}
-
-fn face_icon(name: &str, color: Option<&str>) -> UiNode {
-    UiNode::Icon {
-        name: name.to_owned(),
-        size: Some(TILE / 2),
-        tone: UiTone::Default,
-        color: color.map(str::to_owned),
-    }
 }

@@ -5,6 +5,41 @@ use nacho_contracts::ui::{
 
 use crate::manifest::ID;
 
+pub(crate) const FORWARD_ICON: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 6l6 6-6 6M20 12h-9a6 6 0 0 0-6 6v1\"/></svg>";
+
+pub(crate) fn post_body(id: String, text: &str) -> UiNode {
+    UiNode::Markdown {
+        id,
+        content: hard_breaks(text),
+        stream_smooth: false,
+    }
+}
+
+pub(crate) fn hard_breaks(text: &str) -> String {
+    let lines: Vec<&str> = text.split('\n').collect();
+    let mut out = String::with_capacity(text.len() + 2 * lines.len());
+    let mut fenced = false;
+    for (index, line) in lines.iter().enumerate() {
+        let fence = is_fence(line);
+        fenced ^= fence;
+        out.push_str(line);
+        let Some(next) = lines.get(index + 1) else {
+            break;
+        };
+        let joins_next = !next.trim().is_empty() && !is_fence(next);
+        if !fenced && !fence && !line.trim().is_empty() && joins_next {
+            out.push_str("  ");
+        }
+        out.push('\n');
+    }
+    out
+}
+
+fn is_fence(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with("```") || line.starts_with("~~~")
+}
+
 pub(crate) fn boxed(style: NodeStyle, children: Vec<UiNode>) -> UiNode {
     UiNode::Box { style, children }
 }

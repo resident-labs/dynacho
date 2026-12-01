@@ -42,13 +42,28 @@ pub(crate) struct BoxMountSpec {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct BoxPluginSpec {
+    #[serde(default)]
     pub wasm_path: String,
+    #[serde(default)]
+    pub host_path: Option<String>,
     #[serde(default)]
     pub configure_service: Option<String>,
     #[serde(default)]
     pub configure_method: Option<String>,
     #[serde(default)]
     pub configure_payload: Value,
+}
+
+impl BoxPluginSpec {
+    pub(crate) fn dest(&self) -> Option<String> {
+        if !self.wasm_path.trim().is_empty() {
+            return Some(self.wasm_path.clone());
+        }
+        self.host_path
+            .as_deref()
+            .filter(|name| !name.trim().is_empty())
+            .map(|name| format!("/box/state/plugins/{name}"))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -186,6 +201,7 @@ pub(crate) fn substitute_plugins(
         .iter()
         .map(|p| BoxPluginSpec {
             wasm_path: p.wasm_path.clone(),
+            host_path: p.host_path.clone(),
             configure_service: p.configure_service.clone(),
             configure_method: p.configure_method.clone(),
             configure_payload: substitute_value(&p.configure_payload, urls),

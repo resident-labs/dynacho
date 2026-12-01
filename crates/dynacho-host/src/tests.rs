@@ -405,7 +405,6 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
         json!({
             "name": "e2e-smoke",
             "root_name": "root",
-            "root_profile": "default",
             "root_host": "local"
         }),
     )
@@ -569,3 +568,5 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
+
+mod wasm_sources;

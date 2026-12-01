@@ -19,7 +19,7 @@ fn render_settings(host: &FakeHost) -> String {
     serde_json::to_string(&surface).unwrap()
 }
 
-fn seed_accounts(host: &FakeHost) {
+pub(super) fn seed_accounts(host: &FakeHost) {
     *host.settings_sections.lock().unwrap() = vec![json!({
         "id": "accounts",
         "plugin_id": "dyna.model-pool",
@@ -45,7 +45,7 @@ fn settings_opens_on_accounts_and_lists_only_registered_sections_and_appearance(
     }
     let accounts = rendered.find("settings-tab-accounts").unwrap();
     let appearance = rendered.find("settings-tab-appearance").unwrap();
-    assert!(accounts < appearance);
+    assert!(appearance < accounts);
     assert!(rendered.contains("\"action_id\":\"back\""));
     assert!(!rendered.contains("window_controls"));
 }

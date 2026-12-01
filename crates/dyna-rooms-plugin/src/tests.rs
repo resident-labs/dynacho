@@ -30,6 +30,7 @@ mod pre_model_tests;
 mod profiles;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
+type ServiceFn = Box<dyn Fn(&str, &str, &Value) -> Option<Result<Value, HostError>> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
@@ -46,6 +47,7 @@ struct FakeHost {
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
+    services: Option<ServiceFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     loop_running: Mutex<bool>,
@@ -54,6 +56,7 @@ struct FakeHost {
     get_events_fails: Mutex<bool>,
     box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
+    commands_calls: Mutex<Vec<(String, Value)>>,
     no_room_default: Mutex<bool>,
     no_host_default: Mutex<bool>,
 }
@@ -80,9 +83,17 @@ impl FakeHost {
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        if let Some(res) = self
+            .services
+            .as_ref()
+            .and_then(|hook| hook(service, method, &input))
+        {
+            return res;
+        }
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
+            (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -163,6 +174,22 @@ impl FakeHost {
             .filter(|(m, _)| m == method)
             .map(|(_, input)| input.clone())
             .collect()
+    }
+
+    fn commands_call(&self, method: &str, input: Value) -> Value {
+        let mut calls = self.commands_calls.lock().unwrap_or_else(|e| e.into_inner());
+        calls.push((method.to_owned(), input.clone()));
+        if method != "run" {
+            return Value::Null;
+        }
+        let mut found = false;
+        for (called, req) in calls.iter() {
+            if called == "register_command" && req["def"]["name"] == input["name"] {
+                found = true;
+            }
+        }
+        let name = input["name"].as_str().unwrap_or_default();
+        json!({ "found": found, "banner": format!("ran /{name}") })
     }
 
     fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -1259,12 +1286,18 @@ mod ui_view;
 mod room_composer;
 mod feed_tail;
 mod room_feed;
+mod room_settings;
 mod sessions_sidebar;
 mod session_chat;
 mod session_post;
+mod screens_api;
 mod session_page;
 mod session_panel;
+mod panel_holds;
 mod session_stop;
 mod turn_redraw;
 mod mentions;
 mod steer_during_tool_call;
+mod forward;
+mod post_body;
+mod commands;

@@ -25,6 +25,7 @@ struct FakeHost {
     settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
+    rooms: Mutex<Option<Value>>,
 }
 
 impl FakeHost {
@@ -42,6 +43,26 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .insert((req.namespace, req.key), req.value);
         Ok(json!({ "ok": true }))
+    }
+
+    fn room_list(&self) -> Value {
+        let rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
+        rooms.clone().unwrap_or_else(|| {
+            json!([
+                { "id": "r1", "name": "dyna", "paused": false },
+                { "id": "r2", "name": "work", "paused": false },
+            ])
+        })
+    }
+
+    fn room(&self, room_id: &Value) -> Result<Value, HostError> {
+        let rooms = self.room_list();
+        for room in rooms.as_array().into_iter().flatten() {
+            if &room["id"] == room_id {
+                return Ok(room.clone());
+            }
+        }
+        Err(HostError::new("not_found", "room not found"))
     }
 
     fn shell(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -91,10 +112,8 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
-                { "id": "r1", "name": "dyna", "paused": false },
-                { "id": "r2", "name": "work", "paused": true },
-            ] })),
+            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
+            (ROOMS_SERVICE, "get_room") => self.room(&input["room_id"]),
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },
@@ -277,5 +296,7 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
 }
 
 mod home;
+mod paused_rooms;
 mod rail;
 mod settings;
+mod settings_rooms;
