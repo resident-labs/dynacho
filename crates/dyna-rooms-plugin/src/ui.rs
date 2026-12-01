@@ -14,6 +14,7 @@ use crate::mentions::parse_mentions;
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::panel;
 use crate::store;
+use crate::ui_escape;
 use crate::ui_forward;
 use crate::ui_session;
 use crate::ui_sessions;
@@ -80,8 +81,16 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
-        ui_view::SLOT => ui_view::render(host, state.config.owner_utc_offset_minutes).await,
-        ui_session::SLOT => ui_session::render(host).await,
+        ui_view::SLOT => {
+            let surface = ui_view::render(host, state.config.owner_utc_offset_minutes).await;
+            ui_escape::sync(state, host, ui_forward::on_screen(host).await).await;
+            surface
+        }
+        ui_session::SLOT => {
+            let surface = ui_session::render(host).await;
+            ui_escape::sync(state, host, false).await;
+            surface
+        }
         ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
@@ -202,6 +211,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
         "rooms.post_text" => post_text(state, host, req.payload).await,
         "rooms.forward_post" => ui_forward::choose(host, req.payload).await,
         "rooms.remove_forward" => ui_forward::remove(host).await,
+        "rooms.escape" => ui_escape::escape(host).await,
         "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,

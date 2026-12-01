@@ -39,6 +39,29 @@ async fn last_text(host: &FakeHost, room_id: &str) -> String {
     feed.last().unwrap().post.text.clone()
 }
 
+fn escape_bindings(host: &FakeHost) -> Value {
+    let calls = host.shell_calls.lock().unwrap().clone();
+    let mut last = Value::Null;
+    for (method, req) in calls {
+        if method == "register_keybindings" {
+            last = req["bindings"].clone();
+        }
+    }
+    last
+}
+
+async fn quoting_room(state: &RoomsState, host: &FakeHost) -> String {
+    let created = setup_room(state, host).await;
+    let room_id = created.room.id.clone();
+    host.set_selection(Some(room_id.as_str()), None);
+    owner_says(state, host, &room_id, json!({"text": "worth sharing"})).await;
+    let event_id = event_id_of(host, &room_id, "worth sharing").await;
+    let payload = json!({ "event_id": event_id });
+    let chosen = act(state, host, "rooms.forward_post", payload).await;
+    assert!(chosen.ok, "{:?}", chosen.message);
+    room_id
+}
+
 #[test]
 fn the_quote_names_its_author_and_time_and_quotes_each_line() {
     let quote = build("lead", JAN_2_15_04, "first line \n\nlast", "");
@@ -184,13 +207,7 @@ async fn forward_sits_beside_copy_and_quotes_the_post_in_the_composer() {
     let quoting = main_view(&state, &host).await;
     assert!(quoting.contains("Forwarding a post from"));
     assert!(quoting.contains("Remove forwarded post"));
-    let calls = host.shell_calls.lock().unwrap().clone();
-    assert!(
-        calls
-            .iter()
-            .any(|(method, req)| method == "register_keybindings"
-                && req["bindings"][0]["action_id"] == "rooms.remove_forward")
-    );
+    assert_eq!(escape_bindings(&host)[0]["action_id"], "rooms.escape");
 }
 
 #[tokio::test]
@@ -250,11 +267,42 @@ async fn removing_the_quote_clears_it_and_releases_escape() {
             .await
             .contains("Forwarding a post from")
     );
-    let calls = host.shell_calls.lock().unwrap().clone();
-    let last = calls
-        .iter()
-        .rev()
-        .find(|(method, _)| method == "register_keybindings")
-        .unwrap();
-    assert_eq!(last.1["bindings"], json!([]));
+    assert_eq!(escape_bindings(&host), json!([]));
+}
+
+#[tokio::test]
+async fn escape_is_bound_only_while_the_room_on_screen_has_a_quote() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let room_id = quoting_room(&state, &host).await;
+    main_view(&state, &host).await;
+    assert_eq!(escape_bindings(&host)[0]["chord"], "escape");
+    let other: CreateRoomRes = decode(
+        owner_call(&state, &host, "create_room", json!({"name": "other"}))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+
+    host.set_selection(Some(other.room.id.as_str()), None);
+    main_view(&state, &host).await;
+    assert_eq!(escape_bindings(&host), json!([]));
+
+    host.set_selection(Some(room_id.as_str()), None);
+    main_view(&state, &host).await;
+    assert_eq!(escape_bindings(&host)[0]["action_id"], "rooms.escape");
+}
+
+#[tokio::test]
+async fn escape_removes_the_quote_of_the_room_on_screen() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    quoting_room(&state, &host).await;
+
+    let escaped = act(&state, &host, "rooms.escape", Value::Null).await;
+
+    assert!(escaped.ok, "{:?}", escaped.message);
+    let view = main_view(&state, &host).await;
+    assert!(!view.contains("Forwarding a post from"));
+    assert_eq!(escape_bindings(&host), json!([]));
 }

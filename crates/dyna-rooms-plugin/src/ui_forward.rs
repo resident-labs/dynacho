@@ -1,17 +1,13 @@
 use std::collections::BTreeMap;
 
-use nacho_contracts::services;
-use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, KeybindingScope, NodeStyle, RegisterKeybindingsReq, TextSize,
-    UiKeybinding, UiNode, UiTone,
-};
+use nacho_contracts::ui::{Align, Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::forward;
-use crate::host::{Host, HostError, call_void, decode};
-use crate::manifest::{ID, SERVICE};
+use crate::host::{Host, HostError, decode};
+use crate::manifest::SERVICE;
 use crate::ops;
 use crate::store::{self, NS_META};
 use crate::ui;
@@ -49,6 +45,13 @@ async fn active_room<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
         .ok_or_else(|| HostError::new("no_room", "no room is selected"))
 }
 
+pub(crate) async fn on_screen<H: Host + ?Sized>(host: &H) -> bool {
+    match active_room(host).await {
+        Ok(room_id) => load(host, &room_id).await.is_some(),
+        Err(_) => false,
+    }
+}
+
 pub(crate) async fn choose<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
     let ForwardPayload { event_id } = decode(payload)?;
     let room_id = active_room(host).await?;
@@ -76,31 +79,8 @@ pub(crate) async fn clear<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<(
 
 async fn save<H: Host + ?Sized>(host: &H, all: &BTreeMap<String, Quote>) -> Result<(), HostError> {
     store::put_kv(host, NS_META, QUOTES_KEY, all).await?;
-    bind_escape(host, !all.is_empty()).await;
     ui::emit_ui_updated(host, "forward").await;
     Ok(())
-}
-
-async fn bind_escape<H: Host + ?Sized>(host: &H, quoting: bool) {
-    let bindings = if quoting {
-        vec![UiKeybinding {
-            id: "dyna.rooms.forward.escape".to_owned(),
-            plugin_id: ID.to_owned(),
-            chord: "escape".to_owned(),
-            scope: KeybindingScope::Global,
-            service: SERVICE.to_owned(),
-            action_id: "rooms.remove_forward".to_owned(),
-            payload: Value::Null,
-            priority: 1,
-        }]
-    } else {
-        Vec::new()
-    };
-    let req = RegisterKeybindingsReq {
-        plugin_id: ID.to_owned(),
-        bindings,
-    };
-    let _ = call_void(host, services::UI, "register_keybindings", &req).await;
 }
 
 pub(crate) fn label(quote: &Quote) -> UiNode {

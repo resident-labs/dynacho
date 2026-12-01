@@ -22,6 +22,7 @@ mod stopped;
 mod store;
 mod tools;
 mod ui;
+mod ui_escape;
 mod ui_feed;
 mod ui_forward;
 mod ui_identity;
