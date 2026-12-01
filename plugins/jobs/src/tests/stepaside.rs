@@ -52,18 +52,14 @@ async fn the_wait_runs_in_two_second_slices_that_carry_the_session_id() {
 
 #[tokio::test]
 async fn a_message_from_the_owner_a_parent_or_an_ancestor_moves_the_job_at_once() {
-    let cases = [
-        ("owner", "owner", "The owner"),
-        ("parent", "lead", "Your parent lead"),
-        ("above", "root", "root, above you,"),
-    ];
-    for (kind, name, who) in cases {
+    let cases = ["The owner", "Your parent lead", "root, above you,"];
+    for who in cases {
         let (state, host) = rig();
-        host.set_interrupt(kind, name);
+        host.set_interrupt(who);
         let res = tool((&state, &host), "s1", "run_command", args()).await;
         let id = host.started()[0].clone();
-        assert!(res.ok, "{kind}");
-        assert_eq!(res.output, text(who, &id), "{kind}");
+        assert!(res.ok, "{who}");
+        assert_eq!(res.output, text(who, &id), "{who}");
         assert_eq!(host.row(&id)["background"], true);
         assert_eq!(host.row(&id)["state"], "running");
         let timers = host.timers();
@@ -92,7 +88,7 @@ async fn a_background_job_is_not_touched_by_a_later_stop_or_message() {
     let (state, host) = rig();
     tool((&state, &host), "s1", "run_command", args()).await;
     let first = host.started()[0].clone();
-    host.set_interrupt("owner", "owner");
+    host.set_interrupt("The owner");
     host.cancel_slices(1);
     let second = tool((&state, &host), "s1", "run_command", args()).await;
     assert!(second.output.contains("sent you a message"));

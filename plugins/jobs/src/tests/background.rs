@@ -33,8 +33,12 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     poll(&host, &id).await;
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0]["room_id"], "room1");
-    assert_eq!(notices[0]["target_session_id"], "s1");
+    assert_eq!(notices[0]["session_id"], "s1");
+    assert_eq!(notices[0]["kind"], "job");
+    assert_eq!(notices[0]["wake"], true);
+    assert_eq!(notices[0]["immediate"], true);
+    assert_eq!(notices[0]["dedupe_key"], id);
+    assert!(notices[0].get("room_id").is_none());
     assert_eq!(notices[0]["woken_at_post"], true);
     let text = notices[0]["text"].as_str().unwrap();
     assert!(

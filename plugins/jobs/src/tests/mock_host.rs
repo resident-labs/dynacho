@@ -3,6 +3,10 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use dyna_session_contracts::{
+    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
@@ -10,7 +14,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::manifest::{
-    COMPUTE_HOSTS_SERVICE, LINK_CLIENT_SERVICE, LINK_SERVICE, OPS_SERVICE, ROOMS_SERVICE, SERVICE,
+    COMPUTE_HOSTS_SERVICE, LINK_CLIENT_SERVICE, LINK_SERVICE, OPS_SERVICE, SERVICE,
 };
 use crate::state::JobsState;
 
@@ -27,7 +31,7 @@ struct MockState {
     removed: Vec<String>,
     sessions: Vec<Option<String>>,
     cancel_slices: usize,
-    interrupt: Option<(String, String)>,
+    interrupt: Option<String>,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
     next_pid: i64,
@@ -188,8 +192,8 @@ impl MockHost {
         self.state.lock().unwrap().cancel_slices = count;
     }
 
-    pub(crate) fn set_interrupt(&self, kind: &str, name: &str) {
-        self.state.lock().unwrap().interrupt = Some((kind.to_owned(), name.to_owned()));
+    pub(crate) fn set_interrupt(&self, reason: &str) {
+        self.state.lock().unwrap().interrupt = Some(reason.to_owned());
     }
 
     pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
@@ -401,7 +405,11 @@ impl MockHost {
         let mut recorded = input;
         recorded["woken_at_post"] = json!(woken_at_post);
         s.notices.push(recorded);
-        Ok(json!({}))
+        Ok(serde_json::to_value(DeliverRes {
+            delivered: true,
+            woke: true,
+        })
+        .unwrap())
     }
 
     fn compute_exec(&self, input: &Value) -> Result<Value, HostError> {
@@ -438,21 +446,28 @@ impl MockHost {
                     .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
                 Ok(json!({ "session_id": input["session_id"], "project": project }))
             }
-            (ROOMS_SERVICE, "interrupt_pending") => {
+            (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => {
                 s.interrupt_calls.push(input);
-                let from = s
-                    .interrupt
-                    .as_ref()
-                    .map(|(kind, name)| json!({ "kind": kind, "name": name }));
-                Ok(json!({ "from": from }))
+                let reason = s.interrupt.clone();
+                Ok(serde_json::to_value(InterruptPendingRes {
+                    pending: reason.is_some(),
+                    reason,
+                })
+                .unwrap())
             }
-            (ROOMS_SERVICE, "get_session_room") => {
-                let room = if input["session_id"] == "ghost" {
-                    Value::Null
-                } else {
-                    json!("room1")
-                };
-                Ok(json!({ "room_id": room }))
+            (SESSION_TREE, METHOD_GET_NODE) => {
+                let session_id = input["session_id"].as_str().unwrap_or("").to_owned();
+                if session_id == "ghost" {
+                    return Err(HostError::new("session_not_found", "session not found"));
+                }
+                Ok(serde_json::to_value(SessionTreeNode {
+                    session_id,
+                    scope_id: "room1".to_owned(),
+                    parent_id: None,
+                    ancestors: Vec::new(),
+                    children: Vec::new(),
+                })
+                .unwrap())
             }
             (COMPUTE_HOSTS_SERVICE, "list") => {
                 let hosts: Vec<Value> = s.hosts.iter().map(|id| json!({ "id": id })).collect();
@@ -516,7 +531,7 @@ impl Host for MockHost {
             (services::STORAGE, _) => Ok(self.storage(method, &input)),
             (services::SHELL_LOCAL, _) => self.shell(&input),
             (COMPUTE_HOSTS_SERVICE, "exec") => self.compute_exec(&input),
-            (ROOMS_SERVICE, "post_notice") => self.notice(input),
+            (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
             _ => self.other(service, method, input),
         };
         Box::pin(async move { res })

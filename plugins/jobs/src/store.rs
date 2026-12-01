@@ -32,7 +32,6 @@ impl JobState {
 pub(crate) struct Job {
     pub id: String,
     pub session_id: String,
-    pub room_id: String,
     pub command: String,
     pub description: String,
     pub started_ms: i64,

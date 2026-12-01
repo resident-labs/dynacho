@@ -46,7 +46,7 @@ pub(crate) async fn register_allowlist<H: Host + ?Sized>(host: &H) {
     let rooms_req = json!({
         "plugin_id": ID,
         "service": ROOMS_SERVICE,
-        "methods": ["link_tool", "link_tool_defs", "link_interrupt", "link_wake"]
+        "methods": ["link_tool", "link_tool_defs"]
     });
     let _ = host.call(SERVICE, "allow", rooms_req).await;
     let inbox_req = json!({

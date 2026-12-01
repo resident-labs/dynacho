@@ -1,3 +1,4 @@
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use crate::manifest::{
     COMPUTE_HOSTS_SERVICE, HOST_DEFAULT_TIMEOUT_MS, ID, LINK_SERVICE, OPS_SERVICE, SERVICE,
     TIMEOUT_CAP_MS,
 };
-use crate::run::{RunArgs, check_capacity, result, session_room, wait_foreground};
+use crate::run::{RunArgs, check_capacity, result, wait_foreground};
 use crate::shell::{self, RemoteStart};
 use crate::state::JobsState;
 use crate::store::{Job, JobState, insert_job};
@@ -48,7 +49,6 @@ struct OpSubmitOut {
 #[derive(Deserialize)]
 struct HostExecArgs {
     session_id: String,
-    room_id: String,
     host: String,
     command: String,
     #[serde(default)]
@@ -125,7 +125,6 @@ fn build_op_req(session_id: &str, room_id: &str, host_id: &str, args: RunArgs) -
         },
         "args": {
             "session_id": session_id,
-            "room_id": room_id,
             "host": host_id,
             "command": args.command,
             "description": description,
@@ -141,8 +140,16 @@ pub(crate) async fn submit_host_command(
     args: RunArgs,
 ) -> Result<InvokeToolRes, HostError> {
     ensure_host_exists(host, &host_id).await?;
-    let room_id = session_room(host, session_id).await?;
-    let req = build_op_req(session_id, &room_id, &host_id, args);
+    let node: SessionTreeNode = call_json(
+        host,
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: session_id.to_owned(),
+        },
+    )
+    .await?;
+    let req = build_op_req(session_id, &node.scope_id, &host_id, args);
     let submitted: OpSubmitOut = call_json(host, OPS_SERVICE, "op_submit", &req).await?;
     let op = submitted.operation;
     match op.state.as_str() {
@@ -209,7 +216,6 @@ pub(crate) async fn execute_approved(
     let job = Job {
         id,
         session_id: args.session_id,
-        room_id: args.room_id,
         command: args.command,
         description: args.description,
         started_ms: host.now_ms(),

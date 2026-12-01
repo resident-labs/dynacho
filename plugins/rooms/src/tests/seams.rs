@@ -211,3 +211,26 @@ async fn rooms_session_inbox_forwards_immediate_flag() {
     assert!(batched.deliveries.iter().all(|d| !d.immediate));
     assert!(urgent.deliveries.iter().any(|d| d.immediate));
 }
+
+#[tokio::test]
+async fn customize_box_ships_link_client_then_jobs_plugin() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let worker = start_child(&state, &host, room_id, "worker", &lead.session.id).await;
+    let out = owner_call(
+        &state,
+        &host,
+        "customize_box",
+        json!({ "session_id": &worker.session.id }),
+    )
+    .await
+    .unwrap();
+    let plugins = out["plugins"].as_array().unwrap();
+    assert_eq!(plugins.len(), 2);
+    assert_eq!(plugins[0]["host_path"], "dyna_link_client.wasm");
+    assert_eq!(plugins[0]["configure_service"], "service.dyna_link_client");
+    assert_eq!(plugins[1], json!({ "host_path": "dyna_jobs_plugin.wasm" }));
+}
