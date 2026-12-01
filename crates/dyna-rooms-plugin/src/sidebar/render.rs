@@ -1,13 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use dyna_room::types::SessionState;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
-    TextSize, UiNode, UiTone, WindowRegion,
+    Align, Axis, BorderSide, DropdownItem, Justify, MenuDivider, NodeStyle, OverflowMode, TextSize,
+    UiNode, UiTone, WindowRegion,
 };
 use serde_json::json;
 
-use super::nodes::{self, Action};
+use super::nodes;
 use crate::manifest::{ID, SERVICE};
 use crate::models::SessionRecord;
 use crate::ops::{RoomSummary, SessionSummary};
@@ -164,11 +163,8 @@ fn empty_threads() -> Vec<UiNode> {
 fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
-    let group_id = format!("dyna.rooms.session-row.{}", session.id);
-    let children = vec![
-        thread_card_top(meta, session, &group_id, selected),
-        thread_card_bottom(meta, session),
-    ];
+    let mut children = vec![thread_card_top(meta, session, selected)];
+    children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
@@ -178,7 +174,6 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
             gap: Some(5),
             radius: Some(9),
             flex_grow: Some(1),
-            hover_group: Some(group_id),
             ..NodeStyle::default()
         },
         active: selected,
@@ -212,28 +207,27 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(
-    meta: &ThreadMeta<'_>,
-    session: &SessionRecord,
-    group_id: &str,
-    selected: bool,
-) -> UiNode {
+fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionRecord, selected: bool) -> UiNode {
     let running = meta.running_ids.contains(&session.id);
-    let title = nodes::label(
-        truncate_label(&session.name, 32),
-        TextSize::Sm,
-        UiTone::Default,
-        selected,
+    let title = nodes::boxed(
+        NodeStyle {
+            height: Some(18),
+            flex_grow: Some(1),
+            overflow: Some(OverflowMode::Hidden),
+            ..NodeStyle::default()
+        },
+        vec![nodes::label(
+            session.name.clone(),
+            TextSize::Sm,
+            UiTone::Default,
+            selected,
+        )],
     );
     let mut right_items = Vec::new();
     if running {
-        right_items.push(UiNode::Spinner {
-            label: None,
-            size: Some(12),
-        });
+        right_items.push(crate::ui::busy_marker(None));
         right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
     }
-    right_items.push(copy_trigger(session, group_id));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -247,67 +241,32 @@ fn thread_card_top(
     )
 }
 
-fn copy_trigger(session: &SessionRecord, group_id: &str) -> UiNode {
-    let button = Action::new(
-        &format!("thread-copy-{}", session.id),
-        "client.clipboard",
-        "copy",
-    )
-    .icon("copy")
-    .tooltip("Copy session id")
-    .variant(ButtonVariant::CompactIcon)
-    .payload(json!({ "text": &session.id }))
-    .build();
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            reveal_on_hover_group: Some(group_id.to_owned()),
-            ..NodeStyle::default()
-        },
-        vec![button],
-    )
-}
-
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> UiNode {
-    let state = if meta.running_ids.contains(&session.id) {
-        "busy"
-    } else if session.state == SessionState::Closing {
-        "closing"
-    } else {
-        "idle"
-    };
-    let mut right_items = Vec::new();
+fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {
     let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
-    if child_count > 0 {
-        right_items.push(nodes::icon("bot", 12, UiTone::Warning));
-        right_items.push(nodes::label(
-            format!("+{child_count}"),
-            TextSize::Xs,
-            UiTone::Warning,
-            true,
-        ));
+    if child_count == 0 {
+        return None;
     }
-    nodes::boxed(
+    let noun = if child_count == 1 {
+        "child session"
+    } else {
+        "child sessions"
+    };
+    Some(nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
-            height: Some(18),
+            height: Some(16),
             align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(6),
+            gap: Some(5),
             ..NodeStyle::default()
         },
         vec![
-            nodes::label(state, TextSize::Xs, UiTone::Muted, false),
-            nodes::row(5, right_items),
+            nodes::icon("bot", 12, UiTone::Muted),
+            nodes::label(
+                format!("{child_count} {noun} working"),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
         ],
-    )
-}
-
-fn truncate_label(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{prefix}…")
+    ))
 }

@@ -73,23 +73,19 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
     } else {
         ButtonVariant::Icon
     };
-    let mut children = vec![
-        window_bar(studio.sidebar_open),
-        button(
-            "dyna.ui.rail.home".to_owned(),
-            "Home",
-            Face::Icon("house"),
-            home_variant,
-            own_target("ui.select_home", Value::Null),
-        ),
-    ];
-    children.extend(rooms.iter().map(|room| {
+    let mut body = vec![button(
+        "dyna.ui.rail.home".to_owned(),
+        "Home",
+        Face::Icon("house"),
+        home_variant,
+        own_target("ui.select_home", Value::Null),
+    )];
+    body.extend(rooms.iter().map(|room| {
         let active = (studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION)
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
-    children.push(UiNode::Spacer);
-    children.push(button(
+    let settings = button(
         "dyna.ui.rail.settings".to_owned(),
         "Settings",
         Face::Icon("settings"),
@@ -100,7 +96,13 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
             action_id: "set_view".to_owned(),
             payload: json!({ "view": VIEW_SETTINGS }),
         },
-    ));
+    );
+    let children = vec![
+        window_bar(studio.sidebar_open),
+        rail_section(10, 6, None, body),
+        UiNode::Spacer,
+        rail_section(8, 0, Some(BorderSide::Top), vec![settings]),
+    ];
     panel(children)
 }
 
@@ -125,10 +127,10 @@ fn window_bar(sidebar_open: bool) -> UiNode {
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
-            width: Some(RAIL_WIDTH),
             height: Some(46),
             align: Some(Align::Center),
             justify: Some(Justify::Center),
+            border: Some(BorderSide::Bottom),
             window_region: WindowRegion::Drag,
             ..NodeStyle::default()
         },
@@ -140,13 +142,30 @@ fn panel(children: Vec<UiNode>) -> UiNode {
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(8),
             width: Some(RAIL_WIDTH),
-            padding_y: Some(10),
             full_height: true,
-            align: Some(Align::Center),
+            align: Some(Align::Stretch),
             bg: Some(SurfaceBg::Panel),
             border: Some(BorderSide::Right),
+            ..NodeStyle::default()
+        },
+        children,
+    }
+}
+
+fn rail_section(
+    padding_y: u16,
+    gap: u16,
+    border: Option<BorderSide>,
+    children: Vec<UiNode>,
+) -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            padding_y: Some(padding_y),
+            gap: Some(gap),
+            align: Some(Align::Center),
+            border,
             ..NodeStyle::default()
         },
         children,

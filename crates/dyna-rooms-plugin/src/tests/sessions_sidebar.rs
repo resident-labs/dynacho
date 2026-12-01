@@ -83,10 +83,9 @@ async fn the_sidebar_has_a_top_bar_the_input_and_a_card_per_open_session() {
     assert_eq!(rendered.matches("ui.select_session").count(), 2);
     let root_name = format!("\"value\":\"{}\"", created.root_session.name);
     assert_eq!(rendered.matches(&root_name).count(), 1);
-    assert!(rendered.contains("\"value\":\"idle\""));
     assert!(rendered.contains("\"Copy session ID\""));
     assert!(rendered.contains("client.clipboard"));
-    assert!(!rendered.contains("\"+1\""));
+    assert!(!rendered.contains("child session"));
     assert!(!rendered.contains("Working"));
 }
 
@@ -126,17 +125,16 @@ async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
     let top = serde_json::to_string(&root[0]).unwrap();
     assert!(top.contains(&created.root_session.name));
     assert!(!top.contains("Working"));
-    assert!(!top.contains("spinner"));
+    assert!(!top.contains("circle"));
     let line = serde_json::to_string(&root[1]).unwrap();
-    assert!(line.contains("\"idle\""));
-    assert!(line.contains("\"+1\""));
+    assert!(!line.contains("idle"));
+    assert!(line.contains("\"1 child session working\""));
     let top = serde_json::to_string(&child[0]).unwrap();
     assert!(top.contains("lead"));
     assert!(top.contains("Working"));
-    assert!(top.contains("spinner"));
-    let line = serde_json::to_string(&child[1]).unwrap();
-    assert!(line.contains("\"busy\""));
-    assert!(!line.contains("\"+1\""));
+    assert!(top.contains("circle"));
+    assert!(!top.contains("spinner"));
+    assert_eq!(child.len(), 1);
 }
 
 #[tokio::test]
