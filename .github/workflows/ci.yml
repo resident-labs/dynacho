@@ -57,11 +57,11 @@ jobs:
         run: scripts/build-wasm-plugins.sh wasm
       - name: Boot the host with the built UI plugin
         env:
-          DYNA_UI_WASM: ${{ github.workspace }}/wasm/dyna_ui_plugin.wasm
+          DYNA_UI_WASM: ${{ github.workspace }}/wasm/dyna_ui.wasm
         run: cargo test -p dynacho-host --lib -- --ignored the_wasm_ui_in_the_plugins_dir_is_active_after_boot
       - name: Boot the host with the built rooms screens plugin
         env:
-          DYNA_ROOMS_UI_WASM: ${{ github.workspace }}/wasm/dyna_rooms_ui_plugin.wasm
+          DYNA_ROOMS_UI_WASM: ${{ github.workspace }}/wasm/dyna_rooms_ui.wasm
         run: cargo test -p dynacho-host --lib -- --ignored the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot
       - uses: actions/upload-artifact@v4
         with:

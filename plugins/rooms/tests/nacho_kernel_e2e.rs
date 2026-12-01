@@ -5,23 +5,23 @@ mod support;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use dyna_checkins_plugin::{
+use dyna_checkins::{
     CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
     TOPIC_TICK as TOPIC_CHECKINS_TICK,
 };
-use dyna_goals_plugin::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
+use dyna_goals::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
 use dyna_link_client::{ClientConfig, DynaLinkClientPlugin};
-use dyna_link_plugin::DynaLinkNativePlugin;
-use dyna_ops_plugin::{
+use dyna_link::DynaLinkNativePlugin;
+use dyna_ops::{
     DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
     QuestionAnswerRes, QuestionListRes, SERVICE as SERVICE_OPS,
 };
-use dyna_responsibilities_plugin::{
+use dyna_responsibilities::{
     DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
     TransferHookPayload,
 };
-use dyna_rooms_plugin::{DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
-use dyna_subscriptions_plugin::{
+use dyna_rooms::{DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
+use dyna_subscriptions::{
     AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
     SERVICE as SERVICE_SUBS, TickRes,
 };

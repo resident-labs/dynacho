@@ -8,16 +8,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{FakeHost, FakeRelay, FakeTunnelRunner, TEST_MACHINE_ID, TEST_ORIGIN};
-use dyna_connect_plugin::crypto::{hello_message, public_key_b64url, sign_ed25519_b64url};
-use dyna_connect_plugin::direct_endpoints::{CloudMetadataProbe, InterfaceProvider, NetInterface};
-use dyna_connect_plugin::discovery::{DiscoveryDeps, RouteDiscovery, RouteDiscoveryConfig};
-use dyna_connect_plugin::files::ConnectFiles;
-use dyna_connect_plugin::tailscale::{
+use dyna_connect::crypto::{hello_message, public_key_b64url, sign_ed25519_b64url};
+use dyna_connect::direct_endpoints::{CloudMetadataProbe, InterfaceProvider, NetInterface};
+use dyna_connect::discovery::{DiscoveryDeps, RouteDiscovery, RouteDiscoveryConfig};
+use dyna_connect::files::ConnectFiles;
+use dyna_connect::tailscale::{
     CmdOutput, EnsureServeOutcome, HelloProber, MachineIdentity, TailscaleRunner,
     disable_tailscale_serve, ensure_tailscale_serve, parse_tailscale_serve_routes_to,
     parse_tailscale_status, probe_tailscale_origins, read_tailscale_serve_root_holder,
 };
-use dyna_connect_plugin::{
+use dyna_connect::{
     ConnectConfig, ConnectSettings, DynaConnectNativePlugin, HelloRes, Host, HostFuture,
     LinkRecord, Owner, ReportedEndpoint, TOPIC_ROUTES_UPDATED, TunnelContext, TunnelSupervisor,
     store,

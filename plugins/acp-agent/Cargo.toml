@@ -1,5 +1,5 @@
 [package]
-name = "dyna-agent-cli-plugin"
+name = "dyna-acp-agent"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

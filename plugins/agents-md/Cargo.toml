@@ -1,5 +1,5 @@
 [package]
-name = "dyna-agents-md-plugin"
+name = "dyna-agents-md"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

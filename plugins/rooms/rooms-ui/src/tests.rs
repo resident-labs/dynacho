@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use dyna_room::api::{PostRes, SessionRecord, StartSessionRes};
 use dyna_room::types::{Principal, Surface};
-use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use dyna_rooms::DynaRoomsNativePlugin;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::tools::InvokeToolRes;

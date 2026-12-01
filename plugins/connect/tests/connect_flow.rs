@@ -13,14 +13,14 @@ use common::{
     FakeHost, FakeRelay, FakeTunnelRunner, GrantMode, MintClaimArgs, TEST_MACHINE_ID, TEST_ORIGIN,
     TEST_TS_ORIGIN, TestBrowserKey, make_mint_claims, make_revoke_claims,
 };
-use dyna_connect_plugin::crypto::{
+use dyna_connect::crypto::{
     b64url_decode, device_verification_code, hello_message, mint_message,
 };
-use dyna_connect_plugin::files::ConnectFiles;
-use dyna_connect_plugin::operations::{LinkOperations, PollOutcome, poll_once};
-use dyna_connect_plugin::relay::RelayClient;
-use dyna_connect_plugin::sessions::SessionManager;
-use dyna_connect_plugin::{
+use dyna_connect::files::ConnectFiles;
+use dyna_connect::operations::{LinkOperations, PollOutcome, poll_once};
+use dyna_connect::relay::RelayClient;
+use dyna_connect::sessions::SessionManager;
+use dyna_connect::{
     ApproveDeviceReq, AuthCredentials, AuthOutcome, ConnectSession, ExchangeOutcome, ExchangeReq,
     ExchangeRes, HandoffReq, ReportedEndpoint, RevokeDeviceReq, SetSettingsReq, StartLinkReq,
     TunnelContext, TunnelSupervisor,
@@ -52,8 +52,8 @@ impl TestHarness {
         }]));
         let tunnel = Arc::new(TunnelSupervisor::start(TunnelContext {
             files: Arc::clone(&files),
-            host: Arc::clone(&host) as Arc<dyn dyna_connect_plugin::Host>,
-            runner: Arc::clone(&runner) as Arc<dyn dyna_connect_plugin::TunnelRunner>,
+            host: Arc::clone(&host) as Arc<dyn dyna_connect::Host>,
+            runner: Arc::clone(&runner) as Arc<dyn dyna_connect::TunnelRunner>,
             app_port: 7430,
             enabled: true,
             routes: Arc::clone(&routes),
@@ -87,7 +87,7 @@ impl TestHarness {
     async fn link_now(&self) {
         self.ops
             .start_link(
-                Arc::clone(&self.host) as Arc<dyn dyna_connect_plugin::Host>,
+                Arc::clone(&self.host) as Arc<dyn dyna_connect::Host>,
                 StartLinkReq {
                     relay: Some(self.relay.base_url.clone()),
                     name: Some("hermeslab-demo".to_owned()),
@@ -202,7 +202,7 @@ async fn full_link_poll_tunnel_jwks_status_unlink_flow() {
     let started = h
         .ops
         .start_link(
-            Arc::clone(&h.host) as Arc<dyn dyna_connect_plugin::Host>,
+            Arc::clone(&h.host) as Arc<dyn dyna_connect::Host>,
             StartLinkReq {
                 relay: Some(h.relay.base_url.clone()),
                 name: Some("hermeslab-demo".to_owned()),
@@ -375,7 +375,7 @@ async fn push_revoke_and_epoch_bump() {
         .unwrap();
     assert!(res.ok);
     assert_eq!(h.auth_cookie(TEST_ORIGIN, &issued.access_token).await, AuthOutcome::Ended);
-    let link = dyna_connect_plugin::store::get_link(h.host.as_ref()).await.unwrap().unwrap();
+    let link = dyna_connect::store::get_link(h.host.as_ref()).await.unwrap().unwrap();
     assert_eq!(link.epoch, 2);
 }
 

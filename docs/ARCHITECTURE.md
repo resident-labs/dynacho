@@ -21,7 +21,7 @@ dynacho/
 │   ├── dyna-room/
 │   └── dyna-ui-nodes/
 └── plugins/                    # One directory per plugin, matching dyna.<name> IDs
-    ├── agent-cli/
+    ├── acp-agent/
     ├── agents-md/
     ├── checkins/
     ├── ci/
@@ -67,7 +67,7 @@ dynacho/
 
 ## Host Boot & Plugin Loading
 
-`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins and 21 `dyna.*` plugins natively in topological order (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`), unmounting in reverse order on `SIGTERM`/`SIGINT`. (`agent-cli` and `connect` are compiled in the workspace and mounted once their adapters/wiring land.)
+`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins and 21 `dyna.*` plugins natively in topological order (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`), unmounting in reverse order on `SIGTERM`/`SIGINT`. (`acp-agent` and `connect` are compiled in the workspace and mounted once their adapters/wiring land.)
 
 `dyna.ui` and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 
@@ -86,7 +86,7 @@ dynacho-host serve \
 `dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
 
 ### Box Plugin Shipping
-Each session box runs stock `nacho-host-local`. On wake, `dyna.runtime-podman` disables `orchestration`, `swarm`, and `plugin-devtools` in the box and ships `dyna_link_client.wasm` and `dyna_jobs_plugin.wasm` from beside the native `dynacho-host` binary into `/box/state/plugins/` whenever the box is fresh or the file's SHA-256 changed.
+Each session box runs stock `nacho-host-local`. On wake, `dyna.runtime-podman` disables `orchestration`, `swarm`, and `plugin-devtools` in the box and ships `dyna_link_client.wasm` and `dyna_jobs.wasm` from beside the native `dynacho-host` binary into `/box/state/plugins/` whenever the box is fresh or the file's SHA-256 changed.
 
 ### Guardrails
 `crates/dynacho-host/tests/guardrails.rs` enforces Nacho's hygiene rules across both `crates/` and `plugins/` on every `cargo test --workspace`:

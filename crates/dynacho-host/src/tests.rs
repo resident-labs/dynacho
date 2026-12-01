@@ -25,7 +25,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.profiles",
     "dyna.sharedfs",
     "dyna.runtime-podman",
-    "dyna.agent-cli",
+    "dyna.acp-agent",
     "dyna.images",
     "dyna.ci",
     "dyna.connect",
@@ -514,7 +514,7 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     let wasm = std::env::var("DYNA_UI_WASM").expect("DYNA_UI_WASM");
     let dir = std::env::temp_dir().join(format!("dynacho-wasm-plugins-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&wasm, dir.join("dyna_ui_plugin.wasm")).unwrap();
+    std::fs::copy(&wasm, dir.join("dyna_ui.wasm")).unwrap();
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
@@ -539,7 +539,7 @@ async fn the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot() {
     let wasm = std::env::var("DYNA_ROOMS_UI_WASM").expect("DYNA_ROOMS_UI_WASM");
     let dir = std::env::temp_dir().join(format!("dynacho-rooms-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::copy(&wasm, dir.join("dyna_rooms_ui_plugin.wasm")).unwrap();
+    std::fs::copy(&wasm, dir.join("dyna_rooms_ui.wasm")).unwrap();
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)

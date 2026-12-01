@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_checkins_plugin::{
+use dyna_checkins::{
     CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
 };
-use dyna_responsibilities_plugin::{DynaResponsibilitiesNativePlugin, SERVICE as SERVICE_RESP};
+use dyna_responsibilities::{DynaResponsibilitiesNativePlugin, SERVICE as SERVICE_RESP};
 use dyna_session_inbox::SessionInboxNativePlugin;
 use dyna_session_tree::SessionTreeNativePlugin;
 use nacho_contracts::agent::RunTurnReq;

@@ -22,11 +22,11 @@ use tokio::net::TcpListener;
 use tokio::sync::{Notify, watch};
 use tokio::task::JoinHandle;
 
-use dyna_connect_plugin::crypto::{
+use dyna_connect::crypto::{
     KeySet, OkpJwk, RelayClaims, b64url_decode, b64url_encode, fingerprint, public_key_b64url,
     sha256_b64url, sign_ed25519_b64url,
 };
-use dyna_connect_plugin::{Host, HostError, HostFuture, MachineInfo, Owner, TunnelRunner};
+use dyna_connect::{Host, HostError, HostFuture, MachineInfo, Owner, TunnelRunner};
 
 pub const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
 pub const TEST_TS_ORIGIN: &str = "https://box.tail.ts.net";

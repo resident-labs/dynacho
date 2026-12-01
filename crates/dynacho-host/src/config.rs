@@ -1,12 +1,12 @@
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
-use dyna_agents_md_plugin::AgentsMdConfig;
-use dyna_checkins_plugin::CheckinsConfig;
-use dyna_ci_plugin::CiPluginConfig;
-use dyna_connect_plugin::ConnectConfig;
-use dyna_context_plugin::ContextConfig;
-use dyna_link_plugin::LinkConfig;
+use dyna_agents_md::AgentsMdConfig;
+use dyna_checkins::CheckinsConfig;
+use dyna_ci::CiPluginConfig;
+use dyna_connect::ConnectConfig;
+use dyna_context::ContextConfig;
+use dyna_link::LinkConfig;
 use dyna_sharedfs::SharedFsConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

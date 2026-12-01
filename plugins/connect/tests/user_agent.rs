@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use dyna_connect_plugin::user_agent::device_name_from_user_agent;
+use dyna_connect::user_agent::device_name_from_user_agent;
 
 #[test]
 fn mobile_browsers_and_devices() {

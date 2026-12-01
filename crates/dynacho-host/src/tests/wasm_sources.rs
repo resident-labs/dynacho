@@ -109,7 +109,7 @@ async fn the_plugins_dir_file_stays_and_its_persisted_copy_goes_after_a_restart(
     let dir = data_dir("swap-with-file");
     let config = config_in(&dir);
     std::fs::create_dir_all(&config.plugins_dir).unwrap();
-    let installed = config.plugins_dir.join("dyna_ui_plugin.wasm");
+    let installed = config.plugins_dir.join("dyna_ui.wasm");
     std::fs::copy(&wasm, &installed).unwrap();
     {
         let host = DynachoHost::boot(&config).await.unwrap();

@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use dyna_session_inbox::SessionInboxNativePlugin;
 use dyna_session_tree::SessionTreeNativePlugin;
-use dyna_subscriptions_plugin::{DynaSubscriptionsNativePlugin, SERVICE as SERVICE_SUBS};
+use dyna_subscriptions::{DynaSubscriptionsNativePlugin, SERVICE as SERVICE_SUBS};
 use nacho_contracts::agent::RunTurnReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::{

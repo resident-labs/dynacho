@@ -232,5 +232,5 @@ async fn customize_box_ships_link_client_then_jobs_plugin() {
     assert_eq!(plugins.len(), 2);
     assert_eq!(plugins[0]["host_path"], "dyna_link_client.wasm");
     assert_eq!(plugins[0]["configure_service"], "service.dyna_link_client");
-    assert_eq!(plugins[1], json!({ "host_path": "dyna_jobs_plugin.wasm" }));
+    assert_eq!(plugins[1], json!({ "host_path": "dyna_jobs.wasm" }));
 }
