@@ -111,11 +111,7 @@ impl DynachoHost {
         }
         mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
         let model_pool = mount_stage_2_core(&kernel, plugins, &mut mounted_ids).await?;
-        if let Some(path) = legacy_pool_db.filter(|path| path.exists())
-            && let Err(err) = import_legacy_pool(&model_pool, path).await
-        {
-            eprintln!("warning: {err}; the file was left in place");
-        }
+        import_legacy_pool_file(&model_pool, legacy_pool_db).await;
         mount_stage_3_infra(&kernel, plugins, &mut mounted_ids).await?;
         mount_stage_4_coordination(&kernel, plugins, &mut mounted_ids).await?;
         mount_stage_5_prompt_hooks(&kernel, plugins, &mut mounted_ids).await?;
@@ -337,6 +333,14 @@ async fn mount_stage_5_prompt_hooks(
     )
     .await?;
     Ok(())
+}
+
+async fn import_legacy_pool_file(model_pool: &DynaModelPoolPlugin, legacy_pool_db: Option<&Path>) {
+    if let Some(path) = legacy_pool_db.filter(|path| path.exists())
+        && let Err(err) = import_legacy_pool(model_pool, path).await
+    {
+        eprintln!("warning: {err}; the file was left in place");
+    }
 }
 
 fn build_model_pool() -> Result<DynaModelPoolPlugin, BootError> {
