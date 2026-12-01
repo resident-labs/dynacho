@@ -5,9 +5,9 @@ use serde_json::Value;
 
 use super::editor::RATINGS;
 use super::{
-    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_NEW, ACTION_OPEN,
-    ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Editor, Field, Ui, UiState,
-    field_id, outcome,
+    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_MODEL, ACTION_NEW,
+    ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Editor, Field, Ui,
+    UiState, field_id, outcome,
 };
 use crate::edit::apply_edit;
 use crate::host::{Host, HostError};
@@ -23,6 +23,15 @@ struct Generation {
 struct PickProvider {
     generation: u64,
     provider: String,
+}
+
+#[derive(Deserialize)]
+struct PickModel {
+    generation: u64,
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    value: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -72,9 +81,13 @@ async fn apply<H: Host + ?Sized>(
         ACTION_PROVIDER => {
             let pick: PickProvider = parse(payload)?;
             edit_current(state, pick.generation, |editor| {
+                if editor.provider.as_deref() != Some(pick.provider.as_str()) {
+                    editor.model.clear();
+                }
                 editor.provider = Some(pick.provider);
             })
         }
+        ACTION_MODEL => pick_model(state, payload),
         ACTION_THINKING => {
             let pick: PickThinking = parse(payload)?;
             edit_current(state, pick.generation, |editor| {
@@ -134,6 +147,21 @@ async fn open<H: Host + ?Sized>(host: &H, state: &mut UiState, req: Open) -> Res
         }
         Err(error) => Err(error.message),
     }
+}
+
+fn pick_model(state: &mut UiState, payload: Value) -> Result<(), String> {
+    let pick: PickModel = parse(payload)?;
+    let picked = pick
+        .model
+        .or(pick.value)
+        .ok_or_else(|| "bad action payload: missing model or value".to_owned())?;
+    let model = picked.trim().to_owned();
+    edit_current(state, pick.generation, |editor| {
+        editor.model = model;
+        if matches!(editor.error, Some((Field::Model, _))) {
+            editor.error = None;
+        }
+    })
 }
 
 fn edit_current(
@@ -234,7 +262,7 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
         .provider
         .clone()
         .ok_or_else(|| (Field::Provider, "Choose a provider.".to_owned()))?;
-    let model = text(fields, "model", g);
+    let model = editor.model.trim().to_owned();
     if model.is_empty() {
         return Err((Field::Model, "Enter the model's ID.".to_owned()));
     }

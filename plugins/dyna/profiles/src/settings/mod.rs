@@ -5,7 +5,7 @@ mod view;
 
 use std::sync::Mutex;
 
-use dyna_accounts_contracts::AccountProvider;
+use dyna_accounts_contracts::{AccountProvider, ModelOption};
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 use serde_json::{Value, json};
@@ -29,6 +29,7 @@ pub(crate) const ACTION_NEW: &str = "profiles.new";
 pub(crate) const ACTION_OPEN: &str = "profiles.open";
 pub(crate) const ACTION_CLOSE: &str = "profiles.close";
 pub(crate) const ACTION_PROVIDER: &str = "profiles.pick_provider";
+pub(crate) const ACTION_MODEL: &str = "profiles.pick_model";
 pub(crate) const ACTION_THINKING: &str = "profiles.pick_thinking";
 pub(crate) const ACTION_SAVE: &str = "profiles.save";
 pub(crate) const ACTION_DELETE_ASK: &str = "profiles.delete_ask";
@@ -48,6 +49,7 @@ pub(crate) enum Field {
 pub(crate) struct Editor {
     pub existing: Option<String>,
     pub provider: Option<String>,
+    pub model: String,
     pub thinking: Option<ReasoningEffort>,
     pub generation: u64,
     pub error: Option<(Field, String)>,
@@ -74,9 +76,8 @@ impl UiState {
         let generation = self.fresh();
         self.editor = Some(Editor {
             existing: profile.map(|p| p.name.clone()),
-            provider: Some(
-                profile.map_or_else(|| "anthropic".to_owned(), |p| p.provider.clone()),
-            ),
+            provider: Some(profile.map_or_else(|| "anthropic".to_owned(), |p| p.provider.clone())),
+            model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
             generation,
             error: None,
@@ -106,29 +107,40 @@ pub(crate) fn field_id(kind: &str, generation: u64) -> String {
 pub(crate) struct Data {
     pub profiles: Result<Vec<Profile>, String>,
     pub account_providers: Vec<AccountProvider>,
+    pub models: Vec<ModelOption>,
 }
 
-pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
+pub(crate) async fn load<H: Host + ?Sized>(host: &H, provider: Option<&str>) -> Data {
     let profiles = store::list_profiles(host)
         .await
         .map_err(|error| error.message);
     let account_providers = route::list_account_providers(host)
         .await
         .unwrap_or_default();
+    let models = match provider {
+        Some(provider_id) => route::list_models(host, provider_id).await,
+        None => Vec::new(),
+    };
     Data {
         profiles,
         account_providers,
+        models,
     }
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H, ui: &Ui) -> UiSurface {
-    let data = load(host).await;
+    let state = ui.get();
+    let provider = state
+        .editor
+        .as_ref()
+        .and_then(|editor| editor.provider.as_deref());
+    let data = load(host, provider).await;
     UiSurface {
         id: PROVIDER_ID.to_owned(),
         plugin_id: ID.to_owned(),
         service: SERVICE.to_owned(),
         priority: 0,
-        root: view::section(&ui.get(), &data),
+        root: view::section(&state, &data),
     }
 }
 
