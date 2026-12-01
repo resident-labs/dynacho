@@ -114,6 +114,10 @@ impl FakeHost {
                     ))
                 }),
             (svc, "deliver_post") => self.deliver_post(svc, input),
+            (crate::link::SERVICE, "mint_token") => Ok(json!({
+                "token": "tok_test",
+                "url": "http://127.0.0.1:7799"
+            })),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
                 Some(hook) => hook(input),
@@ -1245,6 +1249,7 @@ mod failed_turn_wake;
 mod fold;
 mod forward;
 mod interrupt_pending;
+mod jobs_link;
 mod lifecycle;
 mod model_limits;
 mod owner_pending;

@@ -156,6 +156,30 @@ fn tool_failure(summary: String) -> InvokeToolRes {
     }
 }
 
+#[derive(Debug, Deserialize)]
+pub(crate) struct LinkForwardReq {
+    pub service: String,
+    pub method: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+pub(crate) async fn call<H: Host + ?Sized>(
+    host: &H,
+    cfg: &ClientConfig,
+    req: LinkForwardReq,
+) -> Result<Value, HostError> {
+    let service = req.service.trim();
+    let method = req.method.trim();
+    if service.is_empty() || method.is_empty() {
+        return Err(HostError::new(
+            "invalid_request",
+            "service and method are required",
+        ));
+    }
+    link_call::<H, Value>(host, cfg, service, method, req.payload).await
+}
+
 pub(crate) async fn complete<H: Host + ?Sized>(
     host: &H,
     cfg: &ClientConfig,

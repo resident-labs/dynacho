@@ -81,7 +81,7 @@ impl MockHost {
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
             }),
-            gate: Gate,
+            gate: Gate::default(),
         })
     }
 

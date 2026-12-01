@@ -84,6 +84,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     }
     let fresh = get_job(host, &job.id).await?.unwrap_or_else(|| job.clone());
     let req = json!({
+        "job_id": fresh.id,
         "room_id": fresh.room_id,
         "target_session_id": fresh.session_id,
         "text": notice_text(host, &fresh).await,

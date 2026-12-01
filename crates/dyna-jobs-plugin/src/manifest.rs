@@ -5,6 +5,7 @@ pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_jobs";
 pub const NAMESPACE: &str = "dyna.jobs";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
+pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 6] = [
@@ -14,6 +15,13 @@ pub const REQUIRES: [&str; 6] = [
     services::SHELL_LOCAL,
     services::PROJECTS,
     ROOMS_SERVICE,
+];
+pub const GUEST_REQUIRES: [&str; 5] = [
+    services::STORAGE,
+    services::TIMER,
+    services::TOOLS,
+    services::SHELL_LOCAL,
+    services::PROJECTS,
 ];
 
 pub const TOPIC_POLL: &str = "dyna.jobs.poll";

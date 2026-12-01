@@ -22,6 +22,7 @@ dyna-context-plugin = { path = "../dyna-context-plugin", features = ["native"] }
 dyna-github-plugin = { path = "../dyna-github-plugin", features = ["native"] }
 dyna-goals-plugin = { path = "../dyna-goals-plugin", features = ["native"] }
 dyna-images-plugin = { path = "../dyna-images-plugin", features = ["native"] }
+dyna-jobs-plugin = { path = "../dyna-jobs-plugin", features = ["native"] }
 dyna-compute-host-ssh = { path = "../dyna-compute-host-ssh", features = ["native"] }
 dyna-compute-hosts = { path = "../dyna-compute-hosts", features = ["native"] }
 dyna-link-plugin = { path = "../dyna-link-plugin" }

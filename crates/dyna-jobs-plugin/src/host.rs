@@ -21,6 +21,10 @@ impl HostError {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[cfg(feature = "native")]
@@ -48,7 +52,7 @@ impl Gate {
     }
 }
 
-pub(crate) trait Host: Send + Sync {
+pub(crate) trait Host: Sync {
     fn gate(&self) -> &Gate;
 
     fn call<'a>(
@@ -97,4 +101,15 @@ pub(crate) fn encode<T: Serialize>(value: &T) -> Result<Value, HostError> {
 
 pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, HostError> {
     serde_json::from_value(value).map_err(|error| HostError::new("deserialize", error.to_string()))
+}
+
+#[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
+pub(crate) fn block_on<F: Future>(future: F) -> F::Output {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
 }

@@ -7,7 +7,7 @@ use nacho_contracts::topics;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
-use crate::api::{self, ClientConfig, LinkRoutes};
+use crate::api::{self, ClientConfig, LinkForwardReq, LinkRoutes};
 use crate::host::{Host, HostError, HostFuture, block_on};
 use crate::manifest::{
     ID, PRE_MODEL_PRIORITY, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY,
@@ -121,6 +121,13 @@ impl NachoPlugin for DynaLinkClientGuest {
                     .with_state(|state| {
                         block_on(api::invoke_tool(&host, &state.config, &state.routes, req))
                     })
+                    .map_err(plugin_error)?;
+                Payload::json(&res)
+            }
+            (SERVICE, "call") => {
+                let req: LinkForwardReq = input.parse_json()?;
+                let res = self
+                    .with_state(|state| block_on(api::call(&host, &state.config, req)))
                     .map_err(plugin_error)?;
                 Payload::json(&res)
             }

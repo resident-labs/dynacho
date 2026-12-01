@@ -4,9 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[lib]
+crate-type = ["cdylib", "rlib"]
+
 [dependencies]
 base64 = { workspace = true }
 nacho-contracts = { workspace = true }
+nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
