@@ -281,12 +281,12 @@ impl DynaModelPoolPlugin {
         if let Some(session_id) = account_switch::continuing_session_id(&req)
             && let Some(affinity_id) = self
                 .store
-                .get_session_affinity(session_id, vendor)
+                .get_session_affinity(&session_id, vendor)
                 .map_err(store_to_kernel_err)?
         {
             let route = account_switch::ContinuingRoute {
                 vendor,
-                session_id,
+                session_id: &session_id,
                 affinity_id: &affinity_id,
             };
             return self.execute_continuing_complete(route, adapter, req).await;

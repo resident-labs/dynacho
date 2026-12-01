@@ -35,12 +35,12 @@ struct ContinuingStep<'a> {
     transient_attempts: usize,
 }
 
-pub(crate) fn continuing_session_id(req: &CompleteReq) -> Option<&str> {
+pub(crate) fn continuing_session_id(req: &CompleteReq) -> Option<String> {
     let session_id = req.stream_session_id.as_deref().filter(|s| !s.is_empty())?;
     req.messages
         .iter()
         .any(|msg| msg.role == "assistant")
-        .then_some(session_id)
+        .then(|| session_id.to_owned())
 }
 
 impl DynaModelPoolPlugin {

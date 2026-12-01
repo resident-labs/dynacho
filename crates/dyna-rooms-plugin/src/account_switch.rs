@@ -202,12 +202,11 @@ async fn clear_conversation<H: Host + ?Sized>(host: &H, session_id: &str, boxed:
     let req = ClearReq {
         session_id: session_id.to_owned(),
     };
-    if boxed {
-        if let Ok(res) = call_json::<_, _, ClearRes>(host, PODMAN_SERVICE, "clear", &req).await
-            && res.cleared
-        {
-            return;
-        }
+    if boxed
+        && let Ok(res) = call_json::<_, _, ClearRes>(host, PODMAN_SERVICE, "clear", &req).await
+        && res.cleared
+    {
+        return;
     }
     let _ = call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await;
 }
