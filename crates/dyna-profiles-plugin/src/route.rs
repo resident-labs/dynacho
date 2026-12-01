@@ -162,29 +162,44 @@ async fn dispatch<H: Host + ?Sized>(
     req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
     let max_tokens = req.config.max_tokens;
-    let (service, config) = match profile.route {
-        Route::Accounts => (
-            POOL_SERVICE,
-            ModelConfig {
-                provider: POOL_SERVICE.to_owned(),
-                model: profile.model.clone(),
-                base_url: None,
-                api_key: None,
-                max_tokens,
-                reasoning_effort: profile.thinking,
-            },
-        ),
-        Route::ApiKey => {
-            let resolved = provider_config(host, profile).await?;
-            (
-                services::LLM,
-                ModelConfig {
-                    max_tokens,
-                    ..resolved.config
-                },
-            )
-        }
+    if profile.route == Route::ApiKey {
+        return complete_with_key(host, profile, req).await;
+    }
+    let config = ModelConfig {
+        provider: POOL_SERVICE.to_owned(),
+        model: profile.model.clone(),
+        base_url: None,
+        api_key: None,
+        max_tokens,
+        reasoning_effort: profile.thinking,
     };
     let forwarded = CompleteReq { config, ..req };
-    call_json(host, service, "complete", &forwarded).await
+    call_json(host, POOL_SERVICE, "complete", &forwarded).await
+}
+
+async fn complete_with_key<H: Host + ?Sized>(
+    host: &H,
+    profile: &Profile,
+    req: CompleteReq,
+) -> Result<CompleteRes, HostError> {
+    let resolved = provider_config(host, profile).await?;
+    let key = resolved
+        .config
+        .api_key
+        .clone()
+        .filter(|key| !key.is_empty());
+    let config = ModelConfig {
+        max_tokens: req.config.max_tokens,
+        ..resolved.config
+    };
+    let forwarded = CompleteReq { config, ..req };
+    call_json(host, services::LLM, "complete", &forwarded)
+        .await
+        .map_err(|err| match key.as_deref() {
+            Some(key) => HostError::new(
+                err.code.replace(key, "***"),
+                err.message.replace(key, "***"),
+            ),
+            None => err,
+        })
 }

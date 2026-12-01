@@ -1,7 +1,7 @@
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, seed};
+use super::{FakeHost, call, create, profile, seed};
 use crate::manifest::{POOL_SERVICE, SERVICE};
 
 fn complete_req(session: Option<&str>) -> Value {
@@ -136,4 +136,16 @@ fn a_box_call_from_another_room_is_refused() {
     let err = call(&host, "link_complete", env).unwrap_err();
     assert_eq!(err.code, "unauthorized");
     assert!(host.calls_to(POOL_SERVICE, "complete").is_empty());
+}
+
+#[test]
+fn an_api_key_never_reaches_the_caller_through_an_error() {
+    let host = FakeHost::new();
+    create(&host, profile("leaky", "gemini", "api_key", "leaky-model"));
+    host.add_session("ses_box", "room_1", "leaky");
+    let env =
+        json!({ "session_id": "ses_box", "room_id": "room_1", "payload": complete_req(None) });
+    let err = call(&host, "link_complete", env).unwrap_err();
+    assert!(!err.message.contains("fake-key-for-tests"));
+    assert!(err.message.contains("key=***"));
 }

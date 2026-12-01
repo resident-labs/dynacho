@@ -63,7 +63,7 @@ impl FakeHost {
             })),
             (services::PROVIDERS, "resolve_model") => Ok(self.resolve_model(&input)),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
-            (services::LLM, "complete") => Ok(completion("from llm")),
+            (services::LLM, "complete") => llm_complete(&input),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
             (services::TOOLS, _) | (LINK_SERVICE, "allow") => Ok(Value::Null),
             _ => Err(HostError::new(
@@ -143,6 +143,19 @@ impl FakeHost {
             }
         })
     }
+}
+
+fn llm_complete(input: &Value) -> Result<Value, HostError> {
+    if input["config"]["model"] == "leaky-model" {
+        let key = input["config"]["api_key"].as_str().unwrap_or_default();
+        return Err(HostError::new(
+            "transport",
+            format!(
+                "error sending request for url (https://api.example.test/v1/models/leaky-model?key={key})"
+            ),
+        ));
+    }
+    Ok(completion("from llm"))
 }
 
 fn completion(content: &str) -> Value {

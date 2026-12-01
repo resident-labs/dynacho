@@ -127,3 +127,15 @@ fn the_prompt_section_lists_profiles_with_their_ratings() {
         "opus: taste 8, diagnostics 7, intelligence 9, cost 3; max concurrent 2; for tests"
     ));
 }
+
+#[test]
+fn the_tool_refuses_a_call_without_a_session() {
+    let host = FakeHost::new();
+    let err = call(
+        &host,
+        "invoke_tool",
+        json!({ "session_id": " ", "tool_name": "profile", "arguments": { "action": "list" } }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_input");
+}
