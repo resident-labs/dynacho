@@ -269,24 +269,26 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 const BUSY_DOT: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"currentColor\"/></svg>";
 
 pub(crate) fn busy_marker(label: Option<&str>) -> UiNode {
-    let mut children = vec![UiNode::Icon {
+    let dot = UiNode::Icon {
         name: BUSY_DOT.to_owned(),
         size: Some(8),
         tone: UiTone::Accent,
         color: None,
-    }];
-    if let Some(text) = label {
-        children.push(UiNode::RichText {
-            value: text.to_owned(),
-            size: TextSize::Xs,
-            tone: UiTone::Muted,
-            bold: false,
-            mono: false,
-            color: None,
-            size_px: None,
-            weight: None,
-        });
-    }
+    };
+    let Some(text) = label else {
+        return dot;
+    };
+    let mut children = vec![dot];
+    children.push(UiNode::RichText {
+        value: text.to_owned(),
+        size: TextSize::Xs,
+        tone: UiTone::Muted,
+        bold: false,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: None,
+    });
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,

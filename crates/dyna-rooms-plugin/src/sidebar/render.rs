@@ -163,7 +163,7 @@ fn empty_threads() -> Vec<UiNode> {
 fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
-    let mut children = vec![thread_card_top(meta, session, selected)];
+    let mut children = vec![thread_card_top(meta, summary, selected)];
     children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
@@ -207,7 +207,8 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionRecord, selected: bool) -> UiNode {
+fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, selected: bool) -> UiNode {
+    let session = &summary.session;
     let running = meta.running_ids.contains(&session.id);
     let title = nodes::boxed(
         NodeStyle {
@@ -217,7 +218,7 @@ fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionRecord, selected: boo
             ..NodeStyle::default()
         },
         vec![nodes::label(
-            session.name.clone(),
+            truncate_label(&session.name, name_budget(summary.depth, running)),
             TextSize::Sm,
             UiTone::Default,
             selected,
@@ -239,6 +240,20 @@ fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionRecord, selected: boo
         },
         vec![title, nodes::row(5, right_items)],
     )
+}
+
+fn name_budget(depth: usize, running: bool) -> usize {
+    let taken = 12 * depth + if running { 72 } else { 0 };
+    (202usize.saturating_sub(taken) * 10 / 66).max(8)
+}
+
+fn truncate_label(text: &str, max_chars: usize) -> String {
+    let count = text.chars().count();
+    if count <= max_chars {
+        return text.to_owned();
+    }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{prefix}…")
 }
 
 fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {

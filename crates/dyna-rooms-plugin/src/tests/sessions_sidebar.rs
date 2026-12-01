@@ -138,6 +138,50 @@ async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
 }
 
 #[tokio::test]
+async fn a_long_name_ends_with_an_ellipsis_inside_its_width() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let long = "a-session-with-a-very-long-name-of-thirty";
+    let idle = start_child(&state, &host, room_id, long, &created.root_session.id).await;
+    let nested = start_child(
+        &state,
+        &host,
+        room_id,
+        "nested-busy-name-with-forty-chars",
+        &idle.session.id,
+    )
+    .await;
+    set_active_turn(&state, &host, room_id, &nested.session.id, "turn_1").await;
+    select(&host, room_id, None);
+    let cards = render_sidebar(&state, &host).await;
+    let idle_top = serde_json::to_string(&card_rows_nth(&cards, 1)[0]).unwrap();
+    assert!(
+        idle_top.contains("a-session-with-a-very-lon…"),
+        "{idle_top}"
+    );
+    let nested_top = serde_json::to_string(&card_rows_nth(&cards, 2)[0]).unwrap();
+    assert!(nested_top.contains("nested-busy-n…"), "{nested_top}");
+}
+
+fn card_rows_nth(root: &UiNode, n: usize) -> &[UiNode] {
+    let UiNode::Box { children, .. } = root else {
+        panic!("root is not a box");
+    };
+    let UiNode::Scroll {
+        children: cards, ..
+    } = &children[2]
+    else {
+        panic!("third child is not the scroll");
+    };
+    let UiNode::Row { children, .. } = &cards[n] else {
+        panic!("card {n} is not in an indent row");
+    };
+    card_rows(&children[1])
+}
+
+#[tokio::test]
 async fn the_sidebar_renders_without_calling_dyna_ui() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
