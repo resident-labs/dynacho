@@ -97,3 +97,17 @@ pub(crate) struct SteerItem {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PostReq {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub mentions: Vec<String>,
+    #[serde(default)]
+    pub reply_to: String,
+    #[serde(default)]
+    pub end_turn: bool,
+    #[serde(default)]
+    pub forward: Option<String>,
+}

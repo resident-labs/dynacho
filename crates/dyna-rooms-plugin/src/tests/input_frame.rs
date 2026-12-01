@@ -89,6 +89,7 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
             mentions: vec!["@root".to_owned()],
             reply_to: String::new(),
             end_turn: false,
+            forward: None,
         },
     };
     ops::post_message(&state, &host, feed_in).await.unwrap();

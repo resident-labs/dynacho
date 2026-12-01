@@ -56,6 +56,7 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
             mentions: Vec::new(),
             reply_to: String::new(),
             end_turn: false,
+            forward: None,
         },
     };
     ops::post_message(&state, &host, input).await.unwrap();
@@ -156,4 +157,119 @@ async fn an_unknown_post_cannot_be_forwarded() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "not_found");
+}
+
+async fn entry_id(host: &FakeHost, room_id: &str, text: &str) -> String {
+    let feed = store::read_feed(host, room_id, 0, None).await.unwrap();
+    feed.into_iter().find(|e| e.post.text == text).unwrap().id
+}
+
+#[tokio::test]
+async fn session_forwards_a_feed_post_with_and_without_a_note() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let root_id = created.root_session.id.clone();
+    let lead = start_child(&state, &host, &room_id, "lead", &root_id).await;
+
+    owner_says(&state, &host, &room_id, json!({"text": "check CI"})).await;
+    let id = entry_id(&host, &room_id, "check CI").await;
+
+    let res = tool_call(
+        &state,
+        &host,
+        &lead.session.id,
+        "post",
+        json!({"forward": id, "text": "on it"}),
+    )
+    .await;
+    assert!(res.ok);
+    let with_note = last_text(&host, &room_id).await;
+    assert!(with_note.starts_with("> **Forwarded from owner** · "));
+    assert!(with_note.ends_with(" UTC\n>\n> check CI\n\non it"));
+
+    let res = tool_call(
+        &state,
+        &host,
+        &lead.session.id,
+        "post",
+        json!({"forward": id}),
+    )
+    .await;
+    assert!(res.ok);
+    let without_note = last_text(&host, &room_id).await;
+    assert!(without_note.starts_with("> **Forwarded from owner** · "));
+    assert!(without_note.ends_with(" UTC\n>\n> check CI"));
+}
+
+#[tokio::test]
+async fn session_forwards_its_own_dm_but_cannot_forward_anothers_dm() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let root_id = created.root_session.id.clone();
+    let lead = start_child(&state, &host, &room_id, "lead", &root_id).await;
+    let peer = start_child(&state, &host, &room_id, "peer", &root_id).await;
+
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({"room_id": &room_id, "session_id": &lead.session.id, "text": "secret for lead"}),
+    )
+    .await
+    .unwrap();
+    let dm_id = entry_id(&host, &room_id, "secret for lead").await;
+
+    let ok = tool_call(
+        &state,
+        &host,
+        &lead.session.id,
+        "post",
+        json!({"forward": &dm_id}),
+    )
+    .await;
+    assert!(ok.ok);
+    assert!(last_text(&host, &room_id).await.contains("> secret for lead"));
+
+    let denied = tool_call(
+        &state,
+        &host,
+        &peer.session.id,
+        "post",
+        json!({"forward": &dm_id}),
+    )
+    .await;
+    assert!(!denied.ok);
+    assert!(denied.summary.contains("forbidden"));
+    assert_eq!(
+        denied.output,
+        "a DM post can be forwarded only from your own room"
+    );
+}
+
+#[tokio::test]
+async fn session_post_refuses_unknown_forward_and_empty_post() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let root_id = created.root_session.id.clone();
+
+    let missing = tool_call(
+        &state,
+        &host,
+        &root_id,
+        "post",
+        json!({"forward": "evt_missing"}),
+    )
+    .await;
+    assert!(!missing.ok);
+    assert!(missing.summary.contains("not_found"));
+
+    let empty = tool_call(&state, &host, &root_id, "post", json!({})).await;
+    assert!(!empty.ok);
+    assert!(empty.summary.contains("invalid_argument"));
+    assert_eq!(empty.output, "post text or a forward is required");
 }
