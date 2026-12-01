@@ -67,10 +67,11 @@ async fn the_feed_scroll_holds_one_row_per_notice_and_no_sessions_tree() {
     }
     let rows = feed_rows(&host).await;
     assert_eq!(rows.len(), before + 3);
+    let info = "\"name\":\"info\"";
     assert!(
         rows[before..]
             .iter()
-            .all(|row| matches!(row, UiNode::RichText { .. }))
+            .all(|row| serde_json::to_string(row).unwrap().contains(info))
     );
     assert!(
         !serde_json::to_string(&rows)

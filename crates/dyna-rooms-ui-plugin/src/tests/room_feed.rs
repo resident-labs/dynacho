@@ -3,20 +3,20 @@ use super::*;
 use dyna_room::api::FeedEntry;
 use dyna_room::time::Clock;
 use dyna_room::types::{Conversation, PostCreated};
-use nacho_contracts::ui::{SurfaceBg, UiNode, UiTone};
+use nacho_contracts::ui::{SurfaceBg, UiNode};
 
 use super::feed_tail::feed_rows;
 use crate::ui_feed;
 use crate::ui_identity::{hue, initials};
 
-const NOW_MS: i64 = 1_700_000_000_000;
+pub(super) const NOW_MS: i64 = 1_700_000_000_000;
 
 async fn session_post(host: &FakeHost, from: &str, text: &str) {
     let res = tool_call(host, from, "post", json!({ "text": text })).await;
     assert!(res.ok, "{}", res.output);
 }
 
-fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> FeedEntry {
+pub(super) fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> FeedEntry {
     FeedEntry {
         id: format!("entry-{seq}"),
         seq,
@@ -37,7 +37,7 @@ fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> FeedEntry {
     }
 }
 
-fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
+pub(super) fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
     rows.iter()
         .map(|row| (row.clone(), serde_json::to_string(row).unwrap()))
         .find(|(_, json)| json.contains(text))
@@ -209,29 +209,6 @@ fn hue_and_initials_match_dyna() {
     assert_eq!(hue("root"), 75);
     assert_eq!(initials("dynacho-lead"), "DL");
     assert_eq!(initials("root"), "RO");
-}
-
-#[tokio::test]
-async fn an_engine_post_is_a_muted_line() {
-    let host = FakeHost::default();
-    let created = setup_room(&host).await;
-    let room_id = &created.room.id;
-    host.set_selection(Some(room_id.as_str()), None);
-    let _ = link_call(
-        &host,
-        "post_notice",
-        json!({"room_id": room_id, "text": "room notice"}),
-    )
-    .await
-    .unwrap();
-    let (row, _) = row_with(&feed_rows(&host).await, "room notice");
-    assert!(matches!(
-        row,
-        UiNode::RichText {
-            tone: UiTone::Muted,
-            ..
-        }
-    ));
 }
 
 #[tokio::test]
