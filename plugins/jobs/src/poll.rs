@@ -89,6 +89,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         "target_session_id": fresh.session_id,
         "text": notice_text(host, &fresh).await,
         "client_id": format!("job_end:{}", fresh.id),
+        "immediate": true,
     });
     let posted = call_void(host, ROOMS_SERVICE, "post_notice", &req)
         .await

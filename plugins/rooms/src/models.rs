@@ -68,6 +68,8 @@ pub(crate) struct SessionRuntime {
     #[serde(default)]
     pub last_activity_ms: i64,
     #[serde(default)]
+    pub last_turn_ended_ms: i64,
+    #[serde(default)]
     pub box_changed_ms: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_context: String,
@@ -132,6 +134,8 @@ pub(crate) struct PostNoticeReq {
     pub notice_kind: Option<NoticeKind>,
     #[serde(default)]
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub immediate: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

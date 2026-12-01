@@ -97,13 +97,33 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
     target_session_id: Option<&str>,
     text: &str,
 ) {
+    post_notice_with_timing(host, room_id, target_session_id, text, false).await;
+}
+
+pub(crate) async fn post_immediate_notice<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    target_session_id: Option<&str>,
+    text: &str,
+) {
+    post_notice_with_timing(host, room_id, target_session_id, text, true).await;
+}
+
+async fn post_notice_with_timing<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    target_session_id: Option<&str>,
+    text: &str,
+    immediate: bool,
+) {
     if room_id.is_empty() {
         return;
     }
     let req = json!({
         "room_id": room_id,
         "target_session_id": target_session_id,
-        "text": text
+        "text": text,
+        "immediate": immediate
     });
     let _ = host.call(ROOMS_SERVICE, "post_notice", req).await;
 }

@@ -148,7 +148,7 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
             hook: String::new(),
         },
         created_at_ms: host.now_ms(),
-        deliveries: vec![EntryDelivery::wake(
+        deliveries: vec![EntryDelivery::batched_wake(
             session_id,
             Surface::Engine,
             ReplyChannel::none(),

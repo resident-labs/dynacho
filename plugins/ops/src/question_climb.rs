@@ -8,7 +8,9 @@ use crate::authority::{RoomView, load_room_view};
 use crate::decide::{check_forward, describe, handle_op_decide, name, notify_decider};
 use crate::domain::{resolve_action_actor, truncate_label, validate_question_text};
 use crate::host::{Gate, Host, HostError, encode};
-use crate::integrations::{emit_event, post_notice, resp_hold_question, resp_release_question};
+use crate::integrations::{
+    emit_event, post_immediate_notice, post_notice, resp_hold_question, resp_release_question,
+};
 use crate::manifest::{TOPIC_QUESTION_ANSWERED, TOPIC_QUESTION_WITHDRAWN};
 use crate::models::{
     ChainEntry, Decision, HOLD_LABEL_LIMIT, OpDecideReq, OpGetReq, OpWithdrawReq,
@@ -164,7 +166,7 @@ pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
         "{who} answered question {}: {}",
         answered.id, answered.answer
     );
-    post_notice(host, &answered.room_id, Some(&answered.session_id), &notice).await;
+    post_immediate_notice(host, &answered.room_id, Some(&answered.session_id), &notice).await;
     ui::emit_ui_updated(host, "question_answered").await;
     Ok(QuestionAnswerRes { question: answered })
 }

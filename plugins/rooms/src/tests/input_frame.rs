@@ -94,6 +94,7 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
         },
     };
     ops::post_message(&state, &host, feed_in).await.unwrap();
+    host.set_now_ms(1_700_000_060_000);
     queue_ok(&host, &root_id, 3, "noted");
     wake::wake_session(&state, &host, &room_id, &root_id)
         .await

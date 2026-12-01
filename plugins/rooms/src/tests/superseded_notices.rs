@@ -21,6 +21,7 @@ async fn post_notice(
             text: text.to_owned(),
             notice_kind: Some(notice_kind),
             client_id: None,
+            immediate: false,
         },
     )
     .await

@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 
+use dyna_room::batch::batch_deadline_ms;
 use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::render_turn_ended;
 use dyna_room::settle::{NoticeKind, SettleInput, SettleOutput, settle_turn};
@@ -10,14 +11,14 @@ use dyna_room::types::{
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::claim::{Claim, claim_pending_steers};
 use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{
-    ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
+    ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
     TOPIC_SESSION_TURN_SETTLED,
 };
 use crate::models::{
@@ -280,6 +281,11 @@ async fn claim_turn<H: Host + ?Sized>(
     if !has_pending_wake(&rt.value) {
         return Ok(None);
     }
+    if let Some(deadline) = pending_batch_deadline(&rt.value, host.now_ms()) {
+        drop(rt);
+        schedule_batch_wake(host, room_id, session_id, deadline).await;
+        return Ok(None);
+    }
     claim_fresh_turn(
         host,
         &tree,
@@ -422,7 +428,9 @@ async fn commit_settle<H: Host + ?Sized>(
         build_settle_input(host, &tree, &rt.value, active.as_ref(), &settle_meta).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
-    rt.value.last_activity_ms = host.now_ms();
+    let now = host.now_ms();
+    rt.value.last_activity_ms = now;
+    rt.value.last_turn_ended_ms = now;
     let reply_text = render_turn_ended(req.outcome, &req.final_text, &req.error);
     let batch = FinalReplyBatch {
         room_id: &req.room_id,
@@ -636,7 +644,11 @@ async fn reconcile_session<H: Host + ?Sized>(
         return recover_orphaned_turn(state, host, room_id, &sess.id).await;
     }
     if !room_paused && !rt.paused && has_pending_wake(&rt) {
-        host.spawn_wake(room_id.to_owned(), sess.id.clone());
+        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+        } else {
+            host.spawn_wake(room_id.to_owned(), sess.id.clone());
+        }
     }
     Ok(false)
 }
@@ -831,7 +843,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
             hook: String::new(),
         },
         created_at_ms: host.now_ms(),
-        deliveries: vec![EntryDelivery::wake(
+        deliveries: vec![EntryDelivery::batched_wake(
             orphan.session_id,
             Surface::Engine,
             ReplyChannel::none(),
@@ -841,6 +853,42 @@ async fn append_restart_notice<H: Host + ?Sized>(
     };
     store::append_post(host, orphan.room_id, &entry).await?;
     Ok(())
+}
+
+pub(crate) async fn schedule_batch_wake<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    deadline_ms: i64,
+) {
+    let delay_ms = u64::try_from((deadline_ms - host.now_ms()).max(1)).unwrap_or(1);
+    let req = ScheduleTimerReq {
+        timer_id: Some(format!("dyna.rooms.batch.{session_id}")),
+        delay_ms,
+        topic: TOPIC_ROOMS_BATCH.to_owned(),
+        payload: json!({ "room_id": room_id, "session_id": session_id }),
+        owner_plugin_id: ID.to_owned(),
+    };
+    let _ = call_void(host, services::TIMER, "schedule", &req).await;
+}
+
+pub(crate) fn on_batch_wake<H: Host + ?Sized>(host: &H, payload: Value) {
+    let Some(room_id) = payload.get("room_id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(session_id) = payload.get("session_id").and_then(Value::as_str) else {
+        return;
+    };
+    if !room_id.is_empty() && !session_id.is_empty() {
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+    }
+}
+
+fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
+    if !rt.queued_steers.is_empty() {
+        return None;
+    }
+    batch_deadline_ms(rt.last_turn_ended_ms, now_ms, &rt.open_deliveries)
 }
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {
@@ -901,13 +949,22 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     if rt.paused {
         return Ok(());
     }
-    let parked = rt.active_turn.as_ref().is_some_and(|t| t.parked);
-    let should_wake = parked
-        || (rt.active_turn.is_none()
-            && (has_pending_wake(&rt)
-                || (!rt.replies_owed.is_empty()
-                    && wake_stranded_owed(host, room_id, tree, &sess.id).await?)));
-    if should_wake {
+    if rt.active_turn.as_ref().is_some_and(|t| t.parked) {
+        host.spawn_wake(room_id.to_owned(), sess.id.clone());
+        return Ok(());
+    }
+    if rt.active_turn.is_some() {
+        return Ok(());
+    }
+    if has_pending_wake(&rt) {
+        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+            schedule_batch_wake(host, room_id, &sess.id, deadline).await;
+        } else {
+            host.spawn_wake(room_id.to_owned(), sess.id.clone());
+        }
+    } else if !rt.replies_owed.is_empty()
+        && wake_stranded_owed(host, room_id, tree, &sess.id).await?
+    {
         host.spawn_wake(room_id.to_owned(), sess.id.clone());
     }
     Ok(())

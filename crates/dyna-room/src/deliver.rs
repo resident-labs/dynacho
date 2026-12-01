@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::tree::Tree;
 use crate::types::{
-    Conversation, Delivery, DeliveryState, EventId, FinalReply, PostEvent, Principal, ReplyChannel,
-    ReplyKind, SessionId, Surface,
+    Conversation, Delivery, DeliveryState, DeliveryTiming, EventId, FinalReply, PostEvent,
+    Principal, ReplyChannel, ReplyKind, SessionId, Surface,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,6 +24,21 @@ pub struct DeliveryInput {
     pub has_mentions: bool,
     pub home: Conversation,
     pub reply_to: EventId,
+    pub immediate_override: bool,
+}
+
+pub fn is_immediate(tree: &Tree, from: &Principal, to: &str, immediate_override: bool) -> bool {
+    if immediate_override {
+        return true;
+    }
+    match from {
+        Principal::Owner => true,
+        Principal::Session { session } => {
+            tree.above(session, to)
+                || (tree.parent(session).is_some() && tree.parent(session) == tree.parent(to))
+        }
+        Principal::Engine | Principal::Service { .. } => false,
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -70,6 +85,12 @@ impl Tree {
                 surface: input.surface,
                 reply: self.reply_channel(input, recipient),
                 wake: true,
+                timing: DeliveryTiming::from_immediate(is_immediate(
+                    self,
+                    &input.from,
+                    &recipient.session,
+                    input.immediate_override,
+                )),
                 state: DeliveryState::Pending,
                 turn: None,
                 meant_for: None,

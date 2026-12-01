@@ -1,4 +1,4 @@
-use dyna_room::types::{Delivery, DeliveryState};
+use dyna_room::types::{Delivery, DeliveryState, DeliveryTiming};
 use tokio::sync::OwnedMutexGuard;
 
 use crate::api::RoomsState;
@@ -79,6 +79,7 @@ pub(crate) async fn load_session<H: Host + ?Sized>(
                         surface: d.surface,
                         reply: d.reply.clone(),
                         wake: d.wake,
+                        timing: DeliveryTiming::from_immediate(d.immediate),
                         state: DeliveryState::Pending,
                         turn: None,
                         meant_for: d.meant_for.clone(),

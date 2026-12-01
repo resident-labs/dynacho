@@ -1,0 +1,376 @@
+use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
+use nacho_contracts::timer::ScheduleTimerReq;
+
+use super::*;
+use crate::manifest::TOPIC_ROOMS_BATCH;
+use crate::ops::PostNoticeReq;
+
+fn turn_reqs(host: &FakeHost) -> Vec<RunTurnReq> {
+    host.turn_reqs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn timers(host: &FakeHost) -> Vec<ScheduleTimerReq> {
+    host.timers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn wakes(host: &FakeHost) -> Vec<(String, String)> {
+    host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+fn clear_logs(host: &FakeHost) {
+    host.turn_reqs
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    host.timers
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+    host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+}
+
+fn push_completed_turn(host: &FakeHost, session_id: &str, turn_id: u64, answer: &str) {
+    host.turn_results
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(Ok(TurnRes {
+            session_id: session_id.to_owned(),
+            turn_id,
+            step: 1,
+            phase: LoopPhase::Completed {
+                answer: answer.to_owned(),
+            },
+            steps_executed: 1,
+        }));
+}
+
+async fn finish_initial_turn(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    session_id: &str,
+    at_ms: i64,
+) {
+    host.set_now_ms(at_ms);
+    let _ = owner_call(
+        state,
+        host,
+        "owner_dm",
+        json!({"room_id": room_id, "session_id": session_id, "text": "initial task"}),
+    )
+    .await
+    .unwrap();
+    push_completed_turn(host, session_id, 1, "done");
+    wake::wake_session(state, host, room_id, session_id)
+        .await
+        .unwrap();
+    assert_eq!(turn_reqs(host).len(), 1);
+    clear_logs(host);
+}
+
+async fn post_from_session(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    route: (&str, &str),
+    text: &str,
+) {
+    let (from, mention) = route;
+    let input = PostInput {
+        room_id: room_id.to_owned(),
+        from: Principal::session(from),
+        surface: Surface::Feed,
+        req: PostReq {
+            text: text.to_owned(),
+            mentions: vec![mention.to_owned()],
+            reply_to: String::new(),
+            end_turn: false,
+            forward: None,
+            client_id: None,
+        },
+    };
+    ops::post_message(state, host, input).await.unwrap();
+}
+
+async fn send_notice(
+    state: &RoomsState,
+    host: &FakeHost,
+    ids: (&str, &str),
+    text: &str,
+    immediate: bool,
+) {
+    let (room_id, target_id) = ids;
+    ops::post_notice(
+        state,
+        host,
+        PostNoticeReq {
+            room_id: room_id.to_owned(),
+            target_session_id: Some(target_id.to_owned()),
+            text: text.to_owned(),
+            notice_kind: None,
+            client_id: None,
+            immediate,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn child_followup_within_batch_window_waits_then_drains_together() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let child = start_child(&state, &host, room_id, "worker", root_id).await;
+    finish_initial_turn(&state, &host, room_id, root_id, 1_000_000).await;
+
+    host.set_now_ms(1_010_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@root"),
+        "first update",
+    )
+    .await;
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    assert!(turn_reqs(&host).is_empty());
+    let first = timers(&host);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        first[0].timer_id.as_deref(),
+        Some(format!("dyna.rooms.batch.{root_id}").as_str())
+    );
+    assert_eq!(
+        (first[0].topic.as_str(), first[0].delay_ms),
+        (TOPIC_ROOMS_BATCH, 50_000)
+    );
+
+    host.set_now_ms(1_025_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@root"),
+        "second update",
+    )
+    .await;
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    assert!(turn_reqs(&host).is_empty());
+    assert_eq!(timers(&host).last().unwrap().delay_ms, 35_000);
+
+    host.set_now_ms(1_060_000);
+    push_completed_turn(&host, root_id, 2, "got both");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("first update") && reqs[0].prompt.contains("second update"));
+}
+
+#[tokio::test]
+async fn sibling_post_in_window_starts_at_once_with_batched_child_followup() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let lead = start_child(&state, &host, room_id, "lead", root_id).await;
+    let sibling = start_child(&state, &host, room_id, "peer", root_id).await;
+    let child = start_child(&state, &host, room_id, "worker", &lead.session.id).await;
+
+    finish_initial_turn(&state, &host, room_id, &lead.session.id, 1_000_000).await;
+    host.set_now_ms(1_010_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@lead"),
+        "child note",
+    )
+    .await;
+    wake::wake_session(&state, &host, room_id, &lead.session.id)
+        .await
+        .unwrap();
+    assert!(turn_reqs(&host).is_empty());
+
+    host.set_now_ms(1_015_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&sibling.session.id, "@lead"),
+        "sibling ping",
+    )
+    .await;
+    push_completed_turn(&host, &lead.session.id, 2, "ack");
+    wake::wake_session(&state, &host, room_id, &lead.session.id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("child note") && reqs[0].prompt.contains("sibling ping"));
+}
+
+#[tokio::test]
+async fn owner_post_in_window_starts_at_once_with_batched_child_followup() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let lead = start_child(&state, &host, room_id, "lead", root_id).await;
+
+    finish_initial_turn(&state, &host, room_id, root_id, 2_000_000).await;
+    host.set_now_ms(2_005_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&lead.session.id, "@root"),
+        "lead note",
+    )
+    .await;
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "owner urgent"}),
+    )
+    .await
+    .unwrap();
+    push_completed_turn(&host, root_id, 2, "on it");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("lead note") && reqs[0].prompt.contains("owner urgent"));
+}
+
+#[tokio::test]
+async fn immediate_notice_for_own_job_end_is_not_delayed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    finish_initial_turn(&state, &host, room_id, root_id, 1_000_000).await;
+
+    host.set_now_ms(1_005_000);
+    send_notice(&state, &host, (room_id, root_id), "ci check updated", false).await;
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    assert!(turn_reqs(&host).is_empty());
+
+    host.set_now_ms(1_010_000);
+    send_notice(
+        &state,
+        &host,
+        (room_id, root_id),
+        "job j1 ended, exit 0",
+        true,
+    )
+    .await;
+    push_completed_turn(&host, root_id, 2, "handled");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("ci check updated"));
+    assert!(reqs[0].prompt.contains("job j1 ended, exit 0"));
+}
+
+#[tokio::test]
+async fn quiet_session_first_input_and_post_window_input_are_not_delayed() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let child = start_child(&state, &host, room_id, "worker", root_id).await;
+
+    host.set_now_ms(1_000_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@root"),
+        "first ever",
+    )
+    .await;
+    push_completed_turn(&host, root_id, 1, "ok");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    assert_eq!(turn_reqs(&host).len(), 1);
+
+    host.set_now_ms(1_060_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@root"),
+        "after quiet minute",
+    )
+    .await;
+    push_completed_turn(&host, root_id, 2, "ok");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[1].prompt.contains("after quiet minute"));
+}
+
+#[tokio::test]
+async fn restart_mid_window_schedules_remaining_delay_and_wakes_on_time() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let child = start_child(&state, &host, room_id, "worker", root_id).await;
+    finish_initial_turn(&state, &host, room_id, root_id, 1_000_000).await;
+
+    host.set_now_ms(1_020_000);
+    post_from_session(
+        &state,
+        &host,
+        room_id,
+        (&child.session.id, "@root"),
+        "mid-window result",
+    )
+    .await;
+    clear_logs(&host);
+
+    host.set_now_ms(1_035_000);
+    let _ = wake::reconcile_startup(&state, &host).await.unwrap();
+    assert!(wakes(&host).is_empty());
+    let scheduled = timers(&host);
+    assert_eq!(scheduled.len(), 1);
+    assert_eq!(
+        (scheduled[0].topic.as_str(), scheduled[0].delay_ms),
+        (TOPIC_ROOMS_BATCH, 25_000)
+    );
+
+    host.set_now_ms(1_060_000);
+    wake::on_batch_wake(&host, scheduled[0].payload.clone());
+    assert_eq!(wakes(&host), vec![(room_id.clone(), root_id.clone())]);
+    push_completed_turn(&host, root_id, 2, "resumed");
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("mid-window result"));
+}

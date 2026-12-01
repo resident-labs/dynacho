@@ -10,6 +10,7 @@ use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes,
     LogEntry, LogReadReq, LogReadRes,
 };
+use nacho_contracts::timer::ScheduleTimerReq;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
@@ -66,9 +67,15 @@ struct FakeHost {
     podman_writes: Mutex<Vec<Value>>,
     local_writes: Mutex<Vec<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
+    now_ms: Mutex<Option<i64>>,
+    timers: Mutex<Vec<ScheduleTimerReq>>,
 }
 
 impl FakeHost {
+    fn set_now_ms(&self, ms: i64) {
+        *self.now_ms.lock().unwrap_or_else(|e| e.into_inner()) = Some(ms);
+    }
+
     fn add_resp_hold(&self, session_id: &str, kind: &str, id: &str, label: &str) {
         self.resp_holds
             .lock()
@@ -94,6 +101,7 @@ impl FakeHost {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
+            (services::TIMER, "schedule") => self.schedule_timer(input),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -192,6 +200,15 @@ impl FakeHost {
         let mut calls = self.commands_calls.lock().unwrap_or_else(|e| e.into_inner());
         calls.push((method.to_owned(), input));
         Value::Null
+    }
+
+    fn schedule_timer(&self, input: Value) -> Result<Value, HostError> {
+        let req: ScheduleTimerReq = decode(input)?;
+        self.timers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(req);
+        Ok(Value::Null)
     }
 
     fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -461,7 +478,10 @@ impl Host for FakeHost {
     }
 
     fn now_ms(&self) -> i64 {
-        1_700_000_000_000
+        self.now_ms
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(1_700_000_000_000)
     }
 
     fn spawn_wake(&self, room_id: String, session_id: String) {
@@ -1355,6 +1375,7 @@ mod escalate_replies;
 mod failed_turn_wake;
 mod fold;
 mod forward;
+mod input_batching;
 mod input_frame;
 mod interrupt_pending;
 mod jobs_link;

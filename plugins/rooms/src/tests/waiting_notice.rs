@@ -198,6 +198,7 @@ async fn waiting_notice_skips_owner_and_keeps_replies_owed_until_non_waiting_tur
         },
     };
     ops::post_message(&state, &host, done_in).await.unwrap();
+    host.set_now_ms(1_700_000_060_000);
     queue_ok(&host, root_id, 2, "all clear");
     wake::wake_session(&state, &host, room_id, root_id)
         .await
