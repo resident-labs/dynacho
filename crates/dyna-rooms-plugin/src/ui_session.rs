@@ -8,11 +8,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, OwnerPostReq, RoomsState};
-use crate::chat::stage;
+use crate::chat::{header, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
-use crate::ops::{self, RoomSummary, SessionSummary};
-use crate::ui::{self, UI_PLUGIN_ID, UI_SERVICE, UI_SHELL};
+use crate::ops;
+use crate::ui::{self, UI_SHELL};
 
 pub(crate) const SLOT: &str = "dyna_rooms_session";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.session-view";
@@ -66,7 +66,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let children = vec![header(active, selected), stage];
+    let children = vec![header::header(active, selected), stage];
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
 }
 
@@ -82,57 +82,6 @@ fn muted(text: &str) -> UiNode {
             tone: UiTone::Muted,
             bold: false,
         }],
-    }
-}
-
-fn header(room: &RoomSummary, selected: &SessionSummary) -> UiNode {
-    let (label, tone) = match (selected.session.state, selected.busy) {
-        (SessionState::Closed, _) => ("closed", UiTone::Danger),
-        (_, true) => ("busy", UiTone::Success),
-        (_, false) => ("idle", UiTone::Muted),
-    };
-    let back = UiNode::Clickable {
-        id: format!("dyna.rooms.session-back.{}", room.id),
-        style: NodeStyle::default(),
-        active: false,
-        service: UI_SERVICE.to_owned(),
-        plugin_id: UI_PLUGIN_ID.to_owned(),
-        action_id: "ui.select_room".to_owned(),
-        payload: json!({ "room_id": room.id }),
-        children: vec![UiNode::Text {
-            value: room.name.clone(),
-            tone: UiTone::Muted,
-            bold: false,
-        }],
-        context_menu: Vec::new(),
-    };
-    let row = UiNode::Row {
-        gap: 8,
-        children: vec![
-            back,
-            UiNode::Text {
-                value: "/".to_owned(),
-                tone: UiTone::Muted,
-                bold: false,
-            },
-            UiNode::Text {
-                value: selected.session.name.clone(),
-                tone: UiTone::Default,
-                bold: true,
-            },
-            UiNode::Badge {
-                label: label.to_owned(),
-                tone,
-            },
-        ],
-    };
-    UiNode::Box {
-        style: NodeStyle {
-            padding_x: Some(24),
-            padding_y: Some(12),
-            ..NodeStyle::default()
-        },
-        children: vec![row],
     }
 }
 

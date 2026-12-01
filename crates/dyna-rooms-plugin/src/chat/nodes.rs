@@ -9,6 +9,10 @@ pub(crate) fn boxed(style: NodeStyle, children: Vec<UiNode>) -> UiNode {
     UiNode::Box { style, children }
 }
 
+pub(crate) fn row(gap: u16, children: Vec<UiNode>) -> UiNode {
+    UiNode::Row { gap, children }
+}
+
 pub(crate) fn stage(children: Vec<UiNode>) -> UiNode {
     UiNode::Box {
         style: NodeStyle {
@@ -32,6 +36,26 @@ pub(crate) fn text(value: impl Into<String>, size: TextSize, tone: UiTone) -> Ui
         color: None,
         size_px: None,
         weight: None,
+    }
+}
+
+pub(crate) fn bold(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {
+    UiNode::RichText {
+        value: value.into(),
+        size,
+        tone,
+        bold: true,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: None,
+    }
+}
+
+pub(crate) fn badge(label: impl Into<String>, tone: UiTone) -> UiNode {
+    UiNode::Badge {
+        label: label.into(),
+        tone,
     }
 }
 
@@ -104,6 +128,11 @@ impl Action {
         self
     }
 
+    pub(crate) fn label(mut self, text: &str) -> Self {
+        self.label = Some(text.to_owned());
+        self
+    }
+
     pub(crate) fn tooltip(mut self, text: &str) -> Self {
         self.tooltip = Some(text.to_owned());
         self
@@ -121,6 +150,11 @@ impl Action {
 
     pub(crate) fn fields(mut self, ids: &[&str]) -> Self {
         self.field_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+        self
+    }
+
+    pub(crate) fn plugin_id(mut self, plugin_id: &str) -> Self {
+        self.plugin_id = plugin_id.to_owned();
         self
     }
 

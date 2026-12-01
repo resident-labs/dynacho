@@ -1,3 +1,14 @@
+use dyna_room::types::SessionState;
+use nacho_contracts::ui::{
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, TextSize, UiNode, UiTone,
+    WindowRegion,
+};
+use serde_json::json;
+
+use super::nodes::{self, Action};
+use crate::ops::{RoomSummary, SessionSummary};
+use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
+
 fn clean_title(raw: &str, max_chars: usize) -> String {
     let single: String = raw.split_whitespace().collect::<Vec<&str>>().join(" ");
     if single.chars().count() <= max_chars {
@@ -7,62 +18,38 @@ fn clean_title(raw: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-struct HeaderData<'a> {
-    title: &'a str,
-    parent: Option<&'a (String, String)>,
-    active: &'a RuntimeTarget,
-    project: Option<&'a ProjectInfo>,
-    git: &'a GitStatusRes,
-    studio: &'a StudioState,
-    has_messages: bool,
-    header_extra: Vec<UiNode>,
-}
-
-fn header(data: HeaderData<'_>) -> UiNode {
-    let project_name = data
-        .project
-        .map_or("Workspace", |project| project.name.as_str());
-    let mut left = Vec::new();
-    if !data.studio.sidebar_open {
-        left.push(UiNode::WindowControls);
-    }
-    if let Some((parent_id, parent_title)) = data.parent {
-        let back = Action::new("conv-back-parent", "service.ui.shell", "select_session")
-            .icon("arrow-left")
-            .label(parent_title)
-            .tooltip("Back to parent thread")
-            .variant(ButtonVariant::Ghost)
-            .payload(json!({ "session_id": parent_id }))
-            .build();
-        left.push(nodes::row(
+pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary) -> UiNode {
+    let (label, tone) = match (selected.session.state, selected.busy) {
+        (SessionState::Closed, _) => ("closed", UiTone::Danger),
+        (SessionState::Closing, _) => ("closing", UiTone::Warning),
+        (_, true) => ("busy", UiTone::Success),
+        (_, false) => ("idle", UiTone::Muted),
+    };
+    let back = Action::new(
+        &format!("conv-back-{}", room.id),
+        UI_SERVICE,
+        "ui.select_room",
+    )
+    .plugin_id(UI_PLUGIN_ID)
+    .icon("arrow-left")
+    .label(&room.name)
+    .tooltip("Back to the room")
+    .variant(ButtonVariant::Ghost)
+    .payload(json!({ "room_id": room.id }))
+    .build();
+    let title = clean_title(&selected.session.name, 40);
+    let left = vec![
+        nodes::row(
             6,
             vec![
                 back,
                 nodes::text("/", TextSize::Sm, UiTone::Muted),
-                nodes::badge("Subagent", UiTone::Accent),
-                nodes::bold(data.title, TextSize::Sm, UiTone::Default),
+                nodes::bold(title, TextSize::Sm, UiTone::Default),
             ],
-        ));
-    } else {
-        left.push(nodes::row(
-            6,
-            vec![
-                nodes::icon("folder", 13, UiTone::Muted),
-                nodes::text(project_name, TextSize::Sm, UiTone::Muted),
-                nodes::text("/", TextSize::Sm, UiTone::Muted),
-                nodes::bold(data.title, TextSize::Sm, UiTone::Default),
-            ],
-        ));
-    }
-    if data.has_messages {
-        left.push(nodes::badge(data.active.label.as_str(), UiTone::Muted));
-    }
-    let mut right = data.header_extra;
-    if data.has_messages {
-        let drawer_open = is_drawer_open(&data.studio.drawer);
-        right.push(right_actions(data.git, drawer_open));
-    }
-    let bar_children = vec![nodes::row(10, left), nodes::row(8, right)];
+        ),
+        nodes::badge(label, tone),
+    ];
+    let bar_children = vec![nodes::row(10, left), nodes::row(8, Vec::new())];
     nodes::boxed(header_style(), bar_children)
 }
 

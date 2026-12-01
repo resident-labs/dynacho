@@ -44,6 +44,9 @@ async fn the_page_has_a_header_with_a_way_back_and_a_composer_for_the_session() 
     assert!(rendered.contains("\"lead\""));
     assert!(rendered.contains("\"idle\""));
     assert!(rendered.contains("ui.select_room"));
+    assert!(rendered.contains("arrow-left"));
+    assert!(rendered.contains("\"variant\":\"ghost\""));
+    assert!(rendered.contains("\"window_region\":\"drag\""));
     assert!(rendered.contains("rooms.post_dm"));
     assert!(rendered.contains("Message lead"));
     assert!(rendered.contains(&format!("dyna.rooms.session-composer.{}", lead.session.id)));
