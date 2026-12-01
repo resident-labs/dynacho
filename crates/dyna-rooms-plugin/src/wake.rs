@@ -471,7 +471,7 @@ async fn commit_settle<H: Host + ?Sized>(
 }
 
 async fn emit_turn_settled<H: Host + ?Sized>(host: &H, req: &SettleRequest) {
-    crate::ui::emit_ui_updated(host, "turn_settled").await;
+    crate::redraw::emit_ui_updated(host, "turn_settled").await;
     if !matches!(req.outcome, TurnOutcome::Completed | TurnOutcome::Failed) {
         return;
     }

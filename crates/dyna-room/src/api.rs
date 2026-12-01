@@ -277,6 +277,12 @@ pub struct OwnerDmReq {
     pub text: String,
 }
 
+#[derive(Serialize, Deserialize)]
+pub struct OwnerPendingReq {
+    pub room_id: String,
+    pub session_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RoomSummary {
     pub id: String,

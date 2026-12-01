@@ -99,6 +99,8 @@ async fn the_owner_methods_the_screens_use_never_call_a_ui_service() {
         json!({"room_id": room_id, "session_id": session_id, "text": "hi"}),
     )
     .await;
+    let pending = json!({"room_id": room_id, "session_id": session_id});
+    let _ = call(&state, &host, "owner_pending", pending).await;
     let _ = call(&state, &host, "owner_set_paused", json!({"room_id": room_id, "paused": true})).await;
     let _ = call(&state, &host, "owner_set_paused", json!({"room_id": room_id, "paused": false})).await;
     let _ = call(

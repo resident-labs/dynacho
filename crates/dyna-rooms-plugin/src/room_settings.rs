@@ -7,8 +7,8 @@ use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_ROOM_PAUSED;
 use crate::models::RoomMeta;
 use crate::ops;
+use crate::redraw;
 use crate::store::{self, NS_META, room_key};
-use crate::ui;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct UpdateRoomReq {
@@ -40,7 +40,7 @@ pub(crate) async fn update_room<H: Host + ?Sized>(
         store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
         meta
     };
-    ui::emit_ui_updated(host, "room_updated").await;
+    redraw::emit_ui_updated(host, "room_updated").await;
     Ok(meta)
 }
 
@@ -56,7 +56,7 @@ pub(crate) async fn set_paused<H: Host + ?Sized>(
         store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
         meta
     };
-    ui::emit_ui_updated(host, "room_paused").await;
+    redraw::emit_ui_updated(host, "room_paused").await;
     let event = json!({ "room_id": meta.id, "paused": meta.paused });
     let _ = host.emit(TOPIC_ROOM_PAUSED, event).await;
     Ok(meta)

@@ -1,33 +1,19 @@
 use dyna_room::types::TurnOutcome;
-use nacho_contracts::ui::{UiActionRes, UiSurface};
 
 use super::*;
+use crate::models::FeedEntry;
 use crate::wake::SettleRequest;
 
-async fn post_dm(state: &RoomsState, host: &FakeHost, text: &str) {
-    let req = json!({
-        "surface_id": "dyna.rooms.session-composer",
-        "plugin_id": "dyna.rooms",
-        "service": "service.dyna_rooms",
-        "action_id": "rooms.post_dm",
-        "payload": { "text": text },
-    });
-    let res: UiActionRes =
-        decode(owner_call(state, host, "ui_action", req).await.unwrap()).unwrap();
-    assert!(res.ok, "{:?}", res.message);
+async fn post_dm(state: &RoomsState, host: &FakeHost, ids: (&str, &str), text: &str) {
+    let req = json!({ "room_id": ids.0, "session_id": ids.1, "text": text });
+    owner_call(state, host, "owner_dm", req).await.unwrap();
 }
 
-async fn page(state: &RoomsState, host: &FakeHost) -> String {
-    let value = owner_call(
-        state,
-        host,
-        "render_ui",
-        json!({ "slot": "dyna_rooms_session" }),
-    )
-    .await
-    .unwrap();
-    let surface: UiSurface = decode(value).unwrap();
-    serde_json::to_string(&surface).unwrap()
+async fn pending(state: &RoomsState, host: &FakeHost, ids: (&str, &str)) -> Vec<String> {
+    let req = json!({ "room_id": ids.0, "session_id": ids.1 });
+    let entries: Vec<FeedEntry> =
+        decode(owner_call(state, host, "owner_pending", req).await.unwrap()).unwrap();
+    entries.into_iter().map(|e| e.post.text).collect()
 }
 
 async fn delivery_of(
@@ -55,7 +41,6 @@ async fn busy_lead(state: &RoomsState, host: &FakeHost) -> (String, String) {
     let lead = start_child(state, host, &room_id, "lead", &created.root_session.id).await;
     let sid = lead.session.id;
     set_active_turn(state, host, &room_id, &sid, "turn_1").await;
-    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
     host.wakes.lock().unwrap().clear();
     (room_id, sid)
 }
@@ -66,7 +51,7 @@ async fn a_busy_local_session_gets_the_dm_at_its_next_step_without_a_loop_steer(
     let host = FakeHost::default();
     let (room_id, sid) = busy_lead(&state, &host).await;
 
-    post_dm(&state, &host, "look here").await;
+    post_dm(&state, &host, (&room_id, &sid), "look here").await;
 
     assert!(host.loop_steers.lock().unwrap().is_empty());
     let waiting = delivery_of(&state, &host, &room_id, &sid, "look here").await;
@@ -98,7 +83,7 @@ async fn a_post_to_a_busy_session_wakes_it_and_the_wake_leaves_the_turn_alone() 
     let host = FakeHost::default();
     let (room_id, sid) = busy_lead(&state, &host).await;
 
-    post_dm(&state, &host, "look here").await;
+    post_dm(&state, &host, (&room_id, &sid), "look here").await;
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
     wake::wake_session(&state, &host, &room_id, &sid)
         .await
@@ -229,17 +214,15 @@ async fn a_dm_left_at_turn_end_starts_the_next_turn() {
 }
 
 #[tokio::test]
-async fn the_session_page_shows_the_owner_dm_until_the_transcript_has_it() {
+async fn an_owner_dm_stays_pending_until_the_session_takes_it() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let (_room_id, sid) = busy_lead(&state, &host).await;
+    let (room_id, sid) = busy_lead(&state, &host).await;
+    let ids = (room_id.as_str(), sid.as_str());
 
-    post_dm(&state, &host, "look here").await;
+    post_dm(&state, &host, ids, "look here").await;
 
-    let queued = page(&state, &host).await;
-    assert!(queued.contains("\"user-dm-"));
-    assert!(queued.contains("look here"));
-    assert!(queued.contains("Queued · it reads this next"));
+    assert_eq!(pending(&state, &host, ids).await, vec!["look here".to_owned()]);
 
     pre_model::on_pre_model_local(
         &state,
@@ -248,15 +231,6 @@ async fn the_session_page_shows_the_owner_dm_until_the_transcript_has_it() {
     )
     .await
     .unwrap();
-    *host.session_events.lock().unwrap() = vec![json!({
-        "seq": 1,
-        "session_id": &sid,
-        "kind": "user_message",
-        "payload": { "content": "look here" },
-    })];
 
-    let read = page(&state, &host).await;
-    assert!(!read.contains("\"user-dm-"));
-    assert!(!read.contains("Queued"));
-    assert!(read.contains("\"user-1\""));
+    assert!(pending(&state, &host, ids).await.is_empty());
 }

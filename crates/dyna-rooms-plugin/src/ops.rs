@@ -24,12 +24,12 @@ use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
     SteerItem,
 };
+use crate::redraw;
 use crate::resp;
 use crate::store::{
     self, NS_INDEX, NS_META, NS_SESS, NS_TREE, generate_id, get_meta, get_room_ids, get_tree, put_kv,
     room_key, sess_key, sess_room_key,
 };
-use crate::ui;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CreateRoomReq {
@@ -151,7 +151,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
         state.config.remote_runtime.as_deref(),
     )
     .await;
-    ui::emit_ui_updated(host, "room_created").await;
+    redraw::emit_ui_updated(host, "room_created").await;
     Ok(res)
 }
 
@@ -307,7 +307,7 @@ async fn start_session_inner<H: Host + ?Sized>(
     if should_wake {
         host.spawn_wake(req.room_id, res.session.id.clone());
     }
-    ui::emit_ui_updated(host, "session_started").await;
+    redraw::emit_ui_updated(host, "session_started").await;
     Ok(res)
 }
 
@@ -632,7 +632,7 @@ async fn close_session_inner<H: Host + ?Sized>(
     if !paused {
         dispatch_wakes(host, &req.room_id, to_wake);
     }
-    ui::emit_ui_updated(host, "session_closed").await;
+    redraw::emit_ui_updated(host, "session_closed").await;
     Ok(res)
 }
 
@@ -834,7 +834,7 @@ async fn move_session_inner<H: Host + ?Sized>(
         }
         resp::hold_child(host, &res.parent, &res.session_id, &name).await?;
     }
-    ui::emit_ui_updated(host, "session_moved").await;
+    redraw::emit_ui_updated(host, "session_moved").await;
     Ok(res)
 }
 
@@ -960,7 +960,7 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     if !meta.paused {
         dispatch_wakes(host, &input.room_id, to_wake);
     }
-    ui::emit_ui_updated(host, "post_created").await;
+    redraw::emit_ui_updated(host, "post_created").await;
     Ok(PostRes {
         event_id,
         seq,

@@ -16,7 +16,6 @@ use crate::models::RoomsConfig;
 use crate::ops;
 use crate::pre_model;
 use crate::tools;
-use crate::ui;
 use crate::wake;
 
 struct MountedState {
@@ -137,7 +136,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             link::register_allowlist(&*host).await;
             ops::register_box_customizer(&state, &*host).await;
             tools::register_tools(&*host).await;
-            ui::register_providers(&*host).await;
             commands::register(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
             wake::schedule_tick(&*host).await;
@@ -159,7 +157,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 };
                 ops::unregister_box_customizer(&host.state, &host).await;
                 tools::unregister_tools(&host).await;
-                ui::unregister_providers(&host).await;
                 commands::unregister(&host).await;
                 wake::cancel_tick(&host).await;
             }

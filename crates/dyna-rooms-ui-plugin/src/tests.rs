@@ -1,0 +1,433 @@
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use dyna_room::api::{PostRes, SessionRecord, StartSessionRes};
+use dyna_room::types::{Principal, Surface};
+use dyna_rooms_plugin::DynaRoomsNativePlugin;
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
+use nacho_contracts::tools::InvokeToolRes;
+use nacho_host_local::SqliteStoragePlugin;
+use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tokio::sync::OnceCell;
+
+use crate::api::{self, CallMeta, UiState};
+use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::manifest::{CONTEXT_SERVICE, ID, ROOMS_SERVICE, SERVICE};
+use crate::rooms;
+
+mod commands;
+mod feed_tail;
+mod forward;
+mod mentions;
+mod panel_holds;
+mod post_body;
+mod room_composer;
+mod room_feed;
+mod session_chat;
+mod session_page;
+mod session_panel;
+mod session_post;
+mod session_stop;
+mod sessions_sidebar;
+mod ui;
+mod ui_slots;
+mod ui_view;
+
+const PROFILES_SERVICE: &str = "service.dyna_profiles";
+const ROOMS_SESS_NS: &str = "dyna_rooms_sess";
+const ROOMS_INDEX_NS: &str = "dyna_rooms_index";
+
+type Events = Arc<Mutex<Vec<(String, Value)>>>;
+type ServiceFn = Box<dyn Fn(&str, &str, &Value) -> Option<Result<Value, HostError>> + Send + Sync>;
+
+struct EventRecorder {
+    events: Events,
+}
+
+impl PluginInstance for EventRecorder {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.events".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.subscribe(nacho_contracts::topics::UI_UPDATED)?;
+            Ok(())
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let data: Value = data.parse_json().unwrap_or(Value::Null);
+            self.events.lock().unwrap().push((topic.to_owned(), data));
+            Ok(())
+        })
+    }
+}
+
+struct ProfilesStub;
+
+impl PluginInstance for ProfilesStub {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.profiles".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![PROFILES_SERVICE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(PROFILES_SERVICE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if method != "get" {
+                return Err(KernelError::plugin("unknown_method", method));
+            }
+            let input: Value = input.parse_json()?;
+            Payload::json(&json!({ "profile": { "name": input["name"] } }))
+        })
+    }
+}
+
+#[derive(Default)]
+struct FakeHost {
+    ui_state: UiState,
+    services: Option<ServiceFn>,
+    rooms_kernel: OnceCell<Kernel>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
+    events: Events,
+    shell_calls: Mutex<Vec<(String, Value)>>,
+    session_events: Mutex<Vec<Value>>,
+    loop_running: Mutex<bool>,
+    runtimes_cancel: Mutex<bool>,
+    cancels: Mutex<Vec<(String, Value)>>,
+    box_stats: Mutex<Option<Result<Value, HostError>>>,
+    owner_offset: Mutex<i32>,
+}
+
+impl FakeHost {
+    async fn kernel(&self) -> &Kernel {
+        self.rooms_kernel
+            .get_or_init(|| async {
+                let kernel = Kernel::new();
+                let storage = SqliteStoragePlugin::in_memory().unwrap();
+                kernel
+                    .register_plugin(Arc::new(storage), Payload::empty())
+                    .await
+                    .unwrap();
+                let recorder = EventRecorder {
+                    events: Arc::clone(&self.events),
+                };
+                kernel
+                    .register_plugin(Arc::new(recorder), Payload::empty())
+                    .await
+                    .unwrap();
+                kernel
+                    .register_plugin(Arc::new(ProfilesStub), Payload::empty())
+                    .await
+                    .unwrap();
+                let rooms = Arc::new(DynaRoomsNativePlugin::new());
+                kernel
+                    .register_plugin(rooms, Payload::empty())
+                    .await
+                    .unwrap();
+                kernel
+            })
+            .await
+    }
+
+    async fn kernel_call(
+        &self,
+        service: &str,
+        method: &str,
+        input: Value,
+    ) -> Result<Value, HostError> {
+        let payload = Payload::json(&input).map_err(host_error)?;
+        let out = self
+            .kernel()
+            .await
+            .call_service(service, method, payload)
+            .await
+            .map_err(host_error)?;
+        if out.body.is_empty() {
+            return Ok(Value::Null);
+        }
+        out.parse_json().map_err(host_error)
+    }
+
+    async fn rooms_kv_get(&self, namespace: &str, key: &str) -> Option<Value> {
+        let req = KvGetReq {
+            namespace: namespace.to_owned(),
+            key: key.to_owned(),
+        };
+        let res = self
+            .kernel_call(services::STORAGE, "kv_get", encode(&req).unwrap())
+            .await;
+        decode::<KvGetRes>(res.unwrap()).unwrap().value
+    }
+
+    async fn rooms_kv_put(&self, namespace: &str, key: &str, value: Value) {
+        let req = KvPutReq {
+            namespace: namespace.to_owned(),
+            key: key.to_owned(),
+            value,
+        };
+        self.kernel_call(services::STORAGE, "kv_put", encode(&req).unwrap())
+            .await
+            .unwrap();
+    }
+
+    fn set_selection(&self, room_id: Option<&str>, session_id: Option<&str>) {
+        self.kv.lock().unwrap().insert(
+            ("dyna_ui_state".to_owned(), "selection".to_owned()),
+            json!({ "active_room_id": room_id, "active_session_id": session_id }),
+        );
+    }
+
+    fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            ("service.ui.shell" | services::UI, _) => {
+                self.shell_calls
+                    .lock()
+                    .unwrap()
+                    .push((method.to_owned(), input));
+                Ok(Value::Null)
+            }
+            (services::STORAGE, _) => self.storage(method, input),
+            (CONTEXT_SERVICE, "owner_clock") => {
+                Ok(json!({ "owner_utc_offset_minutes": *self.owner_offset.lock().unwrap() }))
+            }
+            (services::SESSION, "get_events") => Ok(self.get_events(&input)),
+            (services::LOOP, "turn_status") => Ok(json!({
+                "session_id": input["session_id"],
+                "running": *self.loop_running.lock().unwrap(),
+                "step": 0
+            })),
+            (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
+                if svc == services::LOOP || *self.runtimes_cancel.lock().unwrap() =>
+            {
+                self.cancels.lock().unwrap().push((svc.to_owned(), input));
+                Ok(Value::Null)
+            }
+            ("service.runtime.podman", "box_stats") => {
+                self.box_stats.lock().unwrap().clone().unwrap_or_else(|| {
+                    Err(HostError::new(
+                        "service_not_found",
+                        format!("{service}.{method}"),
+                    ))
+                })
+            }
+            _ => Err(HostError::new(
+                "service_not_found",
+                format!("{service}.{method}"),
+            )),
+        }
+    }
+
+    fn storage(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let mut kv = self.kv.lock().unwrap();
+        match method {
+            "kv_get" => {
+                let req: KvGetReq = decode(input)?;
+                let value = kv.get(&(req.namespace, req.key)).cloned();
+                encode(&KvGetRes { value })
+            }
+            "kv_put" => {
+                let req: KvPutReq = decode(input)?;
+                kv.insert((req.namespace, req.key), req.value);
+                Ok(Value::Null)
+            }
+            "kv_delete" => {
+                let req: KvDeleteReq = decode(input)?;
+                kv.remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
+            _ => Err(HostError::new(
+                "service_not_found",
+                format!("storage.{method}"),
+            )),
+        }
+    }
+
+    fn get_events(&self, input: &Value) -> Value {
+        let after = input["after_seq"].as_u64().unwrap_or(0);
+        let limit = input["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
+        let events: Vec<Value> = self
+            .session_events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .take(limit)
+            .cloned()
+            .collect();
+        json!({ "events": events })
+    }
+}
+
+impl Host for FakeHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == ROOMS_SERVICE {
+            return Box::pin(self.kernel_call(service, method, input));
+        }
+        let hooked = self
+            .services
+            .as_ref()
+            .and_then(|hook| hook(service, method, &input));
+        let res = hooked.unwrap_or_else(|| self.handle(service, method, input));
+        Box::pin(async move { res })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.events.lock().unwrap().push((topic.to_owned(), data));
+        Box::pin(async { Ok(()) })
+    }
+
+    fn now_ms(&self) -> i64 {
+        1_700_000_000_000
+    }
+}
+
+fn host_error(error: KernelError) -> HostError {
+    match error {
+        KernelError::ServiceNotFound(svc) => HostError::new("service_not_found", svc),
+        KernelError::Plugin { code, message } => HostError::new(code, message),
+        other => HostError::new("kernel", other.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RoomRef {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct CreateRoomRes {
+    room: RoomRef,
+    root_session: SessionRecord,
+}
+
+async fn owner_call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
+    if matches!(method, "render_ui" | "ui_action") {
+        let meta = CallMeta {
+            service: SERVICE,
+            method,
+        };
+        return api::dispatch(&host.ui_state, host, meta, input).await;
+    }
+    host.kernel_call(ROOMS_SERVICE, method, input).await
+}
+
+async fn link_call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
+    host.kernel_call(ROOMS_SERVICE, method, input).await
+}
+
+async fn tool_call(
+    host: &FakeHost,
+    session_id: &str,
+    tool_name: &str,
+    arguments: Value,
+) -> InvokeToolRes {
+    let input = json!({
+        "session_id": session_id,
+        "tool_name": tool_name,
+        "arguments": arguments
+    });
+    decode(
+        host.kernel_call(ROOMS_SERVICE, "invoke_tool", input)
+            .await
+            .unwrap(),
+    )
+    .unwrap()
+}
+
+async fn hold_wakes(host: &FakeHost, room_id: &str, session_id: &str) {
+    let input = json!({"room_id": room_id, "session_id": session_id, "paused": true});
+    host.kernel_call(ROOMS_SERVICE, "set_session_paused", input)
+        .await
+        .unwrap();
+}
+
+async fn setup_room(host: &FakeHost) -> CreateRoomRes {
+    let created: CreateRoomRes = decode(
+        owner_call(
+            host,
+            "create_room",
+            json!({"name": "dyna", "root_profile": "test"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    hold_wakes(host, &created.room.id, &created.root_session.id).await;
+    created
+}
+
+async fn start_child(host: &FakeHost, room_id: &str, name: &str, parent: &str) -> StartSessionRes {
+    let input = json!({"room_id": room_id, "name": name, "parent": parent, "profile": "test"});
+    let started: StartSessionRes = decode(
+        owner_call(host, "owner_start_session", input)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    hold_wakes(host, room_id, &started.session.id).await;
+    started
+}
+
+async fn set_active_turn(host: &FakeHost, session_id: &str, turn_id: &str) {
+    let key = format!("sess:{session_id}");
+    let mut runtime = host
+        .rooms_kv_get(ROOMS_SESS_NS, &key)
+        .await
+        .unwrap_or_else(|| json!({}));
+    runtime["active_turn"] = json!({ "turn_id": turn_id, "started_at_ms": 100 });
+    host.rooms_kv_put(ROOMS_SESS_NS, &key, runtime).await;
+}
+
+async fn drop_feed_head(host: &FakeHost, room_id: &str) {
+    let req = KvDeleteReq {
+        namespace: ROOMS_INDEX_NS.to_owned(),
+        key: format!("feed_head:{room_id}"),
+    };
+    host.kernel_call(services::STORAGE, "kv_delete", encode(&req).unwrap())
+        .await
+        .unwrap();
+}

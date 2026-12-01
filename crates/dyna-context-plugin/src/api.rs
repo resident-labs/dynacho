@@ -41,6 +41,10 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             store::save_config(host, &config).await?;
             encode(&config)
         }
+        "owner_clock" => {
+            let config = store::load_config(host).await;
+            Ok(json!({ "owner_utc_offset_minutes": config.owner_utc_offset_minutes }))
+        }
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported method {SERVICE}.{other}"),

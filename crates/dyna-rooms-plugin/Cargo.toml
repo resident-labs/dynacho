@@ -21,7 +21,6 @@ dyna-ops-plugin = { path = "../dyna-ops-plugin", features = ["native"] }
 dyna-responsibilities-plugin = { path = "../dyna-responsibilities-plugin", features = ["native"] }
 dyna-link-client = { path = "../dyna-link-client", features = ["native"] }
 dyna-subscriptions-plugin = { path = "../dyna-subscriptions-plugin", features = ["native"] }
-dyna-ui-plugin = { path = "../dyna-ui-plugin", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", branch = "main", features = ["native"] }
 nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", branch = "main", features = ["native"] }
 session-log = { git = "https://github.com/resident-labs/nacho.git", branch = "main", features = ["native"] }
