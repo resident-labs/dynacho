@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json};
-use crate::profile::PROFILES_SERVICE;
+use crate::profile::{PROFILES_SERVICE, room_default};
 use crate::store::{self, NS_META, NS_TREE, get_kv, get_room_ids, put_kv, room_key};
 
 pub(crate) const MIGRATED_PROFILE: &str = "default";
@@ -115,13 +115,15 @@ async fn apply<H: Host + ?Sized>(
     let listed: ListRes = call_json(host, PROFILES_SERVICE, "list", &json!({})).await?;
     let known: Vec<String> = listed.profiles.into_iter().map(|p| p.name).collect();
     for room_id in get_room_ids(host).await? {
-        call_json::<_, _, Value>(
-            host,
-            PROFILES_SERVICE,
-            "set_room_default",
-            &json!({ "room_id": room_id, "profile": MIGRATED_PROFILE }),
-        )
-        .await?;
+        if room_default(host, &room_id).await?.is_none() {
+            call_json::<_, _, Value>(
+                host,
+                PROFILES_SERVICE,
+                "set_room_default",
+                &json!({ "room_id": room_id, "profile": MIGRATED_PROFILE }),
+            )
+            .await?;
+        }
         unpin_sessions(state, host, &room_id, &known).await?;
     }
     put_kv(host, NS_META, MIGRATED_KEY, &true).await

@@ -352,6 +352,7 @@ async fn the_migration_runs_once_and_leaves_sessions_on_the_room_default() {
     };
     let state = RoomsState::new(config);
     let host = FakeHost::default();
+    *host.no_room_default.lock().unwrap() = true;
     let created = room_with_root_profile(&state, &host, "dyna-haiku").await;
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
@@ -371,4 +372,24 @@ async fn the_migration_runs_once_and_leaves_sessions_on_the_room_default() {
     }
     migrate::run(&state, &host).await;
     assert_eq!(host.profiles_calls_to("create").len(), 1);
+}
+
+#[tokio::test]
+async fn the_migration_keeps_a_room_default_root_already_set() {
+    let config = RoomsConfig {
+        model_config: Some(model_config("anthropic", "claude-haiku-4-5", None)),
+        ..RoomsConfig::default()
+    };
+    let state = RoomsState::new(config);
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    migrate::run(&state, &host).await;
+    assert_eq!(host.profiles_calls_to("create").len(), 1);
+    assert!(host.profiles_calls_to("set_room_default").is_empty());
+    let asked = host.profiles_calls_to("get_room_default");
+    assert!(
+        asked
+            .iter()
+            .any(|req| req["room_id"] == json!(created.room.id))
+    );
 }

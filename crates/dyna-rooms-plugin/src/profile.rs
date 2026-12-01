@@ -54,7 +54,7 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     tree.sessions.get(session_id).cloned().ok_or_else(missing)
 }
 
-async fn room_default<H: Host + ?Sized>(
+pub(crate) async fn room_default<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Option<String>, HostError> {
