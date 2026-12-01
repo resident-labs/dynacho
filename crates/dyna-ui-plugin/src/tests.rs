@@ -25,6 +25,7 @@ struct FakeHost {
     settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
+    rooms: Mutex<Option<Value>>,
 }
 
 impl FakeHost {
@@ -91,10 +92,13 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
-                { "id": "r1", "name": "dyna", "paused": false },
-                { "id": "r2", "name": "work", "paused": true },
-            ] })),
+            (ROOMS_SERVICE, "list_rooms") => {
+                let rooms = self.rooms.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({ "rooms": rooms.clone().unwrap_or_else(|| json!([
+                    { "id": "r1", "name": "dyna", "paused": false },
+                    { "id": "r2", "name": "work", "paused": false },
+                ])) }))
+            }
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
                 { "session": { "state": "open" } },
                 { "session": { "state": "open" } },
@@ -277,5 +281,6 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
 }
 
 mod home;
+mod paused_rooms;
 mod rail;
 mod settings;

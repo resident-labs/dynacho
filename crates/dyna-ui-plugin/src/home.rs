@@ -11,7 +11,11 @@ use crate::shell::{self, HOME_PROVIDER_ID, SLOT_HOME_CARDS};
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let mut rows = Vec::new();
-    for room in rooms::list_rooms(host).await? {
+    for room in rooms::list_rooms(host)
+        .await?
+        .into_iter()
+        .filter(|room| !room.paused)
+    {
         let count = rooms::open_session_count(host, &room.id).await?;
         rows.push(room_row(&room, count));
     }
@@ -159,13 +163,7 @@ pub(crate) fn session_count_label(count: usize) -> String {
 }
 
 fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
-    let mut name = vec![text(room.name.clone(), TextSize::Sm, UiTone::Default, true)];
-    if room.paused {
-        name.push(UiNode::Badge {
-            label: "Paused".to_owned(),
-            tone: UiTone::Warning,
-        });
-    }
+    let name = vec![text(room.name.clone(), TextSize::Sm, UiTone::Default, true)];
     let info = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,

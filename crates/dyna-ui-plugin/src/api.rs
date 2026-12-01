@@ -87,14 +87,19 @@ async fn handle_select_room<H: Host + ?Sized>(
 }
 
 async fn handle_select_home<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    let updated = store::update_selection(host, |sel| sel.active_session_id = None).await?;
-    shell::set_view(host, VIEW_HOME).await?;
-    emit_selection_updated(host).await;
+    let updated = select_home(host).await?;
     Ok(UiActionRes {
         ok: true,
         message: None,
         data: encode(&updated)?,
     })
+}
+
+pub(crate) async fn select_home<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
+    let updated = store::update_selection(host, |sel| sel.active_session_id = None).await?;
+    shell::set_view(host, VIEW_HOME).await?;
+    emit_selection_updated(host).await;
+    Ok(updated)
 }
 
 async fn handle_select_session<H: Host + ?Sized>(
@@ -186,7 +191,12 @@ pub(crate) async fn resolve_selection<H: Host + ?Sized>(
     if current.active_room_id.is_some() {
         return Ok(current);
     }
-    let Some(first) = list_room_ids(host).await?.into_iter().next() else {
+    let rooms = rooms::list_rooms(host).await?;
+    let Some(first) = rooms
+        .into_iter()
+        .find(|room| !room.paused)
+        .map(|room| room.id)
+    else {
         return Ok(current);
     };
     store::update_selection(host, |sel| {
