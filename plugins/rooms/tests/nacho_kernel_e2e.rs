@@ -1162,7 +1162,7 @@ async fn e2e_checkins_stale_hold_checkin_parent_escalation_and_progress_reset() 
 }
 
 #[tokio::test]
-async fn e2e_checkins_root_escalation_and_paused_room_skip() {
+async fn e2e_checkins_root_escalation() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
     let cfg = CheckinsConfig {
@@ -1182,27 +1182,7 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
     .await
     .unwrap();
 
-    let _: Value = call_json(
-        &kernel,
-        SERVICE_ROOMS,
-        "owner_set_paused",
-        json!({"room_id": &room_id, "paused": true}),
-    )
-    .await
-    .unwrap();
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
-    let paused_st = checkin_status(&kernel, &root_id).await.unwrap();
-    assert_eq!(paused_st.state.told_count, 0);
-
-    let _: Value = call_json(
-        &kernel,
-        SERVICE_ROOMS,
-        "owner_set_paused",
-        json!({"room_id": &room_id, "paused": false}),
-    )
-    .await
-    .unwrap();
     let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(25)).await;
     let _ = kernel.emit(TOPIC_CHECKINS_TICK, Payload::empty()).await.unwrap();
@@ -1212,7 +1192,6 @@ async fn e2e_checkins_root_escalation_and_paused_room_skip() {
             .unwrap();
     assert!(feed.iter().any(|e| {
         e["post"]["text"].as_str().unwrap_or("").contains("Stall escalation:")
-            && e["post"]["mentions"].as_array().is_none_or(Vec::is_empty)
     }));
 }
 

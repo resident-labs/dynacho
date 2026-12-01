@@ -1,13 +1,16 @@
+use std::collections::BTreeMap;
+
+use dyna_session_contracts::{
+    DeliverReq, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX,
+    SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, RESP_SERVICE, ROOMS_SERVICE, SERVICE, TICK_TIMER_ID, TOPIC_TICK};
-use crate::models::{
-    CheckinsConfig, ListHoldsRes, ListRoomsRes, ListSessionsRes, StatusReq, StatusRes, TickReq,
-    TickRes,
-};
+use crate::manifest::{ID, RESP_SERVICE, SERVICE, TICK_TIMER_ID, TOPIC_TICK};
+use crate::models::{CheckinsConfig, ListHoldsRes, StatusReq, StatusRes, TickReq, TickRes};
 use crate::plan::{self, EscalationTarget, SessionSnapshot};
 use crate::store;
 
@@ -57,10 +60,18 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
     host: &H,
     req: TickReq,
 ) -> Result<TickRes, HostError> {
-    let rooms = match call_json::<_, _, ListRoomsRes>(host, ROOMS_SERVICE, "list_rooms", &json!({}))
-        .await
+    let list_req = ListNodesReq {
+        scope_id: req.room_id.filter(|s| !s.trim().is_empty()),
+    };
+    let nodes = match call_json::<_, _, ListNodesRes>(
+        host,
+        SESSION_TREE,
+        METHOD_LIST_NODES,
+        &list_req,
+    )
+    .await
     {
-        Ok(res) => res.rooms,
+        Ok(res) => res.nodes,
         Err(err) if is_service_not_found(&err) => {
             return Ok(TickRes {
                 checkins_sent: 0,
@@ -69,16 +80,14 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
         }
         Err(err) => return Err(err),
     };
+    let mut by_scope: BTreeMap<String, Vec<SessionTreeNode>> = BTreeMap::new();
+    for node in nodes {
+        by_scope.entry(node.scope_id.clone()).or_default().push(node);
+    }
     let mut checkins_sent = 0u32;
     let mut escalations_sent = 0u32;
-    for room in rooms {
-        if room.paused {
-            continue;
-        }
-        if req.room_id.as_deref().is_some_and(|filter| filter != room.id) {
-            continue;
-        }
-        let Some((c, e)) = tick_room(cfg, host, &room.id).await? else {
+    for scope_nodes in by_scope.into_values() {
+        let Some((c, e)) = tick_scope(cfg, host, scope_nodes).await? else {
             return Ok(TickRes {
                 checkins_sent,
                 escalations_sent,
@@ -93,40 +102,33 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
     })
 }
 
-async fn tick_room<H: Host + ?Sized>(
+async fn tick_scope<H: Host + ?Sized>(
     cfg: &CheckinsConfig,
     host: &H,
-    room_id: &str,
+    nodes: Vec<SessionTreeNode>,
 ) -> Result<Option<(u32, u32)>, HostError> {
-    let sessions = match call_json::<_, _, ListSessionsRes>(
-        host,
-        ROOMS_SERVICE,
-        "list_sessions",
-        &json!({ "room_id": room_id }),
-    )
-    .await
-    {
-        Ok(res) => res.sessions,
-        Err(err) if is_service_not_found(&err) => return Ok(None),
-        Err(err) => return Err(err),
-    };
-    let Some(snapshots) = build_snapshots(host, sessions).await? else {
+    let Some(snapshots) = build_snapshots(host, nodes).await? else {
         return Ok(None);
     };
     let plan = plan::plan_room(&snapshots, host.now_ms(), cfg);
     store::save_states(host, &plan.state_updates).await?;
     let mut checkins = 0u32;
     for notice in &plan.checkins {
-        post_notice(host, room_id, Some(&notice.session_id), &notice.text).await?;
+        deliver_notice(host, &notice.session_id, &notice.text, true).await?;
         checkins = checkins.saturating_add(1);
     }
     let mut escalations = 0u32;
     for esc in &plan.escalations {
-        let target = match &esc.target {
-            EscalationTarget::Parent(pid) => Some(pid.as_str()),
-            EscalationTarget::OwnerFeed => None,
-        };
-        post_notice(host, room_id, target, &esc.text).await?;
+        match &esc.target {
+            EscalationTarget::Parent(pid) => {
+                deliver_notice(host, pid, &esc.text, true).await?;
+            }
+            EscalationTarget::OwnerFeed => {
+                for sid in &esc.sessions {
+                    deliver_notice(host, sid, &esc.text, false).await?;
+                }
+            }
+        }
         escalations = escalations.saturating_add(1);
     }
     Ok(Some((checkins, escalations)))
@@ -134,37 +136,33 @@ async fn tick_room<H: Host + ?Sized>(
 
 async fn build_snapshots<H: Host + ?Sized>(
     host: &H,
-    sessions: Vec<crate::models::RoomSessionSummary>,
+    nodes: Vec<SessionTreeNode>,
 ) -> Result<Option<Vec<SessionSnapshot>>, HostError> {
-    let mut out = Vec::with_capacity(sessions.len());
-    for summary in sessions {
-        let open = summary.session.state != "closed";
-        let (holds_count, latest_progress_ms) = if open {
-            match call_json::<_, _, ListHoldsRes>(
-                host,
-                RESP_SERVICE,
-                "list",
-                &json!({ "session_id": &summary.session.id }),
-            )
-            .await
-            {
-                Ok(res) => {
-                    let latest = res.holds.iter().map(|h| h.last_progress_at_ms).max();
-                    (res.holds.len(), latest)
-                }
-                Err(err) if is_service_not_found(&err) => return Ok(None),
-                Err(err) => return Err(err),
+    let mut out = Vec::with_capacity(nodes.len());
+    for node in nodes {
+        let (holds_count, latest_progress_ms) = match call_json::<_, _, ListHoldsRes>(
+            host,
+            RESP_SERVICE,
+            "list",
+            &json!({ "session_id": &node.session_id }),
+        )
+        .await
+        {
+            Ok(res) => {
+                let latest = res.holds.iter().map(|h| h.last_progress_at_ms).max();
+                (res.holds.len(), latest)
             }
-        } else {
-            (0, None)
+            Err(err) if is_service_not_found(&err) => return Ok(None),
+            Err(err) => return Err(err),
         };
-        let state = store::get_state(host, &summary.session.id).await?;
+        let busy = is_session_busy(host, &node.session_id).await;
+        let state = store::get_state(host, &node.session_id).await?;
         out.push(SessionSnapshot {
-            id: summary.session.id,
-            name: summary.session.name,
-            parent: summary.session.parent,
-            open,
-            busy: summary.busy,
+            id: node.session_id.clone(),
+            name: node.session_id,
+            parent: node.parent_id,
+            open: true,
+            busy,
             holds_count,
             latest_progress_ms,
             state,
@@ -173,18 +171,35 @@ async fn build_snapshots<H: Host + ?Sized>(
     Ok(Some(out))
 }
 
-async fn post_notice<H: Host + ?Sized>(
+async fn is_session_busy<H: Host + ?Sized>(host: &H, session_id: &str) -> bool {
+    match host
+        .call(
+            services::RUNTIMES,
+            "turn_status",
+            json!({ "session_id": session_id }),
+        )
+        .await
+    {
+        Ok(val) => val.get("running").and_then(Value::as_bool).unwrap_or(false),
+        Err(_) => false,
+    }
+}
+
+async fn deliver_notice<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    target_session_id: Option<&str>,
+    session_id: &str,
     text: &str,
+    wake: bool,
 ) -> Result<(), HostError> {
-    let req = json!({
-        "room_id": room_id,
-        "target_session_id": target_session_id,
-        "text": text
-    });
-    match host.call(ROOMS_SERVICE, "post_notice", req).await {
+    let req = DeliverReq {
+        session_id: session_id.to_owned(),
+        text: text.to_owned(),
+        kind: "checkin".to_owned(),
+        wake,
+        immediate: false,
+        dedupe_key: None,
+    };
+    match host.call(SESSION_INBOX, METHOD_DELIVER, encode(&req)?).await {
         Ok(_) => Ok(()),
         Err(err) if is_service_not_found(&err) => Ok(()),
         Err(err) => Err(err),

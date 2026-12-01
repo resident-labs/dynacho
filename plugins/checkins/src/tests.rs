@@ -2,23 +2,26 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use dyna_session_contracts::{
+    DeliverReq, DeliverRes, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{RESP_SERVICE, SERVICE};
 use crate::models::{CheckinState, CheckinsConfig, StatusRes, TickRes};
 use crate::plan::{self, EscalationTarget, SessionSnapshot};
 
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
-    rooms: Mutex<Option<Value>>,
-    sessions: Mutex<BTreeMap<String, Value>>,
+    nodes: Mutex<Option<Vec<SessionTreeNode>>>,
     holds: Mutex<Option<BTreeMap<String, Vec<Value>>>>,
-    notices: Mutex<Vec<Value>>,
+    deliveries: Mutex<Vec<DeliverReq>>,
     now: AtomicI64,
 }
 
@@ -27,29 +30,31 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (ROOMS_SERVICE, "list_rooms") => self
-                .rooms
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| HostError::new("service_not_found", "rooms missing")),
-            (ROOMS_SERVICE, "list_sessions") => {
-                let rid = input["room_id"].as_str().unwrap_or_default();
-                let res = self
-                    .sessions
+            (SESSION_TREE, METHOD_LIST_NODES) => {
+                let req: ListNodesReq = decode(input)?;
+                let all = self
+                    .nodes
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .get(rid)
-                    .cloned()
-                    .unwrap_or_else(|| json!({ "sessions": [] }));
-                Ok(res)
+                    .clone()
+                    .ok_or_else(|| HostError::new("service_not_found", "session_tree missing"))?;
+                let nodes = match req.scope_id.as_deref() {
+                    Some(scope) => all.into_iter().filter(|n| n.scope_id == scope).collect(),
+                    None => all,
+                };
+                encode(&ListNodesRes { nodes })
             }
-            (ROOMS_SERVICE, "post_notice") => {
-                self.notices
+            (SESSION_INBOX, METHOD_DELIVER) => {
+                let req: DeliverReq = decode(input)?;
+                let woke = req.wake;
+                self.deliveries
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(input);
-                Ok(json!({ "ok": true }))
+                    .push(req);
+                encode(&DeliverRes {
+                    delivered: true,
+                    woke,
+                })
             }
             (RESP_SERVICE, "list") => {
                 let sid = input["session_id"].as_str().unwrap_or_default();
@@ -214,8 +219,18 @@ fn tick_degrades_without_deps() {
     );
 }
 
+fn tree_node(id: &str, scope_id: &str) -> SessionTreeNode {
+    SessionTreeNode {
+        session_id: id.to_owned(),
+        scope_id: scope_id.to_owned(),
+        parent_id: None,
+        ancestors: Vec::new(),
+        children: Vec::new(),
+    }
+}
+
 #[test]
-fn tick_skips_paused_rooms_and_persists_state() {
+fn tick_filters_scope_delivers_via_inbox_and_persists_state() {
     let cfg = CheckinsConfig {
         stall_ms: 1_000,
         checkin_interval_ms: 1_000,
@@ -224,41 +239,32 @@ fn tick_skips_paused_rooms_and_persists_state() {
     };
     let host = FakeHost::default();
     host.now.store(100_000, Ordering::SeqCst);
-    *host.rooms.lock().unwrap() = Some(json!({
-        "rooms": [
-            {"id": "r_paused", "paused": true},
-            {"id": "r_open", "paused": false}
-        ]
-    }));
-    host.sessions.lock().unwrap().insert(
-        "r_paused".to_owned(),
-        json!({"sessions": [{"session": {"id": "sp", "name": "sp", "parent": null, "state": "open"}, "busy": false}]}),
-    );
-    host.sessions.lock().unwrap().insert(
-        "r_open".to_owned(),
-        json!({"sessions": [{"session": {"id": "so", "name": "so", "parent": null, "state": "open"}, "busy": false}]}),
-    );
+    *host.nodes.lock().unwrap() = Some(vec![tree_node("sp", "r_other"), tree_node("so", "r_open")]);
     let mut holds = BTreeMap::new();
     holds.insert("sp".to_owned(), vec![json!({"last_progress_at_ms": 1})]);
     holds.insert("so".to_owned(), vec![json!({"last_progress_at_ms": 1})]);
     *host.holds.lock().unwrap() = Some(holds);
 
-    let res: TickRes = decode(dispatch_tick(&cfg, &host).unwrap()).unwrap();
-    assert_eq!(
-        res,
-        TickRes {
-            checkins_sent: 1,
-            escalations_sent: 0,
-        }
-    );
+    let res: TickRes = decode(
+        block_on(api::dispatch(
+            &cfg,
+            &host,
+            CallMeta { service: SERVICE, method: "tick" },
+            json!({ "room_id": "r_open" }),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res, TickRes { checkins_sent: 1, escalations_sent: 0 });
+    let deliveries = host.deliveries.lock().unwrap().clone();
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0].session_id, "so");
+    assert!(!deliveries[0].immediate);
     let status: StatusRes = decode(
         block_on(api::dispatch(
             &cfg,
             &host,
-            CallMeta {
-                service: SERVICE,
-                method: "status",
-            },
+            CallMeta { service: SERVICE, method: "status" },
             json!({"session_id": "so"}),
         ))
         .unwrap(),

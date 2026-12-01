@@ -79,42 +79,6 @@ pub struct StatusRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RoomInfo {
-    pub id: String,
-    #[serde(default)]
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ListRoomsRes {
-    #[serde(default)]
-    pub rooms: Vec<RoomInfo>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RoomSessionRecord {
-    pub id: String,
-    pub name: String,
-    #[serde(default)]
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RoomSessionSummary {
-    pub session: RoomSessionRecord,
-    #[serde(default)]
-    pub busy: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ListSessionsRes {
-    #[serde(default)]
-    pub sessions: Vec<RoomSessionSummary>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RespHold {
     #[serde(default)]
     pub last_progress_at_ms: i64,
