@@ -184,7 +184,7 @@ async fn complete_forwards_the_key_the_inference_root_and_the_session() {
     assert_eq!(config["base_url"], "https://opencode.test/inference/go");
     assert_eq!(config["model"], "glm-5.3");
     assert_eq!(config["provider"], "opencode-go");
-    assert_eq!(requests[0].1["stream_session_id"], "ses-9");
+    assert_eq!(requests[0].1["stream_session_id"], "sess-9");
     assert_eq!(requests[0].1["messages"][0]["content"], "hi");
 }
 

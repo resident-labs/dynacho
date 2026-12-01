@@ -4,7 +4,7 @@ mod claude_token;
 pub mod codex;
 mod codex_error;
 mod codex_stream;
-mod opencode_go;
+pub mod opencode_go;
 mod usage_json;
 
 #[cfg(test)]

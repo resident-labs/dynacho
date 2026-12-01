@@ -191,6 +191,10 @@ fn vendors_resolve_from_the_provider_id_alone() {
     );
     assert_eq!(resolve("openai", "gpt-5.4").unwrap(), Vendor::Codex);
     assert_eq!(
+        resolve("openai", "claude-haiku-5-5").unwrap(),
+        Vendor::Codex
+    );
+    assert_eq!(
         resolve("opencode-go", "claude-haiku-5-5").unwrap(),
         Vendor::OpenCodeGo
     );
@@ -200,8 +204,8 @@ fn vendors_resolve_from_the_provider_id_alone() {
     );
     let rejected = [
         ("claude", "claude-sonnet-4"),
+        ("codex", "gpt-5.4"),
         ("service.dyna_model_pool", "gpt-6-luna"),
-        ("openai", "claude-haiku-5-5"),
         ("OpenCode-Go", "glm-5.3"),
     ];
     for (provider, model) in rejected {
