@@ -3,8 +3,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use nacho_contracts::llm::{ChatMessage, CompleteReq, CompleteRes, TokenUsage, ToolCall};
 use nacho_kernel::BoxFuture;
 use serde::{Deserialize, Serialize};
@@ -15,12 +13,13 @@ use crate::http_client::{
     DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
     OrderedHeaders, PoolHttpClient, RedirectMode, USAGE_MAX_BODY_BYTES,
 };
-use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
+use dyna_accounts_contracts::{BalanceState, ModelOption, QuotaReading, QuotaWindow};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, now_unix_secs, stream_draft::StreamDraft};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
     StartOAuthRes, VendorAdapter, VendorError, claude_stream, claude_token, http_to_vendor_err,
+    models,
 };
 
 pub const CLAUDE_API_BASE: &str = "https://api.anthropic.com";
@@ -392,14 +391,29 @@ impl VendorAdapter for ClaudeAdapter {
         Box::pin(self.execute_exchange_oauth(req))
     }
 
+    fn list_models<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<Vec<ModelOption>, VendorError>> {
+        Box::pin(models::fetch_claude_models(
+            self.transport.as_ref(),
+            &self.api_base,
+            account,
+        ))
+    }
+
+    fn static_models(&self) -> Vec<ModelOption> {
+        models::claude_static_models()
+    }
+
     fn classify_error(&self, err: &VendorError) -> ErrorClassification {
         classify_claude_error(err)
     }
 }
 
 pub fn build_claude_oauth_start(req: StartOAuthReq) -> Result<StartOAuthRes, VendorError> {
-    let verifier_raw = generate_pkce_verifier()?;
-    let challenge = pkce_challenge(&verifier_raw);
+    let verifier_raw = claude_token::generate_pkce_verifier()?;
+    let challenge = claude_token::pkce_challenge(&verifier_raw);
     let auth_url = format!(
         "{CLAUDE_OAUTH_AUTH_URL}?code=true&client_id={CLAUDE_OAUTH_CLIENT_ID}\
          &response_type=code&redirect_uri={}&scope={}&code_challenge={challenge}\
@@ -1694,22 +1708,6 @@ fn stable_uuid_v4(seed: &str) -> String {
         bytes_to_lower_hex(&b[8..10]),
         bytes_to_lower_hex(&b[10..16]),
     )
-}
-
-fn generate_pkce_verifier() -> Result<String, VendorError> {
-    use std::io::Read;
-
-    let mut raw = [0_u8; 96];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| VendorError::Other(format!("open /dev/urandom: {e}")))?;
-    file.read_exact(&mut raw)
-        .map_err(|e| VendorError::Other(format!("read /dev/urandom: {e}")))?;
-    Ok(URL_SAFE_NO_PAD.encode(raw))
-}
-
-fn pkce_challenge(verifier: &str) -> String {
-    let digest = Sha256::digest(verifier.as_bytes());
-    URL_SAFE_NO_PAD.encode(digest)
 }
 
 fn bytes_to_lower_hex(bytes: &[u8]) -> String {

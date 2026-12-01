@@ -4,9 +4,12 @@ mod claude_token;
 pub mod codex;
 mod codex_error;
 mod codex_stream;
+pub mod models;
 pub mod opencode_go;
 mod usage_json;
 
+#[cfg(test)]
+mod models_tests;
 #[cfg(test)]
 mod opencode_go_tests;
 
@@ -28,7 +31,7 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 
-use dyna_accounts_contracts::QuotaReading;
+use dyna_accounts_contracts::{ModelOption, QuotaReading};
 use crate::http_client::HttpClientError;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 
@@ -177,6 +180,17 @@ pub trait VendorAdapter: Send + Sync {
         &'a self,
         req: ExchangeOAuthReq,
     ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>>;
+
+    fn list_models<'a>(
+        &'a self,
+        _account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<Vec<ModelOption>, VendorError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    fn static_models(&self) -> Vec<ModelOption> {
+        Vec::new()
+    }
 
     fn classify_error(&self, err: &VendorError) -> ErrorClassification {
         default_classify_error(err)

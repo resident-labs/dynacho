@@ -1,4 +1,9 @@
+use std::io::Read;
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 
 use crate::http_client::{
     HttpMethod, HttpRequest, OrderedHeaders, RedirectMode, USAGE_MAX_BODY_BYTES,
@@ -58,4 +63,18 @@ pub(crate) fn control_plane_get(
         redirect: RedirectMode::None,
         max_body_bytes: USAGE_MAX_BODY_BYTES,
     }
+}
+
+pub(crate) fn generate_pkce_verifier() -> Result<String, VendorError> {
+    let mut raw = [0_u8; 96];
+    let mut file = std::fs::File::open("/dev/urandom")
+        .map_err(|e| VendorError::Other(format!("open /dev/urandom: {e}")))?;
+    file.read_exact(&mut raw)
+        .map_err(|e| VendorError::Other(format!("read /dev/urandom: {e}")))?;
+    Ok(URL_SAFE_NO_PAD.encode(raw))
+}
+
+pub(crate) fn pkce_challenge(verifier: &str) -> String {
+    let digest = Sha256::digest(verifier.as_bytes());
+    URL_SAFE_NO_PAD.encode(digest)
 }

@@ -1,5 +1,5 @@
 plugins/machines/ci/core/src/pool.rs	1050
 plugins/dyna/github/core/src/client.rs	1099
-plugins/providers/proxy-providers/src/vendor/claude.rs	1777
-plugins/providers/proxy-providers/src/vendor/codex.rs	1540
+plugins/providers/proxy-providers/src/vendor/claude.rs	1775
+plugins/providers/proxy-providers/src/vendor/codex.rs	1538
 plugins/dyna/src/ops.rs	1140
