@@ -363,7 +363,8 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
     };
     let accounts = [quota("Claude 3", vec![window]), quota("Claude 4", Vec::new())];
     let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
-    assert!(card.contains("Weekly 57% · resets in 1d 1h"));
+    assert!(card.contains("Weekly · resets in 1d 1h"));
+    assert!(card.contains("\"value\":57"));
     assert!(card.contains("Claude 3"));
     assert!(card.contains("Claude · No usage reading yet"));
     assert!(card.contains("model_pool.refresh_usage"));

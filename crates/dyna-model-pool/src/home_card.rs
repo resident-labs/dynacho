@@ -87,7 +87,7 @@ fn window_node(window: &WindowStatus, now: i64) -> UiNode {
     UiNode::Progress {
         value: used.round() as u32,
         max: 100,
-        label: Some(format!("{name} {used:.0}%{}", reset_in(window.reset_at, now))),
+        label: Some(format!("{name}{}", reset_in(window.reset_at, now))),
     }
 }
 
