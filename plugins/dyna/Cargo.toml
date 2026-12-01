@@ -16,13 +16,13 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-dyna-checkins = { path = "../checkins", features = ["native"] }
-dyna-goals = { path = "../goals", features = ["native"] }
-dyna-link = { path = "../link" }
+dyna-checkins = { path = "checkins", features = ["native"] }
+dyna-goals = { path = "goals", features = ["native"] }
+dyna-link = { path = "../remote/link" }
 dyna-ops = { path = "ops", features = ["native"] }
-dyna-responsibilities = { path = "../responsibilities", features = ["native"] }
-dyna-link-client = { path = "../link-client", features = ["native"] }
-dyna-subscriptions = { path = "../subscriptions", features = ["native"] }
+dyna-responsibilities = { path = "responsibilities", features = ["native"] }
+dyna-link-client = { path = "../remote/link-client", features = ["native"] }
+dyna-subscriptions = { path = "subscriptions", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe", features = ["native"] }
 nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe", features = ["native"] }
 session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe", features = ["native"] }

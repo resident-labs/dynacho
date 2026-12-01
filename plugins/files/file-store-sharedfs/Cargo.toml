@@ -3,7 +3,7 @@ name = "dyna-file-store-sharedfs"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "dynacho service.file_store implementation backed by plugins/sharedfs."
+description = "dynacho service.file_store implementation backed by plugins/files/sharedfs."
 
 [dependencies]
 base64 = { workspace = true }

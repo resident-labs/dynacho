@@ -14,6 +14,30 @@ pub(crate) fn undeclared_calls(plugins: &[PluginInfo]) -> BTreeSet<String> {
     out
 }
 
+fn is_dyna_plugin(dir: &str) -> bool {
+    dir == "plugins/dyna" || dir.starts_with("plugins/dyna/")
+}
+
+pub(crate) fn dyna_leaks(plugins: &[PluginInfo]) -> BTreeSet<String> {
+    let dyna_services: BTreeSet<&str> = plugins
+        .iter()
+        .filter(|p| is_dyna_plugin(&p.dir))
+        .flat_map(|p| p.provides.iter().map(String::as_str))
+        .collect();
+    let mut out = BTreeSet::new();
+    for p in plugins {
+        if is_dyna_plugin(&p.dir) {
+            continue;
+        }
+        for svc in p.requires.iter().chain(&p.called).chain(&p.lazy) {
+            if dyna_services.contains(svc.as_str()) {
+                out.insert(format!("dyna_leak\t{}\t{svc}", p.dir));
+            }
+        }
+    }
+    out
+}
+
 pub(crate) fn hardcoded_peers(plugins: &[PluginInfo]) -> BTreeSet<String> {
     let known_ids: BTreeSet<&str> = plugins
         .iter()
@@ -133,4 +157,36 @@ pub(crate) fn print_advisory_table(plugins: &[PluginInfo]) {
             eprintln!("{row}");
         }
     }
+}
+
+#[test]
+fn dyna_leaks_catches_non_dyna_dependency_on_dyna_service() {
+    let make = |dir: &str, provides: &[&str], requires: &[&str], called: &[&str], lazy: &[&str]| {
+        PluginInfo {
+            dir: dir.to_owned(),
+            id: String::new(),
+            provides: provides.iter().map(|s| (*s).to_owned()).collect(),
+            requires: requires.iter().map(|s| (*s).to_owned()).collect(),
+            called: called.iter().map(|s| (*s).to_owned()).collect(),
+            lazy: lazy.iter().map(|s| (*s).to_owned()).collect(),
+            peer_literals: BTreeSet::new(),
+            host_and_contributor: false,
+            has_ui: false,
+            machinery: BTreeSet::new(),
+        }
+    };
+    let plugins = vec![
+        make("plugins/dyna", &["service.dyna_rooms"], &[], &[], &[]),
+        make("plugins/dyna/ops", &["service.dyna_ops"], &["service.dyna_rooms"], &[], &[]),
+        make("plugins/providers/acp-providers", &[], &[], &["service.dyna_rooms"], &[]),
+        make("plugins/files/sharedfs", &[], &[], &[], &["service.dyna_ops"]),
+        make("plugins/machines/compute-hosts", &["service.compute_hosts"], &["service.storage"], &[], &[]),
+    ];
+    assert_eq!(
+        dyna_leaks(&plugins),
+        BTreeSet::from([
+            "dyna_leak\tplugins/providers/acp-providers\tservice.dyna_rooms".to_owned(),
+            "dyna_leak\tplugins/files/sharedfs\tservice.dyna_ops".to_owned(),
+        ])
+    );
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_accounts::DynaAccountsPlugin;
-use dyna_acp_agent::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
+use dyna_acp_providers::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_checkins::DynaCheckinsNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
@@ -18,11 +18,11 @@ use dyna_goals::DynaGoalsNativePlugin;
 use dyna_images::DynaImagesNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
 use dyna_link::DynaLinkNativePlugin;
-use dyna_model_pool::DynaModelPoolPlugin;
-use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
-use dyna_model_pool::vendor::claude::ClaudeAdapter;
-use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
-use dyna_model_pool::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
+use dyna_proxy_providers::DynaModelPoolPlugin;
+use dyna_proxy_providers::http_client::{HttpTransport, PoolHttpClient};
+use dyna_proxy_providers::vendor::claude::ClaudeAdapter;
+use dyna_proxy_providers::vendor::codex::{CodexAdapter, CodexTransport};
+use dyna_proxy_providers::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
 use dyna_office_preview::DynaOfficePreviewNativePlugin;
 use dyna_ops::DynaOpsNativePlugin;
 use dyna_profiles::DynaProfilesNativePlugin;
@@ -55,9 +55,9 @@ pub enum BootError {
     #[error("kernel error: {0}")]
     Kernel(#[from] KernelError),
     #[error("model-pool store error: {0}")]
-    ModelPoolStore(#[from] dyna_model_pool::store::StoreError),
+    ModelPoolStore(#[from] dyna_proxy_providers::store::StoreError),
     #[error("model-pool HTTP client error: {0}")]
-    ModelPoolHttp(#[from] dyna_model_pool::http_client::HttpClientError),
+    ModelPoolHttp(#[from] dyna_proxy_providers::http_client::HttpClientError),
 }
 
 pub struct DynachoHost {

@@ -359,7 +359,10 @@ fn parse_readme_lazy(readme: &str) -> BTreeMap<String, BTreeSet<String>> {
         if dir.is_empty() || dir == "Path" || dir.chars().all(|c| c == '-') {
             continue;
         }
-        let services = extract_lazy_services(cols[3]);
+        let mut services = extract_lazy_services(cols[3]);
+        if cols.len() >= 6 {
+            services.extend(extract_lazy_services(cols[4]));
+        }
         if !services.is_empty() {
             map.entry(dir.to_owned())
                 .or_insert_with(BTreeSet::new)
@@ -430,25 +433,25 @@ fn is_service_name(token: &str) -> bool {
 #[test]
 fn parse_readme_lazy_extracts_generic_service_names() {
     let readme = "\
-| Plugin | Path | What it does | Status |
-|---|---|---|---|
-| `dyna.profiles` | `plugins/rooms/profiles` | Uses `service.storage`. Calls `service.dyna_rooms` lazily (mounts before rooms). | Implemented |
-| `dyna.sharedfs` | `plugins/sharedfs` | Registers with `service.runtime.podman` as a box customizer when present. | Implemented |
-| `dyna.rooms` | `plugins/rooms` | Uses `service.file_store` directly. Calls `service.attachments` and `service.extra` lazily when present; ignores `dyna.rooms` and `service.bad name`. | Implemented |
-| `dyna.plain` | `plugins/plain` | Uses `service.storage` eagerly. | Implemented |
+| Plugin | Path | What it does | Needs | Status |
+|---|---|---|---|---|
+| `dyna.profiles` | `plugins/dyna/profiles` | Named agent profiles. | `service.storage`. Calls `service.dyna_rooms` lazily. | Implemented |
+| `dyna.sharedfs` | `plugins/files/sharedfs` | Shared folder across hosts. | `service.storage`. Registers with `service.runtime.podman` when present. | Implemented |
+| `dyna.rooms` | `plugins/dyna` | Session tree and posts. | `service.file_store`. Calls `service.attachments` and `service.extra` lazily when present; ignores `dyna.rooms` and `service.bad name`. | Implemented |
+| `dyna.plain` | `plugins/plain` | Plain plugin. | `service.storage` | Implemented |
 ";
     let parsed = parse_readme_lazy(readme);
     assert_eq!(parsed.len(), 3);
     assert_eq!(
-        parsed["plugins/rooms/profiles"],
+        parsed["plugins/dyna/profiles"],
         BTreeSet::from(["service.dyna_rooms".to_owned()])
     );
     assert_eq!(
-        parsed["plugins/sharedfs"],
+        parsed["plugins/files/sharedfs"],
         BTreeSet::from(["service.runtime.podman".to_owned()])
     );
     assert_eq!(
-        parsed["plugins/rooms"],
+        parsed["plugins/dyna"],
         BTreeSet::from([
             "service.attachments".to_owned(),
             "service.extra".to_owned(),

@@ -25,7 +25,7 @@ jobs:
         run: cargo test --workspace
       - name: Strict Clippy (wasm32-wasip2 guest crates)
         run: |
-          for manifest in plugins/*/Cargo.toml plugins/rooms/*/Cargo.toml; do
+          for manifest in plugins/*/Cargo.toml plugins/*/*/Cargo.toml; do
             if [ -f "$manifest" ] && grep -q 'crate-type = \[.*"cdylib"' "$manifest"; then
               dir="$(dirname "$manifest")"
               echo "=== $dir ==="
@@ -37,7 +37,7 @@ jobs:
           go-version: stable
       - name: Go Vet & Tests (tools)
         run: |
-          for mod in plugins/*/*/go.mod; do
+          for mod in plugins/*/*/*/go.mod; do
             if [ -f "$mod" ]; then
               dir="$(dirname "$mod")"
               echo "=== $dir ==="
