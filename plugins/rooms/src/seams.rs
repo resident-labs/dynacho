@@ -115,6 +115,7 @@ async fn deliver<H: Host + ?Sized>(
             text: req.text,
             notice_kind: None,
             client_id: None,
+            immediate: false,
         },
     )
     .await;
