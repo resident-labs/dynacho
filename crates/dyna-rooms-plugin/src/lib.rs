@@ -9,6 +9,7 @@ mod manifest;
 mod models;
 mod native;
 mod ops;
+mod panel;
 mod pre_model;
 mod resp;
 mod sidebar;

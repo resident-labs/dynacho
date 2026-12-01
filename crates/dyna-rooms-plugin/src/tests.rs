@@ -52,6 +52,7 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
+    box_stats: Mutex<Option<Result<Value, HostError>>>,
 }
 
 impl FakeHost {
@@ -77,7 +78,7 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
-            ("service.ui.shell", _) => self.shell_call(method, input),
+            ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::PROVIDERS, "resolve_model") => Ok(json!({
                 "config": {"provider": "mock", "model": "default"},
                 "provider_label": "mock",
@@ -103,6 +104,17 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::LOOP, "steer") => self.record_steer(input),
+            ("service.runtime.podman", "box_stats") => self
+                .box_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| {
+                    Err(HostError::new(
+                        "service_not_found",
+                        format!("{service}.{method}"),
+                    ))
+                }),
             (svc, "deliver_post") => self.deliver_post(svc, input),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
@@ -1198,5 +1210,6 @@ mod feed_tail;
 mod sessions_sidebar;
 mod session_chat;
 mod session_page;
+mod session_panel;
 mod session_stop;
 mod turn_redraw;

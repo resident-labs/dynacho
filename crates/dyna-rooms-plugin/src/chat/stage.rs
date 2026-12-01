@@ -87,6 +87,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     session_name: &str,
+    panel: Option<UiNode>,
 ) -> Result<UiNode, HostError> {
     let (loaded_events, running) = join2(
         load_events(host, session_id),
@@ -105,7 +106,21 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         ),
         dock(session_id, session_name, running),
     ];
-    Ok(nodes::stage(main))
+    Ok(stage_body(main, panel))
+}
+
+fn stage_body(main: Vec<UiNode>, panel: Option<UiNode>) -> UiNode {
+    let mut cols = vec![nodes::stage(main)];
+    cols.extend(panel);
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            flex_grow: Some(1),
+            full_height: true,
+            ..NodeStyle::default()
+        },
+        cols,
+    )
 }
 
 async fn load_live_drafts<H: Host + ?Sized>(

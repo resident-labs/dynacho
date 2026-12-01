@@ -11,6 +11,7 @@ use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::{self, RoomSummary, SessionSummary};
+use crate::panel;
 use crate::store;
 use crate::ui_session;
 use crate::ui_sessions;
@@ -244,6 +245,9 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
         "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,
+        "rooms.toggle_panel" => panel::toggle::toggle(host).await,
+        "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
+        "rooms.close_hold_modal" => panel::holds::close(host).await,
         action_id => {
             return UiActionRes {
                 ok: false,

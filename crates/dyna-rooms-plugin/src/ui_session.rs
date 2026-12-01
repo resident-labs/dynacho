@@ -3,15 +3,16 @@ use std::collections::BTreeMap;
 use dyna_room::types::{SessionState, Surface};
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
-use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
+use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, OwnerPostReq, RoomsState};
-use crate::chat::{header, stage};
+use crate::chat::{header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops;
+use crate::panel;
 use crate::ui::{self, UI_SHELL};
 
 pub(crate) const SLOT: &str = "dyna_rooms_session";
@@ -60,14 +61,17 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let Some(selected) = selected else {
         return Ok(ui::surface(PROVIDER_ID, muted("No session selected")));
     };
-    let stage = stage::stage(host, &selected.session.id, &selected.session.name).await?;
-    let style = NodeStyle {
-        axis: Axis::Vertical,
-        flex_grow: Some(1),
-        ..NodeStyle::default()
+    let session_id = selected.session.id.as_str();
+    let panel_open = panel::toggle::is_open(host).await;
+    let side = if panel_open {
+        Some(panel::render::render(host, session_id, &sessions).await)
+    } else {
+        None
     };
-    let children = vec![header::header(active, selected), stage];
-    Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
+    let stage = stage::stage(host, session_id, &selected.session.name, side).await?;
+    let mut children = vec![header::header(active, selected, panel_open), stage];
+    children.extend(panel::holds::modal(host, &active.id, session_id, &sessions).await);
+    Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
 }
 
 fn muted(text: &str) -> UiNode {
