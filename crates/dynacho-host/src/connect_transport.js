@@ -179,13 +179,14 @@ export function reconnectDelay(failures) {
 
 /**
  * @param {string} storeName
- * @param {string} key
+ * @param {IDBValidKey} key
+ * @param {IDBFactory} [idb]
  * @returns {Promise<unknown>}
  */
-function readIdbKey(storeName, key) {
-  if (typeof indexedDB === "undefined") return Promise.resolve(null);
+function readIdbKey(storeName, key, idb = typeof indexedDB !== "undefined" ? indexedDB : undefined) {
+  if (!idb) return Promise.resolve(null);
   return new Promise((resolve, reject) => {
-    const open = indexedDB.open(IDB_NAME, IDB_VERSION);
+    const open = idb.open(IDB_NAME, IDB_VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
       if (!db.objectStoreNames.contains(IDB_KEY_STORE)) db.createObjectStore(IDB_KEY_STORE);
@@ -219,10 +220,17 @@ function loadDeviceKeyFromIdb() {
 
 /**
  * @param {string} origin
+ * @param {IDBFactory} [idb]
  * @returns {Promise<MachinePin | null>}
  */
-function loadPinFromIdb(origin) {
-  return /** @type {Promise<MachinePin | null>} */ (readIdbKey(IDB_PIN_STORE, origin));
+export async function loadPinFromIdb(
+  origin,
+  idb = typeof indexedDB !== "undefined" ? indexedDB : undefined,
+) {
+  const byOrigin = await readIdbKey(IDB_PIN_STORE, ["origin", origin], idb);
+  if (byOrigin) return /** @type {MachinePin} */ (byOrigin);
+  const legacy = await readIdbKey(IDB_PIN_STORE, origin, idb);
+  return /** @type {MachinePin | null} */ (legacy ?? null);
 }
 
 /**
@@ -356,7 +364,7 @@ export class ConnectTransport {
       issuedOverSecure: !allowInsecure,
       driver,
       openSocket: (route, ticket) => this.#openRouteSocket(route, ticket),
-      mintTicket: (route) => this.#mintTicketForRoute(route),
+      mintTicket: (route) => this.#mintTicketForRoute(route, true),
       isOnline: () => this.#navigator?.onLine !== false,
       now: this.#now,
       random: this.#random,
@@ -477,11 +485,12 @@ export class ConnectTransport {
   /**
    * @param {string} path
    * @param {RequestInit} [init]
-   * @param {string} [overrideOrigin]
+   * @param {{ origin?: string, redirectOn401?: boolean }} [opts]
    * @returns {Promise<Response>}
    */
-  async #authedFetch(path, init = {}, overrideOrigin) {
-    const origin = overrideOrigin ?? this.#activeOrigin();
+  async #authedFetch(path, init = {}, opts = {}) {
+    const origin = opts.origin ?? this.#activeOrigin();
+    const redirectOn401 = opts.redirectOn401 ?? true;
     let response = await this.#requestOnOrigin(origin, path, init);
     if (response.status !== 401) return response;
     const body = /** @type {{ code?: unknown } | null} */ (
@@ -493,6 +502,9 @@ export class ConnectTransport {
         response = await this.#requestOnOrigin(origin, path, init);
         if (response.status !== 401) return response;
       }
+    }
+    if (!redirectOn401) {
+      return response;
     }
     this.#handleUnauthenticated();
     throw new TransportError("Authentication required.", 401);
@@ -622,14 +634,16 @@ export class ConnectTransport {
 
   /**
    * @param {ConnectRoute} route
+   * @param {boolean} [isCandidate]
    * @returns {Promise<{ ok: boolean, ticket?: string, refused?: boolean, reason?: string }>}
    */
-  async #mintTicketForRoute(route) {
+  async #mintTicketForRoute(route, isCandidate = false) {
+    const redirectOn401 = !isCandidate && route.origin === this.#location.origin;
     try {
       const response = await this.#authedFetch(
         "/auth/ws-ticket",
         { method: "POST", headers: { accept: "application/json" } },
-        route.origin,
+        { origin: route.origin, redirectOn401 },
       );
       if (response.status === 401 || response.status === 403) {
         return { ok: false, refused: true, reason: `http_${response.status}` };
@@ -722,8 +736,12 @@ export class ConnectTransport {
       .then((pin) => {
         if (pin) this.#supervisor.setPin(pin);
       })
-      .catch(() => {});
-    this.#supervisor.start();
+      .catch(() => {})
+      .finally(() => {
+        if (this.#active && this.#auth === "ready") {
+          this.#supervisor.start();
+        }
+      });
     return () => {
       this.#active = false;
       this.#document?.removeEventListener("visibilitychange", this.#onVisible);

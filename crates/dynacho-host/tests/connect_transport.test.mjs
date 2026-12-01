@@ -8,7 +8,9 @@ import {
   RENEW_LEAD_MS,
   SESSION_STORAGE_KEY,
   TransportError,
+  loadPinFromIdb,
 } from "../src/connect_transport.js";
+import { base64UrlEncode } from "../src/connect_js/driver.js";
 
 /** @param {string} value */
 function base64UrlDecode(value) {
@@ -484,4 +486,173 @@ test("assetUrl matches DirectTransport web/ path resolution", () => {
     transport.assetUrl("/assets/nacho-spinner.webp"),
     "https://box.example.com/web/assets/nacho-spinner.webp",
   );
+});
+
+test("loadPinFromIdb reads ['origin', origin] key and subscribe awaits pin before initial checkRoute", async () => {
+  FakeWebSocket.instances = [];
+  const edPair = await webcrypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+  const rawPub = new Uint8Array(await webcrypto.subtle.exportKey("raw", edPair.publicKey));
+  const pin = { machine: "mach_pin", key: base64UrlEncode(rawPub) };
+
+  /** @type {unknown[]} */
+  const requestedKeys = [];
+  const fakeIdb = {
+    open() {
+      /** @type {any} */
+      const openReq = {
+        result: {
+          objectStoreNames: { contains: () => true },
+          transaction() {
+            /** @type {any} */
+            const tx = {
+              objectStore() {
+                return {
+                  get(key) {
+                    requestedKeys.push(key);
+                    const hit = Array.isArray(key) && key[0] === "origin" && key[1] === "https://box.example.com";
+                    const req = { result: hit ? pin : undefined };
+                    queueMicrotask(() => tx.oncomplete?.());
+                    return req;
+                  },
+                };
+              },
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+            };
+            return tx;
+          },
+          close() {},
+        },
+        onupgradeneeded: null,
+        onsuccess: null,
+        onerror: null,
+      };
+      queueMicrotask(() => openReq.onsuccess?.());
+      return openReq;
+    },
+  };
+
+  const loaded = await loadPinFromIdb("https://box.example.com", /** @type {any} */ (fakeIdb));
+  assert.deepEqual(loaded, pin);
+  assert.deepEqual(requestedKeys[0], ["origin", "https://box.example.com"]);
+
+  const fakeTimers = createFakeTimers();
+  let helloChecked = false;
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://box.example.com",
+      pathname: "/",
+      search: "",
+      href: "https://box.example.com/",
+      replace: () => {
+        throw new Error("should not redirect");
+      },
+    },
+    storage: createMemoryStorage(),
+    routeStorage: createMemoryStorage(),
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    WebSocketImpl: /** @type {typeof WebSocket} */ (/** @type {unknown} */ (FakeWebSocket)),
+    loadMachinePin: async () => {
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return pin;
+    },
+    setTimer: fakeTimers.setTimer,
+    clearTimer: fakeTimers.clearTimer,
+    setIntervalImpl: fakeTimers.setIntervalImpl,
+    clearIntervalImpl: fakeTimers.clearIntervalImpl,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url.includes("/connect/v1/hello")) {
+        helloChecked = true;
+        const parsed = new URL(url);
+        const nonce = parsed.searchParams.get("nonce") ?? "";
+        const msg = new TextEncoder().encode(`dyna-connect-hello.v1\n${pin.machine}\n${parsed.origin}\n${nonce}`);
+        const sig = new Uint8Array(await webcrypto.subtle.sign("Ed25519", edPair.privateKey, msg));
+        return createJsonResponse(200, {
+          machine: pin.machine,
+          origin: parsed.origin,
+          nonce,
+          sig: base64UrlEncode(sig),
+          relay: "https://connect.residentlabs.dev",
+          key: pin.key,
+        });
+      }
+      if (url === "/auth/ws-ticket") {
+        assert.equal(helloChecked, true, "checkRoute must run with loaded pin before minting WS ticket");
+        return createJsonResponse(200, { ticket: "ws-pin-tkt" });
+      }
+      return createJsonResponse(404, {});
+    },
+  });
+
+  const cleanup = transport.subscribe(
+    () => {},
+    () => {},
+  );
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.equal(helloChecked, true);
+  assert.equal(FakeWebSocket.instances.length, 1);
+  cleanup();
+});
+
+test("candidate-route preflight 401 keeps active relay socket alive and does not redirect", async () => {
+  FakeWebSocket.instances = [];
+  const fakeTimers = createFakeTimers();
+  const redirects = [];
+  let candidateTicketCalls = 0;
+
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://m-1.residentlabs.dev",
+      pathname: "/",
+      search: "",
+      href: "https://m-1.residentlabs.dev/",
+      replace: (url) => redirects.push(url),
+    },
+    storage: createMemoryStorage(),
+    routeStorage: createMemoryStorage(),
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    WebSocketImpl: /** @type {typeof WebSocket} */ (/** @type {unknown} */ (FakeWebSocket)),
+    loadMachinePin: async () => null,
+    setTimer: fakeTimers.setTimer,
+    clearTimer: fakeTimers.clearTimer,
+    setIntervalImpl: fakeTimers.setIntervalImpl,
+    clearIntervalImpl: fakeTimers.clearIntervalImpl,
+    fetchImpl: async (input) => {
+      const url = String(input);
+      if (url === "/auth/ws-ticket") {
+        return createJsonResponse(200, { ticket: "ws-relay-tkt" });
+      }
+      if (url === "/api/connect/routes") {
+        return createJsonResponse(200, {
+          routes: [
+            { kind: "tailnet", httpBaseUrl: "https://box.tail.ts.net", network: "tailscale" },
+            { kind: "relay", httpBaseUrl: "https://m-1.residentlabs.dev" },
+          ],
+        });
+      }
+      if (url === "https://box.tail.ts.net/auth/ws-ticket") {
+        candidateTicketCalls += 1;
+        return createJsonResponse(401, { error: "unauthorized" });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    },
+  });
+
+  const cleanup = transport.subscribe(
+    () => {},
+    () => {},
+  );
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(FakeWebSocket.instances.length, 1);
+  FakeWebSocket.instances[0].open();
+  await new Promise((resolve) => setTimeout(resolve, 25));
+
+  assert.equal(candidateTicketCalls, 1, "preflight must probe candidate Tailscale route");
+  assert.equal(FakeWebSocket.instances[0].closed, false, "active relay socket must stay open");
+  assert.equal(redirects.length, 0, "candidate 401 must not redirect to /connect");
+  assert.equal(transport.authState(), "ready");
+
+  cleanup();
 });
