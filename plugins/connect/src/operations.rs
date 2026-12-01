@@ -14,6 +14,7 @@ use crate::models::{
     StartLinkReq, StartLinkRes, StatusRes,
 };
 use crate::relay::{RelayClient, validate_relay_url};
+use crate::settings;
 use crate::store;
 use crate::tunnel::{TunnelSupervisor, filter_relay_routes};
 
@@ -288,17 +289,18 @@ impl LinkOperations {
         let handle = tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_millis(interval_ms)).await;
-                let snapshot = routes
-                    .lock()
-                    .unwrap_or_else(|err| err.into_inner())
-                    .clone();
+                let snapshot = routes.lock().unwrap_or_else(|err| err.into_inner()).clone();
                 match poll_once(host.as_ref(), &files, &snapshot, app_port).await {
                     Ok(PollOutcome::Pending) => {}
                     Ok(PollOutcome::Linked) => {
                         tunnel.wake();
+                        settings::notify(host.as_ref()).await;
                         break;
                     }
-                    Ok(PollOutcome::Stopped) => break,
+                    Ok(PollOutcome::Stopped) => {
+                        settings::notify(host.as_ref()).await;
+                        break;
+                    }
                     Err(_) => {}
                 }
             }
@@ -317,6 +319,7 @@ impl LinkOperations {
                     .await
                     .is_ok()
                 {
+                    settings::notify(host.as_ref()).await;
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(interval_ms)).await;

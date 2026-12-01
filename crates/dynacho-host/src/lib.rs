@@ -3,6 +3,7 @@
 pub mod boot;
 pub mod config;
 pub mod connect_http;
+mod connect_page;
 pub mod http;
 pub mod owner_bridge;
 pub mod pool_import;

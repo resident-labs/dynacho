@@ -10,6 +10,7 @@ pub mod operations;
 mod rate;
 pub mod relay;
 pub mod sessions;
+pub mod settings;
 pub mod store;
 pub mod tunnel;
 
