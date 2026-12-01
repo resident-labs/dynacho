@@ -25,8 +25,8 @@ fn link_pre_model(host: &FakeHost, turn_id: u64, step: u32) -> Vec<PreModelMessa
     res.append
 }
 
-fn contents(messages: &[PreModelMessage]) -> Vec<&str> {
-    messages.iter().map(|m| m.content.as_str()).collect()
+fn contents(messages: &[PreModelMessage]) -> Vec<String> {
+    messages.iter().map(|m| m.content.clone()).collect()
 }
 
 #[test]
