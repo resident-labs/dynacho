@@ -6,6 +6,7 @@ use crate::host::{Host, HostError};
 use crate::ops;
 use crate::ui;
 use crate::ui_feed;
+use crate::ui_forward;
 
 pub(crate) const SLOT: &str = "dyna_rooms_main";
 pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
@@ -27,11 +28,13 @@ pub(crate) async fn render<H: Host + ?Sized>(
         now_ms: host.now_ms(),
         offset_minutes,
     };
+    let quote = ui_forward::load(host, &active.id).await;
     let stage = stage::feed_stage(
         format!("{SCROLL_ID_PREFIX}{}", active.id),
         ui_feed::build(&entries, &sessions, clock),
         format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
         &active.name,
+        quote.as_ref().map(ui_forward::label),
     );
     let style = NodeStyle {
         axis: Axis::Vertical,

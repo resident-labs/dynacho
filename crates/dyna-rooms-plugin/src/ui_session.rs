@@ -135,6 +135,7 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
         text,
         mentions: vec![target.session.name.clone()],
         reply_to: String::new(),
+        forward: None,
     };
     encode(&api::owner_post(state, host, Surface::Dm, req).await?)
 }

@@ -3,6 +3,7 @@
 mod api;
 mod chat;
 mod fold;
+mod forward;
 mod host;
 mod link;
 mod live_context;
@@ -21,7 +22,9 @@ mod stopped;
 mod store;
 mod tools;
 mod ui;
+mod ui_escape;
 mod ui_feed;
+mod ui_forward;
 mod ui_identity;
 mod ui_session;
 mod ui_sessions;

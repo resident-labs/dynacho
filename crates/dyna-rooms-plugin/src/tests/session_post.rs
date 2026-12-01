@@ -55,7 +55,7 @@ async fn a_post_with_two_mentions_shows_where_it_went_over_a_muted_markdown_body
     })
     .await;
     assert!(rendered.contains("\"→ root, ci-lead in #dyna\""));
-    assert!(rendered.contains("- panel: done\\n- feed: merged"));
+    assert!(rendered.contains("- panel: done  \\n- feed: merged"));
     assert!(rendered.contains("\"opacity\":60"));
     assert!(!rendered.contains("\"title\":\"post\""));
     assert!(!rendered.contains("Not sent"));

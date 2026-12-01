@@ -14,6 +14,8 @@ use crate::mentions::parse_mentions;
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::panel;
 use crate::store;
+use crate::ui_escape;
+use crate::ui_forward;
 use crate::ui_session;
 use crate::ui_sessions;
 use crate::ui_view;
@@ -79,8 +81,16 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
-        ui_view::SLOT => ui_view::render(host, state.config.owner_utc_offset_minutes).await,
-        ui_session::SLOT => ui_session::render(host).await,
+        ui_view::SLOT => {
+            let surface = ui_view::render(host, state.config.owner_utc_offset_minutes).await;
+            ui_escape::sync(state, host, ui_forward::on_screen(host).await).await;
+            surface
+        }
+        ui_session::SLOT => {
+            let surface = ui_session::render(host).await;
+            ui_escape::sync(state, host, panel::holds::shown(host).await).await;
+            surface
+        }
         ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
@@ -161,14 +171,15 @@ async fn post_text<H: Host + ?Sized>(
     payload: Value,
 ) -> Result<Value, HostError> {
     let text = decode::<ui_session::ComposerPayload>(payload)?.into_text();
-    if text.trim().is_empty() {
-        return Ok(Value::Null);
-    }
     let rooms = ops::list_rooms(host).await?.rooms;
     let selection = fetch_selection(host).await;
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
     };
+    let quote = ui_forward::load(host, &active.id).await;
+    if text.trim().is_empty() && quote.is_none() {
+        return Ok(Value::Null);
+    }
     let tree = store::get_tree(host, &active.id).await?.unwrap_or_default();
     let parsed = parse_mentions(&text, tree.sessions.values());
     let req = api::OwnerPostReq {
@@ -176,8 +187,13 @@ async fn post_text<H: Host + ?Sized>(
         text: parsed.text,
         mentions: parsed.mentions,
         reply_to: String::new(),
+        forward: quote.as_ref().map(|q| q.post.clone()),
     };
-    encode(&api::owner_post(state, host, Surface::Feed, req).await?)
+    let posted = api::owner_post(state, host, Surface::Feed, req).await?;
+    if quote.is_some() {
+        ui_forward::clear(host, &active.id).await?;
+    }
+    encode(&posted)
 }
 
 pub(crate) async fn handle_action<H: Host + ?Sized>(
@@ -193,6 +209,9 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
             Err(err) => Err(err),
         },
         "rooms.post_text" => post_text(state, host, req.payload).await,
+        "rooms.forward_post" => ui_forward::choose(host, req.payload).await,
+        "rooms.remove_forward" => ui_forward::remove(host).await,
+        "rooms.escape" => ui_escape::escape(host).await,
         "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,

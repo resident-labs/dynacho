@@ -7,6 +7,7 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::forward::{self, ForwardRef};
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
@@ -23,6 +24,7 @@ use crate::ui;
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
+    escape: Mutex<Option<bool>>,
 }
 
 impl RoomsState {
@@ -30,7 +32,13 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
+            escape: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
+        let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
+        bound.replace(wanted) != Some(wanted)
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
@@ -116,6 +124,8 @@ pub(crate) struct OwnerPostReq {
     pub(crate) mentions: Vec<String>,
     #[serde(default)]
     pub(crate) reply_to: String,
+    #[serde(default)]
+    pub(crate) forward: Option<ForwardRef>,
 }
 
 pub(crate) async fn owner_post<H: Host + ?Sized>(
@@ -124,12 +134,16 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
     surface: Surface,
     req: OwnerPostReq,
 ) -> Result<ops::PostRes, HostError> {
+    let text = match req.forward.as_ref() {
+        Some(post) => forward::quote(host, &req.room_id, post, &req.text).await?,
+        None => req.text,
+    };
     let post_input = PostInput {
         room_id: req.room_id,
         from: Principal::Owner,
         surface,
         req: PostReq {
-            text: req.text,
+            text,
             mentions: req.mentions,
             reply_to: req.reply_to,
             end_turn: false,

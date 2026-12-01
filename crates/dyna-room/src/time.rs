@@ -36,6 +36,13 @@ impl Clock {
     }
 }
 
+pub fn utc_minute(at_ms: i64) -> String {
+    let (_, month, date) = civil_from_days(at_ms.div_euclid(DAY_MS));
+    let minutes = at_ms.rem_euclid(DAY_MS) / 60_000;
+    let name = MONTHS[(month - 1) as usize];
+    format!("{name} {date}, {:02}:{:02}", minutes / 60, minutes % 60)
+}
+
 pub fn civil_from_days(days_since_epoch: i64) -> (i64, u32, u32) {
     let z = days_since_epoch + 719_468;
     let era = z.div_euclid(146_097);

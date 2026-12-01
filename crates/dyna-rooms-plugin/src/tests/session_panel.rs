@@ -516,32 +516,60 @@ async fn escape_is_bound_only_while_the_modal_is_open() {
     let host = FakeHost::default();
     let tree = tree(&state, &host).await;
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
-    assert!(keybinding_calls(&host).is_empty());
-    open_modal(&state, &host).await;
+    page(&state, &host).await;
     let calls = keybinding_calls(&host);
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0]["plugin_id"], "dyna.rooms");
-    let binding = &calls[0]["bindings"][0];
+    assert_eq!(calls[0]["bindings"], json!([]));
+    page(&state, &host).await;
+    assert_eq!(keybinding_calls(&host).len(), 1);
+    open_modal(&state, &host).await;
+    page(&state, &host).await;
+    let calls = keybinding_calls(&host);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["plugin_id"], "dyna.rooms");
+    let binding = &calls[1]["bindings"][0];
     assert_eq!(binding["chord"], "escape");
     assert_eq!(binding["scope"], "global");
     assert_eq!(binding["priority"], json!(1));
     assert_eq!(binding["service"], "service.dyna_rooms");
-    assert_eq!(binding["action_id"], "rooms.close_hold_modal");
+    assert_eq!(binding["action_id"], "rooms.escape");
     page(&state, &host).await;
-    assert_eq!(keybinding_calls(&host).len(), 1);
+    assert_eq!(keybinding_calls(&host).len(), 2);
 
     let res = act(&state, &host, "rooms.close_hold_modal", Value::Null).await;
     assert!(res.ok, "{:?}", res.message);
+    page(&state, &host).await;
     let calls = keybinding_calls(&host);
-    assert_eq!(calls.len(), 2);
-    assert_eq!(calls[1]["bindings"], json!([]));
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[2]["bindings"], json!([]));
+}
 
+#[tokio::test]
+async fn leaving_the_session_releases_escape() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
     open_modal(&state, &host).await;
+    page(&state, &host).await;
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.workers[0].as_str()));
     page(&state, &host).await;
     let calls = keybinding_calls(&host);
-    assert_eq!(calls.len(), 4);
-    assert_eq!(calls[3]["bindings"], json!([]));
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["bindings"], json!([]));
     page(&state, &host).await;
-    assert_eq!(keybinding_calls(&host).len(), 4);
+    assert_eq!(keybinding_calls(&host).len(), 2);
+}
+
+#[tokio::test]
+async fn escape_closes_the_open_modal() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
+    open_modal(&state, &host).await;
+    assert!(overlay(&page(&state, &host).await).is_some());
+    let res = act(&state, &host, "rooms.escape", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert!(overlay(&page(&state, &host).await).is_none());
 }
