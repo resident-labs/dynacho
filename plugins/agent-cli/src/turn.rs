@@ -18,6 +18,7 @@ use crate::accounts::{self, AccountChoice, StoredAccount};
 use crate::acp::AcpClient;
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, call_json, decode, encode, random_hex};
+use crate::installer::UiNotifier;
 use crate::manifest::{
     LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOPIC_ACCOUNT_SWITCH,
 };
@@ -39,6 +40,7 @@ pub struct AgentCliState {
     pub retry_delays: [Duration; 2],
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
+    ui_notifier: Mutex<Option<UiNotifier>>,
     link_tokens: Mutex<HashMap<String, (String, String)>>,
     turn_counter: AtomicU32,
 }
@@ -58,9 +60,21 @@ impl AgentCliState {
             retry_delays: [Duration::from_secs(1), Duration::from_secs(4)],
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
+            ui_notifier: Mutex::new(None),
             link_tokens: Mutex::new(HashMap::new()),
             turn_counter: AtomicU32::new(1),
         }
+    }
+
+    pub fn set_ui_notifier(&self, notifier: UiNotifier) {
+        *self.ui_notifier.lock().unwrap_or_else(|e| e.into_inner()) = Some(notifier);
+    }
+
+    pub(crate) fn ui_notifier(&self) -> Option<UiNotifier> {
+        self.ui_notifier
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {

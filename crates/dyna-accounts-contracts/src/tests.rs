@@ -115,10 +115,29 @@ fn signin_step_variants_serialize_with_expected_kind_tags() {
                 instructions: "Finish in browser".to_owned(),
             },
         ),
+        (
+            "installing",
+            SignInStep::Installing {
+                title: "Installing Antigravity CLI…".to_owned(),
+                status: "Downloading binary…".to_owned(),
+                error: None,
+            },
+        ),
+        (
+            "installing",
+            SignInStep::Installing {
+                title: "Installing Mistral Vibe CLI…".to_owned(),
+                status: "Starting installer…".to_owned(),
+                error: Some("curl failed with exit code 22".to_owned()),
+            },
+        ),
     ];
     for (expected_kind, step) in steps {
         let encoded: Value = serde_json::to_value(&step).unwrap();
         assert_eq!(encoded["kind"], json!(expected_kind));
+        if matches!(step, SignInStep::Installing { error: None, .. }) {
+            assert!(encoded.get("error").is_none());
+        }
         assert_eq!(serde_json::from_value::<SignInStep>(encoded).unwrap(), step);
     }
 }

@@ -184,6 +184,7 @@ fn write_fake_login_script(dir: &Path) -> std::path::PathBuf {
     fs::write(
         &script,
         "#!/bin/sh\n\
+         if [ \"$1\" = \"acp\" ] && [ \"$2\" = \"--help\" ]; then exit 0; fi\n\
          echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=st_ok&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'\n\
          read line\n\
          mkdir -p \"$GEMINI_HOME/antigravity-acp\"\n\

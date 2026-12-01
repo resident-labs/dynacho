@@ -1,10 +1,10 @@
 use dyna_accounts_contracts::SignInStep;
 use dyna_ui_nodes::{self as nodes, Action, field_group};
-use nacho_contracts::ui::{ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{Align, Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
 use serde_json::json;
 
 use super::providers::expanded_panel_style;
-use super::{ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_FINISH, SourcePending};
+use super::{ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_FINISH, ACTION_SIGNIN_START, SourcePending};
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
 pub(crate) fn input_field(attempt_id: &str) -> String {
@@ -36,6 +36,11 @@ pub(super) fn signin_panel(pending: &SourcePending, error: Option<&str>) -> UiNo
             auth_url,
             instructions,
         } => browser_poll(&signin.attempt_id, auth_url, instructions, naming),
+        SignInStep::Installing {
+            title,
+            status,
+            error,
+        } => installing(pending, title, status, error.as_deref()),
     };
     if let Some(error) = error {
         children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
@@ -154,14 +159,70 @@ fn browser_poll(attempt_id: &str, auth_url: &str, instructions: &str, naming: bo
     } else {
         Vec::new()
     };
-    let cancel = Action::new(ID, "signin-cancel", SERVICE, ACTION_SIGNIN_CANCEL)
-        .label("Cancel")
-        .variant(ButtonVariant::Ghost)
-        .payload(json!({}))
-        .build();
+    let cancel = cancel_button();
     children.push(nodes::row(
         8,
         vec![finish("I've signed in", &fields), cancel],
     ));
     children
+}
+
+fn cancel_button() -> UiNode {
+    Action::new(ID, "signin-cancel", SERVICE, ACTION_SIGNIN_CANCEL)
+        .label("Cancel")
+        .variant(ButtonVariant::Ghost)
+        .payload(json!({}))
+        .build()
+}
+
+fn installing(
+    pending: &SourcePending,
+    title: &str,
+    status: &str,
+    step_error: Option<&str>,
+) -> Vec<UiNode> {
+    if let Some(message) = step_error {
+        let retry_payload = match &pending.signin.reconnect_account_id {
+            Some(account_id) => json!({
+                "service": &pending.service,
+                "provider_id": &pending.signin.provider_id,
+                "reconnect_account_id": account_id,
+            }),
+            None => json!({
+                "service": &pending.service,
+                "provider_id": &pending.signin.provider_id,
+            }),
+        };
+        let retry = Action::new(ID, "signin-retry", SERVICE, ACTION_SIGNIN_START)
+            .icon("rotate-ccw")
+            .label("Try again")
+            .variant(ButtonVariant::Primary)
+            .payload(retry_payload)
+            .build();
+        return vec![
+            nodes::bold(title, TextSize::Sm, UiTone::Default),
+            nodes::text(message, TextSize::Xs, UiTone::Danger),
+            nodes::row(8, vec![retry, cancel_button()]),
+        ];
+    }
+    let header = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
+        vec![
+            UiNode::StatusDot {
+                tone: UiTone::Muted,
+                size: Some(6),
+            },
+            nodes::bold(title, TextSize::Sm, UiTone::Default),
+        ],
+    );
+    vec![
+        header,
+        nodes::text(status, TextSize::Xs, UiTone::Muted),
+        nodes::row(8, vec![cancel_button()]),
+    ]
 }

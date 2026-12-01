@@ -6,6 +6,7 @@ use dyna_accounts_contracts::{
 use serde_json::Value;
 
 use crate::host::{HostError, HostFuture};
+use crate::installer::UiNotifier;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignInCompleted {
@@ -76,6 +77,7 @@ pub trait AcpVendor: Send + Sync {
         &'a self,
         _data_dir: &'a Path,
         _req: &'a SignInStartReq,
+        _notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async {
             Err(HostError::new(

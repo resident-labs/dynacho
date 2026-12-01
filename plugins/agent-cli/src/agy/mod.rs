@@ -6,6 +6,7 @@ pub mod login;
 pub mod session_db;
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
@@ -16,6 +17,10 @@ use serde_json::{Value, json};
 
 use crate::agy::login::LoginManager;
 use crate::host::{HostError, HostFuture};
+use crate::installer::{
+    AGY_CHECK_ARGS, InstallManager, InstallRequest, InstallSpec, UiNotifier, agy_install_spec,
+    is_binary_supported,
+};
 use crate::manifest::{RUNTIME_ID, SERVICE};
 use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 
@@ -25,7 +30,9 @@ const GEMINI_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 
 pub struct AgyVendor {
     binary_path: PathBuf,
     hook_binary: String,
-    login: LoginManager,
+    login: Arc<LoginManager>,
+    installer: InstallManager,
+    install_override: Option<InstallSpec>,
 }
 
 impl AgyVendor {
@@ -33,8 +40,15 @@ impl AgyVendor {
         Self {
             binary_path,
             hook_binary: hook_binary.into(),
-            login: LoginManager::default(),
+            login: Arc::new(LoginManager::default()),
+            installer: InstallManager::default(),
+            install_override: None,
         }
+    }
+
+    pub fn with_install_spec(mut self, spec: InstallSpec) -> Self {
+        self.install_override = Some(spec);
+        self
     }
 }
 
@@ -125,17 +139,54 @@ impl AcpVendor for AgyVendor {
     }
 
     fn pending_signin(&self) -> Option<PendingSignIn> {
-        self.login.pending()
+        self.installer.pending().or_else(|| self.login.pending())
     }
 
     fn signin_start<'a>(
         &'a self,
         data_dir: &'a Path,
         req: &'a SignInStartReq,
+        notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async move {
-            self.login
-                .start_login(&self.binary_path, data_dir, req.reconnect_account_id.clone())
+            if is_binary_supported(&self.binary_path, AGY_CHECK_ARGS).await {
+                self.installer.cancel_all().await;
+                return self
+                    .login
+                    .start_login(
+                        &self.binary_path,
+                        data_dir,
+                        req.reconnect_account_id.clone(),
+                    )
+                    .await;
+            }
+            let spec = self
+                .install_override
+                .clone()
+                .unwrap_or_else(|| agy_install_spec(data_dir, &self.binary_path));
+            let login = Arc::clone(&self.login);
+            let binary_path = self.binary_path.clone();
+            let data_dir_owned = data_dir.to_path_buf();
+            let reconnect = req.reconnect_account_id.clone();
+            self.installer
+                .start(InstallRequest {
+                    provider_id: PROVIDER_ID.to_owned(),
+                    title: "Installing Antigravity CLI…".to_owned(),
+                    binary_path: self.binary_path.clone(),
+                    check_args: AGY_CHECK_ARGS,
+                    data_dir: data_dir.to_path_buf(),
+                    reconnect_account_id: req.reconnect_account_id.clone(),
+                    spec,
+                    notifier,
+                    on_installed: Box::new(move || {
+                        Box::pin(async move {
+                            login
+                                .start_login(&binary_path, &data_dir_owned, reconnect)
+                                .await
+                                .map(|_| ())
+                        })
+                    }),
+                })
                 .await
         })
     }
@@ -160,7 +211,10 @@ impl AcpVendor for AgyVendor {
         &'a self,
         req: &'a SignInCancelReq,
     ) -> HostFuture<'a, Result<(), HostError>> {
-        Box::pin(async move { self.login.cancel_login(&req.attempt_id).await })
+        Box::pin(async move {
+            self.installer.cancel(&req.attempt_id).await;
+            self.login.cancel_login(&req.attempt_id).await
+        })
     }
 }
 
