@@ -5,7 +5,7 @@ use crate::models::FeedEntry;
 use crate::wake::SettleRequest;
 
 #[tokio::test]
-async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_its_own_input() {
+async fn failed_turn_with_local_steer_does_not_immediately_rewake_in_loop() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -47,10 +47,70 @@ async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_i
         .filter(|d| d.state == DeliveryState::Pending && d.surface == Surface::Feed)
         .map(|d| (d.wake, d.steered))
         .collect();
-    assert_eq!(pending.iter().filter(|(wake, _)| !wake).count(), 1);
-    assert_eq!(pending.iter().filter(|(wake, steered)| *wake && !steered).count(), 1);
+    assert_eq!(pending, vec![(false, false), (false, false)]);
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    assert_eq!(wakes.iter().filter(|(_, sid)| sid == root_id).count(), 1);
+    assert!(!wakes.iter().any(|(_, sid)| sid == root_id));
+}
+
+#[tokio::test]
+async fn failed_turn_with_sent_steer_does_not_immediately_rewake_in_loop() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("box".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let started: StartSessionRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({"room_id": room_id, "name": "worker", "parent": &created.root_session.id, "profile": "test", "host": "box1"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let sid = started.session.id;
+
+    set_active_turn(&state, &host, room_id, &sid, "t1").await;
+    owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "change direction", "mentions": ["@worker"]}),
+    )
+    .await
+    .unwrap();
+    pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
+        .await
+        .unwrap();
+    host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+
+    wake::settle_active_turn(
+        &state,
+        &host,
+        SettleRequest {
+            room_id: room_id.clone(),
+            session_id: sid.clone(),
+            turn_id: "t1".to_owned(),
+            outcome: TurnOutcome::Failed,
+            cause: TurnCause::None,
+            final_text: String::new(),
+            error: "provider error".to_owned(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let rt = load_session(&state, &host, room_id, &sid).await.unwrap().value;
+    assert_eq!(rt.open_deliveries.len(), 1);
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
+    assert!(!rt.open_deliveries[0].wake);
+    assert!(!rt.open_deliveries[0].steered);
+    let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    assert!(!wakes.iter().any(|(_, id)| id == &sid));
 }
 
 async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str, turn_id: &str) {

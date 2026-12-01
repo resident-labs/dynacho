@@ -16,7 +16,6 @@ fn taken(seq: u64, reply: ReplyChannel) -> Delivery {
         wake: true,
         state: DeliveryState::Taken,
         turn: Some("turn".to_owned()),
-        queue: None,
         meant_for: None,
         why: String::new(),
         steered: false,

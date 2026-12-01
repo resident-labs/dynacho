@@ -154,7 +154,7 @@ async fn a_host_session_claims_its_steer_taken_and_never_sends_it_again() {
 }
 
 #[tokio::test]
-async fn a_failed_turn_returns_its_unacknowledged_steer_to_pending_with_a_wake() {
+async fn a_failed_turn_returns_its_unacknowledged_steer_to_pending_without_a_wake() {
     let (state, host, room_id, sid) = box_worker().await;
     steer_active(&state, &host, &room_id, &sid, "turn_1").await;
     step(&state, &host, &sid, (1, 1)).await;
@@ -162,8 +162,16 @@ async fn a_failed_turn_returns_its_unacknowledged_steer_to_pending_with_a_wake()
     settle(&state, &host, (&room_id, &sid), ("turn_1", TurnOutcome::Failed)).await;
     let back = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(back.state, DeliveryState::Pending);
-    assert!(back.wake);
-    assert_eq!(wakes_of(&host, &sid), 1);
+    assert!(!back.wake);
+    assert_eq!(wakes_of(&host, &sid), 0);
+    owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": &room_id, "text": "retry now", "mentions": ["@worker"]}),
+    )
+    .await
+    .unwrap();
     host.turn_results
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -180,6 +188,7 @@ async fn a_failed_turn_returns_its_unacknowledged_steer_to_pending_with_a_wake()
     let reqs = host.turn_reqs.lock().unwrap_or_else(|e| e.into_inner());
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].prompt.contains("change direction"));
+    assert!(reqs[0].prompt.contains("retry now"));
 }
 
 #[tokio::test]

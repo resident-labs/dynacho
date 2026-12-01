@@ -96,8 +96,7 @@ fn requeue_unacknowledged(deliveries: &mut [Delivery], input: &SettleInput) {
     for d in deliveries.iter_mut().filter(|d| is_sent_this_turn(d, input)) {
         d.state = DeliveryState::Pending;
         d.turn = None;
-        d.queue = None;
-        d.wake = failed;
+        d.wake = false;
         d.steered = false;
     }
 }
@@ -117,10 +116,9 @@ fn requeue_unconsumed_and_mark_read(deliveries: &mut [Delivery], input: &SettleI
         if !is_this_turn {
             continue;
         }
-        if d.queue.is_some() || (keep_unread && input.unread_seqs.contains(&d.seq)) {
+        if keep_unread && input.unread_seqs.contains(&d.seq) {
             d.state = DeliveryState::Pending;
             d.turn = None;
-            d.queue = None;
         } else {
             d.state = DeliveryState::Read;
         }
@@ -156,8 +154,7 @@ fn requeue_failed_inputs(deliveries: &mut [Delivery], input: &SettleInput) {
         {
             d.state = DeliveryState::Pending;
             d.turn = None;
-            d.queue = None;
-            d.wake = d.steered;
+            d.wake = false;
             d.steered = false;
         }
     }

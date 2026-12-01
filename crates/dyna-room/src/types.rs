@@ -100,13 +100,6 @@ impl DeliveryState {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TurnQueue {
-    Steer,
-    FollowUp,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub seq: u64,
@@ -118,8 +111,6 @@ pub struct Delivery {
     pub state: DeliveryState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<TurnId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub queue: Option<TurnQueue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meant_for: Option<SessionId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

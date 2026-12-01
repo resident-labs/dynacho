@@ -15,7 +15,7 @@ use crate::tree::{Node, Tree, TreeError};
 use crate::types::{
     BoxState, BoxWant, Conversation, Delivery, DeliveryState, PendingReason, PostCreated,
     PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
-    SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, TurnQueue, WaitKind,
+    SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, WaitKind,
 };
 use crate::waiting::{HandlerRunState, WaitFact, session_waits};
 
@@ -45,7 +45,6 @@ fn mk_delivery(seq: u64, to: &str, reply: ReplyChannel) -> Delivery {
         wake: true,
         state: DeliveryState::Pending,
         turn: None,
-        queue: None,
         meant_for: None,
         why: String::new(),
         steered: false,
@@ -357,13 +356,12 @@ fn settle_turn_steer_requeue_waiting_and_replies_owed() {
     let mut d2 = mk_delivery(2, "worker", ReplyChannel::none());
     d2.state = DeliveryState::Taken;
     d2.turn = Some("t1".to_owned());
-    d2.queue = Some(TurnQueue::Steer);
     let mut deliveries = vec![d1, d2];
 
     let out = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
         outcome: TurnOutcome::Completed, cause: TurnCause::None, final_text: "launched".to_owned(),
-        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::from([2]),
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: Some(PendingChildWork { count: 1, min_name: "sub".to_owned() }),
         previous_owed: Vec::new(),
@@ -409,7 +407,7 @@ fn settle_turn_failed_requeue_and_superseded_notices() {
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: None, previous_owed: Vec::new(),
     });
-    assert_eq!((deliveries[0].state, deliveries[0].wake, deliveries[0].steered), (DeliveryState::Pending, true, false));
+    assert_eq!((deliveries[0].state, deliveries[0].wake, deliveries[0].steered), (DeliveryState::Pending, false, false));
 
     let mut notices = vec![
         mk_delivery(10, "root", ReplyChannel::none()),

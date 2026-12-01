@@ -54,7 +54,6 @@ fn end_post_delivery(
         wake: true,
         state: DeliveryState::Pending,
         turn: None,
-        queue: None,
         meant_for: None,
         why: String::new(),
         steered: false,
