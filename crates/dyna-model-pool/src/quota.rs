@@ -55,6 +55,10 @@ impl QuotaReading {
             && self.observed_at <= now_secs
             && now_secs.saturating_sub(self.observed_at) < REFRESH_INTERVAL_SECS
     }
+
+    pub fn window_counts(&self, window: &QuotaWindow, now_secs: i64) -> bool {
+        window.window_secs != REFUSAL_WINDOW_SECS || self.is_fresh(now_secs)
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -272,14 +276,15 @@ impl QuotaRouter {
         let scope = model.map(str::to_owned);
         let reading = {
             let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
-            let current = state.readings.get(account_id);
+            let stored = state.readings.get(account_id);
+            let current = stored.filter(|r| r.is_fresh(now_secs));
             let mut windows = current.map(|r| r.windows.clone()).unwrap_or_default();
             let kept = |window: &QuotaWindow| {
                 window.window_secs != REFUSAL_WINDOW_SECS
                     || (scope.is_some() && window.model != scope)
             };
             windows.retain(kept);
-            let balance = current.map_or(BalanceState::Subscription, |r| r.balance);
+            let balance = stored.map_or(BalanceState::Subscription, |r| r.balance);
             windows.push(QuotaWindow {
                 model: scope,
                 window_secs: REFUSAL_WINDOW_SECS,
@@ -731,9 +736,7 @@ fn scan_windows<'a>(
         if !quota_window_applies(window, model) {
             continue;
         }
-        let lapsed_refusal =
-            window.window_secs == REFUSAL_WINDOW_SECS && !reading.is_fresh(now_secs);
-        if lapsed_refusal {
+        if !reading.window_counts(window, now_secs) {
             continue;
         }
         let is_long = window.window_secs >= LONG_WINDOW_SECONDS;

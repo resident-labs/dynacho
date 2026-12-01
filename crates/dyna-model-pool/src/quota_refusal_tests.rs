@@ -431,23 +431,67 @@ async fn a_refusal_reading_keeps_its_other_windows_and_a_vendor_reset_becomes_th
         .unwrap();
 
     router
-        .record_refusal("acc-a", None, Some(1_900), 1_800)
+        .record_refusal("acc-a", None, Some(1_900), 1_400)
         .unwrap();
-    let reading = router.get_reading("acc-a", 1_800).unwrap().unwrap();
-    assert_eq!(reading.observed_at, 1_800);
+    let reading = router.get_reading("acc-a", 1_400).unwrap().unwrap();
+    assert_eq!(reading.observed_at, 1_400);
     assert_eq!(reading.windows.len(), 3);
     assert_eq!(reading.windows[2].reset_at, Some(1_900));
     let req = route("claude-sonnet-4");
-    let held = router.select_account(&req, &HashSet::new(), 1_850);
+    let held = router.select_account(&req, &HashSet::new(), 1_450);
     assert!(matches!(
         held,
         Err(QuotaError::AllSpent {
             retry_after: Some(retry_after),
-        }) if retry_after == Duration::from_secs(50)
+        }) if retry_after == Duration::from_secs(450)
     ));
     let view = router
-        .routing_snapshot(Vendor::Claude, "claude-sonnet-4", 1_850)
+        .routing_snapshot(Vendor::Claude, "claude-sonnet-4", 1_450)
         .unwrap();
     assert_eq!(view[0].state, "spent");
     assert_eq!(view[0].deadline, Some(1_900));
+}
+
+#[tokio::test]
+async fn a_refusal_after_the_reading_went_stale_starts_from_no_windows_but_keeps_the_balance() {
+    let host = TestHost::new().await;
+    let store = host.store().await;
+    stage_and_activate(
+        &store,
+        "acc-a",
+        Vendor::Claude,
+        "a@example.com",
+        9_000_000_000,
+    )
+    .await;
+    let router = QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default());
+    let stale = QuotaReading {
+        observed_at: 1_000,
+        windows: reading(1_000, 40.0, 4_000).windows,
+        balance: BalanceState::Prepaid,
+    };
+    router.publish_reading("acc-a", stale).unwrap();
+
+    router.record_refusal("acc-a", None, None, 10_000).unwrap();
+    let fresh = router.get_reading("acc-a", 10_000).unwrap().unwrap();
+    assert_eq!(fresh.observed_at, 10_000);
+    assert_eq!(fresh.windows, [refusal_window(None)]);
+    assert_eq!(fresh.balance, BalanceState::Prepaid);
+}
+
+#[tokio::test]
+async fn home_drops_the_refused_row_once_the_refusal_has_lapsed() {
+    let adapter = RefusingAdapter::new(&["acc-a"], "rate_limit_error", None);
+    let (_host, plugin) = plugin_with(adapter, &["acc-a", "acc-b"]).await;
+    let now = now_unix_secs();
+    let lapsed = now - REFRESH_INTERVAL_SECS - 1;
+    plugin
+        .quota()
+        .record_refusal("acc-a", None, None, lapsed)
+        .unwrap();
+
+    let accounts = plugin.quota_status(false).await.unwrap();
+    let aria = accounts.iter().find(|a| a.account_id == "acc-a").unwrap();
+    assert_eq!(aria.observed_at, lapsed);
+    assert!(aria.windows.is_empty(), "{aria:?}");
 }

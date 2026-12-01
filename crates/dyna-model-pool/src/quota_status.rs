@@ -75,7 +75,13 @@ pub(crate) fn account_quota(
         vendor: account.vendor,
         state: account.state,
         windows: reading
-            .map(|r| r.windows.iter().map(|w| window_status(w, now)).collect())
+            .map(|r| {
+                r.windows
+                    .iter()
+                    .filter(|w| r.window_counts(w, now))
+                    .map(|w| window_status(w, now))
+                    .collect()
+            })
             .unwrap_or_default(),
         balance: reading.map(|r| r.balance),
         observed_at: reading.map_or(0, |r| r.observed_at),
