@@ -5,3 +5,4 @@ pub(crate) mod host;
 pub(crate) mod nodes;
 pub(crate) mod pending;
 pub(crate) mod stage;
+pub(crate) mod suggest;

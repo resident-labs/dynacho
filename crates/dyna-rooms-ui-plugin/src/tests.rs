@@ -19,6 +19,7 @@ use crate::manifest::{CONTEXT_SERVICE, ID, ROOMS_SERVICE, SERVICE};
 use crate::rooms;
 
 mod commands;
+mod composer_suggest;
 mod event_rows;
 mod feed_tail;
 mod forward;
