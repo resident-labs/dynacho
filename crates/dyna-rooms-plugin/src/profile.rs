@@ -11,7 +11,7 @@ use crate::ops::{ExecuteApprovedReq, StartSessionReq, resolve_session_id};
 use crate::redraw;
 use crate::store::{self, NS_TREE, put_kv, room_key};
 
-pub(crate) const PROFILES_SERVICE: &str = "service.dyna_profiles";
+pub(crate) use crate::manifest::PROFILES_SERVICE;
 pub(crate) const SET_PROFILE_KIND: &str = "session.set_profile";
 
 #[derive(Debug, Deserialize)]
@@ -21,6 +21,8 @@ pub(crate) struct TurnModel {
     pub supports_vision: Option<bool>,
     #[serde(default)]
     pub context_window: Option<u32>,
+    #[serde(default)]
+    pub runtime_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -109,7 +111,15 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
         return run_approved(host, SET_PROFILE_KIND, &req.room_id, &caller, &req).await;
     }
     call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
-    write_profile(state, host, &req.room_id, &target, &profile).await?;
+    let updated = write_profile(state, host, &req.room_id, &target, &profile).await?;
+    if let Some(sess) = updated {
+        crate::runtime_route::rebind_session_runtime(
+            host,
+            &sess,
+            state.config.remote_runtime.as_deref(),
+        )
+        .await;
+    }
     redraw::emit_ui_updated(host, "session_profile_changed").await;
     Ok(SetProfileRes {
         session_id: target,
@@ -152,13 +162,17 @@ async fn write_profile<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
     profile: &str,
-) -> Result<(), HostError> {
+) -> Result<Option<SessionRecord>, HostError> {
     let _room = state.gate(&room_key(room_id)).hold_owned().await;
     let mut tree = load_tree(host, room_id).await?;
-    if let Some(rec) = tree.sessions.get_mut(session_id) {
+    let updated = if let Some(rec) = tree.sessions.get_mut(session_id) {
         profile.clone_into(&mut rec.profile);
-    }
-    put_kv(host, NS_TREE, &room_key(room_id), &tree).await
+        Some(rec.clone())
+    } else {
+        None
+    };
+    put_kv(host, NS_TREE, &room_key(room_id), &tree).await?;
+    Ok(updated)
 }
 
 async fn load_tree<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<RoomTree, HostError> {

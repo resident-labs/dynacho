@@ -1,4 +1,3 @@
-use nacho_contracts::providers::ProviderPreset;
 use nacho_contracts::ui::{ButtonVariant, Justify, TextSize, UiNode, UiTone};
 use serde_json::json;
 
@@ -123,13 +122,13 @@ fn new_profile_group(ui: &UiState, data: &Data) -> UiNode {
     )
 }
 
-fn matches(profile: &Profile, query: &str, presets: &[ProviderPreset]) -> bool {
+fn matches(profile: &Profile, query: &str, data: &Data) -> bool {
     let query = query.to_lowercase();
     [
         profile.name.as_str(),
         profile.model.as_str(),
         profile.description.as_str(),
-        provider_label(profile, presets).as_str(),
+        provider_label(profile, data).as_str(),
     ]
     .iter()
     .any(|text| text.to_lowercase().contains(&query))
@@ -139,7 +138,7 @@ fn profile_list(ui: &UiState, data: &Data, profiles: &[Profile]) -> UiNode {
     let query = ui.query.trim();
     let found: Vec<&Profile> = profiles
         .iter()
-        .filter(|profile| query.is_empty() || matches(profile, query, &data.presets))
+        .filter(|profile| query.is_empty() || matches(profile, query, data))
         .collect();
     let label = if query.is_empty() {
         format!("PROFILES · {}", count(profiles.len()))
@@ -187,10 +186,10 @@ fn profile_row(ui: &UiState, data: &Data, profile: &Profile) -> Row {
     let unrated = [r.taste, r.diagnostics, r.intelligence, r.cost] == [0; 4];
     Row {
         id: format!("profile-{}", profile.name),
-        icon: provider_icon(profile, &data.presets),
+        icon: provider_icon(profile, data),
         title: profile.name.clone(),
         badge: unrated.then(|| ("Not rated".to_owned(), UiTone::Muted)),
-        subtitle: subtitle(profile, &data.presets),
+        subtitle: subtitle(profile, data),
         detail: (!profile.description.is_empty()).then(|| profile.description.clone()),
         muted_icon: false,
         expanded: editor.is_some(),
@@ -200,29 +199,35 @@ fn profile_row(ui: &UiState, data: &Data, profile: &Profile) -> Row {
     }
 }
 
-pub(crate) fn provider_label(profile: &Profile, presets: &[ProviderPreset]) -> String {
-    choice_label(profile.route, &profile.provider, presets)
+pub(crate) fn provider_label(profile: &Profile, data: &Data) -> String {
+    choice_label(profile.route, &profile.provider, data)
 }
 
-fn subtitle(profile: &Profile, presets: &[ProviderPreset]) -> String {
+fn subtitle(profile: &Profile, data: &Data) -> String {
     let route = match profile.route {
         Route::Accounts => "account",
         Route::ApiKey => "API key",
     };
     format!(
         "{} · {} · {route}",
-        provider_label(profile, presets),
+        provider_label(profile, data),
         profile.model
     )
 }
 
-fn provider_icon(profile: &Profile, presets: &[ProviderPreset]) -> String {
-    match (profile.route, profile.provider.as_str()) {
-        (Route::Accounts, "openai") => "message-circle".to_owned(),
-        (Route::Accounts, _) => "sparkles".to_owned(),
-        (Route::ApiKey, id) => presets
+fn provider_icon(profile: &Profile, data: &Data) -> String {
+    match profile.route {
+        Route::Accounts => data
+            .account_providers
             .iter()
-            .find(|preset| preset.id == id)
+            .find(|account| account.id == profile.provider)
+            .map(|account| account.icon.clone())
+            .filter(|icon| !icon.is_empty())
+            .unwrap_or_else(|| "sparkles".to_owned()),
+        Route::ApiKey => data
+            .presets
+            .iter()
+            .find(|preset| preset.id == profile.provider)
             .and_then(|preset| preset.icon.clone())
             .unwrap_or_else(|| "plug".to_owned()),
     }

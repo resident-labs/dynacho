@@ -5,6 +5,7 @@ mod view;
 
 use std::sync::Mutex;
 
+use dyna_accounts_contracts::AccountProvider;
 use nacho_contracts::llm::ReasoningEffort;
 use nacho_contracts::providers::{ProviderPreset, ProviderStateRes};
 use nacho_contracts::services;
@@ -17,6 +18,7 @@ pub(crate) use actions::handle_action;
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Profile, Route};
+use crate::route;
 use crate::store;
 
 pub(crate) const SLOT: &str = "settings:dyna-profiles";
@@ -119,6 +121,7 @@ pub(crate) fn field_id(kind: &str, generation: u64) -> String {
 
 pub(crate) struct Data {
     pub profiles: Result<Vec<Profile>, String>,
+    pub account_providers: Vec<AccountProvider>,
     pub presets: Vec<ProviderPreset>,
 }
 
@@ -126,12 +129,19 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
     let profiles = store::list_profiles(host)
         .await
         .map_err(|error| error.message);
+    let account_providers = route::list_account_providers(host)
+        .await
+        .unwrap_or_default();
     let presets =
         call_json::<_, _, ProviderStateRes>(host, services::PROVIDERS, "get_state", &Value::Null)
             .await
             .map(|state| state.providers)
             .unwrap_or_default();
-    Data { profiles, presets }
+    Data {
+        profiles,
+        account_providers,
+        presets,
+    }
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H, ui: &Ui) -> UiSurface {

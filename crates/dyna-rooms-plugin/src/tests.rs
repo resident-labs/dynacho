@@ -27,6 +27,7 @@ use crate::store;
 use crate::wake;
 
 mod pre_model_tests;
+mod runtime_route;
 mod sent_steers;
 mod profiles;
 
@@ -55,6 +56,10 @@ struct FakeHost {
     get_events_fails: Mutex<bool>,
     box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
+    profile_runtimes: Mutex<BTreeMap<String, String>>,
+    thread_runtimes: Mutex<Vec<(String, String)>>,
+    runtime_steers: Mutex<Vec<Value>>,
+    runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
 }
 
@@ -101,6 +106,8 @@ impl FakeHost {
             {
                 self.record_cancel(svc, input)
             }
+            (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
+            (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             ("service.runtime.podman", "box_stats") => self
                 .box_stats
@@ -133,11 +140,24 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((method.to_owned(), input.clone()));
         match method {
-            "resolve" => Ok(json!({
-                "model_config": {"provider": "mock", "model": "default"},
-                "supports_vision": false,
-                "context_window": 200000
-            })),
+            "resolve" => {
+                let name = input["name"].as_str().unwrap_or_default();
+                let runtime_id = self
+                    .profile_runtimes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .cloned();
+                let mut res = json!({
+                    "model_config": {"provider": "mock", "model": "default"},
+                    "supports_vision": false,
+                    "context_window": 200000
+                });
+                if let Some(runtime_id) = runtime_id {
+                    res["runtime_id"] = json!(runtime_id);
+                }
+                Ok(res)
+            }
             "get" if input["name"] == "missing" => {
                 Err(HostError::new("profile_not_found", "no profile named 'missing'"))
             }
@@ -202,6 +222,28 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push(input);
         Ok(json!({ "queued": 1 }))
+    }
+
+    fn record_thread_runtime(&self, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+        let rid = input["runtime_id"].as_str().unwrap_or_default().to_owned();
+        self.thread_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((sid, rid));
+        Value::Null
+    }
+
+    fn record_runtime_steer(&self, input: Value) -> Result<Value, HostError> {
+        self.runtime_steers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input);
+        self.runtime_steer_reply
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .unwrap_or_else(|| Err(HostError::new("service_not_found", "runtimes.steer")))
     }
 
     fn kv_delete(&self, input: Value) -> Result<Value, HostError> {

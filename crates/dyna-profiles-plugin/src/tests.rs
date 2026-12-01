@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use dyna_accounts_contracts::{AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
@@ -11,6 +12,7 @@ use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE};
 
+mod account_providers;
 mod calls;
 mod edits;
 mod settings;
@@ -21,6 +23,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     sessions: Mutex<BTreeMap<String, Value>>,
     calls: Mutex<Vec<(String, String, Value)>>,
+    account_providers: Mutex<Option<Vec<AccountProvider>>>,
     provider_ready: bool,
     op_state: &'static str,
 }
@@ -31,9 +34,14 @@ impl FakeHost {
             kv: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
+            account_providers: Mutex::new(None),
             provider_ready: true,
             op_state: "done",
         }
+    }
+
+    fn set_account_providers(&self, providers: Vec<AccountProvider>) {
+        *self.account_providers.lock().unwrap() = Some(providers);
     }
 
     fn add_session(&self, id: &str, room_id: &str, profile: &str) {
@@ -86,6 +94,7 @@ impl FakeHost {
                 "capabilities": { "vision": true, "context_window": 200_000 }
             })),
             (services::PROVIDERS, "resolve_model") => Ok(self.resolve_model(&input)),
+            (POOL_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (services::LLM, "complete") => llm_complete(&input),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
@@ -171,6 +180,16 @@ impl FakeHost {
                 "result": { "ok": true, "summary": "ok", "output": { "applied": true } }
             }
         })
+    }
+
+    fn list_account_providers(&self) -> Result<Value, HostError> {
+        let Some(providers) = self.account_providers.lock().unwrap().clone() else {
+            return Err(HostError::new(
+                "service_not_found",
+                format!("{POOL_SERVICE}.{LIST_ACCOUNT_PROVIDERS}"),
+            ));
+        };
+        encode(&ListAccountProvidersRes { providers })
     }
 }
 

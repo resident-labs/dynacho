@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::AccountProvider;
 use nacho_contracts::llm::{ModelConfig, ReasoningEffort};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -6,7 +7,6 @@ use crate::host::HostError;
 
 const MAX_NAME_LEN: usize = 64;
 pub(crate) const MAX_RATING: u8 = 10;
-const ACCOUNT_PROVIDERS: [&str; 3] = ["anthropic", "openai", "opencode-go"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -44,13 +44,18 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
-    pub(crate) fn validated(self) -> Result<Self, HostError> {
+    pub(crate) fn validated(self, account_providers: &[AccountProvider]) -> Result<Self, HostError> {
         let name = valid_name(&self.name)?;
         let provider = required("provider", &self.provider)?;
         let model = required("model", &self.model)?;
-        if self.route == Route::Accounts && !ACCOUNT_PROVIDERS.contains(&provider.as_str()) {
+        if self.route == Route::Accounts && !account_providers.iter().any(|p| p.id == provider) {
+            let known = account_providers
+                .iter()
+                .map(|p| p.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             return Err(invalid(format!(
-                "route accounts runs on the accounts in Settings > Accounts, so its provider is anthropic, openai or opencode-go, not '{provider}'"
+                "route accounts runs on the accounts in Settings > Accounts ({known}), not '{provider}'"
             )));
         }
         let r = self.ratings;
@@ -134,6 +139,8 @@ pub(crate) struct ResolveRes {
     pub supports_vision: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

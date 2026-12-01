@@ -116,7 +116,7 @@ fn the_provider_picker_offers_both_accounts_and_only_connected_api_keys() {
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["Claude", "ChatGPT", "OpenRouter"]);
+    assert_eq!(labels, ["Claude", "ChatGPT", "OpenCode Go", "OpenRouter"]);
     assert!(
         texts(&root)
             .iter()

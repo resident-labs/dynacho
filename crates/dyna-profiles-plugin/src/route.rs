@@ -1,8 +1,11 @@
+use dyna_accounts_contracts::{
+    AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability,
+};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
 use nacho_contracts::providers::ResolveModelRes;
 use nacho_contracts::services;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode};
@@ -10,16 +13,68 @@ use crate::manifest::{POOL_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::models::{LinkEnvelope, Profile, ResolveRes, RoomsSession, Route};
 use crate::store;
 
+pub(crate) async fn list_account_providers<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Vec<AccountProvider>, HostError> {
+    match call_json::<_, _, ListAccountProvidersRes>(
+        host,
+        POOL_SERVICE,
+        LIST_ACCOUNT_PROVIDERS,
+        &Value::Null,
+    )
+    .await
+    {
+        Ok(res) => Ok(res.providers),
+        Err(err) if err.code == "service_not_found" => Ok(default_account_providers()),
+        Err(err) => Err(err),
+    }
+}
+
+fn default_account_providers() -> Vec<AccountProvider> {
+    [
+        ("anthropic", "Claude", "sparkles"),
+        ("openai", "ChatGPT", "message-circle"),
+        ("opencode-go", "OpenCode Go", "sparkles"),
+    ]
+    .into_iter()
+    .map(|(id, name, icon)| AccountProvider {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        icon: icon.to_owned(),
+        service: POOL_SERVICE.to_owned(),
+        runtime_id: None,
+        capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+    })
+    .collect()
+}
+
+async fn account_runtime_id<H: Host + ?Sized>(
+    host: &H,
+    provider_id: &str,
+) -> Result<Option<String>, HostError> {
+    let providers = list_account_providers(host).await?;
+    Ok(providers
+        .into_iter()
+        .find(|p| p.id == provider_id)
+        .and_then(|p| p.runtime_id)
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty()))
+}
+
 pub(crate) async fn resolve<H: Host + ?Sized>(
     host: &H,
     name: &str,
 ) -> Result<ResolveRes, HostError> {
     let profile = require(host, name.trim()).await?;
-    let (supports_vision, context_window) = match profile.route {
-        Route::Accounts => catalog_caps(host, &profile).await,
+    let (supports_vision, context_window, runtime_id) = match profile.route {
+        Route::Accounts => {
+            let runtime_id = account_runtime_id(host, &profile.provider).await?;
+            let (vision, window) = catalog_caps(host, &profile).await;
+            (vision, window, runtime_id)
+        }
         Route::ApiKey => {
             let resolved = provider_config(host, &profile).await?;
-            (Some(resolved.supports_vision), resolved.context_window)
+            (Some(resolved.supports_vision), resolved.context_window, None)
         }
     };
     Ok(ResolveRes {
@@ -33,6 +88,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         },
         supports_vision,
         context_window,
+        runtime_id,
     })
 }
 
@@ -159,6 +215,15 @@ async fn dispatch<H: Host + ?Sized>(
     let max_tokens = req.config.max_tokens;
     if profile.route == Route::ApiKey {
         return complete_with_key(host, profile, req).await;
+    }
+    if let Some(runtime_id) = account_runtime_id(host, &profile.provider).await? {
+        return Err(HostError::new(
+            "runtime_profile",
+            format!(
+                "profile '{}' runs on runtime '{runtime_id}', not through model completion",
+                profile.name
+            ),
+        ));
     }
     let config = ModelConfig {
         provider: profile.provider.clone(),

@@ -21,6 +21,7 @@ mod redraw;
 mod replies;
 mod resp;
 mod room_settings;
+mod runtime_route;
 mod stopped;
 mod store;
 mod tools;
