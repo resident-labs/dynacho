@@ -1,30 +1,27 @@
 use dyna_room::render::wrap_outside;
 use dyna_room::time::utc_minute;
 use dyna_room::types::Principal;
+use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
-use crate::store::{self, get_meta, get_room_ids, get_tree};
+use crate::store::{self, get_tree};
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(crate) struct ForwardRef {
+    pub(crate) seq: u64,
+    pub(crate) event_id: String,
+}
 
 pub(crate) async fn find<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    event_id: &str,
-) -> Result<(FeedEntry, String), HostError> {
-    let others = get_room_ids(host).await?;
-    let rooms = std::iter::once(room_id).chain(
-        others
-            .iter()
-            .map(String::as_str)
-            .filter(|other| *other != room_id),
-    );
-    for room in rooms {
-        let feed = store::read_feed(host, room, 0, None).await?;
-        if let Some(entry) = feed.into_iter().find(|e| e.id == event_id) {
-            return Ok((entry, room.to_owned()));
-        }
-    }
-    Err(HostError::new("not_found", format!("no post {event_id}")))
+    post: &ForwardRef,
+) -> Result<FeedEntry, HostError> {
+    let feed = store::read_feed(host, room_id, post.seq.saturating_sub(1), Some(1)).await?;
+    feed.into_iter()
+        .find(|e| e.seq == post.seq && e.id == post.event_id)
+        .ok_or_else(|| HostError::new("not_found", format!("no post {}", post.event_id)))
 }
 
 pub(crate) async fn author<H: Host + ?Sized>(
@@ -46,29 +43,27 @@ pub(crate) async fn author<H: Host + ?Sized>(
 pub(crate) async fn quote<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
-    event_id: &str,
+    post: &ForwardRef,
     note: &str,
 ) -> Result<String, HostError> {
-    let (entry, origin) = find(host, room_id, event_id).await?;
+    let entry = find(host, room_id, post).await?;
     if entry.post.text.trim().is_empty() {
         return Err(HostError::new(
             "invalid_argument",
             "a post with no text cannot be forwarded",
         ));
     }
-    let author = author(host, &origin, &entry.from).await?;
-    if origin == room_id && entry.post.source.is_none() {
+    let Some(src) = &entry.post.source else {
+        let author = author(host, room_id, &entry.from).await?;
         return Ok(build(&author, entry.created_at_ms, &entry.post.text, note));
-    }
-    let (source, who) = match &entry.post.source {
-        Some(src) if !src.room_name.is_empty() => (src.room_name.clone(), src.session_name.clone()),
-        Some(src) => (src.room.clone(), src.session_name.clone()),
-        None => {
-            let name = get_meta(host, &origin).await?.map(|meta| meta.name);
-            (name.unwrap_or(origin), author)
-        }
     };
-    let text = wrap_outside(&format!("room {source}"), &who, &entry.post.text);
+    let source = if src.room_name.is_empty() {
+        &src.room
+    } else {
+        &src.room_name
+    };
+    let who = &src.session_name;
+    let text = wrap_outside(&format!("room {source}"), who, &entry.post.text);
     let from = format!("{who} in {source}");
     Ok(build(&from, entry.created_at_ms, &text, note))
 }

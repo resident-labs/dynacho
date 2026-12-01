@@ -7,7 +7,7 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::forward;
+use crate::forward::{self, ForwardRef};
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
@@ -125,7 +125,7 @@ pub(crate) struct OwnerPostReq {
     #[serde(default)]
     pub(crate) reply_to: String,
     #[serde(default)]
-    pub(crate) forward: Option<String>,
+    pub(crate) forward: Option<ForwardRef>,
 }
 
 pub(crate) async fn owner_post<H: Host + ?Sized>(
@@ -134,8 +134,8 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
     surface: Surface,
     req: OwnerPostReq,
 ) -> Result<ops::PostRes, HostError> {
-    let text = match req.forward.as_deref() {
-        Some(event_id) => forward::quote(host, &req.room_id, event_id, &req.text).await?,
+    let text = match req.forward.as_ref() {
+        Some(post) => forward::quote(host, &req.room_id, post, &req.text).await?,
         None => req.text,
     };
     let post_input = PostInput {

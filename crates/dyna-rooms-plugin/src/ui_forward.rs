@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
-use crate::forward;
+use crate::forward::{self, ForwardRef};
 use crate::host::{Host, HostError, decode};
 use crate::manifest::SERVICE;
 use crate::ops;
@@ -16,13 +16,8 @@ const QUOTES_KEY: &str = "ui_forward";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Quote {
-    pub(crate) event_id: String,
+    pub(crate) post: ForwardRef,
     pub(crate) author: String,
-}
-
-#[derive(Deserialize)]
-struct ForwardPayload {
-    event_id: String,
 }
 
 async fn quotes<H: Host + ?Sized>(host: &H) -> BTreeMap<String, Quote> {
@@ -53,12 +48,12 @@ pub(crate) async fn on_screen<H: Host + ?Sized>(host: &H) -> bool {
 }
 
 pub(crate) async fn choose<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
-    let ForwardPayload { event_id } = decode(payload)?;
+    let post: ForwardRef = decode(payload)?;
     let room_id = active_room(host).await?;
-    let (entry, origin) = forward::find(host, &room_id, &event_id).await?;
-    let author = forward::author(host, &origin, &entry.from).await?;
+    let entry = forward::find(host, &room_id, &post).await?;
+    let author = forward::author(host, &room_id, &entry.from).await?;
     let mut all = quotes(host).await;
-    all.insert(room_id, Quote { event_id, author });
+    all.insert(room_id, Quote { post, author });
     save(host, &all).await?;
     Ok(Value::Null)
 }

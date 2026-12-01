@@ -1,7 +1,9 @@
+use dyna_room::types::{Conversation, CrossRoomSource, PostCreated};
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 
 use super::*;
 use crate::forward::build;
+use crate::models::FeedEntry;
 
 const JAN_2_15_04: i64 = 1_704_207_840_000;
 
@@ -29,9 +31,10 @@ async fn owner_says(state: &RoomsState, host: &FakeHost, room_id: &str, body: Va
     decode(owner_call(state, host, "owner_post", req).await.unwrap()).unwrap()
 }
 
-async fn event_id_of(host: &FakeHost, room_id: &str, text: &str) -> String {
+async fn post_ref(host: &FakeHost, room_id: &str, text: &str) -> Value {
     let feed = store::read_feed(host, room_id, 0, None).await.unwrap();
-    feed.into_iter().find(|e| e.post.text == text).unwrap().id
+    let entry = feed.into_iter().find(|e| e.post.text == text).unwrap();
+    json!({ "seq": entry.seq, "event_id": entry.id })
 }
 
 async fn last_text(host: &FakeHost, room_id: &str) -> String {
@@ -55,9 +58,8 @@ async fn quoting_room(state: &RoomsState, host: &FakeHost) -> String {
     let room_id = created.room.id.clone();
     host.set_selection(Some(room_id.as_str()), None);
     owner_says(state, host, &room_id, json!({"text": "worth sharing"})).await;
-    let event_id = event_id_of(host, &room_id, "worth sharing").await;
-    let payload = json!({ "event_id": event_id });
-    let chosen = act(state, host, "rooms.forward_post", payload).await;
+    let post = post_ref(host, &room_id, "worth sharing").await;
+    let chosen = act(state, host, "rooms.forward_post", post).await;
     assert!(chosen.ok, "{:?}", chosen.message);
     room_id
 }
@@ -98,13 +100,13 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
         },
     };
     ops::post_message(&state, &host, input).await.unwrap();
-    let event_id = event_id_of(&host, &room_id, "the build is green").await;
+    let post = post_ref(&host, &room_id, "the build is green").await;
 
     owner_says(
         &state,
         &host,
         &room_id,
-        json!({"text": "ship it", "forward": event_id}),
+        json!({"text": "ship it", "forward": post}),
     )
     .await;
 
@@ -114,30 +116,47 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
 }
 
 #[tokio::test]
-async fn a_post_from_another_room_names_the_room_and_is_outside_text() {
+async fn a_post_from_another_room_names_its_room_and_is_outside_text() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
-    let other: CreateRoomRes = decode(
-        owner_call(&state, &host, "create_room", json!({"name": "other"}))
-            .await
-            .unwrap(),
-    )
-    .unwrap();
-    owner_says(&state, &host, &other.room.id, json!({"text": "over there"})).await;
-    let event_id = event_id_of(&host, &other.room.id, "over there").await;
+    let room_id = created.room.id.clone();
+    let entry = FeedEntry {
+        id: "evt_relayed".to_owned(),
+        seq: 0,
+        from: Principal::Engine,
+        surface: Surface::Feed,
+        post: PostCreated {
+            text: "over there".to_owned(),
+            home: Conversation::Feed,
+            mentions: Vec::new(),
+            context: String::new(),
+            spoken: false,
+            source: Some(CrossRoomSource {
+                room: "room_other".to_owned(),
+                room_name: "other".to_owned(),
+                session_name: "scout".to_owned(),
+            }),
+            hook: String::new(),
+        },
+        created_at_ms: JAN_2_15_04,
+        deliveries: Vec::new(),
+        end_turn: false,
+    };
+    let seq = store::append_post(&host, &room_id, &entry).await.unwrap();
+    let post = json!({ "seq": seq, "event_id": "evt_relayed" });
 
     owner_says(
         &state,
         &host,
-        &created.room.id,
-        json!({"text": "", "forward": event_id}),
+        &room_id,
+        json!({"text": "", "forward": post}),
     )
     .await;
 
-    let text = last_text(&host, &created.room.id).await;
-    assert!(text.starts_with("> **Forwarded from owner in other** · "));
-    assert!(text.contains("> <outside source=\"room other\" author=\"owner\">"));
+    let text = last_text(&host, &room_id).await;
+    assert!(text.starts_with("> **Forwarded from scout in other** · "));
+    assert!(text.contains("> <outside source=\"room other\" author=\"scout\">"));
     assert!(text.contains("> over there"));
 }
 
@@ -157,13 +176,13 @@ async fn a_dm_from_the_same_room_can_be_forwarded() {
     )
     .await;
     assert!(dm.ok, "{:?}", dm.message);
-    let event_id = event_id_of(&host, &room_id, "just for lead").await;
+    let post = post_ref(&host, &room_id, "just for lead").await;
 
     owner_says(
         &state,
         &host,
         &room_id,
-        json!({"text": "", "forward": event_id}),
+        json!({"text": "", "forward": post}),
     )
     .await;
 
@@ -175,7 +194,8 @@ async fn an_unknown_post_cannot_be_forwarded() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
-    let req = json!({"room_id": created.room.id, "text": "", "forward": "evt_missing"});
+    let post = json!({ "seq": 99, "event_id": "evt_missing" });
+    let req = json!({"room_id": created.room.id, "text": "", "forward": post});
     let err = owner_call(&state, &host, "owner_post", req)
         .await
         .unwrap_err();
@@ -193,15 +213,9 @@ async fn forward_sits_beside_copy_and_quotes_the_post_in_the_composer() {
     let view = main_view(&state, &host).await;
     assert!(view.contains("rooms.forward_post"));
     assert!(view.contains("\"tooltip\":\"Forward\""));
-    let event_id = event_id_of(&host, &room_id, "worth sharing").await;
+    let post = post_ref(&host, &room_id, "worth sharing").await;
 
-    let chosen = act(
-        &state,
-        &host,
-        "rooms.forward_post",
-        json!({ "event_id": event_id }),
-    )
-    .await;
+    let chosen = act(&state, &host, "rooms.forward_post", post).await;
 
     assert!(chosen.ok, "{:?}", chosen.message);
     let quoting = main_view(&state, &host).await;
@@ -218,14 +232,8 @@ async fn sending_carries_the_quote_and_clears_it() {
     let room_id = created.room.id.clone();
     host.set_selection(Some(room_id.as_str()), None);
     owner_says(&state, &host, &room_id, json!({"text": "worth sharing"})).await;
-    let event_id = event_id_of(&host, &room_id, "worth sharing").await;
-    act(
-        &state,
-        &host,
-        "rooms.forward_post",
-        json!({ "event_id": event_id }),
-    )
-    .await;
+    let post = post_ref(&host, &room_id, "worth sharing").await;
+    act(&state, &host, "rooms.forward_post", post).await;
 
     let sent = act(&state, &host, "rooms.post_text", json!({ "text": "" })).await;
 
@@ -250,14 +258,8 @@ async fn removing_the_quote_clears_it_and_releases_escape() {
     let room_id = created.room.id.clone();
     host.set_selection(Some(room_id.as_str()), None);
     owner_says(&state, &host, &room_id, json!({"text": "worth sharing"})).await;
-    let event_id = event_id_of(&host, &room_id, "worth sharing").await;
-    act(
-        &state,
-        &host,
-        "rooms.forward_post",
-        json!({ "event_id": event_id }),
-    )
-    .await;
+    let post = post_ref(&host, &room_id, "worth sharing").await;
+    act(&state, &host, "rooms.forward_post", post).await;
 
     let removed = act(&state, &host, "rooms.remove_forward", Value::Null).await;
 

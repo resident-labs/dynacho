@@ -258,7 +258,7 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
         .icon(FORWARD_ICON)
         .tooltip("Forward")
         .variant(ButtonVariant::CompactIcon)
-        .payload(json!({ "event_id": entry.id }))
+        .payload(json!({ "seq": entry.seq, "event_id": entry.id }))
         .build();
         buttons.push(forward);
     }

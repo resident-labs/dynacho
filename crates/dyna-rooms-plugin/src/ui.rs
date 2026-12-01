@@ -187,7 +187,7 @@ async fn post_text<H: Host + ?Sized>(
         text: parsed.text,
         mentions: parsed.mentions,
         reply_to: String::new(),
-        forward: quote.as_ref().map(|q| q.event_id.clone()),
+        forward: quote.as_ref().map(|q| q.post.clone()),
     };
     let posted = api::owner_post(state, host, Surface::Feed, req).await?;
     if quote.is_some() {
