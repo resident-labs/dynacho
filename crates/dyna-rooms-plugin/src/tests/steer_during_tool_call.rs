@@ -69,7 +69,6 @@ async fn a_busy_local_session_gets_the_dm_at_its_next_step_without_a_loop_steer(
     post_dm(&state, &host, "look here").await;
 
     assert!(host.loop_steers.lock().unwrap().is_empty());
-    assert!(host.wakes.lock().unwrap().is_empty());
     let waiting = delivery_of(&state, &host, &room_id, &sid, "look here").await;
     assert_eq!(waiting.state, DeliveryState::Pending);
 
@@ -91,6 +90,23 @@ async fn a_busy_local_session_gets_the_dm_at_its_next_step_without_a_loop_steer(
     assert_eq!(taken.turn.as_deref(), Some("turn_1"));
     assert!(taken.steered);
     assert!(host.loop_steers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_post_to_a_busy_session_wakes_it_and_the_wake_leaves_the_turn_alone() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, sid) = busy_lead(&state, &host).await;
+
+    post_dm(&state, &host, "look here").await;
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
+    wake::wake_session(&state, &host, &room_id, &sid)
+        .await
+        .unwrap();
+
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+    let waiting = delivery_of(&state, &host, &room_id, &sid, "look here").await;
+    assert_eq!(waiting.state, DeliveryState::Pending);
 }
 
 async fn boxed_session() -> (RoomsState, FakeHost, String, String) {

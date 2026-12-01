@@ -705,7 +705,7 @@ async fn close_session_inner<H: Host + ?Sized>(
         notices,
         tree,
     } = commit;
-    let to_wake = notice_targets(host, &tree, &notices).await?;
+    let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
         let _ = link::revoke_session(host, id).await;
@@ -852,11 +852,7 @@ async fn hand_up_close_holds<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn notice_targets<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-    notices: &[DroppedNotice],
-) -> Result<Vec<SessionId>, HostError> {
+fn notice_targets(room_tree: &RoomTree, notices: &[DroppedNotice]) -> Vec<SessionId> {
     let mut to_wake = Vec::new();
     for notice in notices {
         if room_tree
@@ -866,12 +862,11 @@ async fn notice_targets<H: Host + ?Sized>(
         {
             continue;
         }
-        let rt = standing(host, &notice.to).await?;
-        if !rt.busy && !to_wake.contains(&notice.to) {
+        if !to_wake.contains(&notice.to) {
             to_wake.push(notice.to.clone());
         }
     }
-    Ok(to_wake)
+    to_wake
 }
 
 fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEntry {
@@ -1142,7 +1137,7 @@ fn route_delivery_target(
     if !delivery.wake || rt.paused {
         return;
     }
-    if !rt.busy && !to_wake.iter().any(|id| id == target_id) {
+    if !to_wake.iter().any(|id| id == target_id) {
         to_wake.push(target_id.to_owned());
     }
 }

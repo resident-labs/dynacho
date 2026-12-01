@@ -630,8 +630,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
         let Some(target_id) = target_id else {
             continue;
         };
-        let busy = standing(host, target_id).await?.busy;
-        if !busy && !targets.iter().any(|s| s == target_id) {
+        if !targets.iter().any(|s| s == target_id) {
             targets.push(target_id.to_owned());
         }
     }
