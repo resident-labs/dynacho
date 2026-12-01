@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
+use dyna_room::address::parse_address;
 use dyna_room::route::Endpoint;
 use dyna_room::tree::{Node, Tree};
 use dyna_room::types::{
@@ -128,6 +129,26 @@ impl RoomTree {
             .values()
             .map(|s| (s.id.clone(), s.to_endpoint()))
             .collect()
+    }
+
+    pub(crate) fn mention_names(&self, from: &str, mentions: &[String]) -> Vec<String> {
+        let (tree, names) = (self.tree(), self.name_map());
+        let mut out = Vec::new();
+        for mention in mentions {
+            let bare = mention.strip_prefix('@').unwrap_or(mention);
+            let ids = parse_address(&format!("@{bare}"))
+                .map(|address| tree.resolve(from, &address, &names).0)
+                .unwrap_or_default();
+            if ids.is_empty() {
+                out.push(bare.to_owned());
+            }
+            out.extend(
+                ids.iter()
+                    .filter_map(|id| self.sessions.get(id))
+                    .map(|s| s.name.clone()),
+            );
+        }
+        out
     }
 
     pub(crate) fn name_map(&self) -> HashMap<String, SessionId> {

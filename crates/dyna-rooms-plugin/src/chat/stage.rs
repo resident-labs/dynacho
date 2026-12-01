@@ -35,7 +35,7 @@ enum LoadedEvents {
 }
 
 impl LoadedEvents {
-    fn into_nodes(self) -> Vec<UiNode> {
+    fn into_nodes(self, place: &events::PostPlace<'_>) -> Vec<UiNode> {
         match self {
             Self::Empty => Vec::new(),
             Self::Cached { nodes } => nodes,
@@ -44,7 +44,7 @@ impl LoadedEvents {
                 fingerprint,
                 events,
             } => {
-                let built = events::build(&events);
+                let built = events::build(&events, place);
                 store_events_cache(CachedEventUi {
                     session_id,
                     fingerprint,
@@ -85,10 +85,11 @@ fn parse_events_bytes(bytes: &[u8]) -> Vec<SessionEvent> {
 
 pub(crate) async fn stage<H: Host + ?Sized>(
     host: &H,
-    session_id: &str,
+    place: &events::PostPlace<'_>,
     session_name: &str,
     panel: Option<UiNode>,
 ) -> Result<UiNode, HostError> {
+    let session_id = place.session_id;
     let (loaded_events, running) = join2(
         load_events(host, session_id),
         turn_running(host, Some(session_id)),
@@ -99,7 +100,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let main = vec![
         stream(
             format!("{SCROLL_ID_PREFIX}{session_id}"),
-            loaded_events.into_nodes(),
+            loaded_events.into_nodes(place),
             running,
             stream_draft.as_deref(),
             exec_draft.as_ref(),

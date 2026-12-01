@@ -1227,6 +1227,7 @@ mod feed_tail;
 mod room_feed;
 mod sessions_sidebar;
 mod session_chat;
+mod session_post;
 mod session_page;
 mod session_panel;
 mod session_stop;

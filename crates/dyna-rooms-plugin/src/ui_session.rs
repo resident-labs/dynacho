@@ -8,9 +8,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::{self, OwnerPostReq, RoomsState};
-use crate::chat::{header, nodes, stage};
+use crate::chat::{events, header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
+use crate::models::RoomTree;
 use crate::ops;
 use crate::panel;
 use crate::ui::{self, UI_SHELL};
@@ -78,7 +79,17 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     } else {
         None
     };
-    let stage = stage::stage(host, session_id, &selected.session.name, side).await?;
+    let place = events::PostPlace {
+        session_id,
+        room: &active.name,
+        tree: RoomTree {
+            sessions: sessions
+                .iter()
+                .map(|s| (s.session.id.clone(), s.session.clone()))
+                .collect(),
+        },
+    };
+    let stage = stage::stage(host, &place, &selected.session.name, side).await?;
     let mut children = vec![header::header(active, selected, panel_open), stage];
     children.extend(panel::holds::modal(host, &active.id, session_id, &sessions).await);
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))

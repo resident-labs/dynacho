@@ -20,8 +20,9 @@ const NAME_CHARS: usize = 36;
 const NAME_MAX_WIDTH: u16 = 320;
 const LINE_HEIGHT: u16 = 18;
 const LINE_GAP: u16 = 8;
-const TEXT_COLUMN_AT_920: u16 = 508;
-const CHAR_TENTHS_PX: u16 = 66;
+pub(crate) const COLUMN_AT_920: u16 = 564;
+const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16;
+pub(crate) const CHAR_TENTHS_PX: u16 = 66;
 
 enum Face {
     Owner,
@@ -196,11 +197,7 @@ impl Feed<'_> {
         if !entry.post.mentions.is_empty() {
             let names: Vec<String> = entry.post.mentions.iter().map(|p| self.label(p)).collect();
             let room = usize::from((TEXT_COLUMN_AT_920 - 2 * LINE_GAP) * 10 / CHAR_TENTHS_PX);
-            let to = clean_title(
-                &format!("→ {}", names.join(", ")),
-                room.saturating_sub(used).max(8),
-            );
-            let to = nodes::text(to, TextSize::Xs, UiTone::Muted);
+            let to = target_line(&names.join(", "), room.saturating_sub(used).max(8));
             let rest = NodeStyle {
                 flex_grow: Some(1),
                 padding_y: Some(1),
@@ -242,6 +239,11 @@ impl Feed<'_> {
             vec![clock],
         )
     }
+}
+
+pub(crate) fn target_line(to: &str, max_chars: usize) -> UiNode {
+    let line = clean_title(&format!("→ {to}"), max_chars);
+    nodes::text(line, TextSize::Xs, UiTone::Muted)
 }
 
 fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {

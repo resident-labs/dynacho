@@ -1,3 +1,4 @@
+mod post;
 mod tools;
 
 use std::collections::BTreeMap;
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::chat::nodes::{self, Action};
 
+pub(crate) use self::post::PostPlace;
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -40,7 +42,7 @@ pub(super) struct ToolResult {
     files_modified: Vec<String>,
 }
 
-pub(crate) fn build(events: &[SessionEvent]) -> Vec<UiNode> {
+pub(crate) fn build(events: &[SessionEvent], place: &PostPlace<'_>) -> Vec<UiNode> {
     let results = collect_results(events);
     let mut seen_calls = std::collections::HashSet::<String>::new();
     let mut nodes: Vec<UiNode> = Vec::new();
@@ -61,7 +63,7 @@ pub(crate) fn build(events: &[SessionEvent]) -> Vec<UiNode> {
         if event.kind == "tool_result" {
             continue;
         }
-        flush_tool_run(&mut pending_tools, &results, &mut turn_items);
+        flush_tool_run(&mut pending_tools, &results, place, &mut turn_items);
         match event.kind.as_str() {
             "user_message" => {
                 flush_assistant_turn(&mut turn_items, &mut nodes);
@@ -76,7 +78,7 @@ pub(crate) fn build(events: &[SessionEvent]) -> Vec<UiNode> {
             _ => {}
         }
     }
-    flush_tool_run(&mut pending_tools, &results, &mut turn_items);
+    flush_tool_run(&mut pending_tools, &results, place, &mut turn_items);
     flush_assistant_turn(&mut turn_items, &mut nodes);
     nodes
 }
@@ -111,12 +113,29 @@ pub(crate) fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<U
 fn flush_tool_run(
     pending: &mut Vec<&SessionEvent>,
     results: &BTreeMap<String, ToolResult>,
+    place: &PostPlace<'_>,
     out: &mut Vec<UiNode>,
 ) {
-    if pending.is_empty() {
+    let mut calls = Vec::new();
+    for event in std::mem::take(pending) {
+        if tool_name(event) == "post" {
+            tool_rows(std::mem::take(&mut calls), results, out);
+            out.push(post::sent(event, results.get(event_call_id(event)), place));
+        } else {
+            calls.push(event);
+        }
+    }
+    tool_rows(calls, results, out);
+}
+
+fn tool_rows(
+    batch: Vec<&SessionEvent>,
+    results: &BTreeMap<String, ToolResult>,
+    out: &mut Vec<UiNode>,
+) {
+    if batch.is_empty() {
         return;
     }
-    let batch = std::mem::take(pending);
     let mut rows = Vec::new();
     let mut idx = 0;
     while idx < batch.len() {
