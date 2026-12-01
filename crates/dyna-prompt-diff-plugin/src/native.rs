@@ -7,10 +7,10 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    ID, PRE_MODEL_PRIORITY, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_PRE_MODEL,
-    TOPIC_SYSTEM_PROMPT, VERSION,
+    ID, PRE_MODEL_PRIORITY, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY,
+    TOPIC_PRE_MODEL, TOPIC_SYSTEM_PROMPT, VERSION,
 };
-use crate::{api, handler};
+use crate::{api, handler, link};
 
 pub struct DynaPromptDiffNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -93,7 +93,9 @@ impl PluginInstance for DynaPromptDiffNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(TOPIC_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
             let _ = ctx.intercept(TOPIC_PRE_MODEL, PRE_MODEL_PRIORITY)?;
-            *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
+            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
+            *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx.clone());
+            let _ = link::register_allowlist(&PromptDiffHost { ctx }).await;
             Ok(())
         })
     }
@@ -119,6 +121,23 @@ impl PluginInstance for DynaPromptDiffNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        _data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_LINK_READY {
+                return Ok(());
+            }
+            let host = PromptDiffHost {
+                ctx: self.context()?,
+            };
+            let _ = link::register_allowlist(&host).await;
+            Ok(())
         })
     }
 

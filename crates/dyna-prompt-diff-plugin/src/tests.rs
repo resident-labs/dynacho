@@ -9,25 +9,32 @@ use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::Value;
 
+use crate::diff::REPLACEMENT_HEADER;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SYSTEM_PROMPT};
+use crate::manifest::{ID, LINK_SERVICE, PROVIDES, REQUIRES, SERVICE, TOPIC_SYSTEM_PROMPT};
 use crate::models::{StatusReq, StatusRes};
 use crate::{api, handler, store};
 
-const SESSION: &str = "ses_a";
-const HEADER: &str = "[System context updated]";
+pub(crate) const SESSION: &str = "ses_a";
+pub(crate) const HEADER: &str = "[System context updated]";
 
 #[derive(Default)]
-struct FakeHost {
+pub(crate) struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    base: Mutex<String>,
     sections: Mutex<Vec<SystemPromptSection>>,
+    calls: Mutex<Vec<(String, String, Value)>>,
     emits: AtomicUsize,
     probes: AtomicUsize,
     reject_writes: AtomicBool,
 }
 
 impl FakeHost {
-    fn set_sections(&self, sections: &[(&str, &str)]) {
+    pub(crate) fn set_base(&self, base: &str) {
+        *self.base.lock().unwrap() = base.to_owned();
+    }
+
+    pub(crate) fn set_sections(&self, sections: &[(&str, &str)]) {
         *self.sections.lock().unwrap() = sections
             .iter()
             .map(|(id, content)| SystemPromptSection {
@@ -38,17 +45,32 @@ impl FakeHost {
             .collect();
     }
 
-    fn baseline(&self, session_id: &str) -> Option<(String, u64)> {
+    pub(crate) fn baseline(&self, session_id: &str) -> Option<(String, u64)> {
         let guard = self.kv.lock().unwrap();
         let (value, version) =
             guard.get(&(store::NAMESPACE.to_owned(), store::baseline_key(session_id)))?;
         Some((value["text"].as_str().unwrap().to_owned(), *version))
     }
 
+    pub(crate) fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(s, m, _)| s == service && m == method)
+            .map(|(_, _, input)| input.clone())
+            .collect()
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((service.to_owned(), method.to_owned(), input.clone()));
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
+            (LINK_SERVICE, "allow") => Ok(serde_json::json!({ "allowed": true })),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),
@@ -108,12 +130,13 @@ impl Host for FakeHost {
             }
             let contributed = self.sections.lock().unwrap().clone();
             payload.sections.extend(contributed);
+            payload.base = self.base.lock().unwrap().clone();
             handler::on_system_prompt(self, encode(&payload)?).await
         })
     }
 }
 
-fn emit_prompt(host: &FakeHost) {
+pub(crate) fn emit_prompt(host: &FakeHost) {
     let request = SystemPromptPayload {
         session_id: SESSION.to_owned(),
         base: String::new(),
@@ -123,10 +146,14 @@ fn emit_prompt(host: &FakeHost) {
 }
 
 fn pre_model(host: &FakeHost) -> PreModelPayload {
+    pre_model_at(host, 7, 2)
+}
+
+pub(crate) fn pre_model_at(host: &FakeHost, turn_id: u64, step: u32) -> PreModelPayload {
     let input = PreModelPayload {
         session_id: SESSION.to_owned(),
-        turn_id: 7,
-        step: 2,
+        turn_id,
+        step,
         messages: Vec::new(),
     };
     run_pre_model(host, input)
@@ -137,7 +164,7 @@ fn run_pre_model(host: &FakeHost, input: PreModelPayload) -> PreModelPayload {
     decode(output).unwrap()
 }
 
-fn appended(output: &PreModelPayload) -> Vec<PreModelMessage> {
+pub(crate) fn appended(output: &PreModelPayload) -> Vec<PreModelMessage> {
     output.messages.clone()
 }
 
@@ -217,28 +244,37 @@ fn sequential_diffs_run_against_the_last_stored_baseline() {
     emit_prompt(&host);
 
     host.set_sections(&[("dyna.context", "b\nkeep1\nkeep2\nkeep3")]);
-    let first = appended(&pre_model(&host));
+    let first = appended(&pre_model_at(&host, 7, 1));
     assert_eq!(first[0].content, format!("{HEADER}\n- a\n+ b"));
 
     host.set_sections(&[("dyna.context", "c\nkeep1\nkeep2\nkeep3")]);
-    let second = appended(&pre_model(&host));
+    let second = appended(&pre_model_at(&host, 7, 2));
     assert_eq!(second[0].content, format!("{HEADER}\n- b\n+ c"));
 
-    assert!(appended(&pre_model(&host)).is_empty());
+    assert!(appended(&pre_model_at(&host, 7, 3)).is_empty());
 }
 
 #[test]
-fn first_sighting_records_a_baseline_without_appending() {
+fn a_thread_without_a_baseline_gets_the_whole_prompt_once_under_the_replacement_header() {
     let host = FakeHost::default();
     host.set_sections(&[("dyna.context", "branch: main")]);
 
-    let output = pre_model(&host);
-    assert!(appended(&output).is_empty());
+    let first = appended(&pre_model_at(&host, 1, 1));
+    assert_eq!(first.len(), 1);
+    assert!(!first[0].visible);
+    assert_eq!(
+        first[0].content,
+        format!("{REPLACEMENT_HEADER}\nbranch: main")
+    );
     assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
+    assert!(appended(&pre_model_at(&host, 1, 2)).is_empty());
 
     host.set_sections(&[("dyna.context", "branch: dev")]);
-    let messages = appended(&pre_model(&host));
-    assert_eq!(messages.len(), 1);
+    let messages = appended(&pre_model_at(&host, 1, 3));
+    assert_eq!(
+        messages[0].content,
+        format!("{HEADER}\n- branch: main\n+ branch: dev")
+    );
 }
 
 #[test]
@@ -337,16 +373,7 @@ fn status_reports_whether_a_thread_has_a_baseline() {
             session_id: SESSION.to_owned(),
         })
         .unwrap();
-        decode(
-            block_on(api::dispatch(
-                host,
-                SERVICE,
-                "status",
-                input,
-            ))
-            .unwrap(),
-        )
-        .unwrap()
+        decode(block_on(api::dispatch(host, SERVICE, "status", input)).unwrap()).unwrap()
     };
     assert_eq!(
         status(&host),

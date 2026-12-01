@@ -2,6 +2,8 @@
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod api;
+#[cfg(test)]
+mod box_tests;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod diff;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
@@ -11,6 +13,8 @@ mod handler;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod host;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod link;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod manifest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod models;
@@ -19,7 +23,7 @@ mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

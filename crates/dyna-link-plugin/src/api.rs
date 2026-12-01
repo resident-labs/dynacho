@@ -111,6 +111,7 @@ async fn system_prompt<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let mut payload: SystemPromptPayload = decode(payload)?;
     payload.session_id = token.session_id.clone();
+    payload.sections.clear();
     eprintln!(
         "[{ID}][debug] system_prompt from the box: {}",
         prompt_shape(&payload)
