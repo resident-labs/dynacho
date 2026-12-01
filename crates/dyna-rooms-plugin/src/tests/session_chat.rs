@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::UiSurface;
 
-async fn page(state: &RoomsState, host: &FakeHost) -> String {
+pub(super) async fn page(state: &RoomsState, host: &FakeHost) -> String {
     let value = owner_call(
         state,
         host,
@@ -15,7 +15,7 @@ async fn page(state: &RoomsState, host: &FakeHost) -> String {
     serde_json::to_string(&surface).unwrap()
 }
 
-fn event(seq: u64, session_id: &str, kind: &str, payload: Value) -> Value {
+pub(super) fn event(seq: u64, session_id: &str, kind: &str, payload: Value) -> Value {
     json!({ "seq": seq, "session_id": session_id, "kind": kind, "payload": payload })
 }
 
