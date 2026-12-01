@@ -217,7 +217,7 @@ fn thread_card_top(
 ) -> UiNode {
     let running = meta.running_ids.contains(&session.id);
     let title = nodes::label(
-        truncate_label(&session.name, 32),
+        truncate_label(&session.name, if running { 20 } else { 32 }),
         TextSize::Sm,
         UiTone::Default,
         selected,
@@ -270,25 +270,28 @@ fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<
     if child_count == 0 {
         return None;
     }
-    let right_items = vec![
-        nodes::icon("bot", 12, UiTone::Warning),
-        nodes::label(
-            format!("+{child_count}"),
-            TextSize::Xs,
-            UiTone::Warning,
-            true,
-        ),
-    ];
+    let noun = if child_count == 1 {
+        "child session"
+    } else {
+        "child sessions"
+    };
     Some(nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
-            height: Some(18),
+            height: Some(16),
             align: Some(Align::Center),
-            justify: Some(Justify::End),
-            gap: Some(6),
+            gap: Some(5),
             ..NodeStyle::default()
         },
-        vec![nodes::row(5, right_items)],
+        vec![
+            nodes::icon("bot", 12, UiTone::Muted),
+            nodes::label(
+                format!("{child_count} {noun} working"),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
+        ],
     ))
 }
 
