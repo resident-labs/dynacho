@@ -3,7 +3,6 @@ use std::sync::Mutex;
 
 pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
 use dyna_room::types::{Principal, SessionState, Surface};
-use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +18,6 @@ use crate::ops::{
     StartSessionReq,
 };
 use crate::pending;
-use crate::pre_model;
 use crate::profile;
 use crate::room_settings;
 use crate::store;
@@ -100,7 +98,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
         "invoke_tool" => dispatch_tool(state, host, input).await,
-        "link_tool" | "link_pre_model" | "link_tool_defs" => {
+        "link_tool" | "link_tool_defs" => {
             dispatch_link(state, host, meta.method, input).await
         }
         "post_notice" => dispatch_notice(state, host, input).await,
@@ -283,11 +281,6 @@ async fn dispatch_link<H: Host + ?Sized>(
                 tool_name: &req.tool_name,
             };
             encode(&tools::invoke_tool_for_session(state, host, target, req.arguments).await?)
-        }
-        "link_pre_model" => {
-            let mut payload: PreModelPayload = decode(env.payload)?;
-            payload.session_id = env.session_id;
-            encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
         "link_tool_defs" => encode(&tools::tool_defs()),
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),

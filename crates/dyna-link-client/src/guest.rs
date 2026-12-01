@@ -151,12 +151,7 @@ impl NachoPlugin for DynaLinkClientGuest {
                     return Ok(InterceptOutcome::Pass(data));
                 };
                 let updated = self.with_state(|state| {
-                    block_on(api::on_pre_model(
-                        &host,
-                        &state.config,
-                        &state.routes,
-                        payload,
-                    ))
+                    block_on(api::on_pre_model(&host, &state.config, payload))
                 });
                 InterceptOutcome::Pass(Payload::json(&updated)?)
             }

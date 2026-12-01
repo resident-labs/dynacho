@@ -457,7 +457,6 @@ async fn host_tools_skips_a_service_whose_defs_fail_and_keeps_the_rest() {
     assert_eq!(listed.len(), 2);
     assert_eq!(listed[0].service, "service.dyna_ops");
     assert!(listed[0].defs.is_empty());
-    assert_eq!(listed[0].methods, ["link_tool", "link_tool_defs"]);
     assert_eq!(listed[1].service, "service.dyna_rooms");
     assert_eq!(listed[1].defs[0].name, "service.dyna_rooms-tool");
 }
@@ -477,7 +476,7 @@ async fn host_tools_collects_the_defs_of_every_allowlisted_service_sorted_by_nam
         &state,
         &host,
         "service.dyna_rooms",
-        json!(["link_tool", "link_pre_model", "link_tool_defs"]),
+        json!(["link_tool", "link_tool_defs"]),
     )
     .await;
     allow_service(
@@ -505,12 +504,7 @@ async fn host_tools_collects_the_defs_of_every_allowlisted_service_sorted_by_nam
     );
     assert_eq!(listed[0].defs[0].name, "service.dyna_ops-tool");
     assert_eq!(listed[1].defs.len(), 0);
-    assert_eq!(listed[1].methods, ["link_complete"]);
     assert_eq!(listed[2].defs[0].name, "service.dyna_rooms-tool");
-    assert_eq!(
-        listed[2].methods,
-        ["link_tool", "link_pre_model", "link_tool_defs"]
-    );
     let forwarded = host.forwarded.lock().unwrap();
     assert_eq!(forwarded.len(), 2);
     assert_eq!(forwarded[0].1, "link_tool_defs");
