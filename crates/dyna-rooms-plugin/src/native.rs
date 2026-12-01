@@ -7,12 +7,14 @@ use nacho_kernel::{
 };
 use serde_json::Value;
 
+use crate::account_switch;
 use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::link;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_PRE_MODEL_APPLIED, TOPIC_ROOMS_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH, TOPIC_PRE_MODEL_APPLIED,
+    TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -75,11 +77,7 @@ impl Host for ContextHost {
         })
     }
 
-    fn emit<'a>(
-        &'a self,
-        topic: &'a str,
-        data: Value,
-    ) -> HostFuture<'a, Result<(), HostError>> {
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
         let ctx = self.ctx.clone();
         Box::pin(async move {
             let payload = Payload::json(&data).map_err(host_error)?;
@@ -97,7 +95,6 @@ impl Host for ContextHost {
             let _ = wake::wake_session(&host.state, &host, &room_id, &session_id).await;
         });
     }
-
 }
 
 impl PluginInstance for DynaRoomsNativePlugin {
@@ -126,6 +123,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(link::TOPIC_READY)?;
             let _ = ctx.subscribe(TOPIC_PRE_MODEL_APPLIED)?;
+            let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
+            let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -179,10 +178,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             };
             let value = request_json(&input)?;
-            let meta = CallMeta {
-                service,
-                method,
-            };
+            let meta = CallMeta { service, method };
             let output = api::dispatch(&state, &host, meta, value)
                 .await
                 .map_err(kernel_error)?;
@@ -196,10 +192,15 @@ impl PluginInstance for DynaRoomsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_ROOMS_TICK
-                && topic != link::TOPIC_READY
-                && topic != TOPIC_PRE_MODEL_APPLIED
-            {
+            let interested = matches!(
+                topic,
+                TOPIC_ROOMS_TICK
+                    | link::TOPIC_READY
+                    | TOPIC_PRE_MODEL_APPLIED
+                    | TOPIC_ACCOUNT_SWITCH
+                    | TOPIC_SESSION_CLOSED
+            );
+            if !interested {
                 return Ok(());
             }
             let Ok((ctx, state)) = self.mounted_pair() else {
@@ -209,14 +210,24 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
-            if topic == link::TOPIC_READY {
-                link::register_allowlist(&host).await;
-            } else if topic == TOPIC_PRE_MODEL_APPLIED {
-                if let Ok(value) = data.parse_json() {
-                    let _ = pre_model::on_applied(&state, &host, value).await;
+            match topic {
+                link::TOPIC_READY => link::register_allowlist(&host).await,
+                TOPIC_PRE_MODEL_APPLIED => {
+                    if let Ok(value) = data.parse_json() {
+                        let _ = pre_model::on_applied(&state, &host, value).await;
+                    }
                 }
-            } else {
-                wake::on_tick(&state, &host).await;
+                TOPIC_ACCOUNT_SWITCH => {
+                    if let Ok(value) = data.parse_json() {
+                        let _ = account_switch::on_account_switch(&host, value).await;
+                    }
+                }
+                TOPIC_SESSION_CLOSED => {
+                    if let Ok(value) = data.parse_json() {
+                        let _ = account_switch::on_session_closed(&host, value).await;
+                    }
+                }
+                _ => wake::on_tick(&state, &host).await,
             }
             Ok(())
         })

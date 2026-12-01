@@ -217,6 +217,7 @@ impl PluginInstance for EventRecorder {
         Box::pin(async move {
             ctx.subscribe(topics::AGENT_DELTA)?;
             ctx.subscribe(topics::UI_UPDATED)?;
+            ctx.subscribe(crate::ACCOUNT_SWITCH_TOPIC)?;
             Ok(())
         })
     }

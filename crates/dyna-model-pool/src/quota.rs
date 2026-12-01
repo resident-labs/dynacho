@@ -214,16 +214,16 @@ pub enum QuotaError {
 }
 
 #[derive(Default)]
-struct QuotaState {
+pub(crate) struct QuotaState {
     readings: HashMap<String, QuotaReading>,
     cooldowns: HashMap<(String, Option<String>), i64>,
     soft_pins: HashMap<(String, Vendor), String>,
 }
 
 pub struct QuotaRouter {
-    store: Arc<PoolStore>,
-    admission: AdmissionConfig,
-    state: RwLock<QuotaState>,
+    pub(crate) store: Arc<PoolStore>,
+    pub(crate) admission: AdmissionConfig,
+    pub(crate) state: RwLock<QuotaState>,
 }
 
 impl QuotaRouter {
@@ -233,6 +233,10 @@ impl QuotaRouter {
             admission,
             state: RwLock::new(QuotaState::default()),
         }
+    }
+
+    pub fn admission_config(&self) -> AdmissionConfig {
+        self.admission
     }
 
     pub fn publish_reading(
@@ -629,11 +633,14 @@ fn rank_candidates(
     ranked
 }
 
-fn reading_for_account<'a>(state: &'a QuotaState, acc: &AccountRecord) -> Option<&'a QuotaReading> {
+pub(crate) fn reading_for_account<'a>(
+    state: &'a QuotaState,
+    acc: &AccountRecord,
+) -> Option<&'a QuotaReading> {
     state.readings.get(&acc.id)
 }
 
-fn freshly_spent(
+pub(crate) fn freshly_spent(
     state: &QuotaState,
     acc: &AccountRecord,
     model: &str,
@@ -867,7 +874,7 @@ fn compare_optional_asc(a: Option<i64>, b: Option<i64>) -> Ordering {
     }
 }
 
-fn active_cooldown_remaining_ms(
+pub(crate) fn active_cooldown_remaining_ms(
     state: &QuotaState,
     account_id: &str,
     model: &str,
@@ -909,7 +916,7 @@ pub fn canonical_model_key(raw: &str) -> String {
         .collect()
 }
 
-fn compute_jitter(retry_after: Duration, max_jitter: Duration) -> Duration {
+pub(crate) fn compute_jitter(retry_after: Duration, max_jitter: Duration) -> Duration {
     if max_jitter.is_zero() {
         return Duration::ZERO;
     }

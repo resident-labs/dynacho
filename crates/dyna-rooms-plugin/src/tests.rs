@@ -61,6 +61,10 @@ struct FakeHost {
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
+    podman_boxed: Mutex<bool>,
+    podman_writes: Mutex<Vec<Value>>,
+    local_writes: Mutex<Vec<Value>>,
+    clears: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeHost {
@@ -109,6 +113,11 @@ impl FakeHost {
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
+            ("service.runtime.podman", "write_file") => self.record_podman_write(input),
+            (services::FS_LOCAL, "write") => self.record_local_write(input),
+            ("service.runtime.podman" | services::LOOP, "clear") => {
+                self.record_clear(service, input)
+            }
             ("service.runtime.podman", "box_stats") => self
                 .box_stats
                 .lock()
@@ -244,6 +253,39 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .unwrap_or_else(|| Err(HostError::new("service_not_found", "runtimes.steer")))
+    }
+
+    fn record_podman_write(&self, input: Value) -> Result<Value, HostError> {
+        if !*self.podman_boxed.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(HostError::new("not_found", "no box"));
+        }
+        self.podman_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn record_local_write(&self, input: Value) -> Result<Value, HostError> {
+        self.local_writes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input);
+        Ok(json!({ "ok": true }))
+    }
+
+    fn record_clear(&self, service: &str, input: Value) -> Result<Value, HostError> {
+        let session_id = input["session_id"].as_str().unwrap_or_default().to_owned();
+        if service == "service.runtime.podman"
+            && !*self.podman_boxed.lock().unwrap_or_else(|e| e.into_inner())
+        {
+            return Ok(json!({ "session_id": session_id, "cleared": false }));
+        }
+        self.clears
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((service.to_owned(), input));
+        Ok(json!({ "session_id": session_id, "cleared": true }))
     }
 
     fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
@@ -1302,6 +1344,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
     assert!(wakes.iter().any(|(_, sid)| sid == root_id));
 }
 
+mod account_switch;
 mod commands;
 mod dm_home;
 mod escalate_replies;

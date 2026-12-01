@@ -27,6 +27,8 @@ mod stats;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod replaced;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod session_ops;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod ship;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod store;

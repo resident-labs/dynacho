@@ -1,4 +1,5 @@
 mod account_sources;
+pub mod account_switch;
 mod accounts;
 mod add_key;
 mod api_keys;
@@ -7,6 +8,7 @@ mod home_card;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
+mod quota_continuing;
 #[cfg(test)]
 mod quota_refusal_tests;
 mod quota_status;
@@ -19,6 +21,8 @@ pub mod vendor;
 
 #[cfg(test)]
 mod account_sources_tests;
+#[cfg(test)]
+mod account_switch_tests;
 #[cfg(test)]
 mod accounts_tests;
 #[cfg(test)]
@@ -44,6 +48,7 @@ mod tests;
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::services;
@@ -68,6 +73,7 @@ pub const PLUGIN_ID: &str = "dyna.model-pool";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const SERVICE_NAME: &str = "service.dyna_model_pool";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub use account_switch::ACCOUNT_SWITCH_TOPIC;
 
 #[derive(Debug, Deserialize)]
 struct SessionClosedEvent {
@@ -140,6 +146,7 @@ pub struct DynaModelPoolPlugin {
     api_keys: Mutex<api_keys::ApiKeysView>,
     account_sources: RwLock<Vec<String>>,
     pending_key_signin: Mutex<Option<account_sources::PendingKeySignIn>>,
+    transient_backoffs: [Duration; 2],
 }
 
 impl Default for DynaModelPoolPlugin {
@@ -183,7 +190,14 @@ impl DynaModelPoolPlugin {
             api_keys: Mutex::new(api_keys::ApiKeysView::default()),
             account_sources: RwLock::new(Vec::new()),
             pending_key_signin: Mutex::new(None),
+            transient_backoffs: account_switch::DEFAULT_TRANSIENT_BACKOFFS,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn without_transient_backoff(mut self) -> Self {
+        self.transient_backoffs = [Duration::ZERO; 2];
+        self
     }
 
     pub fn context_cell(&self) -> &ContextCell {
@@ -260,6 +274,28 @@ impl DynaModelPoolPlugin {
     }
 
     async fn execute_complete(
+        &self,
+        vendor: Vendor,
+        adapter: &Arc<dyn VendorAdapter>,
+        req: CompleteReq,
+    ) -> Result<CompleteRes, KernelError> {
+        if let Some(session_id) = account_switch::continuing_session_id(&req)
+            && let Some(affinity_id) = self
+                .store
+                .get_session_affinity(&session_id, vendor)
+                .map_err(store_to_kernel_err)?
+        {
+            let route = account_switch::ContinuingRoute {
+                vendor,
+                session_id: &session_id,
+                affinity_id: &affinity_id,
+            };
+            return self.execute_continuing_complete(route, adapter, req).await;
+        }
+        self.execute_free_complete(vendor, adapter, req).await
+    }
+
+    async fn execute_free_complete(
         &self,
         vendor: Vendor,
         adapter: &Arc<dyn VendorAdapter>,
