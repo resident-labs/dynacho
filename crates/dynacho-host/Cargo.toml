@@ -15,6 +15,8 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { workspace = true }
+dyna-accounts-contracts = { workspace = true }
+dyna-agent-cli-plugin = { path = "../../plugins/agent-cli" }
 dyna-agents-md-plugin = { path = "../../plugins/agents-md", features = ["native"] }
 dyna-checkins-plugin = { path = "../../plugins/checkins", features = ["native"] }
 dyna-ci-plugin = { path = "../../plugins/ci" }

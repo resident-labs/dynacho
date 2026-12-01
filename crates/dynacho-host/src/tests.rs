@@ -25,6 +25,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.profiles",
     "dyna.sharedfs",
     "dyna.runtime-podman",
+    "dyna.agent-cli",
     "dyna.images",
     "dyna.ci",
     "dyna.connect",
@@ -567,6 +568,7 @@ async fn the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+mod agent_cli_mount;
 mod claim_ack;
 mod launcher_routes;
 mod link_pre_model;
