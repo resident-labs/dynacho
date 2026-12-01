@@ -27,7 +27,7 @@ pub(super) fn seed_accounts(host: &FakeHost) {
         "icon": "key-round",
         "slot": "settings:dyna-model-pool",
     })];
-    *host.home_slot.lock().unwrap() = Some(vec![
+    *host.settings_slot.lock().unwrap() = Some(vec![
         json!({ "type": "text", "value": "Accounts page", "tone": "default", "bold": false }),
     ]);
 }

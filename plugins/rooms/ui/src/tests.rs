@@ -23,6 +23,7 @@ struct FakeHost {
     home_notices: Mutex<Vec<String>>,
     home_missing: Mutex<bool>,
     sessions_slot: Mutex<Option<Vec<Value>>>,
+    settings_slot: Mutex<Option<Vec<Value>>>,
     settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
@@ -71,10 +72,11 @@ impl FakeHost {
     fn shell(&self, method: &str, input: Value) -> Result<Value, HostError> {
         match method {
             "render_slot" => {
-                if input["slot"] != crate::shell::SLOT_SESSIONS {
-                    return Err(HostError::new("render_failed", "no providers"));
-                }
-                let nodes = self.sessions_slot.lock().unwrap_or_else(|e| e.into_inner());
+                let nodes = if input["slot"] == crate::shell::SLOT_SESSIONS {
+                    self.sessions_slot.lock().unwrap_or_else(|e| e.into_inner())
+                } else {
+                    self.settings_slot.lock().unwrap_or_else(|e| e.into_inner())
+                };
                 nodes
                     .as_ref()
                     .map(|nodes| json!({ "nodes": nodes }))
