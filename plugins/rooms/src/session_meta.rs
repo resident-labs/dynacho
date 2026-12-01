@@ -4,7 +4,8 @@ use dyna_room::api::{RoomTree, SessionBehavior, SessionRecord};
 use dyna_room::types::{BoxState, BoxWant, PendingReason, RoomId, SessionId, SessionState};
 use nacho_contracts::services;
 use nacho_contracts::session::{
-    CreateChildSessionReq, CreateSessionReq, GetSessionReq, ListSessionsRes, SessionMeta,
+    CreateChildSessionReq, CreateSessionReq, GetSessionReq, GetSessionRes, ListSessionsRes,
+    SessionMeta,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -172,11 +173,8 @@ pub(crate) async fn get_parent<H: Host + ?Sized>(
     let req = GetSessionReq {
         id: session_id.to_owned(),
     };
-    match call_json::<_, _, SessionMeta>(host, services::SESSION, "get_session", &req).await {
-        Ok(meta) => Ok(subagent_parent(&meta)),
-        Err(err) if err.code == "not_found" => Ok(None),
-        Err(err) => Err(err),
-    }
+    let res: GetSessionRes = call_json(host, services::SESSION, "get_session", &req).await?;
+    Ok(res.session.as_ref().and_then(subagent_parent))
 }
 
 pub(crate) async fn list_parents<H: Host + ?Sized>(
