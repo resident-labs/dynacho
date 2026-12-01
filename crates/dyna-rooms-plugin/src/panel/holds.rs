@@ -164,11 +164,14 @@ fn item_line(item: &Item, icon: &str, blocked: bool) -> UiNode {
     let label = item.label();
     let mut children = vec![
         nodes::icon(icon, 13, UiTone::Muted),
-        UiNode::Markdown {
-            id: format!("dyna.rooms.hold-item.{label}"),
-            content: format!("[{label}]({})", item.url()),
-            stream_smooth: false,
-        },
+        nodes::boxed(
+            NodeStyle::default(),
+            vec![UiNode::Markdown {
+                id: format!("dyna.rooms.hold-item.{label}"),
+                content: format!("[{label}]({})", item.url()),
+                stream_smooth: false,
+            }],
+        ),
     ];
     if blocked {
         children.push(blocked_pill());
