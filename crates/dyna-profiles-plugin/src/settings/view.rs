@@ -78,7 +78,7 @@ fn empty_state() -> UiNode {
 fn toolbar(ui: &UiState) -> UiNode {
     let search = UiNode::TextInput {
         field_id: format!("profiles_search_{}", ui.search_generation),
-        placeholder: "Search by name, model or provider".to_owned(),
+        placeholder: "Search by name, model or provider, then Enter".to_owned(),
         value: ui.query.clone(),
         icon: Some("search".to_owned()),
         shortcut_hint: None,
@@ -344,19 +344,19 @@ fn names(list: &[&str]) -> String {
 
 fn room_row(room: &RoomRow, host_default: Option<&str>, profiles: &[Profile]) -> Row {
     let own = room.default.as_deref();
+    let none_label = match host_default {
+        Some(name) => format!("Host default ({name})"),
+        None => "No default".to_owned(),
+    };
     let (subtitle, shown) = match (own, host_default) {
-        (Some(name), _) => ("Its own default".to_owned(), name),
-        (None, Some(name)) => ("Uses the host default".to_owned(), name),
-        (None, None) => ("No default profile".to_owned(), "No default"),
+        (Some(name), _) => ("Its own default", name),
+        (None, Some(_)) => ("Uses the host default", none_label.as_str()),
+        (None, None) => ("No default profile", "No default"),
     };
     let spec = Picker {
         id: format!("room-default-{}", room.id),
         room_id: Some(&room.id),
-        none_label: if host_default.is_some() {
-            "Use the host default"
-        } else {
-            "No default"
-        },
+        none_label: &none_label,
         current: own,
         shown,
     };
@@ -365,7 +365,7 @@ fn room_row(room: &RoomRow, host_default: Option<&str>, profiles: &[Profile]) ->
         icon: "users".to_owned(),
         title: room.name.clone(),
         badge: room.paused.then(|| ("Paused".to_owned(), UiTone::Muted)),
-        subtitle,
+        subtitle: subtitle.to_owned(),
         detail: None,
         muted_icon: false,
         expanded: false,

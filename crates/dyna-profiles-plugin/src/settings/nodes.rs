@@ -1,7 +1,7 @@
 use nacho_contracts::ui::{
     Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, BorderSide, ButtonVariant,
-    DropdownItem, DropdownTriggerStyle, Justify, MenuDivider, MenuPlacement, NodeStyle, SurfaceBg,
-    TextSize, UiNode, UiTone,
+    DropdownItem, DropdownTriggerStyle, Justify, MenuDivider, MenuPlacement, NodeStyle,
+    OverflowMode, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::Value;
 
@@ -291,6 +291,33 @@ pub(crate) fn icon_tile(icon_name: &str, muted: bool) -> UiNode {
     )
 }
 
+fn hbox(gap: u16, grow: bool, children: Vec<UiNode>) -> UiNode {
+    boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            gap: Some(gap),
+            align: Some(Align::Center),
+            flex_grow: grow.then_some(1),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
+fn title_line(children: Vec<UiNode>) -> UiNode {
+    boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            gap: Some(8),
+            height: Some(20),
+            align: Some(Align::Center),
+            overflow: Some(OverflowMode::Visible),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
 fn row_right(item: &mut Row) -> UiNode {
     let mut right = Vec::new();
     right.extend(item.trailing.take());
@@ -302,7 +329,7 @@ fn row_right(item: &mut Row) -> UiNode {
         };
         right.push(icon(chevron, 14, UiTone::Muted));
     }
-    row(8, right)
+    hbox(8, false, right)
 }
 
 fn row_header(mut item: Row) -> UiNode {
@@ -313,7 +340,7 @@ fn row_header(mut item: Row) -> UiNode {
         title_row.push(badge(label, tone));
     }
     let mut lines = vec![
-        row(8, title_row),
+        title_line(title_row),
         text(item.subtitle, TextSize::Xs, UiTone::Muted),
     ];
     if let Some(detail) = item.detail {
@@ -337,7 +364,7 @@ fn row_header(mut item: Row) -> UiNode {
         padding_y: Some(13),
         ..NodeStyle::default()
     };
-    let children = vec![row(12, vec![tile, info]), right];
+    let children = vec![hbox(12, true, vec![tile, info]), right];
     let Some((action_id, payload)) = item.action else {
         return boxed(style, children);
     };

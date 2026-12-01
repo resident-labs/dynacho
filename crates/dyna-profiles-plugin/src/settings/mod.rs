@@ -50,7 +50,6 @@ pub(crate) enum Field {
     Provider,
     Model,
     Ratings,
-    Cap,
     Form,
 }
 

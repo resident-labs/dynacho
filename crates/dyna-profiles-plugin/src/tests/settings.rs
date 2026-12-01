@@ -135,8 +135,8 @@ fn rooms_without_their_own_default_show_the_host_default() {
     assert_eq!(find(&root, "id", "host-default").unwrap()["label"], "opus");
     assert!(has(&root, "Uses the host default"));
     let web = find(&root, "id", "room-default-room_2").unwrap();
-    assert_eq!(web["label"], "opus");
-    assert_eq!(web["items"][0]["label"], "Use the host default");
+    assert_eq!(web["label"], "Host default (opus)");
+    assert_eq!(web["items"][0]["label"], "Host default (opus)");
     assert_eq!(web["items"][0]["active"], true);
     assert_eq!(
         find(&root, "id", "room-default-room_1").unwrap()["label"],

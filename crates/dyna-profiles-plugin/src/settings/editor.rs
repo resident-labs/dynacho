@@ -14,7 +14,7 @@ pub(crate) const RATINGS: [(&str, &str); 4] = [
     ("taste", "Taste"),
     ("diagnostics", "Diagnostics"),
     ("intelligence", "Intelligence"),
-    ("cost", "Thrift"),
+    ("cost", "Cost"),
 ];
 
 const ACCOUNT_VENDORS: [(&str, &str); 2] = [("anthropic", "Claude"), ("openai", "ChatGPT")];
@@ -80,7 +80,6 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     ));
     children.push(thinking_field(editor));
     children.push(ratings_field(editor, profile, error(Field::Ratings)));
-    children.push(cap_field(editor, profile, error(Field::Cap)));
     if let Some(message) = error(Field::Form) {
         children.push(nodes::text(message, TextSize::Xs, UiTone::Danger));
     }
@@ -98,19 +97,6 @@ fn field_error(editor: &Editor, field: Field) -> Option<&str> {
         .as_ref()
         .filter(|(at, _)| *at == field)
         .map(|(_, message)| message.as_str())
-}
-
-fn cap_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>) -> UiNode {
-    let value = profile
-        .and_then(|p| p.max_concurrent)
-        .map(|cap| cap.to_string())
-        .unwrap_or_default();
-    nodes::field_group(
-        "At most at once",
-        Some("Agents see it as a cap. Empty is no limit."),
-        nodes::text_input(&field_id("cap", editor.generation), "No limit", &value),
-        error,
-    )
 }
 
 fn provider_field(editor: &Editor, presets: &[ProviderPreset], error: Option<&str>) -> UiNode {
@@ -252,7 +238,7 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
         .collect();
     nodes::field_group(
         "Ratings",
-        Some("1 to 10, higher is better; empty is not rated. Thrift: higher is cheaper."),
+        Some("1 to 10, higher is better; empty is not rated. Cost: higher is cheaper."),
         nodes::row(8, inputs),
         error,
     )
@@ -260,7 +246,7 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
 
 pub(crate) fn form_fields(editor: &Editor) -> Vec<String> {
     let g = editor.generation;
-    let mut kinds = vec!["description", "model", "cap"];
+    let mut kinds = vec!["description", "model"];
     if editor.existing.is_none() {
         kinds.push("name");
     }

@@ -75,6 +75,7 @@ fn opening_a_profile_fills_its_editor_and_opening_it_again_closes_it() {
     let taste = find(&root, "field_id", &field_id("taste", g)).unwrap();
     assert_eq!(taste["value"], "8");
     assert!(find(&root, "field_id", &field_id("name", g)).is_none());
+    assert!(find(&root, "field_id", &field_id("cap", g)).is_none());
     assert_eq!(
         find(&root, "id", &format!("profile-thinking-{g}")).unwrap()["label"],
         "High"
@@ -149,7 +150,6 @@ fn creating_a_profile_saves_it_and_opens_it() {
             ("model", "claude-haiku-4-5"),
             ("description", "routine fixes"),
             ("cost", "9"),
-            ("cap", "3"),
         ],
     );
     assert!(ok);
@@ -159,7 +159,7 @@ fn creating_a_profile_saves_it_and_opens_it() {
     assert_eq!(got["thinking"], "low");
     assert_eq!(got["ratings"]["cost"], 9);
     assert_eq!(got["ratings"]["taste"], 0);
-    assert_eq!(got["max_concurrent"], 3);
+    assert!(got.get("max_concurrent").is_none());
     let state = ui.get();
     assert_eq!(state.editor.unwrap().existing.as_deref(), Some("cheap"));
     assert_eq!(state.notice.as_deref(), Some("Created cheap."));
@@ -181,7 +181,7 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
         ),
         (
             &[("name", "fresh"), ("model", "m"), ("cost", "0")],
-            "Thrift is a whole number from 1 to 10, or empty.",
+            "Cost is a whole number from 1 to 10, or empty.",
         ),
         (
             &[("name", "opus"), ("model", "m")],
@@ -210,14 +210,13 @@ fn saving_an_open_profile_updates_it_and_says_saved() {
             ("model", "claude-opus-5"),
             ("description", "careful"),
             ("taste", "10"),
-            ("cap", ""),
         ],
     );
     assert!(ok);
     let got = call(&host, "get", json!({ "name": "opus" })).unwrap()["profile"].clone();
     assert_eq!(got["model"], "claude-opus-5");
     assert_eq!(got["ratings"]["taste"], 10);
-    assert!(got.get("max_concurrent").is_none());
+    assert_eq!(got["max_concurrent"], 2);
     assert!(ui.get().editor.unwrap().saved);
     assert!(texts(&render(&host, &ui)).iter().any(|t| t == "Saved."));
 }

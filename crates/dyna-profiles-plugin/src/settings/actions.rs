@@ -194,7 +194,14 @@ async fn save<H: Host + ?Sized>(
     let edit = if creating {
         Edit::Create { profile }
     } else {
-        Edit::Update { profile }
+        let kept = store::get_profile(host, &profile.name).await;
+        let max_concurrent = kept.ok().flatten().and_then(|p| p.max_concurrent);
+        Edit::Update {
+            profile: Profile {
+                max_concurrent,
+                ..profile
+            },
+        }
     };
     let name = match apply_edit(host, "", edit).await {
         Ok(value) => saved_name(&value),
@@ -257,18 +264,6 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
             )
         })?;
     }
-    let cap = text(fields, "cap", g);
-    let max_concurrent = match cap.parse::<u32>() {
-        _ if cap.is_empty() => None,
-        Ok(0) => None,
-        Ok(n) => Some(n),
-        Err(_) => {
-            return Err((
-                Field::Cap,
-                "A whole number, or empty for no limit.".to_owned(),
-            ));
-        }
-    };
     Ok(Profile {
         name,
         provider: choice.provider,
@@ -282,7 +277,7 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
             intelligence: ratings[2],
             cost: ratings[3],
         },
-        max_concurrent,
+        max_concurrent: None,
     })
 }
 
