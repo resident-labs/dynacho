@@ -13,8 +13,8 @@ mod tests;
 
 pub use manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 pub use nacho_contracts::file_store::{
-    AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, ImportPathReq, MAX_FILE_BYTES,
-    PutFileReq, ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq, ResolveLocalRes,
+    AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, MAX_FILE_BYTES, PutFileReq,
+    ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq, ResolveLocalRes,
 };
 pub use native::DynaFileStoreSharedFsNativePlugin;
-pub use types::{DeleteFileRes, FileStoreSharedFsConfig};
+pub use types::{DeleteFileRes, FileStoreSharedFsConfig, ImportPathReq};

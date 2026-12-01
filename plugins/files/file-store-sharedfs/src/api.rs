@@ -10,9 +10,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use nacho_contracts::file_store::{
-    AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, ImportPathReq, MAX_FILE_BYTES,
-    PutFileReq, ReadBytesReq, ReadBytesRes, ResolveForSessionReq, ResolveForSessionRes,
-    ResolveLocalReq, ResolveLocalRes,
+    AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, MAX_FILE_BYTES, PutFileReq,
+    ReadBytesReq, ReadBytesRes, ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq,
+    ResolveLocalRes,
 };
 use crate::fs_ops::{
     confine_regular_file, copy_host_file_to_shared, generate_attachment_id, infer_mime_type,
@@ -25,7 +25,7 @@ use crate::manifest::{
     SHAREDFS_ASSIGN_PREFIX, SHAREDFS_CONFIG_KEY, SHAREDFS_NS, TOPIC_STAGE_FROM_SESSION,
 };
 use crate::store;
-use crate::types::{DeleteFileRes, FileStoreSharedFsConfig, StoredFileRecord};
+use crate::types::{DeleteFileRes, FileStoreSharedFsConfig, ImportPathReq, StoredFileRecord};
 
 #[derive(Debug, Deserialize)]
 struct StageFromSessionRes {
@@ -255,8 +255,7 @@ async fn resolve_for_session<H: Host>(
         host_path.clone()
     };
     Ok(ResolveForSessionRes {
-        session_path,
-        host_path,
+        session_path: Some(session_path),
         name: record.name,
         mime_type: record.mime_type,
         size_bytes: record.size_bytes,

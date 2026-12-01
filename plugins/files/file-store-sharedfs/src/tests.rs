@@ -321,7 +321,10 @@ async fn import_private_box_path_stages_via_podman_and_resolves_for_session() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(boxed.session_path, format!("/box/shared/attachments/{}/plot.png", att.id));
+    assert_eq!(
+        boxed.session_path.as_deref(),
+        Some(format!("/box/shared/attachments/{}/plot.png", att.id).as_str())
+    );
 
     let local: ResolveForSessionRes = decode(
         api::dispatch(&host, "resolve_for_session", json!({ "id": att.id, "session_id": "sess_local" }))
@@ -329,7 +332,13 @@ async fn import_private_box_path_stages_via_podman_and_resolves_for_session() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(local.session_path, local.host_path);
+    let resolved_local: ResolveLocalRes = decode(
+        api::dispatch(&host, "resolve_local", json!({ "id": att.id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(local.session_path.as_deref(), Some(resolved_local.host_path.as_str()));
 }
 
 #[tokio::test]

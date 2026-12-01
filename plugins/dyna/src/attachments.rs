@@ -1,9 +1,16 @@
 use dyna_room::types::AttachmentRef;
-use nacho_contracts::file_store::ImportPathReq;
 use nacho_contracts::services;
+use serde::Serialize;
 
 use crate::host::{Host, HostError, call_json};
 use crate::models::FeedEntry;
+
+#[derive(Debug, Serialize)]
+struct ImportPathReq {
+    session_id: String,
+    scope_id: String,
+    path: String,
+}
 
 pub(crate) fn entry_attachments(entry: &FeedEntry) -> &[AttachmentRef] {
     if !entry.attachments.is_empty() {

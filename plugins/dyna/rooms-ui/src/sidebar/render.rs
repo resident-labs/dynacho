@@ -279,6 +279,7 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     vec![DropdownItem {
         id: format!("ctx-copy-id-{}", session.id),
         label: "Copy session ID".to_owned(),
+        value: None,
         subtitle: Some(session.id.clone()),
         icon: Some("copy".to_owned()),
         badge: None,
