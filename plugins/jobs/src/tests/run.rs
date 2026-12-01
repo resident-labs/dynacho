@@ -52,7 +52,7 @@ async fn a_slow_command_moves_to_the_background_after_30_seconds() {
     assert_eq!(row["background"], true);
     let timers = host.timers();
     assert_eq!(timers.len(), 1);
-    assert_eq!(timers[0]["input"]["delay_ms"], 30_000);
+    assert_eq!(timers[0]["input"]["delay_ms"], 2_000);
     assert_eq!(timers[0]["input"]["payload"]["job_id"], id);
 }
 

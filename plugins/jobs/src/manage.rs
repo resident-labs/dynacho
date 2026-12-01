@@ -6,7 +6,9 @@ use crate::host::{Host, HostError, call_json, decode};
 use crate::manifest::{LINK_CLIENT_SERVICE, SERVICE, STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::run::result;
 use crate::shell;
-use crate::store::{Job, JobState, delete_job, finish, get_job, list_jobs, session_jobs, update};
+use crate::store::{
+    End, Job, JobState, delete_job, finish, get_job, list_jobs, session_jobs, update,
+};
 use crate::text::{clip, format_duration, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
@@ -156,7 +158,13 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
 }
 
 pub(crate) async fn cancel(host: &dyn Host, id: &str) -> Result<bool, HostError> {
-    let Some(job) = finish(host, id, (JobState::Cancelled, None, None)).await? else {
+    let end = End {
+        state: JobState::Cancelled,
+        code: None,
+        cause: None,
+        ended_ms: None,
+    };
+    let Some(job) = finish(host, id, end).await? else {
         return Ok(false);
     };
     shell::kill(host, job.place(), job.pgid).await;

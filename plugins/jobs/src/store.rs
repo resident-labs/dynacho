@@ -123,20 +123,27 @@ pub(crate) async fn update<R>(
     Ok(Some(out))
 }
 
+pub(crate) struct End<'a> {
+    pub state: JobState,
+    pub code: Option<i32>,
+    pub cause: Option<&'a str>,
+    pub ended_ms: Option<i64>,
+}
+
 pub(crate) async fn finish(
     host: &dyn Host,
     id: &str,
-    end: (JobState, Option<i32>, Option<&str>),
+    end: End<'_>,
 ) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
     update(host, id, |job| {
         if job.state != JobState::Running {
             return None;
         }
-        job.state = end.0;
-        job.exit_code = end.1;
-        job.cause = end.2.map(str::to_owned);
-        job.ended_ms = Some(now);
+        job.state = end.state;
+        job.exit_code = end.code;
+        job.cause = end.cause.map(str::to_owned);
+        job.ended_ms = Some(end.ended_ms.unwrap_or(now).max(job.started_ms));
         Some(job.clone())
     })
     .await

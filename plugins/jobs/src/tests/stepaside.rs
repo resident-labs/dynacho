@@ -64,7 +64,7 @@ async fn a_message_from_the_owner_a_parent_or_an_ancestor_moves_the_job_at_once(
         assert_eq!(host.row(&id)["state"], "running");
         let timers = host.timers();
         assert_eq!(timers.len(), 1);
-        assert_eq!(timers[0]["input"]["delay_ms"], 30_000);
+        assert_eq!(timers[0]["input"]["delay_ms"], 2_000);
         assert!(!host.shells().iter().any(|c| c.starts_with("timeout ")));
     }
 }

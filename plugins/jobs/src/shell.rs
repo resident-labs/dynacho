@@ -35,6 +35,11 @@ pub(crate) struct Started {
     pub pgid: i64,
 }
 
+pub(crate) struct ExitInfo {
+    pub code: i32,
+    pub ended_ms: Option<i64>,
+}
+
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
@@ -45,7 +50,7 @@ pub(crate) fn start_command(id: &str, script: &str) -> String {
         "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{id}\"; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
          && {{ ( setsid -w sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"' >\"$d/out\" 2>&1 </dev/null; \
-         echo $? >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
+         rc=$?; printf '%s %s\\n' \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
          i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          echo \"$d\"; cat \"$d/pid\""
     )
@@ -68,7 +73,7 @@ pub(crate) fn start_remote_command(spec: &RemoteStart<'_>) -> String {
         "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{}\"; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
          && {{ ( setsid -w {inner} >\"$d/out\" 2>&1 </dev/null; \
-         echo $? >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
+         rc=$?; printf '%s %s\\n' \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
          i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          echo \"$d\"; cat \"$d/pid\"",
         spec.id
@@ -206,16 +211,23 @@ pub(crate) async fn probe_systemd_user(host: &dyn Host, host_id: &str) -> bool {
     .is_ok_and(|out| out.exit_code == 0)
 }
 
-pub(crate) async fn exit_code(
+pub(crate) async fn exit_info(
     host: &dyn Host,
     place: Place<'_>,
     dir: &str,
-) -> Result<Option<i32>, HostError> {
+) -> Result<Option<ExitInfo>, HostError> {
     let out = run(host, place, exit_command(dir)).await?;
     if out.exit_code != 0 {
         return Ok(None);
     }
-    Ok(Some(out.stdout.trim().parse().unwrap_or(-1)))
+    let mut parts = out.stdout.split_whitespace();
+    let code = parts.next().and_then(|s| s.parse().ok()).unwrap_or(-1);
+    let ended_ms = parts
+        .next()
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(|secs| secs.saturating_mul(1000));
+    Ok(Some(ExitInfo { code, ended_ms }))
 }
 
 fn unpack(stdout: &str) -> Result<Vec<u8>, HostError> {

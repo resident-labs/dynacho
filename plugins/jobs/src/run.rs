@@ -8,13 +8,15 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, call_json, decode};
 use crate::host_job;
 use crate::manifest::{
-    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, SERVICE,
-    SLICE_SECS, TIMEOUT_CAP_MS,
+    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, RESULT_TAIL, SERVICE, SLICE_SECS,
+    TIMEOUT_CAP_MS,
 };
-use crate::poll::{capped, schedule};
-use crate::shell::{self, Slice};
+use crate::poll::{capped, poll_interval, schedule};
+use crate::shell::{self, ExitInfo, Slice};
 use crate::state::JobsState;
-use crate::store::{Job, JobState, finish, insert_job, prune_finished, session_jobs, update};
+use crate::store::{
+    End, Job, JobState, finish, insert_job, prune_finished, session_jobs, update,
+};
 use crate::text::{format_duration, tail_lossy};
 
 #[derive(Deserialize)]
@@ -226,15 +228,25 @@ pub(crate) async fn wait_foreground(
 }
 
 async fn exit_found(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    match shell::exit_code(host, job.place(), &job.dir).await {
-        Ok(Some(code)) => exited(host, job, code).await,
+    match shell::exit_info(host, job.place(), &job.dir).await {
+        Ok(Some(info)) => exited(host, job, info).await,
         _ => background(host, job, None).await,
     }
 }
 
 async fn cancelled(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
     shell::kill(host, job.place(), job.pgid).await;
-    finish(host, &job.id, (JobState::Cancelled, None, None)).await?;
+    finish(
+        host,
+        &job.id,
+        End {
+            state: JobState::Cancelled,
+            code: None,
+            cause: None,
+            ended_ms: None,
+        },
+    )
+    .await?;
     let text = "Command cancelled.".to_owned();
     Ok(result(false, text.clone(), text, None))
 }
@@ -252,28 +264,48 @@ async fn output_of(host: &dyn Host, job: &Job) -> String {
     }
 }
 
-async fn exited(host: &dyn Host, job: &Job, code: i32) -> Result<InvokeToolRes, HostError> {
-    let state = if code == 0 {
+async fn exited(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<InvokeToolRes, HostError> {
+    let state = if info.code == 0 {
         JobState::Done
     } else {
         JobState::Failed
     };
-    finish(host, &job.id, (state, Some(code), None)).await?;
+    finish(
+        host,
+        &job.id,
+        End {
+            state,
+            code: Some(info.code),
+            cause: None,
+            ended_ms: info.ended_ms,
+        },
+    )
+    .await?;
     let summary = match job.description.trim() {
-        "" => format!("Command exited with code {code}"),
+        "" => format!("Command exited with code {}", info.code),
         text => text.to_owned(),
     };
     Ok(result(
-        code == 0,
+        info.code == 0,
         summary,
         output_of(host, job).await,
-        Some(code),
+        Some(info.code),
     ))
 }
 
 async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
     shell::kill(host, job.place(), job.pgid).await;
-    finish(host, &job.id, (JobState::Failed, None, Some("timeout"))).await?;
+    finish(
+        host,
+        &job.id,
+        End {
+            state: JobState::Failed,
+            code: None,
+            cause: Some("timeout"),
+            ended_ms: None,
+        },
+    )
+    .await?;
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");
     Ok(result(false, summary, output_of(host, job).await, None))
@@ -291,7 +323,7 @@ async fn background(
     })
     .await?;
     if moved.is_some() {
-        schedule(host, &job.id, capped(job, POLL_FIRST_MS, host.now_ms())).await;
+        schedule(host, &job.id, capped(job, poll_interval(job), host.now_ms())).await;
     }
     let keeps = "where it keeps running. job output reads its new output, and Dyna will wake you when it completes.";
     let text = match sender {

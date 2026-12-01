@@ -126,7 +126,9 @@ impl MockHost {
     pub(crate) fn finish_job(&self, id: &str, code: i32, out: &str) {
         let mut s = self.state.lock().unwrap();
         let dir = format!("/tmp/dyna-jobs/{id}");
-        s.files.insert(format!("{dir}/exit"), format!("{code}\n"));
+        let secs = s.now_ms / 1000;
+        s.files
+            .insert(format!("{dir}/exit"), format!("{code} {secs}\n"));
         s.files.insert(format!("{dir}/out"), out.to_owned());
         if let Some(pgid) = s.pgids.get(id).copied() {
             s.alive.remove(&pgid);
