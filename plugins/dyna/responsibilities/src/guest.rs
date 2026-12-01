@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::sync::Mutex;
 
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
@@ -71,7 +71,7 @@ impl Host for WasmHost {
 
 #[derive(Default)]
 struct DynaResponsibilitiesGuest {
-    cfg: RefCell<CheckinsConfig>,
+    cfg: Mutex<CheckinsConfig>,
 }
 
 impl NachoPlugin for DynaResponsibilitiesGuest {
@@ -90,7 +90,7 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         } else {
             config.parse_json().unwrap_or_default()
         };
-        *self.cfg.borrow_mut() = cfg.clone();
+        *self.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_CHECKINS_TICK)?;
         block_on(checkins::schedule_tick(&cfg, &WasmHost { ctx }));
@@ -115,7 +115,7 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
             input.parse_json()?
         };
         let host = WasmHost { ctx };
-        let cfg = self.cfg.borrow().clone();
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let meta = api::CallMeta {
             service,
             method,
@@ -129,7 +129,7 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
             return Ok(());
         }
         let host = WasmHost { ctx };
-        let cfg = self.cfg.borrow().clone();
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let _ = block_on(checkins::run_tick(&cfg, &host, CheckinTickReq::default()));
         block_on(checkins::schedule_tick(&cfg, &host));
         Ok(())
