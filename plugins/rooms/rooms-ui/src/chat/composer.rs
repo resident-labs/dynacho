@@ -17,6 +17,7 @@ pub(crate) struct ComposerData {
     pub(crate) running: bool,
     pub(crate) bottom_left: Vec<UiNode>,
     pub(crate) suggest: Vec<SuggestGroup>,
+    pub(crate) attachment_scope: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -39,8 +40,9 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: data.action_id.to_owned(),
-        supports_attachments: false,
+        supports_attachments: data.attachment_scope.is_some(),
         attachment_hint: None,
+        attachment_scope: data.attachment_scope,
         bottom_left: data.bottom_left,
         bottom_right,
         suggest: data.suggest,

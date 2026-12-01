@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::nodes;
 
 const MEDIA_VIEWER_SERVICE: &str = "service.media_viewer";
-const MEDIA_VIEWER_PLUGIN: &str = "media-viewer";
+const MEDIA_VIEWER_PLUGIN: &str = "nacho.media-viewer";
 const SINGLE_IMAGE_WIDTH: u16 = 420;
 const GRID_IMAGE_WIDTH: u16 = 200;
 const GRID_IMAGE_HEIGHT: u16 = 150;

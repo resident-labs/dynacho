@@ -46,6 +46,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         running: false,
         bottom_left: Vec::new(),
         suggest: command_suggestions(host).await,
+        attachment_scope: Some(active.id.clone()),
     };
     let stage = stage::feed_stage(
         format!("{SCROLL_ID_PREFIX}{}", active.id),

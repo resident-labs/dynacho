@@ -35,6 +35,7 @@ use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
+use nacho_media_viewer::MediaViewerNativePlugin;
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
 use serde_json::json;
@@ -323,6 +324,13 @@ async fn mount_attachments_stack(
     register(
         kernel,
         Arc::new(DynaAttachmentsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(MediaViewerNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

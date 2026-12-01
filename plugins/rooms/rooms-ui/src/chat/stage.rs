@@ -119,6 +119,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         running,
         bottom_left,
         suggest: Vec::new(),
+        attachment_scope: Some(session.room_id.clone()),
     };
     let main = vec![
         stream(

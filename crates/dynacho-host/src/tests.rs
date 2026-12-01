@@ -28,6 +28,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.sharedfs",
     "dyna.file-store-sharedfs",
     "dyna.attachments",
+    "nacho.media-viewer",
     "dyna.office-preview",
     "dyna.acp-agent",
     "dyna.images",
