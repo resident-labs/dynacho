@@ -14,6 +14,7 @@ pub(crate) const CONFIG_KEY: &str = "config";
 pub(crate) const ASSIGN_PREFIX: &str = "assign:";
 pub(crate) const HOST_PREFIX: &str = "host:";
 pub(crate) const SSH_PROVIDER_SERVICE: &str = "service.compute_host.ssh";
+pub(crate) const PODMAN_SERVICE: &str = "service.runtime.podman";
 pub(crate) const LOCAL_HOST_ID: &str = "local";
 pub(crate) const CONTAINER_SHARED_PATH: &str = "/box/shared";
 pub(crate) const SERVER_UNIT: &str = "dynacho-share-server.service";

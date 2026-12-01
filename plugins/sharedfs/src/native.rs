@@ -1,11 +1,13 @@
 use std::sync::Mutex;
 
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{CONFIG_KEY, ID, NAMESPACE, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{
+    CONFIG_KEY, ID, NAMESPACE, PODMAN_SERVICE, PROVIDES, REQUIRES, SERVICE, VERSION,
+};
 use crate::store;
 use crate::types::SharedFsConfig;
 
@@ -80,17 +82,22 @@ impl PluginInstance for DynaSharedFsNativePlugin {
             let host = ContextHost { ctx: ctx.clone() };
             apply_mount_config(&host, &config).await?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
+            register_customizer(&host, "register_customizer").await;
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = self
+            let prev = self
                 .ctx
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .take();
+            if let Some(ctx) = prev {
+                let host = ContextHost { ctx };
+                register_customizer(&host, "unregister_customizer").await;
+            }
             Ok(())
         })
     }
@@ -110,6 +117,20 @@ impl PluginInstance for DynaSharedFsNativePlugin {
             invoke(&host, method, input).await
         })
     }
+}
+
+async fn register_customizer<H: Host>(host: &H, method: &str) {
+    let _ = host
+        .call(
+            PODMAN_SERVICE,
+            method,
+            json!({
+                "plugin_id": ID,
+                "service": SERVICE,
+                "method": "customize_box",
+            }),
+        )
+        .await;
 }
 
 pub(crate) async fn invoke<H: Host>(

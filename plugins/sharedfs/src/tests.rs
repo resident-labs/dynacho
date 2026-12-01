@@ -570,3 +570,40 @@ async fn forward_ensure_prepares_parent_dir_separates_target_and_polls_socket() 
     assert_eq!(remote[1].argv[2], WAIT_SOCKET_SCRIPT);
     assert_eq!(remote[1].argv[4], "/tmp/cold-dir/server.sock");
 }
+
+#[tokio::test]
+async fn customize_box_returns_mount_for_assigned_session_and_empty_otherwise() {
+    let host = FakeHost::default();
+    let unassigned = api::dispatch(
+        &host,
+        "customize_box",
+        json!({ "session_id": "s_unassigned", "host_id": "local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unassigned, json!({}));
+
+    let _ = api::dispatch(
+        &host,
+        "assign",
+        json!({ "session_id": "s_room", "folder_id": "room-1" }),
+    )
+    .await
+    .unwrap();
+    let assigned = api::dispatch(
+        &host,
+        "customize_box",
+        json!({ "session_id": "s_room", "host_id": "local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        assigned,
+        json!({
+            "mounts": [{
+                "host_path": "/var/lib/dynacho/sharedfs/room-1/shared",
+                "container_path": CONTAINER_SHARED_PATH,
+            }]
+        })
+    );
+}

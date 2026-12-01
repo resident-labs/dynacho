@@ -32,7 +32,7 @@ Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugi
 | `plugins/runtime-podman` | `dyna.runtime-podman` | wasm + native | `service.runtime.podman` | `configure`, `run_turn`, `resume`, `cancel_turn`, `clear`, `write_file`, `compute_status`, `sleep_compute`, `disconnect`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `box_ensure`, `box_stats`, `box_call_service`, `register_customizer`, `unregister_customizer`, `ui_action` | `dyna.runtime_podman.sweep`, `ui.updated` |
 | `plugins/session-inbox` | `dyna.session-inbox` | native | `service.session_inbox` | `deliver`, `interrupt_pending` | — |
 | `plugins/session-tree` | `dyna.session-tree` | wasm + native | `service.session_tree` | `get_node`, `list_nodes` | — |
-| `plugins/sharedfs` | `dyna.sharedfs` | native | `service.dyna_sharedfs` | `configure`, `assign`, `path_for`, `heartbeat_host`, `status` | — |
+| `plugins/sharedfs` | `dyna.sharedfs` | native | `service.dyna_sharedfs` | `configure`, `assign`, `path_for`, `customize_box`, `heartbeat_host`, `status` | — |
 | `plugins/subscriptions` | `dyna.subscriptions` | wasm + native | `service.dyna_subscriptions` | `add`, `update`, `remove`, `list`, `set_enabled`, `fire`, `state`, `tick`, `ingest_feed`, `deliver_event` | `dyna.subscriptions.tick`, `dyna.subscription.fired`, `dyna.session.closed` |
 
 ### `service.session_inbox` `deliver`
