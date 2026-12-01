@@ -98,9 +98,6 @@ impl Host for ContextHost {
         });
     }
 
-    fn log(&self, level: &str, message: &str) {
-        eprintln!("[{ID}][{level}] {message}");
-    }
 }
 
 impl PluginInstance for DynaRoomsNativePlugin {

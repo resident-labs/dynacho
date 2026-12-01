@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::ROOMS_SERVICE;
-use crate::models::{Edit, Profile, ProfileRes, RoomsList, SessionsList, valid_name};
+use crate::models::{Edit, Profile, ProfileRes, RemovedRes, RoomsList, SessionsList, valid_name};
 use crate::store;
 
 pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result<Value, HostError> {

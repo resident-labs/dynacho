@@ -42,7 +42,6 @@ async fn dispatch_calls<H: Host + ?Sized>(
             let req: ProfileReq = decode(input)?;
             apply_edit(
                 host,
-                "",
                 Edit::Create {
                     profile: req.profile,
                 },

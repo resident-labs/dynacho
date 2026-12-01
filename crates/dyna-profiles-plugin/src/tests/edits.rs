@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{FakeHost, call, edit, seed};
+use super::{FakeHost, call, edit, profile, seed};
 
 #[test]
 fn a_created_profile_is_listed_and_read_back() {
