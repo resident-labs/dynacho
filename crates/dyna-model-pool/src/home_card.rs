@@ -1,16 +1,16 @@
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq, UiActionRes, UiNode,
-    UiSurface, UiTone,
+    Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq,
+    UiActionRes, UiNode, UiSurface, UiTone,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::quota::now_unix_secs;
 use crate::accounts::nodes::{self, Action};
 use crate::accounts::{self, AccountsView};
-use crate::signin::{self, vendor_name};
+use crate::quota::now_unix_secs;
 use crate::quota_status::{AccountQuota, WindowStatus};
+use crate::signin::{self, vendor_name};
 use crate::store::{AccountState, Vendor};
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
 
@@ -141,7 +141,11 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
             nodes::text(account_subtitle(account), TextSize::Xs, UiTone::Muted),
         ],
     );
-    let mut details: Vec<UiNode> = account.windows.iter().map(|w| window_node(w, now)).collect();
+    let mut details: Vec<UiNode> = account
+        .windows
+        .iter()
+        .map(|w| window_node(w, now))
+        .collect();
     if let Some(error) = &account.error {
         details.push(nodes::text(
             usage_error(account.vendor, error),
@@ -179,13 +183,17 @@ fn usage_error(vendor: Vendor, code: &str) -> String {
 }
 
 fn empty_node() -> UiNode {
-    let add = Action::new("dyna.model-pool.add-account", "service.ui.conversation", "set_settings_tab")
-        .icon("plus")
-        .label("Add account")
-        .variant(ButtonVariant::Secondary)
-        .payload(json!({ "tab": "accounts" }))
-        .plugin_id("nacho.ui.conversation")
-        .build();
+    let add = Action::new(
+        "dyna.model-pool.add-account",
+        "service.ui.conversation",
+        "set_settings_tab",
+    )
+    .icon("plus")
+    .label("Add account")
+    .variant(ButtonVariant::Secondary)
+    .payload(json!({ "tab": "accounts" }))
+    .plugin_id("nacho.ui.conversation")
+    .build();
     let info = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -213,12 +221,16 @@ pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
     let root = if accounts.is_empty() {
         accounts::group(label, vec![empty_node()])
     } else {
-        let refresh = Action::new("dyna.model-pool.refresh-usage", SERVICE_NAME, ACTION_REFRESH)
-            .icon("refresh-cw")
-            .tooltip("Refresh usage")
-            .variant(ButtonVariant::CompactIcon)
-            .payload(json!({}))
-            .build();
+        let refresh = Action::new(
+            "dyna.model-pool.refresh-usage",
+            SERVICE_NAME,
+            ACTION_REFRESH,
+        )
+        .icon("refresh-cw")
+        .tooltip("Refresh usage")
+        .variant(ButtonVariant::CompactIcon)
+        .payload(json!({}))
+        .build();
         let heading = nodes::boxed(
             NodeStyle {
                 axis: Axis::Horizontal,

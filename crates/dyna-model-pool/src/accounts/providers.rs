@@ -1,6 +1,5 @@
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode,
-    UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
@@ -35,10 +34,7 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     )];
     if !view.accounts.is_empty() {
         let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();
-        children.push(provider_group(
-            &format!("CONNECTED · {}", rows.len()),
-            rows,
-        ));
+        children.push(provider_group(&format!("CONNECTED · {}", rows.len()), rows));
     }
     let rows: Vec<Row> = VENDORS.iter().map(|v| connect_row(view, *v)).collect();
     children.push(provider_group("AVAILABLE", rows));
@@ -93,7 +89,10 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
         id: format!("account-{}", account.id),
         icon: vendor_icon(account.vendor),
         title: account.label.clone(),
-        badge: Some((state_label(account.state).to_owned(), state_tone(account.state))),
+        badge: Some((
+            state_label(account.state).to_owned(),
+            state_tone(account.state),
+        )),
         subtitle,
         connected: true,
         expanded: pending.is_some(),
@@ -273,7 +272,11 @@ fn provider_row_right(row: &Row) -> UiNode {
 fn provider_row_header(row: Row) -> UiNode {
     let icon_tile = provider_icon_tile(row.icon, row.connected);
     let right = provider_row_right(&row);
-    let mut title_row = vec![nodes::bold(row.title.as_str(), TextSize::Sm, UiTone::Default)];
+    let mut title_row = vec![nodes::bold(
+        row.title.as_str(),
+        TextSize::Sm,
+        UiTone::Default,
+    )];
     if let Some((label, tone)) = row.badge {
         title_row.push(nodes::badge(label, tone));
     }
@@ -342,4 +345,3 @@ fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
         vec![nodes::justify_row(8, Justify::Between, top), control],
     )
 }
-

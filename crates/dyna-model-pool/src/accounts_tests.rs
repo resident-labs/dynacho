@@ -17,7 +17,10 @@ fn summary(label: &str, state: AccountState, reason: Option<&str>) -> AccountSum
 }
 
 fn page(accounts: Vec<AccountSummary>) -> String {
-    let view = AccountsView { accounts, signin: Default::default() };
+    let view = AccountsView {
+        accounts,
+        signin: Default::default(),
+    };
     serde_json::to_string(&accounts::surface(&view)).unwrap()
 }
 

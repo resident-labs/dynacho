@@ -20,7 +20,12 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             style: row_style(),
             children: vec![
                 icon_tile("users", UiTone::Muted),
-                text("No rooms yet".to_owned(), TextSize::Sm, UiTone::Muted, false),
+                text(
+                    "No rooms yet".to_owned(),
+                    TextSize::Sm,
+                    UiTone::Muted,
+                    false,
+                ),
             ],
         });
     }
@@ -169,8 +174,16 @@ fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
             ..NodeStyle::default()
         },
         children: vec![
-            UiNode::Row { gap: 8, children: name },
-            text(session_count_label(open_sessions), TextSize::Xs, UiTone::Muted, false),
+            UiNode::Row {
+                gap: 8,
+                children: name,
+            },
+            text(
+                session_count_label(open_sessions),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
         ],
     };
     UiNode::Clickable {

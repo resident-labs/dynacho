@@ -94,7 +94,12 @@ fn host_row(entry: &ComputeHost) -> UiNode {
     } else {
         UiTone::Muted
     };
-    row(icon_tile(entry.reachable), &entry.label, subtitle, Some(tone))
+    row(
+        icon_tile(entry.reachable),
+        &entry.label,
+        subtitle,
+        Some(tone),
+    )
 }
 
 fn row(tile: UiNode, title: &str, subtitle: String, status: Option<UiTone>) -> UiNode {
@@ -114,7 +119,10 @@ fn row(tile: UiNode, title: &str, subtitle: String, status: Option<UiTone>) -> U
             children: info,
         },
     ];
-    children.extend(status.map(|tone| UiNode::StatusDot { tone, size: Some(6) }));
+    children.extend(status.map(|tone| UiNode::StatusDot {
+        tone,
+        size: Some(6),
+    }));
     UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
