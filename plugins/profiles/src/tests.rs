@@ -24,7 +24,6 @@ struct FakeHost {
     sessions: Mutex<BTreeMap<String, Value>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
-    provider_ready: bool,
     op_state: &'static str,
 }
 
@@ -35,7 +34,6 @@ impl FakeHost {
             sessions: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             account_providers: Mutex::new(None),
-            provider_ready: true,
             op_state: "done",
         }
     }
@@ -93,12 +91,9 @@ impl FakeHost {
             (services::MODEL_CATALOG, "lookup") => Ok(json!({
                 "capabilities": { "vision": true, "context_window": 200_000 }
             })),
-            (services::PROVIDERS, "resolve_model") => Ok(self.resolve_model(&input)),
             (POOL_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
-            (services::LLM, "complete") => llm_complete(&input),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
-            (services::PROVIDERS, "get_state") => Ok(provider_state()),
             (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
                 { "id": "room_1", "name": "dyna", "paused": false },
                 { "id": "room_2", "name": "web", "paused": true },
@@ -156,22 +151,6 @@ impl FakeHost {
             .ok_or_else(|| HostError::new("session_not_found", id))
     }
 
-    fn resolve_model(&self, input: &Value) -> Value {
-        json!({
-            "config": {
-                "provider": "anthropic",
-                "model": input["model"],
-                "base_url": "https://api.example.test/v1",
-                "api_key": "fake-key-for-tests",
-                "reasoning_effort": input["reasoning_effort"],
-            },
-            "provider_label": "Anthropic",
-            "supports_vision": false,
-            "context_window": 64_000,
-            "ready": self.provider_ready,
-        })
-    }
-
     fn op_submit(&self) -> Value {
         json!({
             "operation": {
@@ -193,43 +172,7 @@ impl FakeHost {
     }
 }
 
-fn llm_complete(input: &Value) -> Result<Value, HostError> {
-    if input["config"]["model"] == "leaky-model" {
-        let key = input["config"]["api_key"].as_str().unwrap_or_default();
-        return Err(HostError::new(
-            "transport",
-            format!(
-                "error sending request for url (https://api.example.test/v1/models/leaky-model?key={key})"
-            ),
-        ));
-    }
-    Ok(completion("from llm"))
-}
-
 const SHELL: &str = "service.ui.shell";
-
-fn preset(id: &str, label: &str, key_source: &str) -> Value {
-    json!({
-        "id": id,
-        "label": label,
-        "protocol": "openai",
-        "default_base_url": "https://api.example.test/v1",
-        "models": ["some/model", "other/model"],
-        "key_source": key_source,
-    })
-}
-
-fn provider_state() -> Value {
-    json!({
-        "providers": [
-            preset("openrouter", "OpenRouter", "stored"),
-            preset("groq", "Groq", "missing"),
-        ],
-        "active_provider_id": "",
-        "active_model": "",
-        "ready": true,
-    })
-}
 
 fn completion(content: &str) -> Value {
     json!({ "content": content, "tool_calls": [], "finish_reason": "stop" })
@@ -255,11 +198,10 @@ fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError>
     block_on(api::dispatch(host, method, input))
 }
 
-fn profile(name: &str, provider: &str, route: &str, model: &str) -> Value {
+fn profile(name: &str, provider: &str, model: &str) -> Value {
     json!({
         "name": name,
         "provider": provider,
-        "route": route,
         "model": model,
         "thinking": "high",
         "description": "for tests",
@@ -285,14 +227,8 @@ fn create(host: &FakeHost, value: Value) {
 }
 
 fn seed(host: &FakeHost) {
-    create(
-        host,
-        profile("opus", "anthropic", "accounts", "claude-opus-4-5"),
-    );
-    create(
-        host,
-        profile("router", "openrouter", "api_key", "some/model"),
-    );
+    create(host, profile("opus", "anthropic", "claude-opus-4-5"));
+    create(host, profile("sol", "openai", "gpt-5-codex"));
 }
 
 #[test]

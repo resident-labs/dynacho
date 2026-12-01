@@ -102,7 +102,7 @@ fn every_opened_editor_gets_fresh_field_ids() {
 }
 
 #[test]
-fn the_provider_picker_offers_both_accounts_and_only_connected_api_keys() {
+fn the_provider_picker_offers_account_providers() {
     let host = FakeHost::new();
     let ui = Ui::default();
     act(&host, &ui, ACTION_NEW, json!({}));
@@ -116,22 +116,22 @@ fn the_provider_picker_offers_both_accounts_and_only_connected_api_keys() {
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["Claude", "ChatGPT", "OpenCode Go", "OpenRouter"]);
+    assert_eq!(labels, ["Claude", "ChatGPT", "OpenCode Go"]);
     assert!(
         texts(&root)
             .iter()
             .any(|t| t == "Runs on your Claude account")
     );
-    let pick = json!({ "generation": g, "route": "api_key", "provider": "openrouter" });
+    let pick = json!({ "generation": g, "provider": "openai" });
     assert!(act(&host, &ui, ACTION_PROVIDER, pick));
     let root = render(&host, &ui);
     assert!(
         texts(&root)
             .iter()
-            .any(|t| t == "Runs on your OpenRouter API key")
+            .any(|t| t == "Runs on your ChatGPT account")
     );
     let model = find(&root, "field_id", &field_id("model", g)).unwrap();
-    assert_eq!(model["placeholder"], "e.g. some/model");
+    assert_eq!(model["placeholder"], "The model's ID");
 }
 
 #[test]
@@ -158,7 +158,7 @@ fn creating_a_profile_saves_it_and_opens_it() {
     );
     assert!(ok);
     let got = call(&host, "get", json!({ "name": "cheap" })).unwrap()["profile"].clone();
-    assert_eq!(got["route"], "accounts");
+    assert!(got.get("route").is_none());
     assert_eq!(got["provider"], "anthropic");
     assert_eq!(got["thinking"], "low");
     assert_eq!(got["ratings"]["cost"], 9);
@@ -230,21 +230,21 @@ fn delete_asks_first_and_then_removes_the_profile() {
     let host = FakeHost::new();
     seed(&host);
     let ui = Ui::default();
-    act(&host, &ui, ACTION_OPEN, json!({ "name": "router" }));
+    act(&host, &ui, ACTION_OPEN, json!({ "name": "sol" }));
     let g = generation(&ui);
     act(&host, &ui, ACTION_DELETE_ASK, json!({ "generation": g }));
     let root = render(&host, &ui);
     assert!(
         texts(&root)
             .iter()
-            .any(|t| t == "Delete router? This can't be undone.")
+            .any(|t| t == "Delete sol? This can't be undone.")
     );
-    assert!(call(&host, "get", json!({ "name": "router" })).is_ok());
+    assert!(call(&host, "get", json!({ "name": "sol" })).is_ok());
     assert!(act(&host, &ui, ACTION_DELETE, json!({ "generation": g })));
-    assert!(call(&host, "get", json!({ "name": "router" })).is_err());
+    assert!(call(&host, "get", json!({ "name": "sol" })).is_err());
     let state = ui.get();
     assert!(state.editor.is_none());
-    assert_eq!(state.notice.as_deref(), Some("Deleted router."));
+    assert_eq!(state.notice.as_deref(), Some("Deleted sol."));
 }
 
 #[test]
@@ -254,14 +254,14 @@ fn an_action_from_a_closed_form_changes_nothing() {
     let ui = Ui::default();
     act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" }));
     let stale = generation(&ui);
-    act(&host, &ui, ACTION_OPEN, json!({ "name": "router" }));
+    act(&host, &ui, ACTION_OPEN, json!({ "name": "sol" }));
     assert!(!act(
         &host,
         &ui,
         ACTION_DELETE,
         json!({ "generation": stale })
     ));
-    assert!(call(&host, "get", json!({ "name": "router" })).is_ok());
+    assert!(call(&host, "get", json!({ "name": "sol" })).is_ok());
     assert!(call(&host, "get", json!({ "name": "opus" })).is_ok());
 }
 
@@ -270,9 +270,9 @@ fn search_filters_rows_and_clear_resets_the_field() {
     let host = FakeHost::new();
     seed(&host);
     let ui = Ui::default();
-    act(&host, &ui, ACTION_SEARCH, json!({ "value": "openrouter" }));
+    act(&host, &ui, ACTION_SEARCH, json!({ "value": "chatgpt" }));
     let root = render(&host, &ui);
-    assert!(find(&root, "id", "profile-router").is_some());
+    assert!(find(&root, "id", "profile-sol").is_some());
     assert!(find(&root, "id", "profile-opus").is_none());
     assert!(texts(&root).iter().any(|t| t == "1 OF 2 MATCH"));
     act(

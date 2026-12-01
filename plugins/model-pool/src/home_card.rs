@@ -8,7 +8,6 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::accounts;
-use crate::api_keys;
 use crate::quota::now_unix_secs;
 use crate::quota_status::{AccountQuota, WindowStatus};
 use crate::signin::{self, vendor_name};
@@ -262,7 +261,14 @@ impl DynaModelPoolPlugin {
     pub(crate) async fn handle_render_ui(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: RenderSlotReq = input.parse_json()?;
         if req.slot == accounts::SLOT {
-            return self.render_accounts().await;
+            let summaries = self
+                .store
+                .list_summaries(None)
+                .map_err(crate::store_to_kernel_err)?;
+            return Payload::json(&accounts::surface(&accounts::AccountsView {
+                accounts: summaries,
+                signin: self.signin_view(),
+            }));
         }
         if req.slot != SLOT_HOME {
             return Err(KernelError::plugin(
@@ -281,9 +287,6 @@ impl DynaModelPoolPlugin {
             signin::ACTION_START | signin::ACTION_FINISH | signin::ACTION_CANCEL
         ) {
             return Ok(self.handle_signin_action(req).await);
-        }
-        if api_keys::handles(&req.action_id) {
-            return Ok(self.handle_api_keys_action(req).await);
         }
         if req.action_id != ACTION_REFRESH {
             return Payload::json(&UiActionRes {

@@ -7,7 +7,6 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use super::AccountsView;
-use crate::api_keys;
 use crate::home_card::{state_label, state_tone};
 use crate::signin::{
     ACTION_CANCEL, ACTION_FINISH, ACTION_START, PendingSignIn, callback_field, vendor_name,
@@ -34,7 +33,7 @@ pub(crate) struct Row {
 pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     let mut children = vec![section_title(
         "Accounts",
-        "Sign in to Claude and ChatGPT, or add API keys for other providers.",
+        "Sign in to your accounts or add OpenCode Go keys.",
     )];
     if !view.accounts.is_empty() {
         let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();
@@ -47,7 +46,6 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     {
         children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
-    children.push(api_keys::entry_group(view.api));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,

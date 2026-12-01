@@ -61,7 +61,6 @@ fn the_page_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
     let view = AccountsView {
         accounts: Vec::new(),
         signin: Default::default(),
-        api: Default::default(),
     };
     let card = serde_json::to_string(&accounts::surface(&view)).unwrap();
     assert!(card.contains("connect-claude"));

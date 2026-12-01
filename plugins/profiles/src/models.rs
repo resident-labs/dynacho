@@ -8,13 +8,6 @@ use crate::host::HostError;
 const MAX_NAME_LEN: usize = 64;
 pub(crate) const MAX_RATING: u8 = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Route {
-    Accounts,
-    ApiKey,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Ratings {
     #[serde(default)]
@@ -31,7 +24,6 @@ pub(crate) struct Ratings {
 pub(crate) struct Profile {
     pub name: String,
     pub provider: String,
-    pub route: Route,
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<ReasoningEffort>,
@@ -48,14 +40,14 @@ impl Profile {
         let name = valid_name(&self.name)?;
         let provider = required("provider", &self.provider)?;
         let model = required("model", &self.model)?;
-        if self.route == Route::Accounts && !account_providers.iter().any(|p| p.id == provider) {
+        if !account_providers.iter().any(|p| p.id == provider) {
             let known = account_providers
                 .iter()
                 .map(|p| p.id.as_str())
                 .collect::<Vec<_>>()
                 .join(", ");
             return Err(invalid(format!(
-                "route accounts runs on the accounts in Settings > Accounts ({known}), not '{provider}'"
+                "profiles run on the accounts in Settings > Accounts ({known}), not '{provider}'"
             )));
         }
         let r = self.ratings;

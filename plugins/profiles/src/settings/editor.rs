@@ -1,15 +1,14 @@
 use nacho_contracts::llm::ReasoningEffort;
-use nacho_contracts::providers::{KeySource, ProviderPreset};
 use nacho_contracts::ui::{ButtonVariant, DropdownItem, Justify, TextSize, UiNode, UiTone};
 use serde_json::json;
 
 use super::nodes::{self, Action, Dropdown, MenuItem};
 use super::{
     ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_PROVIDER,
-    ACTION_SAVE, ACTION_THINKING, Choice, Data, Editor, Field, field_id,
+    ACTION_SAVE, ACTION_THINKING, Data, Editor, Field, field_id,
 };
 use crate::manifest::{ID, SERVICE};
-use crate::models::{Profile, Route};
+use crate::models::Profile;
 
 pub(crate) const RATINGS: [(&str, &str); 4] = [
     ("taste", "Taste"),
@@ -27,19 +26,11 @@ const THINKING: [(Option<ReasoningEffort>, &str); 6] = [
     (Some(ReasoningEffort::Extra), "Extra high"),
 ];
 
-pub(crate) fn choice_label(route: Route, provider: &str, data: &Data) -> String {
-    match route {
-        Route::Accounts => data
-            .account_providers
-            .iter()
-            .find(|account| account.id == provider)
-            .map_or_else(|| provider.to_owned(), |account| account.name.clone()),
-        Route::ApiKey => data
-            .presets
-            .iter()
-            .find(|preset| preset.id == provider)
-            .map_or_else(|| provider.to_owned(), |preset| preset.label.clone()),
-    }
+pub(crate) fn choice_label(provider: &str, data: &Data) -> String {
+    data.account_providers
+        .iter()
+        .find(|account| account.id == provider)
+        .map_or_else(|| provider.to_owned(), |account| account.name.clone())
 }
 
 pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Data) -> UiNode {
@@ -70,7 +61,7 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         None,
         nodes::text_input(
             &field_id("model", g),
-            &model_placeholder(editor, &data.presets),
+            "The model's ID",
             profile.map_or("", |p| p.model.as_str()),
         ),
         error(Field::Model),
@@ -97,40 +88,15 @@ fn field_error(editor: &Editor, field: Field) -> Option<&str> {
 
 fn provider_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
     let g = editor.generation;
-    let mut items: Vec<DropdownItem> = data
+    let items: Vec<DropdownItem> = data
         .account_providers
         .iter()
-        .map(|account| {
-            choice_item(
-                g,
-                editor,
-                Choice {
-                    route: Route::Accounts,
-                    provider: account.id.clone(),
-                },
-                &account.name,
-                "Accounts",
-            )
-        })
+        .map(|account| choice_item(g, editor, &account.id, &account.name))
         .collect();
-    for preset in data
-        .presets
-        .iter()
-        .filter(|preset| preset.key_source != KeySource::Missing)
-    {
-        let choice = Choice {
-            route: Route::ApiKey,
-            provider: preset.id.clone(),
-        };
-        items.push(choice_item(g, editor, choice, &preset.label, "API keys"));
-    }
-    let (label, hint) = match &editor.choice {
-        Some(choice) => {
-            let name = choice_label(choice.route, &choice.provider, data);
-            let hint = match choice.route {
-                Route::Accounts => format!("Runs on your {name} account"),
-                Route::ApiKey => format!("Runs on your {name} API key"),
-            };
+    let (label, hint) = match &editor.provider {
+        Some(provider) => {
+            let name = choice_label(provider, data);
+            let hint = format!("Runs on your {name} account");
             (name, hint)
         }
         None => ("Choose a provider".to_owned(), String::new()),
@@ -146,36 +112,18 @@ fn provider_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
     )
 }
 
-fn choice_item(g: u64, editor: &Editor, choice: Choice, label: &str, group: &str) -> DropdownItem {
-    let route = match choice.route {
-        Route::Accounts => "accounts",
-        Route::ApiKey => "api_key",
-    };
+fn choice_item(g: u64, editor: &Editor, provider: &str, label: &str) -> DropdownItem {
     let mut item = MenuItem::new(
-        format!("profile-provider-{g}-{route}-{}", choice.provider),
+        format!("profile-provider-{g}-{provider}"),
         label,
         ID,
         SERVICE,
         ACTION_PROVIDER,
     )
-    .payload(json!({ "generation": g, "route": route, "provider": &choice.provider }))
+    .payload(json!({ "generation": g, "provider": provider }))
     .build();
-    item.group = Some(group.to_owned());
-    item.active = editor.choice.as_ref() == Some(&choice);
+    item.active = editor.provider.as_deref() == Some(provider);
     item
-}
-
-fn model_placeholder(editor: &Editor, presets: &[ProviderPreset]) -> String {
-    editor
-        .choice
-        .as_ref()
-        .filter(|choice| choice.route == Route::ApiKey)
-        .and_then(|choice| presets.iter().find(|preset| preset.id == choice.provider))
-        .and_then(|preset| preset.models.first())
-        .map_or_else(
-            || "The model's ID".to_owned(),
-            |model| format!("e.g. {model}"),
-        )
 }
 
 fn thinking_field(editor: &Editor) -> UiNode {

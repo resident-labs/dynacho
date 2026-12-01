@@ -5,7 +5,7 @@ use super::editor::{choice_label, editor_panel};
 use super::nodes::{self, Action, Row};
 use super::{ACTION_CLOSE, ACTION_NEW, ACTION_OPEN, ACTION_SEARCH, Data, UiState};
 use crate::manifest::{ID, SERVICE};
-use crate::models::{Profile, Route};
+use crate::models::Profile;
 
 const SHOWN: usize = 100;
 
@@ -200,37 +200,20 @@ fn profile_row(ui: &UiState, data: &Data, profile: &Profile) -> Row {
 }
 
 pub(crate) fn provider_label(profile: &Profile, data: &Data) -> String {
-    choice_label(profile.route, &profile.provider, data)
+    choice_label(&profile.provider, data)
 }
 
 fn subtitle(profile: &Profile, data: &Data) -> String {
-    let route = match profile.route {
-        Route::Accounts => "account",
-        Route::ApiKey => "API key",
-    };
-    format!(
-        "{} · {} · {route}",
-        provider_label(profile, data),
-        profile.model
-    )
+    format!("{} · {}", provider_label(profile, data), profile.model)
 }
 
 fn provider_icon(profile: &Profile, data: &Data) -> String {
-    match profile.route {
-        Route::Accounts => data
-            .account_providers
-            .iter()
-            .find(|account| account.id == profile.provider)
-            .map(|account| account.icon.clone())
-            .filter(|icon| !icon.is_empty())
-            .unwrap_or_else(|| "sparkles".to_owned()),
-        Route::ApiKey => data
-            .presets
-            .iter()
-            .find(|preset| preset.id == profile.provider)
-            .and_then(|preset| preset.icon.clone())
-            .unwrap_or_else(|| "plug".to_owned()),
-    }
+    data.account_providers
+        .iter()
+        .find(|account| account.id == profile.provider)
+        .map(|account| account.icon.clone())
+        .filter(|icon| !icon.is_empty())
+        .unwrap_or_else(|| "sparkles".to_owned())
 }
 
 pub(crate) fn count(n: usize) -> String {

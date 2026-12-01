@@ -44,7 +44,7 @@ fn dynamic_provider_validation_accepts_registered_runtime_provider_and_rejects_u
         &host,
         json!({
             "action": "create",
-            "profile": profile("neon", "antigravity", "accounts", "gemini-4-neon"),
+            "profile": profile("neon", "antigravity", "gemini-4-neon"),
         }),
     )
     .unwrap();
@@ -54,7 +54,7 @@ fn dynamic_provider_validation_accepts_registered_runtime_provider_and_rejects_u
         &host,
         json!({
             "action": "create",
-            "profile": profile("bad", "unregistered", "accounts", "some-model"),
+            "profile": profile("bad", "unregistered", "some-model"),
         }),
     )
     .unwrap_err();
@@ -65,8 +65,8 @@ fn dynamic_provider_validation_accepts_registered_runtime_provider_and_rejects_u
 fn resolve_returns_runtime_id_for_runtime_provider_and_omits_it_for_pool_provider() {
     let host = FakeHost::new();
     seed_dynamic_providers(&host);
-    create(&host, profile("neon", "antigravity", "accounts", "gemini-4-neon"));
-    create(&host, profile("opus", "anthropic", "accounts", "claude-opus-4-5"));
+    create(&host, profile("neon", "antigravity", "gemini-4-neon"));
+    create(&host, profile("opus", "anthropic", "claude-opus-4-5"));
 
     let neon = call(&host, "resolve", json!({ "name": "neon" })).unwrap();
     assert_eq!(neon["runtime_id"], "agent-cli");
@@ -79,7 +79,7 @@ fn resolve_returns_runtime_id_for_runtime_provider_and_omits_it_for_pool_provide
 fn complete_refuses_runtime_backed_profile_without_calling_pool() {
     let host = FakeHost::new();
     seed_dynamic_providers(&host);
-    create(&host, profile("neon", "antigravity", "accounts", "gemini-4-neon"));
+    create(&host, profile("neon", "antigravity", "gemini-4-neon"));
     host.add_session("ses_1", "room_1", "neon");
 
     let err = call(&host, "complete", complete_req("ses_1")).unwrap_err();
@@ -92,7 +92,7 @@ fn complete_refuses_runtime_backed_profile_without_calling_pool() {
 fn settings_editor_picker_lists_dynamic_account_providers() {
     let host = FakeHost::new();
     seed_dynamic_providers(&host);
-    create(&host, profile("neon", "antigravity", "accounts", "gemini-4-neon"));
+    create(&host, profile("neon", "antigravity", "gemini-4-neon"));
     let ui = Ui::default();
     let req = UiActionReq {
         surface_id: "test".to_owned(),
@@ -111,10 +111,10 @@ fn settings_editor_picker_lists_dynamic_account_providers() {
         .iter()
         .map(|item| item["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels, ["Claude", "Antigravity", "OpenRouter"]);
+    assert_eq!(labels, ["Claude", "Antigravity"]);
     assert!(
         texts(&root)
             .iter()
-            .any(|t| t == "Antigravity · gemini-4-neon · account")
+            .any(|t| t == "Antigravity · gemini-4-neon")
     );
 }

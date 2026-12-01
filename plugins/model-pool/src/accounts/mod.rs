@@ -1,13 +1,12 @@
 mod providers;
 
-pub(crate) use providers::{Row, expanded_panel_style, provider_row, vendor_icon};
+pub(crate) use providers::vendor_icon;
 
 use nacho_contracts::ui::{UiNode, UiSurface};
 use nacho_kernel::Context;
 use nacho_kernel::Payload;
 use serde_json::json;
 
-use crate::api_keys::Summary;
 use crate::home_card::SHELL;
 use crate::signin::SignInView;
 use crate::store::AccountSummary;
@@ -21,7 +20,6 @@ const PRIORITY: i32 = 0;
 pub(crate) struct AccountsView {
     pub accounts: Vec<AccountSummary>,
     pub signin: SignInView,
-    pub api: Summary,
 }
 
 pub(crate) fn surface(view: &AccountsView) -> UiSurface {

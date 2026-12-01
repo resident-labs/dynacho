@@ -10,7 +10,7 @@ async fn box_room(host: &DynachoHost) -> (String, String) {
         host,
         "service.dyna_profiles",
         "create",
-        json!({ "profile": { "name": "stub", "provider": "stub", "route": "api_key", "model": "stub" } }),
+        json!({ "profile": { "name": "stub", "provider": "anthropic", "model": "stub" } }),
     )
     .await;
     let room = call_json(

@@ -32,7 +32,7 @@ fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
     host.add_session("ses_root", "room_1", "opus");
     let res = invoke(
         &host,
-        json!({ "action": "create", "profile": profile("opus", "anthropic", "accounts", "claude-opus-4-5") }),
+        json!({ "action": "create", "profile": profile("opus", "anthropic", "claude-opus-4-5") }),
     );
     assert_eq!(res["ok"], true);
     let submitted = host.calls_to(OPS_SERVICE, "op_submit").remove(0);
@@ -85,7 +85,7 @@ fn an_approved_edit_is_applied_in_the_ops_room() {
         "kind": EDIT_KIND,
         "room_id": "room_1",
         "actor": { "kind": "session", "session": "ses_root" },
-        "args": { "action": "remove", "name": "router" },
+        "args": { "action": "remove", "name": "sol" },
         "requested_by": ID,
     });
     call(&host, "execute_approved", req).unwrap();
@@ -102,7 +102,7 @@ fn execute_approved_refuses_requests_it_did_not_make() {
         "kind": EDIT_KIND,
         "room_id": "room_1",
         "actor": { "kind": "owner" },
-        "args": { "action": "remove", "name": "router" },
+        "args": { "action": "remove", "name": "sol" },
         "requested_by": "dyna.rooms",
     });
     let err = call(&host, "execute_approved", req).unwrap_err();

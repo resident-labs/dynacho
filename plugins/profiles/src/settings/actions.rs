@@ -6,8 +6,8 @@ use serde_json::Value;
 use super::editor::RATINGS;
 use super::{
     ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_NEW, ACTION_OPEN,
-    ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Choice, Editor, Field, Ui,
-    UiState, field_id, outcome,
+    ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Editor, Field, Ui, UiState,
+    field_id, outcome,
 };
 use crate::edit::apply_edit;
 use crate::host::{Host, HostError};
@@ -22,8 +22,7 @@ struct Generation {
 #[derive(Deserialize)]
 struct PickProvider {
     generation: u64,
-    #[serde(flatten)]
-    choice: Choice,
+    provider: String,
 }
 
 #[derive(Deserialize)]
@@ -73,7 +72,7 @@ async fn apply<H: Host + ?Sized>(
         ACTION_PROVIDER => {
             let pick: PickProvider = parse(payload)?;
             edit_current(state, pick.generation, |editor| {
-                editor.choice = Some(pick.choice);
+                editor.provider = Some(pick.provider);
             })
         }
         ACTION_THINKING => {
@@ -231,8 +230,8 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
         Some(name) => name.clone(),
         None => new_name(&text(fields, "name", g))?,
     };
-    let choice = editor
-        .choice
+    let provider = editor
+        .provider
         .clone()
         .ok_or_else(|| (Field::Provider, "Choose a provider.".to_owned()))?;
     let model = text(fields, "model", g);
@@ -250,8 +249,7 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
     }
     Ok(Profile {
         name,
-        provider: choice.provider,
-        route: choice.route,
+        provider,
         model,
         thinking: editor.thinking,
         description: text(fields, "description", g),

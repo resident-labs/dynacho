@@ -2,7 +2,6 @@ mod account_sources;
 pub mod account_switch;
 mod accounts;
 mod add_key;
-mod api_keys;
 pub mod context_cell;
 mod home_card;
 pub mod http_client;
@@ -27,8 +26,6 @@ mod account_switch_tests;
 mod accounts_tests;
 #[cfg(test)]
 mod add_key_tests;
-#[cfg(test)]
-mod api_keys_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
@@ -143,7 +140,6 @@ pub struct DynaModelPoolPlugin {
     usage: UsageFetcher,
     ctx: ContextCell,
     signin: Mutex<signin::SignInView>,
-    api_keys: Mutex<api_keys::ApiKeysView>,
     account_sources: RwLock<Vec<String>>,
     pending_key_signin: Mutex<Option<account_sources::PendingKeySignIn>>,
     transient_backoffs: [Duration; 2],
@@ -187,7 +183,6 @@ impl DynaModelPoolPlugin {
             ctx,
             vendors: RwLock::new(vendors),
             signin: Mutex::new(signin::SignInView::default()),
-            api_keys: Mutex::new(api_keys::ApiKeysView::default()),
             account_sources: RwLock::new(Vec::new()),
             pending_key_signin: Mutex::new(None),
             transient_backoffs: account_switch::DEFAULT_TRANSIENT_BACKOFFS,
