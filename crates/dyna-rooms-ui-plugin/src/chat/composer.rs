@@ -27,6 +27,7 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
         attachment_hint: None,
         bottom_left: Vec::new(),
         bottom_right,
+        suggest: Vec::new(),
     }
 }
 
