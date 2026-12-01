@@ -1,3 +1,4 @@
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
@@ -7,8 +8,8 @@ use serde_json::{Value, json};
 use crate::approval::{Caller, submit_edit};
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
-use crate::models::{Edit, LinkEnvelope, Profile, SessionRoomRes};
+use crate::manifest::{ID, SERVICE};
+use crate::models::{Edit, LinkEnvelope, Profile};
 use crate::store;
 
 const TOOL_NAME: &str = "profile";
@@ -100,22 +101,18 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
             "the profile tool needs the calling session's id",
         ));
     }
-    let found: SessionRoomRes = call_json(
+    let node: SessionTreeNode = call_json(
         host,
-        ROOMS_SERVICE,
-        "get_session_room",
-        &json!({ "session_id": req.session_id }),
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: req.session_id.clone(),
+        },
     )
     .await?;
-    let room_id = found.room_id.ok_or_else(|| {
-        HostError::new(
-            "session_not_found",
-            format!("session '{}' is not registered in any room", req.session_id),
-        )
-    })?;
     let caller = Caller {
         session_id: &req.session_id,
-        room_id: &room_id,
+        room_id: &node.scope_id,
     };
     Ok(run_tool(host, &caller, &req.tool_name, req.arguments).await)
 }

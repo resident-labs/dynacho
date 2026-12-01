@@ -144,48 +144,6 @@ pub(crate) struct LinkEnvelope {
 }
 
 #[derive(Debug, Deserialize)]
-pub(crate) struct RoomsSession {
-    pub room_id: String,
-    #[serde(default)]
-    pub profile: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct RoomsList {
-    #[serde(default)]
-    pub rooms: Vec<RoomName>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct RoomName {
-    pub id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SessionsList {
-    pub sessions: Vec<SessionUse>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SessionUse {
-    pub session: SessionInUse,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SessionInUse {
-    pub name: String,
-    pub profile: String,
-    pub state: String,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct SessionRoomRes {
-    #[serde(default)]
-    pub room_id: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
 pub(crate) struct ExecuteApprovedReq {
     pub kind: String,
     #[serde(default)]
