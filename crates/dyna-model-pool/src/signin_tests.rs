@@ -70,6 +70,9 @@ async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
     assert!(res.ok);
     let card = card(&plugin).await;
     assert!(card.contains("auth.example.test/authorize"));
+    assert!(card.contains("\"service\":\"client.clipboard\""));
+    assert!(card.contains("Copy sign-in link"));
+    assert!(!card.contains("selectable_text"));
     assert!(card.contains("dyna_pool_callback"));
     assert!(card.contains("model_pool.signin_finish"));
     assert!(card.contains("model_pool.signin_cancel"));
@@ -115,7 +118,8 @@ async fn a_wrong_paste_keeps_the_sign_in_and_says_why() {
     .await;
     assert!(!res.ok);
     let after = card(&plugin).await;
-    assert!(after.contains("Sign-in failed"));
+    assert!(after.contains("doesn't match this sign-in"));
+    assert!(!after.contains("plugin error"));
     assert!(after.contains("dyna_pool_callback"));
     assert!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().is_empty());
 }
@@ -129,4 +133,35 @@ async fn an_empty_paste_does_nothing_and_cancel_clears_the_sign_in() {
     assert!(card(&plugin).await.contains("dyna_pool_callback"));
     act(&plugin, "model_pool.signin_cancel", json!({})).await;
     assert!(!card(&plugin).await.contains("dyna_pool_callback"));
+}
+
+#[tokio::test]
+async fn a_code_the_vendor_rejects_keeps_the_sign_in_open_with_the_error_in_the_panel() {
+    let plugin = DynaModelPoolPlugin::in_memory().unwrap();
+    let adapter = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
+    adapter.reject_first.store(true, std::sync::atomic::Ordering::SeqCst);
+    plugin
+        .register_vendor(Arc::new(adapter) as Arc<dyn VendorAdapter>)
+        .unwrap();
+    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let shown = card(&plugin).await;
+    let state = state_in(&shown);
+    let res = act(
+        &plugin,
+        "model_pool.signin_finish",
+        json!({ "text": format!("mistyped#{state}") }),
+    )
+    .await;
+    assert!(!res.ok);
+    let after = card(&plugin).await;
+    assert!(after.contains("Claude didn't accept that code"));
+    assert!(after.contains("dyna_pool_callback"));
+    let retry = act(
+        &plugin,
+        "model_pool.signin_finish",
+        json!({ "text": format!("code123#{state}") }),
+    )
+    .await;
+    assert!(retry.ok, "{retry:?}");
+    assert_eq!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().len(), 1);
 }

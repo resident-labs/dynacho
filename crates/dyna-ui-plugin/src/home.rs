@@ -1,4 +1,7 @@
-use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface, UiTone};
+use nacho_contracts::ui::{
+    Align, Axis, BorderSide, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize, UiNode,
+    UiSurface, UiTone,
+};
 use serde_json::json;
 
 use crate::host::{Host, HostError};
@@ -7,35 +10,145 @@ use crate::rooms::{self, RoomView};
 use crate::shell::{self, HOME_PROVIDER_ID, SLOT_HOME_CARDS};
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let mut children = Vec::new();
+    let mut rows = Vec::new();
     for room in rooms::list_rooms(host).await? {
         let count = rooms::open_session_count(host, &room.id).await?;
-        children.push(room_row(&room, count));
+        rows.push(room_row(&room, count));
     }
-    let mut sections = vec![
-        UiNode::Row {
-            gap: 8,
-            children: vec![UiNode::Text {
-                value: "Home".to_owned(),
-                tone: UiTone::Default,
-                bold: true,
-            }],
-        },
-        UiNode::Column { gap: 4, children },
-    ];
+    if rows.is_empty() {
+        rows.push(UiNode::Box {
+            style: row_style(),
+            children: vec![
+                icon_tile("users", UiTone::Muted),
+                text(
+                    "No rooms yet".to_owned(),
+                    TextSize::Sm,
+                    UiTone::Muted,
+                    false,
+                ),
+            ],
+        });
+    }
+    let mut sections = vec![title(), group("ROOMS", rows)];
     sections.extend(shell::slot_nodes(host, SLOT_HOME_CARDS).await);
-    let root = UiNode::Box {
+    let root = UiNode::Scroll {
+        id: "dyna.ui.home-scroll".to_owned(),
         style: NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(16),
-            padding_x: Some(24),
-            padding_y: Some(20),
             flex_grow: Some(1),
+            padding_x: Some(32),
+            padding_y: Some(28),
             ..NodeStyle::default()
         },
-        children: sections,
+        mode: ScrollMode::Standard,
+        on_near_start: None,
+        on_near_end: None,
+        children: vec![UiNode::Box {
+            style: NodeStyle {
+                axis: Axis::Vertical,
+                max_width: Some(660),
+                center_x: true,
+                gap: Some(18),
+                ..NodeStyle::default()
+            },
+            children: sections,
+        }],
     };
     Ok(shell::surface(HOME_PROVIDER_ID, root))
+}
+
+fn title() -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(4),
+            ..NodeStyle::default()
+        },
+        children: vec![
+            text("Home".to_owned(), TextSize::Lg, UiTone::Default, true),
+            text(
+                "Your rooms, the machines they run on, and the model accounts they use.".to_owned(),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
+        ],
+    }
+}
+
+fn group(heading: &str, items: Vec<UiNode>) -> UiNode {
+    let mut rows = Vec::new();
+    for (idx, item) in items.into_iter().enumerate() {
+        if idx > 0 {
+            rows.push(UiNode::Divider);
+        }
+        rows.push(item);
+    }
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
+        children: vec![
+            text(heading.to_owned(), TextSize::Xs, UiTone::Muted, true),
+            UiNode::Box {
+                style: NodeStyle {
+                    axis: Axis::Vertical,
+                    radius: Some(12),
+                    bg: Some(SurfaceBg::Card),
+                    border: Some(BorderSide::All),
+                    ..NodeStyle::default()
+                },
+                children: rows,
+            },
+        ],
+    }
+}
+
+fn row_style() -> NodeStyle {
+    NodeStyle {
+        axis: Axis::Horizontal,
+        align: Some(Align::Center),
+        gap: Some(12),
+        padding_x: Some(16),
+        padding_y: Some(13),
+        ..NodeStyle::default()
+    }
+}
+
+fn icon_tile(name: &str, tone: UiTone) -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            width: Some(32),
+            height: Some(32),
+            radius: Some(8),
+            bg: Some(SurfaceBg::Card),
+            border: Some(BorderSide::All),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            ..NodeStyle::default()
+        },
+        children: vec![UiNode::Icon {
+            name: name.to_owned(),
+            size: Some(15),
+            tone,
+            color: None,
+        }],
+    }
+}
+
+fn text(value: String, size: TextSize, tone: UiTone, bold: bool) -> UiNode {
+    UiNode::RichText {
+        value,
+        size,
+        tone,
+        bold,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: None,
+    }
 }
 
 pub(crate) fn session_count_label(count: usize) -> String {
@@ -46,40 +159,51 @@ pub(crate) fn session_count_label(count: usize) -> String {
 }
 
 fn room_row(room: &RoomView, open_sessions: usize) -> UiNode {
-    let mut items = vec![
-        UiNode::Text {
-            value: room.name.clone(),
-            tone: UiTone::Default,
-            bold: true,
-        },
-        UiNode::Text {
-            value: session_count_label(open_sessions),
-            tone: UiTone::Muted,
-            bold: false,
-        },
-    ];
+    let mut name = vec![text(room.name.clone(), TextSize::Sm, UiTone::Default, true)];
     if room.paused {
-        items.push(UiNode::Badge {
+        name.push(UiNode::Badge {
             label: "Paused".to_owned(),
             tone: UiTone::Warning,
         });
     }
-    UiNode::Clickable {
-        id: format!("dyna.ui.home.room.{}", room.id),
+    let info = UiNode::Box {
         style: NodeStyle {
-            padding_x: Some(8),
-            padding_y: Some(6),
+            axis: Axis::Vertical,
+            gap: Some(2),
+            flex_grow: Some(1),
             ..NodeStyle::default()
         },
+        children: vec![
+            UiNode::Row {
+                gap: 8,
+                children: name,
+            },
+            text(
+                session_count_label(open_sessions),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
+        ],
+    };
+    UiNode::Clickable {
+        id: format!("dyna.ui.home.room.{}", room.id),
+        style: row_style(),
         active: false,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: "ui.select_room".to_owned(),
         payload: json!({ "room_id": room.id }),
-        children: vec![UiNode::Row {
-            gap: 8,
-            children: items,
-        }],
+        children: vec![
+            icon_tile("users", UiTone::Default),
+            info,
+            UiNode::Icon {
+                name: "chevron-right".to_owned(),
+                size: Some(14),
+                tone: UiTone::Muted,
+                color: None,
+            },
+        ],
         context_menu: Vec::new(),
     }
 }

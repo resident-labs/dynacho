@@ -1,6 +1,8 @@
 #[allow(dead_code)]
-mod nodes;
+pub(crate) mod nodes;
 mod providers;
+
+pub(crate) use providers::{group, provider_icon_tile, vendor_icon};
 
 use nacho_contracts::ui::{
     Axis, BorderSide, NodeStyle, SurfaceBg, TextSize, UiNode, UiSurface, UiTone,

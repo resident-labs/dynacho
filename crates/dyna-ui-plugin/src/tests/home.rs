@@ -50,6 +50,6 @@ fn the_session_count_is_singular_for_one() {
 fn the_session_count_is_muted_text_not_a_chip() {
     let host = FakeHost::default();
     let rendered = render_home(&host);
-    assert!(rendered.contains("\"value\":\"2 sessions\",\"tone\":\"muted\""));
+    assert!(rendered.contains("\"value\":\"2 sessions\",\"size\":\"xs\",\"tone\":\"muted\""));
     assert!(!rendered.contains("\"label\":\"2 sessions\""));
 }

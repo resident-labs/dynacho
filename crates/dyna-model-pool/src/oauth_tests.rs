@@ -1,5 +1,6 @@
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
@@ -26,6 +27,7 @@ pub(crate) struct MockOAuthAdapter {
     access_token: String,
     refresh_token: String,
     exchange_gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    pub(crate) reject_first: AtomicBool,
 }
 
 impl MockOAuthAdapter {
@@ -36,6 +38,7 @@ impl MockOAuthAdapter {
             access_token: "sk-ant-oat01-top-secret-access".to_owned(),
             refresh_token: "sk-ant-ort01-top-secret-refresh".to_owned(),
             exchange_gate: None,
+            reject_first: AtomicBool::new(false),
         }
     }
 }
@@ -102,7 +105,11 @@ impl VendorAdapter for MockOAuthAdapter {
         let access = self.access_token.clone();
         let refresh = self.refresh_token.clone();
         let gate = self.exchange_gate.clone();
+        let reject = self.reject_first.swap(false, Ordering::SeqCst);
         Box::pin(async move {
+            if reject {
+                return Err(VendorError::Network("upstream http 400".to_owned()));
+            }
             if let Some((entered, release)) = gate {
                 entered.notify_one();
                 release.notified().await;

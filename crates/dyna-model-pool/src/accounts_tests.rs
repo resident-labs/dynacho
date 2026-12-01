@@ -17,7 +17,10 @@ fn summary(label: &str, state: AccountState, reason: Option<&str>) -> AccountSum
 }
 
 fn page(accounts: Vec<AccountSummary>) -> String {
-    let view = AccountsView { accounts, signin: Default::default() };
+    let view = AccountsView {
+        accounts,
+        signin: Default::default(),
+    };
     serde_json::to_string(&accounts::surface(&view)).unwrap()
 }
 
@@ -31,8 +34,11 @@ fn the_page_lists_each_account_with_its_state_and_a_reason_when_it_needs_one() {
     assert!(page.contains("CONNECTED · 3"));
     assert!(page.contains("Claude 1"));
     assert!(page.contains("aria@example.com"));
-    assert!(page.contains("Sign-in expired — reconnect"));
-    assert!(page.contains("rate limited"));
+    assert!(page.contains("Sign-in expired"));
+    assert!(page.contains("Paused after Claude refused it"));
+    assert!(!page.contains("rate limited"));
+    assert!(page.contains("Signed out"));
+    assert!(!page.contains("sign_in_expired"));
     assert!(page.contains("AVAILABLE"));
 }
 
@@ -46,7 +52,7 @@ fn the_page_without_accounts_has_no_connected_group() {
 #[test]
 fn the_home_card_with_no_accounts_links_to_the_page_and_has_no_sign_in() {
     let card = serde_json::to_string(&home_card::surface(&[], 1_000)).unwrap();
-    assert!(card.contains("Add an account"));
+    assert!(card.contains("Add account"));
     assert!(card.contains("set_settings_tab"));
     assert!(card.contains("\"tab\":\"accounts\""));
     assert!(!card.contains("model_pool.signin_start"));
@@ -63,4 +69,14 @@ fn an_expired_or_paused_account_can_be_reconnected_and_a_healthy_one_cannot() {
     assert!(page.contains("\"reconnect_account_id\":\"id-Claude 2\""));
     assert!(page.contains("\"reconnect_account_id\":\"id-Claude 3\""));
     assert!(!page.contains("\"reconnect_account_id\":\"id-Claude 1\""));
+}
+
+#[test]
+fn the_home_card_empty_state_is_one_row_with_the_button_at_its_end() {
+    let card = serde_json::to_string(&home_card::surface(&[], 1_000)).unwrap();
+    let text = card.find("No model accounts yet").unwrap();
+    let button = card.find("Add account").unwrap();
+    assert!(text < button);
+    assert!(card.contains("\"variant\":\"secondary\""));
+    assert!(!card.contains("\"type\":\"card\""));
 }
