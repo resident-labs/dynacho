@@ -16,7 +16,8 @@ pub const SESSION_CEILING_PERCENT: f64 = 90.0;
 pub const PACE_MINIMUM_SECS: i64 = 30 * 60;
 pub const REFRESH_INTERVAL_SECS: i64 = 10 * 60;
 pub const MAX_READING_AGE_SECS: i64 = 6 * 3600;
-pub const MAX_ADMISSION_COOLDOWN: Duration = Duration::from_secs(5 * 60);
+pub const MAX_ADMISSION_COOLDOWN: Duration = Duration::from_secs(60);
+pub const REFUSAL_WINDOW_SECS: i64 = 0;
 pub const MAX_ADMISSION_JITTER: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,12 +55,6 @@ impl QuotaReading {
             && self.observed_at <= now_secs
             && now_secs.saturating_sub(self.observed_at) < REFRESH_INTERVAL_SECS
     }
-}
-
-#[derive(Debug, Clone)]
-struct CooldownEntry {
-    until_ms: i64,
-    reason: String,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -217,7 +212,7 @@ pub enum QuotaError {
 #[derive(Default)]
 struct QuotaState {
     readings: HashMap<String, QuotaReading>,
-    cooldowns: HashMap<(String, Option<String>), CooldownEntry>,
+    cooldowns: HashMap<(String, Option<String>), i64>,
     soft_pins: HashMap<(String, Vendor), String>,
 }
 
@@ -267,16 +262,37 @@ impl QuotaRouter {
             .cloned())
     }
 
-    pub fn record_quota_refusal(&self, account_id: &str, now_secs: i64) -> Result<(), QuotaError> {
-        let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
-        if state
-            .readings
-            .get(account_id)
-            .is_some_and(|reading| reading.observed_at <= now_secs)
-        {
-            state.readings.remove(account_id);
-        }
-        Ok(())
+    pub fn record_refusal(
+        &self,
+        account_id: &str,
+        model: Option<&str>,
+        reset_at: Option<i64>,
+        now_secs: i64,
+    ) -> Result<(), QuotaError> {
+        let scope = model.map(str::to_owned);
+        let reading = {
+            let state = self.state.read().map_err(|_| QuotaError::LockPoisoned)?;
+            let current = state.readings.get(account_id);
+            let mut windows = current.map(|r| r.windows.clone()).unwrap_or_default();
+            let kept = |window: &QuotaWindow| {
+                window.window_secs != REFUSAL_WINDOW_SECS
+                    || (scope.is_some() && window.model != scope)
+            };
+            windows.retain(kept);
+            let balance = current.map_or(BalanceState::Subscription, |r| r.balance);
+            windows.push(QuotaWindow {
+                model: scope,
+                window_secs: REFUSAL_WINDOW_SECS,
+                used_percent: 100.0,
+                reset_at,
+            });
+            QuotaReading {
+                observed_at: now_secs,
+                windows,
+                balance,
+            }
+        };
+        self.publish_reading(account_id, reading).map(|_| ())
     }
 
     pub fn clear_readings(&self, account_id: &str) -> Result<(), QuotaError> {
@@ -290,29 +306,14 @@ impl QuotaRouter {
         account_id: &str,
         model: Option<&str>,
         duration: Duration,
-        reason: impl Into<String>,
     ) -> Result<(), QuotaError> {
         let until_ms = now_unix_ms().saturating_add(duration_to_i64_ms(duration));
-        self.record_cooldown_until_ms(account_id, model, until_ms, reason)
-    }
-
-    pub fn record_cooldown_until_ms(
-        &self,
-        account_id: &str,
-        model: Option<&str>,
-        until_ms: i64,
-        reason: impl Into<String>,
-    ) -> Result<(), QuotaError> {
         let key = (account_id.to_owned(), model.map(canonical_model_key));
         let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
-        let entry = CooldownEntry {
-            until_ms,
-            reason: reason.into(),
-        };
         match state.cooldowns.get(&key) {
-            Some(existing) if existing.until_ms >= until_ms => {}
+            Some(existing) if *existing >= until_ms => {}
             _ => {
-                state.cooldowns.insert(key, entry);
+                state.cooldowns.insert(key, until_ms);
             }
         }
         Ok(())
@@ -545,12 +546,12 @@ fn blocked_snapshot_view(
             reason: acc.quarantine_reason.clone(),
         });
     }
-    cooldown_reason(state, &acc.id, model, now_ms).map(|reason| RoutingAccountView {
+    active_cooldown_remaining_ms(state, &acc.id, model, now_ms).map(|_| RoutingAccountView {
         account_id: acc.id.clone(),
         state: "cooldown".to_owned(),
         rank: None,
         deadline: None,
-        reason: Some(reason),
+        reason: None,
     })
 }
 
@@ -730,6 +731,11 @@ fn scan_windows<'a>(
         if !quota_window_applies(window, model) {
             continue;
         }
+        let lapsed_refusal =
+            window.window_secs == REFUSAL_WINDOW_SECS && !reading.is_fresh(now_secs);
+        if lapsed_refusal {
+            continue;
+        }
         let is_long = window.window_secs >= LONG_WINDOW_SECONDS;
         if window.reset_at.is_some_and(|r| r <= now_secs) {
             if is_long {
@@ -867,7 +873,7 @@ fn active_cooldown_remaining_ms(
     let global = state
         .cooldowns
         .get(&(account_id.to_owned(), None))
-        .map(|e| e.until_ms.saturating_sub(now_ms))
+        .map(|until_ms| until_ms.saturating_sub(now_ms))
         .filter(|&rem| rem > 0);
     let scoped = if model.is_empty() {
         None
@@ -875,7 +881,7 @@ fn active_cooldown_remaining_ms(
         state
             .cooldowns
             .get(&(account_id.to_owned(), Some(canonical_model_key(model))))
-            .map(|e| e.until_ms.saturating_sub(now_ms))
+            .map(|until_ms| until_ms.saturating_sub(now_ms))
             .filter(|&rem| rem > 0)
     };
     match (global, scoped) {
@@ -883,28 +889,6 @@ fn active_cooldown_remaining_ms(
         (Some(a), None) | (None, Some(a)) => Some(a),
         (None, None) => None,
     }
-}
-
-fn cooldown_reason(
-    state: &QuotaState,
-    account_id: &str,
-    model: &str,
-    now_ms: i64,
-) -> Option<String> {
-    if let Some(entry) = state.cooldowns.get(&(account_id.to_owned(), None))
-        && entry.until_ms > now_ms
-    {
-        return Some(entry.reason.clone());
-    }
-    if !model.is_empty()
-        && let Some(entry) = state
-            .cooldowns
-            .get(&(account_id.to_owned(), Some(canonical_model_key(model))))
-        && entry.until_ms > now_ms
-    {
-        return Some(entry.reason.clone());
-    }
-    None
 }
 
 fn quota_window_applies(window: &QuotaWindow, model: &str) -> bool {

@@ -3,7 +3,6 @@ use std::fmt;
 use std::fs::File;
 use std::io::Read;
 use std::sync::Arc;
-use std::time::Duration;
 
 use futures_util::{StreamExt, stream};
 use nacho_contracts::llm::{
@@ -39,7 +38,6 @@ pub const CODEX_DEFAULT_PLAN_TYPE: &str = "free";
 pub const CODEX_STREAM_TRUNCATED_CODE: &str = "stream_truncated";
 
 const MAX_ERROR_MESSAGE_LEN: usize = 256;
-const DEFAULT_CAPACITY_COOLDOWN_SECS: u64 = 15;
 const MAX_RESET_HORIZON_SECS: i64 = 366 * 86_400;
 const UNIX_MILLIS_THRESHOLD: i64 = 100_000_000_000;
 
@@ -599,60 +597,7 @@ impl VendorAdapter for CodexAdapter {
     }
 }
 
-pub fn classify_codex_vendor_error(err: &VendorError) -> ErrorClassification {
-    match err {
-        VendorError::InvalidGrant { permanent, message } => ErrorClassification::Quarantine {
-            permanent: *permanent,
-            reason: message.clone(),
-        },
-        VendorError::HttpStatus {
-            status,
-            code,
-            retry_after_secs,
-            ..
-        } => classify_codex_http_status(*status, code, *retry_after_secs),
-        VendorError::Network(_) => ErrorClassification::Transient,
-        VendorError::NotImplemented(_) | VendorError::Other(_) => ErrorClassification::Fatal,
-    }
-}
-
-fn classify_codex_http_status(
-    status: u16,
-    code: &str,
-    retry_after_secs: Option<u64>,
-) -> ErrorClassification {
-    let lower = code.trim().to_ascii_lowercase();
-    if status == 401
-        || matches!(
-            lower.as_str(),
-            "auth_unavailable" | "authentication_error" | "invalid_api_key"
-        )
-    {
-        return ErrorClassification::Unauthorized;
-    }
-    if matches!(
-        lower.as_str(),
-        "turn_rate_limit_exceeded" | "model_at_capacity" | "model_is_at_capacity"
-    ) {
-        return ErrorClassification::Cooldown {
-            duration: Duration::from_secs(retry_after_secs.unwrap_or(DEFAULT_CAPACITY_COOLDOWN_SECS)),
-            model_scoped: true,
-        };
-    }
-    if status == 429 || status == 402 || lower == "usage_limit_reached" || lower == "insufficient_balance" {
-        return ErrorClassification::QuotaRefusal {
-            retry_after: retry_after_secs.map(Duration::from_secs),
-            model_scoped: false,
-        };
-    }
-    if status == 502 && lower == CODEX_STREAM_TRUNCATED_CODE {
-        return ErrorClassification::Fatal;
-    }
-    if (500..=599).contains(&status) {
-        return ErrorClassification::Transient;
-    }
-    ErrorClassification::Fatal
-}
+pub use super::codex_error::classify_codex_vendor_error;
 
 pub fn build_codex_request_body(req: &CompleteReq) -> Value {
     let mut instructions = Vec::new();

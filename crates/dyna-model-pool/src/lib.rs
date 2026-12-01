@@ -5,11 +5,14 @@ mod home_card;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
+#[cfg(test)]
+mod quota_refusal_tests;
 mod quota_status;
 pub mod refresh;
 mod signin;
 pub mod store;
 pub mod stream_draft;
+mod usage_fetch;
 pub mod vendor;
 
 #[cfg(test)]
@@ -47,12 +50,12 @@ use crate::context_cell::ContextCell;
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaRouter, RouteRequest, RoutingAccountView, now_unix_secs,
 };
-use crate::quota_status::UsageFetcher;
 use crate::refresh::{DEFAULT_SHUTDOWN_DRAIN_TIMEOUT, RefreshConfig, RefreshManager, RefreshMode};
 use crate::store::{
     AccountRecord, AccountState, AccountSummary, ImportBatch, PoolStore, QuarantineRequest,
     StoreError, Vendor,
 };
+use crate::usage_fetch::UsageFetcher;
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
 pub const PLUGIN_ID: &str = "dyna.model-pool";
@@ -283,7 +286,7 @@ impl DynaModelPoolPlugin {
                 }
                 Err(err) => {
                     let retryable = self
-                        .handle_complete_error(adapter.as_ref(), &account, &route.model, &err)
+                        .handle_complete_error(adapter, &account, &route.model, &err)
                         .await?;
                     if !retryable {
                         return Err(vendor_to_kernel_err(err));
@@ -351,7 +354,7 @@ impl DynaModelPoolPlugin {
 
     async fn handle_complete_error(
         &self,
-        adapter: &dyn VendorAdapter,
+        adapter: &Arc<dyn VendorAdapter>,
         account: &AccountRecord,
         model: &str,
         err: &VendorError,
@@ -389,6 +392,7 @@ impl DynaModelPoolPlugin {
 
     async fn record_failure(
         &self,
+        adapter: &Arc<dyn VendorAdapter>,
         account: &AccountRecord,
         model: &str,
         class: ErrorClassification,
@@ -406,30 +410,26 @@ impl DynaModelPoolPlugin {
         if !current {
             return Ok(true);
         }
+        let scope = |model_scoped: bool| if model_scoped { Some(model) } else { None };
         match class {
             ErrorClassification::QuotaRefusal {
                 retry_after,
                 model_scoped,
             } => {
-                if !model_scoped {
-                    self.quota
-                        .record_quota_refusal(&account.id, now)
-                        .map_err(quota_to_kernel_err)?;
-                }
-                if let Some(dur) = retry_after {
-                    let scope = if model_scoped { Some(model) } else { None };
-                    self.quota
-                        .record_cooldown(&account.id, scope, dur, "quota_refusal")
-                        .map_err(quota_to_kernel_err)?;
-                }
+                let reset_at = retry_after.map(|after| {
+                    now.saturating_add(i64::try_from(after.as_secs()).unwrap_or(i64::MAX))
+                });
+                self.quota
+                    .record_refusal(&account.id, scope(model_scoped), reset_at, now)
+                    .map_err(quota_to_kernel_err)?;
+                self.usage.fetch_after_refusal(Arc::clone(adapter), account);
             }
             ErrorClassification::Cooldown {
                 duration,
                 model_scoped,
             } => {
-                let scope = if model_scoped { Some(model) } else { None };
                 self.quota
-                    .record_cooldown(&account.id, scope, duration, "upstream_cooldown")
+                    .record_cooldown(&account.id, scope(model_scoped), duration)
                     .map_err(quota_to_kernel_err)?;
             }
             ErrorClassification::Quarantine { permanent, reason } => {
