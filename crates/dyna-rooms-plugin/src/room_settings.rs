@@ -1,4 +1,5 @@
 pub(crate) use dyna_room::api::SetPausedReq;
+use dyna_room::types::SessionState;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -49,13 +50,22 @@ pub(crate) async fn set_paused<H: Host + ?Sized>(
     host: &H,
     req: SetPausedReq,
 ) -> Result<RoomMeta, HostError> {
-    let meta = {
+    let (meta, was_paused) = {
         let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
         let mut meta = ops::get_room(host, &req.room_id).await?;
+        let was_paused = meta.paused;
         meta.paused = req.paused;
         store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
-        meta
+        (meta, was_paused)
     };
+    if was_paused && !meta.paused {
+        let tree = ops::load_tree(host, &meta.id).await?;
+        for sess in tree.sessions.values() {
+            if sess.state == SessionState::Open && !sess.has_handler() {
+                host.spawn_wake(meta.id.clone(), sess.id.clone());
+            }
+        }
+    }
     redraw::emit_ui_updated(host, "room_paused").await;
     let event = json!({ "room_id": meta.id, "paused": meta.paused });
     let _ = host.emit(TOPIC_ROOM_PAUSED, event).await;

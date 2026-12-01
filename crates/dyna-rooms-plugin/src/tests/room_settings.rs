@@ -104,3 +104,115 @@ async fn pausing_and_resuming_announce_the_room_on_its_own_topic() {
         assert_eq!(*data, json!({ "room_id": room_id, "paused": paused }));
     }
 }
+
+#[tokio::test]
+async fn room_unpause_spawns_wake_for_parked_and_pending_sessions_immediately() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+    let root_id = created.root_session.id.as_str();
+    let worker = start_child(&state, &host, room_id, "worker", root_id).await;
+    let closed = start_child(&state, &host, room_id, "closed", root_id).await;
+    owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({ "room_id": room_id, "session_id": &closed.session.id }),
+    )
+    .await
+    .unwrap();
+    let handler: StartSessionRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "owner_start_session",
+            json!({
+                "room_id": room_id,
+                "name": "handled",
+                "parent": root_id,
+                "profile": "test",
+                "handler_service": "svc.handler",
+                "handler_owner": "owner"
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+
+    owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": true }))
+        .await
+        .unwrap();
+    host.wakes.lock().unwrap().clear();
+
+    owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": false }))
+        .await
+        .unwrap();
+    let wakes: Vec<String> = host
+        .wakes
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, sid)| sid.clone())
+        .collect();
+    assert!(wakes.iter().any(|s| s == root_id));
+    assert!(wakes.iter().any(|s| s == &worker.session.id));
+    assert!(!wakes.iter().any(|s| s == &closed.session.id));
+    assert!(!wakes.iter().any(|s| s == &handler.session.id));
+}
+
+#[tokio::test]
+async fn paused_room_or_session_does_not_claim_steers_at_pre_model() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+    let worker = start_child(&state, &host, room_id, "worker", &created.root_session.id).await;
+    let sid = worker.session.id;
+
+    set_active_turn(&state, &host, room_id, &sid, "turn_1").await;
+    owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({ "room_id": room_id, "text": "hold on", "mentions": ["@worker"] }),
+    )
+    .await
+    .unwrap();
+
+    owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": true }))
+        .await
+        .unwrap();
+    let step1 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
+        .await
+        .unwrap();
+    assert!(!step1.messages.iter().any(|m| m.visible));
+    let rt = load_session(&state, &host, room_id, &sid).await.unwrap().value;
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
+
+    owner_call(&state, &host, "owner_set_paused", json!({ "room_id": room_id, "paused": false }))
+        .await
+        .unwrap();
+    let mut sess = load_session(&state, &host, room_id, &sid).await.unwrap();
+    sess.value.paused = true;
+    sess.save(&host).await.unwrap();
+    drop(sess);
+
+    let step2 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
+        .await
+        .unwrap();
+    assert!(!step2.messages.iter().any(|m| m.visible));
+    let rt = load_session(&state, &host, room_id, &sid).await.unwrap().value;
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
+
+    let mut sess = load_session(&state, &host, room_id, &sid).await.unwrap();
+    sess.value.paused = false;
+    sess.save(&host).await.unwrap();
+    drop(sess);
+
+    let step3 = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 3, Vec::new()))
+        .await
+        .unwrap();
+    assert!(step3.messages.iter().any(|m| m.visible && m.content.contains("hold on")));
+}
