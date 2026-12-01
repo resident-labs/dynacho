@@ -663,7 +663,14 @@ async fn manifest_constants_and_cancel_timers_are_wired() {
     assert_eq!(ID, "dyna.images");
     assert_eq!(VERSION, "0.1.0");
     assert_eq!(PROVIDES, [SERVICE]);
-    assert_eq!(REQUIRES, [services::STORAGE, dyna_compute_hosts_contracts::COMPUTE_HOSTS]);
+    assert_eq!(
+        REQUIRES,
+        [
+            services::STORAGE,
+            dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+            services::TIMER
+        ]
+    );
     let host = MockHost::new(100);
     reconcile::cancel_timers(&host).await;
 }

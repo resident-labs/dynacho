@@ -1096,6 +1096,9 @@ async fn mount_checkins_kernel(
 ) -> Result<Kernel, KernelError> {
     let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode).await?;
     let _ = kernel
+        .register_plugin(Arc::new(TestTimerPlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
         .register_plugin(Arc::new(DynaCheckinsNativePlugin::new()), Payload::json(&cfg)?)
         .await?;
     Ok(kernel)

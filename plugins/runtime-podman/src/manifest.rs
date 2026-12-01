@@ -5,12 +5,17 @@ pub(crate) const VERSION: &str = "0.1.0";
 pub(crate) const SERVICE: &str = "service.runtime.podman";
 pub(crate) const RUNTIME_ID: &str = "podman";
 pub(crate) const PROVIDES: [&str; 1] = [SERVICE];
-pub(crate) const REQUIRES: [&str; 5] = [
+pub(crate) const REQUIRES: [&str; 10] = [
     services::STORAGE,
     services::RUNTIMES,
     services::HTTP,
     dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+    SSH_PROVIDER_SERVICE,
     services::SHELL_LOCAL,
+    services::FS_LOCAL,
+    services::PROJECTS,
+    services::SESSION,
+    services::TIMER,
 ];
 pub(crate) const NAMESPACE: &str = "runtime_podman";
 pub(crate) const CONFIG_KEY: &str = "config";
