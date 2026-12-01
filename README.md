@@ -11,7 +11,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | Plugin | Path | What it does | Status |
 |---|---|---|---|
 | `dyna.link` | `plugins/link` | Authenticated loopback HTTP bridge (`POST /link/call`) for box-to-kernel service forwarding with bearer tokens, per-service allowlists, and session identity stamping; forwards host tools (`link_tool_defs`), `agent.system_prompt`, and `agent.pre_model`. | Implemented |
-| `dyna.rooms` | `plugins/rooms` | Session tree and posts: routing, waking and steering sessions, owed replies, turn settlement, live context, profile-backed turns, and `service.session_inbox` (`deliver`/`interrupt_pending`, `link_deliver`/`link_interrupt`) / `service.session_tree`. Uses pure `crates/dyna-room`. | Implemented |
+| `dyna.rooms` | `plugins/rooms` | Session tree and posts: routing, waking and steering sessions, owed replies, turn settlement, live context, profile-backed turns, and `service.session_inbox` (`deliver`/`interrupt_pending`, `link_deliver`/`link_interrupt`) / `service.session_tree`. Uses pure `crates/dyna-room`. Calls `service.attachments` lazily when present. | Implemented |
 | `dyna.link-client` | `plugins/link-client` | Dual-target WASM plugin shipped into each box at wake to forward host tools, `service.dyna_profiles complete`, `agent.system_prompt`, and `agent.pre_model` over `dyna.link`. | Implemented |
 | `dyna.responsibilities` | `plugins/responsibilities` | Single source of truth for open session holds, progress timestamps, and parent hand-up transfers with veto hooks. | Implemented |
 | `dyna.checkins` | `plugins/checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. | Implemented |
