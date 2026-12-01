@@ -10,6 +10,7 @@ use crate::shell::UI_SHELL;
 pub(crate) const NS_UI: &str = "dyna_ui_state";
 pub(crate) const SELECTION_KEY: &str = "selection";
 pub(crate) const DEPTH_FILTER_KEY: &str = "feed_depth_filter";
+pub(crate) const SETTINGS_TAB_KEY: &str = "settings_tab";
 
 pub(crate) async fn get_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
     let req = KvGetReq {
@@ -51,6 +52,19 @@ pub(crate) async fn set_depth_filter<H: Host + ?Sized>(
     get_selection(host).await
 }
 
+pub(crate) async fn settings_tab<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
+    let req = KvGetReq {
+        namespace: NS_UI.to_owned(),
+        key: SETTINGS_TAB_KEY.to_owned(),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    res.value.map_or_else(|| Ok(String::new()), decode)
+}
+
+pub(crate) async fn set_settings_tab<H: Host + ?Sized>(host: &H, tab: &str) -> Result<(), HostError> {
+    put(host, SETTINGS_TAB_KEY, tab).await
+}
+
 async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
     host: &H,
     key: &str,
@@ -75,6 +89,10 @@ pub(crate) struct StudioView {
     pub sidebar_open: bool,
     #[serde(default)]
     pub active_view: String,
+    #[serde(default)]
+    pub theme_mode: String,
+    #[serde(default)]
+    pub use_system_titlebar: bool,
 }
 
 pub(crate) async fn studio_view<H: Host + ?Sized>(host: &H) -> Result<StudioView, HostError> {

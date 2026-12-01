@@ -22,6 +22,7 @@ struct FakeHost {
     shell_calls: Mutex<Vec<(String, Value)>>,
     home_slot: Mutex<Option<Vec<Value>>>,
     sessions_slot: Mutex<Option<Vec<Value>>>,
+    settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
 }
@@ -43,6 +44,49 @@ impl FakeHost {
         Ok(json!({ "ok": true }))
     }
 
+    fn shell(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            "render_slot" => {
+                let slot = if input["slot"] == crate::shell::SLOT_SESSIONS {
+                    &self.sessions_slot
+                } else {
+                    &self.home_slot
+                };
+                let nodes = slot.lock().unwrap_or_else(|e| e.into_inner());
+                nodes
+                    .as_ref()
+                    .map(|nodes| json!({ "nodes": nodes }))
+                    .ok_or_else(|| HostError::new("render_failed", "no providers"))
+            }
+            "list_extensions" => {
+                let sections = self.settings_sections.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({ "settings_sections": *sections }))
+            }
+            "get_state" => {
+                let studio = self.studio.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(if studio.is_null() {
+                    json!({})
+                } else {
+                    studio.clone()
+                })
+            }
+            "ui_action" => {
+                self.shell_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(("ui_action".to_owned(), input.clone()));
+                Ok(json!({ "ok": true }))
+            }
+            m => {
+                self.shell_calls
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((m.to_owned(), input));
+                Ok(Value::Null)
+            }
+        }
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
@@ -56,40 +100,7 @@ impl FakeHost {
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
-            (crate::shell::UI_SHELL, "render_slot") => {
-                let slot = if input["slot"] == crate::shell::SLOT_SESSIONS {
-                    &self.sessions_slot
-                } else {
-                    &self.home_slot
-                };
-                let nodes = slot.lock().unwrap_or_else(|e| e.into_inner());
-                nodes
-                    .as_ref()
-                    .map(|nodes| json!({ "nodes": nodes }))
-                    .ok_or_else(|| HostError::new("render_failed", "no providers"))
-            }
-            (crate::shell::UI_SHELL, "get_state") => {
-                let studio = self.studio.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(if studio.is_null() {
-                    json!({})
-                } else {
-                    studio.clone()
-                })
-            }
-            (crate::shell::UI_SHELL, "ui_action") => {
-                self.shell_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(("ui_action".to_owned(), input.clone()));
-                Ok(json!({ "ok": true }))
-            }
-            (crate::shell::UI_SHELL, m) => {
-                self.shell_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((m.to_owned(), input));
-                Ok(Value::Null)
-            }
+            (crate::shell::UI_SHELL, m) => self.shell(m, input),
             (ROOMS_SERVICE, m) => {
                 self.owner_calls
                     .lock()
@@ -267,3 +278,4 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
 
 mod home;
 mod rail;
+mod settings;

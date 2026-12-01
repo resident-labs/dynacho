@@ -14,9 +14,11 @@ pub(crate) const SLOT_SESSIONS: &str = "dyna.sessions";
 pub(crate) const VIEW_HOME: &str = "dyna.home";
 pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
 pub(crate) const VIEW_SESSION: &str = "dyna.session";
-pub(crate) const VIEW_SETTINGS: &str = "settings";
+pub(crate) const VIEW_SETTINGS: &str = "dyna.settings";
+pub(crate) const SLOT_SETTINGS: &str = "dyna_settings_main";
 pub(crate) const RAIL_PROVIDER_ID: &str = "dyna.ui.rail";
 pub(crate) const HOME_PROVIDER_ID: &str = "dyna.ui.home-view";
+pub(crate) const SETTINGS_PROVIDER_ID: &str = "dyna.ui.settings-view";
 
 pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
     let view = json!({
@@ -27,10 +29,21 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
         "slot": SLOT_HOME,
         "order": 0,
     });
-    let _ = host.call(UI_SHELL, "register_view", view).await;
+    let settings = json!({
+        "id": VIEW_SETTINGS,
+        "plugin_id": ID,
+        "title": "Settings",
+        "icon": "settings",
+        "slot": SLOT_SETTINGS,
+        "order": 1,
+    });
+    for view in [view, settings] {
+        let _ = host.call(UI_SHELL, "register_view", view).await;
+    }
     for (id, slot) in [
         (RAIL_PROVIDER_ID, SLOT_LEFT_RAIL),
         (HOME_PROVIDER_ID, SLOT_HOME),
+        (SETTINGS_PROVIDER_ID, SLOT_SETTINGS),
     ] {
         let provider = json!({
             "id": id,
