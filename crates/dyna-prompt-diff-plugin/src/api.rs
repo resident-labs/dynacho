@@ -3,7 +3,7 @@ use serde_json::Value;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::models::{StatusReq, StatusRes};
-use crate::{handler, store};
+use crate::store;
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
