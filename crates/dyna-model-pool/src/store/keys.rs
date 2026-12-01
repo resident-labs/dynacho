@@ -218,7 +218,7 @@ impl Pending {
         let rest = key.strip_prefix("affinity:")?;
         let (session_id, raw) = rest.rsplit_once(':')?;
         let vendor = Vendor::parse(raw).ok()?;
-        let pinned = serde_json::from_value(value).ok()?;
+        let pinned = StoredAffinity::deserialize(value).ok()?;
         Some(Self::Affinity {
             session_id: session_id.to_owned(),
             vendor,
