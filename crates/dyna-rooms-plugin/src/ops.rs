@@ -68,16 +68,7 @@ pub(crate) struct MoveSessionRes {
     pub depth: usize,
 }
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct PostReq {
-    pub text: String,
-    #[serde(default)]
-    pub mentions: Vec<String>,
-    #[serde(default)]
-    pub reply_to: String,
-    #[serde(default)]
-    pub end_turn: bool,
-}
+pub(crate) use crate::models::PostReq;
 
 pub(crate) struct PostInput {
     pub room_id: String,
@@ -1117,6 +1108,7 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             mentions,
             reply_to: String::new(),
             end_turn: false,
+            forward: None,
         },
     };
     post_message(state, host, input).await

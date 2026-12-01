@@ -5,6 +5,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::api::RoomsState;
+use crate::forward;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::SessionBehavior;
@@ -84,23 +85,48 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
     let caller = Principal::session(target.session_id);
     match target.tool_name {
         "post" => {
-            let req: PostReq = decode(arguments)?;
-            let input = PostInput {
-                room_id: target.room_id.to_owned(),
-                from: caller,
-                surface: Surface::Feed,
-                req,
-            };
-            match ops::post_message(state, host, input).await {
-                Ok(res) => Ok(ok_tool("post sent", serde_json::to_string(&res).unwrap_or_default())),
-                Err(err) => Ok(err_tool(&err.code, &err.message)),
-            }
+            run_post_tool(state, host, target.room_id, target.session_id, decode(arguments)?).await
         }
         "session" => run_session_tool(state, host, target.room_id, caller, decode(arguments)?).await,
         other => Err(HostError::new(
             "unknown_tool",
             format!("unsupported tool '{other}'"),
         )),
+    }
+}
+
+async fn run_post_tool<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    mut req: PostReq,
+) -> Result<InvokeToolRes, HostError> {
+    let forward_id = req
+        .forward
+        .take()
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
+    if let Some(event_id) = forward_id {
+        match forward::quote_for_session(host, room_id, session_id, &event_id, &req.text).await {
+            Ok(quoted) => req.text = quoted,
+            Err(err) => return Ok(err_tool(&err.code, &err.message)),
+        }
+    } else if req.text.trim().is_empty() {
+        return Ok(err_tool(
+            "invalid_argument",
+            "post text or a forward is required",
+        ));
+    }
+    let input = PostInput {
+        room_id: room_id.to_owned(),
+        from: Principal::session(session_id),
+        surface: Surface::Feed,
+        req,
+    };
+    match ops::post_message(state, host, input).await {
+        Ok(res) => Ok(ok_tool("post sent", serde_json::to_string(&res).unwrap_or_default())),
+        Err(err) => Ok(err_tool(&err.code, &err.message)),
     }
 }
 

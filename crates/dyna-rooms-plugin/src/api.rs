@@ -137,6 +137,7 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
             mentions: req.mentions,
             reply_to: req.reply_to,
             end_turn: false,
+            forward: None,
         },
     };
     ops::post_message(state, host, post_input).await

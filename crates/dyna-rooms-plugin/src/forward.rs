@@ -1,11 +1,14 @@
 pub(crate) use dyna_room::api::ForwardRef;
 use dyna_room::render::wrap_outside;
 use dyna_room::time::utc_minute;
-use dyna_room::types::Principal;
+use dyna_room::types::{Principal, Surface};
 
 use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
 use crate::store::{self, get_tree};
+
+const FORWARD_LOOKBACK: u64 = 2000;
+const FORWARD_PAGE: usize = 256;
 
 pub(crate) async fn find<H: Host + ?Sized>(
     host: &H,
@@ -16,6 +19,31 @@ pub(crate) async fn find<H: Host + ?Sized>(
     feed.into_iter()
         .find(|e| e.seq == post.seq && e.id == post.event_id)
         .ok_or_else(|| HostError::new("not_found", format!("no post {}", post.event_id)))
+}
+
+pub(crate) async fn find_by_id<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    event_id: &str,
+) -> Result<FeedEntry, HostError> {
+    let head = store::feed_head(host, room_id).await?.unwrap_or(0);
+    let floor = head.saturating_sub(FORWARD_LOOKBACK);
+    let mut end = head;
+    while end > floor {
+        let after = end.saturating_sub(FORWARD_PAGE as u64).max(floor);
+        let batch = store::read_feed(host, room_id, after, Some(FORWARD_PAGE)).await?;
+        if let Some(found) = batch.into_iter().rev().find(|e| e.id == event_id) {
+            return Ok(found);
+        }
+        end = after;
+    }
+    if head == 0 {
+        let batch = store::read_feed(host, room_id, 0, Some(FORWARD_PAGE)).await?;
+        if let Some(found) = batch.into_iter().rev().find(|e| e.id == event_id) {
+            return Ok(found);
+        }
+    }
+    Err(HostError::new("not_found", format!("no post {event_id}")))
 }
 
 pub(crate) async fn author<H: Host + ?Sized>(
@@ -41,6 +69,45 @@ pub(crate) async fn quote<H: Host + ?Sized>(
     note: &str,
 ) -> Result<String, HostError> {
     let entry = find(host, room_id, post).await?;
+    quote_entry(host, room_id, &entry, note).await
+}
+
+pub(crate) async fn quote_for_session<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    event_id: &str,
+    note: &str,
+) -> Result<String, HostError> {
+    let entry = find_by_id(host, room_id, event_id).await?;
+    let allowed = match entry.surface {
+        Surface::Feed => true,
+        Surface::Dm => {
+            entry.from.session_id() == Some(session_id)
+                || entry
+                    .deliveries
+                    .iter()
+                    .any(|d| d.to.session_id() == Some(session_id))
+        }
+        _ => false,
+    };
+    if !allowed {
+        let message = if entry.surface == Surface::Dm {
+            "a DM post can be forwarded only from your own room"
+        } else {
+            "only feed posts and your own DMs can be forwarded"
+        };
+        return Err(HostError::new("forbidden", message));
+    }
+    quote_entry(host, room_id, &entry, note).await
+}
+
+async fn quote_entry<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    entry: &FeedEntry,
+    note: &str,
+) -> Result<String, HostError> {
     if entry.post.text.trim().is_empty() {
         return Err(HostError::new(
             "invalid_argument",
