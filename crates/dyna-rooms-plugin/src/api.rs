@@ -24,7 +24,7 @@ use crate::ui;
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
-    escape: Mutex<bool>,
+    escape: Mutex<Option<bool>>,
 }
 
 impl RoomsState {
@@ -32,13 +32,13 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
-            escape: Mutex::new(false),
+            escape: Mutex::new(None),
         }
     }
 
     pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
         let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
-        std::mem::replace(&mut *bound, wanted) != wanted
+        bound.replace(wanted) != Some(wanted)
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
