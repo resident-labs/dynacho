@@ -146,6 +146,7 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery::batched_wake(
@@ -155,6 +156,7 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
         )],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await?;
     Ok(true)

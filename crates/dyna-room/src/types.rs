@@ -1,3 +1,4 @@
+pub use dyna_session_contracts::AttachmentRef;
 use serde::{Deserialize, Serialize};
 
 pub type RoomId = String;
@@ -175,6 +176,8 @@ pub struct PostCreated {
     pub source: Option<CrossRoomSource>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub hook: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

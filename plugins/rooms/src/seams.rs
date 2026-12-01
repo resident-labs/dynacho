@@ -1,9 +1,10 @@
 use dyna_room::api::RoomTree;
 use dyna_room::types::SessionState;
 use dyna_session_contracts::{
-    DeliverReq, DeliverRes, GetNodeReq, InterruptPendingReq, InterruptPendingRes, ListNodesReq,
-    ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING, METHOD_LINK_DELIVER,
-    METHOD_LINK_INTERRUPT, METHOD_LIST_NODES, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+    AttachmentRef, DeliverReq, DeliverRes, GetNodeReq, InterruptPendingReq, InterruptPendingRes,
+    ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
+    METHOD_LINK_DELIVER, METHOD_LINK_INTERRUPT, METHOD_LIST_NODES, SESSION_INBOX, SESSION_TREE,
+    SessionTreeNode,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -26,6 +27,8 @@ struct LinkDeliverPayload {
     immediate: bool,
     #[serde(default)]
     dedupe_key: Option<String>,
+    #[serde(default)]
+    attachments: Vec<AttachmentRef>,
 }
 
 fn default_true() -> bool {
@@ -80,10 +83,10 @@ async fn deliver<H: Host + ?Sized>(
     req: DeliverReq,
 ) -> Result<DeliverRes, HostError> {
     let session_id = req.session_id.trim();
-    if session_id.is_empty() || req.text.trim().is_empty() {
+    if session_id.is_empty() || (req.text.trim().is_empty() && req.attachments.is_empty()) {
         return Err(HostError::new(
             "invalid_input",
-            "session_id and text are required",
+            "session_id and text or attachments are required",
         ));
     }
     let Some(room_id) = store::get_session_room(host, session_id).await? else {
@@ -118,6 +121,7 @@ async fn deliver<H: Host + ?Sized>(
             notice_kind: None,
             client_id: None,
             immediate: req.immediate,
+            attachments: req.attachments,
         },
     )
     .await;
@@ -154,6 +158,7 @@ async fn link_deliver<H: Host + ?Sized>(
             wake: payload.wake,
             immediate: payload.immediate,
             dedupe_key: payload.dedupe_key,
+            attachments: payload.attachments,
         },
     )
     .await

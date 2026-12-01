@@ -64,11 +64,8 @@ async fn deliver<H: Host + ?Sized>(
             sent_at: runs_in_box.then_some((payload.turn_id, payload.step)),
         };
         let steers = claim_pending_steers(host, &mut rt.value, &claim).await?;
-        append.extend(steers.into_iter().map(|item| PreModelMessage {
-            content: item.prompt,
-            images: item.images,
-            visible: true,
-        }));
+        let prepared = prepare_steer_messages(host, &payload.session_id, steers).await;
+        append.extend(prepared);
     }
     if !append.is_empty() {
         rt.value.last_pre_model = Some(PreModelDelivery {
@@ -141,4 +138,39 @@ async fn diff_live_context<H: Host + ?Sized>(
         images: Vec::new(),
         visible: false,
     }))
+}
+
+async fn prepare_steer_messages<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    steers: Vec<crate::models::SteerItem>,
+) -> Vec<PreModelMessage> {
+    let has_att = steers.iter().any(|item| !item.attachments.is_empty());
+    let supports_vision = if has_att {
+        crate::profile::turn_model(host, session_id)
+            .await
+            .is_ok_and(|m| m.supports_vision)
+    } else {
+        false
+    };
+    let mut out = Vec::with_capacity(steers.len());
+    for mut item in steers {
+        if !item.attachments.is_empty() {
+            let (suffix, images) = crate::attachments::prepare_turn(
+                host,
+                session_id,
+                &item.attachments,
+                supports_vision,
+            )
+            .await;
+            item.prompt = crate::attachments::append_prompt_suffix(item.prompt, &suffix);
+            item.images.extend(images);
+        }
+        out.push(PreModelMessage {
+            content: item.prompt,
+            images: item.images,
+            visible: true,
+        });
+    }
+    out
 }

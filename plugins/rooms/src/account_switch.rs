@@ -109,6 +109,7 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
         SteerItem {
             prompt: handoff_prompt(&path),
             images: Vec::new(),
+            attachments: Vec::new(),
         },
     );
     let paused_self = rt.value.paused;

@@ -6,6 +6,7 @@ license.workspace = true
 description = "Shared zero-logic JSON contracts for service.session_inbox and service.session_tree."
 
 [dependencies]
+nacho-contracts = { workspace = true }
 serde = { workspace = true }
 
 [lints]
