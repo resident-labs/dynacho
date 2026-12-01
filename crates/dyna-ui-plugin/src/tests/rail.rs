@@ -340,7 +340,7 @@ fn every_rail_button_is_one_icon_button_box() {
     let mut all = Vec::new();
     buttons(rail_children(&surface), &mut all);
     assert_eq!(all.len(), 5);
-    all.iter().for_each(assert_icon_only);
+    all.iter().copied().for_each(assert_icon_only);
     for room_id in ["r1", "r2"] {
         let (style, _) = tile_parts(&surface, room_id);
         assert_eq!((style.width, style.height), (Some(28), Some(28)));
