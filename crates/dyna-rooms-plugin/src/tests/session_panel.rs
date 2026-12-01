@@ -474,3 +474,74 @@ async fn modal_rows_keep_the_sidebar_height_and_a_long_list_scrolls_under_its_ca
     assert_eq!(scroll["children"].as_array().unwrap().len(), 12);
     assert!(find_text(overlay(&rendered).unwrap(), "12").is_some());
 }
+
+fn keybinding_calls(host: &FakeHost) -> Vec<Value> {
+    host.shell_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(method, _)| method == "register_keybindings")
+        .map(|(_, input)| input.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_open_modal_redraws_its_rows_and_count_from_each_render() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    open_panel(&host);
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
+    open_modal(&state, &host).await;
+    let rendered = page(&state, &host).await;
+    let scroll = find(&rendered, "id", "dyna.rooms.hold-modal-scroll").unwrap();
+    assert_eq!(scroll["children"].as_array().unwrap().len(), 2);
+
+    let added = start_child(&state, &host, &tree.room_id, "w4", &tree.lead)
+        .await
+        .session
+        .id;
+    let rendered = page(&state, &host).await;
+    assert_eq!(holds_count(&rendered), "3");
+    let modal = overlay(&rendered).unwrap();
+    let scroll = find(modal, "id", "dyna.rooms.hold-modal-scroll").unwrap();
+    assert_eq!(scroll["children"].as_array().unwrap().len(), 3);
+    assert!(find(modal, "id", &format!("dyna.rooms.select_session.{added}")).is_some());
+    assert!(find_text(modal, "3").is_some());
+}
+
+#[tokio::test]
+async fn escape_is_bound_only_while_the_modal_is_open() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
+    assert!(keybinding_calls(&host).is_empty());
+    open_modal(&state, &host).await;
+    let calls = keybinding_calls(&host);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0]["plugin_id"], "dyna.rooms");
+    let binding = &calls[0]["bindings"][0];
+    assert_eq!(binding["chord"], "escape");
+    assert_eq!(binding["scope"], "global");
+    assert_eq!(binding["priority"], json!(1));
+    assert_eq!(binding["service"], "service.dyna_rooms");
+    assert_eq!(binding["action_id"], "rooms.close_hold_modal");
+    page(&state, &host).await;
+    assert_eq!(keybinding_calls(&host).len(), 1);
+
+    let res = act(&state, &host, "rooms.close_hold_modal", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    let calls = keybinding_calls(&host);
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[1]["bindings"], json!([]));
+
+    open_modal(&state, &host).await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.workers[0].as_str()));
+    page(&state, &host).await;
+    let calls = keybinding_calls(&host);
+    assert_eq!(calls.len(), 4);
+    assert_eq!(calls[3]["bindings"], json!([]));
+    page(&state, &host).await;
+    assert_eq!(keybinding_calls(&host).len(), 4);
+}

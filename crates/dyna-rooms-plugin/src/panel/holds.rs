@@ -1,13 +1,15 @@
 use dyna_room::types::SessionState;
+use nacho_contracts::services;
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiActionTarget, UiNode, UiTone,
+    Align, Axis, ButtonVariant, Justify, KeybindingScope, NodeStyle, RegisterKeybindingsReq,
+    TextSize, UiActionTarget, UiKeybinding, UiNode, UiTone,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::nodes;
 use crate::chat::nodes::Action;
-use crate::host::{Host, HostError, decode};
+use crate::host::{Host, HostError, call_void, decode};
 use crate::manifest::{ID, SERVICE};
 use crate::ops::SessionSummary;
 use crate::sidebar::render::session_cards;
@@ -112,14 +114,38 @@ pub(crate) async fn open<H: Host + ?Sized>(host: &H, payload: Value) -> Result<V
     };
     let modal = HoldModal { kind, session_id };
     store::put_kv(host, NS_META, MODAL_KEY, &modal).await?;
+    bind_escape(host, true).await;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
 }
 
 pub(crate) async fn close<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     store::del_kv(host, NS_META, MODAL_KEY).await?;
+    bind_escape(host, false).await;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
+}
+
+async fn bind_escape<H: Host + ?Sized>(host: &H, open: bool) {
+    let bindings = if open {
+        vec![UiKeybinding {
+            id: "dyna.rooms.hold-modal.escape".to_owned(),
+            plugin_id: ID.to_owned(),
+            chord: "escape".to_owned(),
+            scope: KeybindingScope::Global,
+            service: SERVICE.to_owned(),
+            action_id: "rooms.close_hold_modal".to_owned(),
+            payload: Value::Null,
+            priority: 1,
+        }]
+    } else {
+        Vec::new()
+    };
+    let req = RegisterKeybindingsReq {
+        plugin_id: ID.to_owned(),
+        bindings,
+    };
+    let _ = call_void(host, services::UI, "register_keybindings", &req).await;
 }
 
 pub(crate) async fn modal<H: Host + ?Sized>(
@@ -134,6 +160,7 @@ pub(crate) async fn modal<H: Host + ?Sized>(
         .flatten()?;
     if stored.session_id != session_id {
         let _ = store::del_kv(host, NS_META, MODAL_KEY).await;
+        bind_escape(host, false).await;
         return None;
     }
     let all: Vec<&SessionSummary> = sessions.iter().collect();

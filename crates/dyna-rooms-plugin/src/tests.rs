@@ -78,7 +78,7 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
-            ("service.ui.shell", _) => self.shell_call(method, input),
+            ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (services::PROVIDERS, "resolve_model") => Ok(json!({
                 "config": {"provider": "mock", "model": "default"},
                 "provider_label": "mock",
