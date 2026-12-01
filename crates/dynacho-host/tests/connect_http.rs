@@ -791,3 +791,55 @@ fn connect_port_and_no_tunnel_config_resolve_explicitly() {
     );
     assert!(resolved.plugins.connect.data_dir.is_some());
 }
+
+#[tokio::test]
+async fn session_exchange_names_device_from_user_agent() {
+    let relay = FakeRelay::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = boot_linked_host(&relay, &tmp).await;
+    let connect_router = build_connect_router(&host);
+    let browser = TestBrowserKey::from_seed([14u8; 32]);
+    let code = run_mint(&connect_router, &relay, &browser).await;
+    let proof = browser.proof(
+        "POST",
+        &format!("{TEST_ORIGIN}/api/connect/session"),
+        "jti_ua_exchange_1234",
+        None,
+    );
+    let ua = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1";
+    let (status, _, body) = send(
+        &connect_router,
+        Request::builder()
+            .method("POST")
+            .uri("/api/connect/session")
+            .header(header::HOST, TEST_HOST)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::USER_AGENT, ua)
+            .body(Body::from(
+                json!({ "code": code, "proof": proof }).to_string(),
+            ))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "exchange failed: {body}");
+
+    let devices: Value = host
+        .kernel
+        .call_service("service.connect", "list_devices", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(devices["trusted"][0]["label"], "Safari on iPhone");
+
+    let sessions: Value = host
+        .kernel
+        .call_service("service.connect", "list_sessions", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(sessions["sessions"][0]["device"], "Safari on iPhone");
+
+    host.shutdown().await;
+}

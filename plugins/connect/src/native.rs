@@ -7,6 +7,7 @@ use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
 
+use crate::discovery::{DiscoveryDeps, RouteDiscovery, RouteDiscoveryConfig};
 use crate::files::ConnectFiles;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
@@ -16,7 +17,7 @@ use crate::models::{
     ApproveDeviceReq, AuthCredentials, AuthOutcome, ConnectConfig, ConnectError, ConnectSession,
     ExchangeOutcome, ExchangeReq, HandoffReq, HandoffRes, HelloRes, MintRes, RenewRes,
     ReportedEndpoint, RevokeDeviceReq, RevokeRes, RevokeSessionReq, RoutesRes, SetSettingsReq,
-    StartLinkReq, StatusRes,
+    StatusRes,
 };
 use crate::operations::LinkOperations;
 use crate::sessions::SessionManager;
@@ -24,12 +25,18 @@ use crate::settings::{self, Parts, Ui};
 use crate::store;
 use crate::tunnel::{CloudflaredRunner, TunnelContext, TunnelRunner, TunnelSupervisor};
 
-type MountedParts = (Arc<dyn Host>, Arc<LinkOperations>, Arc<SessionManager>);
+struct DispatchHandles {
+    host: Arc<dyn Host>,
+    ops: Arc<LinkOperations>,
+    sessions: Arc<SessionManager>,
+    discovery: Arc<RouteDiscovery>,
+}
 
 struct MountedState {
     host: Arc<dyn Host>,
     ops: Arc<LinkOperations>,
     sessions: Arc<SessionManager>,
+    discovery: Arc<RouteDiscovery>,
     tunnel: Arc<TunnelSupervisor>,
     routes: Arc<Mutex<Vec<ReportedEndpoint>>>,
     relay: Option<String>,
@@ -38,6 +45,7 @@ struct MountedState {
 pub struct DynaConnectNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     runner: Arc<dyn TunnelRunner>,
+    discovery_deps: DiscoveryDeps,
     ui: Ui,
 }
 
@@ -50,8 +58,14 @@ impl DynaConnectNativePlugin {
         Self {
             mounted: Mutex::new(None),
             runner,
+            discovery_deps: DiscoveryDeps::default(),
             ui: Ui::default(),
         }
+    }
+
+    pub fn with_discovery_deps(mut self, deps: DiscoveryDeps) -> Self {
+        self.discovery_deps = deps;
+        self
     }
 
     pub fn set_discovered_routes(&self, routes: Vec<ReportedEndpoint>) {
@@ -140,10 +154,17 @@ impl DynaConnectNativePlugin {
     }
 
     pub async fn status(&self) -> Result<StatusRes, ConnectError> {
-        let (host, ops, _) = self
+        let handles = self
             .all_handles()
             .map_err(|err| ConnectError::InvalidState(err.to_string()))?;
-        ops.status(host.as_ref()).await
+        handles.ops.status(handles.host.as_ref()).await
+    }
+
+    pub async fn refresh_routes(&self) -> Result<Vec<ReportedEndpoint>, ConnectError> {
+        let handles = self
+            .all_handles()
+            .map_err(|err| ConnectError::InvalidState(err.to_string()))?;
+        handles.discovery.refresh(handles.host.as_ref()).await
     }
 
     pub async fn is_linked(&self) -> bool {
@@ -191,17 +212,16 @@ impl DynaConnectNativePlugin {
             .ok_or_else(|| ConnectError::InvalidState("dyna.connect is not mounted".to_owned()))
     }
 
-    fn all_handles(&self) -> Result<MountedParts, KernelError> {
+    fn all_handles(&self) -> Result<DispatchHandles, KernelError> {
         self.mounted
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .as_ref()
-            .map(|m| {
-                (
-                    Arc::clone(&m.host),
-                    Arc::clone(&m.ops),
-                    Arc::clone(&m.sessions),
-                )
+            .map(|m| DispatchHandles {
+                host: Arc::clone(&m.host),
+                ops: Arc::clone(&m.ops),
+                sessions: Arc::clone(&m.sessions),
+                discovery: Arc::clone(&m.discovery),
             })
             .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.connect plugin is not mounted"))
     }
@@ -247,7 +267,7 @@ struct RenderReq {
     slot: String,
 }
 
-const MUTATING: [&str; 7] = [
+const MUTATING: [&str; 8] = [
     "start_link",
     "cancel_link",
     "unlink",
@@ -255,6 +275,7 @@ const MUTATING: [&str; 7] = [
     "approve_device",
     "revoke_device",
     "set_settings",
+    "refresh_routes",
 ];
 
 impl Default for DynaConnectNativePlugin {
@@ -317,44 +338,20 @@ impl PluginInstance for DynaConnectNativePlugin {
             } else {
                 config.parse_json().unwrap_or_default()
             };
-            let data_dir = resolve_data_dir(&cfg);
-            let files = Arc::new(ConnectFiles::open(&data_dir).map_err(connect_to_kernel)?);
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx: ctx.clone() });
-            let routes = Arc::new(Mutex::new(cfg.routes.clone()));
-            let tunnel = Arc::new(TunnelSupervisor::start(TunnelContext {
-                files: Arc::clone(&files),
-                host: Arc::clone(&host),
-                runner: Arc::clone(&self.runner),
-                app_port: cfg.app_port,
-                enabled: !cfg.no_tunnel,
-                routes: Arc::clone(&routes),
-                backoff_base_ms: 1_000,
-            }));
-            let ops = Arc::new(LinkOperations::new(
-                Arc::clone(&files),
-                cfg.app_port,
-                cfg.poll_interval_ms,
-                Arc::clone(&tunnel),
-                Arc::clone(&routes),
-            ));
-            let sessions = Arc::new(SessionManager::new(
-                Arc::clone(&files),
-                cfg.static_token.clone(),
-                Arc::clone(&routes),
-            ));
-            let _ = ops.resume(Arc::clone(&host)).await;
+            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
+            let state = build_mounted_state(
+                Arc::clone(&host),
+                cfg,
+                Arc::clone(&self.runner),
+                self.discovery_deps.clone(),
+            )?;
+            let _ = state.ops.resume(Arc::clone(&host)).await;
+            maybe_refresh_on_startup(host.as_ref(), &state.discovery).await;
             schedule_sweep(host.as_ref()).await;
             settings::register(host.as_ref()).await;
-            *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedState {
-                host,
-                ops,
-                sessions,
-                tunnel,
-                routes,
-                relay: cfg.relay.filter(|relay| !relay.trim().is_empty()),
-            });
+            *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(state);
             Ok(())
         })
     }
@@ -390,12 +387,13 @@ impl PluginInstance for DynaConnectNativePlugin {
             if matches!(method, "render_ui" | "ui_action") {
                 return self.invoke_ui(&self.ui_parts()?, method, value).await;
             }
-            let (host, ops, sessions) = self.all_handles()?;
-            let out = dispatch_service(Arc::clone(&host), ops, sessions, method, value)
+            let handles = self.all_handles()?;
+            let notify_host = Arc::clone(&handles.host);
+            let out = dispatch_service(handles, method, value)
                 .await
                 .map_err(connect_to_kernel)?;
             if MUTATING.contains(&method) {
-                settings::notify(host.as_ref()).await;
+                settings::notify(notify_host.as_ref()).await;
             }
             Payload::json(&out)
         })
@@ -410,28 +408,97 @@ impl PluginInstance for DynaConnectNativePlugin {
             if topic != TOPIC_SWEEP {
                 return Ok(());
             }
-            let Ok((host, _, _)) = self.all_handles() else {
+            let Ok(handles) = self.all_handles() else {
                 return Ok(());
             };
-            let _ = store::prune_expired(host.as_ref(), host.now_secs()).await;
-            schedule_sweep(host.as_ref()).await;
+            let _ = store::prune_expired(handles.host.as_ref(), handles.host.now_secs()).await;
+            schedule_sweep(handles.host.as_ref()).await;
             Ok(())
         })
     }
 }
 
-async fn dispatch_service(
+fn build_mounted_state(
     host: Arc<dyn Host>,
-    ops: Arc<LinkOperations>,
-    sessions: Arc<SessionManager>,
+    cfg: ConnectConfig,
+    runner: Arc<dyn TunnelRunner>,
+    discovery_deps: DiscoveryDeps,
+) -> Result<MountedState, KernelError> {
+    let data_dir = resolve_data_dir(&cfg);
+    let files = Arc::new(ConnectFiles::open(&data_dir).map_err(connect_to_kernel)?);
+    let routes = Arc::new(Mutex::new(cfg.routes.clone()));
+    let tunnel = Arc::new(TunnelSupervisor::start(TunnelContext {
+        files: Arc::clone(&files),
+        host: Arc::clone(&host),
+        runner,
+        app_port: cfg.app_port,
+        enabled: !cfg.no_tunnel,
+        routes: Arc::clone(&routes),
+        backoff_base_ms: 1_000,
+    }));
+    let discovery = Arc::new(RouteDiscovery::new(RouteDiscoveryConfig {
+        files: Arc::clone(&files),
+        configured_routes: cfg.routes,
+        bind_host: cfg.bind_host,
+        app_port: cfg.app_port,
+        deps: discovery_deps,
+        routes: Arc::clone(&routes),
+        tunnel: Arc::clone(&tunnel),
+    }));
+    let ops = Arc::new(
+        LinkOperations::new(
+            Arc::clone(&files),
+            cfg.app_port,
+            cfg.poll_interval_ms,
+            Arc::clone(&tunnel),
+            Arc::clone(&routes),
+        )
+        .with_discovery(Arc::clone(&discovery)),
+    );
+    let sessions = Arc::new(SessionManager::new(
+        files,
+        cfg.static_token,
+        Arc::clone(&routes),
+    ));
+    Ok(MountedState {
+        host,
+        ops,
+        sessions,
+        discovery,
+        tunnel,
+        routes,
+        relay: cfg.relay.filter(|relay| !relay.trim().is_empty()),
+    })
+}
+
+async fn maybe_refresh_on_startup(host: &dyn Host, discovery: &RouteDiscovery) {
+    let linked = store::get_link(host)
+        .await
+        .ok()
+        .flatten()
+        .is_some_and(|l| l.linked);
+    let ts_enabled = store::get_settings(host)
+        .await
+        .ok()
+        .is_some_and(|s| s.tailscale_serve_enabled);
+    if linked || ts_enabled {
+        let _ = discovery.refresh(host).await;
+    }
+}
+
+async fn dispatch_service(
+    handles: DispatchHandles,
     method: &str,
     input: Value,
 ) -> Result<Value, ConnectError> {
+    let DispatchHandles {
+        host,
+        ops,
+        sessions,
+        discovery,
+    } = handles;
     match method {
-        "start_link" => {
-            let req: StartLinkReq = parse_or_default(input)?;
-            to_value(&ops.start_link(host, req).await?)
-        }
+        "start_link" => to_value(&ops.start_link(host, parse_or_default(input)?).await?),
         "cancel_link" => {
             ops.cancel_link(host.as_ref()).await?;
             Ok(json!({ "ok": true }))
@@ -459,16 +526,10 @@ async fn dispatch_service(
             sessions.revoke_device(host.as_ref(), req).await?;
             Ok(json!({ "ok": true }))
         }
-        "set_settings" => {
-            let req: SetSettingsReq = parse_or_default(input)?;
-            to_value(&sessions.set_settings(host.as_ref(), req).await?)
-        }
-        "get_routes" => {
-            let origin = input
-                .get("origin")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            to_value(&sessions.get_routes(host.as_ref(), origin, None).await?)
+        "set_settings" => dispatch_set_settings(host.as_ref(), &sessions, &discovery, input).await,
+        "get_routes" => dispatch_routes(host.as_ref(), &sessions, None, &input).await,
+        "refresh_routes" => {
+            dispatch_routes(host.as_ref(), &sessions, Some(&discovery), &input).await
         }
         _ => Err(ConnectError::http(
             404,
@@ -476,6 +537,37 @@ async fn dispatch_service(
             format!("unknown method '{method}'"),
         )),
     }
+}
+
+async fn dispatch_set_settings(
+    host: &dyn Host,
+    sessions: &SessionManager,
+    discovery: &RouteDiscovery,
+    input: Value,
+) -> Result<Value, ConnectError> {
+    let req: SetSettingsReq = parse_or_default(input)?;
+    let prev = store::get_settings(host).await?;
+    let updated = sessions.set_settings(host, req).await?;
+    discovery
+        .handle_settings_change(host, &prev, &updated)
+        .await?;
+    to_value(&updated)
+}
+
+async fn dispatch_routes(
+    host: &dyn Host,
+    sessions: &SessionManager,
+    discovery: Option<&RouteDiscovery>,
+    input: &Value,
+) -> Result<Value, ConnectError> {
+    if let Some(disc) = discovery {
+        let _ = disc.refresh(host).await?;
+    }
+    let origin = input
+        .get("origin")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    to_value(&sessions.get_routes(host, origin, None).await?)
 }
 
 async fn schedule_sweep(host: &dyn Host) {

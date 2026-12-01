@@ -35,6 +35,7 @@ pub const TEST_MACHINE_ID: &str = "mach_1";
 
 pub struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
+    emitted: Mutex<Vec<(String, Value)>>,
     now: Arc<AtomicI64>,
 }
 
@@ -42,8 +43,13 @@ impl FakeHost {
     pub fn new(initial_now: i64) -> Self {
         Self {
             kv: Mutex::new(BTreeMap::new()),
+            emitted: Mutex::new(Vec::new()),
             now: Arc::new(AtomicI64::new(initial_now)),
         }
+    }
+
+    pub fn emitted_events(&self) -> Vec<(String, Value)> {
+        self.emitted.lock().unwrap().clone()
     }
 
     pub fn advance(&self, secs: i64) {
@@ -115,7 +121,8 @@ impl Host for FakeHost {
         Box::pin(async move { res })
     }
 
-    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<Value, HostError>> {
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<Value, HostError>> {
+        self.emitted.lock().unwrap().push((topic.to_owned(), data));
         Box::pin(async move { Ok(json!({ "ok": true })) })
     }
 

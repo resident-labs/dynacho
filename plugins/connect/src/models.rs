@@ -67,6 +67,7 @@ impl ConnectError {
 #[serde(default)]
 pub struct ConnectConfig {
     pub data_dir: Option<String>,
+    pub bind_host: Option<String>,
     pub app_port: u16,
     pub no_tunnel: bool,
     pub relay: Option<String>,
@@ -284,6 +285,7 @@ pub struct ExchangeReq {
     pub code: Option<String>,
     pub handoff: Option<String>,
     pub proof: String,
+    pub device_label: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

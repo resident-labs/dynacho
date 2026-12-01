@@ -160,9 +160,10 @@ impl SessionManager {
         }
         let code = req
             .code
+            .clone()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ConnectError::http(400, "bad_request", "missing code"))?;
-        self.exchange_code(host, origin, &code, &req.proof).await
+        self.exchange_code(host, origin, &code, &req).await
     }
 
     pub async fn handoff(
@@ -300,7 +301,7 @@ impl SessionManager {
         host: &dyn Host,
         origin: &str,
         code: &str,
-        proof: &str,
+        req: &ExchangeReq,
     ) -> Result<ExchangeOutcome, ConnectError> {
         let now = host.now_secs();
         let hash = sha256_b64url(code.as_bytes());
@@ -312,7 +313,7 @@ impl SessionManager {
         let verified = self
             .verify_proof_and_nonce(
                 host,
-                proof,
+                &req.proof,
                 DpopExpect {
                     htm: "POST",
                     htu: &htu,
@@ -329,11 +330,21 @@ impl SessionManager {
             let pending = record_pending_approval(host, &entry, hash).await?;
             return Ok(ExchangeOutcome::ApprovalPending(pending));
         }
+        let device_label = normalize_device_label(req.device_label.as_deref());
         self.take_mint_code(&hash);
         store::delete_pending_approval(host, &entry.jkt).await?;
-        self.record_trusted_device(host, &entry.jkt, now).await?;
+        self.record_trusted_device(host, &entry.jkt, &device_label, now)
+            .await?;
         let issued = self
-            .create_new_session(host, origin, &entry, &settings)
+            .create_new_session(
+                host,
+                NewSessionCtx {
+                    origin,
+                    entry: &entry,
+                    settings: &settings,
+                    device_label: &device_label,
+                },
+            )
             .await?;
         Ok(ExchangeOutcome::Issued(issued))
     }
@@ -392,26 +403,23 @@ impl SessionManager {
     async fn create_new_session(
         &self,
         host: &dyn Host,
-        origin: &str,
-        entry: &MintCode,
-        settings: &ConnectSettings,
+        ctx: NewSessionCtx<'_>,
     ) -> Result<ExchangeRes, ConnectError> {
         let now = host.now_secs();
         let token = random_b64url(32)?;
         let id = format!("cs_{}", random_b64url(24)?);
-        let device = format!("cd_{}", random_b64url(24)?);
         let end = now.saturating_add(SESSION_ABSOLUTE_SECS);
-        let access_secs = i64::try_from(settings.access_secs).unwrap_or(900);
+        let access_secs = i64::try_from(ctx.settings.access_secs).unwrap_or(900);
         let access_until = now.saturating_add(access_secs).min(end);
         let session = ConnectSession {
             id,
-            device,
-            relay_device: entry.relay_device.clone(),
-            origin: origin.to_owned(),
-            jkt: entry.jkt.clone(),
-            user: entry.user.clone(),
-            epoch: entry.epoch,
-            generation: entry.generation,
+            device: ctx.device_label.to_owned(),
+            relay_device: ctx.entry.relay_device.clone(),
+            origin: ctx.origin.to_owned(),
+            jkt: ctx.entry.jkt.clone(),
+            user: ctx.entry.user.clone(),
+            epoch: ctx.entry.epoch,
+            generation: ctx.entry.generation,
             token_hash: sha256_b64url(token.as_bytes()),
             prev_token_hash: None,
             prev_valid_until: None,
@@ -421,25 +429,29 @@ impl SessionManager {
             end,
         };
         store::put_session(host, &session).await?;
-        Ok(build_exchange_res(origin, &session, token, now))
+        Ok(build_exchange_res(ctx.origin, &session, token, now))
     }
 
     async fn record_trusted_device(
         &self,
         host: &dyn Host,
         jkt: &str,
+        label: &str,
         now: i64,
     ) -> Result<(), ConnectError> {
         let existing = store::get_device(host, jkt).await?;
         let device = match existing {
             Some(mut dev) => {
                 dev.last_seen = now;
+                if dev.label.trim().is_empty() {
+                    dev.label = label.to_owned();
+                }
                 dev
             }
             None => TrustedDevice {
                 jkt: jkt.to_owned(),
                 verification_code: device_verification_code(jkt),
-                label: String::new(),
+                label: label.to_owned(),
                 trusted_at: now,
                 last_seen: now,
             },
@@ -632,6 +644,20 @@ struct MintCodeOpts {
     now: i64,
     expires_at: i64,
     reuse_existing: bool,
+}
+
+struct NewSessionCtx<'a> {
+    origin: &'a str,
+    entry: &'a MintCode,
+    settings: &'a ConnectSettings,
+    device_label: &'a str,
+}
+
+fn normalize_device_label(label: Option<&str>) -> String {
+    label
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map_or_else(|| "Browser".to_owned(), ToOwned::to_owned)
 }
 
 async fn record_pending_approval(

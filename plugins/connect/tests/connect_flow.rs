@@ -145,6 +145,7 @@ impl TestHarness {
                     code: Some(code),
                     handoff: None,
                     proof,
+                    device_label: None,
                 },
             )
             .await
@@ -421,6 +422,7 @@ async fn handoff_code_flow() {
                 code: None,
                 handoff: Some(handoff.code),
                 proof: target_proof,
+                device_label: None,
             },
         )
         .await
