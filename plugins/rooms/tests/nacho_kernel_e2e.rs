@@ -1821,13 +1821,13 @@ async fn e2e_subscriptions_service_feed_where_filter_dedup_and_link_subscription
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "").await.unwrap();
 
-    let added = call_link_json(
+    let added: SubAddRes = owner_subs_call(
         &kernel,
-        (&room_id, &root_id),
-        (SERVICE_SUBS, "link_subscription"),
+        "add",
         json!({
-            "action": "add",
             "scope": "room",
+            "room_id": &room_id,
+            "actor_session": &root_id,
             "on": ["service.message"],
             "where": ["service=alerts", "text~down"],
             "wake": &worker_id
@@ -1835,7 +1835,7 @@ async fn e2e_subscriptions_service_feed_where_filter_dedup_and_link_subscription
     )
     .await
     .unwrap();
-    assert_eq!(added["subscription"]["room_id"], room_id);
+    assert_eq!(added.subscription.room_id, room_id);
 
     let miss: IngestFeedRes = owner_subs_call(
         &kernel,
@@ -1887,14 +1887,14 @@ async fn e2e_subscriptions_session_close_cleanup() {
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "").await.unwrap();
 
-    let _ = call_link_json(
+    let _: SubAddRes = owner_subs_call(
         &kernel,
-        (&room_id, &worker_id),
-        (SERVICE_SUBS, "link_subscription"),
+        "add",
         json!({
-            "action": "add",
             "scope": "session",
+            "room_id": &room_id,
             "session_id": &worker_id,
+            "actor_session": &worker_id,
             "every": "5m",
             "wake": &worker_id
         }),

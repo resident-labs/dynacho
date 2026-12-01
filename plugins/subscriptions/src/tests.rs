@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use dyna_session_contracts::{
+    DeliverReq, DeliverRes, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
@@ -13,8 +17,7 @@ use crate::api::{self, CallMeta};
 use crate::domain::parse_duration_ms;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{
-    MAX_TIMER_DELAY_MS, PAUSED_BACKOFF_MS, ROOMS_SERVICE, SERVICE, TIMER_ID, TOPIC_FIRED,
-    TOPIC_SESSION_CLOSED,
+    MAX_TIMER_DELAY_MS, SERVICE, TIMER_ID, TOPIC_FIRED, TOPIC_SESSION_CLOSED,
 };
 use crate::models::{
     AddRes, DeliverEventRes, EventFields, FireRes, IngestFeedRes, ListRes, RemoveRes,
@@ -26,9 +29,9 @@ use crate::where_filter::{matches_where, parse_clause, parse_clauses};
 struct MockHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     now: AtomicI64,
-    sessions: Mutex<BTreeMap<String, Vec<Value>>>,
-    paused_rooms: Mutex<BTreeMap<String, bool>>,
+    nodes: Mutex<Vec<SessionTreeNode>>,
     notices: Mutex<Vec<(String, Option<String>, String)>>,
+    deliveries: Mutex<Vec<DeliverReq>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     cancelled_timers: Mutex<Vec<String>>,
     events: Mutex<Vec<(String, Value)>>,
@@ -49,18 +52,8 @@ impl MockHost {
         self.now.store(ms, Ordering::SeqCst);
     }
 
-    fn set_room_sessions(&self, room_id: &str, entries: Vec<Value>) {
-        self.sessions
-            .lock()
-            .unwrap()
-            .insert(room_id.to_owned(), entries);
-    }
-
-    fn set_paused(&self, room_id: &str, paused: bool) {
-        self.paused_rooms
-            .lock()
-            .unwrap()
-            .insert(room_id.to_owned(), paused);
+    fn set_nodes(&self, entries: Vec<SessionTreeNode>) {
+        *self.nodes.lock().unwrap() = entries;
     }
 
     fn notices(&self) -> Vec<(String, Option<String>, String)> {
@@ -110,28 +103,17 @@ impl MockHost {
 }
 
 impl MockHost {
-    fn list_sessions(&self, input: &Value) -> Value {
-        let room_id = input["room_id"].as_str().unwrap_or("");
-        let sessions = self
-            .sessions
+    fn list_nodes(&self, input: Value) -> Result<Value, HostError> {
+        let req: ListNodesReq = decode(input)?;
+        let nodes = self
+            .nodes
             .lock()
             .unwrap()
-            .get(room_id)
+            .iter()
+            .filter(|n| req.scope_id.as_deref().is_none_or(|s| n.scope_id == s))
             .cloned()
-            .unwrap_or_default();
-        json!({ "room_id": room_id, "sessions": sessions })
-    }
-
-    fn get_room(&self, input: &Value) -> Value {
-        let room_id = input["room_id"].as_str().unwrap_or("");
-        let paused = self
-            .paused_rooms
-            .lock()
-            .unwrap()
-            .get(room_id)
-            .copied()
-            .unwrap_or(false);
-        json!({ "id": room_id, "paused": paused })
+            .collect();
+        encode(&ListNodesRes { nodes })
     }
 }
 
@@ -147,15 +129,19 @@ impl Host for MockHost {
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            (ROOMS_SERVICE, "list_sessions") => Ok(self.list_sessions(&input)),
-            (ROOMS_SERVICE, "get_room") => Ok(self.get_room(&input)),
-            (ROOMS_SERVICE, "post_notice") => {
-                let room_id = input["room_id"].as_str().unwrap_or("").to_owned();
-                let target = input["target_session_id"].as_str().map(str::to_owned);
-                let text = input["text"].as_str().unwrap_or("").to_owned();
-                self.notices.lock().unwrap().push((room_id, target, text));
-                Ok(json!({ "ok": true }))
-            }
+            (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(input),
+            (SESSION_INBOX, METHOD_DELIVER) => decode::<DeliverReq>(input).and_then(|req| {
+                self.notices
+                    .lock()
+                    .unwrap()
+                    .push((String::new(), Some(req.session_id.clone()), req.text.clone()));
+                let woke = req.wake;
+                self.deliveries.lock().unwrap().push(req);
+                encode(&DeliverRes {
+                    delivered: true,
+                    woke,
+                })
+            }),
             (services::TIMER, "schedule") => decode::<ScheduleTimerReq>(input).map(|req| {
                 let timer_id = req.timer_id.clone().unwrap_or_default();
                 let delay_ms = req.delay_ms;
@@ -206,25 +192,23 @@ impl Host for MockHost {
     }
 }
 
-fn sess_entry(id: &str, parent: Option<&str>, state: &str) -> Value {
-    json!({
-        "session": { "id": id, "parent": parent, "state": state },
-        "depth": 1,
-        "busy": false
-    })
+fn tree_node(id: &str, parent: Option<&str>, ancestors: &[&str], children: &[&str]) -> SessionTreeNode {
+    SessionTreeNode {
+        session_id: id.to_owned(),
+        scope_id: "r1".to_owned(),
+        parent_id: parent.map(str::to_owned),
+        ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
+        children: children.iter().map(|s| (*s).to_owned()).collect(),
+    }
 }
 
 fn setup_room(host: &MockHost) {
-    host.set_room_sessions(
-        "r1",
-        vec![
-            sess_entry("root", None, "open"),
-            sess_entry("lead", Some("root"), "open"),
-            sess_entry("worker", Some("lead"), "open"),
-            sess_entry("peer", Some("root"), "open"),
-            sess_entry("closed_s", Some("lead"), "closed"),
-        ],
-    );
+    host.set_nodes(vec![
+        tree_node("root", None, &[], &["lead", "peer"]),
+        tree_node("lead", Some("root"), &["root"], &["worker"]),
+        tree_node("worker", Some("lead"), &["lead", "root"], &[]),
+        tree_node("peer", Some("root"), &["root"], &[]),
+    ]);
 }
 
 fn call(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
@@ -561,32 +545,6 @@ fn service_feed_ingestion_dedup_rate_limit_and_wake() {
 }
 
 #[test]
-fn paused_room_defers_scheduled_wake() {
-    let host = MockHost::new(10_000);
-    setup_room(&host);
-    host.set_paused("r1", true);
-    let _ = call(
-        &host,
-        "add",
-        json!({"scope": "room", "room_id": "r1", "every": "1m", "wake": "root"}),
-    )
-    .unwrap();
-
-    host.set_now(75_000);
-    let deferred: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
-    assert_eq!(deferred.fired, 0);
-    assert_eq!(deferred.deferred, 1);
-    assert_eq!(deferred.next_delay_ms, Some(u64::try_from(PAUSED_BACKOFF_MS).unwrap()));
-    assert!(host.notices().is_empty());
-
-    host.set_paused("r1", false);
-    host.set_now(90_000);
-    let resumed: TickRes = decode(call(&host, "tick", json!({})).unwrap()).unwrap();
-    assert_eq!(resumed.fired, 1);
-    assert!(host.notices()[0].2.contains("late by 20s"));
-}
-
-#[test]
 fn session_closed_removes_session_and_wake_subscriptions() {
     let host = MockHost::new(10_000);
     setup_room(&host);
@@ -624,34 +582,6 @@ fn session_closed_removes_session_and_wake_subscriptions() {
 }
 
 #[test]
-fn link_subscription_stamps_room_and_session() {
-    let host = MockHost::new(10_000);
-    setup_room(&host);
-
-    let added = call(
-        &host,
-        "link_subscription",
-        json!({
-            "session_id": "lead",
-            "room_id": "r1",
-            "payload": {
-                "action": "add",
-                "scope": "session",
-                "room_id": "spoofed_room",
-                "session_id": "lead",
-                "actor_session": "root",
-                "every": "5m",
-                "wake": "lead"
-            }
-        }),
-    )
-    .unwrap();
-    let parsed: AddRes = decode(added).unwrap();
-    assert_eq!(parsed.subscription.room_id, "r1");
-    assert_eq!(parsed.subscription.session_id, "lead");
-}
-
-#[test]
 fn deliver_service_validation_owner_stamping_and_event_dispatch() {
     let host = MockHost::new(10_000);
     setup_room(&host);
@@ -661,9 +591,6 @@ fn deliver_service_validation_owner_stamping_and_event_dispatch() {
 
     let neither = call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"]})).unwrap_err();
     assert_eq!(neither.code, "invalid_argument");
-
-    let link_deliver = call(&host, "link_subscription", json!({"room_id": "r1", "session_id": "root", "payload": {"action": "add", "scope": "room", "on": ["pr.opened"], "deliver_service": "service.dyna_workflows"}})).unwrap_err();
-    assert_eq!(link_deliver.code, "forbidden");
 
     let added: AddRes = decode(
         call(
@@ -785,4 +712,26 @@ fn reconcile_sweeps_orphans_and_raises_the_counter_and_listing_skips_bad_records
     )
     .unwrap();
     assert_eq!(second.subscription.id, "sub_2");
+}
+
+#[test]
+fn immediate_flag_set_only_for_hook_wakes() {
+    let host = MockHost::new(1_000);
+    setup_room(&host);
+    let hook: AddRes = decode(
+        call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["pr.opened"], "wake": "worker"}))
+            .unwrap(),
+    )
+    .unwrap();
+    let _ = call(&host, "add", json!({"scope": "room", "room_id": "r1", "on": ["service.message"], "wake": "worker"})).unwrap();
+    let _ = call(&host, "add", json!({"scope": "room", "room_id": "r1", "every": "1m", "wake": "worker"})).unwrap();
+
+    let _ = call(&host, "deliver_event", json!({"room_id": "r1", "event_type": "pr.opened", "summary": "PR #1"})).unwrap();
+    let _ = call(&host, "fire", json!({"id": hook.subscription.id, "event": "hook.manual"})).unwrap();
+    let _ = call(&host, "ingest_feed", json!({"room_id": "r1", "service": "alerts", "msg_id": "m1", "author": "mon", "text": "ping"})).unwrap();
+    host.set_now(62_000);
+    let _ = call(&host, "tick", json!({})).unwrap();
+
+    let flags: Vec<bool> = host.deliveries.lock().unwrap().iter().map(|d| d.immediate).collect();
+    assert_eq!(flags, vec![true, true, false, false]);
 }

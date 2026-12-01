@@ -29,6 +29,10 @@ Complete catalog of the 28 plugins under `plugins/<name>/`, read from each plugi
 | `plugins/session-inbox` | `dyna.session-inbox` | native | `service.session_inbox` | `deliver`, `interrupt_pending` | — |
 | `plugins/session-tree` | `dyna.session-tree` | wasm + native | `service.session_tree` | `get_node`, `list_nodes` | — |
 | `plugins/sharedfs` | `dyna.sharedfs` | native | `service.dyna_sharedfs` | `configure`, `assign`, `path_for`, `heartbeat_host`, `status` | — |
-| `plugins/subscriptions` | `dyna.subscriptions` | wasm + native | `service.dyna_subscriptions` | `add`, `update`, `remove`, `list`, `set_enabled`, `fire`, `state`, `tick`, `ingest_feed`, `deliver_event` | `dyna.subscriptions.tick`, `dyna.subscription.fired`, `dyna.session.closed`, `dyna.link.ready` |
+| `plugins/subscriptions` | `dyna.subscriptions` | wasm + native | `service.dyna_subscriptions` | `add`, `update`, `remove`, `list`, `set_enabled`, `fire`, `state`, `tick`, `ingest_feed`, `deliver_event` | `dyna.subscriptions.tick`, `dyna.subscription.fired`, `dyna.session.closed` |
 | `plugins/ui` | `dyna.ui` | wasm + native | `service.dyna_ui` | `get_selection`, `render_ui`, `ui_action` | `dyna.room.paused`, `ui.updated` |
 | `plugins/workflows` | `dyna.workflows` | native | `service.dyna_workflows` | `run`, `list`, `status`, `pause`, `unpause`, `steer`, `reload`, `step`, `deliver_post`, `on_subscription_event`, `on_subscription_lifecycle`, `settings_get`, `settings_set` | `session.step`, `session.turn_settled`, `dyna.session.closed`, `responsibilities.transferred`, `dyna.link.ready`, `dyna.workflows.tick` |
+
+### `service.session_inbox` `deliver`
+
+`DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-inbox` ignores `immediate` because it has no batching.
