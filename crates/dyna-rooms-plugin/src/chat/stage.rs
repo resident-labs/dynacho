@@ -335,10 +335,7 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     } else {
         "Thinking..."
     };
-    UiNode::Spinner {
-        label: Some(label.to_owned()),
-        size: None,
-    }
+    crate::ui::busy_marker(Some(label))
 }
 
 fn dock(session_id: &str, session_name: &str, running: bool) -> UiNode {

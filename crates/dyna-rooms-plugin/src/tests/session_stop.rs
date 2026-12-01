@@ -45,6 +45,9 @@ async fn a_running_turn_shows_the_stop_button_and_an_idle_one_does_not() {
     assert!(rendered.contains("rooms.stop_turn"));
     assert!(rendered.contains("circle_stop"));
     assert!(rendered.contains("rooms.post_dm"));
+    assert!(rendered.contains("Thinking..."));
+    assert!(rendered.contains("circle cx"));
+    assert!(!rendered.contains("\"type\":\"spinner\""));
 }
 
 #[tokio::test]
