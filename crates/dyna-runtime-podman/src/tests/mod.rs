@@ -21,6 +21,7 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
+mod box_bridge;
 mod cancel;
 mod image_drift;
 mod launch;
@@ -66,6 +67,7 @@ struct FakeHost {
     remote_files: Mutex<BTreeMap<String, String>>,
     record_on_reserve: Mutex<Option<(String, Value)>>,
     box_unreachable: Mutex<bool>,
+    box_http_replies: Mutex<BTreeMap<String, (u16, String)>>,
     cancel_status: Mutex<Option<u16>>,
     disable_reply: Mutex<Option<(String, u16, String)>>,
     fail_mkdir: Mutex<bool>,
@@ -385,13 +387,23 @@ impl FakeHost {
             })
             .expect("serialize"));
         }
-        let (status, body) = self.mock_box_http(&url, req_body.as_deref());
+        let (status, body) = self
+            .box_http_reply(&url)
+            .unwrap_or_else(|| self.mock_box_http(&url, req_body.as_deref()));
         Ok(serde_json::to_value(HttpResponse {
             status,
             headers: BTreeMap::new(),
             body,
         })
         .expect("serialize"))
+    }
+
+    fn box_http_reply(&self, url: &str) -> Option<(u16, String)> {
+        self.box_http_replies
+            .lock()
+            .unwrap()
+            .iter()
+            .find_map(|(suffix, reply)| url.ends_with(suffix).then(|| reply.clone()))
     }
 
     fn mock_box_http(&self, url: &str, req_body: Option<&str>) -> (u16, String) {

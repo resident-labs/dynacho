@@ -161,12 +161,25 @@ pub(crate) async fn dispatch<H: Host>(
         "run_turn" => run_turn(host, gate, decode(input)?).await,
         "resume" => resume(host, gate, decode(input)?).await,
         "cancel_turn" => cancel::cancel_turn(host, decode(input)?).await,
+        _ => dispatch_box(host, gate, method, input).await,
+    }
+}
+
+async fn dispatch_box<H: Host>(
+    host: &H,
+    gate: &Gate,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    match method {
         "compute_status" => compute::status(host, decode(input)?).await,
         "sleep_compute" => compute::sleep(host, gate, decode(input)?).await,
         "pull_changes" => compute::pull_changes(host, decode(input)?).await,
         "remote_git_status" => compute::remote_git_status(host, decode(input)?).await,
         "remote_git_diff" => compute::remote_git_diff(host, decode(input)?).await,
         "box_stats" => crate::stats::box_stats(host, decode(input)?).await,
+        "box_ensure" => crate::box_bridge::box_ensure(host, gate, decode(input)?).await,
+        "box_call_service" => crate::box_bridge::box_call_service(host, gate, decode(input)?).await,
         _ => Err(unknown(SERVICE, method)),
     }
 }
@@ -291,7 +304,7 @@ async fn resume<H: Host>(host: &H, gate: &Gate, request: ResumeReq) -> Result<Va
     encode(&response)
 }
 
-async fn ensure_box_ready<H: Host>(
+pub(crate) async fn ensure_box_ready<H: Host>(
     host: &H,
     gate: &Gate,
     config: &PodmanRuntimeConfig,
@@ -561,7 +574,7 @@ async fn reserve_host<H: Host>(
     .await
 }
 
-async fn renew_reservation<H: Host>(host: &H, reservation_id: &str) {
+pub(crate) async fn renew_reservation<H: Host>(host: &H, reservation_id: &str) {
     let _ = call_void(
         host,
         dyna_compute_hosts_contracts::COMPUTE_HOSTS,
