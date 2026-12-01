@@ -339,3 +339,82 @@ async fn a_room_whose_root_profile_does_not_exist_is_refused() {
     let created = room_with_root_profile(&state, &host, "opus").await;
     assert_eq!(created.root_session.profile, "opus");
 }
+
+#[tokio::test]
+async fn owner_set_profile_updates_turn_model() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = room_with_root_profile(&state, &host, "opus").await;
+    let lead = start_child(&state, &host, &created.room.id, "lead", &created.root_session.id).await;
+
+    let res = owner_call(
+        &state,
+        &host,
+        "owner_set_profile",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id, "profile": "haiku"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(res["session_id"], json!(lead.session.id));
+    assert_eq!(res["profile"], "haiku");
+    let _ = crate::profile::turn_model(&host, &lead.session.id).await.unwrap();
+    let resolved = host.profiles_calls_to("resolve");
+    assert_eq!(resolved.last().unwrap()["name"], "haiku");
+}
+
+#[tokio::test]
+async fn owner_set_profile_refuses_unknown_profile_other_room_and_closed_session() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = room_with_root_profile(&state, &host, "opus").await;
+    let other: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({"name": "other", "root_profile": "opus"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let lead = start_child(&state, &host, &created.room.id, "lead", &created.root_session.id).await;
+
+    let bad = owner_call(
+        &state,
+        &host,
+        "owner_set_profile",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id, "profile": "missing"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(bad.code, "profile_not_found");
+
+    let wrong_room = owner_call(
+        &state,
+        &host,
+        "owner_set_profile",
+        json!({"room_id": &other.room.id, "session_id": &lead.session.id, "profile": "opus"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(wrong_room.code, "not_found");
+
+    owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id}),
+    )
+    .await
+    .unwrap();
+    let closed = owner_call(
+        &state,
+        &host,
+        "owner_set_profile",
+        json!({"room_id": &created.room.id, "session_id": &lead.session.id, "profile": "opus"}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(closed.code, "session_closed");
+}
