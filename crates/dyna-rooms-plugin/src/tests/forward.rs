@@ -61,6 +61,7 @@ async fn quoting_room(state: &RoomsState, host: &FakeHost) -> String {
     let post = post_ref(host, &room_id, "worth sharing").await;
     let chosen = act(state, host, "rooms.forward_post", post).await;
     assert!(chosen.ok, "{:?}", chosen.message);
+    main_view(state, host).await;
     room_id
 }
 
@@ -260,6 +261,8 @@ async fn removing_the_quote_clears_it_and_releases_escape() {
     owner_says(&state, &host, &room_id, json!({"text": "worth sharing"})).await;
     let post = post_ref(&host, &room_id, "worth sharing").await;
     act(&state, &host, "rooms.forward_post", post).await;
+    main_view(&state, &host).await;
+    assert_eq!(escape_bindings(&host)[0]["action_id"], "rooms.escape");
 
     let removed = act(&state, &host, "rooms.remove_forward", Value::Null).await;
 

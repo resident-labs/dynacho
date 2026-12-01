@@ -5,9 +5,13 @@ use serde_json::Value;
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{ID, SERVICE};
+use crate::panel::holds;
 use crate::ui_forward;
 
 pub(crate) async fn escape<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
+    if holds::shown(host).await {
+        return holds::close(host).await;
+    }
     ui_forward::remove(host).await
 }
 

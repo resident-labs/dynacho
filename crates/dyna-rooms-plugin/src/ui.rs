@@ -88,7 +88,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
         }
         ui_session::SLOT => {
             let surface = ui_session::render(host).await;
-            ui_escape::sync(state, host, false).await;
+            ui_escape::sync(state, host, panel::holds::shown(host).await).await;
             surface
         }
         ui_sessions::SLOT => ui_sessions::render(host).await,
