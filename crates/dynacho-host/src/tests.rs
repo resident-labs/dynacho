@@ -368,6 +368,21 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     assert_eq!(accounts_resp.0, StatusCode::OK);
     assert_eq!(accounts_resp.1, json!([]));
 
+    let profile_resp = send_owner_post(
+        &router,
+        "top-secret",
+        "service.dyna_profiles",
+        "create",
+        json!({ "profile": {
+            "name": "smoke",
+            "provider": "mock",
+            "route": "api_key",
+            "model": "mock"
+        } }),
+    )
+    .await;
+    assert_eq!(profile_resp.0, StatusCode::OK);
+
     let create_resp = send_owner_post(
         &router,
         "top-secret",
@@ -376,7 +391,8 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
         json!({
             "name": "e2e-smoke",
             "root_name": "root",
-            "root_host": "local"
+            "root_host": "local",
+            "root_profile": "smoke"
         }),
     )
     .await;
