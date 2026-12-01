@@ -3,7 +3,7 @@ use nacho_contracts::ui::{ButtonVariant, Justify, TextSize, UiNode, UiTone};
 use serde_json::json;
 
 use super::editor::{choice_label, editor_panel};
-use super::nodes::{self, Action, Row};
+use super::nodes::{self, Action, Dropdown, MenuItem, Row};
 use super::{
     ACTION_CLOSE, ACTION_HOST_DEFAULT, ACTION_NEW, ACTION_OPEN, ACTION_ROOM_DEFAULT, ACTION_SEARCH,
     Data, RoomRow, UiState,
@@ -53,12 +53,12 @@ pub(crate) fn section(ui: &UiState, data: &Data) -> UiNode {
 }
 
 fn empty_state() -> UiNode {
-    let new = Action::new("profiles-new-empty", ACTION_NEW)
+    let new = Action::new(ID, "profiles-new-empty", SERVICE, ACTION_NEW)
         .icon("plus")
         .label("New profile")
         .build();
     nodes::group(
-        "PROFILES",
+        nodes::group_heading("PROFILES"),
         vec![nodes::list_row(Row {
             id: "profiles-empty".to_owned(),
             icon: "sliders-horizontal".to_owned(),
@@ -90,7 +90,7 @@ fn toolbar(ui: &UiState) -> UiNode {
     let mut items = vec![nodes::grow(search)];
     if !ui.query.is_empty() {
         items.push(
-            Action::new("profiles-search-clear", ACTION_SEARCH)
+            Action::new(ID, "profiles-search-clear", SERVICE, ACTION_SEARCH)
                 .label("Clear")
                 .variant(ButtonVariant::Ghost)
                 .payload(json!({ "value": "" }))
@@ -98,7 +98,7 @@ fn toolbar(ui: &UiState) -> UiNode {
         );
     }
     items.push(
-        Action::new("profiles-new", ACTION_NEW)
+        Action::new(ID, "profiles-new", SERVICE, ACTION_NEW)
             .icon("plus")
             .label("New profile")
             .build(),
@@ -112,7 +112,7 @@ fn new_profile_group(ui: &UiState, data: &Data) -> UiNode {
         .as_ref()
         .map(|editor| editor_panel(editor, None, data));
     nodes::group(
-        "NEW PROFILE",
+        nodes::group_heading("NEW PROFILE"),
         vec![nodes::list_row(Row {
             id: "profiles-new-row".to_owned(),
             icon: "plus".to_owned(),
@@ -170,7 +170,7 @@ fn profile_list(ui: &UiState, data: &Data, profiles: &[Profile]) -> UiNode {
         .take(SHOWN)
         .map(|profile| nodes::list_row(profile_row(ui, data, profile)))
         .collect();
-    let mut children = vec![nodes::group(&label, rows)];
+    let mut children = vec![nodes::group(nodes::group_heading(&label), rows)];
     if found.len() > SHOWN {
         children.push(nodes::text(
             format!(
@@ -242,7 +242,7 @@ fn room_defaults(ui: &UiState, data: &Data, profiles: &[Profile]) -> UiNode {
             .map(|room| nodes::list_row(room_row(room, data.host_default.as_deref(), profiles))),
     );
     let mut children = vec![
-        nodes::group("ROOM DEFAULTS", rows),
+        nodes::group(nodes::group_heading("ROOM DEFAULTS"), rows),
         nodes::text(
             "Sessions you start without a profile run on their room's default, or the host's when the room has none.",
             TextSize::Xs,
@@ -273,26 +273,32 @@ fn picker(spec: Picker<'_>, profiles: &[Profile]) -> UiNode {
         Some(room_id) => json!({ "room_id": room_id, "profile": profile }),
         None => json!({ "profile": profile }),
     };
-    let mut none = nodes::dropdown_item(
+    let mut none = MenuItem::new(
         format!("{}-none", spec.id),
-        spec.none_label.to_owned(),
+        spec.none_label,
+        ID,
+        SERVICE,
         action,
-        payload(None),
-    );
+    )
+    .payload(payload(None))
+    .build();
     none.active = spec.current.is_none();
     let mut items = vec![none];
     for profile in profiles {
-        let mut item = nodes::dropdown_item(
+        let mut item = MenuItem::new(
             format!("{}-{}", spec.id, profile.name),
-            profile.name.clone(),
+            &profile.name,
+            ID,
+            SERVICE,
             action,
-            payload(Some(&profile.name)),
-        );
+        )
+        .payload(payload(Some(&profile.name)))
+        .build();
         item.subtitle = Some(profile.model.clone());
         item.active = spec.current == Some(profile.name.as_str());
         items.push(item);
     }
-    nodes::dropdown(&spec.id, spec.shown, items)
+    Dropdown::new(&spec.id, spec.shown).items(items).build()
 }
 
 fn host_row(data: &Data, profiles: &[Profile]) -> Row {

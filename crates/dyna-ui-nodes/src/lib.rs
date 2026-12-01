@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod action;
+mod menu;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -11,6 +12,7 @@ use nacho_contracts::ui::{
 };
 
 pub use action::Action;
+pub use menu::{Dropdown, MenuItem};
 pub use settings::{field_group, group, group_heading, icon_tile, section_title};
 
 pub fn boxed(style: NodeStyle, children: Vec<UiNode>) -> UiNode {
@@ -29,6 +31,16 @@ pub fn column(gap: u16, children: Vec<UiNode>) -> UiNode {
             ..NodeStyle::default()
         },
         children,
+    )
+}
+
+pub fn grow(child: UiNode) -> UiNode {
+    boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![child],
     )
 }
 
@@ -124,4 +136,8 @@ pub fn fade_in() -> AnimationSpec {
 
 pub fn slide_up() -> AnimationSpec {
     ease_out(AnimationKind::SlideUp, 160)
+}
+
+pub fn menu_slide_down() -> AnimationSpec {
+    ease_out(AnimationKind::SlideDown, 130)
 }
