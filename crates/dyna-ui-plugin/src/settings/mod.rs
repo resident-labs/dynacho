@@ -1,3 +1,4 @@
+use dyna_ui_nodes::{self as nodes, Action, section_title};
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode,
     UiSurface, UiTone, WindowRegion,
@@ -5,14 +6,10 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use self::nodes::Action;
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, SERVICE};
 use crate::shell::{self, SETTINGS_PROVIDER_ID};
 use crate::store::{self, StudioView};
-
-#[allow(dead_code)]
-mod nodes;
 
 pub(crate) const ACTION_SET_TAB: &str = "ui.set_settings_tab";
 const DEFAULT_TAB: &str = "accounts";
@@ -131,7 +128,7 @@ fn top_bar(label: &str) -> UiNode {
             nodes::bold(label, TextSize::Sm, UiTone::Default),
         ],
     )];
-    let back = Action::new("settings-back", "service.ui.shell", "back")
+    let back = Action::new(ID, "settings-back", "service.ui.shell", "back")
         .icon("x")
         .tooltip("Back")
         .variant(ButtonVariant::Icon)
@@ -219,20 +216,6 @@ fn settings_nav_item(
         action_id: ACTION_SET_TAB.to_owned(),
         payload: json!({ "tab": id }),
     }
-}
-
-fn section_title(title: &str, subtitle: &str) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(4),
-            ..NodeStyle::default()
-        },
-        vec![
-            nodes::bold(title, TextSize::Lg, UiTone::Default),
-            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
-        ],
-    )
 }
 
 fn settings_group_style() -> NodeStyle {

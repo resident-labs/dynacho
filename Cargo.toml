@@ -7,6 +7,7 @@ members = [
     "crates/dyna-ops-plugin",
     "crates/dyna-profiles-plugin",
     "crates/dyna-room",
+    "crates/dyna-ui-nodes",
     "crates/dyna-responsibilities-plugin",
     "crates/dyna-rooms-plugin",
     "crates/dyna-rooms-client",
@@ -61,6 +62,7 @@ dyna-ci-core = { path = "crates/dyna-ci-core" }
 dyna-github-core = { path = "crates/dyna-github-core" }
 dyna-images-core = { path = "crates/dyna-images-core" }
 dyna-room = { path = "crates/dyna-room" }
+dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
 dyna-workflows-core = { path = "crates/dyna-workflows-core" }
 futures-util = "0.3"
 getrandom = "0.3"

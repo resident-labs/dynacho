@@ -1,14 +1,8 @@
-#[allow(dead_code)]
-pub(crate) mod nodes;
 mod providers;
 
-pub(crate) use providers::{
-    Row, expanded_panel_style, field_group, group, provider_icon_tile, provider_row, vendor_icon,
-};
+pub(crate) use providers::{Row, expanded_panel_style, provider_row, vendor_icon};
 
-use nacho_contracts::ui::{
-    Axis, BorderSide, NodeStyle, SurfaceBg, TextSize, UiNode, UiSurface, UiTone,
-};
+use nacho_contracts::ui::{UiNode, UiSurface};
 use nacho_kernel::Context;
 use nacho_kernel::Payload;
 use serde_json::json;
@@ -69,26 +63,3 @@ pub(crate) async fn register(ctx: &Context) {
     }
 }
 
-pub(crate) fn section_title(title: &str, subtitle: &str) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(4),
-            ..NodeStyle::default()
-        },
-        vec![
-            nodes::bold(title, TextSize::Lg, UiTone::Default),
-            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
-        ],
-    )
-}
-
-pub(super) fn settings_group_style() -> NodeStyle {
-    NodeStyle {
-        axis: Axis::Vertical,
-        radius: Some(12),
-        bg: Some(SurfaceBg::Card),
-        border: Some(BorderSide::All),
-        ..NodeStyle::default()
-    }
-}

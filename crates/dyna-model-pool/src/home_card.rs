@@ -1,3 +1,4 @@
+use dyna_ui_nodes::{self as nodes, Action, group, group_heading, icon_tile};
 use nacho_contracts::ui::{
     Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq,
     UiActionRes, UiNode, UiSurface, UiTone,
@@ -6,7 +7,6 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::accounts::nodes::{self, Action};
 use crate::accounts;
 use crate::api_keys;
 use crate::quota::now_unix_secs;
@@ -167,7 +167,7 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
     nodes::boxed(
         row_style(align),
         vec![
-            accounts::provider_icon_tile(accounts::vendor_icon(account.vendor), true),
+            icon_tile(accounts::vendor_icon(account.vendor), false),
             info,
         ],
     )
@@ -185,6 +185,7 @@ fn usage_error(vendor: Vendor, code: &str) -> String {
 
 fn empty_node() -> UiNode {
     let add = Action::new(
+        "dyna.ui",
         "dyna.model-pool.add-account",
         "service.dyna_ui",
         "ui.set_settings_tab",
@@ -193,7 +194,6 @@ fn empty_node() -> UiNode {
     .label("Add account")
     .variant(ButtonVariant::Secondary)
     .payload(json!({ "tab": "accounts" }))
-    .plugin_id("dyna.ui")
     .build();
     let info = nodes::boxed(
         NodeStyle {
@@ -213,16 +213,17 @@ fn empty_node() -> UiNode {
     );
     nodes::boxed(
         row_style(Align::Center),
-        vec![accounts::provider_icon_tile("key-round", false), info, add],
+        vec![icon_tile("key-round", true), info, add],
     )
 }
 
 pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
-    let label = nodes::bold("MODEL USAGE", TextSize::Xs, UiTone::Muted);
+    let label = group_heading("MODEL USAGE");
     let root = if accounts.is_empty() {
-        accounts::group(label, vec![empty_node()])
+        group(label, vec![empty_node()])
     } else {
         let refresh = Action::new(
+            PLUGIN_ID,
             "dyna.model-pool.refresh-usage",
             SERVICE_NAME,
             ACTION_REFRESH,
@@ -243,7 +244,7 @@ pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
             },
             vec![label, refresh],
         );
-        accounts::group(
+        group(
             heading,
             accounts.iter().map(|a| account_node(a, now)).collect(),
         )
