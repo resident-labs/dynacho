@@ -1,0 +1,141 @@
+use nacho_contracts::agent::SystemPromptPayload;
+use serde_json::{Value, json};
+
+use super::{FakeHost, call, profile, seed};
+use crate::host::{block_on, decode};
+use crate::manifest::{EDIT_KIND, ID, OPS_SERVICE, SERVICE};
+use crate::prompt;
+
+fn invoke(host: &FakeHost, arguments: Value) -> Value {
+    call(
+        host,
+        "invoke_tool",
+        json!({ "session_id": "ses_root", "tool_name": "profile", "arguments": arguments }),
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_tool_lists_profiles_without_asking_ops() {
+    let host = FakeHost::new();
+    seed(&host);
+    host.add_session("ses_root", "room_1", "opus");
+    let res = invoke(&host, json!({ "action": "list" }));
+    assert_eq!(res["ok"], true);
+    assert!(res["output"].as_str().unwrap().contains("claude-opus-4-5"));
+    assert!(host.calls_to(OPS_SERVICE, "op_submit").is_empty());
+}
+
+#[test]
+fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
+    let host = FakeHost::new();
+    host.add_session("ses_root", "room_1", "");
+    let res = invoke(
+        &host,
+        json!({ "action": "create", "profile": profile("opus", "anthropic", "accounts", "claude-opus-4-5") }),
+    );
+    assert_eq!(res["ok"], true);
+    let submitted = host.calls_to(OPS_SERVICE, "op_submit").remove(0);
+    assert_eq!(submitted["kind"], EDIT_KIND);
+    assert_eq!(submitted["plugin_id"], ID);
+    assert_eq!(submitted["room_id"], "room_1");
+    assert_eq!(
+        submitted["actor"],
+        json!({ "kind": "session", "session": "ses_root" })
+    );
+    assert_eq!(submitted["class"], "delegated");
+    assert_eq!(submitted["execute_service"], SERVICE);
+    assert_eq!(submitted["args"]["action"], "create");
+    assert!(host.kv.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_pending_edit_tells_the_caller_it_waits() {
+    let host = FakeHost {
+        op_state: "pending",
+        ..FakeHost::new()
+    };
+    host.add_session("ses_worker", "room_1", "");
+    let res = call(
+        &host,
+        "invoke_tool",
+        json!({
+            "session_id": "ses_worker",
+            "tool_name": "profile",
+            "arguments": { "action": "remove", "name": "opus" }
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], false);
+    assert!(
+        res["summary"]
+            .as_str()
+            .unwrap()
+            .contains("approval_pending")
+    );
+    assert!(res["output"].as_str().unwrap().contains("op_1"));
+}
+
+#[test]
+fn an_approved_edit_is_applied_in_the_ops_room() {
+    let host = FakeHost::new();
+    seed(&host);
+    let req = json!({
+        "op_id": "op_1",
+        "kind": EDIT_KIND,
+        "room_id": "room_1",
+        "actor": { "kind": "session", "session": "ses_root" },
+        "args": { "action": "set_room_default", "profile": "opus" },
+        "requested_by": ID,
+    });
+    call(&host, "execute_approved", req).unwrap();
+    let got = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
+    assert_eq!(got["profile"], "opus");
+}
+
+#[test]
+fn execute_approved_refuses_requests_it_did_not_make() {
+    let host = FakeHost::new();
+    let req = json!({
+        "op_id": "op_1",
+        "kind": EDIT_KIND,
+        "room_id": "room_1",
+        "actor": { "kind": "owner" },
+        "args": { "action": "remove", "name": "opus" },
+        "requested_by": "dyna.rooms",
+    });
+    let err = call(&host, "execute_approved", req).unwrap_err();
+    assert_eq!(err.code, "forbidden");
+}
+
+fn prompt_for(host: &FakeHost) -> SystemPromptPayload {
+    let input = json!({ "session_id": "ses_1", "base": "base", "sections": [] });
+    decode(block_on(prompt::on_system_prompt(host, input)).unwrap()).unwrap()
+}
+
+#[test]
+fn the_prompt_section_lists_profiles_with_their_ratings() {
+    let host = FakeHost::new();
+    assert!(prompt_for(&host).sections.is_empty());
+    seed(&host);
+    let payload = prompt_for(&host);
+    assert_eq!(payload.sections.len(), 1);
+    let section = &payload.sections[0];
+    assert_eq!(section.id, ID);
+    assert!(section.content.starts_with("<dyna_profiles>"));
+    assert!(section.content.contains(
+        "opus: taste 8, diagnostics 7, intelligence 9, cost 3; max concurrent 2; for tests"
+    ));
+}
+
+#[test]
+fn the_tool_refuses_a_call_without_a_session() {
+    let host = FakeHost::new();
+    let err = call(
+        &host,
+        "invoke_tool",
+        json!({ "session_id": " ", "tool_name": "profile", "arguments": { "action": "list" } }),
+    )
+    .unwrap_err();
+    assert_eq!(err.code, "invalid_input");
+}
