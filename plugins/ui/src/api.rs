@@ -6,6 +6,7 @@ use crate::home;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
+use crate::new_room;
 use crate::rail;
 use crate::rooms;
 use crate::settings;
@@ -62,11 +63,11 @@ async fn handle_ui_action<H: Host + ?Sized>(
         settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
         settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
         settings::rooms::ACTION_APPROVAL => settings::rooms::set_approval(host, &req.payload).await,
-        action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
+        action_id => new_room::handle(host, action_id, &req.payload).await,
     }
 }
 
-async fn handle_select_room<H: Host + ?Sized>(
+pub(crate) async fn handle_select_room<H: Host + ?Sized>(
     host: &H,
     payload: &Value,
 ) -> Result<UiActionRes, HostError> {

@@ -18,7 +18,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.goals` | `plugins/goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. | Implemented |
 | `dyna.ops` | `plugins/ops` | Approval queue (`grant: true` on `op decide`), session questions that climb the session tree (each session above may answer or forward; only what root forwards reaches the owner), and `execute_approved` callbacks. | Implemented |
 | `dyna.profiles` | `plugins/profiles` | Named agent profiles (provider, model, thinking, ratings, cap), host-side model completion, `profile` tool gated via `dyna.ops`, and Settings > Profiles UI. | Implemented |
-| `dyna.ui` | `plugins/ui` | Dyna's app frame (rail, Home view, Settings view, active selection), loaded as a hot-swappable WASM component. | Implemented |
+| `dyna.ui` | `plugins/ui` | Dyna's app frame (rail, New room modal, Home view, Settings view, active selection), loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.rooms-ui` | `plugins/rooms-ui` | Dyna's rooms screens (room feed, sessions sidebar, session page with transcript/DM composer/Details panel), loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.subscriptions` | `plugins/subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with coalesced `service.timer` recovery and `where` filtering. | Implemented |
 | `dyna.workflows` | `plugins/workflows` | Durable QuickJS-backed agent-coordinating scripts with deterministic replay (`plugins/workflows/core`), live reload, pause/steer, and holds. | Implemented |

@@ -15,6 +15,8 @@ mod models;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod new_room;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod paused;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod rail;

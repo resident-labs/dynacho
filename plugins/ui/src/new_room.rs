@@ -1,0 +1,417 @@
+use dyna_ui_nodes::{self as nodes, Action, Dropdown, MenuItem, field_group, section_title};
+use nacho_contracts::services;
+use nacho_contracts::ui::{
+    Align, Axis, BorderSide, ButtonVariant, Justify, KeybindingScope, NodeStyle,
+    RegisterKeybindingsReq, SurfaceBg, TextSize, UiActionRes, UiActionTarget, UiKeybinding, UiNode,
+    UiTone,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::api::{emit_selection_updated, handle_select_room, invalid_action, required_str};
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::rooms::{self, RoomView};
+use crate::store;
+
+pub(crate) const ACTION_OPEN: &str = "new_room.open";
+const ACTION_CANCEL: &str = "new_room.cancel";
+const ACTION_CREATE: &str = "new_room.create";
+const ACTION_PROFILE: &str = "new_room.profile";
+
+const PROFILES_SERVICE: &str = "service.dyna_profiles";
+const STATE_KEY: &str = "new_room";
+const FORM_KEY: &str = "new_room_form";
+const RESERVED: [&str; 4] = ["root", "parent", "children", "siblings"];
+const PATTERN_PROBLEM: &str =
+    "Use 1 to 64 letters, digits, dots, underscores or hyphens, starting with a letter or digit.";
+
+#[derive(Default, Serialize, Deserialize)]
+struct NewRoomState {
+    form: u32,
+    #[serde(default)]
+    profile: String,
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    problem: String,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Deserialize)]
+struct ProfileView {
+    name: String,
+    #[serde(default)]
+    model: String,
+}
+
+#[derive(Deserialize)]
+struct ProfilesRes {
+    #[serde(default)]
+    profiles: Vec<ProfileView>,
+}
+
+#[derive(Deserialize)]
+struct CreatedRoom {
+    id: String,
+}
+
+#[derive(Deserialize)]
+struct CreateRoomRes {
+    room: CreatedRoom,
+}
+
+pub(crate) fn name_problem(name: &str, rooms: &[RoomView]) -> Option<&'static str> {
+    let mut chars = name.chars();
+    let lead = chars.next().is_some_and(|c| c.is_ascii_alphanumeric());
+    let rest = chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+    if !lead || !rest || name.len() > 64 {
+        return Some(PATTERN_PROBLEM);
+    }
+    if RESERVED.contains(&name) {
+        return Some("This name is reserved.");
+    }
+    if rooms.iter().any(|room| room.name == name) {
+        return Some("This name is already in use.");
+    }
+    None
+}
+
+fn name_field(form: u32) -> String {
+    format!("dyna.ui.new-room.name.{form}")
+}
+
+async fn load<H: Host + ?Sized>(host: &H) -> Result<Option<NewRoomState>, HostError> {
+    Ok(store::get::<_, Option<NewRoomState>>(host, STATE_KEY)
+        .await?
+        .flatten())
+}
+
+pub(crate) async fn modal<H: Host + ?Sized>(
+    host: &H,
+    rooms: &[RoomView],
+) -> Result<Option<UiNode>, HostError> {
+    let first = rooms.is_empty();
+    let Some(state) = load(host)
+        .await?
+        .or_else(|| first.then(NewRoomState::default))
+    else {
+        return Ok(None);
+    };
+    let profiles = call_json::<_, _, ProfilesRes>(host, PROFILES_SERVICE, "list", &json!({}))
+        .await
+        .map(|res| res.profiles);
+    Ok(Some(overlay(&state, profiles, first)))
+}
+
+fn overlay(
+    state: &NewRoomState,
+    profiles: Result<Vec<ProfileView>, HostError>,
+    first: bool,
+) -> UiNode {
+    let card = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            width: Some(440),
+            bg: Some(SurfaceBg::Panel),
+            border: Some(BorderSide::All),
+            radius: Some(12),
+            animation: Some(nodes::slide_up()),
+            ..NodeStyle::default()
+        },
+        vec![header(first), form_body(state, profiles, first)],
+    );
+    UiNode::Overlay {
+        id: "dyna.ui.new-room".to_owned(),
+        dim_backdrop: true,
+        dismiss: (!first).then(|| UiActionTarget {
+            service: SERVICE.to_owned(),
+            plugin_id: ID.to_owned(),
+            action_id: ACTION_CANCEL.to_owned(),
+            payload: Value::Null,
+        }),
+        children: vec![card],
+    }
+}
+
+fn header(first: bool) -> UiNode {
+    let mut children = vec![nodes::bold("New room", TextSize::Sm, UiTone::Default)];
+    if !first {
+        children.push(
+            Action::new(ID, "dyna.ui.new-room.close", SERVICE, ACTION_CANCEL)
+                .icon("x")
+                .tooltip("Close")
+                .variant(ButtonVariant::Icon)
+                .build(),
+        );
+    }
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            height: Some(44),
+            padding_x: Some(16),
+            border: Some(BorderSide::Bottom),
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
+fn body(children: Vec<UiNode>) -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(16),
+            padding_x: Some(16),
+            padding_y: Some(16),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
+fn input(field_id: String, placeholder: &str) -> UiNode {
+    UiNode::TextInput {
+        field_id,
+        placeholder: placeholder.to_owned(),
+        value: String::new(),
+        icon: None,
+        shortcut_hint: None,
+        masked: false,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        submit_action: None,
+    }
+}
+
+fn hint(state: &NewRoomState) -> UiNode {
+    if !state.problem.is_empty() {
+        return nodes::text(state.problem.as_str(), TextSize::Xs, UiTone::Danger);
+    }
+    if state.name.is_empty() {
+        return nodes::text(
+            "Use letters, digits, dots, underscores or hyphens.",
+            TextSize::Xs,
+            UiTone::Muted,
+        );
+    }
+    nodes::text(
+        format!("Agents address it as #{}.", state.name),
+        TextSize::Xs,
+        UiTone::Muted,
+    )
+}
+
+fn form_body(
+    state: &NewRoomState,
+    profiles: Result<Vec<ProfileView>, HostError>,
+    first: bool,
+) -> UiNode {
+    let chosen = profiles
+        .as_ref()
+        .is_ok_and(|list| list.iter().any(|p| p.name == state.profile));
+    let name = nodes::column(
+        6,
+        vec![
+            field_group("Name", None, input(name_field(state.form), "name"), None),
+            hint(state),
+        ],
+    );
+    let title = if first {
+        "Create your first room"
+    } else {
+        "Create a room"
+    };
+    let intro =
+        "Each room is one feed with its own root session. Root starts as soon as the room exists.";
+    let profile = field_group("Root profile", None, picker(state, profiles), None);
+    let mut children = vec![section_title(title, intro), name, profile];
+    if !state.error.is_empty() {
+        children.push(nodes::text(
+            state.error.as_str(),
+            TextSize::Xs,
+            UiTone::Danger,
+        ));
+    }
+    let mut buttons = Vec::new();
+    if !first {
+        buttons.push(
+            Action::new(ID, "dyna.ui.new-room.cancel", SERVICE, ACTION_CANCEL)
+                .label("Cancel")
+                .variant(ButtonVariant::Secondary)
+                .build(),
+        );
+    }
+    buttons.push(
+        Action::new(ID, "dyna.ui.new-room.create", SERVICE, ACTION_CREATE)
+            .label("Create room")
+            .variant(ButtonVariant::Primary)
+            .payload(json!({}))
+            .fields([name_field(state.form)])
+            .disabled(!chosen)
+            .build(),
+    );
+    children.push(nodes::justify_row(8, Justify::End, buttons));
+    body(children)
+}
+
+fn picker(state: &NewRoomState, profiles: Result<Vec<ProfileView>, HostError>) -> UiNode {
+    let profiles = match profiles {
+        Ok(list) if !list.is_empty() => list,
+        Ok(_) => {
+            return nodes::text(
+                "Add a profile in Settings > Profiles before continuing.",
+                TextSize::Xs,
+                UiTone::Muted,
+            );
+        }
+        Err(err) => {
+            return nodes::text(
+                format!("Couldn't load profiles: {}", err.message),
+                TextSize::Xs,
+                UiTone::Danger,
+            );
+        }
+    };
+    let mut label = "Choose a profile";
+    let mut items = Vec::new();
+    for profile in &profiles {
+        let active = profile.name == state.profile;
+        if active {
+            label = profile.name.as_str();
+        }
+        let mut item = MenuItem::new(
+            format!("dyna.ui.new-room.profile.{}", profile.name),
+            profile.name.as_str(),
+            ID,
+            SERVICE,
+            ACTION_PROFILE,
+        )
+        .payload(json!({ "profile": profile.name }))
+        .build();
+        item.subtitle = (!profile.model.is_empty()).then(|| profile.model.clone());
+        item.active = active;
+        items.push(item);
+    }
+    Dropdown::new("dyna.ui.new-room.profile", label)
+        .items(items)
+        .build()
+}
+
+pub(crate) async fn handle<H: Host + ?Sized>(
+    host: &H,
+    action_id: &str,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    match action_id {
+        ACTION_OPEN => open(host).await,
+        ACTION_CANCEL => close(host).await,
+        ACTION_PROFILE => set_profile(host, payload).await,
+        ACTION_CREATE => create(host, payload).await,
+        _ => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
+    }
+}
+
+async fn open<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    let form = store::get::<_, u32>(host, FORM_KEY)
+        .await?
+        .unwrap_or_default()
+        + 1;
+    store::put(host, FORM_KEY, &form).await?;
+    let state = NewRoomState {
+        form,
+        ..NewRoomState::default()
+    };
+    save(host, &state).await
+}
+
+async fn set_profile<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let Some(profile) = required_str(payload, "profile") else {
+        return Ok(invalid_action("profile is required"));
+    };
+    let mut state = load(host).await?.unwrap_or_default();
+    state.profile = profile;
+    save(host, &state).await
+}
+
+async fn create<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
+    let mut state = load(host).await?.unwrap_or_default();
+    state.name = payload["fields"][name_field(state.form).as_str()]
+        .as_str()
+        .unwrap_or_default()
+        .trim()
+        .to_owned();
+    state.error.clear();
+    let rooms = rooms::list_rooms(host).await?;
+    state.problem = name_problem(&state.name, &rooms)
+        .unwrap_or_default()
+        .to_owned();
+    if !state.problem.is_empty() {
+        return save(host, &state).await;
+    }
+    let req = json!({ "name": state.name, "root_profile": state.profile });
+    match call_json::<_, _, CreateRoomRes>(host, ROOMS_SERVICE, "create_room", &req).await {
+        Ok(res) => {
+            clear(host).await?;
+            handle_select_room(host, &json!({ "room_id": res.room.id })).await
+        }
+        Err(err) => {
+            state.error = err.message;
+            save(host, &state).await
+        }
+    }
+}
+
+async fn save<H: Host + ?Sized>(host: &H, state: &NewRoomState) -> Result<UiActionRes, HostError> {
+    store::put(host, STATE_KEY, state).await?;
+    bind_escape(host, true).await;
+    emit_selection_updated(host).await;
+    Ok(done())
+}
+
+async fn close<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    clear(host).await?;
+    emit_selection_updated(host).await;
+    Ok(done())
+}
+
+async fn clear<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    store::put(host, STATE_KEY, &Value::Null).await?;
+    bind_escape(host, false).await;
+    Ok(())
+}
+
+fn done() -> UiActionRes {
+    UiActionRes {
+        ok: true,
+        message: None,
+        data: Value::Null,
+    }
+}
+
+async fn bind_escape<H: Host + ?Sized>(host: &H, bound: bool) {
+    let mut bindings = Vec::new();
+    if bound {
+        bindings.push(UiKeybinding {
+            id: "dyna.ui.new-room.escape".to_owned(),
+            plugin_id: ID.to_owned(),
+            chord: "escape".to_owned(),
+            scope: KeybindingScope::Global,
+            service: SERVICE.to_owned(),
+            action_id: ACTION_CANCEL.to_owned(),
+            payload: Value::Null,
+            priority: 2,
+        });
+    }
+    let req = RegisterKeybindingsReq {
+        plugin_id: ID.to_owned(),
+        bindings,
+    };
+    let _ = call_json::<_, _, Value>(host, services::UI, "register_keybindings", &req).await;
+}

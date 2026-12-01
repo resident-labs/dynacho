@@ -1,6 +1,7 @@
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -82,15 +83,22 @@ pub(crate) async fn set_notice<H: Host + ?Sized>(host: &H, text: &str) -> Result
 }
 
 async fn get_text<H: Host + ?Sized>(host: &H, key: &str) -> Result<String, HostError> {
+    Ok(get(host, key).await?.unwrap_or_default())
+}
+
+pub(crate) async fn get<H: Host + ?Sized, T: DeserializeOwned>(
+    host: &H,
+    key: &str,
+) -> Result<Option<T>, HostError> {
     let req = KvGetReq {
         namespace: NS_UI.to_owned(),
         key: key.to_owned(),
     };
     let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    res.value.map_or_else(|| Ok(String::new()), decode)
+    res.value.map(decode).transpose()
 }
 
-async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
+pub(crate) async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(
     host: &H,
     key: &str,
     value: &T,

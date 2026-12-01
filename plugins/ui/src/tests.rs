@@ -26,6 +26,8 @@ struct FakeHost {
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
     rooms: Mutex<Option<Value>>,
+    profiles: Mutex<Option<Value>>,
+    failing: Mutex<BTreeMap<String, String>>,
 }
 
 impl FakeHost {
@@ -108,8 +110,43 @@ impl FakeHost {
         }
     }
 
+    fn record(&self, service: &str, method: &str, input: Value) -> Result<(), HostError> {
+        self.owner_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((format!("{service}.{method}"), input));
+        let failing = self.failing.lock().unwrap_or_else(|e| e.into_inner());
+        match failing.get(method) {
+            Some(message) => Err(HostError::new("failed", message.clone())),
+            None => Ok(()),
+        }
+    }
+
+    fn profile_list(&self) -> Value {
+        let profiles = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
+        profiles.clone().unwrap_or_else(|| {
+            json!([
+                { "name": "opus", "model": "claude-opus" },
+                { "name": "sonnet", "model": "claude-sonnet" },
+            ])
+        })
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
+            ("service.dyna_profiles", "list") => Ok(json!({ "profiles": self.profile_list() })),
+            (ROOMS_SERVICE, "create_room") => {
+                let room = json!({ "id": "r9", "name": input["name"], "paused": false });
+                self.record(service, method, input)?;
+                let mut rooms = self.room_list();
+                rooms.as_array_mut().unwrap().push(room.clone());
+                *self.rooms.lock().unwrap_or_else(|e| e.into_inner()) = Some(rooms);
+                Ok(json!({ "room": room, "root_session": { "id": "s9" } }))
+            }
+            (services::UI, "register_keybindings") => {
+                self.record(service, method, input)?;
+                Ok(Value::Null)
+            }
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
@@ -296,6 +333,7 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
 }
 
 mod home;
+mod new_room;
 mod paused_rooms;
 mod rail;
 mod settings;
