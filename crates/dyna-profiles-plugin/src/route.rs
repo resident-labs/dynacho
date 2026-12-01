@@ -142,7 +142,7 @@ async fn session_profile<H: Host + ?Sized>(
         return Err(HostError::new(
             "no_profile",
             format!(
-                "session {session_id} has no profile and its room has no default; pick one in the session's About panel, or set the room's default in Settings > Profiles"
+                "session {session_id} has no profile, and neither its room nor the host has a default; pick one in the session's About panel, or set a default in Settings > Profiles"
             ),
         ));
     };

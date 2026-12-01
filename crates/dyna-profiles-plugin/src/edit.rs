@@ -1,7 +1,9 @@
 use serde_json::Value;
 
 use crate::host::{Host, HostError, encode};
-use crate::models::{Edit, Profile, ProfileRes, RemovedRes, RoomDefaultRes, valid_name};
+use crate::models::{
+    Edit, HostDefaultRes, Profile, ProfileRes, RemovedRes, RoomDefaultRes, valid_name,
+};
 use crate::store;
 
 pub(crate) async fn apply_edit<H: Host + ?Sized>(
@@ -15,6 +17,9 @@ pub(crate) async fn apply_edit<H: Host + ?Sized>(
         Edit::Remove { name } => encode(&remove(host, &name).await?),
         Edit::SetRoomDefault { profile } => {
             encode(&set_room_default(host, room_id, profile.as_deref()).await?)
+        }
+        Edit::SetHostDefault { profile } => {
+            encode(&set_host_default(host, profile.as_deref()).await?)
         }
     }
 }
@@ -43,6 +48,14 @@ async fn update<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
 
 async fn remove<H: Host + ?Sized>(host: &H, name: &str) -> Result<RemovedRes, HostError> {
     let name = valid_name(name)?;
+    if store::get_host_default(host).await?.as_deref() == Some(name.as_str()) {
+        return Err(HostError::new(
+            "profile_in_use",
+            format!(
+                "profile '{name}' is the host default; make another profile the host default, or clear it, first"
+            ),
+        ));
+    }
     let removed = store::get_profile(host, &name).await?.is_some();
     if removed {
         store::delete_profile(host, &name).await?;
@@ -72,6 +85,23 @@ pub(crate) async fn set_room_default<H: Host + ?Sized>(
     }
     Ok(RoomDefaultRes {
         room_id: room_id.to_owned(),
+        profile: chosen.map(str::to_owned),
+    })
+}
+
+pub(crate) async fn set_host_default<H: Host + ?Sized>(
+    host: &H,
+    profile: Option<&str>,
+) -> Result<HostDefaultRes, HostError> {
+    let chosen = profile.map(str::trim).filter(|name| !name.is_empty());
+    match chosen {
+        Some(name) => {
+            let found = require(host, name).await?;
+            store::put_host_default(host, &found.name).await?;
+        }
+        None => store::delete_host_default(host).await?,
+    }
+    Ok(HostDefaultRes {
         profile: chosen.map(str::to_owned),
     })
 }

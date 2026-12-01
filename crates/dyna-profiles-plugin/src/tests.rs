@@ -13,6 +13,7 @@ use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE
 
 mod calls;
 mod edits;
+mod host_default;
 mod tools_and_prompt;
 
 struct FakeHost {

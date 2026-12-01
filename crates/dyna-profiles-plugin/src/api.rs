@@ -1,10 +1,11 @@
 use serde_json::Value;
 
 use crate::approval;
-use crate::edit::{apply_edit, require, set_room_default};
+use crate::edit::{apply_edit, require, set_host_default, set_room_default};
 use crate::host::{Host, HostError, decode, encode};
 use crate::models::{
-    Edit, ListRes, NameReq, ProfileReq, ProfileRes, RoomDefaultReq, RoomDefaultRes, RoomReq,
+    Edit, HostDefaultReq, HostDefaultRes, ListRes, NameReq, ProfileReq, ProfileRes, RoomDefaultReq,
+    RoomDefaultRes, RoomReq,
 };
 use crate::route;
 use crate::store;
@@ -38,6 +39,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
                 profile,
             })
         }
+        "get_host_default" => encode(&HostDefaultRes {
+            profile: store::get_host_default(host).await?,
+        }),
         _ => dispatch_calls(host, method, input).await,
     }
 }
@@ -62,6 +66,10 @@ async fn dispatch_calls<H: Host + ?Sized>(
         "set_room_default" => {
             let req: RoomDefaultReq = decode(input)?;
             encode(&set_room_default(host, &req.room_id, req.profile.as_deref()).await?)
+        }
+        "set_host_default" => {
+            let req: HostDefaultReq = decode(input)?;
+            encode(&set_host_default(host, req.profile.as_deref()).await?)
         }
         "execute_approved" => approval::execute_approved(host, decode(input)?).await,
         "invoke_tool" => encode(&tools::invoke_tool(host, decode(input)?).await?),

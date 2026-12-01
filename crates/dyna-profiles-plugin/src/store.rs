@@ -10,6 +10,7 @@ use crate::models::Profile;
 
 const PROFILE_PREFIX: &str = "profile:";
 const ROOM_DEFAULT_PREFIX: &str = "room_default:";
+const HOST_DEFAULT_KEY: &str = "host_default";
 
 fn profile_key(name: &str) -> String {
     format!("{PROFILE_PREFIX}{name}")
@@ -94,7 +95,10 @@ pub(crate) async fn get_room_default<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Option<String>, HostError> {
-    get_kv(host, room_default_key(room_id)).await
+    match get_kv(host, room_default_key(room_id)).await? {
+        Some(profile) => Ok(Some(profile)),
+        None => get_host_default(host).await,
+    }
 }
 
 pub(crate) async fn put_room_default<H: Host + ?Sized>(
@@ -110,4 +114,21 @@ pub(crate) async fn delete_room_default<H: Host + ?Sized>(
     room_id: &str,
 ) -> Result<(), HostError> {
     delete_kv(host, room_default_key(room_id)).await
+}
+
+pub(crate) async fn get_host_default<H: Host + ?Sized>(
+    host: &H,
+) -> Result<Option<String>, HostError> {
+    get_kv(host, HOST_DEFAULT_KEY.to_owned()).await
+}
+
+pub(crate) async fn put_host_default<H: Host + ?Sized>(
+    host: &H,
+    profile: &str,
+) -> Result<(), HostError> {
+    put_kv(host, HOST_DEFAULT_KEY.to_owned(), &profile).await
+}
+
+pub(crate) async fn delete_host_default<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    delete_kv(host, HOST_DEFAULT_KEY.to_owned()).await
 }
