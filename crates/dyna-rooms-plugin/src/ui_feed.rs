@@ -126,11 +126,10 @@ impl Feed<'_> {
         if first {
             column.push(self.name_line(entry, author));
         }
-        column.push(UiNode::Markdown {
-            id: format!("post-body-{}", entry.seq),
-            content: entry.post.text.clone(),
-            stream_smooth: false,
-        });
+        column.push(nodes::post_body(
+            format!("post-body-{}", entry.seq),
+            &entry.post.text,
+        ));
         let group = format!("post-{}", entry.seq);
         let gutter = if first {
             tile(author)
