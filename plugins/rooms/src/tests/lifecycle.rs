@@ -199,3 +199,34 @@ async fn startup_migrates_legacy_parents_into_nacho_session_and_strips_tree_stor
     let after = host.sessions.lock().unwrap()[&worker.session.id].clone();
     assert_eq!(after.parent_session_id.as_deref(), Some(root_id.as_str()));
 }
+
+#[tokio::test]
+async fn create_room_defaults_folder_id_and_startup_migrates_legacy_rooms() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    assert_eq!(created.room.folder_id.as_deref(), Some(room_id.as_str()));
+    let worker = start_child(&state, &host, room_id, "worker", root_id).await;
+    let assigns = host.sharedfs_assigns.lock().unwrap().clone();
+    assert!(assigns.contains(&(root_id.clone(), room_id.clone())));
+    assert!(assigns.contains(&(worker.session.id.clone(), room_id.clone())));
+
+    host.sharedfs_assigns.lock().unwrap().clear();
+    {
+        let mut kv = host.kv.lock().unwrap();
+        let meta = kv
+            .get_mut(&(store::NS_META.to_owned(), store::room_key(room_id)))
+            .unwrap();
+        meta["folder_id"] = Value::Null;
+    }
+
+    wake::reconcile_startup(&state, &host).await.unwrap();
+
+    let migrated = store::get_meta(&host, room_id).await.unwrap().unwrap();
+    assert_eq!(migrated.folder_id.as_deref(), Some(room_id.as_str()));
+    let migrated_assigns = host.sharedfs_assigns.lock().unwrap().clone();
+    assert!(migrated_assigns.contains(&(root_id.clone(), room_id.clone())));
+    assert!(migrated_assigns.contains(&(worker.session.id.clone(), room_id.clone())));
+}
