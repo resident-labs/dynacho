@@ -85,6 +85,9 @@ impl NachoGitHubTransport {
     }
 
     async fn send_once(&self, mut req: HttpRequest, token: &str) -> Result<HttpResponse, GitHubError> {
+        req.headers
+            .entry("User-Agent".to_owned())
+            .or_insert_with(|| "dyna-github".to_owned());
         if !token.is_empty() {
             req.headers
                 .insert("Authorization".to_owned(), format!("Bearer {token}"));
