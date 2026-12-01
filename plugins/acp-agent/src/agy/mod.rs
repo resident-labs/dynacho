@@ -60,6 +60,7 @@ impl AcpVendor for AgyVendor {
             icon: GEMINI_ICON.to_owned(),
             service: SERVICE.to_owned(),
             runtime_id: Some(RUNTIME_ID.to_owned()),
+            auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
             capabilities: vec![ProviderCapability::Preferred],
         }
     }

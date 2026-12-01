@@ -15,6 +15,7 @@ fn provider(id: &str, name: &str, icon: &str, runtime_id: Option<&str>) -> Accou
         icon: icon.to_owned(),
         service: "mock.agent_cli".to_owned(),
         runtime_id: runtime_id.map(str::to_owned),
+        auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
         capabilities: vec![ProviderCapability::Preferred],
     }
 }

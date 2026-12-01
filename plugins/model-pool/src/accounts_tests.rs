@@ -16,6 +16,7 @@ fn provider(id: &str, name: &str, service: &str) -> AccountProvider {
         icon: "sparkles".to_owned(),
         service: service.to_owned(),
         runtime_id: None,
+        auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
         capabilities: vec![ProviderCapability::Preferred],
     }
 }

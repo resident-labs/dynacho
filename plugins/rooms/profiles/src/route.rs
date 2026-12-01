@@ -42,6 +42,11 @@ fn default_account_providers() -> Vec<AccountProvider> {
         icon: icon.to_owned(),
         service: POOL_SERVICE.to_owned(),
         runtime_id: None,
+        auth_kind: if id == "opencode-go" {
+            dyna_accounts_contracts::AuthKind::ApiKey
+        } else {
+            dyna_accounts_contracts::AuthKind::SignIn
+        },
         capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
     })
     .collect()

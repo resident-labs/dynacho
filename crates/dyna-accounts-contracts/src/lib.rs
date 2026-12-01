@@ -3,6 +3,27 @@ mod tests;
 
 use serde::{Deserialize, Serialize};
 
+pub const ACCOUNTS_SERVICE: &str = "service.dyna_accounts";
+pub const TOPIC_ACCOUNT_SWITCH: &str = "dyna.accounts.switch";
+
+pub const REGISTER_PROVIDER: &str = "register_provider";
+pub const UNREGISTER_PLUGIN: &str = "unregister_plugin";
+pub const ACQUIRE_ACCOUNT: &str = "acquire_account";
+pub const REPORT_OUTCOME: &str = "report_outcome";
+pub const PUBLISH_READING: &str = "publish_reading";
+pub const CLEAR_SESSION_AFFINITY: &str = "clear_session_affinity";
+pub const SET_SOFT_PIN: &str = "set_soft_pin";
+pub const CLEAR_SOFT_PIN: &str = "clear_soft_pin";
+pub const ROUTING_SNAPSHOT: &str = "routing_snapshot";
+pub const SET_ACCOUNT_STATE: &str = "set_account_state";
+pub const UPSERT_ACCOUNT: &str = "upsert_account";
+pub const LIST_ACCOUNTS: &str = "list_accounts";
+pub const IMPORT_ACCOUNTS: &str = "import_accounts";
+
+pub const SIGNIN_PENDING: &str = "signin_pending";
+pub const ACCOUNT_DELETE_CREDENTIALS: &str = "account_delete_credentials";
+pub const REFRESH_USAGE: &str = "refresh_usage";
+
 pub const REGISTER_ACCOUNT_SOURCE: &str = "register_account_source";
 pub const UNREGISTER_ACCOUNT_SOURCE: &str = "unregister_account_source";
 pub const LIST_ACCOUNT_PROVIDERS: &str = "list_account_providers";
@@ -54,6 +75,14 @@ pub struct WindowStatus {
     pub reset_at: Option<i64>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthKind {
+    #[default]
+    SignIn,
+    ApiKey,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountProvider {
     pub id: String,
@@ -62,6 +91,8 @@ pub struct AccountProvider {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_id: Option<String>,
+    #[serde(default)]
+    pub auth_kind: AuthKind,
     #[serde(default)]
     pub capabilities: Vec<ProviderCapability>,
 }
@@ -207,4 +238,283 @@ pub struct ListModelsReq {
 pub struct ListModelsRes {
     #[serde(default)]
     pub models: Vec<ModelOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSwitchEvent {
+    pub session_id: String,
+    pub provider_id: String,
+    pub from_account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterProviderReq {
+    pub plugin_id: String,
+    pub provider: AccountProvider,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnregisterPluginReq {
+    pub plugin_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaWindow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BalanceState {
+    Subscription,
+    Prepaid,
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuotaReading {
+    pub observed_at: i64,
+    #[serde(default)]
+    pub windows: Vec<QuotaWindow>,
+    pub balance: BalanceState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AcquireAccountReq {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub continuing: bool,
+    #[serde(default)]
+    pub tried: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AcquireAccountRes {
+    Use {
+        account_id: String,
+    },
+    Switch {
+        from_account_id: String,
+    },
+    Cooldown {
+        retry_after_ms: u64,
+    },
+    Unavailable {
+        code: String,
+        message: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_ms: Option<u64>,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AccountOutcome {
+    Success,
+    QuotaRefusal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        retry_after_secs: Option<u64>,
+        #[serde(default)]
+        model_scoped: bool,
+    },
+    Cooldown {
+        duration_ms: u64,
+        #[serde(default)]
+        model_scoped: bool,
+    },
+    Quarantine {
+        #[serde(default)]
+        permanent: bool,
+        reason: String,
+        #[serde(default = "default_true")]
+        allow_switch: bool,
+    },
+    Unauthorized,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReportOutcomeReq {
+    pub provider_id: String,
+    pub account_id: String,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default)]
+    pub continuing: bool,
+    pub outcome: AccountOutcome,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ReportOutcomeRes {
+    Ok,
+    Switch { from_account_id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PublishReadingReq {
+    pub account_id: String,
+    pub reading: QuotaReading,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearSessionAffinityReq {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSoftPinReq {
+    pub session_id: String,
+    pub provider_id: String,
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClearSoftPinReq {
+    pub session_id: String,
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingSnapshotReq {
+    pub provider_id: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoutingAccountView {
+    pub account_id: String,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RoutingSnapshotRes {
+    #[serde(default)]
+    pub accounts: Vec<RoutingAccountView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetAccountStateReq {
+    pub account_id: String,
+    pub state: AccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpsertAccountReq {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub identity: String,
+    pub state: AccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListAccountsReq {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSummary {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub identity: String,
+    pub state: AccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListAccountsRes {
+    #[serde(default)]
+    pub accounts: Vec<AccountSummary>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportAccountEntry {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub identity: String,
+    pub state: AccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPreferenceEntry {
+    pub provider_id: String,
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ImportAccountsReq {
+    #[serde(default)]
+    pub accounts: Vec<ImportAccountEntry>,
+    #[serde(default)]
+    pub preferences: Vec<ImportPreferenceEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SignInPendingRes {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<PendingSignIn>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct RefreshUsageReq {
+    #[serde(default)]
+    pub account_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountReadingEntry {
+    pub account_id: String,
+    pub reading: QuotaReading,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountUsageError {
+    pub account_id: String,
+    pub code: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct RefreshUsageRes {
+    #[serde(default)]
+    pub readings: Vec<AccountReadingEntry>,
+    #[serde(default)]
+    pub errors: Vec<AccountUsageError>,
 }

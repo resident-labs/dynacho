@@ -34,6 +34,7 @@ impl FakeSource {
                     icon: "wind".to_owned(),
                     service: CLI.to_owned(),
                     runtime_id: Some("agent-cli".to_owned()),
+                    auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
                     capabilities: vec![ProviderCapability::Preferred],
                 }],
                 accounts,

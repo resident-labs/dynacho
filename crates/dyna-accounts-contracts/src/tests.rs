@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 
 use crate::{
-    AccountAction, AccountItem, AccountProvider, AccountState, AccountsSnapshot, PendingSignIn,
-    ProviderCapability, SignInStep, WindowStatus,
+    AccountAction, AccountItem, AccountOutcome, AccountProvider, AccountState, AccountSwitchEvent,
+    AccountsSnapshot, AcquireAccountReq, AcquireAccountRes, AuthKind, BalanceState, PendingSignIn,
+    ProviderCapability, QuotaReading, QuotaWindow, RegisterProviderReq, ReportOutcomeReq,
+    ReportOutcomeRes, SignInStep, WindowStatus,
 };
 
 #[test]
@@ -13,12 +15,26 @@ fn account_provider_round_trips_with_and_without_runtime_id() {
         icon: "sparkles".to_owned(),
         service: "service.dyna_model_pool".to_owned(),
         runtime_id: None,
+        auth_kind: AuthKind::SignIn,
         capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
     };
     let pool_json = serde_json::to_value(&pool).unwrap();
     assert!(pool_json.get("runtime_id").is_none());
+    assert_eq!(pool_json["auth_kind"], json!("sign_in"));
     assert_eq!(
         serde_json::from_value::<AccountProvider>(pool_json).unwrap(),
+        pool
+    );
+
+    let legacy_json = json!({
+        "id": "anthropic",
+        "name": "Claude",
+        "icon": "sparkles",
+        "service": "service.dyna_model_pool",
+        "capabilities": ["usage", "preferred"],
+    });
+    assert_eq!(
+        serde_json::from_value::<AccountProvider>(legacy_json).unwrap(),
         pool
     );
 
@@ -28,6 +44,7 @@ fn account_provider_round_trips_with_and_without_runtime_id() {
         icon: "terminal".to_owned(),
         service: "service.dyna_agent_cli".to_owned(),
         runtime_id: Some("agent-cli".to_owned()),
+        auth_kind: AuthKind::SignIn,
         capabilities: vec![ProviderCapability::Serves],
     };
     let cli_json = serde_json::to_value(&cli).unwrap();
@@ -151,6 +168,7 @@ fn accounts_snapshot_round_trips_with_pending_signin_and_error() {
             icon: "key-round".to_owned(),
             service: "service.dyna_model_pool".to_owned(),
             runtime_id: None,
+            auth_kind: AuthKind::ApiKey,
             capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
         }],
         accounts: vec![AccountItem {
@@ -180,4 +198,106 @@ fn accounts_snapshot_round_trips_with_pending_signin_and_error() {
     let encoded = serde_json::to_string(&snapshot).unwrap();
     let decoded: AccountsSnapshot = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded, snapshot);
+}
+
+#[test]
+fn registration_and_acquire_contracts_round_trip() {
+    let reg = RegisterProviderReq {
+        plugin_id: "dyna.model-pool".to_owned(),
+        provider: AccountProvider {
+            id: "opencode-go".to_owned(),
+            name: "OpenCode Go".to_owned(),
+            icon: "key-round".to_owned(),
+            service: "service.dyna_model_pool".to_owned(),
+            runtime_id: None,
+            auth_kind: AuthKind::ApiKey,
+            capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+        },
+    };
+    let encoded = serde_json::to_value(&reg).unwrap();
+    assert_eq!(encoded["provider"]["auth_kind"], json!("api_key"));
+    assert_eq!(
+        serde_json::from_value::<RegisterProviderReq>(encoded).unwrap(),
+        reg
+    );
+
+    let acq = AcquireAccountReq {
+        provider_id: "anthropic".to_owned(),
+        model: "claude-sonnet-4".to_owned(),
+        session_id: Some("ses-1".to_owned()),
+        continuing: true,
+        tried: vec!["acc-1".to_owned()],
+    };
+    assert_eq!(
+        serde_json::from_value::<AcquireAccountReq>(serde_json::to_value(&acq).unwrap()).unwrap(),
+        acq
+    );
+
+    let res = AcquireAccountRes::Unavailable {
+        code: "quota_spent".to_owned(),
+        message: "all spent".to_owned(),
+        retry_after_ms: Some(60_000),
+    };
+    let res_json = serde_json::to_value(&res).unwrap();
+    assert_eq!(res_json["kind"], json!("unavailable"));
+    assert_eq!(
+        serde_json::from_value::<AcquireAccountRes>(res_json).unwrap(),
+        res
+    );
+}
+
+#[test]
+fn outcome_switch_and_reading_contracts_round_trip() {
+    let outcome = ReportOutcomeReq {
+        provider_id: "antigravity".to_owned(),
+        account_id: "acc-agy".to_owned(),
+        model: "gemini".to_owned(),
+        session_id: Some("ses-2".to_owned()),
+        continuing: true,
+        outcome: AccountOutcome::Quarantine {
+            permanent: true,
+            reason: "403 restricted".to_owned(),
+            allow_switch: false,
+        },
+    };
+    let out_json = serde_json::to_value(&outcome).unwrap();
+    assert_eq!(out_json["outcome"]["kind"], json!("quarantine"));
+    assert_eq!(
+        serde_json::from_value::<ReportOutcomeReq>(out_json).unwrap(),
+        outcome
+    );
+
+    let switch_res = ReportOutcomeRes::Switch {
+        from_account_id: "acc-1".to_owned(),
+    };
+    assert_eq!(
+        serde_json::from_value::<ReportOutcomeRes>(serde_json::to_value(&switch_res).unwrap())
+            .unwrap(),
+        switch_res
+    );
+
+    let evt = AccountSwitchEvent {
+        session_id: "ses-1".to_owned(),
+        provider_id: "anthropic".to_owned(),
+        from_account_id: "acc-1".to_owned(),
+    };
+    assert_eq!(
+        serde_json::from_value::<AccountSwitchEvent>(serde_json::to_value(&evt).unwrap()).unwrap(),
+        evt
+    );
+
+    let reading = QuotaReading {
+        observed_at: 1_700_000_000,
+        windows: vec![QuotaWindow {
+            model: None,
+            window_secs: 604_800,
+            used_percent: 25.0,
+            reset_at: Some(1_700_500_000),
+        }],
+        balance: BalanceState::Subscription,
+    };
+    assert_eq!(
+        serde_json::from_value::<QuotaReading>(serde_json::to_value(&reading).unwrap()).unwrap(),
+        reading
+    );
 }

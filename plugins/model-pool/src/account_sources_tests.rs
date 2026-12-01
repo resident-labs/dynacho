@@ -223,6 +223,7 @@ async fn list_account_providers_combines_pool_and_external_sources_and_skips_err
         icon: "terminal".to_owned(),
         service: "service.dyna_agent_cli".to_owned(),
         runtime_id: Some("agent-cli".to_owned()),
+        auth_kind: dyna_accounts_contracts::AuthKind::SignIn,
         capabilities: vec![ProviderCapability::Serves],
     };
     host.kernel
