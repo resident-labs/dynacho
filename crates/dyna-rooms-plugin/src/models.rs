@@ -16,6 +16,8 @@ pub(crate) struct RoomsConfig {
     pub model_config: Option<ModelConfig>,
     #[serde(default)]
     pub remote_runtime: Option<String>,
+    #[serde(default)]
+    pub owner_utc_offset_minutes: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

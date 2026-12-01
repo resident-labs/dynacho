@@ -11,9 +11,7 @@ use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
-use crate::ops::{
-    self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
-};
+use crate::ops::{self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq};
 use crate::pre_model;
 use crate::store;
 use crate::tools::{self, ToolTarget};
@@ -99,7 +97,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
         "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
-        "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
+        "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -164,7 +162,10 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "revoke_bridge_token" => {
             encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
         }
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
     }
 }
 
@@ -216,7 +217,10 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
         "set_session_paused" => {
             encode(&ops::set_session_paused(state, host, decode(input)?).await?)
         }
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
     }
 }
 
@@ -243,7 +247,10 @@ async fn dispatch_link<H: Host + ?Sized>(
             payload.session_id = env.session_id;
             encode(&pre_model::on_pre_model_bridge(state, host, payload).await?)
         }
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
     }
 }
 
@@ -300,7 +307,10 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             let room_id = store::get_session_room(host, &req.session_id).await?;
             encode(&SessionRoomRes { room_id })
         }
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
     }
 }
 

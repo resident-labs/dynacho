@@ -11,7 +11,7 @@ use crate::ops::{RoomSummary, SessionSummary};
 use crate::panel::toggle;
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 
-fn clean_title(raw: &str, max_chars: usize) -> String {
+pub(crate) fn clean_title(raw: &str, max_chars: usize) -> String {
     let single: String = raw.split_whitespace().collect::<Vec<&str>>().join(" ");
     if single.chars().count() <= max_chars {
         return single;

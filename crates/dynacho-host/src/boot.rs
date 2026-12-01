@@ -4,6 +4,8 @@ use std::sync::Arc;
 use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
 use dyna_checkins_plugin::DynaCheckinsNativePlugin;
 use dyna_ci_plugin::DynaCiNativePlugin;
+use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
+use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_context_plugin::DynaContextNativePlugin;
 use dyna_github_plugin::DynaGithubNativePlugin;
 use dyna_goals_plugin::DynaGoalsNativePlugin;
@@ -20,8 +22,6 @@ use dyna_rooms_plugin::DynaRoomsNativePlugin;
 use dyna_runtime_podman::{REPLACED_NACHO_PLUGINS, RuntimePodmanNativePlugin};
 use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
-use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
-use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_workflows_plugin::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use rpc_acp::RpcAcpPlugin;
@@ -228,7 +228,11 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaRoomsNativePlugin::new()),
-        json_payload(&plugins.rooms.to_mount_payload())?,
+        json_payload(
+            &plugins
+                .rooms
+                .to_mount_payload(plugins.context.owner_utc_offset_minutes),
+        )?,
         mounted,
     )
     .await?;

@@ -11,7 +11,10 @@ pub(crate) const PROVIDER_ID: &str = "dyna.rooms.main-view";
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.main-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.composer.";
 
-pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
+pub(crate) async fn render<H: Host + ?Sized>(
+    host: &H,
+    offset_minutes: i32,
+) -> Result<UiSurface, HostError> {
     let rooms = ops::list_rooms(host).await?.rooms;
     let selection = ui::fetch_selection(host).await;
     let Some(active) = ui::select_active_room(&rooms, selection.active_room_id.as_deref()) else {
@@ -19,9 +22,13 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
     let entries = ui_feed::window(host, &active.id).await?;
+    let clock = ui_feed::Clock {
+        now_ms: host.now_ms(),
+        offset_minutes,
+    };
     let stage = stage::feed_stage(
         format!("{SCROLL_ID_PREFIX}{}", active.id),
-        ui_feed::build(&entries, &sessions),
+        ui_feed::build(&entries, &sessions, clock),
         format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
         &active.name,
     );

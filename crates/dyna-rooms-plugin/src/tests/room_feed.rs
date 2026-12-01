@@ -3,6 +3,10 @@ use super::*;
 use nacho_contracts::ui::{SurfaceBg, UiNode, UiTone};
 
 use super::feed_tail::feed_rows;
+use crate::ui_feed::Clock;
+use crate::ui_identity::{hue, initials};
+
+const NOW_MS: i64 = 1_700_000_000_000;
 
 async fn session_post(state: &RoomsState, host: &FakeHost, room_id: &str, from: &str, text: &str) {
     let input = PostInput {
@@ -27,28 +31,26 @@ fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
 }
 
 #[tokio::test]
-async fn an_owner_post_is_a_user_bubble() {
+async fn an_owner_post_is_a_row_named_owner_with_the_accent_tile() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
-    let _ = owner_call(
-        &state,
-        &host,
-        "owner_post",
-        json!({"room_id": room_id, "text": "hi from aria"}),
-    )
-    .await
-    .unwrap();
+    let body = json!({"room_id": room_id, "text": "hi from aria"});
+    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
     let (_, json) = row_with(&feed_rows(&state, &host).await, "hi from aria");
+    let accent = serde_json::to_string(&SurfaceBg::Accent).unwrap();
     let bubble = serde_json::to_string(&SurfaceBg::UserBubble).unwrap();
-    assert!(json.contains(&bubble));
-    assert!(json.contains("Copy message"));
+    assert!(json.contains("\"value\":\"owner\""));
+    assert!(json.contains(&format!("\"bg\":{accent}")));
+    assert!(json.contains("\"name\":\"user\""));
+    assert!(!json.contains(&bubble));
+    assert!(json.contains("\"type\":\"markdown\""));
 }
 
 #[tokio::test]
-async fn consecutive_session_posts_are_markdown_under_one_name() {
+async fn consecutive_root_posts_are_one_run_with_one_name_line() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -65,11 +67,81 @@ async fn consecutive_session_posts_are_markdown_under_one_name() {
     assert!(run.contains("second point"));
     assert!(!run.contains("from the lead"));
     assert_eq!(run.matches("\"type\":\"markdown\"").count(), 2);
-    assert_eq!(run.matches(&format!("\"{}\"", root.name)).count(), 1);
-    assert!(run.contains("Copy response"));
+    assert_eq!(
+        run.matches(&format!("\"value\":\"{}\"", root.name)).count(),
+        1
+    );
+    assert_eq!(run.matches("\"name\":\"box\"").count(), 1);
+    assert_eq!(run.matches("Copy response").count(), 1);
 
     let (_, other) = row_with(&rows, "from the lead");
-    assert!(other.contains("\"planner-two\""));
+    assert!(other.contains("\"value\":\"planner-two\""));
+    assert!(other.contains("\"value\":\"PT\""));
+}
+
+#[tokio::test]
+async fn a_post_with_mentions_names_its_recipients() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let _ = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    host.set_selection(Some(room_id.as_str()), None);
+    let body = json!({"room_id": room_id, "text": "both of you", "mentions": ["lead", "root"]});
+    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
+    let (_, json) = row_with(&feed_rows(&state, &host).await, "both of you");
+    assert!(json.contains("→ lead, root"));
+}
+
+#[tokio::test]
+async fn the_time_is_in_the_owner_zone() {
+    let config = RoomsConfig {
+        owner_utc_offset_minutes: -360,
+        ..RoomsConfig::default()
+    };
+    let state = RoomsState::new(config);
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    host.set_selection(Some(room_id.as_str()), None);
+    session_post(&state, &host, room_id, &created.root_session.id, "on time").await;
+    let (_, json) = row_with(&feed_rows(&state, &host).await, "on time");
+    assert!(json.contains("\"value\":\"4:13 PM\""));
+}
+
+#[test]
+fn the_time_string_follows_dyna() {
+    let utc = Clock {
+        now_ms: NOW_MS,
+        offset_minutes: 0,
+    };
+    let owner = Clock {
+        offset_minutes: -360,
+        ..utc
+    };
+    assert_eq!(utc.stamp(NOW_MS), "10:13 PM");
+    assert_eq!(owner.stamp(NOW_MS), "4:13 PM");
+    assert_eq!(utc.stamp(NOW_MS - 86_400_000), "Nov 13, 10:13 PM");
+    assert_eq!(utc.stamp(1_767_225_900_000), "Jan 1, 12:05 AM");
+    assert_eq!(utc.stamp(1_709_208_000_000), "Feb 29, 12:00 PM");
+    let evening = Clock {
+        now_ms: 1_700_013_600_000,
+        offset_minutes: -360,
+    };
+    let evening_utc = Clock {
+        offset_minutes: 0,
+        ..evening
+    };
+    assert_eq!(evening.stamp(NOW_MS), "4:13 PM");
+    assert_eq!(evening_utc.stamp(NOW_MS), "Nov 14, 10:13 PM");
+}
+
+#[test]
+fn hue_and_initials_match_dyna() {
+    assert_eq!(hue("dynacho-lead"), 90);
+    assert_eq!(hue("root"), 75);
+    assert_eq!(initials("dynacho-lead"), "DL");
+    assert_eq!(initials("root"), "RO");
 }
 
 #[tokio::test]

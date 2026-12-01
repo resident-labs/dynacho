@@ -63,7 +63,13 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
-    let _ = call_void(host, UI_SHELL, "unregister_plugin", &json!({ "plugin_id": ID })).await;
+    let _ = call_void(
+        host,
+        UI_SHELL,
+        "unregister_plugin",
+        &json!({ "plugin_id": ID }),
+    )
+    .await;
 }
 
 pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
@@ -73,11 +79,12 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
 }
 
 pub(crate) async fn render_ui<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
-        ui_view::SLOT => ui_view::render(host).await,
+        ui_view::SLOT => ui_view::render(host, state.config.owner_utc_offset_minutes).await,
         ui_session::SLOT => ui_session::render(host).await,
         ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
