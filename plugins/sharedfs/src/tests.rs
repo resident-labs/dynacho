@@ -261,6 +261,7 @@ fn native_manifest_matches_contract() {
         vec![
             services::STORAGE.to_owned(),
             dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
+            crate::manifest::SSH_PROVIDER_SERVICE.to_owned(),
             services::SHELL_LOCAL.to_owned(),
         ]
     );

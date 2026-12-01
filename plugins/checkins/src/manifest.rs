@@ -6,7 +6,7 @@ pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_checkins";
 pub const RESP_SERVICE: &str = "service.dyna_responsibilities";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 3] = [services::STORAGE, SESSION_INBOX, SESSION_TREE];
+pub const REQUIRES: [&str; 4] = [services::STORAGE, services::TIMER, SESSION_INBOX, SESSION_TREE];
 pub const TOPIC_TICK: &str = "dyna.checkins.tick";
 pub const TICK_TIMER_ID: &str = "dyna.checkins.tick";
 

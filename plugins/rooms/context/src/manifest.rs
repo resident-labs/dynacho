@@ -8,7 +8,7 @@ pub const SERVICE: &str = "service.dyna_context";
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub const PROVIDES: [&str; 1] = [SERVICE];
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
-pub const REQUIRES: [&str; 1] = [services::STORAGE];
+pub const REQUIRES: [&str; 3] = [services::STORAGE, SERVICE_ROOMS, services::TOOLS];
 pub const TOPIC_SYSTEM_PROMPT: &str = "agent.system_prompt";
 pub const SYSTEM_PROMPT_PRIORITY: i32 = 60;
 pub(crate) const SERVICE_ROOMS: &str = "service.dyna_rooms";

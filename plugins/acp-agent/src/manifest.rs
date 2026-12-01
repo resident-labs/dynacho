@@ -19,10 +19,11 @@ pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 5] = [
+pub const REQUIRES: [&str; 6] = [
     STORAGE_SERVICE,
     RUNTIMES_SERVICE,
     SESSION_SERVICE,
+    TOOLS_SERVICE,
     POOL_SERVICE,
     LINK_SERVICE,
 ];

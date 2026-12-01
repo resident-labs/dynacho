@@ -5,7 +5,11 @@ pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_images";
 pub const NAMESPACE: &str = "dyna.images";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 2] = [services::STORAGE, dyna_compute_hosts_contracts::COMPUTE_HOSTS];
+pub const REQUIRES: [&str; 3] = [
+    services::STORAGE,
+    dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+    services::TIMER,
+];
 
 pub const TOPIC_RECONCILE: &str = "dyna.images.reconcile";
 pub const RECONCILE_TIMER_ID: &str = "dyna.images.reconcile";

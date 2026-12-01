@@ -1143,7 +1143,12 @@ fn native_manifest_matches_contract() {
             services::RUNTIMES.to_owned(),
             services::HTTP.to_owned(),
             dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
+            crate::manifest::SSH_PROVIDER_SERVICE.to_owned(),
             services::SHELL_LOCAL.to_owned(),
+            services::FS_LOCAL.to_owned(),
+            services::PROJECTS.to_owned(),
+            services::SESSION.to_owned(),
+            services::TIMER.to_owned(),
         ]
     );
 }

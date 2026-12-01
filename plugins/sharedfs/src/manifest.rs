@@ -4,9 +4,10 @@ pub(crate) const ID: &str = "dyna.sharedfs";
 pub(crate) const VERSION: &str = "0.1.0";
 pub(crate) const SERVICE: &str = "service.dyna_sharedfs";
 pub(crate) const PROVIDES: [&str; 1] = [SERVICE];
-pub(crate) const REQUIRES: [&str; 3] = [
+pub(crate) const REQUIRES: [&str; 4] = [
     services::STORAGE,
     dyna_compute_hosts_contracts::COMPUTE_HOSTS,
+    SSH_PROVIDER_SERVICE,
     services::SHELL_LOCAL,
 ];
 pub(crate) const NAMESPACE: &str = "dyna_sharedfs";
