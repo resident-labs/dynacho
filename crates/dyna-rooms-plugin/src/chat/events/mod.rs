@@ -474,31 +474,9 @@ fn cancelled_note() -> UiNode {
 
 fn error_note(event: &SessionEvent) -> UiNode {
     let message = content(&event.payload);
-    let mut children = vec![nodes::text(&message, TextSize::Sm, UiTone::Danger)];
-    if is_model_config_error(&message) {
-        children.push(
-            Action::new("error-model-settings", "service.ui.shell", "set_view")
-                .icon("sliders-horizontal")
-                .label("Open Model Settings")
-                .variant(ButtonVariant::Secondary)
-                .payload(json!({ "view": "settings" }))
-                .build(),
-        );
-    }
     UiNode::Card {
         title: Some("Request failed".to_owned()),
         tone: UiTone::Danger,
-        children,
+        children: vec![nodes::text(&message, TextSize::Sm, UiTone::Danger)],
     }
-}
-
-fn is_model_config_error(message: &str) -> bool {
-    let lower = message.to_ascii_lowercase();
-    lower.contains("api key")
-        || lower.contains("unauthorized")
-        || lower.contains("provider")
-        || lower.contains("model")
-        || lower.contains("401")
-        || lower.contains("403")
-        || lower.contains("429")
 }
