@@ -843,3 +843,42 @@ async fn session_exchange_names_device_from_user_agent() {
 
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn connect_router_ws_ticket_rejects_bogus_forged_and_replayed_and_allows_valid() {
+    let relay = FakeRelay::start().await;
+    let tmp = tempfile::tempdir().unwrap();
+    let host = boot_linked_host(&relay, &tmp).await;
+    let router = build_connect_router(&host);
+
+    let (bogus_status, _, _) = send(
+        &router,
+        Request::builder()
+            .method("GET")
+            .uri("/ws?ticket=bogus")
+            .header(header::HOST, TEST_HOST)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(bogus_status, StatusCode::UNAUTHORIZED);
+
+    let (forged_status, _, _) = send(
+        &router,
+        Request::builder()
+            .method("GET")
+            .uri("/ws?ticket=bogus")
+            .header(header::HOST, TEST_HOST)
+            .header(header::AUTHORIZATION, "Bearer fake")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(forged_status, StatusCode::UNAUTHORIZED);
+
+    let browser = TestBrowserKey::from_seed([21u8; 32]);
+    let (_access_token, cookie_pair) = run_mint_and_exchange(&router, &relay, &browser).await;
+    verify_cookie_and_ws_ticket(&router, &cookie_pair).await;
+
+    host.shutdown().await;
+}
