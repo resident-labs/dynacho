@@ -92,10 +92,11 @@ async fn mounted() -> (Kernel, Arc<ShellStub>) {
 async fn the_screens_register_their_view_and_slots_at_mount() {
     let (_kernel, shell) = mounted().await;
     let calls = shell.calls.lock().unwrap().clone();
-    for (slot, id) in [
-        ("dyna_rooms_main", "dyna.rooms.main-view"),
-        ("dyna.sessions", "dyna.rooms.sessions-panel"),
-        ("dyna_rooms_session", "dyna.rooms.session-view"),
+    for (slot, id, priority) in [
+        ("dyna_rooms_main", "dyna.rooms.main-view", 10),
+        ("dyna.sessions", "dyna.rooms.sessions-panel", 10),
+        ("dyna_rooms_session", "dyna.rooms.session-view", 10),
+        ("home_cards", "dyna.rooms-ui.home-card", 0),
     ] {
         let provider = calls
             .iter()
@@ -105,6 +106,7 @@ async fn the_screens_register_their_view_and_slots_at_mount() {
         assert_eq!(provider["slot"], slot);
         assert_eq!(provider["plugin_id"], ID);
         assert_eq!(provider["service"], SERVICE);
+        assert_eq!(provider["priority"], priority);
     }
     assert!(calls.iter().any(|(method, req)| method == "register_view"
         && req["id"] == "dyna.rooms"

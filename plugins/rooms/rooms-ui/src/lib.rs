@@ -33,6 +33,8 @@ mod ui_feed;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_forward;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod ui_home;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_identity;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_session;

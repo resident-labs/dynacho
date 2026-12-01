@@ -1,0 +1,31 @@
+[package]
+name = "dyna-home"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone Home host view with pluggable card slots and dismissible notices."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dyna-ui-nodes = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-sdk = { workspace = true }
+nacho-kernel = { workspace = true, optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "ac0189f" }
+nacho-kernel = { workspace = true }
+nacho-ui-registry = { git = "https://github.com/resident-labs/nacho.git", rev = "ac0189f", features = ["native"] }
+nacho-ui-shell = { git = "https://github.com/resident-labs/nacho.git", rev = "ac0189f", features = ["native"] }
+tokio = { workspace = true }
+
+[features]
+default = []
+native = ["dep:nacho-kernel"]
+
+[lints]
+workspace = true

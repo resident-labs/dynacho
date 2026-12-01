@@ -5,7 +5,7 @@ use nacho_contracts::services;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginState};
 use serde_json::json;
 
-pub(crate) const WASM_PLUGINS: [&str; 2] = ["dyna.ui", "dyna.rooms-ui"];
+pub(crate) const WASM_PLUGINS: [&str; 3] = ["dyna.home", "dyna.ui", "dyna.rooms-ui"];
 
 pub(crate) async fn load_wasm_dir(kernel: &Kernel, dir: &Path) -> Vec<String> {
     let mut ids = Vec::new();

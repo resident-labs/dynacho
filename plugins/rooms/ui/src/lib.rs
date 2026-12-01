@@ -5,8 +5,6 @@ mod api;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod home;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod host;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod manifest;
@@ -31,7 +29,6 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, ROOMS_SERVICE, SERVICE};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

@@ -95,8 +95,6 @@ fn the_rail_tile_opens_the_modal() {
     let intro =
         "Each room is one feed with its own root session. Root starts as soon as the room exists.";
     assert!(find(&overlay, "value", intro).is_some());
-    let home = serde_json::to_value(render(&host, "dyna_home_main")).unwrap();
-    assert!(find(&home, "action_id", "new_room.open").is_none());
 }
 
 #[test]

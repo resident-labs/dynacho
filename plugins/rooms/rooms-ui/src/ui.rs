@@ -19,6 +19,7 @@ use crate::rooms;
 use crate::store;
 use crate::ui_escape;
 use crate::ui_forward;
+use crate::ui_home;
 use crate::ui_session;
 use crate::ui_sessions;
 use crate::ui_view;
@@ -66,6 +67,7 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
         let _ = call_void(host, UI_SHELL, "register_slot_provider", &provider).await;
     }
     ui_session::register(host).await;
+    ui_home::register(host).await;
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
@@ -101,6 +103,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
             surface
         }
         ui_sessions::SLOT => ui_sessions::render(host).await,
+        ui_home::SLOT => ui_home::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.rooms-ui",

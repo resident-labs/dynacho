@@ -262,7 +262,7 @@ async fn home_shows_usage_only_for_source_accounts_that_report_it() {
         vibe_account("silent", &[], None),
     ];
     let (_host, plugin, _source) = with_source(accounts).await;
-    let card = ui_render(&plugin, "dyna.home").await;
+    let card = ui_render(&plugin, "home_cards").await;
     assert!(card.contains("Vibe metered"));
     assert!(card.contains("\"value\":40"));
     assert!(card.contains("\"Limited\""));

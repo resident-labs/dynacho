@@ -545,7 +545,7 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
         .await
         .unwrap();
     let ids: Vec<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
-    assert!(!ids.iter().any(|id| id == "dyna.ui" || id == "dyna.rooms-ui"));
+    assert!(!ids.iter().any(|id| id == "dyna.home" || id == "dyna.ui" || id == "dyna.rooms-ui"));
     host.shutdown().await;
 }
 
@@ -596,6 +596,40 @@ async fn the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot() {
         .collect();
     assert!(active.iter().any(|id| id == "dyna.rooms-ui"), "{active:?}");
     let slot = Payload::json(&json!({ "slot": "dyna_rooms_main" })).unwrap();
+    let rendered = host
+        .kernel
+        .call_service("service.ui.shell", "render_slot", slot)
+        .await
+        .unwrap();
+    let rendered: Value = rendered.parse_json().unwrap();
+    let nodes = rendered["nodes"].as_array().map_or(0, Vec::len);
+    assert_eq!(nodes, 1, "{rendered}");
+    host.shutdown().await;
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs the dyna-home wasm build in DYNA_HOME_WASM"]
+async fn the_wasm_home_in_the_plugins_dir_is_active_after_boot() {
+    let wasm = std::env::var("DYNA_HOME_WASM").expect("DYNA_HOME_WASM");
+    let dir = std::env::temp_dir().join(format!("dynacho-home-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::copy(&wasm, dir.join("dyna_home.wasm")).unwrap();
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
+        .await
+        .unwrap();
+    let active: Vec<String> = host
+        .kernel
+        .status()
+        .plugins
+        .into_iter()
+        .filter(|p| p.state == PluginState::Active)
+        .map(|p| p.id)
+        .collect();
+    assert!(active.iter().any(|id| id == "dyna.home"), "{active:?}");
+    let slot = Payload::json(&json!({ "slot": "dyna_home_main" })).unwrap();
     let rendered = host
         .kernel
         .call_service("service.ui.shell", "render_slot", slot)

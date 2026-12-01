@@ -20,8 +20,8 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
-    home_slot: Mutex<Option<Vec<Value>>>,
     sessions_slot: Mutex<Option<Vec<Value>>>,
+    settings_slot: Mutex<Option<Vec<Value>>>,
     settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
@@ -70,12 +70,11 @@ impl FakeHost {
     fn shell(&self, method: &str, input: Value) -> Result<Value, HostError> {
         match method {
             "render_slot" => {
-                let slot = if input["slot"] == crate::shell::SLOT_SESSIONS {
-                    &self.sessions_slot
+                let nodes = if input["slot"] == crate::shell::SLOT_SESSIONS {
+                    self.sessions_slot.lock().unwrap_or_else(|e| e.into_inner())
                 } else {
-                    &self.home_slot
+                    self.settings_slot.lock().unwrap_or_else(|e| e.into_inner())
                 };
-                let nodes = slot.lock().unwrap_or_else(|e| e.into_inner());
                 nodes
                     .as_ref()
                     .map(|nodes| json!({ "nodes": nodes }))
@@ -332,7 +331,6 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r1"));
 }
 
-mod home;
 mod new_room;
 mod paused_rooms;
 mod rail;

@@ -18,7 +18,7 @@ use crate::store::{AccountState as StoreState, Vendor};
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
-const SLOT_HOME: &str = "dyna.home";
+const SLOT_HOME: &str = "home_cards";
 const PROVIDER_ID: &str = "dyna.model-pool.home-card";
 const ACTION_REFRESH: &str = "model_pool.refresh_usage";
 const PRIORITY: i32 = 20;

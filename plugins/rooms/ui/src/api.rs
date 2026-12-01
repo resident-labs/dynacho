@@ -2,16 +2,16 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde_json::{Value, json};
 
-use crate::home;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
 use crate::new_room;
+use crate::paused;
 use crate::rail;
 use crate::rooms;
 use crate::settings;
 use crate::shell::{
-    self, SLOT_HOME, SLOT_LEFT_RAIL, SLOT_SETTINGS, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
+    self, SLOT_HOME_NOTICES, SLOT_LEFT_RAIL, SLOT_SETTINGS, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
     VIEW_SETTINGS,
 };
 use crate::store;
@@ -58,7 +58,7 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_home" => handle_select_home(host).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
-        home::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
+        paused::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
         settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
         settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
@@ -138,16 +138,6 @@ async fn handle_select_session<H: Host + ?Sized>(
     })
 }
 
-async fn handle_dismiss_notice<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    store::set_notice(host, "").await?;
-    emit_selection_updated(host).await;
-    Ok(UiActionRes {
-        ok: true,
-        message: None,
-        data: Value::Null,
-    })
-}
-
 async fn handle_set_depth_filter<H: Host + ?Sized>(
     host: &H,
     payload: &Value,
@@ -181,11 +171,21 @@ async fn handle_set_settings_tab<H: Host + ?Sized>(
     })
 }
 
+async fn handle_dismiss_notice<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    store::set_notice(host, "").await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: Value::Null,
+    })
+}
+
 async fn render_ui<H: Host + ?Sized>(host: &H, req: RenderSlotReq) -> Result<Value, HostError> {
     match req.slot.as_str() {
         SLOT_LEFT_RAIL => encode(&rail::render(host).await?),
-        SLOT_HOME => encode(&home::render(host).await?),
         SLOT_SETTINGS => encode(&settings::render(host).await?),
+        SLOT_HOME_NOTICES => encode(&paused::render_notice(host).await?),
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.ui",
