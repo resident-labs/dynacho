@@ -20,7 +20,7 @@ const FORWARDED_PROTO_HEADER: &str = "x-forwarded-proto";
 const DPOP_HEADER: &str = "dpop";
 const HOST_COOKIE_NAME: &str = "__Host-dyna_connect";
 const LOCAL_COOKIE_NAME: &str = "dyna_connect";
-const CORS_ALLOW_HEADERS: &str = "Authorization, DPoP, Content-Type, X-Dyna";
+const CORS_ALLOW_HEADERS: &str = "Authorization, DPoP, Content-Type, X-Dyna, X-File-Name, X-Scope-Id";
 const CORS_ALLOW_METHODS: &str = "GET, POST, OPTIONS";
 
 pub struct ConnectAuthorizer {
