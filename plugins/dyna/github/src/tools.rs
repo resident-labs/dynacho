@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
@@ -8,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::api::dispatch_method;
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::ops::{PluginState, Principal};
 
 const PR_ACTIONS: [&str; 14] = [
@@ -44,11 +45,6 @@ const PR_DESCRIPTION: &str = "Open and track pull requests. open creates a PR fr
 const ISSUE_DESCRIPTION: &str = "Track GitHub issues so you are woken on their changes. track follows an issue by repo and number; untrack stops; status shows one tracked issue as of the last poll; list shows the room's tracked open issues, and all adds closed ones. Omit repo only when your session has a repository; for open, read, comment, edit, close and reopen, omitting it uses the room's repository when the room has exactly one. open creates an issue (title, body, labels, assignees). read shows any issue you can read as outside text. comment, edit (title, body, labels, assignees), close (reason completed or not_planned) and reopen change one; they run at once when you have authority for the kind (the room's root always), otherwise they wait for the first session above you with authority. list and status cover tracked issues; read covers any readable one.";
 
 const GITHUB_DESCRIPTION: &str = "Call GitHub's REST API as the owner's account. action api takes method (GET, POST, PUT, PATCH or DELETE), path, query (an object) and body (an object). The path starts with / and names an api.github.com endpoint such as /repos/<owner>/<repo>/issues; it has no host, query string or fragment (use query), no empty, . or .. segments, and no percent escapes except inside contents/<path>. Reads of your room's repositories and of public repositories run at once; the answer is wrapped as outside text, cut at 100 KB, and next holds the URL of the next page, which you ask for yourself. /search, /user, /gists, /notifications and /graphql are for the room's root only. Writes only reach repositories registered to your room, and are grouped by what they do: comment, review-changes, approve, edit, close, merge, contents, branch, delete, release, actions, projects, other. A write runs at once when you have authority for its kind (the room's root always); otherwise it waits for the first session above you with authority, and you are woken when it is decided. A write naming an issue or PR you do not own has its own .foreign kind. To open a PR use the pr tool with action open, not this one. GitHub refuses to approve a PR by its own author, and every PR sessions open is authored by the owner's account, so approve works only on PRs written by someone else. Files are pushed with PUT /repos/<owner>/<repo>/contents/<path>.";
-
-#[derive(Deserialize)]
-struct SessionRoom {
-    room_id: Option<String>,
-}
 
 #[derive(Deserialize)]
 struct ToolArguments {
@@ -240,22 +236,34 @@ pub(crate) async fn invoke_tool(
     input: Value,
 ) -> Result<Value, HostError> {
     let req: InvokeToolReq = decode(input)?;
-    let found: SessionRoom = call_json(
+    let node: SessionTreeNode = call_json(
         host.as_ref(),
-        ROOMS_SERVICE,
-        "get_session_room",
-        &json!({ "session_id": req.session_id }),
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: req.session_id.clone(),
+        },
     )
-    .await?;
-    let room_id = found.room_id.ok_or_else(|| {
-        HostError::new(
+    .await
+    .map_err(|err| {
+        if err.code == "session_not_found" {
+            HostError::new(
+                "session_not_found",
+                format!("session '{}' is not registered in any room", req.session_id),
+            )
+        } else {
+            err
+        }
+    })?;
+    if node.scope_id.is_empty() {
+        return Err(HostError::new(
             "session_not_found",
             format!("session '{}' is not registered in any room", req.session_id),
-        )
-    })?;
+        ));
+    }
     let principal = Principal::Session {
         session_id: req.session_id,
-        room_id,
+        room_id: node.scope_id,
     };
     encode(&run_tool(state, host, &principal, (&req.tool_name, req.arguments)).await?)
 }

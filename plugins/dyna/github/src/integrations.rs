@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use dyna_github_core::{TrackedIssue, TrackedPr};
+use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
 use nacho_contracts::services;
 #[cfg(feature = "native")]
 use nacho_contracts::timer::CancelOwnerTimersReq;
@@ -10,8 +11,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_void, decode};
 use crate::manifest::{
-    ID, KEY_ISSUES, KEY_PRS, RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, TICK_TIMER_ID, TOPIC_TICK,
-    item_key,
+    ID, KEY_ISSUES, KEY_PRS, RESPONSIBILITIES_SERVICE, TICK_TIMER_ID, TOPIC_TICK, item_key,
 };
 use crate::store::{PollEffect, modify};
 
@@ -118,16 +118,20 @@ pub(crate) async fn release_hold<H: Host + ?Sized>(
 
 pub(crate) async fn post_notice<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
+    _room_id: &str,
     target_session_id: &str,
     text: &str,
 ) {
-    let req = json!({
-        "room_id": room_id,
-        "target_session_id": target_session_id,
-        "text": text,
-    });
-    let _ = call_void(host, ROOMS_SERVICE, "post_notice", &req).await;
+    let req = DeliverReq {
+        session_id: target_session_id.to_owned(),
+        text: text.to_owned(),
+        kind: "github".to_owned(),
+        wake: true,
+        immediate: false,
+        dedupe_key: None,
+        attachments: Vec::new(),
+    };
+    let _ = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req).await;
 }
 
 pub(crate) async fn flush_effects<H: Host + ?Sized>(host: &H, effects: Vec<PollEffect>) {

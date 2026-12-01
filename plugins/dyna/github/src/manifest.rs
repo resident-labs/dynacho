@@ -1,3 +1,4 @@
+use dyna_session_contracts::{SESSION_INBOX, SESSION_TREE};
 use nacho_contracts::services;
 
 pub const ID: &str = "dyna.github";
@@ -5,19 +6,19 @@ pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_github";
 pub const NAMESPACE: &str = "dyna.github";
 pub const RESPONSIBILITIES_SERVICE: &str = "service.dyna_responsibilities";
-pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const OPS_SERVICE: &str = "service.dyna_ops";
 pub const LINK_SERVICE: &str = "service.dyna_link";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 7] = [
+pub const REQUIRES: [&str; 8] = [
     services::STORAGE,
     services::HTTP,
     services::TIMER,
     services::GITHUB,
     services::TOOLS,
     RESPONSIBILITIES_SERVICE,
-    ROOMS_SERVICE,
+    SESSION_TREE,
+    SESSION_INBOX,
 ];
 
 pub const TOPIC_TICK: &str = "dyna.github.tick";
