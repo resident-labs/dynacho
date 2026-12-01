@@ -691,6 +691,39 @@ test("fetchFile forwards authenticated GET and optional Range header", async () 
   );
 });
 
+test("fetchFile rejects non-relative paths without calling fetch", async () => {
+  let fetchCalls = 0;
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://box.example.com",
+      pathname: "/",
+      search: "",
+      href: "https://box.example.com/",
+      replace() {},
+    },
+    storage: createMemoryStorage(),
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    fetchImpl: async () => {
+      fetchCalls += 1;
+      return new Response("unexpected", { status: 200 });
+    },
+  });
+
+  for (const badPath of [
+    "https://evil.example/files/1",
+    "//evil.example/files/1",
+    "/\\evil.example/files/1",
+    "files/1",
+    "",
+  ]) {
+    await assert.rejects(
+      () => transport.fetchFile(badPath),
+      (err) => err instanceof TransportError && err.status === 400,
+    );
+  }
+  assert.equal(fetchCalls, 0);
+});
+
 test("uploadFile posts raw file with encoded X-File-Name, X-Scope-Id, and Content-Type", async () => {
   /** @type {Array<{ input: unknown, init: RequestInit | undefined }>} */
   const calls = [];

@@ -738,6 +738,9 @@ export class ConnectTransport {
    * @returns {Promise<Response>}
    */
   async fetchFile(path, init = {}) {
+    if (!isSafeReturnPath(path)) {
+      throw new TransportError("File path must be a relative path starting with '/'.", 400);
+    }
     return this.#authedFetch(path, {
       method: "GET",
       ...init,
