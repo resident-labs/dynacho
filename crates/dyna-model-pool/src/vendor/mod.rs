@@ -2,6 +2,7 @@ pub mod claude;
 mod claude_stream;
 mod claude_token;
 pub mod codex;
+mod codex_error;
 mod codex_stream;
 
 #[cfg(test)]
@@ -208,8 +209,8 @@ fn classify_http_status(
             retry_after: None,
             model_scoped: false,
         },
-        400 if code == "credit_balance_too_low" => ErrorClassification::Cooldown {
-            duration: Duration::from_secs(30 * 60),
+        400 if code == "credit_balance_too_low" => ErrorClassification::QuotaRefusal {
+            retry_after: None,
             model_scoped: false,
         },
         500..=599 => ErrorClassification::Transient,

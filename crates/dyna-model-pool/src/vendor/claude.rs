@@ -38,7 +38,6 @@ pub const CLAUDE_FINGERPRINT_SALT: &str = "59cf53e54c78";
 pub const CLAUDE_CCH_SEED: u64 = 0x4D65_9218_E32A_3268;
 pub const CLAUDE_USAGE_BETA: &str = "oauth-2025-04-20";
 pub const CLAUDE_MCP_ALIAS_PREFIX: &str = "mcp__dyna__";
-pub const CLAUDE_LOW_CREDIT_COOLDOWN_SECS: u64 = 30 * 60;
 const CLAUDE_TOOL_ALIAS_LIMIT: usize = 1024;
 const CLAUDE_FIVE_HOUR_SECS: i64 = 18_000;
 const CLAUDE_SEVEN_DAY_SECS: i64 = 604_800;
@@ -452,8 +451,8 @@ fn classify_claude_http_status(
         400 if code == "credit_balance_too_low"
             || lower_msg.contains("credit balance is too low") =>
         {
-            ErrorClassification::Cooldown {
-                duration: Duration::from_secs(CLAUDE_LOW_CREDIT_COOLDOWN_SECS),
+            ErrorClassification::QuotaRefusal {
+                retry_after: None,
                 model_scoped: false,
             }
         }

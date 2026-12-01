@@ -8,7 +8,6 @@ use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaReading, QuotaRouter, RouteRequest, SelectionReason,
-    now_unix_ms,
 };
 use crate::refresh::{RefreshConfig, RefreshManager, RefreshMode};
 use crate::store::{
@@ -111,7 +110,7 @@ fn sample_complete_req(session_id: Option<&str>) -> CompleteReq {
 }
 
 #[tokio::test]
-async fn preference_survives_a_reload_and_falls_back_during_a_cooldown() {
+async fn preference_survives_a_reload_and_falls_back_during_a_capacity_cooldown() {
     let host = TestHost::new().await;
     let store = host.store().await;
     stage_and_activate(&store, "acc-a", Vendor::Claude, "a@example.com", 9_000).await;
@@ -134,7 +133,7 @@ async fn preference_survives_a_reload_and_falls_back_during_a_cooldown() {
     assert_eq!(sel.reason, SelectionReason::Preferred);
 
     router
-        .record_cooldown_until_ms("acc-b", None, 3_000_000, "rate_limit")
+        .record_cooldown("acc-b", None, Duration::from_secs(600))
         .unwrap();
     let fallback = router.select_account(&req, &HashSet::new(), 2_500).unwrap();
     assert_eq!(fallback.account.id, "acc-a");
@@ -301,25 +300,13 @@ async fn durable_affinity_then_a_soft_pin_and_a_model_cooldown_skip_the_pinned_a
     assert_eq!(pin.reason, SelectionReason::SoftPin);
 
     router
-        .record_cooldown_until_ms("acc-a", Some("claude-opus-4"), 3_000_000, "model_429")
+        .record_cooldown("acc-a", Some("claude-opus-4"), Duration::from_secs(600))
         .unwrap();
     assert_eq!(chosen(&router, &opus, &HashSet::new()), "acc-b");
     assert_eq!(
         chosen(&router, &route("claude-sonnet-4"), &HashSet::new()),
         "acc-a"
     );
-}
-
-#[tokio::test]
-async fn a_request_local_refusal_skips_the_account_for_that_request_only() {
-    let host = TestHost::new().await;
-    let router = router_with_two_accounts(&host).await;
-    let sonnet = route("claude-sonnet-4");
-    router.record_quota_refusal("acc-a", 2_100).unwrap();
-    let mut tried = HashSet::new();
-    tried.insert("acc-a".to_owned());
-    assert_eq!(chosen(&router, &sonnet, &tried), "acc-b");
-    assert_eq!(chosen(&router, &sonnet, &HashSet::new()), "acc-a");
 }
 
 #[tokio::test]
@@ -348,7 +335,7 @@ async fn admission_wait_holds_short_cooldown_and_is_cancel_safe() {
     };
 
     router
-        .record_cooldown_until_ms("acc-1", None, now_unix_ms() + 40, "short_429")
+        .record_cooldown("acc-1", None, Duration::from_millis(40))
         .unwrap();
     let waited = router
         .select_with_admission(&req, &HashSet::new())
@@ -357,7 +344,7 @@ async fn admission_wait_holds_short_cooldown_and_is_cancel_safe() {
     assert_eq!(waited.account.id, "acc-1");
 
     router
-        .record_cooldown_until_ms("acc-1", None, now_unix_ms() + 3_000, "longer_429")
+        .record_cooldown("acc-1", None, Duration::from_secs(3))
         .unwrap();
     let cancelled = tokio::time::timeout(
         Duration::from_millis(20),
@@ -508,7 +495,7 @@ async fn force_if_unchanged_refreshes_non_expired_and_deduplicates() {
 }
 
 #[tokio::test]
-async fn a_429_from_a_call_that_reconnected_meanwhile_records_no_cooldown() {
+async fn a_429_from_a_call_that_reconnected_meanwhile_records_no_refusal() {
     let host = TestHost::new().await;
     let store = host.store().await;
     stage_and_activate(

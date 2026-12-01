@@ -487,7 +487,7 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
 
     plugin
         .quota()
-        .record_cooldown(&acc_id, None, Duration::from_secs(600), "rate_limit")
+        .record_cooldown(&acc_id, None, Duration::from_secs(600))
         .unwrap();
     assert!(
         plugin

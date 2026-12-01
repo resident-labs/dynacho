@@ -12,7 +12,7 @@ use crate::http_client::{
 };
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::vendor::claude::{
-    CLAUDE_LOW_CREDIT_COOLDOWN_SECS, ClaudeAdapter, ClaudeVendorMeta, ToolAliasStore,
+    ClaudeAdapter, ClaudeVendorMeta, ToolAliasStore,
     alias_tool_name, apply_cache_control_rules, apply_tool_aliasing, build_claude_headers,
     build_messages_payload, classify_claude_error, compute_fingerprint, generate_billing_header,
     is_valid_device_id, parse_claude_usage_response, parse_rfc3339_unix, sign_anthropic_messages_body,
@@ -287,8 +287,8 @@ fn claude_error_classification_and_truncated_sse_502() {
     };
     assert_eq!(
         classify_claude_error(&low_credit),
-        ErrorClassification::Cooldown {
-            duration: Duration::from_secs(CLAUDE_LOW_CREDIT_COOLDOWN_SECS),
+        ErrorClassification::QuotaRefusal {
+            retry_after: None,
             model_scoped: false,
         }
     );

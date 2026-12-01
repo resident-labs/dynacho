@@ -1,19 +1,9 @@
-use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
-
-use nacho_contracts::topics;
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
-use crate::context_cell::ContextCell;
-use crate::quota::{
-    BalanceState, QuotaReading, QuotaRouter, QuotaWindow, REFRESH_INTERVAL_SECS, now_unix_secs,
-};
-use crate::refresh::{RefreshManager, RefreshMode};
-use crate::store::{AccountRecord, AccountState, AccountSummary, Vendor};
-use crate::vendor::VendorAdapter;
-use crate::{DynaModelPoolPlugin, PLUGIN_ID, store_to_kernel_err, vendor_error_code};
+use crate::quota::{BalanceState, QuotaReading, QuotaWindow, REFUSAL_WINDOW_SECS, now_unix_secs};
+use crate::store::{AccountState, AccountSummary, Vendor};
+use crate::{DynaModelPoolPlugin, store_to_kernel_err};
 
 const FIVE_HOUR_SECS: i64 = 18_000;
 const WEEK_SECS: i64 = 604_800;
@@ -47,6 +37,7 @@ pub struct AccountQuota {
 
 fn window_name(window_secs: i64) -> String {
     match window_secs {
+        REFUSAL_WINDOW_SECS => "refused".to_owned(),
         FIVE_HOUR_SECS => "5-hour".to_owned(),
         WEEK_SECS => "weekly".to_owned(),
         secs => format!("{}h", secs / 3600),
@@ -84,134 +75,17 @@ pub(crate) fn account_quota(
         vendor: account.vendor,
         state: account.state,
         windows: reading
-            .map(|r| r.windows.iter().map(|w| window_status(w, now)).collect())
+            .map(|r| {
+                r.windows
+                    .iter()
+                    .filter(|w| r.window_counts(w, now))
+                    .map(|w| window_status(w, now))
+                    .collect()
+            })
             .unwrap_or_default(),
         balance: reading.map(|r| r.balance),
         observed_at: reading.map_or(0, |r| r.observed_at),
         error,
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct UsageFetcher {
-    pub quota: Arc<QuotaRouter>,
-    pub refresh: Arc<RefreshManager>,
-    pub ctx: ContextCell,
-    errors: Arc<Mutex<HashMap<String, String>>>,
-    attempts: Arc<Mutex<HashMap<String, i64>>>,
-}
-
-impl UsageFetcher {
-    pub(crate) fn new(
-        quota: Arc<QuotaRouter>,
-        refresh: Arc<RefreshManager>,
-        ctx: ContextCell,
-    ) -> Self {
-        Self {
-            quota,
-            refresh,
-            ctx,
-            errors: Arc::new(Mutex::new(HashMap::new())),
-            attempts: Arc::new(Mutex::new(HashMap::new())),
-        }
-    }
-
-    pub(crate) fn errors(&self) -> HashMap<String, String> {
-        self.errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-
-    pub(crate) async fn fetch(&self, adapter: &dyn VendorAdapter, account: &AccountRecord) {
-        let outcome = self.read_usage(adapter, account).await;
-        let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
-        match outcome {
-            Ok(()) => {
-                errors.remove(&account.id);
-            }
-            Err(code) => {
-                errors.insert(account.id.clone(), code.to_owned());
-            }
-        }
-    }
-
-    async fn read_usage(
-        &self,
-        adapter: &dyn VendorAdapter,
-        account: &AccountRecord,
-    ) -> Result<(), &'static str> {
-        let now = now_unix_secs();
-        let margin = self.refresh.fresh_margin_secs();
-        let active = if account.grant.expires_at <= now.saturating_add(margin) {
-            self.refresh
-                .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
-                .await
-                .unwrap_or_else(|_| account.clone())
-        } else {
-            account.clone()
-        };
-        let reading = adapter
-            .fetch_usage(&active)
-            .await
-            .map_err(|e| vendor_error_code(&e))?;
-        self.quota
-            .publish_reading(&active.id, reading)
-            .map_err(|_| "quota_store")?;
-        Ok(())
-    }
-
-    pub(crate) async fn notify_ui(&self) {
-        let data = json!({ "kind": "model_pool.usage", "plugin_id": PLUGIN_ID });
-        if let Some(ctx) = self.ctx.get()
-            && let Ok(payload) = Payload::json(&data)
-        {
-            let _ = ctx.emit(topics::UI_UPDATED, payload).await;
-        }
-    }
-
-    pub(crate) fn refresh_if_stale(&self, adapter: Arc<dyn VendorAdapter>, account: AccountRecord) {
-        let now = now_unix_secs();
-        let fresh = self
-            .quota
-            .get_reading(&account.id, now)
-            .ok()
-            .flatten()
-            .is_some_and(|reading| reading.is_fresh(now));
-        if fresh || !self.claim_attempt(&account.id, now) {
-            return;
-        }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            return;
-        };
-        let fetcher = self.clone();
-        runtime.spawn(async move {
-            fetcher.fetch(adapter.as_ref(), &account).await;
-            fetcher.notify_ui().await;
-        });
-    }
-
-    pub(crate) fn forget(&self, account_id: &str) {
-        self.errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account_id);
-        self.attempts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account_id);
-    }
-
-    fn claim_attempt(&self, account_id: &str, now: i64) -> bool {
-        let mut attempts = self.attempts.lock().unwrap_or_else(|e| e.into_inner());
-        let recent = attempts
-            .get(account_id)
-            .is_some_and(|last| now.saturating_sub(*last) < REFRESH_INTERVAL_SECS);
-        if recent {
-            return false;
-        }
-        attempts.insert(account_id.to_owned(), now);
-        true
     }
 }
 
