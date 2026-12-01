@@ -121,14 +121,20 @@ async fn live_context_ends_with_the_turn_start_in_utc_and_owner_time() {
         steps_completed: 0,
     });
     rt.save(&host).await.unwrap();
-    let first = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
-        .await
-        .unwrap();
+    drop(rt);
+    let first = pre_model::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
     let live = &first.messages[0].content;
     assert!(live.starts_with("Contacts: you=worker"));
     assert!(live.ends_with("\nTurn started: 2026-11-30 08:37 UTC (02:37 owner time)."));
-    let next = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid, 1, 2, Vec::new()))
-        .await
-        .unwrap();
+    let next =
+        pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid, 1, 2, Vec::new()))
+            .await
+            .unwrap();
     assert!(next.messages.is_empty());
 }
