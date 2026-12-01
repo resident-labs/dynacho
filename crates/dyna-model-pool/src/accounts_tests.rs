@@ -9,7 +9,6 @@ fn summary(label: &str, state: AccountState, reason: Option<&str>) -> AccountSum
         label: label.to_owned(),
         identity: "aria@example.com".to_owned(),
         state,
-        registration_epoch: 1,
         expires_at: 0,
         quarantine_reason: reason.map(str::to_owned),
         updated_at: 0,

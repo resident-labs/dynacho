@@ -70,11 +70,11 @@ impl ZstdEncoder for FakeZstdEncoder {
 fn make_account(meta_json: &str) -> AccountRecord {
     AccountRecord {
         id: "acc-codex-1".to_owned(),
+        created_at: 1,
         vendor: Vendor::Codex,
         label: "codex@example.com".to_owned(),
         identity: "codex@example.com".to_owned(),
         state: AccountState::Active,
-        registration_epoch: 1,
         grant: TokenGrant {
             access_token: SecretString::new("secret-access-token-xyz"),
             refresh_token: SecretString::new("secret-refresh-token-abc"),

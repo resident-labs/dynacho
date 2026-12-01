@@ -7,14 +7,18 @@ use serde_json::{Value, json};
 use crate::accounts::{self, AccountsView};
 use crate::oauth_tests::MockOAuthAdapter;
 use crate::store::Vendor;
+use crate::test_support::TestHost;
 use crate::vendor::VendorAdapter;
 use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
-fn plugin() -> DynaModelPoolPlugin {
-    let plugin = DynaModelPoolPlugin::in_memory().unwrap();
+async fn plugin() -> Arc<DynaModelPoolPlugin> {
+    let host = TestHost::new().await;
+    let plugin = host.plugin(Vec::new()).await;
     plugin
-        .register_vendor(Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"))
-            as Arc<dyn VendorAdapter>)
+        .register_vendor(
+            Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"))
+                as Arc<dyn VendorAdapter>,
+        )
         .unwrap();
     plugin
 }
@@ -54,7 +58,11 @@ fn state_in(card: &str) -> String {
 
 #[test]
 fn the_page_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
-    let view = AccountsView { accounts: Vec::new(), signin: Default::default(), api: Default::default() };
+    let view = AccountsView {
+        accounts: Vec::new(),
+        signin: Default::default(),
+        api: Default::default(),
+    };
     let card = serde_json::to_string(&accounts::surface(&view)).unwrap();
     assert!(card.contains("connect-claude"));
     assert!(card.contains("connect-codex"));
@@ -65,8 +73,13 @@ fn the_page_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
 
 #[tokio::test]
 async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
-    let plugin = plugin();
-    let res = act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let plugin = plugin().await;
+    let res = act(
+        &plugin,
+        "model_pool.signin_start",
+        json!({ "vendor": "claude" }),
+    )
+    .await;
     assert!(res.ok);
     let card = card(&plugin).await;
     assert!(card.contains("auth.example.test/authorize"));
@@ -81,8 +94,13 @@ async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
 
 #[tokio::test]
 async fn pasting_the_code_adds_the_account_and_clears_the_sign_in() {
-    let plugin = plugin();
-    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let plugin = plugin().await;
+    act(
+        &plugin,
+        "model_pool.signin_start",
+        json!({ "vendor": "claude" }),
+    )
+    .await;
     let shown = card(&plugin).await;
     let state = state_in(&shown);
     let field = shown
@@ -108,8 +126,13 @@ async fn pasting_the_code_adds_the_account_and_clears_the_sign_in() {
 
 #[tokio::test]
 async fn a_wrong_paste_keeps_the_sign_in_and_says_why() {
-    let plugin = plugin();
-    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let plugin = plugin().await;
+    act(
+        &plugin,
+        "model_pool.signin_start",
+        json!({ "vendor": "claude" }),
+    )
+    .await;
     let res = act(
         &plugin,
         "model_pool.signin_finish",
@@ -121,13 +144,24 @@ async fn a_wrong_paste_keeps_the_sign_in_and_says_why() {
     assert!(after.contains("doesn't match this sign-in"));
     assert!(!after.contains("plugin error"));
     assert!(after.contains("dyna_pool_callback"));
-    assert!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().is_empty());
+    assert!(
+        plugin
+            .store()
+            .list_accounts(Some(Vendor::Claude))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]
 async fn an_empty_paste_does_nothing_and_cancel_clears_the_sign_in() {
-    let plugin = plugin();
-    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    let plugin = plugin().await;
+    act(
+        &plugin,
+        "model_pool.signin_start",
+        json!({ "vendor": "claude" }),
+    )
+    .await;
     let res = act(&plugin, "model_pool.signin_finish", json!({ "text": "  " })).await;
     assert!(res.ok);
     assert!(card(&plugin).await.contains("dyna_pool_callback"));
@@ -137,13 +171,21 @@ async fn an_empty_paste_does_nothing_and_cancel_clears_the_sign_in() {
 
 #[tokio::test]
 async fn a_code_the_vendor_rejects_keeps_the_sign_in_open_with_the_error_in_the_panel() {
-    let plugin = DynaModelPoolPlugin::in_memory().unwrap();
+    let host = TestHost::new().await;
+    let plugin = host.plugin(Vec::new()).await;
     let adapter = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
-    adapter.reject_first.store(true, std::sync::atomic::Ordering::SeqCst);
+    adapter
+        .reject_first
+        .store(true, std::sync::atomic::Ordering::SeqCst);
     plugin
         .register_vendor(Arc::new(adapter) as Arc<dyn VendorAdapter>)
         .unwrap();
-    act(&plugin, "model_pool.signin_start", json!({ "vendor": "claude" })).await;
+    act(
+        &plugin,
+        "model_pool.signin_start",
+        json!({ "vendor": "claude" }),
+    )
+    .await;
     let shown = card(&plugin).await;
     let state = state_in(&shown);
     let res = act(
@@ -163,5 +205,12 @@ async fn a_code_the_vendor_rejects_keeps_the_sign_in_open_with_the_error_in_the_
     )
     .await;
     assert!(retry.ok, "{retry:?}");
-    assert_eq!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().len(), 1);
+    assert_eq!(
+        plugin
+            .store()
+            .list_accounts(Some(Vendor::Claude))
+            .unwrap()
+            .len(),
+        1
+    );
 }
