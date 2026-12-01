@@ -30,7 +30,7 @@ pub struct InstallSpec {
 
 pub struct InstallRequest {
     pub provider_id: String,
-    pub title: String,
+    pub cli_name: String,
     pub binary_path: PathBuf,
     pub check_args: &'static [&'static str],
     pub data_dir: PathBuf,
@@ -71,7 +71,7 @@ impl InstallManager {
             provider_id: req.provider_id.clone(),
             reconnect_account_id: req.reconnect_account_id.clone(),
             step: SignInStep::Installing {
-                title: req.title.clone(),
+                title: format!("Installing {}…", req.cli_name),
                 status: STARTING_STATUS.to_owned(),
                 error: None,
             },
@@ -238,13 +238,13 @@ async fn run_install_task(shared: Arc<SharedState>, attempt_id: String, req: Ins
     if let Err(msg) =
         prepare_install_dirs(&req.data_dir, &req.binary_path, req.spec.remove_existing)
     {
-        fail_install(&shared, &attempt_id, &req.notifier, msg).await;
+        fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
         return;
     }
     let (mut child, stdout, stderr) = match spawn_installer(&req.spec) {
         Ok(spawned) => spawned,
         Err(msg) => {
-            fail_install(&shared, &attempt_id, &req.notifier, msg).await;
+            fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
             return;
         }
     };
@@ -259,12 +259,13 @@ async fn run_install_task(shared: Arc<SharedState>, attempt_id: String, req: Ins
                     .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
                 format!("Installer exited with status {code}.")
             });
-            fail_install(&shared, &attempt_id, &req.notifier, msg).await;
+            fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
         }
         Err(err) => {
             fail_install(
                 &shared,
                 &attempt_id,
+                &req.cli_name,
                 &req.notifier,
                 format!("Installer process failed: {err}"),
             )
@@ -279,7 +280,7 @@ async fn finish_install(shared: &SharedState, attempt_id: &str, req: InstallRequ
             "Installer finished, but the CLI at {} is missing or unsupported.",
             req.binary_path.display()
         );
-        fail_install(shared, attempt_id, &req.notifier, msg).await;
+        fail_install(shared, attempt_id, &req.cli_name, &req.notifier, msg).await;
         return;
     }
     if update_status(shared, attempt_id, "Starting sign-in…") {
@@ -291,7 +292,14 @@ async fn finish_install(shared: &SharedState, attempt_id: &str, req: InstallRequ
             notify(&req.notifier, "cli_install_finished").await;
         }
         Err(err) => {
-            fail_install(shared, attempt_id, &req.notifier, err.message).await;
+            fail_install(
+                shared,
+                attempt_id,
+                &req.cli_name,
+                &req.notifier,
+                err.message,
+            )
+            .await;
         }
     }
 }
@@ -445,9 +453,11 @@ fn update_status(shared: &SharedState, attempt_id: &str, new_status: &str) -> bo
 async fn fail_install(
     shared: &SharedState,
     attempt_id: &str,
+    cli_name: &str,
     notifier: &Option<UiNotifier>,
     message: String,
 ) {
+    let failed_title = format!("Couldn't install {cli_name}");
     let updated = {
         let mut guard = shared.snapshot.lock().unwrap_or_else(|e| e.into_inner());
         let Some(pending) = guard.as_mut() else {
@@ -456,7 +466,8 @@ async fn fail_install(
         if pending.attempt_id != attempt_id {
             return;
         }
-        if let SignInStep::Installing { error, .. } = &mut pending.step {
+        if let SignInStep::Installing { title, error, .. } = &mut pending.step {
+            *title = failed_title;
             *error = Some(message);
             true
         } else {

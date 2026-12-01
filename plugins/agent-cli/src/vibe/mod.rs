@@ -146,7 +146,7 @@ impl AcpVendor for VibeVendor {
             self.installer
                 .start(InstallRequest {
                     provider_id: PROVIDER_ID.to_owned(),
-                    title: "Installing Mistral Vibe CLI…".to_owned(),
+                    cli_name: "Mistral Vibe CLI".to_owned(),
                     binary_path: self.binary_path.clone(),
                     check_args: VIBE_CHECK_ARGS,
                     data_dir: data_dir.to_path_buf(),

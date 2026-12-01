@@ -273,9 +273,10 @@ async fn failed_installer_sets_clear_error_and_emits_ui_updated() {
     })
     .await
     .expect("failed installer should report error");
-    let SignInStep::Installing { error, .. } = failed.step else {
+    let SignInStep::Installing { title, error, .. } = failed.step else {
         panic!("expected Installing step");
     };
+    assert_eq!(title, "Couldn't install Antigravity CLI");
     assert_eq!(
         error.as_deref(),
         Some("Network unreachable while downloading CLI")

@@ -202,7 +202,7 @@ fn installing(
         return vec![
             nodes::bold(title, TextSize::Sm, UiTone::Default),
             nodes::text(message, TextSize::Xs, UiTone::Danger),
-            nodes::row(8, vec![retry, cancel_button()]),
+            nodes::row(8, vec![retry]),
         ];
     }
     let header = nodes::boxed(
@@ -220,9 +220,5 @@ fn installing(
             nodes::bold(title, TextSize::Sm, UiTone::Default),
         ],
     );
-    vec![
-        header,
-        nodes::text(status, TextSize::Xs, UiTone::Muted),
-        nodes::row(8, vec![cancel_button()]),
-    ]
+    vec![header, nodes::text(status, TextSize::Xs, UiTone::Muted)]
 }
