@@ -429,9 +429,23 @@ export const DIAGNOSIS_VIEW_CSS = `
   grid-template-columns: 16px minmax(0, 1fr) auto;
   align-items: center;
   column-gap: 12px;
+  row-gap: 1px;
   min-height: 56px;
   padding: 10px 14px;
   color: var(--diag-muted);
+}
+
+.diag-route-row > .diag-icon {
+  grid-area: 1 / 1;
+}
+
+.diag-route-row > .diag-badge {
+  grid-area: 1 / 3;
+  justify-self: end;
+}
+
+.diag-route-name {
+  grid-area: 1 / 2;
 }
 
 .diag-route-row + .diag-route-row {
@@ -443,9 +457,12 @@ export const DIAGNOSIS_VIEW_CSS = `
 }
 
 .diag-route-text {
-  display: grid;
-  gap: 1px;
-  min-width: 0;
+  display: contents;
+}
+
+.diag-route-origin,
+.diag-route-detail {
+  grid-column: 2 / -1;
 }
 
 .diag-route-name {
@@ -458,6 +475,7 @@ export const DIAGNOSIS_VIEW_CSS = `
 .diag-route-origin {
   font: 12px/16px var(--diag-mono);
   overflow-wrap: anywhere;
+  word-break: break-all;
 }
 
 .diag-route-detail {
@@ -591,6 +609,11 @@ export const DIAGNOSIS_VIEW_CSS = `
 .diag-btn:disabled {
   opacity: 0.55;
   cursor: default;
+}
+
+.diag-signin {
+  grid-column: 1 / -1;
+  text-decoration: none;
 }
 
 .diag-copy[data-state="copied"] .diag-btn-glyph { color: var(--diag-success); }
@@ -737,6 +760,22 @@ export const DIAGNOSIS_VIEW_CSS = `
   .diag-route-row {
     min-height: 52px;
     padding: 9px 16px;
+  }
+
+  .diag-route-text {
+    display: grid;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .diag-route-text {
+    grid-area: 1 / 2;
+  }
+
+  .diag-route-name,
+  .diag-route-origin,
+  .diag-route-detail {
+    grid-area: auto;
   }
 
   .diag-foot {

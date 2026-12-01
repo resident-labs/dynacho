@@ -47,6 +47,7 @@
  *   retry: HTMLButtonElement,
  *   retryIcon: HTMLElement,
  *   retryLabel: HTMLElement,
+ *   signIn: HTMLAnchorElement,
  *   actions: DiagnosisActions,
  *   diagnosis: Diagnosis | null,
  *   copyTimer: ReturnType<typeof setTimeout> | null,
@@ -56,6 +57,7 @@
 import { ensureDiagnosisStyles } from "./diagnosis_view_style.js";
 
 export const COPY_FEEDBACK_MS = 1600;
+export const SIGN_IN_PATH = "/connect";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -74,6 +76,7 @@ const ICONS = {
     "path|d=M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z",
   globe: "circle|cx=12|cy=12|r=10;path|d=M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20;path|d=M2 12h20",
   check: "path|d=M20 6 9 17l-5-5",
+  login: "path|d=m10 17 5-5-5-5;path|d=M15 12H3;path|d=M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4",
   bang: "path|d=M12 7v6;path|d=M12 17h.01",
   x: "path|d=M18 6 6 18;path|d=m6 6 12 12",
   dash: "path|d=M6 12h12",
@@ -287,7 +290,7 @@ function buildFooter(doc, refs) {
   refs.copyLabel.setAttribute("aria-live", "polite");
   refs.copy.addEventListener("click", () => copyDiagnostics(refs));
   refs.retry.addEventListener("click", () => refs.actions.onRetry?.());
-  foot.append(refs.copy, refs.retry);
+  foot.append(refs.copy, refs.retry, refs.signIn);
   return foot;
 }
 
@@ -298,6 +301,11 @@ function buildFooter(doc, refs) {
 function buildPanel(doc) {
   const copy = button(doc, "diag-btn-secondary diag-copy", "Copy diagnostics", "copy");
   const retry = button(doc, "diag-btn-primary diag-retry", "Try now", "refresh");
+  const signIn = /** @type {HTMLAnchorElement} */ (el(doc, "a", "diag-btn diag-btn-primary diag-signin"));
+  signIn.setAttribute("href", SIGN_IN_PATH);
+  const signInGlyph = el(doc, "span", "diag-btn-glyph");
+  setIcon(signInGlyph, "login", 15);
+  signIn.append(signInGlyph, el(doc, "span", "diag-btn-label", "Sign in again"));
   const headline = el(doc, "h2", "diag-headline");
   nextHeadlineId += 1;
   headline.id = `diag-headline-${nextHeadlineId}`;
@@ -322,6 +330,7 @@ function buildPanel(doc) {
     retry: retry.button,
     retryIcon: retry.iconSlot,
     retryLabel: retry.label,
+    signIn,
     actions: {},
     diagnosis: null,
     copyTimer: null,
@@ -339,6 +348,7 @@ function buildPanel(doc) {
  */
 function hopItem(doc, hop, next) {
   const status = HOP_STATUS[hop.status];
+  const statusLabel = hop.statusLabel ?? status.label;
   const item = el(doc, "li", `diag-hop is-${hop.status}`);
   if (next) item.dataset.link = next.status;
   const node = el(doc, "span", "diag-node");
@@ -346,9 +356,9 @@ function hopItem(doc, hop, next) {
   badge.append(icon(doc, status.glyph, 10));
   node.append(icon(doc, HOP_ICON[hop.id], 18), badge);
   const text = el(doc, "span", "diag-hop-text");
-  text.append(el(doc, "span", "diag-hop-label", hop.label), el(doc, "span", "diag-hop-status", status.label));
+  text.append(el(doc, "span", "diag-hop-label", hop.label), el(doc, "span", "diag-hop-status", statusLabel));
   if (hop.detail) text.append(el(doc, "span", "diag-hop-detail", hop.detail));
-  item.setAttribute("aria-label", `${hop.label}: ${status.label}${hop.detail ? `. ${hop.detail}` : ""}`);
+  item.setAttribute("aria-label", `${hop.label}: ${statusLabel}${hop.detail ? `. ${hop.detail}` : ""}`);
   item.append(node, text);
   return item;
 }
@@ -395,9 +405,11 @@ function updatePanel(doc, refs, diagnosis) {
   refs.steps.hidden = diagnosis.steps.length === 0;
   refs.stepsList.replaceChildren(...diagnosis.steps.map((step) => el(doc, "li", "diag-step", step)));
   const connecting = diagnosis.phase === "connecting";
-  const healthy = diagnosis.phase === "connected";
+  const blocked = diagnosis.phase === "blocked";
+  const quiet = diagnosis.phase === "connected" || blocked;
+  refs.signIn.hidden = !blocked;
   refs.retry.disabled = connecting;
-  refs.retry.className = `diag-btn diag-retry ${healthy ? "diag-btn-secondary" : "diag-btn-primary"}`;
+  refs.retry.className = `diag-btn diag-retry ${quiet ? "diag-btn-secondary" : "diag-btn-primary"}`;
   refs.retry.classList.toggle("is-busy", connecting);
   refs.retryLabel.textContent = connecting ? "Connecting…" : "Try now";
 }

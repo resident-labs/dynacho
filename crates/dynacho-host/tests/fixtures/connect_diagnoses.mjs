@@ -102,7 +102,7 @@ export const DIAGNOSES = {
     ],
     steps: [
       "Check that hermeslab is powered on and connected to the internet.",
-      "On hermeslab, check that the dynacho-tunnel service is running, and restart it if it stopped.",
+      "On hermeslab, check that the Dyna tunnel service is running, and restart it if it stopped.",
       "If this device is on hermeslab's network or tailnet, choose Try now to use a direct route.",
     ],
     routes: tunnelDownRoutes,

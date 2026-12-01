@@ -1,6 +1,6 @@
 /**
  * @typedef {"ok" | "degraded" | "failed" | "unknown"} HopStatus
- * @typedef {{ id: "device" | "relay" | "tunnel" | "server", label: string, status: HopStatus, detail?: string }} DiagnosisHop
+ * @typedef {{ id: "device" | "relay" | "tunnel" | "server", label: string, status: HopStatus, statusLabel?: string, detail?: string }} DiagnosisHop
  * @typedef {"loopback" | "lan" | "tailnet" | "vpn" | "public" | "relay"} RouteKind
  * @typedef {"connecting" | "connected" | "backoff" | "offline" | "blocked"} ConnectionPhase
  * @typedef {"active" | "ready" | "silent" | "cooldown" | "blocked" | "unusable"} RouteHealthStatus
@@ -150,19 +150,19 @@ function buildHops(routeKind, phase, reason, routeLabel) {
   }
 
   if (phase === "blocked") {
-    const serverDetail = isPinMismatch ? "Machine key mismatch" : reason || "Blocked";
+    /** @type {DiagnosisHop} */
+    const server = isPinMismatch
+      ? { id: "server", label: "Server", status: "failed", statusLabel: "Wrong key", detail: "Machine key mismatch" }
+      : { id: "server", label: "Server", status: "failed", detail: reason || "Blocked" };
     if (isRelay) {
       return [
         { id: "device", label: "This device", status: "ok", detail: "Online" },
         { id: "relay", label: "Relay", status: "ok" },
         { id: "tunnel", label: "Tunnel", status: "ok" },
-        { id: "server", label: "Server", status: "failed", detail: serverDetail },
+        server,
       ];
     }
-    return [
-      { id: "device", label: "This device", status: "ok", detail: "Online" },
-      { id: "server", label: "Server", status: "failed", detail: serverDetail },
-    ];
+    return [{ id: "device", label: "This device", status: "ok", detail: "Online" }, server];
   }
 
   if (phase === "connecting") {
@@ -239,7 +239,7 @@ function buildCopy(routeLabel, routeKind, phase, reason, target) {
         summary: `The host at this address did not match the pinned key for ${target}.`,
         steps: [
           "Verify you are connecting to the expected machine.",
-          "If the host was re-linked, sign in again from /connect.",
+          "If the host was re-linked, sign in again to trust its new key.",
         ],
       };
     }
@@ -248,7 +248,7 @@ function buildCopy(routeLabel, routeKind, phase, reason, target) {
       summary: `Cannot connect to ${target} over any usable route.`,
       steps: [
         "Check that the host is linked and reachable.",
-        "Sign in again from /connect if credentials were revoked.",
+        "If your access was revoked, sign in again.",
       ],
     };
   }
@@ -264,7 +264,7 @@ function buildCopy(routeLabel, routeKind, phase, reason, target) {
       headline: `Cannot reach ${target} through Connect`,
       summary: "The Connect relay is reachable, but the tunnel to the host is down.",
       steps: [
-        "Check that dynacho-host and cloudflared are running on the host.",
+        "Check that Dyna and the Dyna tunnel service are running on the host.",
         "If Tailscale HTTPS is enabled, ensure Tailscale is connected on this device.",
       ],
     };
@@ -296,7 +296,7 @@ function buildCopy(routeLabel, routeKind, phase, reason, target) {
  */
 function formatCopyText(data) {
   const lines = [
-    `Dynacho Connect Diagnostics (${new Date(data.updatedAt).toISOString()})`,
+    `Dyna Connect diagnostics (${new Date(data.updatedAt).toISOString()})`,
     `Status: ${data.headline} [${data.phase}]`,
     `Active route: ${data.routeLabel} (${data.routeKind}) ${data.origin}`.trim(),
   ];

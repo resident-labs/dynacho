@@ -3,6 +3,7 @@ import test, { mock } from "node:test";
 
 import {
   COPY_FEEDBACK_MS,
+  SIGN_IN_PATH,
   checkedLabel,
   createDiagnosisModal,
   originHost,
@@ -143,6 +144,32 @@ test("Try now calls onRetry, is primary when unhealthy and disabled while connec
   assert.equal(retry.find("diag-btn-label").textContent, "Connecting…");
   retry.click();
   assert.equal(retries, 1);
+});
+
+test("blocked diagnoses offer Sign in again and show a hop's own status label", () => {
+  const doc = new FakeDocument();
+  const container = mount(doc);
+  renderDiagnosisPanel(container, DIAGNOSES["failed-tunnel-down"]);
+  const signIn = container.find("diag-signin");
+  assert.equal(signIn.hidden, true);
+
+  renderDiagnosisPanel(container, {
+    ...DIAGNOSES["failed-tunnel-down"],
+    phase: "blocked",
+    headline: "Machine identity mismatch",
+    hops: [
+      { id: "device", label: "This device", status: "ok", detail: "Online" },
+      { id: "server", label: "Server", status: "failed", statusLabel: "Wrong key", detail: "Machine key mismatch" },
+    ],
+  });
+  assert.equal(signIn.hidden, false);
+  assert.equal(signIn.tagName, "A");
+  assert.equal(signIn.getAttribute("href"), SIGN_IN_PATH);
+  assert.equal(SIGN_IN_PATH, "/connect");
+  assert.equal(signIn.textContent, "Sign in again");
+  assert.ok(container.find("diag-retry").classList.contains("diag-btn-secondary"));
+  assert.deepEqual(texts(container, "diag-hop-status"), ["OK", "Wrong key"]);
+  assert.equal(container.findAll("diag-hop")[1].getAttribute("aria-label"), "Server: Wrong key. Machine key mismatch");
 });
 
 test("re-rendering updates content in place and keeps the same buttons", () => {
