@@ -25,10 +25,11 @@ jobs:
         run: cargo test --workspace
       - name: Strict Clippy (wasm32-wasip2 guest crates)
         run: |
-          for dir in plugins/*; do
-            if [ -f "$dir/Cargo.toml" ] && grep -q 'crate-type = \[.*"cdylib"' "$dir/Cargo.toml"; then
+          for manifest in plugins/*/Cargo.toml plugins/rooms/*/Cargo.toml; do
+            if [ -f "$manifest" ] && grep -q 'crate-type = \[.*"cdylib"' "$manifest"; then
+              dir="$(dirname "$manifest")"
               echo "=== $dir ==="
-              cargo clippy --manifest-path "$dir/Cargo.toml" --target wasm32-wasip2 -- -D warnings
+              cargo clippy --manifest-path "$manifest" --target wasm32-wasip2 -- -D warnings
             fi
           done
       - uses: actions/setup-go@v5

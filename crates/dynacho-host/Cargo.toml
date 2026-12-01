@@ -21,8 +21,8 @@ dyna-agents-md-plugin = { path = "../../plugins/agents-md", features = ["native"
 dyna-checkins-plugin = { path = "../../plugins/checkins", features = ["native"] }
 dyna-ci-plugin = { path = "../../plugins/ci" }
 dyna-connect-plugin = { path = "../../plugins/connect" }
-dyna-context-plugin = { path = "../../plugins/context", features = ["native"] }
-dyna-github-plugin = { path = "../../plugins/github", features = ["native"] }
+dyna-context-plugin = { path = "../../plugins/rooms/context", features = ["native"] }
+dyna-github-plugin = { path = "../../plugins/rooms/github", features = ["native"] }
 dyna-goals-plugin = { path = "../../plugins/goals", features = ["native"] }
 dyna-images-plugin = { path = "../../plugins/images", features = ["native"] }
 dyna-jobs-plugin = { path = "../../plugins/jobs", features = ["native"] }
@@ -30,15 +30,15 @@ dyna-compute-host-ssh = { path = "../../plugins/compute-host-ssh", features = ["
 dyna-compute-hosts = { path = "../../plugins/compute-hosts", features = ["native"] }
 dyna-link-plugin = { path = "../../plugins/link" }
 dyna-model-pool = { path = "../../plugins/model-pool" }
-dyna-ops-plugin = { path = "../../plugins/ops", features = ["native"] }
-dyna-profiles-plugin = { path = "../../plugins/profiles" }
+dyna-ops-plugin = { path = "../../plugins/rooms/ops", features = ["native"] }
+dyna-profiles-plugin = { path = "../../plugins/rooms/profiles" }
 dyna-prompt-diff-plugin = { path = "../../plugins/prompt-diff", features = ["native"] }
 dyna-responsibilities-plugin = { path = "../../plugins/responsibilities", features = ["native"] }
 dyna-rooms-plugin = { path = "../../plugins/rooms" }
 dyna-runtime-podman = { path = "../../plugins/runtime-podman", features = ["native"] }
 dyna-sharedfs = { path = "../../plugins/sharedfs" }
 dyna-subscriptions-plugin = { path = "../../plugins/subscriptions", features = ["native"] }
-dyna-workflows-plugin = { path = "../../plugins/workflows" }
+dyna-workflows-plugin = { path = "../../plugins/rooms/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }

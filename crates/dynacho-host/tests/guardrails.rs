@@ -133,7 +133,7 @@ fn collect_manifests(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
 
 fn crate_lint_failures(root: &Path) -> Vec<String> {
     let mut manifests = Vec::new();
-    for (dir, depth) in [("crates", 1), ("plugins", 2)] {
+    for (dir, depth) in [("crates", 1), ("plugins", 3)] {
         let path = root.join(dir);
         if !path.is_dir() {
             return vec![format!("{dir}: directory missing, run from the repository")];

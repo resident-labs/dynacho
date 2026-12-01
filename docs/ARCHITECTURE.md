@@ -32,9 +32,6 @@ dynacho/
     ├── compute-hosts/
     ├── connect/
     │   └── relay/              # Connect relay (TypeScript Cloudflare Worker + DO)
-    ├── context/
-    ├── github/
-    │   └── core/               # Pure GitHub logic (single-owner sub-crate)
     ├── goals/
     ├── images/
     │   └── core/               # Pure image build logic (single-owner sub-crate)
@@ -42,19 +39,24 @@ dynacho/
     ├── link/
     ├── link-client/            # Dual-target wasm plugin shipped into boxes
     ├── model-pool/
-    ├── ops/
-    ├── profiles/
     ├── prompt-diff/
     ├── responsibilities/
-    ├── rooms/
-    ├── rooms-ui/
+    ├── rooms/                  # dyna.rooms core + rooms-dependent plugins
+    │   ├── context/
+    │   ├── github/
+    │   │   └── core/           # Pure GitHub logic (single-owner sub-crate)
+    │   ├── ops/
+    │   ├── profiles/
+    │   ├── rooms-ui/
+    │   ├── ui/
+    │   └── workflows/
+    │       └── core/           # Pure workflow replay logic (single-owner sub-crate)
     ├── runtime-podman/
+    ├── session-inbox/
+    ├── session-tree/
     ├── sharedfs/
     │   └── sharefs/            # Go FUSE/rclone helper binary (dynacho-sharefs)
-    ├── subscriptions/
-    ├── ui/
-    └── workflows/
-        └── core/               # Pure workflow replay logic (single-owner sub-crate)
+    └── subscriptions/
 ```
 
 ### Layout Rules

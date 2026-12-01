@@ -16,12 +16,12 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.responsibilities` | `plugins/responsibilities` | Single source of truth for open session holds, progress timestamps, and parent hand-up transfers with veto hooks. | Implemented |
 | `dyna.checkins` | `plugins/checkins` | Hold-agnostic stall detection, rate-limited session check-ins, and parent/owner escalation over `dyna.responsibilities` and `dyna.rooms`. | Implemented |
 | `dyna.goals` | `plugins/goals` | Room goals with two-level items, journals, `dyna.responsibilities` holds/progress, and parent hand-up/folding on session close. | Implemented |
-| `dyna.ops` | `plugins/ops` | Approval queue (`grant: true` on `op decide`), session questions that climb the session tree (each session above may answer or forward; only what root forwards reaches the owner), and `execute_approved` callbacks. | Implemented |
-| `dyna.profiles` | `plugins/profiles` | Named agent profiles (provider, model, thinking, ratings, cap), host-side model completion, `profile` tool gated via `dyna.ops`, and Settings > Profiles UI. | Implemented |
-| `dyna.ui` | `plugins/ui` | Dyna's app frame (rail, New room modal, Home view, Settings view, active selection), loaded as a hot-swappable WASM component. | Implemented |
-| `dyna.rooms-ui` | `plugins/rooms-ui` | Dyna's rooms screens (room feed, sessions sidebar, session page with transcript/DM composer/Details panel), loaded as a hot-swappable WASM component. | Implemented |
+| `dyna.ops` | `plugins/rooms/ops` | Approval queue (`grant: true` on `op decide`), session questions that climb the session tree (each session above may answer or forward; only what root forwards reaches the owner), and `execute_approved` callbacks. | Implemented |
+| `dyna.profiles` | `plugins/rooms/profiles` | Named agent profiles (provider, model, thinking, ratings, cap), host-side model completion, `profile` tool gated via `dyna.ops`, and Settings > Profiles UI. Calls `dyna.rooms` lazily (mounts before rooms). | Implemented |
+| `dyna.ui` | `plugins/rooms/ui` | Dyna's app frame (rail, New room modal, Home view, Settings view, active selection), loaded as a hot-swappable WASM component. | Implemented |
+| `dyna.rooms-ui` | `plugins/rooms/rooms-ui` | Dyna's rooms screens (room feed, sessions sidebar, session page with transcript/DM composer/Details panel), loaded as a hot-swappable WASM component. | Implemented |
 | `dyna.subscriptions` | `plugins/subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with coalesced `service.timer` recovery and `where` filtering. | Implemented |
-| `dyna.workflows` | `plugins/workflows` | Durable QuickJS-backed agent-coordinating scripts with deterministic replay (`plugins/workflows/core`), live reload, pause/steer, and holds. | Implemented |
+| `dyna.workflows` | `plugins/rooms/workflows` | Durable QuickJS-backed agent-coordinating scripts with deterministic replay (`plugins/rooms/workflows/core`), live reload, pause/steer, and holds. | Implemented |
 | `dyna.model-pool` | `plugins/model-pool` | Multi-account Claude, ChatGPT, and OpenCode Go pool with OAuth/key management, quota-aware routing, fresh-conversation account switching, and Home/Settings UI. | Implemented |
 | `dyna.agent-cli` | `plugins/agent-cli` | Shared ACP v1 runtime (`RuntimeTarget` `agent-cli`) driving external agent CLIs (Antigravity, Mistral Vibe) with loopback MCP bridges to box and host tools. | Implemented |
 | `dyna.connect` | `plugins/connect` | Machine-side Connect plugin (`dyna.connect`) with Ed25519 relay auth, `cloudflared` tunnel supervision, DPoP browser sessions, and nested Connect relay (`plugins/connect/relay`). | Implemented |
@@ -32,10 +32,10 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.session-tree` | `plugins/session-tree` | Stock-Nacho implementation of `service.session_tree` (`get_node`, `list_nodes`) over `service.session` for running tree-aware primitives without rooms. | Implemented |
 | `dyna.images` | `plugins/images` | Shared per-host container image definitions, content-addressed tagging, and leased Podman builds (`plugins/images/core`). | Implemented |
 | `dyna.ci` | `plugins/ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) with `plugins/ci/core`, `plugins/ci/egress`, and Go helper `plugins/ci/scaleset`. | Implemented |
-| `dyna.github` | `plugins/github` | GitHub PR/issue tracking, ETag/GraphQL polling, `pr`/`issue`/`github` tools gated through `dyna.ops`, and pure `plugins/github/core`. | Implemented |
+| `dyna.github` | `plugins/rooms/github` | GitHub PR/issue tracking, ETag/GraphQL polling, `pr`/`issue`/`github` tools gated through `dyna.ops`, and pure `plugins/rooms/github/core`. | Implemented |
 | `dyna.jobs` | `plugins/jobs` | Session shell tool over `service.session_inbox` (`deliver`/`interrupt_pending`, `link_deliver`/`link_interrupt`): 30 s foreground wait then background job with wake on exit, early backgrounding on pending interrupt, named compute host runs (`host` argument, `host.exec.<host>` ops gate, `link_host_job`/`link_host_manage`), replacing Nacho's built-in `run_command`. | Implemented |
 | `dyna.sharedfs` | `plugins/sharedfs` | One shared folder per room mounted at `/box/shared` across hosts, backed by Go helper `plugins/sharedfs/sharefs`. | Implemented |
-| `dyna.context` | `plugins/context` | Dyna's base system prompt for room sessions and `owner_clock` UTC offset service. | Implemented |
+| `dyna.context` | `plugins/rooms/context` | Dyna's base system prompt for room sessions and `owner_clock` UTC offset service. | Implemented |
 | `dyna.agents-md` | `plugins/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | Implemented |
 | `dyna.prompt-diff` | `plugins/prompt-diff` | Appends hidden compact diffs when the system prompt changes after turn 1 instead of rewriting the prompt. | Implemented |
 
