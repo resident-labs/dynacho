@@ -12,7 +12,7 @@ use dyna_connect_plugin::crypto::{
     KeySet, OkpJwk, RelayClaims, b64url_decode, b64url_encode, fingerprint, public_key_b64url,
     sha256_b64url, sign_ed25519_b64url,
 };
-use dyna_connect_plugin::{MachineInfo, Owner, ReportedEndpoint};
+use dyna_connect_plugin::{LinkAttemptState, MachineInfo, Owner, ReportedEndpoint};
 use dynacho_host::{
     DynachoHost, HostFileConfig, PluginsConfig, ResolvedConfig, ServeArgs, build_connect_router,
     build_router,
@@ -102,6 +102,7 @@ impl FakeRelay {
         let app = Router::new()
             .route("/v1/link/start", post(relay_link_start))
             .route("/v1/link/poll", post(relay_link_poll))
+            .route("/v1/machine/tunnel-token", post(relay_tunnel_token))
             .route("/v1/machine/grant", post(relay_grant))
             .route("/v1/machine/routes", post(relay_ok))
             .route("/v1/machine/origin", post(relay_ok))
@@ -176,6 +177,10 @@ async fn relay_link_poll(State(state): State<Arc<Mutex<FakeRelayState>>>) -> Jso
     Json(json!({ "status": "linked", "machine": info }))
 }
 
+async fn relay_tunnel_token() -> Json<Value> {
+    Json(json!({ "token": "fake-cf-tunnel-token-xyz" }))
+}
+
 async fn relay_grant() -> Json<Value> {
     Json(json!({ "active": true, "epoch": 1 }))
 }
@@ -238,7 +243,10 @@ async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> Dynacho
         .await
         .unwrap();
     for _ in 0..100 {
-        if host.connect.is_linked().await {
+        if let Ok(status) = host.connect.status().await
+            && status.linked
+            && status.attempt_state == LinkAttemptState::Linked
+        {
             return host;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
