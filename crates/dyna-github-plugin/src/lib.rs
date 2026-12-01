@@ -27,6 +27,8 @@ mod ops_api;
 #[cfg(any(feature = "native", test))]
 mod ops_open;
 #[cfg(any(feature = "native", test))]
+mod ready;
+#[cfg(any(feature = "native", test))]
 mod rest;
 #[cfg(any(feature = "native", test))]
 mod rest_card;

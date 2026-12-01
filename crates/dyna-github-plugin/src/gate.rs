@@ -9,7 +9,7 @@ use crate::host::{Host, HostError, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::open_gate::{SessionName, failure, room_sessions, submit_op};
 use crate::ops::{PluginState, Principal};
-use crate::rest::{Normalised, classify, normalise};
+use crate::rest::{Classified, Normalised, classify, normalise};
 use crate::rest_card::describe;
 use crate::store::{load_issues, load_prs, load_repos};
 
@@ -174,25 +174,51 @@ async fn owns(
     Ok(by_pr || by_issue)
 }
 
+pub(crate) async fn submit_edit(
+    host: &dyn Host,
+    ids: (&str, &str),
+    item: (&Normalised, i64),
+    shown: (String, Value, Value),
+) -> Result<Value, HostError> {
+    let sessions = room_sessions(host, ids.1).await?;
+    let owned = owns(host, ids.0, item, &sessions).await?;
+    let class = Classified {
+        group: "edit",
+        number: Some(item.1),
+    };
+    submit_payload(host, ids, &class.kind(owned), shown).await
+}
+
 pub(crate) async fn submit(host: &dyn Host, req: &Request<'_>) -> Result<Value, HostError> {
     let (summary, card) = describe(req.norm, req.group);
+    let args = encode(req.norm)?;
+    submit_payload(host, req.ids, &req.kind, (summary, card, args)).await
+}
+
+async fn submit_payload(
+    host: &dyn Host,
+    ids: (&str, &str),
+    kind: &str,
+    shown: (String, Value, Value),
+) -> Result<Value, HostError> {
+    let (summary, card, args) = shown;
     let payload = json!({
-        "kind": req.kind,
+        "kind": kind,
         "class": "delegated",
-        "room_id": req.ids.1,
-        "actor_session": req.ids.0,
+        "room_id": ids.1,
+        "actor_session": ids.0,
         "plugin_id": ID,
         "execute_service": SERVICE,
         "summary": summary,
         "card": card,
-        "args": encode(req.norm)?,
+        "args": args,
     });
     let op = submit_op(host, payload).await?;
     match op.result {
         Some(result) if op.state == "done" && result.ok => Ok(result.output),
         Some(result) => Err(failure(result)),
         None => {
-            let who = decider_name(host, req.ids.1, op.decider.as_ref()).await;
+            let who = decider_name(host, ids.1, op.decider.as_ref()).await;
             Ok(json!({
                 "op_id": op.id,
                 "state": op.state,

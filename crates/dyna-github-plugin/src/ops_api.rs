@@ -2,16 +2,25 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dyna_github_core::{OutsideOrigin, wrap_outside};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::gate::check_scope;
 use crate::host::{Host, HostError, decode, encode};
 use crate::ops::PluginState;
 use crate::ops_open::{ExecuteApprovedReq, KIND_PR_OPEN, check_requested_by, execute_open};
+use crate::ready;
 use crate::rest::{Normalised, classify, normalise};
 use crate::transport::ApiResponse;
 
 const BODY_CAP: usize = 100 * 1024;
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredArgs {
+    Ready(ready::ReadyArgs),
+    Rest(Normalised),
+}
 
 pub(crate) async fn execute_approved(
     state: &PluginState,
@@ -22,7 +31,10 @@ pub(crate) async fn execute_approved(
         return encode(&execute_open(state, host, approved).await?);
     }
     check_requested_by(&approved)?;
-    let stored: Normalised = decode(approved.args)?;
+    let stored = match decode::<StoredArgs>(approved.args.clone())? {
+        StoredArgs::Ready(args) => return ready::execute(state, host, approved, args).await,
+        StoredArgs::Rest(stored) => stored,
+    };
     let norm = normalise(
         &stored.method,
         &stored.path,
