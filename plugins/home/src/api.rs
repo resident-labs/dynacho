@@ -80,6 +80,9 @@ async fn handle_ui_action<H: Host + ?Sized>(
 }
 
 async fn set_notice<H: Host + ?Sized>(host: &H, req: SetNoticeReq) -> Result<Value, HostError> {
+    if store::notice(host).await? == req.text {
+        return Ok(json!({ "ok": true }));
+    }
     store::set_notice(host, &req.text).await?;
     emit_notice_updated(host).await;
     Ok(json!({ "ok": true }))

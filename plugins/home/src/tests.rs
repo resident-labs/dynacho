@@ -200,6 +200,9 @@ fn set_notice_and_dismiss_update_banner_and_emit_ui_updated() {
     let events = host.events.lock().unwrap().clone();
     assert_eq!(events.len(), 2);
     assert!(events.iter().all(|(topic, _)| topic == topics::UI_UPDATED));
+
+    block_on(api::dispatch(&host, set_meta, json!({ "text": "" }))).unwrap();
+    assert_eq!(host.events.lock().unwrap().len(), 2);
 }
 
 #[test]
@@ -213,8 +216,7 @@ fn unknown_slot_errors() {
     assert_eq!(err.code, "unknown_slot");
 }
 
-#[tokio::test]
-async fn standalone_home_with_shell_boots_and_renders_empty_home() {
+async fn boot_standalone_home() -> Kernel {
     let kernel = Kernel::new();
     let storage = SqliteStoragePlugin::in_memory().unwrap();
     kernel
@@ -233,6 +235,12 @@ async fn standalone_home_with_shell_boots_and_renders_empty_home() {
         .register_plugin(Arc::new(DynaHomeNativePlugin::new()), Payload::empty())
         .await
         .unwrap();
+    kernel
+}
+
+#[tokio::test]
+async fn standalone_home_with_shell_boots_and_renders_empty_home() {
+    let kernel = boot_standalone_home().await;
 
     let ext: Value = kernel
         .call_service(UI_SHELL, "list_extensions", Payload::empty())
