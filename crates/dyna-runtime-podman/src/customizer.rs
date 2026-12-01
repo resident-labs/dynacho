@@ -63,7 +63,20 @@ pub(crate) struct BoxCustomization {
     pub plugins: Vec<BoxPluginSpec>,
 }
 
-pub(crate) async fn register<H: Host>(
+pub(crate) async fn handle<H: Host>(
+    host: &H,
+    gate: &Gate,
+    method: &str,
+    req: RegisterCustomizerReq,
+) -> Result<Value, HostError> {
+    if method == "register_customizer" {
+        register(host, gate, req).await
+    } else {
+        unregister(host, gate, req).await
+    }
+}
+
+async fn register<H: Host>(
     host: &H,
     gate: &Gate,
     req: RegisterCustomizerReq,
@@ -90,7 +103,7 @@ pub(crate) async fn register<H: Host>(
     Ok(json!({ "registered": true, "plugin_id": req.plugin_id }))
 }
 
-pub(crate) async fn unregister<H: Host>(
+async fn unregister<H: Host>(
     host: &H,
     gate: &Gate,
     req: RegisterCustomizerReq,

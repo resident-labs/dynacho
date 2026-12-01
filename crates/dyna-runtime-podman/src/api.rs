@@ -141,18 +141,18 @@ struct WakeCtx<'a> {
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
     gate: &Gate,
-    meta: CallMeta<'_>,
+    CallMeta { service, method }: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
-    let CallMeta { service, method } = meta;
     if service != SERVICE {
         return Err(unknown(service, method));
     }
     match method {
         "configure" => configure(host, decode(input)?).await,
         "disconnect" => disconnect(host).await,
-        "register_customizer" => customizer::register(host, gate, decode(input)?).await,
-        "unregister_customizer" => customizer::unregister(host, gate, decode(input)?).await,
+        "register_customizer" | "unregister_customizer" => {
+            customizer::handle(host, gate, method, decode(input)?).await
+        }
         "ui_action" => ui_action(host, decode(input)?).await,
         "run_turn" => run_turn(host, gate, decode(input)?).await,
         "resume" => resume(host, gate, decode(input)?).await,
