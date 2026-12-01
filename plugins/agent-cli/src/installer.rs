@@ -14,7 +14,7 @@ use crate::host::{HostError, HostFuture, random_hex};
 
 pub const AGY_CHECK_ARGS: &[&str] = &["acp", "--help"];
 pub const VIBE_CHECK_ARGS: &[&str] = &["--version"];
-const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
+const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTING_STATUS: &str = "Starting installer…";
 
 pub type UiNotifier = Arc<dyn Fn(String) -> HostFuture<'static, ()> + Send + Sync>;
@@ -127,19 +127,32 @@ pub async fn is_binary_supported(path: &Path, check_args: &[&str]) -> bool {
     if !is_binary_installed(path) {
         return false;
     }
-    let mut cmd = Command::new(path);
-    cmd.args(check_args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let Ok(mut child) = cmd.spawn() else {
+    let Some(mut child) = spawn_version_check(path, check_args).await else {
         return false;
     };
     matches!(
         tokio::time::timeout(VERSION_CHECK_TIMEOUT, child.wait()).await,
         Ok(Ok(status)) if status.success()
     )
+}
+
+async fn spawn_version_check(path: &Path, check_args: &[&str]) -> Option<Child> {
+    for attempt in 0..5 {
+        let mut cmd = Command::new(path);
+        cmd.args(check_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        match cmd.spawn() {
+            Ok(child) => return Some(child),
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 4 => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
 }
 
 pub fn agy_install_spec(data_dir: &Path, binary_path: &Path) -> InstallSpec {
