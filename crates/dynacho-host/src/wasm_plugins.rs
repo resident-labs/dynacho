@@ -1,6 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use nacho_contracts::protocol::PersistedPluginsRes;
+use nacho_contracts::services;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginState};
+use serde_json::json;
 
 pub(crate) const WASM_PLUGINS: [&str; 1] = ["dyna.ui"];
 
@@ -26,6 +29,42 @@ pub(crate) async fn load_wasm_dir(kernel: &Kernel, dir: &Path) -> Vec<String> {
         }
     }
     ids
+}
+
+pub(crate) async fn settle_wasm_sources(kernel: &Kernel, loaded: Vec<String>) -> Vec<String> {
+    let (listed, stray): (Vec<String>, Vec<String>) = loaded
+        .into_iter()
+        .partition(|id| WASM_PLUGINS.contains(&id.as_str()));
+    for id in &stray {
+        eprintln!("warning: {id} is mounted natively, so its .wasm in the plugins directory is ignored");
+        let _ = kernel.unload(id).await;
+    }
+    for id in persisted_ids(kernel).await {
+        let method = if listed.contains(&id) {
+            "revert_plugin"
+        } else {
+            "unload_plugin"
+        };
+        if let Ok(input) = Payload::json(&json!({ "plugin_id": id })) {
+            let _ = kernel
+                .call_service(services::KERNEL_CONTROL, method, input)
+                .await;
+        }
+    }
+    listed
+}
+
+async fn persisted_ids(kernel: &Kernel) -> Vec<String> {
+    let Ok(output) = kernel
+        .call_service(services::KERNEL_CONTROL, "list_persisted", Payload::empty())
+        .await
+    else {
+        return Vec::new();
+    };
+    output
+        .parse_json::<PersistedPluginsRes>()
+        .map(|res| res.plugins.into_iter().map(|p| p.plugin_id).collect())
+        .unwrap_or_default()
 }
 
 pub(crate) fn report_missing(kernel: &Kernel, dir: &Path) {

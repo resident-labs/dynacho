@@ -568,3 +568,5 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
+
+mod wasm_sources;

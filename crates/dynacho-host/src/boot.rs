@@ -31,7 +31,7 @@ use thiserror::Error;
 
 use crate::config::{PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
-use crate::wasm_plugins::{load_wasm_dir, report_missing};
+use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
 #[derive(Debug, Error)]
@@ -96,7 +96,8 @@ impl DynachoHost {
         }
         let mut mounted_ids = Vec::new();
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
-            mounted_ids.extend(load_wasm_dir(&kernel, dir).await);
+            let loaded = load_wasm_dir(&kernel, dir).await;
+            mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
         mount_stage_1_compute_hosts(&kernel, &mut mounted_ids).await?;
         mount_stage_2_core(&kernel, model_pool_db, plugins, &mut mounted_ids).await?;
