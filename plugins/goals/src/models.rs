@@ -177,34 +177,6 @@ pub struct ListGoalsRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct LinkEnvelope {
-    pub session_id: String,
-    pub room_id: String,
-    #[serde(default)]
-    pub payload: Value,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RoomSessionRecord {
-    pub id: String,
-    #[serde(default)]
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub state: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RoomSessionSummary {
-    pub session: RoomSessionRecord,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ListSessionsRes {
-    #[serde(default)]
-    pub sessions: Vec<RoomSessionSummary>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct TransferredHold {
     pub id: String,
     pub kind: String,

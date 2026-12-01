@@ -1,7 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use dyna_room::tree::Tree;
-use dyna_room::types::Principal;
+use dyna_session_contracts::SessionTreeNode;
 
 use crate::host::HostError;
 use crate::models::{
@@ -10,22 +9,68 @@ use crate::models::{
     GoalRecord, GoalState, ItemGoalReq, JournalGoalRes, RoomGoals, SetGoalReq,
 };
 
-pub(crate) struct RoomTreeSnapshot {
-    pub tree: Tree,
-    pub inactive: BTreeSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Caller {
+    Owner,
+    Session(String),
 }
 
-impl RoomTreeSnapshot {
+impl Caller {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match self {
+            Self::Owner => None,
+            Self::Session(id) => Some(id.as_str()),
+        }
+    }
+}
+
+pub(crate) struct TreeSnapshot {
+    pub nodes: BTreeMap<String, SessionTreeNode>,
+}
+
+impl TreeSnapshot {
+    pub(crate) fn root(&self) -> Option<&str> {
+        self.nodes
+            .values()
+            .find(|n| n.parent_id.as_deref().is_none_or(str::is_empty))
+            .map(|n| n.session_id.as_str())
+    }
+
     pub(crate) fn is_root(&self, session_id: &str) -> bool {
-        self.tree.root() == Some(session_id)
+        self.nodes
+            .get(session_id)
+            .is_some_and(|n| n.parent_id.as_deref().is_none_or(str::is_empty))
+    }
+
+    fn holds_goals(&self, session_id: &str) -> bool {
+        self.nodes
+            .get(session_id)
+            .is_some_and(|n| n.parent_id.as_deref().is_some_and(|p| !p.is_empty()))
+    }
+
+    fn above(&self, ancestor: &str, descendant: &str) -> bool {
+        self.nodes
+            .get(descendant)
+            .is_some_and(|n| n.ancestors.iter().any(|a| a == ancestor))
+    }
+
+    fn can_tend(&self, actor: &Caller, holder: Option<&str>) -> bool {
+        let holder = holder.filter(|s| !s.is_empty());
+        match actor {
+            Caller::Owner => true,
+            Caller::Session(session) => match holder {
+                None => self.is_root(session),
+                Some(h) => session == h || self.above(session, h),
+            },
+        }
     }
 
     pub(crate) fn check_tend(
         &self,
-        actor: &Principal,
+        actor: &Caller,
         holder: Option<&str>,
     ) -> Result<(), HostError> {
-        if self.tree.can_tend(actor, holder) {
+        if self.can_tend(actor, holder) {
             return Ok(());
         }
         Err(HostError::new(
@@ -36,22 +81,16 @@ impl RoomTreeSnapshot {
 
     pub(crate) fn check_assign(
         &self,
-        actor: &Principal,
+        actor: &Caller,
         target: &str,
     ) -> Result<(), HostError> {
-        if !self.tree.contains(target) {
+        if !self.nodes.contains_key(target) {
             return Err(HostError::new(
                 "session_not_found",
-                format!("session '{target}' is not in the room tree"),
+                format!("session '{target}' is not in the session tree"),
             ));
         }
-        if self.inactive.contains(target) {
-            return Err(HostError::new(
-                "invalid_input",
-                format!("cannot assign goal to closing or closed session '{target}'"),
-            ));
-        }
-        if !self.tree.holds_goals(target) {
+        if !self.holds_goals(target) {
             return Err(HostError::new("invalid_input", "root holds no goals"));
         }
         self.check_tend(actor, Some(target))
@@ -59,8 +98,8 @@ impl RoomTreeSnapshot {
 }
 
 pub(crate) struct OpCtx<'a> {
-    pub tree: Option<&'a RoomTreeSnapshot>,
-    pub actor: &'a Principal,
+    pub tree: Option<&'a TreeSnapshot>,
+    pub actor: &'a Caller,
     pub now_ms: i64,
 }
 
@@ -145,7 +184,7 @@ pub(crate) fn truncate_chars(text: &str, limit: usize) -> String {
 pub(crate) fn resolve_goal_index(
     goals: &[GoalRecord],
     requested: Option<&str>,
-    actor: &Principal,
+    actor: &Caller,
 ) -> Result<usize, HostError> {
     if let Some(gid) = requested.map(str::trim).filter(|s| !s.is_empty()) {
         return goals
@@ -167,7 +206,7 @@ pub(crate) fn resolve_goal_index(
 pub(crate) fn ended_goal_error(
     goals: &[GoalRecord],
     target: &GoalRecord,
-    actor: &Principal,
+    actor: &Caller,
 ) -> HostError {
     if target.state == GoalState::Dropped && !target.folded_goal.is_empty() {
         return HostError::new(

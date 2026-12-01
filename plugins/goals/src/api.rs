@@ -1,20 +1,19 @@
-use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
+    Caller, HoldAction, OpCtx, TransferAction, apply_done, apply_item, apply_set,
     apply_transfer_goal, ended_goal_error, filter_and_sort_list, recent_journal,
     resolve_goal_index, validate_client_id, validate_non_empty,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    load_room_tree, register_link_allowlist, resp_hold, resp_holder, resp_progress, resp_release,
+    load_tree, resp_hold, resp_holder, resp_progress, resp_release,
 };
-use crate::manifest::{SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED};
+use crate::manifest::{SERVICE, TOPIC_TRANSFERRED};
 use crate::models::{
     DoneGoalReq, GOAL_DETAIL_LIMIT, GoalJournalEntry, GoalOrigin, GoalState, ItemGoalReq,
-    ItemGoalRes, JournalGoalReq, JournalGoalRes, LinkEnvelope, ListGoalsReq, ListGoalsRes,
-    SetGoalReq, SetGoalRes, TransferredEvent, TransferredHold,
+    ItemGoalRes, JournalGoalReq, JournalGoalRes, ListGoalsReq, ListGoalsRes, SetGoalReq,
+    SetGoalRes, TransferredEvent, TransferredHold,
 };
 use crate::store::{get_journal, get_room_goals, list_room_goals, put_journal, put_room_goals};
 
@@ -23,10 +22,10 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-fn actor_principal(actor_session: Option<&str>) -> Principal {
+fn actor_caller(actor_session: Option<&str>) -> Caller {
     match actor_session.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(sid) => Principal::session(sid),
-        None => Principal::Owner,
+        Some(sid) => Caller::Session(sid.to_owned()),
+        None => Caller::Owner,
     }
 }
 
@@ -58,47 +57,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         "journal" => encode(&handle_journal(host, gate, decode(input)?).await?),
         "list" => encode(&handle_list(host, decode(input)?).await?),
-        "link_goal" => handle_link_goal(host, gate, decode(input)?).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
-        )),
-    }
-}
-
-async fn handle_link_goal<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    env: LinkEnvelope,
-) -> Result<Value, HostError> {
-    let mut obj = match env.payload {
-        Value::Object(map) => map,
-        _ => {
-            return Err(HostError::new(
-                "invalid_input",
-                "link_goal payload must be a JSON object",
-            ));
-        }
-    };
-    let action = obj
-        .remove("action")
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .ok_or_else(|| HostError::new("invalid_input", "action is required"))?;
-    obj.insert("room_id".to_owned(), Value::String(env.room_id));
-    obj.insert("actor_session".to_owned(), Value::String(env.session_id));
-    let stamped = Value::Object(obj);
-    match action.as_str() {
-        "set" => encode(&handle_set(host, gate, decode(stamped)?).await?),
-        "item" => encode(&handle_item(host, gate, decode(stamped)?).await?),
-        "done" => {
-            handle_done(host, gate, decode(stamped)?).await?;
-            Ok(json!({}))
-        }
-        "journal" => encode(&handle_journal(host, gate, decode(stamped)?).await?),
-        "list" => encode(&handle_list(host, decode(stamped)?).await?),
-        other => Err(HostError::new(
-            "unknown_method",
-            format!("unsupported goal action '{other}'"),
         )),
     }
 }
@@ -110,13 +71,13 @@ async fn handle_set<H: Host + ?Sized>(
 ) -> Result<SetGoalRes, HostError> {
     require_room_id(&req.room_id)?;
     let client_id = validate_client_id(req.client_id.as_deref())?;
-    let actor = actor_principal(req.actor_session.as_deref());
+    let actor = actor_caller(req.actor_session.as_deref());
     let is_create = req.goal.as_deref().is_none_or(|s| s.trim().is_empty());
     let origin = client_id.filter(|_| is_create).map(|client_id| GoalOrigin {
         caller: actor.session_id().unwrap_or("owner").to_owned(),
         client_id,
     });
-    let tree = load_room_tree(host, &req.room_id).await?;
+    let tree = load_tree(host, &req.room_id).await?;
     let (goal, hold_action) = {
         let _hold = gate.hold().await;
         let mut room = get_room_goals(host, &req.room_id).await?;
@@ -184,8 +145,8 @@ async fn handle_item<H: Host + ?Sized>(
     req: ItemGoalReq,
 ) -> Result<ItemGoalRes, HostError> {
     require_room_id(&req.room_id)?;
-    let actor = actor_principal(req.actor_session.as_deref());
-    let tree = load_room_tree(host, &req.room_id).await?;
+    let actor = actor_caller(req.actor_session.as_deref());
+    let tree = load_tree(host, &req.room_id).await?;
     let (item, progress) = {
         let _hold = gate.hold().await;
         let mut room = get_room_goals(host, &req.room_id).await?;
@@ -210,8 +171,8 @@ async fn handle_done<H: Host + ?Sized>(
     req: DoneGoalReq,
 ) -> Result<(), HostError> {
     require_room_id(&req.room_id)?;
-    let actor = actor_principal(req.actor_session.as_deref());
-    let tree = load_room_tree(host, &req.room_id).await?;
+    let actor = actor_caller(req.actor_session.as_deref());
+    let tree = load_tree(host, &req.room_id).await?;
     let release = {
         let _hold = gate.hold().await;
         let mut room = get_room_goals(host, &req.room_id).await?;
@@ -236,7 +197,7 @@ async fn handle_journal<H: Host + ?Sized>(
     req: JournalGoalReq,
 ) -> Result<JournalGoalRes, HostError> {
     require_room_id(&req.room_id)?;
-    let actor = actor_principal(req.actor_session.as_deref());
+    let actor = actor_caller(req.actor_session.as_deref());
     let write_text = req
         .text
         .as_deref()
@@ -249,7 +210,7 @@ async fn handle_journal<H: Host + ?Sized>(
         return Ok(recent_journal(&journal.entries));
     };
     let text = validate_non_empty(Some(raw_text), GOAL_DETAIL_LIMIT, "text")?;
-    let tree = load_room_tree(host, &req.room_id).await?;
+    let tree = load_tree(host, &req.room_id).await?;
     let ctx = OpCtx {
         tree: tree.as_ref(),
         actor: &actor,
@@ -300,8 +261,8 @@ async fn handle_list<H: Host + ?Sized>(
 ) -> Result<ListGoalsRes, HostError> {
     require_room_id(&req.room_id)?;
     let room = get_room_goals(host, &req.room_id).await?;
-    let tree = load_room_tree(host, &req.room_id).await?;
-    let root_id = tree.as_ref().and_then(|t| t.tree.root());
+    let tree = load_tree(host, &req.room_id).await?;
+    let root_id = tree.as_ref().and_then(|t| t.root());
     let goals = filter_and_sort_list(&room.goals, req.session.as_deref(), root_id, req.all);
     Ok(ListGoalsRes { goals })
 }
@@ -376,14 +337,10 @@ pub(crate) async fn on_event<H: Host + ?Sized>(
     topic: &str,
     data: Value,
 ) {
-    match topic {
-        TOPIC_LINK_READY => register_link_allowlist(host).await,
-        TOPIC_TRANSFERRED => {
-            if let Ok(event) = decode::<TransferredEvent>(data) {
-                let _ = handle_transferred(host, gate, event).await;
-            }
-        }
-        _ => {}
+    if topic == TOPIC_TRANSFERRED
+        && let Ok(event) = decode::<TransferredEvent>(data)
+    {
+        let _ = handle_transferred(host, gate, event).await;
     }
 }
 
@@ -427,7 +384,7 @@ async fn transfer_single_goal<H: Host + ?Sized>(
     goal_id: &str,
     to_session: &str,
 ) -> Result<(), HostError> {
-    let tree = load_room_tree(host, room_id).await?;
+    let tree = load_tree(host, room_id).await?;
     let to_is_root = tree.as_ref().is_some_and(|t| t.is_root(to_session));
     let action = {
         let _hold = gate.hold().await;

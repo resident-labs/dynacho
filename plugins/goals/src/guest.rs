@@ -3,10 +3,7 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta, restore_missing_holds};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::integrations::register_link_allowlist;
-use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED, VERSION,
-};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_TRANSFERRED, VERSION};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -47,9 +44,7 @@ impl NachoPlugin for DynaGoalsPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
-        let _ = ctx.subscribe(TOPIC_LINK_READY)?;
         let host = WasmHost { ctx };
-        block_on(register_link_allowlist(&host));
         block_on(restore_missing_holds(&host, &Gate));
         Ok(())
     }

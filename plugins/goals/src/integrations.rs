@@ -1,12 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use dyna_room::tree::{Node, Tree};
+use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use serde_json::json;
 
-use crate::domain::RoomTreeSnapshot;
+use crate::domain::TreeSnapshot;
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{ID, LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE};
-use crate::models::ListSessionsRes;
+use crate::manifest::{ID, RESP_SERVICE};
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
     err.code == "service_not_found"
@@ -16,43 +15,25 @@ pub(crate) fn hold_id(room_id: &str, goal_id: &str) -> String {
     format!("{room_id}:{goal_id}")
 }
 
-pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
-    let req = json!({
-        "plugin_id": ID,
-        "service": SERVICE,
-        "methods": ["link_goal"]
-    });
-    let _ = host.call(LINK_SERVICE, "allow", req).await;
-}
-
-pub(crate) async fn load_room_tree<H: Host + ?Sized>(
+pub(crate) async fn load_tree<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-) -> Result<Option<RoomTreeSnapshot>, HostError> {
-    let req = json!({ "room_id": room_id });
-    let res = match call_json::<_, _, ListSessionsRes>(host, ROOMS_SERVICE, "list_sessions", &req)
+    scope_id: &str,
+) -> Result<Option<TreeSnapshot>, HostError> {
+    let req = ListNodesReq {
+        scope_id: (!scope_id.is_empty()).then(|| scope_id.to_owned()),
+    };
+    let res = match call_json::<_, _, ListNodesRes>(host, SESSION_TREE, METHOD_LIST_NODES, &req)
         .await
     {
         Ok(r) => r,
         Err(err) if is_service_not_found(&err) => return Ok(None),
         Err(err) => return Err(err),
     };
-    let mut nodes = Vec::with_capacity(res.sessions.len());
-    let mut inactive = BTreeSet::new();
-    for entry in res.sessions {
-        if entry.session.state != "open" {
-            inactive.insert(entry.session.id.clone());
-        }
-        nodes.push(Node {
-            id: entry.session.id,
-            parent: entry.session.parent,
-            host: String::new(),
-        });
+    let mut nodes = BTreeMap::new();
+    for node in res.nodes {
+        nodes.insert(node.session_id.clone(), node);
     }
-    Ok(Some(RoomTreeSnapshot {
-        tree: Tree::new(nodes),
-        inactive,
-    }))
+    Ok(Some(TreeSnapshot { nodes }))
 }
 
 pub(crate) async fn resp_hold<H: Host + ?Sized>(
