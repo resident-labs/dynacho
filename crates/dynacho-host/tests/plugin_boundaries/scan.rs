@@ -11,6 +11,7 @@ pub(crate) struct PluginInfo {
     pub called: BTreeSet<String>,
     pub lazy: BTreeSet<String>,
     pub peer_literals: BTreeSet<String>,
+    pub ssh_signals: BTreeSet<String>,
     pub host_and_contributor: bool,
     pub has_ui: bool,
     pub machinery: BTreeSet<String>,
@@ -74,6 +75,7 @@ fn scan_plugin(
     let files = plugin_non_test_files(root, dir);
     let mut called = BTreeSet::new();
     let mut peer_literals = BTreeSet::new();
+    let mut ssh_signals = BTreeSet::new();
     let mut handles_register = false;
     let mut has_builtin_contrib = false;
     let mut has_ui = false;
@@ -83,6 +85,7 @@ fn scan_plugin(
         let fconsts = extract_consts(&text);
         collect_calls(&text, &fconsts, &mconsts, &provides, &mut called);
         collect_peer_literals(&text, &id, &mut peer_literals);
+        collect_ssh_signals(&text, &mut ssh_signals);
         if text.contains("REGISTER_") && text.contains("=>")
             || text.contains("METHOD_REGISTER") && text.contains("=>")
         {
@@ -104,6 +107,7 @@ fn scan_plugin(
         requires,
         called,
         peer_literals,
+        ssh_signals,
         host_and_contributor: handles_register && has_builtin_contrib,
         has_ui,
         machinery,
@@ -419,6 +423,21 @@ fn extract_backticked_services(sentence: &str, out: &mut BTreeSet<String>) {
             out.insert(token.to_owned());
         }
         rest = &rest[close + 1..];
+    }
+}
+
+fn collect_ssh_signals(text: &str, out: &mut BTreeSet<String>) {
+    if text.contains("service.compute_host.ssh") {
+        out.insert("service.compute_host.ssh".to_owned());
+    }
+    if text.contains("ssh_target") {
+        out.insert("ssh_target".to_owned());
+    }
+    if text.contains("Command::new(\"ssh\")")
+        || text.contains("\"ssh ")
+        || text.contains(" ssh -")
+    {
+        out.insert("ssh_spawn".to_owned());
     }
 }
 

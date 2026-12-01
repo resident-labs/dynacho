@@ -1,30 +1,48 @@
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use dyna_compute_hosts_contracts::{
-    ComputeHost, HostExecReq, HostReservation, ListComputeHostsRes, ListReservationsRes,
-    RegisterComputeHostReq, ReleaseHostReq, RenewHostReq, ReserveHostReq, ReserveWorkload,
-    SetHostAgentsReq, UnregisterComputeHostReq,
+    ComputeHost, HostReservation, ListComputeHostsRes, ListReservationsRes, ReleaseHostReq,
+    RenewHostReq, ReserveHostReq, ReserveWorkload, SetHostAgentsReq,
 };
-use nacho_contracts::services;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{
-    AGENTS_OVERRIDES_KEY, HOSTS_KEY, ID, LOCAL, NAMESPACE, RESERVATIONS_KEY,
+    AGENTS_OVERRIDES_KEY, HOSTS_KEY, ID, LOCAL_ID, NAMESPACE, RESERVATIONS_KEY,
 };
+use crate::ssh::{self, EnableLocalReq, RefreshReq};
 use crate::store;
 use crate::ui;
 
 const DEFAULT_TTL_SECS: u64 = 300;
-const CHANGING_METHODS: [&str; 5] = [
-    "register",
-    "unregister",
+const CHANGING_METHODS: [&str; 8] = [
+    "add_host",
+    "add_local",
+    "enable_local",
+    "remove_host",
+    "refresh",
     "set_agents",
     "reserve",
     "release",
 ];
+
+pub(crate) async fn mount<H: Host>(host: &H, gate: &Gate) -> Result<(), HostError> {
+    ssh::mount(host, gate).await?;
+    ui::register_provider(host).await;
+    forward::schedule_sweep(host).await;
+    Ok(())
+}
+
+pub(crate) async fn unmount<H: Host>(host: &H) {
+    forward::cancel_sweep(host).await;
+    ui::unregister_provider(host).await;
+}
+
+pub(crate) async fn on_event<H: Host>(host: &H, gate: &Gate, topic: &str) {
+    forward::on_event(host, gate, topic).await;
+}
 
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
@@ -51,63 +69,53 @@ async fn route<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "register" => register(host, gate, decode(input)?).await,
-        "unregister" => unregister(host, gate, decode(input)?).await,
+        "add_host" | "add_local" | "enable_local" | "remove_host" | "list_configs" | "refresh"
+        | "exec" => route_ssh(host, gate, method, input).await,
+        "forward_open" => forward::open(host, gate, decode(input)?).await,
+        "forward_renew" => forward::renew(host, gate, decode(input)?).await,
+        "forward_check" => forward::check(host, gate, decode(input)?).await,
+        "forward_close" => forward::close(host, gate, decode(input)?).await,
         "list" => list(host).await,
         "set_agents" => set_agents(host, gate, decode(input)?).await,
         "reserve" => reserve(host, gate, decode(input)?).await,
         "renew" => renew(host, gate, decode(input)?).await,
         "release" => release(host, gate, decode(input)?).await,
         "list_reservations" => list_reservations(host).await,
-        "exec" => exec(host, decode(input)?).await,
         "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
         _ => Err(unknown(dyna_compute_hosts_contracts::COMPUTE_HOSTS, method)),
     }
 }
 
-async fn register<H: Host>(
+async fn route_ssh<H: Host>(
     host: &H,
     gate: &Gate,
-    request: RegisterComputeHostReq,
+    method: &str,
+    input: Value,
 ) -> Result<Value, HostError> {
-    let base = request.host;
-    if base.id.trim().is_empty()
-        || base.plugin_id.trim().is_empty()
-        || base.service.trim().is_empty()
-    {
-        return Err(HostError::new(
-            "invalid_request",
-            "compute host id, plugin_id, and service must be non-empty",
-        ));
-    }
-    {
-        let _hold = gate.hold().await;
-        let overrides = load_overrides(host).await?;
-        let mut hosts = load_hosts(host).await?;
-        let mut entry = base;
-        if let Some(&enabled) = overrides.get(&entry.id) {
-            entry.agents_enabled = enabled;
+    match method {
+        "add_host" => ssh::add_host(host, gate, decode(input)?).await,
+        "add_local" => ssh::enable_local(host, gate, EnableLocalReq { enabled: true }).await,
+        "enable_local" => {
+            let req = if input.is_null() {
+                EnableLocalReq { enabled: true }
+            } else {
+                decode(input)?
+            };
+            ssh::enable_local(host, gate, req).await
         }
-        hosts.insert(entry.id.clone(), entry);
-        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
+        "remove_host" => ssh::remove_host(host, gate, decode(input)?).await,
+        "list_configs" => ssh::list_configs(host).await,
+        "refresh" => {
+            let req = if input.is_null() {
+                RefreshReq::default()
+            } else {
+                decode(input)?
+            };
+            ssh::refresh(host, gate, req).await
+        }
+        "exec" => ssh::exec(host, decode(input)?).await,
+        _ => Err(unknown(dyna_compute_hosts_contracts::COMPUTE_HOSTS, method)),
     }
-    emit_updated(host).await?;
-    Ok(Value::Null)
-}
-
-async fn unregister<H: Host>(
-    host: &H,
-    gate: &Gate,
-    request: UnregisterComputeHostReq,
-) -> Result<Value, HostError> {
-    {
-        let _hold = gate.hold().await;
-        let mut hosts = load_hosts(host).await?;
-        hosts.remove(&request.id);
-        store::put(host, NAMESPACE, HOSTS_KEY, &hosts).await?;
-    }
-    emit_updated(host).await?;
-    Ok(Value::Null)
 }
 
 async fn list<H: Host>(host: &H) -> Result<Value, HostError> {
@@ -240,29 +248,6 @@ async fn list_reservations<H: Host>(host: &H) -> Result<Value, HostError> {
     encode(&ListReservationsRes { reservations })
 }
 
-async fn exec<H: Host>(host: &H, request: HostExecReq) -> Result<Value, HostError> {
-    if request.argv.is_empty() {
-        return Err(HostError::new(
-            "invalid_request",
-            "exec argv must be non-empty",
-        ));
-    }
-    let hosts = filtered_hosts(host).await?;
-    let Some(entry) = hosts.get(&request.host_id) else {
-        return Err(HostError::new(
-            "host_not_found",
-            format!("compute host {} not found", request.host_id),
-        ));
-    };
-    if !entry.reachable {
-        return Err(HostError::new(
-            "host_unavailable",
-            format!("compute host {} is unreachable", request.host_id),
-        ));
-    }
-    host.call(&entry.service, "exec", encode(&request)?).await
-}
-
 fn select_host(hosts: &[ComputeHost], request: &ReserveHostReq) -> Result<String, HostError> {
     let require_agents = request.workload == ReserveWorkload::Agents;
     if let Some(requested_id) = request.host_id.as_deref() {
@@ -295,7 +280,7 @@ fn select_host(hosts: &[ComputeHost], request: &ReserveHostReq) -> Result<String
                 && h.memory_mb_free >= request.memory_mb
         })
         .collect();
-    if let Some(local) = eligible.iter().find(|h| h.id == LOCAL) {
+    if let Some(local) = eligible.iter().find(|h| h.id == LOCAL_ID) {
         return Ok(local.id.clone());
     }
     eligible
@@ -322,7 +307,7 @@ pub(crate) async fn effective_hosts<H: Host>(
         let mem = reserved_mem.entry(res.host_id.as_str()).or_insert(0);
         *mem = mem.saturating_add(res.memory_mb);
     }
-    let mut hosts: Vec<ComputeHost> = filtered_hosts(host)
+    let mut hosts: Vec<ComputeHost> = load_hosts(host)
         .await?
         .into_values()
         .map(|mut entry| {
@@ -337,18 +322,9 @@ pub(crate) async fn effective_hosts<H: Host>(
     Ok(hosts)
 }
 
-async fn filtered_hosts<H: Host>(host: &H) -> Result<BTreeMap<String, ComputeHost>, HostError> {
-    let hosts = load_hosts(host).await?;
-    let Some(active) = active_plugins(host).await else {
-        return Ok(hosts);
-    };
-    Ok(hosts
-        .into_iter()
-        .filter(|(_, entry)| active.contains(&entry.plugin_id))
-        .collect())
-}
-
-async fn load_hosts<H: Host>(host: &H) -> Result<BTreeMap<String, ComputeHost>, HostError> {
+pub(crate) async fn load_hosts<H: Host>(
+    host: &H,
+) -> Result<BTreeMap<String, ComputeHost>, HostError> {
     Ok(store::get(host, NAMESPACE, HOSTS_KEY).await?.unwrap_or_default())
 }
 
@@ -360,7 +336,7 @@ async fn load_reservations<H: Host>(
         .unwrap_or_default())
 }
 
-async fn load_overrides<H: Host>(host: &H) -> Result<BTreeMap<String, bool>, HostError> {
+pub(crate) async fn load_overrides<H: Host>(host: &H) -> Result<BTreeMap<String, bool>, HostError> {
     Ok(store::get(host, NAMESPACE, AGENTS_OVERRIDES_KEY)
         .await?
         .unwrap_or_default())
@@ -387,42 +363,15 @@ fn resolve_ttl(ttl_secs: Option<u64>) -> Result<u64, HostError> {
     Ok(ttl)
 }
 
-#[derive(Deserialize)]
-struct KernelStatusRes {
-    plugins: Vec<PluginStatusEntry>,
-}
-
-#[derive(Deserialize)]
-struct PluginStatusEntry {
-    id: String,
-    state: Value,
-}
-
-async fn active_plugins<H: Host>(host: &H) -> Option<BTreeSet<String>> {
-    let status = host
-        .call(services::KERNEL_CONTROL, "status", Value::Null)
-        .await
-        .ok()?;
-    let status: KernelStatusRes = serde_json::from_value(status).ok()?;
-    Some(
-        status
-            .plugins
-            .into_iter()
-            .filter(|entry| entry.state.as_str() == Some("Active"))
-            .map(|entry| entry.id)
-            .collect(),
-    )
-}
-
 fn order_host(left: &ComputeHost, right: &ComputeHost) -> Ordering {
-    match (left.id == LOCAL, right.id == LOCAL) {
+    match (left.id == LOCAL_ID, right.id == LOCAL_ID) {
         (true, false) => Ordering::Less,
         (false, true) => Ordering::Greater,
         _ => left.id.cmp(&right.id),
     }
 }
 
-async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn emit_updated<H: Host>(host: &H) -> Result<(), HostError> {
     host.emit(
         dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED,
         json!({ "kind": "compute_hosts", "plugin_id": ID }),

@@ -3,8 +3,7 @@ use serde_json::Value;
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, VERSION};
-use crate::ui;
+use crate::manifest::{ID, PROVIDES, REQUIRES, TOPIC_FORWARD_SWEEP, VERSION};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -12,7 +11,7 @@ struct WasmHost {
 }
 
 #[derive(Default)]
-struct ComputeHostsPlugin;
+struct HostsPlugin;
 
 impl Host for WasmHost {
     fn call<'a>(
@@ -40,7 +39,7 @@ impl Host for WasmHost {
     }
 }
 
-impl NachoPlugin for ComputeHostsPlugin {
+impl NachoPlugin for HostsPlugin {
     fn describe(&self) -> Manifest {
         Manifest {
             id: ID.to_owned(),
@@ -52,12 +51,13 @@ impl NachoPlugin for ComputeHostsPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(dyna_compute_hosts_contracts::COMPUTE_HOSTS)?;
-        block_on(ui::register_provider(&WasmHost { ctx }));
+        let _ = ctx.subscribe(TOPIC_FORWARD_SWEEP)?;
+        block_on(api::mount(&WasmHost { ctx }, &Gate)).map_err(plugin_error)?;
         Ok(())
     }
 
     fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
-        block_on(ui::unregister_provider(&WasmHost { ctx }));
+        block_on(api::unmount(&WasmHost { ctx }));
         Ok(())
     }
 
@@ -70,10 +70,14 @@ impl NachoPlugin for ComputeHostsPlugin {
     ) -> Result<Payload, PluginError> {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
-        let output =
-            block_on(api::dispatch(&host, &Gate, service, method, value))
-                .map_err(plugin_error)?;
+        let output = block_on(api::dispatch(&host, &Gate, service, method, value))
+            .map_err(plugin_error)?;
         Payload::json(&output)
+    }
+
+    fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
+        block_on(api::on_event(&WasmHost { ctx }, &Gate, topic));
+        Ok(())
     }
 }
 
@@ -99,4 +103,4 @@ fn plugin_error(error: HostError) -> PluginError {
     PluginError::new(error.code, error.message)
 }
 
-nacho_sdk::export_plugin!(ComputeHostsPlugin);
+nacho_sdk::export_plugin!(HostsPlugin);

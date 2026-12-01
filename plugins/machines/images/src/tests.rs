@@ -50,8 +50,6 @@ impl MockHost {
     fn add_host(&self, id: &str, reachable: bool) {
         self.state.lock().unwrap().hosts.push(ComputeHost {
             id: id.to_owned(),
-            plugin_id: "test".to_owned(),
-            service: "service.test".to_owned(),
             label: id.to_owned(),
             cpu_milli_total: 4000,
             cpu_milli_free: 4000,

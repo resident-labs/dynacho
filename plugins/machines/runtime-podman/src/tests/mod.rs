@@ -56,9 +56,10 @@ struct FakeHost {
     fail_first_run_125: Mutex<bool>,
     fail_token: Mutex<bool>,
     fail_status_count: Mutex<usize>,
-    fail_tunnel_count: Mutex<usize>,
+    fail_forward: Mutex<bool>,
     inspect_override: Mutex<Option<String>>,
-    ssh_targets: Mutex<BTreeMap<String, String>>,
+    forward_opens: Mutex<Vec<dyna_compute_hosts_contracts::ForwardOpenReq>>,
+    forward_closes: Mutex<Vec<String>>,
     reserve_host_override: Mutex<Option<String>>,
     emitted_topics: Mutex<Vec<String>>,
     session_project: Mutex<Option<ProjectInfo>>,
@@ -98,7 +99,16 @@ impl FakeHost {
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew") => self.renew(input),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "release") => self.release(input),
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => self.compute_exec(input),
-            ("service.compute_host.ssh", "get_target") => self.get_target(input),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_open") => {
+                self.forward_open(input)
+            }
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_renew") => Ok(Value::Null),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_close") => {
+                if let Some(id) = input.get("forward_id").and_then(Value::as_str) {
+                    self.forward_closes.lock().unwrap().push(id.to_owned());
+                }
+                Ok(Value::Null)
+            }
             (services::SHELL_LOCAL, "run") => self.shell_run(input),
             (services::HTTP, "request") => self.http_request(input),
             (services::HTTP, "request_stream") => self.http_stream(input),
@@ -205,13 +215,40 @@ impl FakeHost {
         Ok(Value::Null)
     }
 
-    fn get_target(&self, input: Value) -> Result<Value, HostError> {
-        let host_id = input
-            .get("host_id")
-            .and_then(Value::as_str)
-            .unwrap_or("local");
-        let target = self.ssh_targets.lock().unwrap().get(host_id).cloned();
-        Ok(json!({ "host_id": host_id, "ssh_target": target }))
+    fn forward_open(&self, input: Value) -> Result<Value, HostError> {
+        let req: dyna_compute_hosts_contracts::ForwardOpenReq = decode(input)?;
+        self.forward_opens.lock().unwrap().push(req.clone());
+        if *self.fail_forward.lock().unwrap() {
+            return Err(HostError::new(
+                "ssh_tunnel_failed",
+                "failed to open SSH tunnel",
+            ));
+        }
+        let dyna_compute_hosts_contracts::ForwardSpec::Tcp {
+            remote_port,
+            reverse_tcp,
+        } = req.spec
+        else {
+            return Err(HostError::new("invalid_request", "expected tcp forward"));
+        };
+        let (local_port, reverse_ports) = if req.host_id == "local" {
+            (remote_port, reverse_tcp)
+        } else {
+            let mut mapped = BTreeMap::new();
+            for (idx, (k, _)) in reverse_tcp.into_iter().enumerate() {
+                mapped.insert(k, 41_000_u16.saturating_add(idx as u16));
+            }
+            (39_000, mapped)
+        };
+        Ok(serde_json::to_value(dyna_compute_hosts_contracts::ForwardOpenRes {
+            forward_id: req.forward_id,
+            local_addr: Some(format!("127.0.0.1:{local_port}")),
+            local_port: Some(local_port),
+            reverse_ports,
+            active: true,
+            expires_at: None,
+        })
+        .unwrap())
     }
 
     fn compute_exec(&self, input: Value) -> Result<Value, HostError> {
@@ -359,22 +396,6 @@ impl FakeHost {
                 stdout: self.git_ls_files.lock().unwrap().clone(),
                 stderr: String::new(),
                 exit_code: 0,
-            }
-        } else if cmd.contains("ssh -fN -M") {
-            let mut fails = self.fail_tunnel_count.lock().unwrap();
-            if *fails > 0 {
-                *fails -= 1;
-                ShellRunRes {
-                    stdout: String::new(),
-                    stderr: "bind: Address already in use".to_owned(),
-                    exit_code: 255,
-                }
-            } else {
-                ShellRunRes {
-                    stdout: String::new(),
-                    stderr: String::new(),
-                    exit_code: 0,
-                }
             }
         } else {
             ShellRunRes {
@@ -688,12 +709,8 @@ fn turn_input(session_id: &str, base_url: Option<&str>) -> Value {
     })
 }
 
-fn ssh_host(host_id: &str, target: &str) -> FakeHost {
+fn ssh_host(host_id: &str, _target: &str) -> FakeHost {
     let host = FakeHost::default();
-    host.ssh_targets
-        .lock()
-        .unwrap()
-        .insert(host_id.to_owned(), target.to_owned());
     *host.reserve_host_override.lock().unwrap() = Some(host_id.to_owned());
     host
 }
@@ -794,24 +811,23 @@ fn dead_container_is_force_removed_and_recreated() {
 }
 
 #[test]
-fn ssh_host_opens_tunnel_with_reverse_proxy_and_sleep_releases() {
+fn remote_host_opens_forward_with_reverse_proxy_and_sleep_closes_and_releases() {
     let host = ssh_host("arch", "aria@arch");
     let _: TurnRes = decode(
         call(&host, "run_turn", turn_input("s-ssh", Some("http://127.0.0.1:7791/v1")))
             .expect("ssh run_turn"),
     )
     .expect("turn");
-    let tunnel_cmd = host
-        .shell_calls
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|c| c.command.contains("ssh -fN -M"))
-        .expect("tunnel")
-        .command
-        .clone();
-    assert!(tunnel_cmd.contains("-L 127.0.0.1:"));
-    assert!(tunnel_cmd.contains(":127.0.0.1:7791"));
+    let opens = host.forward_opens.lock().unwrap();
+    assert_eq!(opens.len(), 1);
+    assert_eq!(opens[0].host_id, "arch");
+    match &opens[0].spec {
+        dyna_compute_hosts_contracts::ForwardSpec::Tcp { reverse_tcp, .. } => {
+            assert_eq!(reverse_tcp.get("__proxy__"), Some(&7791));
+        }
+        other => panic!("unexpected spec: {other:?}"),
+    }
+    drop(opens);
 
     let status: ComputeStatus =
         decode(call(&host, "compute_status", json!({ "session_id": "s-ssh" })).expect("status"))
@@ -823,6 +839,7 @@ fn ssh_host_opens_tunnel_with_reverse_proxy_and_sleep_releases() {
             .expect("decode");
     assert_eq!(slept.state, ComputeState::Sleeping);
     assert!(host.released.lock().unwrap().contains(&"podman:s-ssh".to_owned()));
+    assert!(!host.forward_closes.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -852,25 +869,10 @@ fn readiness_wait_retries_until_http_200() {
 }
 
 #[test]
-fn tunnel_collision_retries_and_total_failure_cleans_up() {
-    let host = ssh_host("arch", "aria@arch");
-    *host.fail_tunnel_count.lock().unwrap() = 2;
-    let _: TurnRes = decode(
-        call(&host, "run_turn", turn_input("s-retry", None)).expect("retried"),
-    )
-    .expect("turn");
-    let attempts = host
-        .shell_calls
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|c| c.command.contains("ssh -fN -M"))
-        .count();
-    assert_eq!(attempts, 3);
-
+fn forward_open_failure_cleans_up_container_and_reservation() {
     let broken = ssh_host("arch", "aria@arch");
-    *broken.fail_tunnel_count.lock().unwrap() = 10;
-    let err = call(&broken, "run_turn", turn_input("s-fail", None)).expect_err("tunnel fail");
+    *broken.fail_forward.lock().unwrap() = true;
+    let err = call(&broken, "run_turn", turn_input("s-fail", None)).expect_err("forward fail");
     assert_eq!(err.code, "ssh_tunnel_failed");
     assert!(broken.released.lock().unwrap().contains(&"podman:s-fail".to_owned()));
     assert!(
@@ -1164,7 +1166,6 @@ fn native_manifest_matches_contract() {
             services::RUNTIMES.to_owned(),
             services::HTTP.to_owned(),
             dyna_compute_hosts_contracts::COMPUTE_HOSTS.to_owned(),
-            crate::manifest::SSH_PROVIDER_SERVICE.to_owned(),
             services::SHELL_LOCAL.to_owned(),
             services::FS_LOCAL.to_owned(),
             services::PROJECTS.to_owned(),
@@ -1294,14 +1295,20 @@ impl Host for SweepHost {
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list") => Ok(json!({
                 "hosts": [{
                     "id": "arch",
-                    "plugin_id": "dyna.compute-host-ssh",
-                    "service": "service.compute_host.ssh",
                     "label": "arch",
                     "cpu_milli_total": 8000,
                     "memory_mb_total": 16384,
                     "reachable": true
                 }]
             })),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew" | "forward_renew") => {
+                if method == "forward_renew"
+                    && let Some(id) = input["forward_id"].as_str()
+                {
+                    self.logs.lock().unwrap().push(format!("forward_renew:{id}"));
+                }
+                Ok(Value::Null)
+            }
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => {
                 let host_id = input["host_id"].as_str().unwrap_or_default().to_owned();
                 let argv: Vec<String> = serde_json::from_value(input["argv"].clone()).unwrap();
@@ -1384,6 +1391,13 @@ fn sweep_removes_unknown_labelled_boxes_keeps_known_and_logs() {
             .unwrap()
             .iter()
             .any(|line| line.contains("nacho-box-orphan") && line.contains("arch"))
+    );
+    assert!(
+        host.logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "forward_renew:podman:nacho-box-known")
     );
     assert!(host.timer_calls.lock().unwrap().contains(&"schedule".to_owned()));
 }

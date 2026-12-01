@@ -34,7 +34,7 @@ pub(crate) async fn box_ensure<H: Host>(
     validate_segment("session_id", &request.session_id)?;
     let config = api::load_config(host).await?;
     let record = api::ensure_box_ready(host, gate, &config, &request.session_id, None).await?;
-    api::renew_reservation(host, &record.reservation_id).await;
+    api::renew_reservation(host, &record).await;
     encode(&BoxEnsureRes {
         session_id: request.session_id,
         host_id: record.host_id,
@@ -52,12 +52,12 @@ pub(crate) async fn box_call_service<H: Host>(
     validate_segment("method", &request.method)?;
     let config = api::load_config(host).await?;
     let record = api::ensure_box_ready(host, gate, &config, &request.session_id, None).await?;
-    api::renew_reservation(host, &record.reservation_id).await;
+    api::renew_reservation(host, &record).await;
     let action = format!("service/{}/{}", request.service, request.method);
     let url = client::box_endpoint(record.local_port, &request.session_id, &action);
     let result =
         client::post_json::<_, _, Value>(host, &record.token, &url, &request.payload).await;
-    api::renew_reservation(host, &record.reservation_id).await;
+    api::renew_reservation(host, &record).await;
     result
 }
 

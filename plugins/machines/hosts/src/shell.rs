@@ -19,6 +19,15 @@ pub(crate) fn ssh_command(target: &str, argv: &[String]) -> String {
     )
 }
 
+pub(crate) fn fnv1a_32(bytes: &[u8]) -> u32 {
+    let mut hash: u32 = 0x811c_9dc5;
+    for &byte in bytes {
+        hash ^= u32::from(byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
 pub(crate) fn probe_argv() -> Vec<String> {
     let script = concat!(
         "if [ -r /proc/meminfo ]; then ",

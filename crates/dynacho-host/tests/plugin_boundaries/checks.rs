@@ -38,6 +38,19 @@ pub(crate) fn dyna_leaks(plugins: &[PluginInfo]) -> BTreeSet<String> {
     out
 }
 
+pub(crate) fn ssh_leaks(plugins: &[PluginInfo]) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for p in plugins {
+        if p.dir == "plugins/machines/hosts" {
+            continue;
+        }
+        for signal in &p.ssh_signals {
+            out.insert(format!("ssh_leak\t{}\t{signal}", p.dir));
+        }
+    }
+    out
+}
+
 pub(crate) fn hardcoded_peers(plugins: &[PluginInfo]) -> BTreeSet<String> {
     let known_ids: BTreeSet<&str> = plugins
         .iter()
@@ -170,6 +183,7 @@ fn dyna_leaks_catches_non_dyna_dependency_on_dyna_service() {
             called: called.iter().map(|s| (*s).to_owned()).collect(),
             lazy: lazy.iter().map(|s| (*s).to_owned()).collect(),
             peer_literals: BTreeSet::new(),
+            ssh_signals: BTreeSet::new(),
             host_and_contributor: false,
             has_ui: false,
             machinery: BTreeSet::new(),
@@ -187,6 +201,35 @@ fn dyna_leaks_catches_non_dyna_dependency_on_dyna_service() {
         BTreeSet::from([
             "dyna_leak\tplugins/providers/acp-providers\tservice.dyna_rooms".to_owned(),
             "dyna_leak\tplugins/files/sharedfs\tservice.dyna_ops".to_owned(),
+        ])
+    );
+}
+
+#[test]
+fn ssh_leaks_catches_non_hosts_ssh_usage() {
+    let make = |dir: &str, signals: &[&str]| PluginInfo {
+        dir: dir.to_owned(),
+        id: String::new(),
+        provides: BTreeSet::new(),
+        requires: BTreeSet::new(),
+        called: BTreeSet::new(),
+        lazy: BTreeSet::new(),
+        peer_literals: BTreeSet::new(),
+        ssh_signals: signals.iter().map(|s| (*s).to_owned()).collect(),
+        host_and_contributor: false,
+        has_ui: false,
+        machinery: BTreeSet::new(),
+    };
+    let plugins = vec![
+        make("plugins/machines/hosts", &["ssh_target", "ssh_spawn"]),
+        make("plugins/machines/runtime-podman", &["ssh_target"]),
+        make("plugins/files/sharedfs", &["ssh_spawn"]),
+    ];
+    assert_eq!(
+        ssh_leaks(&plugins),
+        BTreeSet::from([
+            "ssh_leak\tplugins/machines/runtime-podman\tssh_target".to_owned(),
+            "ssh_leak\tplugins/files/sharedfs\tssh_spawn".to_owned(),
         ])
     );
 }

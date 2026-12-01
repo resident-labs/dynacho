@@ -49,8 +49,6 @@ undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling d
 undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
 undeclared	plugins/files/file-store-sharedfs	service.runtimes	optional runtime resolution
-undeclared	plugins/machines/compute-hosts	service.kernel_control	optional UI refresh control
-undeclared	plugins/machines/compute-hosts	service.ui.shell	optional UI slot registration
 undeclared	plugins/providers/acp-providers	service.dyna_profiles	optional fallback when profiles absent
 undeclared	plugins/providers/acp-providers	service.dyna_rooms	optional fallback (unwrap_or_default) for non-room execution
 undeclared	plugins/providers/acp-providers	service.runtime.podman	optional boxed-session check

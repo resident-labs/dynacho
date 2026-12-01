@@ -8,13 +8,12 @@ use dyna_acp_providers::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVen
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_checkins::DynaCheckinsNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
-use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
-use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
 use dyna_file_store_sharedfs::{DynaFileStoreSharedFsNativePlugin, FileStoreSharedFsConfig};
 use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
+use dyna_hosts::HostsNativePlugin;
 use dyna_images::DynaImagesNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
 use dyna_link::DynaLinkNativePlugin;
@@ -196,14 +195,7 @@ async fn mount_stage_1_compute_hosts(
 ) -> Result<(), BootError> {
     register(
         kernel,
-        Arc::new(ComputeHostsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
-        Arc::new(ComputeHostSshNativePlugin::new()),
+        Arc::new(HostsNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

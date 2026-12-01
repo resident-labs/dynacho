@@ -3,7 +3,7 @@ name = "dyna-compute-hosts-contracts"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Request, response and service types of dyna.compute-hosts and dyna.compute-host-ssh."
+description = "Request, response and service types of dyna.compute-hosts."
 
 [dependencies]
 serde = { workspace = true }

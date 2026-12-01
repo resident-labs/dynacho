@@ -5,14 +5,14 @@ use serde_json::Value;
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, TOPIC_FORWARD_SWEEP, VERSION};
 
-pub struct ComputeHostSshNativePlugin {
+pub struct HostsNativePlugin {
     ctx: Mutex<Option<Context>>,
     gate: Gate,
 }
 
-impl ComputeHostSshNativePlugin {
+impl HostsNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
@@ -25,13 +25,11 @@ impl ComputeHostSshNativePlugin {
             .lock()
             .unwrap_or_else(|error| error.into_inner())
             .clone()
-            .ok_or_else(|| {
-                KernelError::plugin("not_mounted", "compute-host-ssh plugin is not mounted")
-            })
+            .ok_or_else(|| KernelError::plugin("not_mounted", "hosts plugin is not mounted"))
     }
 }
 
-impl Default for ComputeHostSshNativePlugin {
+impl Default for HostsNativePlugin {
     fn default() -> Self {
         Self::new()
     }
@@ -69,7 +67,7 @@ impl Host for ContextHost {
     }
 }
 
-impl PluginInstance for ComputeHostSshNativePlugin {
+impl PluginInstance for HostsNativePlugin {
     fn describe(&self) -> Manifest {
         Manifest {
             id: ID.to_owned(),
@@ -85,10 +83,11 @@ impl PluginInstance for ComputeHostSshNativePlugin {
         _config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.provide_service(dyna_compute_hosts_contracts::COMPUTE_HOSTS)?;
+            let _ = ctx.subscribe(TOPIC_FORWARD_SWEEP)?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx.clone());
             let host = ContextHost { ctx };
-            if let Err(error) = api::mount(&host).await {
+            if let Err(error) = api::mount(&host, &self.gate).await {
                 *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = None;
                 return Err(kernel_error(error));
             }
@@ -98,14 +97,13 @@ impl PluginInstance for ComputeHostSshNativePlugin {
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let ctx = self
+            let prev = self
                 .ctx
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .take();
-            if let Some(ctx) = ctx {
-                let host = ContextHost { ctx };
-                let _ = api::unmount(&host).await;
+            if let Some(ctx) = prev {
+                api::unmount(&ContextHost { ctx }).await;
             }
             Ok(())
         })
@@ -125,6 +123,15 @@ impl PluginInstance for ComputeHostSshNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
+        })
+    }
+
+    fn on_event<'a>(&'a self, topic: &'a str, _data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if let Ok(ctx) = self.context() {
+                api::on_event(&ContextHost { ctx }, &self.gate, topic).await;
+            }
+            Ok(())
         })
     }
 }
