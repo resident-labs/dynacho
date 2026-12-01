@@ -265,7 +265,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
     }
 }
 
-const BUSY_DOT: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"6\" fill=\"currentColor\"/></svg>";
+const BUSY_DOT: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"currentColor\"/></svg>";
 
 pub(crate) fn busy_marker(label: Option<&str>) -> UiNode {
     let mut children = vec![UiNode::Icon {

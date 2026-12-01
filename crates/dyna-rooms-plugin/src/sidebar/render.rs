@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
-    OverflowMode, TextSize, UiNode, UiTone, WindowRegion,
+    Align, Axis, BorderSide, DropdownItem, Justify, MenuDivider, NodeStyle, OverflowMode, TextSize,
+    UiNode, UiTone, WindowRegion,
 };
 use serde_json::json;
 
-use super::nodes::{self, Action};
+use super::nodes;
 use crate::manifest::{ID, SERVICE};
 use crate::models::SessionRecord;
 use crate::ops::{RoomSummary, SessionSummary};
@@ -163,8 +163,7 @@ fn empty_threads() -> Vec<UiNode> {
 fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
-    let group_id = format!("dyna.rooms.session-row.{}", session.id);
-    let mut children = vec![thread_card_top(meta, summary, &group_id, selected)];
+    let mut children = vec![thread_card_top(meta, session, selected)];
     children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
@@ -175,7 +174,6 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
             gap: Some(5),
             radius: Some(9),
             flex_grow: Some(1),
-            hover_group: Some(group_id),
             ..NodeStyle::default()
         },
         active: selected,
@@ -209,18 +207,8 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(
-    meta: &ThreadMeta<'_>,
-    summary: &SessionSummary,
-    group_id: &str,
-    selected: bool,
-) -> UiNode {
-    let session = &summary.session;
+fn thread_card_top(meta: &ThreadMeta<'_>, session: &SessionRecord, selected: bool) -> UiNode {
     let running = meta.running_ids.contains(&session.id);
-    let budget: usize = if running { 15 } else { 26 };
-    let max_chars = budget
-        .saturating_sub(summary.depth.saturating_mul(2))
-        .max(8);
     let title = nodes::boxed(
         NodeStyle {
             height: Some(18),
@@ -229,7 +217,7 @@ fn thread_card_top(
             ..NodeStyle::default()
         },
         vec![nodes::label(
-            truncate_label(&session.name, max_chars),
+            session.name.clone(),
             TextSize::Sm,
             UiTone::Default,
             selected,
@@ -240,7 +228,6 @@ fn thread_card_top(
         right_items.push(crate::ui::busy_marker(None));
         right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
     }
-    right_items.push(copy_trigger(session, group_id));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -251,27 +238,6 @@ fn thread_card_top(
             ..NodeStyle::default()
         },
         vec![title, nodes::row(5, right_items)],
-    )
-}
-
-fn copy_trigger(session: &SessionRecord, group_id: &str) -> UiNode {
-    let button = Action::new(
-        &format!("thread-copy-{}", session.id),
-        "client.clipboard",
-        "copy",
-    )
-    .icon("copy")
-    .tooltip("Copy session id")
-    .variant(ButtonVariant::CompactIcon)
-    .payload(json!({ "text": &session.id }))
-    .build();
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            reveal_on_hover_group: Some(group_id.to_owned()),
-            ..NodeStyle::default()
-        },
-        vec![button],
     )
 }
 
@@ -303,13 +269,4 @@ fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<
             ),
         ],
     ))
-}
-
-fn truncate_label(text: &str, max_chars: usize) -> String {
-    let count = text.chars().count();
-    if count <= max_chars {
-        return text.to_owned();
-    }
-    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{prefix}…")
 }
