@@ -57,11 +57,7 @@ impl DynaModelPoolPlugin {
     }
 
     fn context(&self) -> Option<Context> {
-        self.usage
-            .ctx
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.usage.ctx.get()
     }
 
     pub(crate) async fn render_accounts(&self) -> Result<Payload, KernelError> {
