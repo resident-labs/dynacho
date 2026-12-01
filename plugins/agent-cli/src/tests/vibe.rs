@@ -115,6 +115,7 @@ fn write_fake_vibe_login_script(dir: &Path) -> PathBuf {
          read line2\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v1\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=1\"}}}}'\n\
          read line3\n\
+         printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"status\":\"completed\"}}'\n",
     )
     .unwrap();
@@ -169,7 +170,7 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     assert_eq!(after.accounts[0].state, AccountState::Active);
     assert_eq!(after.accounts[0].label, "Pro");
     assert_eq!(after.accounts[0].identity, "");
-    assert!(after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
 }
 
 #[test]
