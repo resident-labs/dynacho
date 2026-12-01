@@ -15,7 +15,7 @@ use tokio::sync::OnceCell;
 
 use crate::api::{self, CallMeta, UiState};
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{CONTEXT_SERVICE, ID, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{CONTEXT_SERVICE, ID, PROFILES_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::rooms;
 
 mod commands;
@@ -32,13 +32,13 @@ mod session_chat;
 mod session_page;
 mod session_panel;
 mod session_post;
+mod session_profile;
 mod session_stop;
 mod sessions_sidebar;
 mod ui;
 mod ui_slots;
 mod ui_view;
 
-const PROFILES_SERVICE: &str = "service.dyna_profiles";
 const ROOMS_SESS_NS: &str = "dyna_rooms_sess";
 const ROOMS_INDEX_NS: &str = "dyna_rooms_index";
 

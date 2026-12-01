@@ -1,14 +1,29 @@
-use nacho_contracts::ui::{ButtonVariant, SuggestGroup, UiNode};
+use dyna_room::api::SessionRecord;
+use nacho_contracts::ui::{
+    AnimationEasing, AnimationKind, AnimationSpec, ButtonVariant, DropdownItem,
+    DropdownTriggerStyle, MenuDivider, MenuPlacement, SuggestGroup, UiNode, UiTone,
+};
+use serde::Deserialize;
+use serde_json::json;
 
 use super::nodes::Action;
 use crate::manifest::{ID, SERVICE};
+use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 
 pub(crate) struct ComposerData {
     pub(crate) field_id: String,
     pub(crate) name: String,
     pub(crate) action_id: &'static str,
     pub(crate) running: bool,
+    pub(crate) bottom_left: Vec<UiNode>,
     pub(crate) suggest: Vec<SuggestGroup>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct ProfileOption {
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) model: String,
 }
 
 pub(super) fn composer_surface(data: ComposerData) -> UiNode {
@@ -26,9 +41,92 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
         action_id: data.action_id.to_owned(),
         supports_attachments: false,
         attachment_hint: None,
-        bottom_left: Vec::new(),
+        bottom_left: data.bottom_left,
         bottom_right,
         suggest: data.suggest,
+    }
+}
+
+pub(super) fn profile_picker(session: &SessionRecord, profiles: &[ProfileOption]) -> UiNode {
+    let label = if session.profile.is_empty() {
+        "Choose a profile".to_owned()
+    } else {
+        session.profile.clone()
+    };
+    let mut items: Vec<DropdownItem> = profiles
+        .iter()
+        .map(|profile| profile_item(session, profile))
+        .collect();
+    items.push(configure_profiles_item(&session.id, !profiles.is_empty()));
+    UiNode::Dropdown {
+        id: format!("dyna.rooms.session-profile.{}", session.id),
+        label,
+        subtitle: None,
+        icon: Some("sparkles".to_owned()),
+        avatar: None,
+        status_tone: None,
+        variant: ButtonVariant::Ghost,
+        trigger_style: DropdownTriggerStyle::Default,
+        placement: MenuPlacement::Top,
+        menu_animation: Some(AnimationSpec {
+            kind: AnimationKind::SlideDown,
+            duration_ms: 130,
+            easing: AnimationEasing::EaseOut,
+            repeat: false,
+            live: false,
+        }),
+        items,
+        side_panel: None,
+    }
+}
+
+fn profile_item(session: &SessionRecord, profile: &ProfileOption) -> DropdownItem {
+    DropdownItem {
+        id: format!("dyna.rooms.session-profile.{}.{}", session.id, profile.name),
+        label: profile.name.clone(),
+        subtitle: (!profile.model.is_empty()).then(|| profile.model.clone()),
+        icon: None,
+        badge: None,
+        group: None,
+        group_icon: None,
+        divider: MenuDivider::None,
+        active: profile.name == session.profile,
+        disabled: false,
+        tone: UiTone::Default,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "rooms.set_profile".to_owned(),
+        payload: json!({
+            "room_id": session.room_id,
+            "session_id": session.id,
+            "profile": profile.name,
+        }),
+        pin: None,
+    }
+}
+
+fn configure_profiles_item(session_id: &str, divider: bool) -> DropdownItem {
+    DropdownItem {
+        id: format!("dyna.rooms.session-profile.{session_id}.configure"),
+        label: "Configure profiles...".to_owned(),
+        subtitle: None,
+        icon: Some("sliders-horizontal".to_owned()),
+        badge: None,
+        group: None,
+        group_icon: None,
+        divider: if divider {
+            MenuDivider::Before
+        } else {
+            MenuDivider::None
+        },
+        active: false,
+        disabled: false,
+        tone: UiTone::Default,
+        service: UI_SERVICE.to_owned(),
+        plugin_id: UI_PLUGIN_ID.to_owned(),
+        action_id: "ui.set_settings_tab".to_owned(),
+        payload: json!({ "tab": "profiles" }),
+        pin: None,
     }
 }
 

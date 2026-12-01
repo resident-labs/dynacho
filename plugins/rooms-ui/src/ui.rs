@@ -236,6 +236,7 @@ async fn room_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> Result<Val
 async fn session_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> Result<Value, HostError> {
     match req.action_id.as_str() {
         "rooms.post_dm" => ui_session::post_dm(host, req.payload).await,
+        "rooms.set_profile" => ui_session::set_profile(host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,
         "rooms.toggle_panel" => panel::toggle::toggle(host).await,
         "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
