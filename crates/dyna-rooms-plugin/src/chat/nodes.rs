@@ -104,11 +104,6 @@ impl Action {
         self
     }
 
-    pub(crate) fn label(mut self, text: &str) -> Self {
-        self.label = Some(text.to_owned());
-        self
-    }
-
     pub(crate) fn tooltip(mut self, text: &str) -> Self {
         self.tooltip = Some(text.to_owned());
         self
