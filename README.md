@@ -41,9 +41,9 @@ Plugins build their UI nodes with `dyna-ui-nodes`, a library of pure `UiNode` bu
 
 These go to Nacho upstream, not here.
 
-Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), a cancel no longer lost to a status update (#11), prompt caching for Anthropic requests (#12), Stop reaching a thread's remote runtime (#19), a turn that ends early no longer breaking the session's next turn (#20), compacting a long conversation on request (#26) and automatically near the context window (#27), plugins registering slash commands (#25, #28), the compaction race fix and `/compact` command (#29, #30), and selecting a session as a shell action (#32, #33).
+Merged: `/turn/stream` scoped to its own session (#1), storage cache race fixes (#9), a cancel no longer lost to a status update (#11), prompt caching for Anthropic requests (#12), Stop reaching a thread's remote runtime (#19), a turn that ends early no longer breaking the session's next turn (#20), compacting a long conversation on request (#26) and automatically near the context window (#27), plugins registering slash commands (#25, #28), the compaction race fix and `/compact` command (#29, #30), selecting a session as a shell action (#32, #33), and a Back action in the UI shell that returns to the view the user came from, so a UI plugin's pages do not end on the conversation screen (#34, #35).
 
-Open: a Back action in the UI shell that returns to the view the user came from, so a UI plugin's pages do not end on the conversation screen (#34, #35).
+Open: a turn stopped while the model is replying ends as stopped (#36); a failing system prompt interceptor fails the turn instead of running on the bare prompt (#37, #39); a plugin can replace a built-in tool (#38, #40).
 
 Landed by Ola in his own shape from our PRs and proposals: the pre-model hook and steering a running turn (#5), sending a message while a turn runs (#18), plugin-contributed system prompt sections (#15, #8), cache token usage (#22, #6) and stripping earlier images for a model without vision (#23).
 
