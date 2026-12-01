@@ -2,20 +2,22 @@ use std::sync::Arc;
 
 use nacho_kernel::Payload;
 use serde_json::json;
+use tokio::sync::Notify;
+use tokio::task::JoinHandle;
 
 use crate::TOPIC_SESSION_CLOSED;
 use crate::oauth::{OAuthManager, SignInStatus, StartSignInReq, SubmitCallbackReq};
 use crate::oauth_tests::MockOAuthAdapter;
-use crate::refresh::{RefreshConfig, RefreshManager, RefreshMode};
+use crate::refresh::{RefreshConfig, RefreshError, RefreshManager, RefreshMode};
 use crate::store::{
-    AccountState, ImportAccount, ImportBatch, ImportPreference, NAMESPACE, PoolStore,
-    QuarantineRequest, ReconnectRequest, SecretString, StoreError, Vendor,
+    AccountRecord, AccountState, ImportAccount, ImportBatch, ImportPreference, NAMESPACE,
+    PoolStore, QuarantineRequest, ReconnectRequest, SecretString, StoreError, Vendor,
 };
 use crate::test_support::{TestHost, new_account, stage_and_activate};
 use crate::tests::{MockAdapter, grant};
 
 #[tokio::test]
-async fn sign_in_activation_grant_meta_and_quarantine_each_write_their_own_key() {
+async fn staging_an_account_writes_its_account_grant_meta_and_state_keys() {
     let host = TestHost::new().await;
     let store = host.store().await;
     store
@@ -51,37 +53,33 @@ async fn sign_in_activation_grant_meta_and_quarantine_each_write_their_own_key()
             ),
         ]
     );
+}
 
-    store.activate_account("acc-1", 1_001).await.unwrap();
+#[tokio::test]
+async fn activation_grant_meta_and_quarantine_each_rewrite_their_own_key() {
+    let host = TestHost::new().await;
+    let store = host.store().await;
+    stage_and_activate(&store, "acc-1", Vendor::Claude, "aria@example.com", 1_500).await;
     assert_eq!(
-        host.storage.entries_in(NAMESPACE)[3],
-        (
-            "state:acc-1".to_owned(),
-            json!({ "state": "active", "reason": null, "updated_at": 1_001 })
-        )
+        host.value("state:acc-1"),
+        json!({ "state": "active", "reason": null, "updated_at": 1_001 })
     );
-
     store
         .save_grant("acc-1", grant("access-acc-1-v2", "refresh-acc-1-v2", 5_000))
         .await
         .unwrap();
     assert_eq!(
-        host.storage.entries_in(NAMESPACE)[1],
-        (
-            "grant:acc-1".to_owned(),
-            json!({ "access_token": "access-acc-1-v2", "refresh_token": "refresh-acc-1-v2", "expires_at": 5_000 })
-        )
+        host.value("grant:acc-1"),
+        json!({ "access_token": "access-acc-1-v2", "refresh_token": "refresh-acc-1-v2", "expires_at": 5_000 })
     );
-
     store
         .update_vendor_meta("acc-1", json!({ "plan": "max" }).to_string())
         .await
         .unwrap();
     assert_eq!(
-        host.storage.entries_in(NAMESPACE)[2].1,
+        host.value("meta:acc-1"),
         json!({ "plan": "max" }).to_string()
     );
-
     store
         .quarantine_account(QuarantineRequest {
             id: "acc-1".to_owned(),
@@ -94,11 +92,8 @@ async fn sign_in_activation_grant_meta_and_quarantine_each_write_their_own_key()
         .unwrap()
         .unwrap();
     assert_eq!(
-        host.storage.entries_in(NAMESPACE)[3],
-        (
-            "state:acc-1".to_owned(),
-            json!({ "state": "quarantined", "reason": "invalid_grant", "updated_at": 1_200 })
-        )
+        host.value("state:acc-1"),
+        json!({ "state": "quarantined", "reason": "invalid_grant", "updated_at": 1_200 })
     );
     assert_eq!(
         store.get_account("acc-1").unwrap().unwrap().state,
@@ -106,9 +101,7 @@ async fn sign_in_activation_grant_meta_and_quarantine_each_write_their_own_key()
     );
 }
 
-#[tokio::test]
-async fn preference_and_affinity_are_keys_and_a_new_store_loads_everything_back() {
-    let host = TestHost::new().await;
+async fn two_accounts_with_preference_and_affinity(host: &TestHost) -> Arc<PoolStore> {
     let store = host.store().await;
     stage_and_activate(&store, "acc-a", Vendor::Claude, "a@example.com", 9_000).await;
     stage_and_activate(&store, "acc-b", Vendor::Codex, "b@example.com", 9_000).await;
@@ -121,47 +114,48 @@ async fn preference_and_affinity_are_keys_and_a_new_store_loads_everything_back(
         .set_session_affinity("sess-1", Vendor::Codex, "acc-b", 2_000)
         .await
         .unwrap();
+    store
+}
+
+#[tokio::test]
+async fn preference_and_affinity_are_their_own_keys() {
+    let host = TestHost::new().await;
+    two_accounts_with_preference_and_affinity(&host).await;
     assert_eq!(
-        host.storage.entries_in(NAMESPACE),
+        host.keys(),
         vec![
-            (
-                "account:acc-a".to_owned(),
-                json!({ "id": "acc-a", "vendor": "claude", "label": "acc-a-label", "identity": "a@example.com", "created_at": 1_000 })
-            ),
-            (
-                "account:acc-b".to_owned(),
-                json!({ "id": "acc-b", "vendor": "codex", "label": "acc-b-label", "identity": "b@example.com", "created_at": 1_000 })
-            ),
-            (
-                "affinity:sess-1:claude".to_owned(),
-                json!({ "account_id": "acc-a", "pinned_at": 2_000 })
-            ),
-            (
-                "affinity:sess-1:codex".to_owned(),
-                json!({ "account_id": "acc-b", "pinned_at": 2_000 })
-            ),
-            (
-                "grant:acc-a".to_owned(),
-                json!({ "access_token": "access-acc-a-v1", "refresh_token": "refresh-acc-a-v1", "expires_at": 9_000 })
-            ),
-            (
-                "grant:acc-b".to_owned(),
-                json!({ "access_token": "access-acc-b-v1", "refresh_token": "refresh-acc-b-v1", "expires_at": 9_000 })
-            ),
-            ("meta:acc-a".to_owned(), json!("{}")),
-            ("meta:acc-b".to_owned(), json!("{}")),
-            ("preferred:claude".to_owned(), json!("acc-a")),
-            (
-                "state:acc-a".to_owned(),
-                json!({ "state": "active", "reason": null, "updated_at": 1_001 })
-            ),
-            (
-                "state:acc-b".to_owned(),
-                json!({ "state": "active", "reason": null, "updated_at": 1_001 })
-            ),
+            "account:acc-a",
+            "account:acc-b",
+            "affinity:sess-1:claude",
+            "affinity:sess-1:codex",
+            "grant:acc-a",
+            "grant:acc-b",
+            "meta:acc-a",
+            "meta:acc-b",
+            "preferred:claude",
+            "state:acc-a",
+            "state:acc-b",
         ]
     );
+    assert_eq!(host.value("preferred:claude"), json!("acc-a"));
+    assert_eq!(
+        host.value("affinity:sess-1:claude"),
+        json!({ "account_id": "acc-a", "pinned_at": 2_000 })
+    );
+    assert_eq!(
+        host.value("affinity:sess-1:codex"),
+        json!({ "account_id": "acc-b", "pinned_at": 2_000 })
+    );
+    assert_eq!(
+        host.value("account:acc-b"),
+        json!({ "id": "acc-b", "vendor": "codex", "label": "acc-b-label", "identity": "b@example.com", "created_at": 1_000 })
+    );
+}
 
+#[tokio::test]
+async fn a_new_store_loads_accounts_preferences_and_affinity_back() {
+    let host = TestHost::new().await;
+    let store = two_accounts_with_preference_and_affinity(&host).await;
     let reloaded = Arc::new(PoolStore::new(host.capture_context()));
     reloaded.load().await.unwrap();
     let accounts = reloaded.list_accounts(None).unwrap();
@@ -183,72 +177,75 @@ async fn preference_and_affinity_are_keys_and_a_new_store_loads_everything_back(
     assert!(host.log.deletes().is_empty());
 }
 
-#[tokio::test]
-async fn load_sweeps_leftovers_but_keeps_what_it_cannot_read_and_the_import_marker() {
-    let host = TestHost::new().await;
-    host.storage
-        .seed(NAMESPACE, "account:acc-ok", json!({ "id": "acc-ok", "vendor": "claude", "label": "Ok", "identity": "ok@example.com", "created_at": 1 }));
-    host.storage.seed(
-        NAMESPACE,
-        "grant:acc-ok",
-        json!({ "access_token": "a", "refresh_token": "r", "expires_at": 9 }),
-    );
-    host.storage.seed(
-        NAMESPACE,
-        "state:acc-ok",
-        json!({ "state": "active", "reason": null, "updated_at": 2 }),
-    );
-    host.storage
-        .seed(NAMESPACE, "account:acc-bad", json!({ "id": "acc-bad", "vendor": "claude", "label": "Bad", "identity": "bad@example.com", "created_at": 1 }));
-    host.storage.seed(
-        NAMESPACE,
-        "grant:acc-bad",
-        json!({ "access_token": "b", "refresh_token": "b", "expires_at": 9 }),
-    );
-    host.storage.seed(
-        NAMESPACE,
-        "state:acc-bad",
-        json!({ "state": "teleported", "reason": null, "updated_at": 2 }),
-    );
-    host.storage
-        .seed(NAMESPACE, "preferred:claude", json!("acc-bad"));
-    host.storage.seed(
-        NAMESPACE,
-        "grant:ghost",
-        json!({ "access_token": "g", "refresh_token": "g", "expires_at": 9 }),
-    );
-    host.storage.seed(
-        NAMESPACE,
-        "state:ghost",
-        json!({ "state": "active", "reason": null, "updated_at": 2 }),
-    );
-    host.storage
-        .seed(NAMESPACE, "account:acc-torn", json!({ "id": "acc-torn", "vendor": "codex", "label": "Torn", "identity": "", "created_at": 1 }));
-    host.storage.seed(NAMESPACE, "meta:acc-torn", json!("{}"));
-    host.storage
-        .seed(NAMESPACE, "preferred:codex", json!("acc-missing"));
-    host.storage.seed(
-        NAMESPACE,
-        "affinity:sess-9:claude",
-        json!({ "account_id": "acc-missing", "pinned_at": 3 }),
-    );
-    host.storage
-        .seed(NAMESPACE, "meta:imported", json!({ "imported_at": 7 }));
-    host.storage.seed(NAMESPACE, "stray", json!(1));
+fn seed_leftovers(host: &TestHost) {
+    for (key, value) in [
+        (
+            "account:acc-ok",
+            json!({ "id": "acc-ok", "vendor": "claude", "label": "Ok", "identity": "ok@example.com", "created_at": 1 }),
+        ),
+        (
+            "grant:acc-ok",
+            json!({ "access_token": "a", "refresh_token": "r", "expires_at": 9 }),
+        ),
+        (
+            "state:acc-ok",
+            json!({ "state": "active", "reason": null, "updated_at": 2 }),
+        ),
+        (
+            "account:acc-bad",
+            json!({ "id": "acc-bad", "vendor": "claude", "label": "Bad", "identity": "bad@example.com", "created_at": 1 }),
+        ),
+        (
+            "grant:acc-bad",
+            json!({ "access_token": "b", "refresh_token": "b", "expires_at": 9 }),
+        ),
+        (
+            "state:acc-bad",
+            json!({ "state": "teleported", "reason": null, "updated_at": 2 }),
+        ),
+        ("preferred:claude", json!("acc-bad")),
+        (
+            "grant:ghost",
+            json!({ "access_token": "g", "refresh_token": "g", "expires_at": 9 }),
+        ),
+        (
+            "state:ghost",
+            json!({ "state": "active", "reason": null, "updated_at": 2 }),
+        ),
+        (
+            "account:acc-torn",
+            json!({ "id": "acc-torn", "vendor": "codex", "label": "Torn", "identity": "", "created_at": 1 }),
+        ),
+        ("meta:acc-torn", json!("{}")),
+        ("preferred:codex", json!("acc-missing")),
+        (
+            "affinity:sess-9:claude",
+            json!({ "account_id": "acc-missing", "pinned_at": 3 }),
+        ),
+        ("meta:imported", json!({ "imported_at": 7 })),
+        ("stray", json!(1)),
+    ] {
+        host.seed(key, value);
+    }
+}
 
+#[tokio::test]
+async fn load_sweeps_leftovers_but_keeps_what_it_cannot_read() {
+    let host = TestHost::new().await;
+    seed_leftovers(&host);
     let store = Arc::new(PoolStore::new(host.capture_context()));
     assert_eq!(store.load().await.unwrap(), vec!["acc-bad".to_owned()]);
     assert_eq!(store.list_accounts(None).unwrap().len(), 1);
     assert_eq!(store.get_preference(Vendor::Codex).unwrap(), None);
     assert_eq!(store.get_preference(Vendor::Claude).unwrap(), None);
-    let keys: Vec<String> = host
-        .storage
-        .entries_in(NAMESPACE)
-        .into_iter()
-        .map(|(key, _)| key)
-        .collect();
     assert_eq!(
-        keys,
+        store
+            .get_session_affinity("sess-9", Vendor::Claude)
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        host.keys(),
         vec![
             "account:acc-bad",
             "account:acc-ok",
@@ -261,15 +258,7 @@ async fn load_sweeps_leftovers_but_keeps_what_it_cannot_read_and_the_import_mark
         ]
     );
     assert_eq!(
-        store
-            .get_session_affinity("sess-9", Vendor::Claude)
-            .unwrap(),
-        None
-    );
-    let mut deleted: Vec<String> = host.log.deletes().into_iter().map(|(_, key)| key).collect();
-    deleted.sort();
-    assert_eq!(
-        deleted,
+        host.deleted_keys(),
         vec![
             "account:acc-torn",
             "affinity:sess-9:claude",
@@ -280,22 +269,23 @@ async fn load_sweeps_leftovers_but_keeps_what_it_cannot_read_and_the_import_mark
             "stray",
         ]
     );
-    assert!(
-        host.storage
-            .entries_in(NAMESPACE)
-            .iter()
-            .any(|(key, _)| key == "meta:imported")
-    );
-
-    let batch = ImportBatch::default();
-    assert_eq!(store.import(batch).await, Err(StoreError::AlreadyImported));
 }
 
 #[tokio::test]
-async fn import_writes_the_legacy_accounts_once_and_refuses_a_second_time() {
+async fn load_keeps_the_import_marker_so_a_second_import_is_refused() {
     let host = TestHost::new().await;
-    let store = host.store().await;
-    let batch = ImportBatch {
+    host.seed("meta:imported", json!({ "imported_at": 7 }));
+    let store = Arc::new(PoolStore::new(host.capture_context()));
+    assert_eq!(store.load().await.unwrap(), Vec::<String>::new());
+    assert_eq!(host.keys(), vec!["meta:imported"]);
+    assert_eq!(
+        store.import(ImportBatch::default()).await,
+        Err(StoreError::AlreadyImported)
+    );
+}
+
+fn legacy_batch() -> ImportBatch {
+    ImportBatch {
         accounts: vec![
             ImportAccount {
                 id: "legacy-1".to_owned(),
@@ -330,7 +320,14 @@ async fn import_writes_the_legacy_accounts_once_and_refuses_a_second_time() {
                 account_id: "legacy-1".to_owned(),
             },
         ],
-    };
+    }
+}
+
+#[tokio::test]
+async fn import_writes_the_legacy_accounts_once_and_refuses_a_second_time() {
+    let host = TestHost::new().await;
+    let store = host.store().await;
+    let batch = legacy_batch();
     store.import(batch.clone()).await.unwrap();
     let accounts = store.list_accounts(None).unwrap();
     assert_eq!(accounts.len(), 2);
@@ -343,16 +340,9 @@ async fn import_writes_the_legacy_accounts_once_and_refuses_a_second_time() {
     );
     assert_eq!(store.get_preference(Vendor::Codex).unwrap(), None);
     assert_eq!(
-        host.storage
-            .entries_in(NAMESPACE)
-            .iter()
-            .find(|(key, _)| key == "meta:imported"),
-        Some(&(
-            "meta:imported".to_owned(),
-            json!({ "imported_at": 1_700_000_000 })
-        ))
+        host.value("meta:imported"),
+        json!({ "imported_at": 1_700_000_000 })
     );
-
     assert_eq!(store.import(batch).await, Err(StoreError::AlreadyImported));
     assert_eq!(host.log.puts_in(NAMESPACE).len(), 10);
 
@@ -472,35 +462,59 @@ async fn closing_a_session_deletes_its_affinity_keys() {
     );
 }
 
-#[tokio::test]
-async fn reconnect_waits_for_a_refresh_in_flight_and_its_grant_is_the_one_kept() {
-    let host = TestHost::new().await;
-    let store = host.store().await;
-    stage_and_activate(&store, "acc-1", Vendor::Claude, "aria@example.com", 1_500).await;
+async fn start_gated_refresh(
+    store: &Arc<PoolStore>,
+) -> (
+    Arc<MockAdapter>,
+    JoinHandle<Result<AccountRecord, RefreshError>>,
+) {
     let adapter = Arc::new(MockAdapter::gated(
         Vendor::Claude,
         "refreshed-access",
         "refreshed-refresh",
-        Arc::new(tokio::sync::Notify::new()),
-        Arc::new(tokio::sync::Notify::new()),
+        Arc::new(Notify::new()),
+        Arc::new(Notify::new()),
     ));
     let manager = Arc::new(RefreshManager::new(
-        Arc::clone(&store),
+        Arc::clone(store),
         RefreshConfig::default(),
     ));
-    let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
-    let (m1, a1, s1) = (
-        Arc::clone(&manager),
-        Arc::clone(&adapter),
-        Arc::clone(&store),
-    );
+    let (m1, a1) = (Arc::clone(&manager), Arc::clone(&adapter));
     let refresh = tokio::spawn(async move {
         m1.refresh_account("acc-1", a1.as_ref(), RefreshMode::Force, 1_400)
             .await
     });
     adapter.entered().notified().await;
+    (adapter, refresh)
+}
+
+async fn reconnect_sign_in(oauth: &Arc<OAuthManager>, vendor: &MockOAuthAdapter) -> String {
+    oauth
+        .start_sign_in(
+            StartSignInReq {
+                vendor: Vendor::Claude,
+                label: String::new(),
+                reconnect_account_id: Some("acc-1".to_owned()),
+                redirect_uri: None,
+                loopback_callback_id: None,
+            },
+            vendor,
+            1_450,
+        )
+        .await
+        .unwrap()
+        .attempt_id
+}
+
+#[tokio::test]
+async fn reconnect_waits_for_a_refresh_in_flight_and_its_grant_is_the_one_kept() {
+    let host = TestHost::new().await;
+    let store = host.store().await;
+    stage_and_activate(&store, "acc-1", Vendor::Claude, "aria@example.com", 1_500).await;
+    let (adapter, refresh) = start_gated_refresh(&store).await;
     assert_eq!(
-        s1.get_account("acc-1")
+        store
+            .get_account("acc-1")
             .unwrap()
             .unwrap()
             .grant
@@ -510,25 +524,13 @@ async fn reconnect_waits_for_a_refresh_in_flight_and_its_grant_is_the_one_kept()
     );
 
     let vendor = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
-    let started = oauth
-        .start_sign_in(
-            StartSignInReq {
-                vendor: Vendor::Claude,
-                label: String::new(),
-                reconnect_account_id: Some("acc-1".to_owned()),
-                redirect_uri: None,
-                loopback_callback_id: None,
-            },
-            &vendor,
-            1_450,
-        )
-        .await
-        .unwrap();
+    let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
+    let attempt_id = reconnect_sign_in(&oauth, &vendor).await;
     let (o2, v2) = (Arc::clone(&oauth), vendor);
     let reconnect = tokio::spawn(async move {
         o2.submit_callback(
             SubmitCallbackReq {
-                attempt_id: started.attempt_id,
+                attempt_id,
                 input: "code".to_owned(),
             },
             &v2,
@@ -550,12 +552,8 @@ async fn reconnect_waits_for_a_refresh_in_flight_and_its_grant_is_the_one_kept()
         "sk-ant-oat01-top-secret-access"
     );
     assert_eq!(
-        host.storage
-            .entries_in(NAMESPACE)
-            .iter()
-            .find(|(key, _)| key == "grant:acc-1")
-            .map(|(_, value)| value["access_token"].clone()),
-        Some(json!("sk-ant-oat01-top-secret-access"))
+        host.value("grant:acc-1")["access_token"],
+        json!("sk-ant-oat01-top-secret-access")
     );
 }
 

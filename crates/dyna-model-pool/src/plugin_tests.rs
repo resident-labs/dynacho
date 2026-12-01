@@ -257,19 +257,30 @@ async fn soonest_reset_routing_prefers_earlier_deadline() {
     assert_eq!(picked.reason, SelectionReason::SoonestReset);
 }
 
-#[tokio::test]
-async fn soft_pin_durable_affinity_model_cooldown_and_request_local_refusal() {
-    let host = TestHost::new().await;
+async fn router_with_two_accounts(host: &TestHost) -> QuotaRouter {
     let store = host.store().await;
     stage_and_activate(&store, "acc-a", Vendor::Claude, "a@example.com", 9_000).await;
     stage_and_activate(&store, "acc-b", Vendor::Claude, "b@example.com", 9_000).await;
-    let router = QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default());
-    let opus = RouteRequest {
-        vendor: Vendor::Claude,
-        model: "claude-opus-4".to_owned(),
-        session_id: Some("sess-1".to_owned()),
-    };
+    QuotaRouter::new(Arc::clone(&store), AdmissionConfig::default())
+}
 
+fn route(model: &str) -> RouteRequest {
+    RouteRequest {
+        vendor: Vendor::Claude,
+        model: model.to_owned(),
+        session_id: Some("sess-1".to_owned()),
+    }
+}
+
+fn chosen(router: &QuotaRouter, req: &RouteRequest, tried: &HashSet<String>) -> String {
+    router.select_account(req, tried, 2_100).unwrap().account.id
+}
+
+#[tokio::test]
+async fn durable_affinity_then_a_soft_pin_and_a_model_cooldown_skip_the_pinned_account() {
+    let host = TestHost::new().await;
+    let router = router_with_two_accounts(&host).await;
+    let opus = route("claude-opus-4");
     router
         .bind_session_affinity("sess-1", Vendor::Claude, "acc-b", 2_100)
         .await
@@ -292,47 +303,23 @@ async fn soft_pin_durable_affinity_model_cooldown_and_request_local_refusal() {
     router
         .record_cooldown_until_ms("acc-a", Some("claude-opus-4"), 3_000_000, "model_429")
         .unwrap();
+    assert_eq!(chosen(&router, &opus, &HashSet::new()), "acc-b");
     assert_eq!(
-        router
-            .select_account(&opus, &HashSet::new(), 2_100)
-            .unwrap()
-            .account
-            .id,
-        "acc-b"
-    );
-    let sonnet = RouteRequest {
-        vendor: Vendor::Claude,
-        model: "claude-sonnet-4".to_owned(),
-        session_id: Some("sess-1".to_owned()),
-    };
-    assert_eq!(
-        router
-            .select_account(&sonnet, &HashSet::new(), 2_100)
-            .unwrap()
-            .account
-            .id,
+        chosen(&router, &route("claude-sonnet-4"), &HashSet::new()),
         "acc-a"
     );
+}
 
+#[tokio::test]
+async fn a_request_local_refusal_skips_the_account_for_that_request_only() {
+    let host = TestHost::new().await;
+    let router = router_with_two_accounts(&host).await;
+    let sonnet = route("claude-sonnet-4");
     router.record_quota_refusal("acc-a", 2_100).unwrap();
     let mut tried = HashSet::new();
     tried.insert("acc-a".to_owned());
-    assert_eq!(
-        router
-            .select_account(&sonnet, &tried, 2_100)
-            .unwrap()
-            .account
-            .id,
-        "acc-b"
-    );
-    assert_eq!(
-        router
-            .select_account(&sonnet, &HashSet::new(), 2_100)
-            .unwrap()
-            .account
-            .id,
-        "acc-a"
-    );
+    assert_eq!(chosen(&router, &sonnet, &tried), "acc-b");
+    assert_eq!(chosen(&router, &sonnet, &HashSet::new()), "acc-a");
 }
 
 #[tokio::test]
@@ -392,18 +379,26 @@ async fn plugin_with(
     adapters: Vec<Arc<dyn VendorAdapter>>,
 ) -> Arc<DynaModelPoolPlugin> {
     let store = host.store().await;
+    plugin_on(host, &store, adapters).await
+}
+
+async fn plugin_on(
+    host: &TestHost,
+    store: &Arc<PoolStore>,
+    adapters: Vec<Arc<dyn VendorAdapter>>,
+) -> Arc<DynaModelPoolPlugin> {
     let mut registry = VendorRegistry::new();
     for adapter in adapters {
         registry.register(adapter);
     }
     let plugin = Arc::new(DynaModelPoolPlugin::with_parts(
-        Arc::clone(&store),
+        Arc::clone(store),
         Arc::new(RefreshManager::new(
-            Arc::clone(&store),
+            Arc::clone(store),
             RefreshConfig::default(),
         )),
         Arc::new(QuotaRouter::new(
-            Arc::clone(&store),
+            Arc::clone(store),
             AdmissionConfig::default(),
         )),
         registry,
@@ -528,21 +523,12 @@ async fn a_429_from_a_call_that_reconnected_meanwhile_records_no_cooldown() {
         store: Arc::clone(&store),
         calls: AtomicUsize::new(0),
     });
-    let mut registry = VendorRegistry::new();
-    registry.register(Arc::clone(&adapter) as Arc<dyn VendorAdapter>);
-    let plugin = Arc::new(DynaModelPoolPlugin::with_parts(
-        Arc::clone(&store),
-        Arc::new(RefreshManager::new(
-            Arc::clone(&store),
-            RefreshConfig::default(),
-        )),
-        Arc::new(QuotaRouter::new(
-            Arc::clone(&store),
-            AdmissionConfig::default(),
-        )),
-        registry,
-    ));
-    host.mount_pool(Arc::clone(&plugin)).await;
+    let plugin = plugin_on(
+        &host,
+        &store,
+        vec![Arc::clone(&adapter) as Arc<dyn VendorAdapter>],
+    )
+    .await;
 
     let err = plugin
         .invoke_service(
