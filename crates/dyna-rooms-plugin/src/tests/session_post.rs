@@ -2,16 +2,27 @@ use super::*;
 
 use super::session_chat::{event, page};
 
-async fn lead_page(events: impl FnOnce(&str) -> Vec<Value>) -> String {
+struct Ids {
+    lead: String,
+    root: String,
+    ci: String,
+}
+
+async fn lead_page(events: impl FnOnce(&Ids) -> Vec<Value>) -> String {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let root_id = &created.root_session.id;
     let lead = start_child(&state, &host, room_id, "rooms-lead", root_id).await;
-    let _ = start_child(&state, &host, room_id, "ci-lead", root_id).await;
+    let ci = start_child(&state, &host, room_id, "ci-lead", root_id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
-    *host.session_events.lock().unwrap() = events(&lead.session.id);
+    let ids = Ids {
+        lead: lead.session.id.clone(),
+        root: root_id.clone(),
+        ci: ci.session.id,
+    };
+    *host.session_events.lock().unwrap() = events(&ids);
     page(&state, &host).await
 }
 
@@ -26,22 +37,20 @@ fn post_result(seq: u64, sid: &str, call_seq: u64, result: Value) -> Value {
     event(seq, sid, "tool_result", payload)
 }
 
-fn sent_ok() -> Value {
-    json!({ "ok": true, "summary": "post sent", "output": "{\"event_id\":\"e\",\"seq\":1,\"delivered_to\":[]}" })
+fn sent_to(ids: &[&str]) -> Value {
+    let output = json!({ "event_id": "e", "seq": 1, "delivered_to": ids }).to_string();
+    json!({ "ok": true, "summary": "post sent", "output": output })
 }
 
 #[tokio::test]
 async fn a_post_with_two_mentions_shows_where_it_went_over_a_muted_markdown_body() {
-    let rendered = lead_page(|sid| {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
+        let text = "Status:\n\n- panel: done\n- feed: merged";
         vec![
             event(1, sid, "user_message", json!({ "content": "report" })),
-            post_call(
-                2,
-                sid,
-                "Status:\n\n- panel: done\n- feed: merged",
-                &["@parent", "ci-lead"],
-            ),
-            post_result(3, sid, 2, sent_ok()),
+            post_call(2, sid, text, &["@parent", "ci-lead"]),
+            post_result(3, sid, 2, sent_to(&[&ids.root, &ids.ci])),
         ]
     })
     .await;
@@ -54,11 +63,12 @@ async fn a_post_with_two_mentions_shows_where_it_went_over_a_muted_markdown_body
 
 #[tokio::test]
 async fn a_post_with_no_mentions_names_the_room() {
-    let rendered = lead_page(|sid| {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
         vec![
             event(1, sid, "user_message", json!({ "content": "report" })),
             post_call(2, sid, "All green.", &[]),
-            post_result(3, sid, 2, sent_ok()),
+            post_result(3, sid, 2, sent_to(&[])),
         ]
     })
     .await;
@@ -67,9 +77,25 @@ async fn a_post_with_no_mentions_names_the_room() {
 }
 
 #[tokio::test]
+async fn a_sent_post_names_who_it_reached_not_what_was_typed() {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
+        vec![
+            event(1, sid, "user_message", json!({ "content": "report" })),
+            post_call(2, sid, "Heads up.", &["@siblings"]),
+            post_result(3, sid, 2, sent_to(&[&ids.ci])),
+        ]
+    })
+    .await;
+    assert!(rendered.contains("\"→ ci-lead in #dyna\""));
+    assert!(!rendered.contains("siblings"));
+}
+
+#[tokio::test]
 async fn a_failed_post_keeps_its_row_and_shows_the_error() {
     let failed = json!({ "ok": false, "summary": "error [invalid_address]", "output": "invalid mention 'no one'" });
-    let rendered = lead_page(|sid| {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
         vec![
             event(1, sid, "user_message", json!({ "content": "report" })),
             post_call(2, sid, "Hello?", &["no one"]),
@@ -85,7 +111,8 @@ async fn a_failed_post_keeps_its_row_and_shows_the_error() {
 
 #[tokio::test]
 async fn a_post_being_sent_shows_the_same_row_and_other_tools_keep_theirs() {
-    let rendered = lead_page(|sid| {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
         let run = json!({ "call_id": "c1", "name": "run_command", "arguments": { "command": "cargo test" } });
         vec![
             event(1, sid, "user_message", json!({ "content": "report" })),

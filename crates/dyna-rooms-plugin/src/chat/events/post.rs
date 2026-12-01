@@ -4,6 +4,7 @@ use serde_json::Value;
 
 use crate::chat::nodes;
 use crate::models::RoomTree;
+use crate::ops::PostRes;
 use crate::ui_feed::{self, CHAR_TENTHS_PX, COLUMN_AT_920};
 
 use super::ToolResult;
@@ -19,7 +20,27 @@ pub(crate) struct PostPlace<'a> {
 }
 
 impl PostPlace<'_> {
-    fn destination(&self, event: &SessionEvent) -> String {
+    fn destination(&self, event: &SessionEvent, result: Option<&ToolResult>) -> String {
+        let sent = result
+            .filter(|item| is_ok(item))
+            .and_then(|item| serde_json::from_str::<PostRes>(&item.output).ok());
+        let names: Vec<String> = match sent {
+            Some(sent) => sent
+                .delivered_to
+                .iter()
+                .filter_map(|id| self.tree.sessions.get(id))
+                .map(|session| session.name.clone())
+                .collect(),
+            None => self.typed_names(event),
+        };
+        if names.is_empty() {
+            format!("#{}", self.room)
+        } else {
+            format!("{} in #{}", names.join(", "), self.room)
+        }
+    }
+
+    fn typed_names(&self, event: &SessionEvent) -> Vec<String> {
         let typed: Vec<String> = event
             .payload
             .get("arguments")
@@ -30,12 +51,7 @@ impl PostPlace<'_> {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        let names = self.tree.mention_names(self.session_id, &typed);
-        if names.is_empty() {
-            format!("#{}", self.room)
-        } else {
-            format!("{} in #{}", names.join(", "), self.room)
-        }
+        self.tree.mention_names(self.session_id, &typed)
     }
 }
 
@@ -57,7 +73,7 @@ pub(super) fn sent(
         }],
     );
     let mut column = vec![
-        ui_feed::target_line(&place.destination(event), budget),
+        ui_feed::target_line(&place.destination(event, result), budget),
         body,
     ];
     if let Some(item) = result.filter(|item| !is_ok(item)) {
