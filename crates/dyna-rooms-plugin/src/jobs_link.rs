@@ -65,6 +65,7 @@ pub(crate) async fn link_wake<H: Host + ?Sized>(
             room_id: env.room_id,
             target_session_id: Some(env.session_id),
             text: req.text,
+            notice_kind: None,
         },
     )
     .await?;

@@ -1,7 +1,8 @@
 pub(crate) use dyna_room::api::{
     EntryDelivery, FeedEntry, RoomTree, SessionBehavior, SessionRecord,
 };
-use dyna_room::types::{Delivery, ReplyChannel, RoomId, SessionId};
+use dyna_room::settle::NoticeKind;
+use dyna_room::types::{Delivery, Principal, ReplyChannel, RoomId, SessionId, Surface};
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::llm::ImageAttachment;
 use serde::{Deserialize, Serialize};
@@ -110,4 +111,21 @@ pub(crate) struct PostReq {
     pub end_turn: bool,
     #[serde(default)]
     pub forward: Option<String>,
+}
+
+pub(crate) struct PostInput {
+    pub room_id: String,
+    pub from: Principal,
+    pub surface: Surface,
+    pub req: PostReq,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct PostNoticeReq {
+    pub room_id: String,
+    #[serde(default)]
+    pub target_session_id: Option<String>,
+    pub text: String,
+    #[serde(default)]
+    pub notice_kind: Option<NoticeKind>,
 }

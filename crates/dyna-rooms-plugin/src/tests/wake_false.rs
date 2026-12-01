@@ -38,6 +38,7 @@ async fn append_non_waking_owner_post(
             why: String::new(),
         }],
         end_turn: false,
+        notice_kind: None,
     };
     store::append_post(host, room_id, &entry).await.unwrap()
 }

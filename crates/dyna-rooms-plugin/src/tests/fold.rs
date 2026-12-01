@@ -142,6 +142,7 @@ async fn an_entry_appended_without_dispatch_still_reaches_the_session() {
         created_at_ms: 1,
         deliveries: vec![EntryDelivery::wake(&worker.session.id, Surface::Feed, ReplyChannel::none())],
         end_turn: false,
+        notice_kind: None,
     };
     let seq = store::append_post(&host, room_id, &entry).await.unwrap();
 

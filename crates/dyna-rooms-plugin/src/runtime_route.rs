@@ -178,6 +178,7 @@ async fn append_pending_steer<H: Host + ?Sized>(
             ReplyChannel::none(),
         )],
         end_turn: false,
+        notice_kind: None,
     };
     store::append_post(host, room_id, &entry).await?;
     let _ = load_session(state, host, room_id, session_id).await?;

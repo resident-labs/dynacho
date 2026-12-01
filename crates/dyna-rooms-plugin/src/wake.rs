@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::render_turn_ended;
-use dyna_room::settle::{SettleInput, SettleOutput, settle_turn};
+use dyna_room::settle::{NoticeKind, SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
     Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
     SessionId, SessionState, Surface, TurnCause, TurnOutcome,
@@ -837,6 +837,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
             ReplyChannel::none(),
         )],
         end_turn: false,
+        notice_kind: Some(NoticeKind::EngineRestarted),
     };
     store::append_post(host, orphan.room_id, &entry).await?;
     Ok(())

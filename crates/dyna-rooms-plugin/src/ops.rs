@@ -8,6 +8,7 @@ pub(crate) use dyna_room::api::{
 use dyna_room::deliver::{DeliveryInput, Recipient};
 use dyna_room::render::render_session_started;
 use dyna_room::route::{DroppedNotice, drop_undelivered, route_post};
+use dyna_room::settle::NoticeKind;
 use dyna_room::types::{
     BoxState, BoxWant, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel,
     ReplyKind, SessionId, SessionState, Surface,
@@ -68,14 +69,7 @@ pub(crate) struct MoveSessionRes {
     pub depth: usize,
 }
 
-pub(crate) use crate::models::PostReq;
-
-pub(crate) struct PostInput {
-    pub room_id: String,
-    pub from: Principal,
-    pub surface: Surface,
-    pub req: PostReq,
-}
+pub(crate) use crate::models::{PostInput, PostNoticeReq, PostReq};
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct SteerSessionReq {
@@ -113,14 +107,6 @@ pub(crate) struct MintTokenReq {
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct RevokeTokenReq {
     pub session_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct PostNoticeReq {
-    pub room_id: String,
-    #[serde(default)]
-    pub target_session_id: Option<String>,
-    pub text: String,
 }
 
 pub(crate) async fn create_room<H: Host + ?Sized>(
@@ -462,6 +448,7 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery::wake(brief.session_id, Surface::Session, reply)],
         end_turn: false,
+        notice_kind: None,
     };
     store::append_post(host, room_id, &entry).await
 }
@@ -686,6 +673,7 @@ fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEn
             ReplyChannel::none(),
         )],
         end_turn: false,
+        notice_kind: None,
     }
 }
 
@@ -791,6 +779,7 @@ fn post_entry(
         created_at_ms,
         deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
         end_turn: input.req.end_turn,
+        notice_kind: None,
     }
 }
 
@@ -798,6 +787,15 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
+) -> Result<PostRes, HostError> {
+    post_message_with_notice(state, host, input, None).await
+}
+
+async fn post_message_with_notice<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    input: PostInput,
+    notice_kind: Option<NoticeKind>,
 ) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
     let meta = load_meta(host, &input.room_id).await?;
@@ -823,7 +821,8 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
-    let entry = post_entry(&event_id, &input, (home, mentions), deliveries, host.now_ms());
+    let mut entry = post_entry(&event_id, &input, (home, mentions), deliveries, host.now_ms());
+    entry.notice_kind = notice_kind;
     let seq = store::append_post(host, &input.room_id, &entry).await?;
     let mut to_wake = Vec::new();
     let mut handler_deliveries = Vec::new();
@@ -1083,7 +1082,7 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             forward: None,
         },
     };
-    post_message(state, host, input).await
+    post_message_with_notice(state, host, input, req.notice_kind).await
 }
 
 pub(crate) async fn list_sessions<H: Host + ?Sized>(

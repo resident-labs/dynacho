@@ -173,6 +173,7 @@ fn entry_for(from: Principal, surface: Surface, post: PostCreated) -> FeedEntry 
         created_at_ms: 0,
         deliveries: Vec::new(),
         end_turn: false,
+        notice_kind: None,
     }
 }
 

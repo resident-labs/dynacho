@@ -154,6 +154,7 @@ pub(crate) async fn wake_stranded_owed<H: Host + ?Sized>(
             ReplyChannel::none(),
         )],
         end_turn: false,
+        notice_kind: None,
     };
     store::append_post(host, room_id, &entry).await?;
     Ok(true)
