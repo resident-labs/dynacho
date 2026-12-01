@@ -217,7 +217,7 @@ fn thread_card_top(
 ) -> UiNode {
     let session = &summary.session;
     let running = meta.running_ids.contains(&session.id);
-    let budget = if running { 15 } else { 26 };
+    let budget: usize = if running { 15 } else { 26 };
     let max_chars = budget
         .saturating_sub(summary.depth.saturating_mul(2))
         .max(8);
