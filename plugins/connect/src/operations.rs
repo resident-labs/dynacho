@@ -6,6 +6,7 @@ use tokio::task::JoinHandle;
 use url::Url;
 
 use crate::crypto::{fingerprint, random_b64url};
+use crate::discovery::RouteDiscovery;
 use crate::files::ConnectFiles;
 use crate::host::Host;
 use crate::manifest::DEFAULT_RELAY;
@@ -33,6 +34,7 @@ pub struct LinkOperations {
     poll_interval_ms: u64,
     tunnel: Arc<TunnelSupervisor>,
     routes: Arc<Mutex<Vec<ReportedEndpoint>>>,
+    discovery: Option<Arc<RouteDiscovery>>,
     worker: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -50,8 +52,14 @@ impl LinkOperations {
             poll_interval_ms: poll_interval_ms.unwrap_or(DEFAULT_POLL_INTERVAL_MS).max(10),
             tunnel,
             routes,
+            discovery: None,
             worker: Mutex::new(None),
         }
+    }
+
+    pub fn with_discovery(mut self, discovery: Arc<RouteDiscovery>) -> Self {
+        self.discovery = Some(discovery);
+        self
     }
 
     pub fn stop(&self) {
@@ -285,6 +293,7 @@ impl LinkOperations {
         let files = Arc::clone(&self.files);
         let tunnel = Arc::clone(&self.tunnel);
         let routes = Arc::clone(&self.routes);
+        let discovery = self.discovery.clone();
         let interval_ms = self.poll_interval_ms;
         let handle = tokio::spawn(async move {
             loop {
@@ -293,6 +302,9 @@ impl LinkOperations {
                 match poll_once(host.as_ref(), &files, &snapshot, app_port).await {
                     Ok(PollOutcome::Pending) => {}
                     Ok(PollOutcome::Linked) => {
+                        if let Some(ref disc) = discovery {
+                            let _ = disc.refresh(host.as_ref()).await;
+                        }
                         tunnel.wake();
                         settings::notify(host.as_ref()).await;
                         break;

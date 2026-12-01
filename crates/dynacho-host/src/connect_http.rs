@@ -244,7 +244,7 @@ async fn handle_exchange(
     body: Bytes,
 ) -> Response {
     let origin = derive_origin(&headers, &uri);
-    let req: ExchangeReq = match serde_json::from_slice(&body) {
+    let mut req: ExchangeReq = match serde_json::from_slice(&body) {
         Ok(req) => req,
         Err(_) => {
             return (
@@ -254,6 +254,15 @@ async fn handle_exchange(
                 .into_response();
         }
     };
+    if req
+        .device_label
+        .as_deref()
+        .is_none_or(|label| label.trim().is_empty())
+    {
+        let ua = header_str(&headers, header::USER_AGENT.as_str()).unwrap_or_default();
+        req.device_label =
+            Some(dyna_connect_plugin::user_agent::device_name_from_user_agent(ua));
+    }
     match auth.connect.exchange(&origin, req).await {
         Ok(ExchangeOutcome::Issued(res)) => {
             let cookie = is_same_origin(&headers, &origin).then(|| {
