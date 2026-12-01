@@ -1,6 +1,7 @@
 use nacho_contracts::ui::{
-    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, BorderSide, ButtonVariant, Justify,
-    NodeStyle, SurfaceBg, UiActionTarget, UiNode, UiSurface, WindowRegion,
+    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, BorderSide, ButtonVariant,
+    FontWeightSpec, Justify, NodeStyle, PositionSpec, SurfaceBg, TextSize, UiActionTarget, UiNode,
+    UiSurface, UiTone, WindowRegion,
 };
 use serde_json::{Value, json};
 
@@ -17,11 +18,9 @@ use crate::store::{self, StudioView};
 
 const RAIL_WIDTH: u16 = 56;
 const SESSIONS_WIDTH: u16 = 252;
-
-enum Face {
-    Icon(&'static str),
-    Text(String),
-}
+const ICON_BUTTON_BOX: u16 = 28;
+const ACCENT_INK: &str = "#FFFFFF";
+const BLANK_ICON: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 14 14\"/>";
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let rooms = rooms::list_rooms(host).await?;
@@ -76,7 +75,7 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
     let mut body = vec![button(
         "dyna.ui.rail.home".to_owned(),
         "Home",
-        Face::Icon("house"),
+        "house",
         home_variant,
         own_target("ui.select_home", Value::Null),
     )];
@@ -93,7 +92,7 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
     let settings = button(
         "dyna.ui.rail.settings".to_owned(),
         "Settings",
-        Face::Icon("settings"),
+        "settings",
         settings_variant,
         UiActionTarget {
             service: UI_SHELL.to_owned(),
@@ -120,7 +119,7 @@ fn window_bar(sidebar_open: bool) -> UiNode {
     let toggle = button(
         id.to_owned(),
         tooltip,
-        Face::Icon("panel-left"),
+        "panel-left",
         ButtonVariant::Icon,
         UiActionTarget {
             service: UI_SHELL.to_owned(),
@@ -181,15 +180,64 @@ fn room_tile(room: &RoomView, active: bool) -> UiNode {
     let variant = if active {
         ButtonVariant::Primary
     } else {
-        ButtonVariant::Secondary
+        ButtonVariant::Icon
     };
-    button(
+    let tile = button(
         format!("dyna.ui.rail.room.{}", room.id),
         &room.name,
-        Face::Text(initials(&room.name)),
+        BLANK_ICON,
         variant,
         own_target("ui.select_room", json!({ "room_id": room.id })),
-    )
+    );
+    let group = format!("dyna.ui.rail.tile.{}", room.id);
+    let letters = initials(&room.name);
+    let mut children = vec![tile];
+    if active {
+        children.push(face(&letters, UiTone::Default, Some(ACCENT_INK), None));
+    } else {
+        children.push(face(&letters, UiTone::Muted, None, None));
+        children.push(face(&letters, UiTone::Default, None, Some(group.clone())));
+    }
+    UiNode::Box {
+        style: NodeStyle {
+            width: Some(ICON_BUTTON_BOX),
+            height: Some(ICON_BUTTON_BOX),
+            position: Some(PositionSpec::Relative),
+            hover_group: Some(group),
+            ..NodeStyle::default()
+        },
+        children,
+    }
+}
+
+fn face(letters: &str, tone: UiTone, color: Option<&str>, reveal_on: Option<String>) -> UiNode {
+    let label = UiNode::RichText {
+        value: letters.to_owned(),
+        size: TextSize::Xs,
+        tone,
+        bold: false,
+        mono: false,
+        color: color.map(str::to_owned),
+        size_px: None,
+        weight: Some(FontWeightSpec::Medium),
+    };
+    UiNode::Box {
+        style: NodeStyle {
+            width: Some(ICON_BUTTON_BOX),
+            height: Some(ICON_BUTTON_BOX),
+            align: Some(Align::Center),
+            justify: Some(Justify::Center),
+            position: Some(PositionSpec::Absolute {
+                top: Some(0),
+                right: None,
+                bottom: None,
+                left: Some(0),
+            }),
+            reveal_on_hover_group: reveal_on,
+            ..NodeStyle::default()
+        },
+        children: vec![label],
+    }
 }
 
 fn initials(name: &str) -> String {
@@ -218,18 +266,14 @@ fn own_target(action_id: &str, payload: Value) -> UiActionTarget {
 fn button(
     id: String,
     tooltip: &str,
-    face: Face,
+    icon: &str,
     variant: ButtonVariant,
     target: UiActionTarget,
 ) -> UiNode {
-    let (label, icon) = match face {
-        Face::Icon(name) => (None, Some(name.to_owned())),
-        Face::Text(text) => (Some(text), None),
-    };
     UiNode::ActionButton {
         id,
-        label,
-        icon,
+        label: None,
+        icon: Some(icon.to_owned()),
         tooltip: Some(tooltip.to_owned()),
         variant,
         service: target.service,
