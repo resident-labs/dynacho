@@ -52,3 +52,15 @@ fn the_home_card_with_no_accounts_links_to_the_page_and_has_no_sign_in() {
     assert!(!card.contains("model_pool.signin_start"));
     assert!(!card.contains("dyna_pool_callback"));
 }
+
+#[test]
+fn an_expired_or_paused_account_can_be_reconnected_and_a_healthy_one_cannot() {
+    let page = page(vec![
+        summary("Claude 1", AccountState::Active, None),
+        summary("Claude 2", AccountState::SignInExpired, None),
+        summary("Claude 3", AccountState::Quarantined, Some("rate limited")),
+    ]);
+    assert!(page.contains("\"reconnect_account_id\":\"id-Claude 2\""));
+    assert!(page.contains("\"reconnect_account_id\":\"id-Claude 3\""));
+    assert!(!page.contains("\"reconnect_account_id\":\"id-Claude 1\""));
+}

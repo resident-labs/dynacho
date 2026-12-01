@@ -23,8 +23,8 @@ struct Row {
     subtitle: String,
     connected: bool,
     expanded: bool,
-    action_id: &'static str,
-    payload: serde_json::Value,
+    action: Option<(&'static str, serde_json::Value)>,
+    hint: &'static str,
     panel: Option<UiNode>,
 }
 
@@ -34,7 +34,7 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
         "Sign in to the Claude and ChatGPT accounts your sessions use.",
     )];
     if !view.accounts.is_empty() {
-        let rows: Vec<Row> = view.accounts.iter().map(account_row).collect();
+        let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();
         children.push(provider_group(
             &format!("CONNECTED · {}", rows.len()),
             rows,
@@ -62,7 +62,23 @@ fn vendor_icon(vendor: Vendor) -> &'static str {
     }
 }
 
-fn account_row(account: &AccountSummary) -> Row {
+fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
+    let reconnectable = matches!(
+        account.state,
+        AccountState::SignInExpired | AccountState::Quarantined
+    );
+    let pending = view
+        .signin
+        .pending
+        .as_ref()
+        .filter(|pending| pending.reconnect_account_id.as_deref() == Some(account.id.as_str()));
+    let action = reconnectable.then(|| match pending {
+        Some(_) => (ACTION_CANCEL, json!({})),
+        None => (
+            ACTION_START,
+            json!({ "vendor": account.vendor.as_str(), "reconnect_account_id": &account.id }),
+        ),
+    });
     let subtitle = match account.state {
         AccountState::SignInExpired => "Sign-in expired — reconnect".to_owned(),
         AccountState::Quarantined => account
@@ -78,10 +94,10 @@ fn account_row(account: &AccountSummary) -> Row {
         badge: Some((account.state.as_str().to_owned(), state_tone(account.state))),
         subtitle,
         connected: true,
-        expanded: false,
-        action_id: "",
-        payload: json!({}),
-        panel: None,
+        expanded: pending.is_some(),
+        action,
+        hint: "Reconnect",
+        panel: pending.map(connect_panel),
     }
 }
 
@@ -90,7 +106,7 @@ fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
         .signin
         .pending
         .as_ref()
-        .filter(|pending| pending.vendor == vendor);
+        .filter(|pending| pending.vendor == vendor && pending.reconnect_account_id.is_none());
     Row {
         id: format!("connect-{}", vendor.as_str()),
         icon: vendor_icon(vendor),
@@ -99,8 +115,12 @@ fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
         subtitle: "Sign in with your account".to_owned(),
         connected: false,
         expanded: pending.is_some(),
-        action_id: if pending.is_some() { ACTION_CANCEL } else { ACTION_START },
-        payload: if pending.is_some() { json!({}) } else { json!({ "vendor": vendor.as_str() }) },
+        action: Some(if pending.is_some() {
+            (ACTION_CANCEL, json!({}))
+        } else {
+            (ACTION_START, json!({ "vendor": vendor.as_str() }))
+        }),
+        hint: "Connect",
         panel: pending.map(connect_panel),
     }
 }
@@ -216,7 +236,7 @@ fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
 }
 
 fn provider_row_right(row: &Row) -> UiNode {
-    if row.connected {
+    if row.action.is_none() {
         return nodes::row(
             8,
             vec![UiNode::StatusDot {
@@ -230,7 +250,7 @@ fn provider_row_right(row: &Row) -> UiNode {
     } else {
         "chevron-right"
     };
-    let hint = if row.expanded { "Cancel" } else { "Connect" };
+    let hint = if row.expanded { "Cancel" } else { row.hint };
     nodes::row(
         8,
         vec![
@@ -269,17 +289,17 @@ fn provider_row_header(row: Row) -> UiNode {
         ..NodeStyle::default()
     };
     let children = vec![nodes::row(12, vec![icon_tile, info]), right];
-    if row.connected {
+    let Some((action_id, payload)) = row.action else {
         return nodes::boxed(style, children);
-    }
+    };
     UiNode::Clickable {
         id: row.id,
         style,
         active: row.expanded,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
-        action_id: row.action_id.to_owned(),
-        payload: row.payload,
+        action_id: action_id.to_owned(),
+        payload,
         children,
         context_menu: Vec::new(),
     }

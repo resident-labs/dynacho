@@ -21,6 +21,7 @@ pub(crate) struct PendingSignIn {
     pub attempt_id: String,
     pub vendor: Vendor,
     pub auth_url: String,
+    pub reconnect_account_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -32,6 +33,8 @@ pub(crate) struct SignInView {
 #[derive(Debug, Deserialize)]
 struct StartPayload {
     vendor: Vendor,
+    #[serde(default)]
+    reconnect_account_id: Option<String>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -106,6 +109,7 @@ impl DynaModelPoolPlugin {
             .handle_oauth_start(Payload::json(&json!({
                 "vendor": start.vendor.as_str(),
                 "label": label,
+                "reconnect_account_id": start.reconnect_account_id,
             })).map_err(|e| e.to_string())?)
             .await
             .and_then(|out| out.parse_json::<StartSignInRes>());
@@ -116,6 +120,7 @@ impl DynaModelPoolPlugin {
                         attempt_id: res.attempt_id,
                         vendor: start.vendor,
                         auth_url: res.auth_url,
+                        reconnect_account_id: start.reconnect_account_id,
                     }),
                     None,
                 );
