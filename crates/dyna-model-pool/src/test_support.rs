@@ -433,6 +433,7 @@ pub(crate) fn complete_req(model: &str, session_id: &str) -> CompleteReq {
         }],
         tools: Vec::new(),
         stream_session_id: Some(session_id.to_owned()),
+        headers: Default::default(),
     }
 }
 

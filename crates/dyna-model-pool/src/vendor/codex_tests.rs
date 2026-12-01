@@ -148,6 +148,7 @@ fn sample_req() -> CompleteReq {
             parameters: json!({"type": "object", "properties": {"path": {"type": "string"}}}),
         }],
         stream_session_id: Some("sess-42".to_owned()),
+        headers: Default::default(),
     }
 }
 

@@ -107,6 +107,7 @@ fn sample_complete_req(session_id: Option<&str>) -> CompleteReq {
         }],
         tools: Vec::new(),
         stream_session_id: session_id.map(str::to_owned),
+        headers: Default::default(),
     }
 }
 
