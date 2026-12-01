@@ -150,7 +150,9 @@ async fn signin_start<H: Host + ?Sized>(
             format!("unknown provider '{}'", req.provider_id),
         )
     })?;
-    let pending = vendor.signin_start(&state.data_dir, &req).await?;
+    let pending = vendor
+        .signin_start(&state.data_dir, &req, state.ui_notifier())
+        .await?;
     let _ = host
         .emit(
             crate::manifest::TOPIC_UI_UPDATED,

@@ -6,6 +6,7 @@ pub mod agy;
 pub mod api;
 mod events;
 pub mod host;
+pub mod installer;
 pub mod manifest;
 mod mcp;
 mod native;

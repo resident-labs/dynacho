@@ -110,6 +110,7 @@ fn write_fake_vibe_login_script(dir: &Path) -> PathBuf {
     fs::write(
         &script,
         "#!/bin/sh\n\
+         if [ \"$1\" = \"--version\" ]; then echo 'vibe-acp 3.1.5'; exit 0; fi\n\
          read line1\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n\
          read line2\n\

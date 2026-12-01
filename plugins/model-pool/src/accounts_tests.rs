@@ -438,6 +438,50 @@ fn a_browser_poll_panel_has_the_link_a_label_and_no_paste_box() {
 }
 
 #[test]
+fn an_installing_panel_shows_title_and_status_without_duplicate_cancel() {
+    let mut source = cli(Vec::new());
+    source.pending_signin = pending(
+        "antigravity",
+        None,
+        SignInStep::Installing {
+            title: "Installing Antigravity CLI…".to_owned(),
+            status: "Downloading binary…".to_owned(),
+            error: None,
+        },
+    );
+    let page = render(vec![source], AccountsUi::default());
+    assert!(page.contains("Installing Antigravity CLI…"));
+    assert!(page.contains("Downloading binary…"));
+    assert!(page.contains("\"type\":\"status_dot\""));
+    assert!(!page.contains("\"id\":\"signin-cancel\""));
+    assert!(!page.contains("\"id\":\"signin-retry\""));
+    assert!(!page.contains("\"tone\":\"danger\""));
+}
+
+#[test]
+fn a_failed_install_panel_shows_failed_heading_danger_error_and_try_again() {
+    let mut source = cli(Vec::new());
+    source.pending_signin = pending(
+        "mistral-vibe",
+        None,
+        SignInStep::Installing {
+            title: "Couldn't install Mistral Vibe CLI".to_owned(),
+            status: "Starting installer…".to_owned(),
+            error: Some("curl failed with exit code 22".to_owned()),
+        },
+    );
+    let page = render(vec![source], AccountsUi::default());
+    assert!(page.contains("Couldn't install Mistral Vibe CLI"));
+    assert!(page.contains("curl failed with exit code 22"));
+    assert!(page.contains("\"tone\":\"danger\""));
+    assert!(page.contains("\"id\":\"signin-retry\""));
+    assert!(page.contains("\"Try again\""));
+    assert!(page.contains("\"provider_id\":\"mistral-vibe\""));
+    assert!(!page.contains("\"id\":\"signin-cancel\""));
+    assert!(!page.contains("\"type\":\"status_dot\""));
+}
+
+#[test]
 fn an_error_with_no_panel_open_shows_under_available() {
     let ui = AccountsUi {
         error: Some("Could not start sign-in: down".to_owned()),

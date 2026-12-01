@@ -103,6 +103,12 @@ pub enum SignInStep {
         auth_url: String,
         instructions: String,
     },
+    Installing {
+        title: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

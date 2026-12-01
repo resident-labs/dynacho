@@ -4,12 +4,14 @@ use std::sync::{Arc, Mutex};
 
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{DEFAULT_BIND_ADDR, ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{
+    DEFAULT_BIND_ADDR, ID, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED, VERSION,
+};
 use crate::mcp::{self, McpServerHandle};
 use crate::supervisor::{DEFAULT_IDLE_TIMEOUT, DEFAULT_REAP_INTERVAL, spawn_reaper};
 use crate::turn::AgentCliState;
@@ -128,6 +130,15 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
+            let emit_host = Arc::clone(&host);
+            state.set_ui_notifier(Arc::new(move |reason| {
+                let emit_host = Arc::clone(&emit_host);
+                Box::pin(async move {
+                    let _ = emit_host
+                        .emit(TOPIC_UI_UPDATED, json!({ "reason": reason }))
+                        .await;
+                })
+            }));
             let mcp_server =
                 mcp::spawn_server(bind_addr, Arc::clone(&host), Arc::clone(&state.mcp_registry))
                     .await
