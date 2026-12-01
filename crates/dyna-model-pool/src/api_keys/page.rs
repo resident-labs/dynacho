@@ -237,7 +237,7 @@ fn connect_key_field(provider: &ProviderPreset) -> UiNode {
         .label("Connect")
         .variant(ButtonVariant::Primary)
         .payload(json!({ "provider_id": &provider.id }))
-        .fields(&[&key_field, &url_field])
+        .fields([&key_field, &url_field])
         .build();
     field_group(
         "API Key",
@@ -259,7 +259,7 @@ fn connect_endpoint_field(provider: &ProviderPreset) -> UiNode {
         .label("Connect")
         .variant(ButtonVariant::Primary)
         .payload(json!({ "provider_id": &provider.id }))
-        .fields(&[&url_field])
+        .fields([&url_field])
         .build();
     field_group(
         "Endpoint URL",
@@ -287,7 +287,7 @@ fn update_key_field(provider: &ProviderPreset) -> UiNode {
         .label("Update")
         .variant(ButtonVariant::Secondary)
         .payload(json!({ "provider_id": &provider.id }))
-        .fields(&[&key_field, &url_field])
+        .fields([&key_field, &url_field])
         .build();
     field_group(
         "API Key",
@@ -314,7 +314,7 @@ fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
                 .label("Save")
                 .variant(ButtonVariant::Secondary)
                 .payload(json!({ "provider_id": &provider.id }))
-                .fields(&[&key_field, &url_field])
+                .fields([&key_field, &url_field])
                 .build(),
         );
     }

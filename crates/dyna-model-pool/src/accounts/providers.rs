@@ -162,14 +162,10 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
         .label("Finish")
         .variant(ButtonVariant::Primary)
         .payload(json!({}))
-        .fields(&[&field])
+        .fields([&field])
         .build();
-    let steps = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(10),
-            ..NodeStyle::default()
-        },
+    let steps = nodes::column(
+        10,
         vec![
             nodes::text(
                 format!(
