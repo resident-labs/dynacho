@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::address::parse_address;
 use crate::route::Endpoint;
+use crate::settle::NoticeKind;
 use crate::tree::{Node, Tree};
 use crate::types::{
     BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
@@ -146,6 +147,8 @@ pub struct FeedEntry {
     pub deliveries: Vec<EntryDelivery>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub end_turn: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice_kind: Option<NoticeKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

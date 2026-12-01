@@ -1361,6 +1361,7 @@ mod room_settings;
 mod screens_api;
 mod steer_during_tool_call;
 mod stopped_turn;
+mod superseded_notices;
 mod turn_redraw;
 mod waiting_notice;
 mod waiting_owed;

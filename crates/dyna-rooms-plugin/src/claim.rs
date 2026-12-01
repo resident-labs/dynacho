@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use dyna_room::render::{input_frame_for_delivery, render_input};
+use dyna_room::settle::{NoticeKind, mark_superseded_notices};
 use dyna_room::types::{Delivery, DeliveryState};
 
 use crate::host::{Host, HostError};
@@ -37,6 +38,13 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     };
     let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;
     let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
+    let kinds: HashMap<u64, NoticeKind> = by_seq
+        .iter()
+        .filter_map(|(&seq, e)| e.notice_kind.clone().map(|k| (seq, k)))
+        .collect();
+    if !kinds.is_empty() {
+        mark_superseded_notices(&mut rt.open_deliveries, claim.viewer, &kinds);
+    }
     for delivery in &mut rt.open_deliveries {
         if !resendable(delivery) {
             continue;

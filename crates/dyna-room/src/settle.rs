@@ -1,12 +1,15 @@
 use std::collections::{HashMap, HashSet};
 
+use serde::{Deserialize, Serialize};
+
 use crate::deliver::{final_replies, posts_for_replies};
 use crate::types::{
     Conversation, Delivery, DeliveryState, EventId, FinalReply, PostEvent, Principal, ReplyChannel,
     SessionId, SessionWaiting, TurnCause, TurnId, TurnOutcome, WaitKind,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum NoticeKind {
     EngineRestarted,
     HostDiskLow { host: String },

@@ -189,6 +189,7 @@ async fn settle_retried_after_the_reply_was_written_does_not_append_it_again() {
         created_at_ms: 1,
         deliveries: Vec::new(),
         end_turn: false,
+        notice_kind: None,
     };
     store::append_post(&host, room_id, &written).await.unwrap();
 

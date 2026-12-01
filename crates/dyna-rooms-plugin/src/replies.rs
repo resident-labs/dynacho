@@ -208,6 +208,7 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
             created_at_ms: host.now_ms(),
             deliveries,
             end_turn: false,
+            notice_kind: None,
         };
         store::append_post(host, batch.room_id, &entry).await?;
     }
@@ -257,6 +258,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
             created_at_ms: host.now_ms(),
             deliveries,
             end_turn: false,
+            notice_kind: None,
         };
         if !written.contains(&entry.id) {
             store::append_post(host, batch.room_id, &entry).await?;
