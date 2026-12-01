@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod claim;
 mod commands;
 mod fold;
 mod forward;

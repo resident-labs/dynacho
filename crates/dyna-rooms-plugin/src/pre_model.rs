@@ -4,12 +4,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api::RoomsState;
+use crate::claim::{Claim, claim_pending_steers};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, decode};
 use crate::live_context::{render_live_context, turn_started};
 use crate::models::{PreModelDelivery, RoomTree, SessionRuntime, box_runtime};
 use crate::store::{get_session_room, get_tree};
-use crate::wake::{Claim, claim_pending_steers};
 
 pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     state: &RoomsState,
