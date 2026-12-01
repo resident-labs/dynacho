@@ -107,16 +107,15 @@ where
     }
 }
 
-pub(crate) async fn post_json<H, Req, Res>(
+pub(crate) async fn post_response<H, Req>(
     host: &H,
     token: &str,
     url: &str,
     request: &Req,
-) -> Result<Res, HostError>
+) -> Result<HttpResponse, HostError>
 where
     H: Host,
     Req: Serialize,
-    Res: DeserializeOwned,
 {
     let body = serde_json::to_string(request)
         .map_err(|error| HostError::new("serialize", error.to_string()))?;
@@ -128,7 +127,21 @@ where
         headers,
         body: Some(body),
     };
-    let response: HttpResponse = call_json(host, services::HTTP, "request", &http_req).await?;
+    call_json(host, services::HTTP, "request", &http_req).await
+}
+
+pub(crate) async fn post_json<H, Req, Res>(
+    host: &H,
+    token: &str,
+    url: &str,
+    request: &Req,
+) -> Result<Res, HostError>
+where
+    H: Host,
+    Req: Serialize,
+    Res: DeserializeOwned,
+{
+    let response = post_response(host, token, url, request).await?;
     if response.status >= 400 {
         return Err(http_status_error(url, response.status, &response.body));
     }
@@ -282,7 +295,7 @@ pub(crate) async fn apply_box_plugins<H: Host>(
     Ok(())
 }
 
-fn http_status_error(url: &str, status: u16, body: &str) -> HostError {
+pub(crate) fn http_status_error(url: &str, status: u16, body: &str) -> HostError {
     let snippet: String = body.trim().chars().take(240).collect();
     let msg = if snippet.is_empty() {
         format!("POST {url} returned status {status}")
