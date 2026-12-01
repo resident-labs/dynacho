@@ -67,6 +67,7 @@ pub(crate) async fn link_wake<H: Host + ?Sized>(
             text: req.text,
             notice_kind: None,
             client_id: None,
+            immediate: true,
         },
     )
     .await?;

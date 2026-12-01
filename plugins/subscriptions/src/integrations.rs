@@ -123,7 +123,8 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
     let req = json!({
         "room_id": room_id,
         "target_session_id": target_session_id,
-        "text": text
+        "text": text,
+        "immediate": true
     });
     let _ = host.call(ROOMS_SERVICE, "post_notice", req).await;
 }

@@ -8,7 +8,7 @@ use crate::settle::NoticeKind;
 use crate::tree::{Node, Tree};
 use crate::types::{
     BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
-    SessionId, SessionState, Surface,
+    SessionId, SessionState, Surface, default_true,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -157,6 +157,8 @@ pub struct EntryDelivery {
     pub surface: Surface,
     pub reply: ReplyChannel,
     pub wake: bool,
+    #[serde(default = "default_true")]
+    pub immediate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meant_for: Option<SessionId>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -165,11 +167,25 @@ pub struct EntryDelivery {
 
 impl EntryDelivery {
     pub fn wake(to: &str, surface: Surface, reply: ReplyChannel) -> Self {
+        Self::wake_with_timing(to, surface, reply, true)
+    }
+
+    pub fn batched_wake(to: &str, surface: Surface, reply: ReplyChannel) -> Self {
+        Self::wake_with_timing(to, surface, reply, false)
+    }
+
+    pub fn wake_with_timing(
+        to: &str,
+        surface: Surface,
+        reply: ReplyChannel,
+        immediate: bool,
+    ) -> Self {
         Self {
             to: Principal::session(to),
             surface,
             reply,
             wake: true,
+            immediate,
             meant_for: None,
             why: String::new(),
         }
@@ -178,11 +194,13 @@ impl EntryDelivery {
 
 impl From<Delivery> for EntryDelivery {
     fn from(d: Delivery) -> Self {
+        let immediate = d.is_immediate();
         Self {
             to: d.to,
             surface: d.surface,
             reply: d.reply,
             wake: d.wake,
+            immediate,
             meant_for: d.meant_for,
             why: d.why,
         }

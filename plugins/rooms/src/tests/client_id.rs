@@ -46,6 +46,7 @@ async fn post_job(
             text: text.to_owned(),
             notice_kind: None,
             client_id: Some(client_id.to_owned()),
+            immediate: false,
         },
     )
     .await

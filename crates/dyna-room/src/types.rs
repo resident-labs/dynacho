@@ -100,6 +100,32 @@ impl DeliveryState {
     }
 }
 
+pub(crate) fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryTiming {
+    #[default]
+    Immediate,
+    Batched,
+}
+
+impl DeliveryTiming {
+    pub fn from_immediate(immediate: bool) -> Self {
+        if immediate {
+            Self::Immediate
+        } else {
+            Self::Batched
+        }
+    }
+
+    pub fn is_immediate(self) -> bool {
+        self == Self::Immediate
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Delivery {
     pub seq: u64,
@@ -107,6 +133,8 @@ pub struct Delivery {
     pub surface: Surface,
     pub reply: ReplyChannel,
     pub wake: bool,
+    #[serde(default)]
+    pub timing: DeliveryTiming,
     #[serde(default)]
     pub state: DeliveryState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -117,6 +145,12 @@ pub struct Delivery {
     pub why: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub steered: bool,
+}
+
+impl Delivery {
+    pub fn is_immediate(&self) -> bool {
+        self.timing.is_immediate()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

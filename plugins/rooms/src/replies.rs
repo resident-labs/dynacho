@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
+use dyna_room::deliver::is_immediate;
 use dyna_room::route::{Endpoint, receiver};
 use dyna_room::tree::Tree;
 use dyna_room::types::{
-    Conversation, Delivery, DeliveryState, EventId, FinalReply, PostCreated, Principal,
-    ReplyChannel, ReplyKind, SessionId, Surface,
+    Conversation, Delivery, DeliveryState, DeliveryTiming, EventId, FinalReply, PostCreated,
+    Principal, ReplyChannel, ReplyKind, SessionId, Surface,
 };
 
 use crate::api::RoomsState;
@@ -51,10 +52,21 @@ impl ReplyRouter {
 
     fn entry(&self, target_id: &str, reply: ReplyChannel) -> (SessionId, EntryDelivery) {
         let (to, meant_for, why) = self.route(target_id);
+        let immediate = is_immediate(&self.tree, &self.from, &to, false);
         let delivery = EntryDelivery {
             meant_for,
             why,
-            ..EntryDelivery::wake(&to, Surface::Session, reply)
+            ..EntryDelivery::wake_with_timing(&to, Surface::Session, reply, immediate)
+        };
+        (to, delivery)
+    }
+
+    fn waiting_entry(&self, target_id: &str, reply: ReplyChannel) -> (SessionId, EntryDelivery) {
+        let (to, meant_for, why) = self.route(target_id);
+        let delivery = EntryDelivery {
+            meant_for,
+            why,
+            ..EntryDelivery::batched_wake(&to, Surface::Session, reply)
         };
         (to, delivery)
     }
@@ -78,6 +90,7 @@ fn end_post_delivery(
     from_session: &str,
     routed: (SessionId, Option<SessionId>, String),
     home: Conversation,
+    immediate: bool,
 ) -> Delivery {
     let (to, meant_for, why) = routed;
     Delivery {
@@ -91,6 +104,7 @@ fn end_post_delivery(
             reply_to: String::new(),
         },
         wake: true,
+        timing: DeliveryTiming::from_immediate(immediate),
         state: DeliveryState::Pending,
         turn: None,
         meant_for,
@@ -139,11 +153,13 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
             .any(|d| d.seq == entry.seq)
         {
             let home = reply.reply.home.clone();
+            let immediate = is_immediate(&router.tree, &router.from, &wake_id, false);
             target_rt.value.open_deliveries.push(end_post_delivery(
                 entry,
                 batch.from_session,
                 routed,
                 home,
+                immediate,
             ));
             target_rt.save(host).await?;
         }
@@ -169,7 +185,7 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
         let Some(target_id) = reply.reply.target.as_ref().and_then(Principal::session_id) else {
             continue;
         };
-        let (to, delivery) = router.entry(
+        let (to, delivery) = router.waiting_entry(
             target_id,
             ReplyChannel {
                 kind: ReplyKind::Post,

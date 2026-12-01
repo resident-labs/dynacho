@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::address::{AddressKind, parse_address};
+use crate::batch::{INPUT_BATCH_WINDOW_MS, batch_deadline_ms};
 use crate::deliver::{
     DeliveryInput, Destination, Recipient, final_replies, posts_for_replies,
 };
@@ -13,8 +14,8 @@ use crate::settle::{
 };
 use crate::tree::{Node, Tree, TreeError};
 use crate::types::{
-    BoxState, BoxWant, Conversation, Delivery, DeliveryState, PendingReason, PostCreated,
-    PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
+    BoxState, BoxWant, Conversation, Delivery, DeliveryState, DeliveryTiming, PendingReason,
+    PostCreated, PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
     SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome, WaitKind,
 };
 use crate::waiting::{HandlerRunState, WaitFact, session_waits};
@@ -43,6 +44,7 @@ fn mk_delivery(seq: u64, to: &str, reply: ReplyChannel) -> Delivery {
         surface: Surface::Feed,
         reply,
         wake: true,
+        timing: DeliveryTiming::Immediate,
         state: DeliveryState::Pending,
         turn: None,
         meant_for: None,
@@ -175,6 +177,7 @@ fn deliveries_reply_channels() {
         has_mentions: true,
         home: feed.clone(),
         reply_to: String::new(),
+        immediate_override: false,
     });
     assert_eq!(owner_feed[0].reply.kind, ReplyKind::Final);
     assert_eq!(owner_feed[0].reply.reply_to, "ev1");
@@ -188,6 +191,7 @@ fn deliveries_reply_channels() {
         has_mentions: false,
         home: feed.clone(),
         reply_to: String::new(),
+        immediate_override: false,
     });
     assert_eq!(unmentioned[0].to, Principal::session("root"));
 
@@ -200,6 +204,7 @@ fn deliveries_reply_channels() {
         has_mentions: true,
         home: feed,
         reply_to: String::new(),
+        immediate_override: false,
     });
     assert_eq!(child_result[0].reply.kind, ReplyKind::Post);
 }
@@ -216,6 +221,7 @@ fn deliveries_group_and_self_filtering() {
         has_mentions: true,
         home: Conversation::Feed,
         reply_to: String::new(),
+        immediate_override: false,
     });
     assert_eq!(group[0].reply.kind, ReplyKind::None);
 
@@ -228,6 +234,7 @@ fn deliveries_group_and_self_filtering() {
         has_mentions: true,
         home: Conversation::Feed,
         reply_to: String::new(),
+        immediate_override: false,
     });
     assert!(self_mention.is_empty());
 }
@@ -454,4 +461,62 @@ fn render_box_update_outside_sanitization_and_posts() {
         context: String::new(), spoken: false, source: None, hook: "ci".to_owned(),
     };
     assert!(render_post(&hook_post).contains("<outside source=\"subscription ci\">"));
+}
+
+#[test]
+fn delivery_immediacy_classification_matches_batching_rules() {
+    let tree = sample_tree();
+    let check = |from: Principal, to: &str, immediate_override: bool| -> bool {
+        let ds = tree.deliveries(&DeliveryInput {
+            event_id: "ev".to_owned(),
+            seq: 1,
+            from,
+            surface: Surface::Feed,
+            recipients: vec![Recipient {
+                session: to.to_owned(),
+                explicit: true,
+            }],
+            has_mentions: true,
+            home: Conversation::Feed,
+            reply_to: String::new(),
+            immediate_override,
+        });
+        ds[0].is_immediate()
+    };
+    assert!(check(Principal::Owner, "b", false));
+    assert!(check(Principal::session("root"), "b", false));
+    assert!(check(Principal::session("a"), "b", false));
+    assert!(check(Principal::session("a"), "c", false));
+    assert!(!check(Principal::session("b"), "a", false));
+    assert!(!check(Principal::session("b"), "root", false));
+    assert!(!check(Principal::session("outside"), "root", false));
+    assert!(!check(Principal::Engine, "a", false));
+    assert!(!check(Principal::Service { name: "ci".to_owned() }, "a", false));
+    assert!(check(Principal::Engine, "a", true));
+}
+
+#[test]
+fn batch_deadline_ms_and_serde_defaults() {
+    let mut batched = mk_delivery(1, "root", ReplyChannel::none());
+    batched.timing = DeliveryTiming::Batched;
+    let immediate = mk_delivery(2, "root", ReplyChannel::none());
+    let mut no_wake = batched.clone();
+    no_wake.wake = false;
+
+    assert_eq!(batch_deadline_ms(0, 10_000, std::slice::from_ref(&batched)), None);
+    assert_eq!(batch_deadline_ms(10_000, 10_000 + INPUT_BATCH_WINDOW_MS, std::slice::from_ref(&batched)), None);
+    assert_eq!(batch_deadline_ms(10_000, 25_000, std::slice::from_ref(&no_wake)), None);
+    assert_eq!(batch_deadline_ms(10_000, 25_000, std::slice::from_ref(&batched)), Some(70_000));
+    assert_eq!(batch_deadline_ms(10_000, 25_000, &[batched, immediate]), None);
+
+    let legacy_delivery: Delivery = serde_json::from_str(
+        r#"{"seq":1,"to":{"kind":"session","session":"s1"},"surface":"feed","reply":{"kind":"none"},"wake":true}"#,
+    )
+    .unwrap();
+    assert!(legacy_delivery.is_immediate());
+    let legacy_entry: crate::api::EntryDelivery = serde_json::from_str(
+        r#"{"to":{"kind":"session","session":"s1"},"surface":"feed","reply":{"kind":"none"},"wake":true}"#,
+    )
+    .unwrap();
+    assert!(legacy_entry.immediate);
 }

@@ -34,6 +34,7 @@ async fn append_non_waking_owner_post(
             surface: Surface::Feed,
             reply: ReplyChannel::none(),
             wake: false,
+            immediate: true,
             meant_for: None,
             why: String::new(),
         }],

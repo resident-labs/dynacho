@@ -464,7 +464,9 @@ async fn close_session_inner<H: Host + ?Sized>(
         )
         .await;
     if !paused {
-        dispatch_wakes(host, &req.room_id, to_wake);
+        for target in to_wake {
+            host.spawn_wake(req.room_id.clone(), target);
+        }
     }
     redraw::emit_ui_updated(host, "session_closed").await;
     Ok(res)
@@ -632,7 +634,7 @@ fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEn
             hook: String::new(),
         },
         created_at_ms: now_ms,
-        deliveries: vec![EntryDelivery::wake(
+        deliveries: vec![EntryDelivery::batched_wake(
             &notice.to,
             Surface::Engine,
             ReplyChannel::none(),
@@ -753,14 +755,14 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     host: &H,
     input: PostInput,
 ) -> Result<PostRes, HostError> {
-    post_message_with_notice(state, host, input, None).await
+    post_message_with_notice(state, host, input, (None, false)).await
 }
 
 async fn post_message_with_notice<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
-    notice_kind: Option<NoticeKind>,
+    notice: (Option<NoticeKind>, bool),
 ) -> Result<PostRes, HostError> {
     let dedup_key = input
         .req
@@ -770,7 +772,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         .filter(|id| !id.is_empty())
         .map(|id| client_post_key(&input.room_id, &input.from, id));
     let Some(key) = dedup_key else {
-        return post_message_inner(state, host, input, notice_kind).await;
+        return post_message_inner(state, host, input, notice).await;
     };
     let held = state.gate(&key).hold_owned().await;
     if let Some(prior) = get_kv::<H, PostRes>(host, NS_CLIENT_POST, &key).await? {
@@ -778,7 +780,7 @@ async fn post_message_with_notice<H: Host + ?Sized>(
         state.drop_gate(&key);
         return Ok(prior);
     }
-    let res = post_message_inner(state, host, input, notice_kind).await;
+    let res = post_message_inner(state, host, input, notice).await;
     if let Ok(ref ok) = res {
         put_kv(host, NS_CLIENT_POST, &key, ok).await?;
     }
@@ -791,7 +793,7 @@ async fn post_message_inner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     input: PostInput,
-    notice_kind: Option<NoticeKind>,
+    notice: (Option<NoticeKind>, bool),
 ) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
     let meta = load_meta(host, &input.room_id).await?;
@@ -814,11 +816,12 @@ async fn post_message_inner<H: Host + ?Sized>(
         has_mentions,
         home: home.clone(),
         reply_to: input.req.reply_to.clone(),
+        immediate_override: notice.1,
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
     let mut entry = post_entry(&event_id, &input, (home, mentions), deliveries, host.now_ms());
-    entry.notice_kind = notice_kind;
+    entry.notice_kind = notice.0;
     let seq = store::append_post(host, &input.room_id, &entry).await?;
     let mut to_wake = Vec::new();
     let mut handler_deliveries = Vec::new();
@@ -895,12 +898,6 @@ async fn mark_delivery_read<H: Host + ?Sized>(
         rt.save(host).await?;
     }
     Ok(())
-}
-
-fn dispatch_wakes<H: Host + ?Sized>(host: &H, room_id: &str, to_wake: Vec<SessionId>) {
-    for target in to_wake {
-        host.spawn_wake(room_id.to_owned(), target);
-    }
 }
 
 type PostRouteAcc<'a> = (&'a mut Vec<SessionId>, &'a mut Vec<HandlerDelivery>);
@@ -1079,7 +1076,7 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             client_id: req.client_id,
         },
     };
-    post_message_with_notice(state, host, input, req.notice_kind).await
+    post_message_with_notice(state, host, input, (req.notice_kind, req.immediate)).await
 }
 
 pub(crate) async fn list_sessions<H: Host + ?Sized>(

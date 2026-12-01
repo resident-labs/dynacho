@@ -8,8 +8,8 @@ use crate::render::{
 };
 use crate::tree::{Node, Tree};
 use crate::types::{
-    BoxState, BoxWant, Conversation, CrossRoomSource, Delivery, DeliveryState, PostCreated,
-    PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
+    BoxState, BoxWant, Conversation, CrossRoomSource, Delivery, DeliveryState, DeliveryTiming,
+    PostCreated, PostEvent, Principal, ReplyChannel, ReplyKind, Responsibility, ResponsibilityKind,
     SessionState, Surface,
 };
 
@@ -45,7 +45,7 @@ fn parity_deliveries_full_table() {
         let got = tree.deliveries(&DeliveryInput {
             event_id: "event".to_owned(), seq: 1, from, surface,
             recipients: vec![Recipient { session: to.to_owned(), explicit: true }],
-            has_mentions: true, home, reply_to: reply_to.to_owned(),
+            has_mentions: true, home, reply_to: reply_to.to_owned(), immediate_override: false,
         });
         assert_eq!((got.len(), got[0].reply.kind, got[0].reply.reply_to.as_str(), got[0].wake), (1, want_kind, want_reply_to, true));
     }
@@ -53,10 +53,12 @@ fn parity_deliveries_full_table() {
     assert!(Tree::new(Vec::new()).deliveries(&DeliveryInput {
         event_id: "e".to_owned(), seq: 1, from: owner.clone(), surface: Surface::Feed,
         recipients: Vec::new(), has_mentions: false, home: feed.clone(), reply_to: String::new(),
+        immediate_override: false,
     }).is_empty());
     assert!(tree.deliveries(&DeliveryInput {
         event_id: "e".to_owned(), seq: 1, from: owner, surface: Surface::Feed,
         recipients: Vec::new(), has_mentions: true, home: feed, reply_to: String::new(),
+        immediate_override: false,
     }).is_empty());
 }
 
@@ -70,7 +72,7 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
     let mk_in = |target: Principal, home: Conversation| Delivery {
         seq: 1, to: root.clone(), surface: Surface::Feed,
         reply: ReplyChannel { kind: ReplyKind::Final, target: Some(target), home, reply_to: String::new() },
-        wake: true, state: DeliveryState::Read, turn: None, meant_for: None, why: String::new(), steered: false,
+        wake: true, timing: DeliveryTiming::Immediate, state: DeliveryState::Read, turn: None, meant_for: None, why: String::new(), steered: false,
     };
     let inputs = vec![mk_in(owner.clone(), feed.clone())];
     let to_lead = PostEvent {
@@ -184,6 +186,7 @@ fn delivery_for(to: &str, surface: Surface) -> Delivery {
         surface,
         reply: ReplyChannel::none(),
         wake: true,
+        timing: DeliveryTiming::Immediate,
         state: DeliveryState::Pending,
         turn: None,
         meant_for: None,

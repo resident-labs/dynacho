@@ -14,7 +14,7 @@ use crate::host::{Host, HostError, HostFuture};
 use crate::link;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH, TOPIC_PRE_MODEL_APPLIED,
-    TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
+    TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -121,6 +121,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
+            let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(link::TOPIC_READY)?;
             let _ = ctx.subscribe(TOPIC_PRE_MODEL_APPLIED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
@@ -195,6 +196,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let interested = matches!(
                 topic,
                 TOPIC_ROOMS_TICK
+                    | TOPIC_ROOMS_BATCH
                     | link::TOPIC_READY
                     | TOPIC_PRE_MODEL_APPLIED
                     | TOPIC_ACCOUNT_SWITCH
@@ -225,6 +227,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 TOPIC_SESSION_CLOSED => {
                     if let Ok(value) = data.parse_json() {
                         let _ = account_switch::on_session_closed(&host, value).await;
+                    }
+                }
+                TOPIC_ROOMS_BATCH => {
+                    if let Ok(value) = data.parse_json() {
+                        wake::on_batch_wake(&host, value);
                     }
                 }
                 _ => wake::on_tick(&state, &host).await,

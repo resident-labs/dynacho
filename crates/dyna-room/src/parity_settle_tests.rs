@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use crate::settle::{PendingChildWork, SettleInput, settle_turn};
 use crate::types::{
-    Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
-    ReplyKind, SessionWaiting, Surface, TurnCause, TurnOutcome, WaitKind,
+    Conversation, Delivery, DeliveryState, DeliveryTiming, PostCreated, PostEvent, Principal,
+    ReplyChannel, ReplyKind, SessionWaiting, Surface, TurnCause, TurnOutcome, WaitKind,
 };
 use crate::waiting::{HandlerRunState, WaitFact, session_waits};
 
@@ -14,6 +14,7 @@ fn taken(seq: u64, reply: ReplyChannel) -> Delivery {
         surface: Surface::Feed,
         reply,
         wake: true,
+        timing: DeliveryTiming::Immediate,
         state: DeliveryState::Taken,
         turn: Some("turn".to_owned()),
         meant_for: None,

@@ -2,6 +2,7 @@
 
 pub mod address;
 pub mod api;
+pub mod batch;
 pub mod deliver;
 pub mod render;
 pub mod route;
