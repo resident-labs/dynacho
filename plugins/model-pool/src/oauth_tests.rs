@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dyna_accounts_contracts::{BalanceState, QuotaReading};
+use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;

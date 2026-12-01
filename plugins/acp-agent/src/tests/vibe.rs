@@ -228,7 +228,7 @@ async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hide
             .unwrap(),
     )
     .unwrap();
-    let _: SignInFinishRes = decode(
+    let finished: SignInFinishRes = decode(
         api::dispatch(&state, &host, SIGNIN_FINISH, json!({ "attempt_id": "att_v2", "input": "" }))
             .await
             .unwrap(),

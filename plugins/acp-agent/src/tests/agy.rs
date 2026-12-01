@@ -311,7 +311,7 @@ async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
             .unwrap(),
     )
     .unwrap();
-    let _: SignInFinishRes = decode(
+    let finished: SignInFinishRes = decode(
         api::dispatch(
             &state,
             &host,

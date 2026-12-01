@@ -60,6 +60,11 @@ impl KernelLog {
             .collect()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        let log = self.lock();
+        log.puts.is_empty() && log.deletes.is_empty() && log.events.is_empty()
+    }
+
     pub(crate) fn fail_puts(&self, fail: bool) {
         self.fail_puts.store(fail, Ordering::SeqCst);
     }

@@ -5,7 +5,7 @@ use dyna_accounts_contracts::{
     REFRESH_USAGE, RefreshUsageRes, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START,
     SignInFinishRes, SignInPendingRes,
 };
-use nacho_contracts::llm::{CompleteReq, CompleteRes, FinishReason};
+use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
 
@@ -36,7 +36,7 @@ impl VendorAdapter for MockAdapter {
             Ok(CompleteRes {
                 content,
                 tool_calls: Vec::new(),
-                finish_reason: FinishReason::Stop,
+                finish_reason: "stop".to_owned(),
                 usage: None,
             })
         })
