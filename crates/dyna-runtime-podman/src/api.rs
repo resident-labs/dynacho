@@ -98,6 +98,8 @@ pub(crate) struct BoxRecord {
     pub extra_forwards: BTreeMap<String, (u16, u16)>,
     #[serde(default)]
     pub workspace_bound: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shipped: BTreeMap<String, String>,
     #[serde(default)]
     pub state: BoxState,
     #[serde(default)]
@@ -466,22 +468,40 @@ async fn settle_wake<H: Host>(
         }
     }
     if !customization.plugins.is_empty() {
-        let remote_ports: BTreeMap<String, u16> = record
-            .extra_forwards
-            .iter()
-            .map(|(k, &(_, remote_p))| (k.clone(), remote_p))
-            .collect();
-        let urls = customizer::resolve_forward_urls(
-            customization,
-            &remote_ports,
-            record.ssh_target.is_some(),
-        );
-        let plugins = customizer::substitute_plugins(&customization.plugins, &urls);
-        ship::ship_plugin_files(host, &record.host_id, &record.container_name, &plugins).await?;
-        client::apply_box_plugins(host, record.local_port, &record.token, &session_id, &plugins)
-            .await?;
+        apply_plugins(host, gate, record, customization, started_by_us).await?;
     }
     Ok(())
+}
+
+async fn apply_plugins<H: Host>(
+    host: &H,
+    gate: &Gate,
+    record: &mut BoxRecord,
+    customization: &BoxCustomization,
+    started_by_us: bool,
+) -> Result<(), HostError> {
+    let remote_ports: BTreeMap<String, u16> = record
+        .extra_forwards
+        .iter()
+        .map(|(k, &(_, remote_p))| (k.clone(), remote_p))
+        .collect();
+    let urls = customizer::resolve_forward_urls(
+        customization,
+        &remote_ports,
+        record.ssh_target.is_some(),
+    );
+    let plugins = customizer::substitute_plugins(&customization.plugins, &urls);
+    if ship::ship_plugin_files(host, record, &plugins, started_by_us).await? {
+        let _ = save_box(host, gate, record).await;
+    }
+    client::apply_box_plugins(
+        host,
+        record.local_port,
+        &record.token,
+        &record.session_id,
+        &plugins,
+    )
+    .await
 }
 
 async fn abandon_wake<H: Host>(host: &H, record: &BoxRecord, started_by_us: bool) {
@@ -629,6 +649,7 @@ fn build_local_record(input: &TransportInput<'_>, workspace_bound: bool) -> BoxR
         workspace_bound,
         state: BoxState::Ready,
         launched_at_ms: 0,
+        shipped: BTreeMap::new(),
     }
 }
 
@@ -701,6 +722,7 @@ async fn build_ssh_record<H: Host>(
         workspace_bound,
         state: BoxState::Ready,
         launched_at_ms: 0,
+        shipped: BTreeMap::new(),
     })
 }
 
