@@ -8,13 +8,19 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, SERVICE};
+use crate::rooms::RoomView;
 use crate::shell::{self, SETTINGS_PROVIDER_ID};
 use crate::store::{self, StudioView};
+
+pub(crate) mod rooms;
 
 pub(crate) const ACTION_SET_TAB: &str = "ui.set_settings_tab";
 const DEFAULT_TAB: &str = "accounts";
 
-const SECTIONS: [(&str, &str, &str); 1] = [("appearance", "Appearance", "monitor")];
+const SECTIONS: [(&str, &str, &str); 2] = [
+    ("rooms", "Rooms", "users"),
+    ("appearance", "Appearance", "monitor"),
+];
 
 #[derive(Debug, Clone, Deserialize)]
 struct ExtraSection {
@@ -49,12 +55,14 @@ async fn page<H: Host + ?Sized>(host: &H, studio: &StudioView, stored: &str) -> 
     let extras = load_extra_sections(host).await;
     let tab = active_tab(stored, &extras);
     let label = tab_label(&tab, &extras);
+    let rooms = crate::rooms::list_rooms(host).await;
     let nav = settings_nav(NavView {
         current: &tab,
         studio,
         extras: &extras,
+        room_count: rooms.as_ref().ok().map(Vec::len),
     });
-    let pane_children = pane_content(host, &tab, studio, &extras).await;
+    let pane_children = pane_content(host, &tab, studio, &extras, rooms.as_deref()).await;
     let pane = UiNode::Scroll {
         id: "settings-scroll".to_owned(),
         style: NodeStyle {
@@ -86,6 +94,7 @@ async fn pane_content<H: Host + ?Sized>(
     current: &str,
     studio: &StudioView,
     extras: &[ExtraSection],
+    rooms: Result<&[RoomView], &HostError>,
 ) -> Vec<UiNode> {
     let mut children = Vec::new();
     if let Some(extra) = extras.iter().find(|s| s.id == current) {
@@ -95,6 +104,10 @@ async fn pane_content<H: Host + ?Sized>(
         } else {
             children.extend(extra_nodes);
         }
+        return children;
+    }
+    if current == "rooms" {
+        children.push(rooms::section(host, rooms).await);
         return children;
     }
     children.push(appearance_section(studio));
@@ -116,7 +129,11 @@ fn tab_label(tab: &str, extras: &[ExtraSection]) -> String {
     if let Some(extra) = extras.iter().find(|s| s.id == tab) {
         return extra.label.clone();
     }
-    "Appearance".to_owned()
+    SECTIONS
+        .iter()
+        .find(|(id, _, _)| *id == tab)
+        .map_or("Appearance", |(_, label, _)| *label)
+        .to_owned()
 }
 
 fn top_bar(label: &str) -> UiNode {
@@ -152,6 +169,7 @@ struct NavView<'a> {
     current: &'a str,
     studio: &'a StudioView,
     extras: &'a [ExtraSection],
+    room_count: Option<usize>,
 }
 
 fn settings_nav(view: NavView<'_>) -> UiNode {
@@ -173,11 +191,11 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
         ));
     }
     for (id, label, icon) in SECTIONS {
-        let badge = Some(if view.studio.theme_mode == "light" {
-            "Light".to_owned()
-        } else {
-            "Dark".to_owned()
-        });
+        let badge = match id {
+            "rooms" => view.room_count.map(|count| count.to_string()),
+            _ if view.studio.theme_mode == "light" => Some("Light".to_owned()),
+            _ => Some("Dark".to_owned()),
+        };
         items.push(settings_nav_item(id, label, icon, badge, view.current == id));
     }
     nodes::boxed(
@@ -264,6 +282,7 @@ fn appearance_section(studio: &StudioView) -> UiNode {
         checked: studio.use_system_titlebar,
         service: "service.ui.shell",
         action_id: "set_system_titlebar",
+        payload: json!({}),
     });
     let dark_mode_row = toggle_setting_row(ToggleRowSpec {
         id: "settings-dark-mode",
@@ -272,6 +291,7 @@ fn appearance_section(studio: &StudioView) -> UiNode {
         checked: studio.theme_mode != "light",
         service: "service.ui.theme",
         action_id: "toggle_mode",
+        payload: json!({}),
     });
     let card = nodes::boxed(
         settings_group_style(),
@@ -298,6 +318,7 @@ struct ToggleRowSpec<'a> {
     checked: bool,
     service: &'a str,
     action_id: &'a str,
+    payload: Value,
 }
 
 fn toggle_setting_row(spec: ToggleRowSpec<'_>) -> UiNode {
@@ -320,7 +341,7 @@ fn toggle_setting_row(spec: ToggleRowSpec<'_>) -> UiNode {
         service: spec.service.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: spec.action_id.to_owned(),
-        payload: json!({}),
+        payload: spec.payload,
     };
     nodes::boxed(
         NodeStyle {

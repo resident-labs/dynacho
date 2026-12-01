@@ -19,7 +19,7 @@ fn render_settings(host: &FakeHost) -> String {
     serde_json::to_string(&surface).unwrap()
 }
 
-fn seed_accounts(host: &FakeHost) {
+pub(super) fn seed_accounts(host: &FakeHost) {
     *host.settings_sections.lock().unwrap() = vec![json!({
         "id": "accounts",
         "plugin_id": "dyna.model-pool",

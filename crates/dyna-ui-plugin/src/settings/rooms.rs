@@ -1,0 +1,301 @@
+use dyna_ui_nodes::{
+    self as nodes, Action, field_group, group, group_heading, icon_tile, section_title,
+};
+use nacho_contracts::ui::{
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
+    UiNode, UiTone,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use super::{ToggleRowSpec, toggle_setting_row};
+use crate::api::{emit_selection_updated, invalid_action, required_str};
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::rooms::RoomView;
+use crate::store;
+
+pub(crate) const ACTION_OPEN_ROOM: &str = "ui.open_room_settings";
+pub(crate) const ACTION_RENAME: &str = "ui.rename_room";
+pub(crate) const ACTION_APPROVAL: &str = "ui.set_room_approval";
+
+#[derive(Deserialize)]
+struct RoomDetail {
+    #[serde(default)]
+    approval_required: bool,
+}
+
+fn name_field(room_id: &str) -> String {
+    format!("dyna.ui.settings.room-name.{room_id}")
+}
+
+pub(super) async fn section<H: Host + ?Sized>(
+    host: &H,
+    rooms: Result<&[RoomView], &HostError>,
+) -> UiNode {
+    let mut children = vec![section_title(
+        "Rooms",
+        "Rename a room, choose whether its sessions need approval, or pause it.",
+    )];
+    match rooms {
+        Ok([]) => children.push(nodes::text("No rooms yet.", TextSize::Xs, UiTone::Muted)),
+        Ok(rooms) => children.push(room_group(host, rooms).await),
+        Err(err) => children.push(nodes::text(
+            format!("Couldn't load rooms: {}", err.message),
+            TextSize::Xs,
+            UiTone::Danger,
+        )),
+    }
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(18),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
+async fn room_group<H: Host + ?Sized>(host: &H, rooms: &[RoomView]) -> UiNode {
+    let open = store::settings_room(host).await.unwrap_or_default();
+    let mut rows = Vec::new();
+    for room in rooms {
+        let panel = if room.id == open {
+            Some(detail(room, approval(host, &room.id).await))
+        } else {
+            None
+        };
+        rows.push(room_row(room, panel));
+    }
+    group(group_heading(&format!("ROOMS · {}", rooms.len())), rows)
+}
+
+async fn approval<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<bool, HostError> {
+    let req = json!({ "room_id": room_id });
+    let detail: RoomDetail = call_json(host, ROOMS_SERVICE, "get_room", &req).await?;
+    Ok(detail.approval_required)
+}
+
+fn room_row(room: &RoomView, panel: Option<UiNode>) -> UiNode {
+    let mut right = Vec::new();
+    if room.paused {
+        right.push(nodes::text("Paused", TextSize::Xs, UiTone::Muted));
+    }
+    let chevron = if panel.is_some() {
+        "chevron-down"
+    } else {
+        "chevron-right"
+    };
+    right.push(nodes::icon(chevron, 14, UiTone::Muted));
+    let header = UiNode::Clickable {
+        id: format!("dyna.ui.settings.room.{}", room.id),
+        style: NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            gap: Some(12),
+            padding_x: Some(16),
+            padding_y: Some(13),
+            ..NodeStyle::default()
+        },
+        active: false,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: ACTION_OPEN_ROOM.to_owned(),
+        payload: json!({ "room_id": room.id }),
+        children: vec![
+            nodes::row(
+                12,
+                vec![
+                    icon_tile("users", room.paused),
+                    nodes::bold(room.name.as_str(), TextSize::Sm, UiTone::Default),
+                ],
+            ),
+            nodes::row(8, right),
+        ],
+        context_menu: Vec::new(),
+    };
+    let mut blocks = vec![header];
+    blocks.extend(panel);
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            ..NodeStyle::default()
+        },
+        blocks,
+    )
+}
+
+fn detail(room: &RoomView, approval: Result<bool, HostError>) -> UiNode {
+    let approval_row = match approval {
+        Ok(checked) => toggle_setting_row(ToggleRowSpec {
+            id: "dyna.ui.settings.room-approval",
+            title: "Requires approval",
+            subtitle: "Starting, moving or closing a session waits for approval.",
+            checked,
+            service: SERVICE,
+            action_id: ACTION_APPROVAL,
+            payload: json!({ "room_id": room.id }),
+        }),
+        Err(err) => nodes::text(
+            format!("Couldn't load this room's settings: {}", err.message),
+            TextSize::Xs,
+            UiTone::Danger,
+        ),
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(16),
+            padding_x: Some(16),
+            padding_y: Some(16),
+            bg: Some(SurfaceBg::Code),
+            border: Some(BorderSide::Top),
+            animation: Some(nodes::slide_up()),
+            ..NodeStyle::default()
+        },
+        vec![name_row(room), approval_row, pause_row(room)],
+    )
+}
+
+fn name_row(room: &RoomView) -> UiNode {
+    let field = name_field(&room.id);
+    let input = nodes::boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![UiNode::TextInput {
+            field_id: field.clone(),
+            placeholder: "Room name".to_owned(),
+            value: room.name.clone(),
+            icon: None,
+            shortcut_hint: None,
+            masked: false,
+            service: SERVICE.to_owned(),
+            plugin_id: ID.to_owned(),
+            submit_action: Some(ACTION_RENAME.to_owned()),
+        }],
+    );
+    let save = Action::new(ID, "dyna.ui.settings.room-rename", SERVICE, ACTION_RENAME)
+        .label("Rename")
+        .variant(ButtonVariant::Secondary)
+        .payload(json!({}))
+        .fields([&field])
+        .build();
+    field_group("Name", None, nodes::row(8, vec![input, save]), None)
+}
+
+fn pause_row(room: &RoomView) -> UiNode {
+    let (title, subtitle, label) = if room.paused {
+        (
+            "Paused",
+            "Its sessions don't wake, and it stays off the rail and Home until you resume it.",
+            "Resume room",
+        )
+    } else {
+        (
+            "Active",
+            "Pausing stops its sessions from waking and takes it off the rail and Home.",
+            "Pause room",
+        )
+    };
+    let copy = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::bold(title, TextSize::Sm, UiTone::Default),
+            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
+        ],
+    );
+    let button = Action::new(
+        "dyna.rooms",
+        "dyna.ui.settings.room-pause",
+        ROOMS_SERVICE,
+        "rooms.set_paused",
+    )
+    .label(label)
+    .variant(ButtonVariant::Secondary)
+    .payload(json!({ "room_id": room.id, "paused": !room.paused }))
+    .build();
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            gap: Some(12),
+            ..NodeStyle::default()
+        },
+        vec![copy, button],
+    )
+}
+
+pub(crate) async fn open<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let Some(room_id) = required_str(payload, "room_id") else {
+        return Ok(invalid_action("room_id is required"));
+    };
+    let open = if store::settings_room(host).await? == room_id {
+        String::new()
+    } else {
+        room_id
+    };
+    store::set_settings_room(host, &open).await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: json!({ "room_id": open }),
+    })
+}
+
+pub(crate) async fn rename<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let room_id = store::settings_room(host).await?;
+    if room_id.is_empty() {
+        return Ok(invalid_action("no room is open"));
+    }
+    let typed = payload["fields"][name_field(&room_id)]
+        .as_str()
+        .or_else(|| payload["text"].as_str())
+        .unwrap_or_default();
+    update(host, json!({ "room_id": room_id, "name": typed })).await
+}
+
+pub(crate) async fn set_approval<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let Some(room_id) = required_str(payload, "room_id") else {
+        return Ok(invalid_action("room_id is required"));
+    };
+    let Some(checked) = payload["checked"].as_bool() else {
+        return Ok(invalid_action("checked is required"));
+    };
+    update(
+        host,
+        json!({ "room_id": room_id, "approval_required": checked }),
+    )
+    .await
+}
+
+async fn update<H: Host + ?Sized>(host: &H, req: Value) -> Result<UiActionRes, HostError> {
+    Ok(
+        match call_json::<_, _, Value>(host, ROOMS_SERVICE, "update_room", &req).await {
+            Ok(room) => UiActionRes {
+                ok: true,
+                message: None,
+                data: room,
+            },
+            Err(err) => invalid_action(&err.message),
+        },
+    )
+}

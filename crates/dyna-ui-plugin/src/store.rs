@@ -11,6 +11,7 @@ pub(crate) const NS_UI: &str = "dyna_ui_state";
 pub(crate) const SELECTION_KEY: &str = "selection";
 pub(crate) const DEPTH_FILTER_KEY: &str = "feed_depth_filter";
 pub(crate) const SETTINGS_TAB_KEY: &str = "settings_tab";
+pub(crate) const SETTINGS_ROOM_KEY: &str = "settings_room";
 
 pub(crate) async fn get_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
     let req = KvGetReq {
@@ -53,16 +54,31 @@ pub(crate) async fn set_depth_filter<H: Host + ?Sized>(
 }
 
 pub(crate) async fn settings_tab<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
-    let req = KvGetReq {
-        namespace: NS_UI.to_owned(),
-        key: SETTINGS_TAB_KEY.to_owned(),
-    };
-    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
-    res.value.map_or_else(|| Ok(String::new()), decode)
+    get_text(host, SETTINGS_TAB_KEY).await
 }
 
 pub(crate) async fn set_settings_tab<H: Host + ?Sized>(host: &H, tab: &str) -> Result<(), HostError> {
     put(host, SETTINGS_TAB_KEY, tab).await
+}
+
+pub(crate) async fn settings_room<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
+    get_text(host, SETTINGS_ROOM_KEY).await
+}
+
+pub(crate) async fn set_settings_room<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<(), HostError> {
+    put(host, SETTINGS_ROOM_KEY, room_id).await
+}
+
+async fn get_text<H: Host + ?Sized>(host: &H, key: &str) -> Result<String, HostError> {
+    let req = KvGetReq {
+        namespace: NS_UI.to_owned(),
+        key: key.to_owned(),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    res.value.map_or_else(|| Ok(String::new()), decode)
 }
 
 async fn put<H: Host + ?Sized, T: serde::Serialize + ?Sized>(

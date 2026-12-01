@@ -58,6 +58,9 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
+        settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
+        settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
+        settings::rooms::ACTION_APPROVAL => settings::rooms::set_approval(host, &req.payload).await,
         action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
 }
@@ -218,7 +221,7 @@ async fn reject_unknown_room<H: Host + ?Sized>(host: &H, room_id: &str) -> Optio
     }
 }
 
-fn required_str(payload: &Value, key: &str) -> Option<String> {
+pub(crate) fn required_str(payload: &Value, key: &str) -> Option<String> {
     payload
         .get(key)
         .and_then(Value::as_str)
@@ -227,7 +230,7 @@ fn required_str(payload: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn invalid_action(message: &str) -> UiActionRes {
+pub(crate) fn invalid_action(message: &str) -> UiActionRes {
     UiActionRes {
         ok: false,
         message: Some(message.to_owned()),
@@ -235,7 +238,7 @@ fn invalid_action(message: &str) -> UiActionRes {
     }
 }
 
-async fn emit_selection_updated<H: Host + ?Sized>(host: &H) {
+pub(crate) async fn emit_selection_updated<H: Host + ?Sized>(host: &H) {
     let _ = host
         .emit(
             topics::UI_UPDATED,
