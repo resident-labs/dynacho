@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
 use std::sync::Mutex;
 
-use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload, SystemPromptSection};
+use nacho_contracts::agent::{PreModelMessage, PreModelPayload, SystemPromptPayload, SystemPromptSection};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::llm::{CompleteReq, ModelConfig, ToolDef};
 use nacho_contracts::services;
@@ -146,13 +146,11 @@ fn services_list() -> Value {
     json!([
         {
             "service": "service.dyna_rooms",
-            "defs": [tool("post"), tool("session")],
-            "methods": ["link_tool", "link_pre_model", "link_tool_defs"]
+            "defs": [tool("post"), tool("session")]
         },
         {
             "service": "service.dyna_ops",
-            "defs": [tool("question")],
-            "methods": ["link_tool", "link_tool_defs"]
+            "defs": [tool("question")]
         }
     ])
 }
@@ -283,16 +281,47 @@ fn a_refused_link_call_is_a_tool_failure_with_the_status() {
 }
 
 #[test]
-fn pre_model_posts_to_each_service_that_allows_it_and_appends_the_answers() {
+fn pre_model_posts_to_the_host_route_once_and_appends_its_messages() {
     let host = FakeHost::answering(vec![Reply::Status(
         200,
-        json!({ "ok": true, "result": {"append": [{"content": "live context"}]} }),
+        json!({ "ok": true, "result": {"session_id": "s1", "turn_id": 1, "step": 0, "messages": [{"content": "live context"}, {"content": "prompt update"}]} }),
     )]);
-    let routes = routes(services_list());
     let updated = block_on(api::on_pre_model(
         &host,
         &config(),
-        &routes,
+        PreModelPayload {
+            session_id: "s1".to_owned(),
+            turn_id: 1,
+            step: 0,
+            messages: vec![PreModelMessage {
+                content: "steered".to_owned(),
+                images: Vec::new(),
+                visible: true,
+            }],
+        },
+    ));
+    let contents: Vec<&str> = updated
+        .messages
+        .iter()
+        .map(|m| m.content.as_str())
+        .collect();
+    assert_eq!(contents, ["steered", "live context", "prompt update"]);
+    let sent = host.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["service"], "host");
+    assert_eq!(sent[0]["method"], "pre_model");
+    assert_eq!(sent[0]["payload"]["messages"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn pre_model_keeps_the_payload_when_the_host_does_not_answer() {
+    let host = FakeHost::answering(vec![Reply::Status(
+        500,
+        json!({ "ok": false, "code": "link_error", "message": "boom" }),
+    )]);
+    let updated = block_on(api::on_pre_model(
+        &host,
+        &config(),
         PreModelPayload {
             session_id: "s1".to_owned(),
             turn_id: 1,
@@ -300,12 +329,7 @@ fn pre_model_posts_to_each_service_that_allows_it_and_appends_the_answers() {
             messages: Vec::new(),
         },
     ));
-    assert_eq!(updated.messages.len(), 1);
-    assert_eq!(updated.messages[0].content, "live context");
-    let sent = host.sent();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["service"], "service.dyna_rooms");
-    assert_eq!(sent[0]["method"], "link_pre_model");
+    assert!(updated.messages.is_empty());
 }
 
 fn section(id: &str, content: &str) -> SystemPromptSection {

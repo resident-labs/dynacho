@@ -185,7 +185,7 @@ impl PluginInstance for DynaLinkClientPlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            let (ctx, cfg, routes) = match (topic, self.mounted()) {
+            let (ctx, cfg, _) = match (topic, self.mounted()) {
                 (topics::AGENT_PRE_MODEL | topics::AGENT_SYSTEM_PROMPT, Ok(mounted)) => mounted,
                 (topics::AGENT_SYSTEM_PROMPT, Err(_)) => {
                     return Err(KernelError::plugin(
@@ -201,7 +201,7 @@ impl PluginInstance for DynaLinkClientPlugin {
                     let Ok(payload) = data.parse_json::<PreModelPayload>() else {
                         return Ok(InterceptOutcome::Pass(data));
                     };
-                    let updated = api::on_pre_model(&host, &cfg, &routes, payload).await;
+                    let updated = api::on_pre_model(&host, &cfg, payload).await;
                     InterceptOutcome::Pass(Payload::json(&updated)?)
                 }
                 _ => {

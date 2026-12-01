@@ -77,21 +77,21 @@ async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
     )
     .await
     .unwrap();
-    let first = pre_model::on_pre_model_bridge(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
+    let first = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
-    assert_eq!(first.append.len(), 2);
-    assert_eq!(first.append[1].content, "change direction");
-    let replay = pre_model::on_pre_model_bridge(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
+    assert_eq!(first.messages.len(), 2);
+    assert_eq!(first.messages[1].content, "change direction");
+    let replay = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await
         .unwrap();
-    assert_eq!(replay.append, first.append);
+    assert_eq!(replay.messages, first.messages);
     let rt = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(rt.open_deliveries[0].state, DeliveryState::Taken);
-    let next = pre_model::on_pre_model_bridge(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
+    let next = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 2, Vec::new()))
         .await
         .unwrap();
-    assert!(next.append.is_empty());
+    assert!(next.messages.is_empty());
 }
 
 #[test]

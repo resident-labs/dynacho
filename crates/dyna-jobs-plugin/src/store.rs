@@ -1,0 +1,185 @@
+use nacho_contracts::services;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::host::{Host, HostError, call_json, call_void, decode};
+use crate::manifest::{JOB_PREFIX, NAMESPACE, job_key};
+use crate::shell;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum JobState {
+    Running,
+    Done,
+    Failed,
+    Cancelled,
+    Lost,
+}
+
+impl JobState {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Lost => "lost",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Job {
+    pub id: String,
+    pub session_id: String,
+    pub room_id: String,
+    pub command: String,
+    pub description: String,
+    pub started_ms: i64,
+    pub state: JobState,
+    pub exit_code: Option<i32>,
+    pub pgid: i64,
+    pub dir: String,
+    pub background: bool,
+    pub woken: bool,
+    pub timeout_ms: Option<i64>,
+    pub cause: Option<String>,
+    pub ended_ms: Option<i64>,
+    pub read_offset: usize,
+    pub polls: u32,
+}
+
+impl Job {
+    pub(crate) fn out_path(&self) -> String {
+        format!("{}/out", self.dir)
+    }
+
+    pub(crate) fn label(&self) -> &str {
+        if self.description.trim().is_empty() {
+            &self.command
+        } else {
+            &self.description
+        }
+    }
+
+    pub(crate) fn timed_out(&self, now_ms: i64) -> bool {
+        self.timeout_ms
+            .is_some_and(|limit| now_ms - self.started_ms >= limit)
+    }
+}
+
+pub(crate) async fn get_job(host: &dyn Host, id: &str) -> Result<Option<Job>, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_get",
+        &json!({ "namespace": NAMESPACE, "key": job_key(id) }),
+    )
+    .await?;
+    match res.get("value") {
+        Some(value) if !value.is_null() => decode(value.clone()).map(Some),
+        _ => Ok(None),
+    }
+}
+
+async fn put_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    let value = serde_json::to_value(job)
+        .map_err(|error| HostError::new("serialize", error.to_string()))?;
+    call_void(
+        host,
+        services::STORAGE,
+        "kv_put",
+        &json!({ "namespace": NAMESPACE, "key": job_key(&job.id), "value": value }),
+    )
+    .await
+}
+
+pub(crate) async fn insert_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    let _hold = host.gate().hold().await;
+    put_job(host, job).await
+}
+
+pub(crate) async fn update<R>(
+    host: &dyn Host,
+    id: &str,
+    mutate: impl FnOnce(&mut Job) -> Option<R>,
+) -> Result<Option<R>, HostError> {
+    let _hold = host.gate().hold().await;
+    let Some(mut job) = get_job(host, id).await? else {
+        return Ok(None);
+    };
+    let Some(out) = mutate(&mut job) else {
+        return Ok(None);
+    };
+    put_job(host, &job).await?;
+    Ok(Some(out))
+}
+
+pub(crate) async fn finish(
+    host: &dyn Host,
+    id: &str,
+    end: (JobState, Option<i32>, Option<&str>),
+) -> Result<Option<Job>, HostError> {
+    let now = host.now_ms();
+    update(host, id, |job| {
+        if job.state != JobState::Running {
+            return None;
+        }
+        job.state = end.0;
+        job.exit_code = end.1;
+        job.cause = end.2.map(str::to_owned);
+        job.ended_ms = Some(now);
+        Some(job.clone())
+    })
+    .await
+}
+
+pub(crate) async fn list_jobs(host: &dyn Host) -> Result<Vec<Job>, HostError> {
+    let res: Value = call_json(
+        host,
+        services::STORAGE,
+        "kv_list",
+        &json!({ "namespace": NAMESPACE, "prefix": JOB_PREFIX }),
+    )
+    .await?;
+    let entries = res["entries"].as_array().cloned().unwrap_or_default();
+    let mut jobs: Vec<Job> = entries
+        .into_iter()
+        .filter_map(|entry| decode(entry["value"].clone()).ok())
+        .collect();
+    jobs.sort_by_key(|job| job.started_ms);
+    Ok(jobs)
+}
+
+pub(crate) async fn session_jobs(host: &dyn Host, session_id: &str) -> Result<Vec<Job>, HostError> {
+    let mut jobs = list_jobs(host).await?;
+    jobs.retain(|job| job.session_id == session_id);
+    Ok(jobs)
+}
+
+pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    call_void(
+        host,
+        services::STORAGE,
+        "kv_delete",
+        &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
+    )
+    .await?;
+    shell::remove(host, &job.dir).await;
+    Ok(())
+}
+
+pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
+    let finished: Vec<Job> = session_jobs(host, session_id)
+        .await?
+        .into_iter()
+        .filter(|job| job.state != JobState::Running)
+        .collect();
+    let excess = finished
+        .len()
+        .saturating_sub(crate::manifest::KEEP_FINISHED - 1);
+    for job in finished.iter().take(excess) {
+        delete_job(host, job).await?;
+    }
+    Ok(())
+}

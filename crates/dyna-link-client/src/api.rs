@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use nacho_contracts::agent::{PreModelMessage, PreModelPayload, SystemPromptPayload};
+use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolDef};
 use nacho_contracts::services;
@@ -35,8 +35,6 @@ pub struct LinkService {
     pub service: String,
     #[serde(default)]
     pub defs: Vec<ToolDef>,
-    #[serde(default)]
-    pub methods: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,19 +56,6 @@ impl LinkRoutes {
             .map(|service| service.service.as_str())
     }
 
-    fn pre_model_services(&self) -> Vec<&str> {
-        self.services
-            .iter()
-            .filter(|service| service.methods.iter().any(|m| m == "link_pre_model"))
-            .map(|service| service.service.as_str())
-            .collect()
-    }
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct BridgePreModelRes {
-    #[serde(default)]
-    append: Vec<PreModelMessage>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -181,30 +166,25 @@ pub(crate) async fn complete<H: Host + ?Sized>(
 pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     host: &H,
     cfg: &ClientConfig,
-    routes: &LinkRoutes,
     mut payload: PreModelPayload,
 ) -> PreModelPayload {
     let Ok(value) = serde_json::to_value(&payload) else {
         return payload;
     };
-    for service in routes.pre_model_services() {
-        let body = json!({
-            "service": service,
-            "method": "link_pre_model",
-            "payload": value
-        });
-        let Ok(res) = post_link(host, cfg, &body).await else {
-            continue;
-        };
-        if res.status != 200 {
-            continue;
-        }
-        if let Ok(parsed) = serde_json::from_str::<LinkCallResponse<BridgePreModelRes>>(&res.body)
-            && parsed.ok
-            && let Some(result) = parsed.result
-        {
-            payload.messages.extend(result.append);
-        }
+    let body = json!({
+        "service": HOST,
+        "method": "pre_model",
+        "payload": value
+    });
+    match post_link(host, cfg, &body)
+        .await
+        .and_then(decode_answer::<PreModelPayload>)
+    {
+        Ok(host_payload) => payload.messages.extend(host_payload.messages),
+        Err(err) => eprintln!(
+            "[{ID}][warn] the host's pre-model appends did not arrive: {}: {}",
+            err.code, err.message
+        ),
     }
     payload
 }
