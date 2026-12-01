@@ -185,8 +185,9 @@ async fn plugin_with(
 async fn complete_via(
     plugin: &DynaModelPoolPlugin,
     model: &str,
+    session: &str,
 ) -> Result<CompleteRes, KernelError> {
-    let req = complete_req(model, "sess-1");
+    let req = complete_req(model, session);
     let out = plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
         .await?;
@@ -234,7 +235,9 @@ async fn wait_for_fetch(plugin: &DynaModelPoolPlugin, account_id: &str) {
 async fn a_refusal_holds_the_account_until_a_new_reading_arrives() {
     let adapter = RefusingAdapter::new(&["acc-a"], "rate_limit_error", None);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    let res = complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    let res = complete_via(&plugin, "claude-sonnet-4", "sess-1")
+        .await
+        .unwrap();
     assert_eq!(res.content, "ok-from-acc-b");
     wait_for_fetch(&plugin, "acc-a").await;
     assert_eq!(adapter.fetch_count("acc-a"), 1);
@@ -251,7 +254,9 @@ async fn a_reading_with_headroom_after_a_refusal_brings_the_account_back() {
     let adapter = RefusingAdapter::new(&["acc-a"], "rate_limit_error", None);
     adapter.set_usage(Usage::Headroom);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    complete_via(&plugin, "claude-sonnet-4", "sess-1")
+        .await
+        .unwrap();
     wait_for_fetch(&plugin, "acc-a").await;
     assert_eq!(adapter.fetch_count("acc-a"), 1);
 
@@ -266,7 +271,9 @@ async fn a_spent_reading_holds_the_account_until_a_later_reading_shows_headroom(
     let adapter = RefusingAdapter::new(&["acc-a"], "rate_limit_error", None);
     adapter.set_usage(Usage::Spent { reset_in: 7_200 });
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a"]).await;
-    let err = complete_via(&plugin, "claude-sonnet-4").await.unwrap_err();
+    let err = complete_via(&plugin, "claude-sonnet-4", "sess-1")
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("slow down"), "{err}");
     wait_for_fetch(&plugin, "acc-a").await;
 
@@ -290,7 +297,9 @@ async fn a_spent_reading_holds_the_account_until_a_later_reading_shows_headroom(
 async fn a_refusal_whose_fetch_fails_releases_the_account_after_the_refresh_interval() {
     let adapter = RefusingAdapter::new(&["acc-a"], "rate_limit_error", None);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    complete_via(&plugin, "claude-sonnet-4", "sess-1")
+        .await
+        .unwrap();
     wait_for_fetch(&plugin, "acc-a").await;
     let now = now_unix_secs();
     assert_eq!(chosen(&plugin, "claude-sonnet-4", now).unwrap(), "acc-b");
@@ -309,7 +318,9 @@ async fn a_refusal_whose_fetch_fails_releases_the_account_after_the_refresh_inte
 async fn a_model_scoped_refusal_holds_only_that_model_until_a_reading_clears_it() {
     let adapter = RefusingAdapter::new(&["acc-a"], "fable_model_rate_limit", None);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    complete_via(&plugin, "claude-opus-4").await.unwrap();
+    complete_via(&plugin, "claude-opus-4", "sess-1")
+        .await
+        .unwrap();
     wait_for_fetch(&plugin, "acc-a").await;
     let now = now_unix_secs();
     assert_eq!(chosen(&plugin, "claude-opus-4", now).unwrap(), "acc-b");
@@ -326,9 +337,13 @@ async fn a_model_scoped_refusal_holds_only_that_model_until_a_reading_clears_it(
 async fn two_refusals_in_a_burst_trigger_one_fetch_and_hold_both_models() {
     let adapter = RefusingAdapter::new(&["acc-a"], "fable_model_rate_limit", None);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    complete_via(&plugin, "claude-opus-4").await.unwrap();
+    complete_via(&plugin, "claude-opus-4", "sess-1")
+        .await
+        .unwrap();
     wait_for_fetch(&plugin, "acc-a").await;
-    complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    complete_via(&plugin, "claude-sonnet-4", "sess-2")
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(adapter.fetch_count("acc-a"), 1);
 
@@ -350,9 +365,13 @@ async fn a_second_refusal_after_a_fetch_showing_headroom_fetches_nothing_more() 
     let adapter = RefusingAdapter::new(&["acc-a"], "fable_model_rate_limit", None);
     adapter.set_usage(Usage::Headroom);
     let (_host, plugin) = plugin_with(adapter.clone(), &["acc-a", "acc-b"]).await;
-    complete_via(&plugin, "claude-opus-4").await.unwrap();
+    complete_via(&plugin, "claude-opus-4", "sess-1")
+        .await
+        .unwrap();
     wait_for_fetch(&plugin, "acc-a").await;
-    complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    complete_via(&plugin, "claude-sonnet-4", "sess-2")
+        .await
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert_eq!(adapter.fetch_count("acc-a"), 1);
 
@@ -372,7 +391,9 @@ async fn a_refusal_keeps_the_accounts_other_windows_for_home() {
         .quota()
         .publish_reading("acc-a", reading(now, 40.0, now + FIVE_HOUR_SECS))
         .unwrap();
-    complete_via(&plugin, "claude-sonnet-4").await.unwrap();
+    complete_via(&plugin, "claude-sonnet-4", "sess-1")
+        .await
+        .unwrap();
 
     let accounts = plugin.quota_status(false).await.unwrap();
     let aria = accounts.iter().find(|a| a.account_id == "acc-a").unwrap();
