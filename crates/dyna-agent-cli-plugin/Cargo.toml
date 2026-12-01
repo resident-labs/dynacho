@@ -1,0 +1,19 @@
+[package]
+name = "dyna-agent-cli-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+dyna-accounts-contracts = { workspace = true }
+getrandom = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+wreq = { workspace = true }
+
+[lints]
+workspace = true

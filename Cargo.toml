@@ -16,6 +16,7 @@ members = [
     "crates/dyna-ui-plugin",
     "crates/dyna-model-pool",
     "crates/dyna-accounts-contracts",
+    "crates/dyna-agent-cli-plugin",
     "crates/dyna-compute-hosts",
     "crates/dyna-compute-hosts-contracts",
     "crates/dyna-compute-host-ssh",

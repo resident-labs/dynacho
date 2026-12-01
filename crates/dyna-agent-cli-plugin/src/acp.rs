@@ -1,0 +1,391 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+use crate::host::HostError;
+use crate::vendor::VendorLaunchSpec;
+
+type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
+type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
+type UpdateSink = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+
+pub struct AcpClient {
+    next_id: AtomicU64,
+    writer: WriterHandle,
+    pending: PendingMap,
+    updates_tx: UpdateSink,
+    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    reader_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl AcpClient {
+    pub fn spawn_from_spec(spec: &VendorLaunchSpec, cwd: &Path) -> Result<Self, HostError> {
+        let mut cmd = Command::new(&spec.program);
+        cmd.args(&spec.args)
+            .current_dir(cwd)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        if spec.clear_env {
+            cmd.env_clear();
+        }
+        for (key, value) in &spec.env {
+            cmd.env(key, value);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|err| HostError::new("acp_spawn", err.to_string()))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| HostError::new("acp_spawn", "missing child stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| HostError::new("acp_spawn", "missing child stdout"))?;
+        Ok(Self::from_io_with_child(stdout, stdin, Some(child)))
+    }
+
+    pub fn from_io<R, W>(reader: R, writer: W) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        Self::from_io_with_child(reader, writer, None)
+    }
+
+    fn from_io_with_child<R, W>(reader: R, writer: W, child: Option<Child>) -> Self
+    where
+        R: AsyncRead + Unpin + Send + 'static,
+        W: AsyncWrite + Unpin + Send + 'static,
+    {
+        let writer: WriterHandle = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
+        let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
+        let updates_tx: UpdateSink = Arc::new(Mutex::new(None));
+        let reader_task = spawn_reader(
+            reader,
+            Arc::clone(&writer),
+            Arc::clone(&pending),
+            Arc::clone(&updates_tx),
+        );
+        Self {
+            next_id: AtomicU64::new(1),
+            writer,
+            pending,
+            updates_tx,
+            child: Arc::new(tokio::sync::Mutex::new(child)),
+            reader_task: Mutex::new(Some(reader_task)),
+        }
+    }
+
+    pub async fn initialize(&self) -> Result<Value, HostError> {
+        self.request(
+            "initialize",
+            json!({
+                "protocolVersion": 1,
+                "clientCapabilities": {},
+                "clientInfo": { "name": "dyna-agent-cli", "version": "0.1.0" },
+            }),
+        )
+        .await
+    }
+
+    pub async fn authenticate(&self, method_id: &str) -> Result<Value, HostError> {
+        self.request("authenticate", json!({ "methodId": method_id }))
+            .await
+    }
+
+    pub async fn session_new(
+        &self,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+        meta: Option<Value>,
+    ) -> Result<String, HostError> {
+        let mut params = json!({
+            "cwd": cwd.to_string_lossy(),
+            "mcpServers": mcp_servers,
+        });
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let res = self.request("session/new", params).await?;
+        res.get("sessionId")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| HostError::new("acp_protocol", "session/new missing sessionId"))
+    }
+
+    pub async fn session_resume(
+        &self,
+        session_id: &str,
+        cwd: &Path,
+        mcp_servers: Vec<Value>,
+    ) -> Result<Value, HostError> {
+        self.request(
+            "session/resume",
+            json!({
+                "sessionId": session_id,
+                "cwd": cwd.to_string_lossy(),
+                "mcpServers": mcp_servers,
+            }),
+        )
+        .await
+    }
+
+    pub async fn session_set_config_option(
+        &self,
+        session_id: &str,
+        config_id: &str,
+        value: Value,
+    ) -> Result<Value, HostError> {
+        self.request(
+            "session/set_config_option",
+            json!({
+                "sessionId": session_id,
+                "configId": config_id,
+                "value": value,
+            }),
+        )
+        .await
+    }
+
+    pub async fn session_prompt(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        meta: Option<Value>,
+        updates: mpsc::UnboundedSender<Value>,
+    ) -> Result<Value, HostError> {
+        *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(updates);
+        let mut params = json!({
+            "sessionId": session_id,
+            "prompt": [{ "type": "text", "text": prompt }],
+        });
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        let result = self.request("session/prompt", params).await;
+        *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        result
+    }
+
+    pub async fn session_steer(&self, session_id: &str, prompt: &str) -> Result<Value, HostError> {
+        self.request(
+            "session/prompt",
+            json!({
+                "sessionId": session_id,
+                "prompt": [{ "type": "text", "text": prompt }],
+            }),
+        )
+        .await
+    }
+
+    pub async fn session_cancel(&self, session_id: &str) -> Result<(), HostError> {
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": session_id },
+        });
+        write_message(&self.writer, &msg).await
+    }
+
+    pub async fn kill(&self) {
+        if let Some(task) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+        let mut child_guard = self.child.lock().await;
+        if let Some(mut child) = child_guard.take() {
+            let _ = child.kill().await;
+        }
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value, HostError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, tx);
+        let msg = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        if let Err(err) = write_message(&self.writer, &msg).await {
+            self.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(err);
+        }
+        rx.await
+            .map_err(|_| HostError::new("acp_closed", format!("ACP closed during {method}")))?
+    }
+}
+
+async fn write_message(writer: &WriterHandle, value: &Value) -> Result<(), HostError> {
+    let mut bytes =
+        serde_json::to_vec(value).map_err(|err| HostError::new("acp_encode", err.to_string()))?;
+    bytes.push(b'\n');
+    let mut guard = writer.lock().await;
+    guard
+        .write_all(&bytes)
+        .await
+        .map_err(|err| HostError::new("acp_write", err.to_string()))?;
+    guard
+        .flush()
+        .await
+        .map_err(|err| HostError::new("acp_write", err.to_string()))
+}
+
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    writer: WriterHandle,
+    pending: PendingMap,
+    updates_tx: UpdateSink,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(reader).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
+                continue;
+            };
+            handle_incoming(&writer, &pending, &updates_tx, msg).await;
+        }
+        fail_pending(&pending);
+    })
+}
+
+async fn handle_incoming(
+    writer: &WriterHandle,
+    pending: &PendingMap,
+    updates_tx: &UpdateSink,
+    msg: Value,
+) {
+    let has_id = msg.get("id").is_some_and(|id| !id.is_null());
+    let method = msg.get("method").and_then(Value::as_str);
+    match (has_id, method) {
+        (true, Some("session/request_permission")) => {
+            let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "result": permission_decision(&params),
+            });
+            let _ = write_message(writer, &reply).await;
+        }
+        (true, Some(other)) => {
+            let reply = json!({
+                "jsonrpc": "2.0",
+                "id": msg["id"],
+                "error": { "code": -32601, "message": format!("unsupported client method {other}") },
+            });
+            let _ = write_message(writer, &reply).await;
+        }
+        (true, None) => deliver_response(pending, msg),
+        (false, Some("session/update")) => {
+            if let Some(params) = msg.get("params").cloned()
+                && let Some(tx) = updates_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            {
+                let _ = tx.send(params);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn deliver_response(pending: &PendingMap, msg: Value) {
+    let Some(id) = msg.get("id").and_then(Value::as_u64) else {
+        return;
+    };
+    let Some(tx) = pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
+        return;
+    };
+    let result = if let Some(err) = msg.get("error") {
+        let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
+        let message = err
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("ACP error")
+            .to_owned();
+        Err(HostError::new(format!("acp_{code}"), message))
+    } else {
+        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+    };
+    let _ = tx.send(result);
+}
+
+fn fail_pending(pending: &PendingMap) {
+    let mut guard = pending.lock().unwrap_or_else(|e| e.into_inner());
+    for (_, tx) in guard.drain() {
+        let _ = tx.send(Err(HostError::new("acp_closed", "ACP stream closed")));
+    }
+}
+
+pub(crate) fn permission_decision(params: &Value) -> Value {
+    let allowed = is_allowed_mcp_call(params);
+    let wanted_kind = if allowed { "allow_once" } else { "reject_once" };
+    let option_id = params
+        .get("options")
+        .and_then(Value::as_array)
+        .and_then(|opts| {
+            opts.iter().find_map(|opt| {
+                (opt.get("kind").and_then(Value::as_str) == Some(wanted_kind))
+                    .then(|| opt.get("optionId").and_then(Value::as_str))
+                    .flatten()
+            })
+        })
+        .unwrap_or(wanted_kind);
+    json!({
+        "outcome": {
+            "outcome": "selected",
+            "optionId": option_id,
+        }
+    })
+}
+
+fn is_allowed_mcp_call(params: &Value) -> bool {
+    let tool = params.get("toolCall").unwrap_or(params);
+    let names = [
+        tool.get("name").and_then(Value::as_str),
+        tool.get("title").and_then(Value::as_str),
+    ];
+    for name in names.into_iter().flatten() {
+        if is_mcp_tool_name(name) {
+            return true;
+        }
+    }
+    let raw = tool.get("rawInput").unwrap_or(&Value::Null);
+    let server = raw
+        .get("ServerName")
+        .or_else(|| raw.get("serverName"))
+        .or_else(|| raw.get("server"))
+        .and_then(Value::as_str);
+    matches!(server, Some("box" | "dyna"))
+}
+
+fn is_mcp_tool_name(name: &str) -> bool {
+    name.starts_with("mcp_box_")
+        || name.starts_with("mcp_dyna_")
+        || name.starts_with("box/")
+        || name.starts_with("dyna/")
+}
