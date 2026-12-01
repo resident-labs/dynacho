@@ -790,7 +790,7 @@ struct HandlerDelivery {
 fn post_entry(
     event_id: &str,
     input: &PostInput,
-    mentions: Vec<Principal>,
+    post: (Conversation, Vec<Principal>),
     deliveries: Vec<dyna_room::types::Delivery>,
     created_at_ms: i64,
 ) -> FeedEntry {
@@ -801,8 +801,8 @@ fn post_entry(
         surface: input.surface,
         post: PostCreated {
             text: input.req.text.clone(),
-            home: Conversation::Feed,
-            mentions,
+            home: post.0,
+            mentions: post.1,
             context: String::new(),
             spoken: false,
             source: None,
@@ -827,6 +827,10 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     let from_id = input.from.session_id().unwrap_or("");
     let (recipients, mentions, has_mentions) =
         resolve_mentions(&tree, &room_tree, from_id, &input.req.mentions)?;
+    let dm_session = (input.surface == Surface::Dm)
+        .then(|| recipients.first().map(|r| r.session.as_str()).or_else(|| input.from.session_id()))
+        .flatten();
+    let home = dm_session.map_or(Conversation::Feed, |s| Conversation::Dm { session: s.to_owned() });
     let mut deliveries = tree.deliveries(&DeliveryInput {
         event_id: event_id.clone(),
         seq: 0,
@@ -834,12 +838,12 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
         surface: input.surface,
         recipients,
         has_mentions,
-        home: Conversation::Feed,
+        home: home.clone(),
         reply_to: input.req.reply_to.clone(),
     });
     route_post(&tree, &endpoints, &input.from, &mut deliveries)
         .map_err(|err| HostError::new("chain_refusal", err.to_string()))?;
-    let entry = post_entry(&event_id, &input, mentions, deliveries, host.now_ms());
+    let entry = post_entry(&event_id, &input, (home, mentions), deliveries, host.now_ms());
     let seq = store::append_post(host, &input.room_id, &entry).await?;
     let mut to_wake = Vec::new();
     let mut handler_deliveries = Vec::new();
@@ -863,11 +867,7 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
         dispatch_wakes(host, &input.room_id, to_wake);
     }
     redraw::emit_ui_updated(host, "post_created").await;
-    Ok(PostRes {
-        event_id,
-        seq,
-        delivered_to,
-    })
+    Ok(PostRes { event_id, seq, delivered_to })
 }
 
 async fn deliver_handler_posts<H: Host + ?Sized>(
