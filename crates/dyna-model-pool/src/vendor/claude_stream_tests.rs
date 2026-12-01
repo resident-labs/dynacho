@@ -204,19 +204,76 @@ fn tool_use_with_split_json_input_is_unaliased_and_keeps_stop_reason() {
     assert_eq!(res.usage.unwrap().completion_tokens, 7);
 }
 
+fn error_event(err_type: &str, message: &str) -> String {
+    format!(
+        "{MESSAGE_START}data: {{\"type\":\"error\",\"error\":{{\"type\":\"{err_type}\",\"message\":\"{message}\"}}}}\n\n"
+    )
+}
+
+fn stream_error(stream: &str) -> VendorError {
+    feed(stream, &[15], HashMap::new()).1.unwrap_err()
+}
+
 #[test]
-fn error_event_and_streams_without_message_stop_fail_as_fatal_502() {
-    let stream = format!(
-        "{MESSAGE_START}data: {{\"type\":\"error\",\"error\":{{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}}}\n\n"
+fn overloaded_error_event_is_a_529_transient() {
+    let err = stream_error(&error_event("overloaded_error", "Overloaded"));
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 529,
+            code: "overloaded_error".to_owned(),
+            message: "Overloaded".to_owned(),
+            retry_after_secs: None,
+        }
     );
-    let (_, err) = feed(&stream, &[15], HashMap::new());
-    let err = err.unwrap_err();
+    assert_eq!(classify_claude_error(&err), ErrorClassification::Transient);
+}
+
+#[test]
+fn rate_limit_error_event_is_a_429_quota_refusal() {
+    let err = stream_error(&error_event("rate_limit_error", "slow down"));
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 429,
+            code: "rate_limit_error".to_owned(),
+            message: "slow down".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+    assert_eq!(
+        classify_claude_error(&err),
+        ErrorClassification::QuotaRefusal {
+            retry_after: None,
+            model_scoped: false,
+        }
+    );
+}
+
+#[test]
+fn api_error_event_is_a_500_transient() {
+    let err = stream_error(&error_event("api_error", "internal"));
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 500,
+            code: "api_error".to_owned(),
+            message: "internal".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+    assert_eq!(classify_claude_error(&err), ErrorClassification::Transient);
+}
+
+#[test]
+fn other_error_events_and_streams_without_message_stop_stay_stream_truncated() {
+    let err = stream_error(&error_event("permission_error", "nope"));
     assert_eq!(
         err,
         VendorError::HttpStatus {
             status: 502,
             code: "stream_truncated".to_owned(),
-            message: "Overloaded".to_owned(),
+            message: "nope".to_owned(),
             retry_after_secs: None,
         }
     );

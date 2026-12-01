@@ -164,13 +164,7 @@ fn apply_sse_event(
     reverse_map: &HashMap<String, String>,
 ) -> Result<(), VendorError> {
     match event.get("type").and_then(Value::as_str) {
-        Some("error") => {
-            let msg = event
-                .pointer("/error/message")
-                .and_then(Value::as_str)
-                .unwrap_or("upstream stream error");
-            Err(truncated_502(msg))
-        }
+        Some("error") => Err(sse_error(event)),
         Some("message_start") => {
             let id = event
                 .pointer("/message/id")
@@ -258,6 +252,30 @@ fn handle_sse_block_delta(acc: &mut SseAccumulator, event: &Value) {
             }
         }
         _ => {}
+    }
+}
+
+fn sse_error(event: &Value) -> VendorError {
+    let err_type = event
+        .pointer("/error/type")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let message = event
+        .pointer("/error/message")
+        .and_then(Value::as_str)
+        .unwrap_or("upstream stream error")
+        .to_owned();
+    let status = match err_type {
+        "overloaded_error" => 529,
+        "rate_limit_error" => 429,
+        "api_error" => 500,
+        _ => return truncated_502(&message),
+    };
+    VendorError::HttpStatus {
+        status,
+        code: err_type.to_owned(),
+        message,
+        retry_after_secs: None,
     }
 }
 
