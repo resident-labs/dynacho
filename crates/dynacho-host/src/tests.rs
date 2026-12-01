@@ -569,4 +569,5 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+mod link_prompt;
 mod wasm_sources;
