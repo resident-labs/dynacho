@@ -1,7 +1,7 @@
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, create, profile, seed};
+use super::{FakeHost, call, create, edit, profile, seed};
 use crate::manifest::{POOL_SERVICE, SERVICE};
 
 fn complete_req(session: Option<&str>) -> Value {
@@ -87,10 +87,9 @@ fn a_session_without_a_profile_runs_on_its_rooms_default() {
     let host = FakeHost::new();
     seed(&host);
     host.add_session("ses_1", "room_1", "");
-    call(
+    edit(
         &host,
-        "set_room_default",
-        json!({ "room_id": "room_1", "profile": "router" }),
+        json!({ "action": "set_room_default", "profile": "router" }),
     )
     .unwrap();
     let res = call(&host, "complete", complete_req(Some("ses_1"))).unwrap();

@@ -1,6 +1,6 @@
 use serde_json::json;
 
-use super::{FakeHost, call, create, profile, seed};
+use super::{FakeHost, call, create, edit, profile, seed};
 
 #[test]
 fn a_created_profile_is_listed_and_read_back() {
@@ -33,11 +33,7 @@ fn each_profile_has_its_own_storage_key() {
 fn creating_an_existing_name_is_refused() {
     let host = FakeHost::new();
     seed(&host);
-    let err = call(
-        &host,
-        "create",
-        json!({ "profile": profile("opus", "anthropic", "accounts", "claude-sonnet-4-5") }),
-    )
+    let err = edit(&host, json!({ "action": "create", "profile": profile("opus", "anthropic", "accounts", "claude-sonnet-4-5") }))
     .unwrap_err();
     assert_eq!(err.code, "profile_exists");
 }
@@ -54,7 +50,7 @@ fn invalid_profiles_are_refused_at_the_boundary() {
         profile("blank", "anthropic", "api_key", " "),
     ];
     for case in cases {
-        let err = call(&host, "create", json!({ "profile": case })).unwrap_err();
+        let err = edit(&host, json!({ "action": "create", "profile": case })).unwrap_err();
         assert_eq!(err.code, "invalid_profile");
     }
     assert!(host.kv.lock().unwrap().is_empty());
@@ -63,18 +59,13 @@ fn invalid_profiles_are_refused_at_the_boundary() {
 #[test]
 fn update_needs_an_existing_profile_and_replaces_it() {
     let host = FakeHost::new();
-    let err = call(
-        &host,
-        "update",
-        json!({ "profile": profile("opus", "anthropic", "accounts", "claude-opus-4-5") }),
-    )
+    let err = edit(&host, json!({ "action": "update", "profile": profile("opus", "anthropic", "accounts", "claude-opus-4-5") }))
     .unwrap_err();
     assert_eq!(err.code, "profile_not_found");
     seed(&host);
-    call(
+    edit(
         &host,
-        "update",
-        json!({ "profile": profile("opus", "anthropic", "accounts", "claude-sonnet-4-5") }),
+        json!({ "action": "update", "profile": profile("opus", "anthropic", "accounts", "claude-sonnet-4-5") }),
     )
     .unwrap();
     let got = call(&host, "get", json!({ "name": "opus" })).unwrap();
@@ -85,19 +76,18 @@ fn update_needs_an_existing_profile_and_replaces_it() {
 fn remove_reports_whether_the_profile_existed() {
     let host = FakeHost::new();
     seed(&host);
-    let first = call(&host, "remove", json!({ "name": "opus" })).unwrap();
+    let first = edit(&host, json!({ "action": "remove", "name": "opus" })).unwrap();
     assert_eq!(first["removed"], true);
-    let second = call(&host, "remove", json!({ "name": "opus" })).unwrap();
+    let second = edit(&host, json!({ "action": "remove", "name": "opus" })).unwrap();
     assert_eq!(second["removed"], false);
 }
 
 #[test]
 fn a_room_default_must_name_an_existing_profile_and_can_be_cleared() {
     let host = FakeHost::new();
-    let err = call(
+    let err = edit(
         &host,
-        "set_room_default",
-        json!({ "room_id": "room_1", "profile": "opus" }),
+        json!({ "action": "set_room_default", "profile": "opus" }),
     )
     .unwrap_err();
     assert_eq!(err.code, "profile_not_found");
@@ -105,15 +95,14 @@ fn a_room_default_must_name_an_existing_profile_and_can_be_cleared() {
         &host,
         profile("opus", "anthropic", "accounts", "claude-opus-4-5"),
     );
-    call(
+    edit(
         &host,
-        "set_room_default",
-        json!({ "room_id": "room_1", "profile": "opus" }),
+        json!({ "action": "set_room_default", "profile": "opus" }),
     )
     .unwrap();
     let got = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
     assert_eq!(got["profile"], "opus");
-    call(&host, "set_room_default", json!({ "room_id": "room_1" })).unwrap();
+    edit(&host, json!({ "action": "set_room_default" })).unwrap();
     let cleared = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
     assert!(cleared["profile"].is_null());
 }

@@ -195,8 +195,20 @@ fn profile(name: &str, provider: &str, route: &str, model: &str) -> Value {
     })
 }
 
+fn edit(host: &FakeHost, args: Value) -> Result<Value, HostError> {
+    let req = json!({
+        "op_id": "op_test",
+        "kind": crate::manifest::EDIT_KIND,
+        "room_id": "room_1",
+        "actor": { "kind": "session", "session": "ses_root" },
+        "args": args,
+        "requested_by": ID,
+    });
+    call(host, "execute_approved", req)
+}
+
 fn create(host: &FakeHost, value: Value) {
-    call(host, "create", json!({ "profile": value })).unwrap();
+    edit(host, json!({ "action": "create", "profile": value })).unwrap();
 }
 
 fn seed(host: &FakeHost) {

@@ -50,7 +50,7 @@ async fn remove<H: Host + ?Sized>(host: &H, name: &str) -> Result<RemovedRes, Ho
     Ok(RemovedRes { removed })
 }
 
-pub(crate) async fn set_room_default<H: Host + ?Sized>(
+async fn set_room_default<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     profile: Option<&str>,
