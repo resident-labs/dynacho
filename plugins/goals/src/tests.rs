@@ -2,13 +2,14 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI64, Ordering};
 
+use dyna_session_contracts::{ListNodesRes, METHOD_LIST_NODES, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, TOPIC_TRANSFERRED};
+use crate::manifest::{RESP_SERVICE, SERVICE, TOPIC_TRANSFERRED};
 use crate::models::{
     GOAL_ITEM_TEXT_LIMIT, GoalItemState, GoalState, ItemGoalRes, JournalGoalRes, ListGoalsRes,
     SetGoalRes,
@@ -17,12 +18,26 @@ use crate::models::{
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
-    sessions: Mutex<Option<Value>>,
+    nodes: Mutex<Option<Vec<SessionTreeNode>>>,
     resp_enabled: Mutex<bool>,
     holder: Mutex<Option<String>>,
     resp_calls: Mutex<Vec<(String, Value)>>,
-    link_calls: Mutex<Vec<(String, Value)>>,
     now: AtomicI64,
+}
+
+fn tree_node(
+    id: &str,
+    parent: Option<&str>,
+    ancestors: &[&str],
+    children: &[&str],
+) -> SessionTreeNode {
+    SessionTreeNode {
+        session_id: id.to_owned(),
+        scope_id: "r1".to_owned(),
+        parent_id: parent.map(str::to_owned),
+        ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
+        children: children.iter().map(|s| (*s).to_owned()).collect(),
+    }
 }
 
 impl FakeHost {
@@ -30,15 +45,12 @@ impl FakeHost {
         let host = Self::default();
         host.now.store(1_000, Ordering::SeqCst);
         *host.resp_enabled.lock().unwrap_or_else(|e| e.into_inner()) = true;
-        *host.sessions.lock().unwrap_or_else(|e| e.into_inner()) = Some(json!({
-            "sessions": [
-                {"session": {"id": "root", "parent": null, "state": "open"}},
-                {"session": {"id": "lead", "parent": "root", "state": "open"}},
-                {"session": {"id": "worker", "parent": "lead", "state": "open"}},
-                {"session": {"id": "peer", "parent": "root", "state": "open"}},
-                {"session": {"id": "closing", "parent": "lead", "state": "closing"}}
-            ]
-        }));
+        *host.nodes.lock().unwrap_or_else(|e| e.into_inner()) = Some(vec![
+            tree_node("root", None, &[], &["lead", "peer"]),
+            tree_node("lead", Some("root"), &["root"], &["worker"]),
+            tree_node("worker", Some("lead"), &["lead", "root"], &[]),
+            tree_node("peer", Some("root"), &["root"], &[]),
+        ]);
         host
     }
 
@@ -47,12 +59,15 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            (ROOMS_SERVICE, "list_sessions") => self
-                .sessions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| HostError::new("service_not_found", "rooms missing")),
+            (SESSION_TREE, METHOD_LIST_NODES) => {
+                let nodes = self
+                    .nodes
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+                    .ok_or_else(|| HostError::new("service_not_found", "session_tree missing"))?;
+                encode(&ListNodesRes { nodes })
+            }
             (RESP_SERVICE, _) => {
                 if !*self.resp_enabled.lock().unwrap_or_else(|e| e.into_inner()) {
                     return Err(HostError::new("service_not_found", "resp missing"));
@@ -66,13 +81,6 @@ impl FakeHost {
                     ("holder_of", Some(session)) => Ok(json!({"hold": {"session_id": session}})),
                     _ => Ok(json!({ "ok": true })),
                 }
-            }
-            (LINK_SERVICE, _) => {
-                self.link_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((method.to_owned(), input));
-                Ok(json!({ "allowed": true }))
             }
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
@@ -140,36 +148,6 @@ fn call_goals(
 }
 
 #[test]
-fn link_goal_stamps_room_and_session() {
-    let host = FakeHost::with_tree();
-    let list_ok: ListGoalsRes =
-        decode(call_goals(&host, "list", json!({"room_id": "r1"})).unwrap()).unwrap();
-    assert!(list_ok.goals.is_empty());
-
-    let linked: SetGoalRes = decode(
-        call_goals(
-            &host,
-            "link_goal",
-            json!({
-                "room_id": "r1",
-                "session_id": "worker",
-                "payload": {
-                    "action": "set",
-                    "room_id": "spoofed_room",
-                    "actor_session": "root",
-                    "text": "from box",
-                    "done_when": "done"
-                }
-            }),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(linked.goal.room_id, "r1");
-    assert_eq!(linked.goal.session.as_deref(), Some("worker"));
-}
-
-#[test]
 fn set_create_idempotent_client_id_one_goal_per_session_and_root_refusal() {
     let host = FakeHost::with_tree();
     let root_err = call_goals(
@@ -180,13 +158,13 @@ fn set_create_idempotent_client_id_one_goal_per_session_and_root_refusal() {
     .unwrap_err();
     assert!(root_err.message.contains("root holds no goals"));
 
-    let closing_err = call_goals(
+    let missing_err = call_goals(
         &host,
         "set",
         json!({"room_id": "r1", "session": "closing", "text": "no", "done_when": "no"}),
     )
     .unwrap_err();
-    assert_eq!(closing_err.code, "invalid_input");
+    assert_eq!(missing_err.code, "session_not_found");
 
     let create = json!({"room_id": "r1", "session": "worker", "text": "build", "done_when": "green", "client_id": "c1"});
     let g1: SetGoalRes = decode(call_goals(&host, "set", create.clone()).unwrap()).unwrap();

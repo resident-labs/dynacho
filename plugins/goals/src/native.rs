@@ -5,10 +5,7 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta, restore_missing_holds};
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::integrations::register_link_allowlist;
-use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_TRANSFERRED, VERSION,
-};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_TRANSFERRED, VERSION};
 
 pub struct DynaGoalsNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -79,10 +76,8 @@ impl PluginInstance for DynaGoalsNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
-            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
-            register_link_allowlist(&host).await;
             restore_missing_holds(&host, &self.gate).await;
             Ok(())
         })
