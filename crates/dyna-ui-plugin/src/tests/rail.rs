@@ -145,14 +145,16 @@ fn rail_children(surface: &UiSurface) -> &[UiNode] {
     children
 }
 
+fn find_variant(nodes: &[UiNode], button_id: &str) -> Option<ButtonVariant> {
+    nodes.iter().find_map(|node| match node {
+        UiNode::ActionButton { id, variant, .. } if id == button_id => Some(*variant),
+        UiNode::Box { children, .. } => find_variant(children, button_id),
+        _ => None,
+    })
+}
+
 fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
-    rail_children(surface)
-        .iter()
-        .find_map(|node| match node {
-            UiNode::ActionButton { id, variant, .. } if id == button_id => Some(*variant),
-            _ => None,
-        })
-        .unwrap()
+    find_variant(rail_children(surface), button_id).unwrap()
 }
 
 fn sessions_panel_children(host: &FakeHost) -> usize {
