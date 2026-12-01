@@ -23,8 +23,8 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.responsibilities",
     "dyna.link",
     "dyna.profiles",
-    "dyna.sharedfs",
     "dyna.runtime-podman",
+    "dyna.sharedfs",
     "dyna.acp-agent",
     "dyna.images",
     "dyna.ci",
@@ -259,6 +259,47 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
             "plugin {mounted_id} should be unloaded on shutdown"
         );
     }
+}
+
+#[tokio::test]
+async fn boot_registers_sharedfs_as_podman_box_customizer() {
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+
+    let podman_idx = host
+        .mounted_ids()
+        .iter()
+        .position(|id| id == "dyna.runtime-podman")
+        .expect("runtime-podman mounted");
+    let sharedfs_idx = host
+        .mounted_ids()
+        .iter()
+        .position(|id| id == "dyna.sharedfs")
+        .expect("sharedfs mounted");
+    assert!(podman_idx < sharedfs_idx);
+
+    let req = Payload::json(&serde_json::json!({
+        "namespace": "runtime_podman",
+        "key": "customizers",
+    }))
+    .unwrap();
+    let res: serde_json::Value = host
+        .kernel
+        .call_service(nacho_contracts::services::STORAGE, "kv_get", req)
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    let registered = res["value"].as_array().is_some_and(|items| {
+        items.iter().any(|entry| {
+            entry["plugin_id"] == "dyna.sharedfs"
+                && entry["service"] == "service.dyna_sharedfs"
+                && entry["method"] == "customize_box"
+        })
+    });
+    assert!(registered, "sharedfs customizer missing: {res}");
+    host.shutdown().await;
 }
 
 #[tokio::test]

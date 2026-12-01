@@ -252,13 +252,6 @@ async fn mount_stage_3_infra(
 ) -> Result<(), BootError> {
     register(
         kernel,
-        Arc::new(DynaSharedFsNativePlugin::new()),
-        json_payload(&plugins.sharedfs)?,
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(RuntimePodmanNativePlugin::new()),
         Payload::empty(),
         mounted,
@@ -270,6 +263,13 @@ async fn mount_stage_3_infra(
             .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
             .await?;
     }
+    register(
+        kernel,
+        Arc::new(DynaSharedFsNativePlugin::new()),
+        json_payload(&plugins.sharedfs)?,
+        mounted,
+    )
+    .await?;
     let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
     register(kernel, agent_cli, agent_cli_payload, mounted).await?;
     register(

@@ -37,6 +37,7 @@ pub(crate) async fn dispatch<H: Host>(
         "configure" => configure(host, decode(input)?).await,
         "assign" => assign(host, decode(input)?).await,
         "path_for" => path_for(host, decode(input)?).await,
+        "customize_box" => customize_box(host, decode(input)?).await,
         "heartbeat_host" => heartbeat_host(host, decode(input)?).await,
         "status" => status(host).await,
         _ => Err(unknown(SERVICE, method)),
@@ -83,6 +84,26 @@ async fn assign<H: Host>(host: &H, req: AssignReq) -> Result<Value, HostError> {
 }
 
 async fn path_for<H: Host>(host: &H, req: PathForReq) -> Result<Value, HostError> {
+    encode(&path_for_res(host, req).await?)
+}
+
+async fn customize_box<H: Host>(host: &H, req: PathForReq) -> Result<Value, HostError> {
+    validate_non_empty("session_id", &req.session_id)?;
+    validate_non_empty("host_id", &req.host_id)?;
+    let key = format!("{ASSIGN_PREFIX}{}", req.session_id);
+    if store::get::<H, String>(host, NAMESPACE, &key).await?.is_none() {
+        return Ok(json!({}));
+    }
+    let res = path_for_res(host, req).await?;
+    Ok(json!({
+        "mounts": [{
+            "host_path": res.host_path,
+            "container_path": res.container_path,
+        }]
+    }))
+}
+
+async fn path_for_res<H: Host>(host: &H, req: PathForReq) -> Result<PathForRes, HostError> {
     validate_non_empty("session_id", &req.session_id)?;
     validate_non_empty("host_id", &req.host_id)?;
     let cfg = load_config(host).await?;
@@ -100,7 +121,7 @@ async fn path_for<H: Host>(host: &H, req: PathForReq) -> Result<Value, HostError
         .as_deref()
         .map(|base| format!("{}/{}/shared", base.trim_end_matches('/'), folder_id));
 
-    encode(&PathForRes {
+    Ok(PathForRes {
         host_path,
         container_path: CONTAINER_SHARED_PATH.to_owned(),
         webdav_url,
