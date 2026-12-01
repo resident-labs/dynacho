@@ -12,6 +12,7 @@ mod ops;
 mod pre_model;
 mod resp;
 mod sidebar;
+mod stopped;
 mod store;
 mod tools;
 mod ui;

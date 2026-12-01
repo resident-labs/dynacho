@@ -26,6 +26,7 @@ use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
 use crate::resp::{self, RespHold};
+use crate::stopped;
 use crate::store::{
     self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree,
     put_kv, room_key, sess_key,
@@ -61,11 +62,7 @@ pub(crate) async fn steer_local_session<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn deliver_local_steers<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    items: &[SteerItem],
-) {
+async fn deliver_local_steers<H: Host + ?Sized>(host: &H, session_id: &str, items: &[SteerItem]) {
     for item in items {
         let req = SteerReq {
             session_id: session_id.to_owned(),
@@ -293,7 +290,8 @@ async fn drive_turn_slices<H: Host + ?Sized>(
         }
         match turn.phase {
             LoopPhase::Completed { answer } => {
-                return Ok(Some((TurnOutcome::Completed, answer, String::new())));
+                let ended = stopped::completed(state, host, ids, turn.turn_id, answer).await;
+                return Ok(Some(ended));
             }
             LoopPhase::Failed { error } => {
                 return Ok(Some((TurnOutcome::Failed, String::new(), error)));

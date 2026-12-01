@@ -154,6 +154,8 @@ pub(crate) struct SessionRuntime {
     #[serde(default)]
     pub watermark: u64,
     #[serde(default)]
+    pub last_log_seq: u64,
+    #[serde(default)]
     pub open_deliveries: Vec<Delivery>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_turn: Option<ActiveTurn>,
