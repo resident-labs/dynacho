@@ -7,7 +7,7 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use super::nodes;
-use crate::manifest::{ID, SERVICE};
+use crate::manifest::ID;
 use crate::models::SessionRecord;
 use crate::ops::{RoomSummary, SessionSummary};
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
@@ -49,7 +49,6 @@ pub(crate) fn sidebar(
         },
         vec![
             top_bar(&room.name),
-            new_session_input(&room.id),
             threads(&list_input),
         ],
     )
@@ -65,28 +64,6 @@ fn top_bar(room_name: &str) -> UiNode {
     style.border = Some(BorderSide::Bottom);
     style.window_region = WindowRegion::Drag;
     nodes::boxed(style, vec![brand])
-}
-
-fn new_session_input(room_id: &str) -> UiNode {
-    let input = UiNode::TextInput {
-        field_id: format!("dyna.rooms.new-session.{room_id}"),
-        placeholder: "New session".to_owned(),
-        value: String::new(),
-        icon: Some("plus".to_owned()),
-        shortcut_hint: None,
-        masked: false,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        submit_action: Some("rooms.new_session".to_owned()),
-    };
-    nodes::boxed(
-        NodeStyle {
-            padding_x: Some(10),
-            padding_y: Some(8),
-            ..NodeStyle::default()
-        },
-        vec![input],
-    )
 }
 
 fn activity(sessions: &[&SessionSummary]) -> (BTreeSet<String>, BTreeMap<String, usize>) {

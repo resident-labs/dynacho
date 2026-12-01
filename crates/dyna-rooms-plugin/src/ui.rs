@@ -245,7 +245,6 @@ async fn session_action<H: Host + ?Sized>(
     req: UiActionReq,
 ) -> Result<Value, HostError> {
     match req.action_id.as_str() {
-        "rooms.new_session" => ui_sessions::new_session(state, host, req.payload).await,
         "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,
         "rooms.toggle_panel" => panel::toggle::toggle(host).await,
