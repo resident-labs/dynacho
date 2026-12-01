@@ -279,12 +279,14 @@ impl FakeHost {
             return Err(HostError::new("unavailable", "get_events failed"));
         }
         let after = input["after_seq"].as_u64().unwrap_or(0);
+        let limit = input["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
         let events: Vec<Value> = self
             .session_events
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .take(limit)
             .cloned()
             .collect();
         Ok(json!({ "events": events }))

@@ -6,6 +6,8 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, call_json};
 
+const PAGE: usize = 500;
+
 pub(crate) async fn completed<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -30,22 +32,33 @@ async fn cancelled_this_turn<H: Host + ?Sized>(
     let Ok(mut rt) = load_session(state, host, room_id, session_id).await else {
         return false;
     };
-    let req = GetEventsReq {
-        session_id: session_id.to_owned(),
-        after_seq: rt.value.last_log_seq,
-        limit: None,
-    };
-    let Ok(res) =
-        call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req).await
-    else {
-        return false;
-    };
-    let cancelled = res
-        .events
-        .iter()
-        .any(|e| e.kind == "cancelled" && e.payload["turn_id"] == loop_turn_id);
-    if let Some(last) = res.events.iter().map(|e| e.seq).max() {
-        rt.value.last_log_seq = rt.value.last_log_seq.max(last);
+    let mut cursor = rt.value.last_log_seq;
+    let mut cancelled = false;
+    loop {
+        let req = GetEventsReq {
+            session_id: session_id.to_owned(),
+            after_seq: cursor,
+            limit: Some(PAGE),
+        };
+        let Ok(res) =
+            call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req).await
+        else {
+            return false;
+        };
+        cancelled |= res
+            .events
+            .iter()
+            .any(|e| e.kind == "cancelled" && e.payload["turn_id"] == loop_turn_id);
+        let Some(last) = res.events.iter().map(|e| e.seq).max() else {
+            break;
+        };
+        cursor = cursor.max(last);
+        if res.events.len() < PAGE {
+            break;
+        }
+    }
+    if cursor > rt.value.last_log_seq {
+        rt.value.last_log_seq = cursor;
         let _ = rt.save(host).await;
     }
     cancelled

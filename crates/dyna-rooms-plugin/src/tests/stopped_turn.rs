@@ -160,3 +160,51 @@ async fn a_failed_log_read_still_delivers_the_answer() {
         vec!["answer anyway"]
     );
 }
+
+fn log_messages(host: &FakeHost, session_id: &str, count: u64) {
+    let mut log = host
+        .session_events
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    for seq in 1..=count {
+        let kind = if seq % 2 == 0 {
+            "assistant_message"
+        } else {
+            "user_message"
+        };
+        log.push(json!({
+            "seq": seq,
+            "session_id": session_id,
+            "kind": kind,
+            "payload": { "content": "text" }
+        }));
+    }
+}
+
+async fn stopped_after(messages: u64) {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, lead) = lead_with_brief(&state, &host).await;
+    queue_turn(&host, &lead, 1, "Stopped.");
+    log_messages(&host, &lead, messages);
+    log_cancelled(&host, messages + 1, &lead, 1);
+    wake::wake_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap();
+    assert!(replies_from(&host, &room_id, &lead).await.is_empty());
+    let rt = load_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap()
+        .value;
+    assert_eq!(rt.last_log_seq, messages + 1);
+}
+
+#[tokio::test]
+async fn a_cancelled_event_after_more_than_one_page_of_log_still_stops_the_turn() {
+    stopped_after(1100).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_event_closing_exactly_one_full_page_still_stops_the_turn() {
+    stopped_after(499).await;
+}
