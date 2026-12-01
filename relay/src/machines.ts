@@ -236,7 +236,7 @@ async function teardown(env: Env, m: Machine) {
   const fresh = (await d.machine(m.id))!;
   try {
     await cf.deleteRecords(env, m.id, new URL(managedApp(env, m.id)).host);
-    if (fresh.cardPort) await cf.deleteRecords(env, m.id, new URL(managedCards(env, m.id)).host);
+    await cf.deleteRecords(env, m.id, new URL(managedCards(env, m.id)).host);
     const tid = fresh.tunnelId ?? (await cf.findTunnel(env, m.id));
     if (tid) await cf.deleteTunnel(env, tid);
     await d.setTeardown(m.id, fresh.generation, null);
