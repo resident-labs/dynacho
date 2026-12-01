@@ -7,8 +7,9 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use crate::chat::header::clean_title;
-use crate::chat::nodes::{self, Action};
+use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::host::{Host, HostError};
+use crate::manifest::SERVICE;
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
 use crate::store::{self, NS_INDEX};
@@ -247,6 +248,20 @@ pub(crate) fn target_line(to: &str, max_chars: usize) -> UiNode {
 }
 
 fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
+    let mut buttons = Vec::new();
+    if !entry.post.text.trim().is_empty() {
+        let forward = Action::new(
+            &format!("msg-forward-{}", entry.seq),
+            SERVICE,
+            "rooms.forward_post",
+        )
+        .icon(FORWARD_ICON)
+        .tooltip("Forward")
+        .variant(ButtonVariant::CompactIcon)
+        .payload(json!({ "event_id": entry.id }))
+        .build();
+        buttons.push(forward);
+    }
     let copy = Action::new(
         &format!("msg-copy-{}", entry.seq),
         "client.clipboard",
@@ -257,8 +272,11 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
     .variant(ButtonVariant::CompactIcon)
     .payload(json!({ "text": entry.post.text }))
     .build();
+    buttons.push(copy);
     nodes::boxed(
         NodeStyle {
+            axis: Axis::Horizontal,
+            gap: Some(2),
             position: Some(PositionSpec::Absolute {
                 top: Some(-6),
                 right: Some(0),
@@ -274,7 +292,7 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
             reveal_on_hover_group: Some(group.to_owned()),
             ..NodeStyle::default()
         },
-        vec![copy],
+        buttons,
     )
 }
 

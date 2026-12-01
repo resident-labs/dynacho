@@ -5,6 +5,8 @@ use nacho_contracts::ui::{
 
 use crate::manifest::ID;
 
+pub(crate) const FORWARD_ICON: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M15 6l6 6-6 6M20 12h-9a6 6 0 0 0-6 6v1\"/></svg>";
+
 pub(crate) fn boxed(style: NodeStyle, children: Vec<UiNode>) -> UiNode {
     UiNode::Box { style, children }
 }
