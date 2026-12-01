@@ -656,3 +656,75 @@ test("candidate-route preflight 401 keeps active relay socket alive and does not
 
   cleanup();
 });
+
+test("fetchFile forwards authenticated GET and optional Range header", async () => {
+  /** @type {Array<{ input: unknown, init: RequestInit | undefined }>} */
+  const calls = [];
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://box.example.com",
+      pathname: "/",
+      search: "",
+      href: "https://box.example.com/",
+      replace() {},
+    },
+    storage: createMemoryStorage(),
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    fetchImpl: async (input, init) => {
+      calls.push({ input, init });
+      return new Response("hello", { status: 206, headers: { "content-type": "text/plain" } });
+    },
+  });
+
+  const res = await transport.fetchFile("/files/att_123", {
+    headers: { Range: "bytes=0-4" },
+  });
+  assert.equal(res.status, 206);
+  assert.equal(await res.text(), "hello");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input, "/files/att_123");
+  assert.equal(calls[0].init?.method, "GET");
+  assert.equal(calls[0].init?.credentials, "same-origin");
+  assert.equal(
+    /** @type {Record<string, string>} */ (calls[0].init?.headers)?.Range,
+    "bytes=0-4",
+  );
+});
+
+test("uploadFile posts raw file with encoded X-File-Name, X-Scope-Id, and Content-Type", async () => {
+  /** @type {Array<{ input: unknown, init: RequestInit | undefined }>} */
+  const calls = [];
+  const transport = new ConnectTransport({
+    location: {
+      origin: "https://box.example.com",
+      pathname: "/",
+      search: "",
+      href: "https://box.example.com/",
+      replace() {},
+    },
+    storage: createMemoryStorage(),
+    cryptoImpl: /** @type {Crypto} */ (/** @type {unknown} */ (webcrypto)),
+    fetchImpl: async (input, init) => {
+      calls.push({ input, init });
+      return createJsonResponse(200, {
+        id: "att_abc",
+        name: "my report (1).pdf",
+        mime_type: "application/octet-stream",
+        size_bytes: 5,
+      });
+    },
+  });
+
+  const blob = Object.assign(new Blob(["12345"]), { name: "my report (1).pdf" });
+  const ref = await transport.uploadFile(blob, "room_42");
+  assert.equal(ref.id, "att_abc");
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].input, "/files");
+  assert.equal(calls[0].init?.method, "POST");
+  assert.equal(calls[0].init?.credentials, "same-origin");
+  const headers = /** @type {Record<string, string>} */ (calls[0].init?.headers);
+  assert.equal(headers["X-File-Name"], "my%20report%20(1).pdf");
+  assert.equal(headers["X-Scope-Id"], "room_42");
+  assert.equal(headers["Content-Type"], "application/octet-stream");
+  assert.equal(calls[0].init?.body, blob);
+});

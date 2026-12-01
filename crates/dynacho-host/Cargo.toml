@@ -19,10 +19,12 @@ dyna-accounts = { path = "../../plugins/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-agent = { path = "../../plugins/acp-agent" }
 dyna-agents-md = { path = "../../plugins/agents-md", features = ["native"] }
+dyna-attachments = { path = "../../plugins/attachments", features = ["native"] }
 dyna-checkins = { path = "../../plugins/checkins", features = ["native"] }
 dyna-ci = { path = "../../plugins/ci" }
 dyna-connect = { path = "../../plugins/connect" }
 dyna-context = { path = "../../plugins/rooms/context", features = ["native"] }
+dyna-file-store-sharedfs = { path = "../../plugins/file-store-sharedfs" }
 dyna-github = { path = "../../plugins/rooms/github", features = ["native"] }
 dyna-goals = { path = "../../plugins/goals", features = ["native"] }
 dyna-images = { path = "../../plugins/images", features = ["native"] }

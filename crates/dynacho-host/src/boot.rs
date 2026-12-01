@@ -6,12 +6,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_agent::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
+use dyna_attachments::DynaAttachmentsNativePlugin;
 use dyna_checkins::DynaCheckinsNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
 use dyna_compute_hosts::ComputeHostsNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
+use dyna_file_store_sharedfs::{DynaFileStoreSharedFsNativePlugin, FileStoreSharedFsConfig};
 use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_images::DynaImagesNativePlugin;
@@ -279,6 +281,7 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
+    mount_attachments_stack(kernel, plugins, mounted).await?;
     register(
         kernel,
         Arc::new(DynaOfficePreviewNativePlugin::new()),
@@ -299,6 +302,35 @@ async fn mount_stage_3_infra(
         kernel,
         Arc::new(DynaCiNativePlugin::new()),
         json_payload(&plugins.ci)?,
+        mounted,
+    )
+    .await?;
+    Ok(())
+}
+
+async fn mount_attachments_stack(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    let staging_dir = nacho_host_local::default_file_staging_dir()
+        .to_string_lossy()
+        .into_owned();
+    let file_store_cfg = FileStoreSharedFsConfig {
+        server_root: Some(plugins.sharedfs.server_root.clone()),
+        staging_dir: Some(staging_dir),
+    };
+    register(
+        kernel,
+        Arc::new(DynaFileStoreSharedFsNativePlugin::new()),
+        json_payload(&file_store_cfg)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaAttachmentsNativePlugin::new()),
+        Payload::empty(),
         mounted,
     )
     .await?;
