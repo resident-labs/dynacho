@@ -4,7 +4,7 @@ use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
 use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
-use nacho_contracts::ui::{NodeStyle, UiNode, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiTone};
 use serde_json::Value;
 
 use super::composer::{ComposerData, composer_surface};
