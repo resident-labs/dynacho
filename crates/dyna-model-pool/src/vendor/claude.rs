@@ -1368,8 +1368,6 @@ pub fn parse_claude_json_response(
     })
 }
 
-}
-
 #[derive(Default)]
 struct ParsedUsageSlots {
     five_hour: Option<QuotaWindow>,
@@ -1497,7 +1495,7 @@ fn parse_raw_usage_window(
     })
 }
 
-fn parse_claude_http_error(model: &str, resp: &HttpResponse) -> VendorError {
+pub(crate) fn parse_claude_http_error(model: &str, resp: &HttpResponse) -> VendorError {
     let parsed: Option<Value> = serde_json::from_slice(&resp.body).ok();
     let raw_code = parsed
         .as_ref()

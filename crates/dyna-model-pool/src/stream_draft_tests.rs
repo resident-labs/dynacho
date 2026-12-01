@@ -310,7 +310,8 @@ async fn draft_without_interval_writes_every_non_empty_tick() {
     draft.tick().await;
     draft.finish().await;
 
-    let texts: Vec<&Value> = log.puts().iter().map(|(_, _, value)| value).collect();
+    let puts = log.puts();
+    let texts: Vec<&Value> = puts.iter().map(|(_, _, value)| value).collect();
     assert_eq!(texts, [&json!("a"), &json!("ab")]);
 }
 

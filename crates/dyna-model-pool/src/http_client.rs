@@ -2,7 +2,7 @@ use std::fmt;
 use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::{Stream, StreamExt, stream};
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 use wreq::header::{HeaderMap, HeaderName, HeaderValue, OrigHeaderMap};
@@ -159,7 +159,7 @@ fn redacted_headers(headers: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn find_header(headers: &[(String, String)], name: &str) -> Option<&str> {
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
     headers
         .iter()
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
@@ -443,7 +443,9 @@ fn extract_response_headers(map: &HeaderMap) -> Vec<(String, String)> {
 fn bounded_stream(resp: wreq::Response, max_bytes: usize) -> BodyStream<HttpClientError> {
     let mut total = 0_usize;
     Box::pin(resp.bytes_stream().map(move |chunk| {
-        let chunk = chunk.map_err(|e| HttpClientError::Transport(e.to_string()))?;
+        let chunk = chunk
+            .map_err(|e| HttpClientError::Transport(e.to_string()))?
+            .to_vec();
         total = total.saturating_add(chunk.len());
         if total > max_bytes {
             return Err(HttpClientError::BodyTooLarge(max_bytes));

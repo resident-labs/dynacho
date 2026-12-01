@@ -112,6 +112,7 @@ struct SseAccumulator {
     saw_terminal: bool,
 }
 
+#[cfg(test)]
 pub(crate) fn parse_codex_sse_response(
     body: &[u8],
     account: &AccountRecord,

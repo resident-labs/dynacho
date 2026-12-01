@@ -36,12 +36,11 @@ pub struct StreamDraft {
     interval: Duration,
     text: String,
     pending: String,
-    last_flush: Instant,
+    last_flush: Option<Instant>,
 }
 
 impl StreamDraft {
     pub fn new(ctx: &StreamContext, session_id: Option<&str>) -> Self {
-        let now = Instant::now();
         Self {
             ctx: ctx.clone(),
             session_id: session_id
@@ -51,7 +50,7 @@ impl StreamDraft {
             interval: FLUSH_INTERVAL,
             text: String::new(),
             pending: String::new(),
-            last_flush: now.checked_sub(FLUSH_INTERVAL).unwrap_or(now),
+            last_flush: None,
         }
     }
 
@@ -73,7 +72,10 @@ impl StreamDraft {
     }
 
     pub async fn tick(&mut self) {
-        if self.pending.is_empty() || self.last_flush.elapsed() < self.interval {
+        let due = self
+            .last_flush
+            .is_none_or(|at| at.elapsed() >= self.interval);
+        if self.pending.is_empty() || !due {
             return;
         }
         self.flush().await;
@@ -87,7 +89,7 @@ impl StreamDraft {
     }
 
     async fn flush(&mut self) {
-        self.last_flush = Instant::now();
+        self.last_flush = Some(Instant::now());
         let pending = std::mem::take(&mut self.pending);
         let Some(session_id) = self.session_id.as_deref() else {
             return;

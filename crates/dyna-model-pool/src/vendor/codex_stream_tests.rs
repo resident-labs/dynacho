@@ -126,7 +126,8 @@ fn feed(
     cuts.push(bytes.len());
     for cut in cuts {
         match stream.push_chunk(&bytes[start..cut]) {
-            Ok(delta) => deltas.push(delta),
+            Ok(delta) if !delta.is_empty() => deltas.push(delta),
+            Ok(_) => {}
             Err(err) => return (deltas, Err(err)),
         }
         start = cut;
@@ -317,7 +318,10 @@ async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() 
         stream_updates(&log),
         vec![json!({ "kind": "stream", "session_id": "sess-codex" })]
     );
+}
 
+#[tokio::test]
+async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
     let unauthorized = QueueTransport::with_response(CodexHttpResponse {
         status: 401,
         headers: Vec::new(),

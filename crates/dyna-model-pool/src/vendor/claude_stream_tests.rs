@@ -200,7 +200,7 @@ fn tool_use_with_split_json_input_is_unaliased_and_keeps_stop_reason() {
     assert_eq!(res.tool_calls.len(), 1);
     assert_eq!(res.tool_calls[0].id, "toolu_1");
     assert_eq!(res.tool_calls[0].name, "read_file");
-    assert_eq!(res.tool_calls[0].arguments, r#"{"path":"a.rs"}"#);
+    assert_eq!(res.tool_calls[0].arguments, r#"{"path": "a.rs"}"#);
     assert_eq!(res.usage.unwrap().completion_tokens, 7);
 }
 

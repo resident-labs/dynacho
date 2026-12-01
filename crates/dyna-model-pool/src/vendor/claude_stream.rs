@@ -47,6 +47,7 @@ pub(crate) async fn read_response(
     Ok(res)
 }
 
+#[cfg(test)]
 pub(crate) fn parse_claude_sse_response(
     body: &[u8],
     reverse_map: &HashMap<String, String>,

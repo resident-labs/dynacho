@@ -1,6 +1,6 @@
 crates/dyna-ci-core/src/pool.rs	1050
 crates/dyna-github-core/src/client.rs	1099
-crates/dyna-model-pool/src/vendor/claude.rs	1784
+crates/dyna-model-pool/src/vendor/claude.rs	1782
 crates/dyna-model-pool/src/vendor/codex.rs	1710
 crates/dyna-rooms-plugin/src/ops.rs	1446
 crates/dyna-rooms-plugin/src/wake.rs	1130
