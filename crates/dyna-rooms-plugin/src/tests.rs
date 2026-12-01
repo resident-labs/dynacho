@@ -30,7 +30,6 @@ mod pre_model_tests;
 mod profiles;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
-type ServiceFn = Box<dyn Fn(&str, &str, &Value) -> Option<Result<Value, HostError>> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
@@ -47,7 +46,6 @@ struct FakeHost {
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
-    services: Option<ServiceFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     loop_running: Mutex<bool>,
@@ -81,13 +79,6 @@ impl FakeHost {
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
-        if let Some(res) = self
-            .services
-            .as_ref()
-            .and_then(|hook| hook(service, method, &input))
-        {
-            return res;
-        }
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
@@ -164,18 +155,8 @@ impl FakeHost {
 
     fn commands_call(&self, method: &str, input: Value) -> Value {
         let mut calls = self.commands_calls.lock().unwrap_or_else(|e| e.into_inner());
-        calls.push((method.to_owned(), input.clone()));
-        if method != "run" {
-            return Value::Null;
-        }
-        let mut found = false;
-        for (called, req) in calls.iter() {
-            if called == "register_command" && req["def"]["name"] == input["name"] {
-                found = true;
-            }
-        }
-        let name = input["name"].as_str().unwrap_or_default();
-        json!({ "found": found, "banner": format!("ran /{name}") })
+        calls.push((method.to_owned(), input));
+        Value::Null
     }
 
     fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -249,13 +230,6 @@ impl FakeHost {
             .cloned()
             .unwrap_or_default();
         Ok(json!({ "holds": holds }))
-    }
-
-    fn set_selection(&self, room_id: Option<&str>, session_id: Option<&str>) {
-        self.kv.lock().unwrap_or_else(|e| e.into_inner()).insert(
-            ("dyna_ui_state".to_owned(), "selection".to_owned()),
-            json!({ "active_room_id": room_id, "active_session_id": session_id }),
-        );
     }
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
@@ -1274,24 +1248,10 @@ mod stopped_turn;
 mod model_limits;
 mod fold;
 mod lifecycle;
-mod ui;
-mod ui_view;
-mod room_composer;
-mod feed_tail;
-mod room_feed;
 mod room_settings;
-mod sessions_sidebar;
-mod session_chat;
-mod session_post;
 mod screens_api;
 mod owner_pending;
-mod session_page;
-mod session_panel;
-mod panel_holds;
-mod session_stop;
 mod turn_redraw;
-mod mentions;
 mod steer_during_tool_call;
 mod forward;
-mod post_body;
 mod commands;

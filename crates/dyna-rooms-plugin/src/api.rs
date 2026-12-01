@@ -24,12 +24,10 @@ use crate::profile;
 use crate::room_settings;
 use crate::store;
 use crate::tools::{self, ToolTarget};
-use crate::ui;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
-    escape: Mutex<Option<bool>>,
 }
 
 impl RoomsState {
@@ -37,13 +35,7 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
-            escape: Mutex::new(None),
         }
-    }
-
-    pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
-        let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
-        bound.replace(wanted) != Some(wanted)
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
@@ -118,8 +110,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
         "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
-        "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
-        "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),

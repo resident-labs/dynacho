@@ -1,7 +1,6 @@
 #![forbid(unsafe_code)]
 
 mod api;
-mod chat;
 mod commands;
 mod fold;
 mod forward;
@@ -9,28 +8,18 @@ mod host;
 mod link;
 mod live_context;
 mod manifest;
-mod mentions;
 mod models;
 mod native;
 mod ops;
-mod panel;
 mod pending;
 mod pre_model;
 mod profile;
+mod redraw;
 mod resp;
 mod room_settings;
-mod sidebar;
 mod stopped;
 mod store;
 mod tools;
-mod ui;
-mod ui_escape;
-mod ui_feed;
-mod ui_forward;
-mod ui_identity;
-mod ui_session;
-mod ui_sessions;
-mod ui_view;
 mod wake;
 
 #[cfg(test)]
