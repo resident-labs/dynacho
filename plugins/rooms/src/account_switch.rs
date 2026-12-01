@@ -1,5 +1,6 @@
 use std::fmt::Write as _;
 
+use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
 use dyna_room::time::civil_from_days;
 use nacho_contracts::agent::{ClearReq, ClearRes};
@@ -21,16 +22,9 @@ pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FreshSwitchRecord {
-    pub vendor: String,
+    pub provider_id: String,
     pub from_account_id: String,
     pub at: i64,
-}
-
-#[derive(Debug, Deserialize)]
-struct AccountSwitchEvent {
-    session_id: String,
-    vendor: String,
-    from_account_id: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -53,7 +47,7 @@ pub(crate) async fn on_account_switch<H: Host + ?Sized>(
         return Ok(());
     }
     let record = FreshSwitchRecord {
-        vendor: event.vendor,
+        provider_id: event.provider_id,
         from_account_id: event.from_account_id,
         at: host.now_ms(),
     };

@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_agent::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_checkins::DynaCheckinsNativePlugin;
@@ -169,7 +170,7 @@ async fn mount_all_stages(
 ) -> Result<MountedCore, BootError> {
     mount_stage_1_compute_hosts(kernel, mounted_ids).await?;
     let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
-    import_legacy_pool_file(&model_pool, legacy_pool_db).await;
+    import_legacy_pool_file(kernel, &model_pool, legacy_pool_db).await;
     mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) =
         mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
@@ -212,6 +213,13 @@ async fn mount_stage_2_core(
     plugins: &PluginsConfig,
     mounted: &mut Vec<String>,
 ) -> Result<Arc<DynaModelPoolPlugin>, BootError> {
+    register(
+        kernel,
+        Arc::new(DynaAccountsPlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
     let model_pool = Arc::new(build_model_pool(&plugins.model_pool)?);
     register(
         kernel,
@@ -429,9 +437,13 @@ async fn mount_stage_5_prompt_hooks(
     Ok(())
 }
 
-async fn import_legacy_pool_file(model_pool: &DynaModelPoolPlugin, legacy_pool_db: Option<&Path>) {
+async fn import_legacy_pool_file(
+    kernel: &Kernel,
+    model_pool: &DynaModelPoolPlugin,
+    legacy_pool_db: Option<&Path>,
+) {
     if let Some(path) = legacy_pool_db.filter(|path| path.exists())
-        && let Err(err) = import_legacy_pool(model_pool, path).await
+        && let Err(err) = import_legacy_pool(kernel, model_pool, path).await
     {
         eprintln!("warning: {err}; the file was left in place");
     }

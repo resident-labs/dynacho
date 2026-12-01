@@ -1,7 +1,3 @@
-use nacho_contracts::ui::UiActionRes;
-use nacho_kernel::Payload;
-use serde_json::Value;
-
 use crate::DynaModelPoolPlugin;
 use crate::store::Vendor;
 
@@ -21,13 +17,12 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
     }
 }
 
-pub(crate) fn outcome(ok: bool, message: Option<String>) -> Payload {
-    Payload::json(&UiActionRes {
-        ok,
-        message,
-        data: Value::Null,
-    })
-    .unwrap_or_else(|_| Payload::empty())
+pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "sparkles",
+        Vendor::Codex => "message-circle",
+        Vendor::OpenCodeGo => "key-round",
+    }
 }
 
 impl DynaModelPoolPlugin {

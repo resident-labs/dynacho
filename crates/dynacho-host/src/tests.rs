@@ -400,7 +400,7 @@ async fn bearer_auth_rejects_missing_and_wrong_token() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/owner/service/service.dyna_model_pool/list_accounts")
+                .uri("/owner/service/service.dyna_accounts/list_accounts")
                 .body(Body::from("{}"))
                 .unwrap(),
         )
@@ -435,13 +435,13 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     let accounts_resp = send_owner_post(
         &router,
         "top-secret",
-        "service.dyna_model_pool",
+        "service.dyna_accounts",
         "list_accounts",
         json!({}),
     )
     .await;
     assert_eq!(accounts_resp.0, StatusCode::OK);
-    assert_eq!(accounts_resp.1, json!([]));
+    assert_eq!(accounts_resp.1, json!({ "accounts": [] }));
 
     create_smoke_profile(&router).await;
 

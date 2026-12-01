@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+dyna-accounts-contracts = { workspace = true }
 dyna-room = { workspace = true }
 dyna-session-contracts = { workspace = true }
 getrandom = { workspace = true }

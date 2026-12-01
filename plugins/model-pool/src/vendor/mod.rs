@@ -28,8 +28,8 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 
+use dyna_accounts_contracts::QuotaReading;
 use crate::http_client::HttpClientError;
-use crate::quota::QuotaReading;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 
 #[derive(Clone)]

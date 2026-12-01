@@ -5,8 +5,8 @@ use std::sync::Arc;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dyna_accounts_contracts::{
-    ACCOUNTS_SNAPSHOT, AccountAction, AccountState, AccountsSnapshot, SIGNIN_FINISH, SIGNIN_START,
-    SignInFinishRes, SignInStep,
+    AccountState, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
+    SignInStep,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -216,11 +216,11 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
     .unwrap();
     assert!(matches!(started.step, SignInStep::OAuthLink { .. }));
 
-    let snap: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    let pending: SignInPendingRes = decode(
+        api::dispatch(&state, &host, SIGNIN_PENDING, Value::Null).await.unwrap(),
     )
     .unwrap();
-    assert!(snap.pending_signin.is_some());
+    assert!(pending.pending.is_some());
 
     let finished: SignInFinishRes = decode(
         api::dispatch(
@@ -239,13 +239,14 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
         .join(APP_DATA_DIR)
         .join(TOKEN_FILE);
     assert_eq!(fs::read(&token_path).unwrap(), b"opaque-token-bytes");
-    let after: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    let after_pending: SignInPendingRes = decode(
+        api::dispatch(&state, &host, SIGNIN_PENDING, Value::Null).await.unwrap(),
     )
     .unwrap();
-    assert!(after.pending_signin.is_none());
-    assert_eq!(after.accounts[0].state, AccountState::Active);
-    assert_eq!(after.accounts[0].label, "Personal");
+    assert!(after_pending.pending.is_none());
+    let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
+    assert_eq!(acct.state, AccountState::Active);
+    assert_eq!(acct.label, "Personal");
     assert_eq!(after.accounts[0].identity, "");
     assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
 }
@@ -322,13 +323,10 @@ async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
         .unwrap(),
     )
     .unwrap();
-    let after: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(after.accounts[0].label, "Antigravity 1");
-    assert_eq!(after.accounts[0].identity, "aria@google.example");
-    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
+    assert_eq!(acct.label, "Antigravity 1");
+    assert_eq!(acct.identity, "aria@google.example");
+    assert_eq!(acct.state, AccountState::Active);
 }
 
 #[test]

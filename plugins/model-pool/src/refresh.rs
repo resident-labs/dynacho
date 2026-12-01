@@ -3,12 +3,12 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 
+use dyna_accounts_contracts::{ACCOUNTS_SERVICE, SET_ACCOUNT_STATE, SetAccountStateReq};
+use nacho_kernel::Payload;
 use thiserror::Error;
 use tokio::sync::Notify;
 
-use crate::store::{
-    AccountRecord, AccountState, PoolStore, QuarantineRequest, SecretString, StoreError,
-};
+use crate::store::{AccountRecord, AccountState, PoolStore, SecretString, StoreError};
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 
 pub const DEFAULT_SHUTDOWN_DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
@@ -170,9 +170,6 @@ impl RefreshManager {
             .store
             .get_account(account_id)?
             .ok_or_else(|| StoreError::NotFound(account_id.to_owned()))?;
-        if account.state != AccountState::Active {
-            return Err(RefreshError::AccountNotActive(account_id.to_owned()));
-        }
         if should_skip_refresh(&account, mode, now, self.config.fresh_margin_secs) {
             return Ok(account);
         }
@@ -227,19 +224,23 @@ impl RefreshManager {
             } else {
                 AccountState::Quarantined
             };
-            if self
+            if !self
                 .store
-                .quarantine_account(QuarantineRequest {
-                    id: account.id.clone(),
-                    failed_access_token: account.grant.access_token.clone(),
-                    state,
-                    reason: reason.clone(),
-                    now,
-                })
-                .await?
-                .is_none()
+                .has_access_token(&account.id, &account.grant.access_token)?
             {
                 return self.current_record(account);
+            }
+            if let Some(ctx) = self.store.context().get() {
+                let req = SetAccountStateReq {
+                    account_id: account.id.clone(),
+                    state,
+                    reason: Some(reason.clone()),
+                };
+                if let Ok(payload) = Payload::json(&req) {
+                    let _ = ctx
+                        .call_service(ACCOUNTS_SERVICE, SET_ACCOUNT_STATE, payload)
+                        .await;
+                }
             }
             self.reset_backoff(&account.id)?;
             return Err(RefreshError::Quarantined {

@@ -13,7 +13,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::http_client::BodyStream;
-use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
+use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
+use crate::now_unix_secs;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, stream_draft::StreamDraft};
 use crate::vendor::usage_json::{is_reset_possible, parse_percent, parse_timestamp_secs};

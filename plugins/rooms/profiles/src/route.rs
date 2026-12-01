@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode};
-use crate::manifest::{POOL_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::models::{LinkEnvelope, Profile, ResolveRes, RoomsSession};
 use crate::store;
 
@@ -17,7 +17,7 @@ pub(crate) async fn list_account_providers<H: Host + ?Sized>(
 ) -> Result<Vec<AccountProvider>, HostError> {
     match call_json::<_, _, ListAccountProvidersRes>(
         host,
-        POOL_SERVICE,
+        ACCOUNTS_SERVICE,
         LIST_ACCOUNT_PROVIDERS,
         &Value::Null,
     )

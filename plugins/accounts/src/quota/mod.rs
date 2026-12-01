@@ -235,6 +235,12 @@ impl QuotaRouter {
         Ok(())
     }
 
+    pub fn clear_session_soft_pins(&self, session_id: &str) -> Result<(), QuotaError> {
+        let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
+        state.soft_pins.retain(|(sid, _), _| sid != session_id);
+        Ok(())
+    }
+
     pub fn get_soft_pin(
         &self,
         session_id: &str,

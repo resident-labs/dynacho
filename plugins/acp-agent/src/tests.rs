@@ -4,19 +4,24 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_accounts_contracts::{AccountProvider, AccountState, ModelOption, ProviderCapability};
+use dyna_accounts_contracts::{
+    ACCOUNT_CLEAR_LIMIT, ACQUIRE_ACCOUNT, AccountOutcome, AccountProvider, AccountState,
+    AccountSummary, AcquireAccountReq, AcquireAccountRes, CLEAR_SESSION_AFFINITY, LIST_ACCOUNTS,
+    ListAccountsReq, ListAccountsRes, ModelOption, ProviderCapability, REGISTER_PROVIDER,
+    REPORT_OUTCOME, ReportOutcomeReq, ReportOutcomeRes, SET_ACCOUNT_STATE, SetAccountStateReq,
+    UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
+};
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use crate::accounts::{StoredAccount, put_account};
 use crate::acp::AcpClient;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
-    LINK_SERVICE, PODMAN_SERVICE, POOL_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, RUNTIMES_SERVICE,
-    SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
+    ACCOUNTS_SERVICE, LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE,
+    RUNTIMES_SERVICE, SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
 };
 use crate::turn::{AgentCliState, ClientFactory};
 use crate::vendor::{AcpVendor, TurnErrorKind, VendorLaunchSpec};
@@ -29,6 +34,8 @@ mod vibe;
 
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
+    accounts: Mutex<BTreeMap<String, AccountSummary>>,
+    preferred: Mutex<BTreeMap<String, String>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -43,6 +50,8 @@ impl FakeHost {
     fn new() -> Self {
         Self {
             kv: Mutex::new(BTreeMap::new()),
+            accounts: Mutex::new(BTreeMap::new()),
+            preferred: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -96,8 +105,106 @@ impl FakeHost {
             (PODMAN_SERVICE, "box_call_service") => self.box_call_service(&input),
             (TOOLS_SERVICE, "list_defs") => Ok(host_tool_defs()),
             (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
-            (RUNTIMES_SERVICE, _) | (POOL_SERVICE, _) => Ok(Value::Null),
+            (RUNTIMES_SERVICE, _) => Ok(Value::Null),
+            (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
+        }
+    }
+
+    fn accounts_service(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            REGISTER_PROVIDER | UNREGISTER_PLUGIN | ACCOUNT_CLEAR_LIMIT
+            | CLEAR_SESSION_AFFINITY => Ok(Value::Null),
+            LIST_ACCOUNTS => {
+                let req: ListAccountsReq = decode(input).unwrap_or_default();
+                let accounts = self
+                    .accounts
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|a| req.provider_id.as_deref().is_none_or(|p| a.provider_id == p))
+                    .cloned()
+                    .collect();
+                encode(&ListAccountsRes { accounts })
+            }
+            UPSERT_ACCOUNT => {
+                let req: UpsertAccountReq = decode(input)?;
+                let summary = AccountSummary {
+                    id: req.id.clone(),
+                    provider_id: req.provider_id,
+                    label: req.label,
+                    identity: req.identity,
+                    state: req.state,
+                    reason: req.reason,
+                    created_at: 1,
+                    updated_at: 1,
+                };
+                self.accounts.lock().unwrap().insert(req.id, summary);
+                Ok(Value::Null)
+            }
+            SET_ACCOUNT_STATE => {
+                let req: SetAccountStateReq = decode(input)?;
+                if let Some(acct) = self.accounts.lock().unwrap().get_mut(&req.account_id) {
+                    acct.state = req.state;
+                    acct.reason = req.reason;
+                }
+                Ok(Value::Null)
+            }
+            ACQUIRE_ACCOUNT => self.fake_acquire(decode(input)?),
+            REPORT_OUTCOME => self.fake_report(decode(input)?),
+            other => Err(HostError::new("unknown_method", other)),
+        }
+    }
+
+    fn fake_acquire(&self, req: AcquireAccountReq) -> Result<Value, HostError> {
+        let accounts = self.accounts.lock().unwrap();
+        let pref = self.preferred.lock().unwrap().get(&req.provider_id).cloned();
+        let chosen = pref
+            .and_then(|id| accounts.get(&id))
+            .filter(|a| a.provider_id == req.provider_id && a.state == AccountState::Active)
+            .or_else(|| {
+                accounts
+                    .values()
+                    .find(|a| a.provider_id == req.provider_id && a.state == AccountState::Active)
+            });
+        let res = match chosen {
+            Some(acct) => AcquireAccountRes::Use {
+                account_id: acct.id.clone(),
+            },
+            None => AcquireAccountRes::Unavailable {
+                code: "no_accounts".to_owned(),
+                message: format!("no eligible {} account", req.provider_id),
+                retry_after_ms: None,
+            },
+        };
+        encode(&res)
+    }
+
+    fn fake_report(&self, req: ReportOutcomeReq) -> Result<Value, HostError> {
+        match req.outcome {
+            AccountOutcome::Success => encode(&ReportOutcomeRes::Ok),
+            AccountOutcome::QuotaRefusal { .. } => {
+                let has_other = self.accounts.lock().unwrap().values().any(|a| {
+                    a.provider_id == req.provider_id
+                        && a.id != req.account_id
+                        && a.state == AccountState::Active
+                });
+                if req.continuing && has_other {
+                    encode(&ReportOutcomeRes::Switch {
+                        from_account_id: req.account_id,
+                    })
+                } else {
+                    encode(&ReportOutcomeRes::Ok)
+                }
+            }
+            AccountOutcome::Quarantine { reason, .. } => {
+                if let Some(acct) = self.accounts.lock().unwrap().get_mut(&req.account_id) {
+                    acct.state = AccountState::Quarantined;
+                    acct.reason = Some(reason);
+                }
+                encode(&ReportOutcomeRes::Ok)
+            }
+            _ => encode(&ReportOutcomeRes::Ok),
         }
     }
 
@@ -474,18 +581,23 @@ fn test_state(tag: &str, vendors: Vec<Arc<dyn AcpVendor>>, log: Arc<FakeAcpLog>)
 }
 
 async fn seed_account(host: &FakeHost, id: &str, provider: &str, preferred: bool) {
-    put_account(
-        host,
-        &StoredAccount {
+    host.accounts.lock().unwrap().insert(
+        id.to_owned(),
+        AccountSummary {
             id: id.to_owned(),
             provider_id: provider.to_owned(),
             label: format!("Account {id}"),
             identity: format!("{id}@example.test"),
             state: AccountState::Active,
-            state_detail: None,
-            preferred,
+            reason: None,
+            created_at: 1,
+            updated_at: 1,
         },
-    )
-    .await
-    .unwrap();
+    );
+    if preferred {
+        host.preferred
+            .lock()
+            .unwrap()
+            .insert(provider.to_owned(), id.to_owned());
+    }
 }

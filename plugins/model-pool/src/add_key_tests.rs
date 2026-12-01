@@ -5,7 +5,6 @@ use serde_json::{Value, json};
 
 use crate::add_key::{AddKeyRes, key_identity};
 use crate::http_client::{HttpClientError, HttpRequest, HttpResponse, HttpTransport};
-use crate::quota::now_unix_secs;
 use crate::store::{AccountState, Vendor};
 use crate::test_support::{TestHost, complete_req};
 use crate::vendor::opencode_go::OpenCodeGoAdapter;
@@ -65,7 +64,7 @@ async fn add_key(
 
 #[tokio::test]
 async fn a_good_key_gives_one_active_account_with_its_first_reading() {
-    let (_host, plugin) = plugin_with_usage(200).await;
+    let (host, plugin) = plugin_with_usage(200).await;
     let res = add_key(
         &plugin,
         json!({"vendor": "opencode-go", "key": GOOD_KEY, "label": "  Ari's Go key  "}),
@@ -73,26 +72,27 @@ async fn a_good_key_gives_one_active_account_with_its_first_reading() {
     .await
     .unwrap();
 
-    let accounts = plugin
-        .store()
-        .list_accounts(Some(Vendor::OpenCodeGo))
-        .unwrap();
+    let accounts = host.accounts.accounts.lock().unwrap().clone();
     assert_eq!(accounts.len(), 1);
-    let account = &accounts[0];
-    assert_eq!(account.id, res.account_id);
-    assert_eq!(account.state, AccountState::Active);
-    assert_eq!(account.label, "Ari's Go key");
-    assert_eq!(account.identity, key_identity(GOOD_KEY));
-    assert_eq!(account.identity.len(), 16);
-    assert_eq!(account.grant.access_token.expose(), GOOD_KEY);
-    assert!(account.grant.refresh_token.is_empty());
-    assert_eq!(account.grant.expires_at, i64::MAX);
-    assert_eq!(account.vendor_meta_json, "{}");
+    let summary = &accounts[&res.account_id];
+    assert_eq!(summary.id, res.account_id);
+    assert_eq!(summary.state, AccountState::Active);
+    assert_eq!(summary.label, "Ari's Go key");
+    assert_eq!(summary.identity, key_identity(GOOD_KEY));
+    assert_eq!(summary.identity.len(), 16);
+    let creds = plugin.store().get_account(&res.account_id).unwrap().unwrap();
+    assert_eq!(creds.grant.access_token.expose(), GOOD_KEY);
+    assert!(creds.grant.refresh_token.is_empty());
+    assert_eq!(creds.grant.expires_at, i64::MAX);
+    assert_eq!(creds.vendor_meta_json, "{}");
 
-    let reading = plugin
-        .quota()
-        .get_reading(&account.id, now_unix_secs())
+    let reading = host
+        .accounts
+        .readings
+        .lock()
         .unwrap()
+        .get(&res.account_id)
+        .cloned()
         .expect("the first reading is published with the account");
     assert_eq!(reading.windows.len(), 2);
     assert_eq!(reading.windows[0].used_percent, 12.0);
@@ -100,7 +100,7 @@ async fn a_good_key_gives_one_active_account_with_its_first_reading() {
 
 #[tokio::test]
 async fn the_same_key_twice_is_one_account_and_the_default_label_names_its_ending() {
-    let (_host, plugin) = plugin_with_usage(200).await;
+    let (host, plugin) = plugin_with_usage(200).await;
     let first = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
         .await
         .unwrap();
@@ -111,12 +111,9 @@ async fn the_same_key_twice_is_one_account_and_the_default_label_names_its_endin
     .await
     .unwrap();
     assert_eq!(first, second);
-    let accounts = plugin
-        .store()
-        .list_accounts(Some(Vendor::OpenCodeGo))
-        .unwrap();
+    let accounts = host.accounts.accounts.lock().unwrap().clone();
     assert_eq!(accounts.len(), 1);
-    assert_eq!(accounts[0].label, "OpenCode Go · key ending 5678");
+    assert_eq!(accounts[&first.account_id].label, "OpenCode Go · key ending 5678");
     assert_ne!(
         add_key(
             &plugin,
@@ -130,7 +127,7 @@ async fn the_same_key_twice_is_one_account_and_the_default_label_names_its_endin
 
 #[tokio::test]
 async fn a_rejected_key_is_invalid_key_and_never_appears_in_the_message() {
-    let (_host, plugin) = plugin_with_usage(401).await;
+    let (host, plugin) = plugin_with_usage(401).await;
     let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
         .await
         .unwrap_err();
@@ -141,13 +138,7 @@ async fn a_rejected_key_is_invalid_key_and_never_appears_in_the_message() {
         "OpenCode Go didn't accept that key. Check the key and try again."
     );
     assert!(!message.contains(GOOD_KEY));
-    assert!(
-        plugin
-            .store()
-            .list_accounts(Some(Vendor::OpenCodeGo))
-            .unwrap()
-            .is_empty()
-    );
+    assert!(host.accounts.accounts.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -2,9 +2,9 @@ use serde_json::{Value, json};
 
 use crate::{
     AccountAction, AccountItem, AccountOutcome, AccountProvider, AccountState, AccountSwitchEvent,
-    AccountsSnapshot, AcquireAccountReq, AcquireAccountRes, AuthKind, BalanceState, PendingSignIn,
+    AcquireAccountReq, AcquireAccountRes, AuthKind, BalanceState, PendingSignIn,
     ProviderCapability, QuotaReading, QuotaWindow, RegisterProviderReq, ReportOutcomeReq,
-    ReportOutcomeRes, SignInStep, WindowStatus,
+    ReportOutcomeRes, SignInPendingRes, SignInStep, WindowStatus,
 };
 
 #[test]
@@ -160,30 +160,9 @@ fn signin_step_variants_serialize_with_expected_kind_tags() {
 }
 
 #[test]
-fn accounts_snapshot_round_trips_with_pending_signin_and_error() {
-    let snapshot = AccountsSnapshot {
-        providers: vec![AccountProvider {
-            id: "opencode-go".to_owned(),
-            name: "OpenCode Go".to_owned(),
-            icon: "key-round".to_owned(),
-            service: "service.dyna_model_pool".to_owned(),
-            runtime_id: None,
-            auth_kind: AuthKind::ApiKey,
-            capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
-        }],
-        accounts: vec![AccountItem {
-            id: "acc-go".to_owned(),
-            provider_id: "opencode-go".to_owned(),
-            label: "Go 1".to_owned(),
-            identity: "deadbeef01234567".to_owned(),
-            state: AccountState::SignInExpired,
-            state_detail: Some("Sign-in expired".to_owned()),
-            preferred: Some(false),
-            serves: None,
-            actions: vec![AccountAction::Remove, AccountAction::Reconnect],
-            usage: Some(Vec::new()),
-        }],
-        pending_signin: Some(PendingSignIn {
+fn pending_signin_res_round_trips() {
+    let pending = SignInPendingRes {
+        pending: Some(PendingSignIn {
             attempt_id: "att-1".to_owned(),
             provider_id: "opencode-go".to_owned(),
             reconnect_account_id: Some("acc-go".to_owned()),
@@ -193,11 +172,10 @@ fn accounts_snapshot_round_trips_with_pending_signin_and_error() {
                 label_placeholder: "Optional label".to_owned(),
             },
         }),
-        error: Some("bad key".to_owned()),
     };
-    let encoded = serde_json::to_string(&snapshot).unwrap();
-    let decoded: AccountsSnapshot = serde_json::from_str(&encoded).unwrap();
-    assert_eq!(decoded, snapshot);
+    let encoded = serde_json::to_string(&pending).unwrap();
+    let decoded: SignInPendingRes = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, pending);
 }
 
 #[test]

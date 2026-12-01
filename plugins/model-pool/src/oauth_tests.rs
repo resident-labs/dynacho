@@ -1,8 +1,7 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
+use dyna_accounts_contracts::{BalanceState, QuotaReading};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
@@ -12,7 +11,6 @@ use crate::oauth::{
     DEFAULT_OAUTH_EXPIRY_SECS, OAuthError, OAuthManager, SignInStatus, SignInStatusRes,
     StartSignInReq, StartSignInRes, SubmitCallbackReq, parse_callback_input, validate_label,
 };
-use crate::quota::{BalanceState, QuotaReading, QuotaWindow, RouteRequest, now_unix_secs};
 use crate::refresh::RefreshMode;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::TestHost;
@@ -399,14 +397,7 @@ async fn concurrent_submit_callback_rejects_second_caller() {
     assert_eq!(second, OAuthError::AttemptInactive);
     release.notify_one();
     assert_eq!(t1.await.unwrap().unwrap().status, SignInStatus::Connected);
-    assert_eq!(
-        plugin
-            .store()
-            .list_accounts(Some(Vendor::Claude))
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(host.accounts.accounts.lock().unwrap().len(), 1);
 }
 
 async fn call_oauth<T: serde::de::DeserializeOwned>(
@@ -485,10 +476,6 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     .await;
     let acc_id = done.account_id.unwrap();
 
-    plugin
-        .quota()
-        .record_cooldown(&acc_id, None, Duration::from_secs(600))
-        .unwrap();
     assert!(
         plugin
             .refresh()
@@ -512,16 +499,10 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     .await;
     assert_eq!(reconn_done.status, SignInStatus::Connected);
     assert!(plugin.refresh().backoff_state(&acc_id).unwrap().is_none());
-    let req = RouteRequest {
-        vendor: Vendor::Claude,
-        model: "claude-sonnet-4".to_owned(),
-        session_id: None,
-    };
-    let sel = plugin
-        .quota()
-        .select_account(&req, &HashSet::new(), now_unix_secs())
-        .unwrap();
-    assert_eq!(sel.account.id, acc_id);
+    assert_eq!(
+        host.accounts.accounts.lock().unwrap()[&acc_id].state,
+        AccountState::Active
+    );
 }
 
 #[tokio::test]

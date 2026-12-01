@@ -23,7 +23,7 @@ async fn setup_active_switch_turn(
     claim_pending_as_orphan(state, host, &room_id, &root_id, "t1").await;
     account_switch::on_account_switch(
         host,
-        json!({"session_id": &root_id, "vendor": vendor, "from_account_id": "acc-a"}),
+        json!({"session_id": &root_id, "provider_id": vendor, "from_account_id": "acc-a"}),
     )
     .await
     .unwrap();

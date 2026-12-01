@@ -24,11 +24,8 @@ pub const SIGNIN_PENDING: &str = "signin_pending";
 pub const ACCOUNT_DELETE_CREDENTIALS: &str = "account_delete_credentials";
 pub const REFRESH_USAGE: &str = "refresh_usage";
 
-pub const REGISTER_ACCOUNT_SOURCE: &str = "register_account_source";
-pub const UNREGISTER_ACCOUNT_SOURCE: &str = "unregister_account_source";
 pub const LIST_ACCOUNT_PROVIDERS: &str = "list_account_providers";
 
-pub const ACCOUNTS_SNAPSHOT: &str = "accounts_snapshot";
 pub const SIGNIN_START: &str = "signin_start";
 pub const SIGNIN_FINISH: &str = "signin_finish";
 pub const SIGNIN_CANCEL: &str = "signin_cancel";
@@ -151,33 +148,11 @@ pub struct PendingSignIn {
     pub step: SignInStep,
 }
 
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
-pub struct AccountsSnapshot {
-    #[serde(default)]
-    pub providers: Vec<AccountProvider>,
-    #[serde(default)]
-    pub accounts: Vec<AccountItem>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_signin: Option<PendingSignIn>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelOption {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct RegisterAccountSourceReq {
-    pub service: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct UnregisterAccountSourceReq {
-    pub service: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

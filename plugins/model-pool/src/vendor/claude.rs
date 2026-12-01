@@ -15,7 +15,8 @@ use crate::http_client::{
     DEFAULT_MAX_BODY_BYTES, HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport,
     OrderedHeaders, PoolHttpClient, RedirectMode, USAGE_MAX_BODY_BYTES,
 };
-use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
+use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
+use crate::now_unix_secs;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, stream_draft::StreamDraft};
 use crate::vendor::{

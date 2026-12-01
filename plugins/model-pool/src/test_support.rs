@@ -1,7 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountOutcome, AccountProvider, AccountState,
+    AccountSummary, AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNTS, ListAccountsReq,
+    ListAccountsRes, PUBLISH_READING, PublishReadingReq, QuotaReading, REGISTER_PROVIDER,
+    REPORT_OUTCOME, RegisterProviderReq, ReportOutcomeReq, ReportOutcomeRes, SET_ACCOUNT_STATE,
+    SetAccountStateReq, UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
+};
 use nacho_contracts::llm::{ChatMessage, CompleteReq, ModelConfig};
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use nacho_contracts::{services, topics};
@@ -10,9 +17,8 @@ use serde_json::Value;
 
 use crate::DynaModelPoolPlugin;
 use crate::context_cell::ContextCell;
-use crate::quota::{AdmissionConfig, QuotaRouter};
 use crate::refresh::{RefreshConfig, RefreshManager};
-use crate::store::{NAMESPACE, NewAccount, PoolStore, SecretString, TokenGrant, Vendor};
+use crate::store::{NAMESPACE, PoolStore, SecretString, TokenGrant, Vendor};
 use crate::stream_draft::STREAM_NS;
 use crate::vendor::{VendorAdapter, VendorRegistry};
 
@@ -54,11 +60,6 @@ impl KernelLog {
             .collect()
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        let log = self.lock();
-        log.puts.is_empty() && log.deletes.is_empty() && log.events.is_empty()
-    }
-
     pub(crate) fn fail_puts(&self, fail: bool) {
         self.fail_puts.store(fail, Ordering::SeqCst);
     }
@@ -67,7 +68,7 @@ impl KernelLog {
         self.fail_puts.load(Ordering::SeqCst)
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, StorageLog> {
+    fn lock(&self) -> MutexGuard<'_, StorageLog> {
         self.log.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -124,11 +125,10 @@ impl FakeStorage {
                 if self.log.failing_puts() {
                     return Err(KernelError::plugin("disk_full", "simulated"));
                 }
-                self.log.lock().puts.push((
-                    req.namespace.clone(),
-                    req.key.clone(),
-                    req.value.clone(),
-                ));
+                self.log
+                    .lock()
+                    .puts
+                    .push((req.namespace.clone(), req.key.clone(), req.value.clone()));
                 self.locked().insert((req.namespace, req.key), req.value);
                 Ok(Payload::empty())
             }
@@ -146,9 +146,7 @@ impl FakeStorage {
                 let entries = self
                     .locked()
                     .iter()
-                    .filter(|((namespace, key), _)| {
-                        *namespace == req.namespace && key.starts_with(&req.prefix)
-                    })
+                    .filter(|((ns, key), _)| *ns == req.namespace && key.starts_with(&req.prefix))
                     .map(|((_, key), value)| nacho_contracts::storage::KvEntry {
                         key: key.clone(),
                         value: value.clone(),
@@ -197,6 +195,155 @@ impl PluginInstance for FakeStorage {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct FakeAccounts {
+    pub(crate) providers: Mutex<Vec<AccountProvider>>,
+    pub(crate) accounts: Mutex<BTreeMap<String, AccountSummary>>,
+    pub(crate) readings: Mutex<HashMap<String, QuotaReading>>,
+    pub(crate) outcomes: Mutex<Vec<ReportOutcomeReq>>,
+}
+
+impl FakeAccounts {
+    pub(crate) fn upsert(&self, req: UpsertAccountReq) {
+        self.accounts.lock().unwrap().insert(
+            req.id.clone(),
+            AccountSummary {
+                id: req.id,
+                provider_id: req.provider_id,
+                label: req.label,
+                identity: req.identity,
+                state: req.state,
+                reason: req.reason,
+                created_at: 1,
+                updated_at: 1,
+            },
+        );
+    }
+
+    fn dispatch(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
+        match method {
+            REGISTER_PROVIDER => {
+                let req: RegisterProviderReq = input.parse_json()?;
+                let mut guard = self.providers.lock().unwrap();
+                guard.retain(|p| p.id != req.provider.id);
+                guard.push(req.provider);
+                Ok(Payload::empty())
+            }
+            UNREGISTER_PLUGIN => {
+                self.providers.lock().unwrap().clear();
+                Ok(Payload::empty())
+            }
+            UPSERT_ACCOUNT => {
+                self.upsert(input.parse_json()?);
+                Ok(Payload::empty())
+            }
+            SET_ACCOUNT_STATE => {
+                let req: SetAccountStateReq = input.parse_json()?;
+                if let Some(acct) = self.accounts.lock().unwrap().get_mut(&req.account_id) {
+                    acct.state = req.state;
+                    acct.reason = req.reason;
+                }
+                Ok(Payload::empty())
+            }
+            LIST_ACCOUNTS => {
+                let req: ListAccountsReq = if input.body.is_empty() {
+                    ListAccountsReq::default()
+                } else {
+                    input.parse_json()?
+                };
+                let accounts = self
+                    .accounts
+                    .lock()
+                    .unwrap()
+                    .values()
+                    .filter(|a| req.provider_id.as_deref().is_none_or(|p| a.provider_id == p))
+                    .cloned()
+                    .collect();
+                Payload::json(&ListAccountsRes { accounts })
+            }
+            PUBLISH_READING => {
+                let req: PublishReadingReq = input.parse_json()?;
+                self.readings
+                    .lock()
+                    .unwrap()
+                    .insert(req.account_id, req.reading);
+                Ok(Payload::empty())
+            }
+            ACQUIRE_ACCOUNT => self.acquire(input.parse_json()?),
+            REPORT_OUTCOME => self.report(input.parse_json()?),
+            other => Err(KernelError::plugin("unknown_method", other)),
+        }
+    }
+
+    fn acquire(&self, req: AcquireAccountReq) -> Result<Payload, KernelError> {
+        let accounts = self.accounts.lock().unwrap();
+        let chosen = accounts.values().find(|a| {
+            a.provider_id == req.provider_id
+                && a.state == AccountState::Active
+                && !req.tried.contains(&a.id)
+        });
+        let res = match chosen {
+            Some(a) => AcquireAccountRes::Use {
+                account_id: a.id.clone(),
+            },
+            None => AcquireAccountRes::Unavailable {
+                code: "no_accounts".to_owned(),
+                message: format!("no eligible accounts for {}", req.provider_id),
+                retry_after_ms: None,
+            },
+        };
+        Payload::json(&res)
+    }
+
+    fn report(&self, req: ReportOutcomeReq) -> Result<Payload, KernelError> {
+        if let AccountOutcome::Quarantine {
+            permanent, reason, ..
+        } = &req.outcome
+            && let Some(acct) = self.accounts.lock().unwrap().get_mut(&req.account_id)
+        {
+            acct.state = if *permanent {
+                AccountState::Quarantined
+            } else {
+                AccountState::SignInExpired
+            };
+            acct.reason = Some(reason.clone());
+        }
+        self.outcomes.lock().unwrap().push(req);
+        Payload::json(&ReportOutcomeRes::Ok)
+    }
+}
+
+impl PluginInstance for FakeAccounts {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.accounts".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![ACCOUNTS_SERVICE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.provide_service(ACCOUNTS_SERVICE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move { self.dispatch(method, input) })
+    }
+}
+
 pub(crate) struct EventRecorder(pub(crate) Arc<KernelLog>);
 
 impl PluginInstance for EventRecorder {
@@ -217,7 +364,6 @@ impl PluginInstance for EventRecorder {
         Box::pin(async move {
             ctx.subscribe(topics::AGENT_DELTA)?;
             ctx.subscribe(topics::UI_UPDATED)?;
-            ctx.subscribe(crate::ACCOUNT_SWITCH_TOPIC)?;
             Ok(())
         })
     }
@@ -263,6 +409,7 @@ pub(crate) struct TestHost {
     pub(crate) kernel: Kernel,
     pub(crate) log: Arc<KernelLog>,
     pub(crate) storage: Arc<FakeStorage>,
+    pub(crate) accounts: Arc<FakeAccounts>,
     cell: ContextCell,
 }
 
@@ -274,12 +421,14 @@ impl TestHost {
     pub(crate) async fn with_log(log: &Arc<KernelLog>) -> Self {
         let kernel = Kernel::new();
         let storage = Arc::new(FakeStorage::new(Arc::clone(log)));
+        let accounts = Arc::new(FakeAccounts::default());
         let cell = ContextCell::new();
         kernel
-            .register_plugin(
-                Arc::clone(&storage) as Arc<dyn PluginInstance>,
-                Payload::empty(),
-            )
+            .register_plugin(Arc::clone(&storage) as Arc<dyn PluginInstance>, Payload::empty())
+            .await
+            .unwrap();
+        kernel
+            .register_plugin(Arc::clone(&accounts) as Arc<dyn PluginInstance>, Payload::empty())
             .await
             .unwrap();
         kernel
@@ -294,6 +443,7 @@ impl TestHost {
             kernel,
             log: Arc::clone(log),
             storage,
+            accounts,
             cell,
         }
     }
@@ -322,23 +472,8 @@ impl TestHost {
         self.storage.seed(NAMESPACE, key, value);
     }
 
-    pub(crate) fn value(&self, key: &str) -> Value {
-        self.storage
-            .entries_in(NAMESPACE)
-            .into_iter()
-            .find(|(seen, _)| seen == key)
-            .map(|(_, value)| value)
-            .expect("no value under that key")
-    }
-
     pub(crate) fn keys(&self) -> Vec<String> {
         self.storage.keys_in(NAMESPACE)
-    }
-
-    pub(crate) fn deleted_keys(&self) -> Vec<String> {
-        let mut keys: Vec<String> = self.log.deletes().into_iter().map(|(_, key)| key).collect();
-        keys.sort();
-        keys
     }
 
     pub(crate) async fn store(&self) -> Arc<PoolStore> {
@@ -361,41 +496,35 @@ pub(crate) fn pool_with(adapters: Vec<Arc<dyn VendorAdapter>>) -> DynaModelPoolP
             Arc::clone(&store),
             RefreshConfig::default(),
         )),
-        Arc::new(QuotaRouter::new(
-            Arc::clone(&store),
-            AdmissionConfig::default(),
-        )),
         registry,
     )
 }
 
-pub(crate) fn new_account(id: &str, vendor: Vendor, identity: &str, expires_at: i64) -> NewAccount {
-    NewAccount {
-        id: id.to_owned(),
-        vendor,
-        label: format!("{id}-label"),
-        identity: identity.to_owned(),
-        grant: TokenGrant {
-            access_token: SecretString::new(format!("access-{id}-v1")),
-            refresh_token: SecretString::new(format!("refresh-{id}-v1")),
-            expires_at,
-        },
-        vendor_meta_json: "{}".to_owned(),
-    }
-}
-
-pub(crate) async fn stage_and_activate(
+pub(crate) async fn seed_account(
+    host: &TestHost,
     store: &PoolStore,
     id: &str,
     vendor: Vendor,
     identity: &str,
     expires_at: i64,
 ) {
+    let grant = TokenGrant {
+        access_token: SecretString::new(format!("access-{id}-v1")),
+        refresh_token: SecretString::new(format!("refresh-{id}-v1")),
+        expires_at,
+    };
     store
-        .stage_account(new_account(id, vendor, identity, expires_at), 1_000)
+        .put_credentials(id, grant, "{}".to_owned())
         .await
         .unwrap();
-    store.activate_account(id, 1_001).await.unwrap();
+    host.accounts.upsert(UpsertAccountReq {
+        id: id.to_owned(),
+        provider_id: vendor.provider_id().to_owned(),
+        label: format!("{id}-label"),
+        identity: identity.to_owned(),
+        state: AccountState::Active,
+        reason: None,
+    });
 }
 
 pub(crate) async fn pool_with_account(
@@ -404,7 +533,8 @@ pub(crate) async fn pool_with_account(
     adapters: Vec<Arc<dyn VendorAdapter>>,
 ) -> Arc<DynaModelPoolPlugin> {
     let plugin = host.plugin(adapters).await;
-    stage_and_activate(
+    seed_account(
+        host,
         plugin.store(),
         &format!("acc-{vendor:?}"),
         vendor,
@@ -447,49 +577,4 @@ pub(crate) fn stream_updates(log: &KernelLog) -> Vec<Value> {
 
 pub(crate) fn stream_puts(log: &KernelLog) -> Vec<(String, String, Value)> {
     log.puts_in(STREAM_NS)
-}
-
-pub(crate) fn cards(
-    accounts: &[crate::quota_status::AccountQuota],
-) -> Vec<crate::home_card::CardAccount> {
-    accounts
-        .iter()
-        .map(crate::home_card::CardAccount::from)
-        .collect()
-}
-
-pub(crate) async fn ui_act(
-    plugin: &DynaModelPoolPlugin,
-    action_id: &str,
-    payload: Value,
-) -> nacho_contracts::ui::UiActionRes {
-    let req = serde_json::json!({
-        "surface_id": "dyna.model-pool.accounts",
-        "plugin_id": crate::PLUGIN_ID,
-        "service": crate::SERVICE_NAME,
-        "action_id": action_id,
-        "payload": payload,
-    });
-    plugin
-        .invoke_service(
-            crate::SERVICE_NAME,
-            "ui_action",
-            Payload::json(&req).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap()
-}
-
-pub(crate) async fn ui_render(plugin: &DynaModelPoolPlugin, slot: &str) -> String {
-    let out = plugin
-        .invoke_service(
-            crate::SERVICE_NAME,
-            "render_ui",
-            Payload::json(&serde_json::json!({ "slot": slot })).unwrap(),
-        )
-        .await
-        .unwrap();
-    String::from_utf8(out.body.to_vec()).unwrap()
 }

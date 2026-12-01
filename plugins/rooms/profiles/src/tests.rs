@@ -10,7 +10,9 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{
+    ACCOUNTS_SERVICE, ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE, SERVICE,
+};
 
 mod account_providers;
 mod calls;
@@ -91,7 +93,7 @@ impl FakeHost {
             (services::MODEL_CATALOG, "lookup") => Ok(json!({
                 "capabilities": { "vision": true, "context_window": 200_000 }
             })),
-            (POOL_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
+            (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
             (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
@@ -165,7 +167,7 @@ impl FakeHost {
         let Some(providers) = self.account_providers.lock().unwrap().clone() else {
             return Err(HostError::new(
                 "service_not_found",
-                format!("{POOL_SERVICE}.{LIST_ACCOUNT_PROVIDERS}"),
+                format!("{ACCOUNTS_SERVICE}.{LIST_ACCOUNT_PROVIDERS}"),
             ));
         };
         encode(&ListAccountProvidersRes { providers })

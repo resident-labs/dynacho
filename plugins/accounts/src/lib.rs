@@ -486,6 +486,7 @@ impl PluginInstance for DynaAccountsPlugin {
                 let event: SessionClosedEvent = data.parse_json()?;
                 for session_id in event.closed {
                     let _ = self.store.clear_session(&session_id).await;
+                    let _ = self.quota.clear_session_soft_pins(&session_id);
                 }
             } else if topic == topics::PLUGIN_DEACTIVATED
                 && let Ok(event) = data.parse_json::<PluginDeactivatedEvent>()
