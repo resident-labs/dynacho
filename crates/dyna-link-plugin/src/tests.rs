@@ -25,6 +25,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     forwarded: Mutex<Vec<(String, String, LinkEnvelope)>>,
     emitted: Mutex<Vec<(String, Value)>>,
+    failing: Vec<&'static str>,
 }
 
 impl FakeHost {
@@ -36,6 +37,9 @@ impl FakeHost {
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
             _ => {
                 let env: LinkEnvelope = decode(input)?;
+                if self.failing.contains(&service) {
+                    return Err(HostError::new("service_not_found", service));
+                }
                 self.forwarded
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -136,7 +140,10 @@ async fn call_link(
     api::dispatch(state, host, meta, input).await
 }
 
-async fn send_raw_http(addr: std::net::SocketAddr, raw_req: &str) -> Result<String, std::io::Error> {
+async fn send_raw_http(
+    addr: std::net::SocketAddr,
+    raw_req: &str,
+) -> Result<String, std::io::Error> {
     let mut stream = TcpStream::connect(addr).await?;
     stream.write_all(raw_req.as_bytes()).await?;
     let mut out = Vec::new();
@@ -212,7 +219,10 @@ async fn allow_rejects_self_and_records_the_owner_plugin() {
     )
     .unwrap();
     assert!(ok.allowed);
-    let record = crate::store::get_allow(&host, "service.dyna_rooms").await.unwrap().unwrap();
+    let record = crate::store::get_allow(&host, "service.dyna_rooms")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(record.owner_plugin, "dyna.rooms");
 }
 
@@ -253,7 +263,10 @@ async fn link_call_enforces_auth_allowlist_envelope_stamping_and_revocation() {
         &json!({"service": "service.storage", "method": "kv_get", "payload": {}}),
     )
     .unwrap();
-    assert_eq!(http::handle_link_call(&host, Some(&auth), &blocked).await.0, 403);
+    assert_eq!(
+        http::handle_link_call(&host, Some(&auth), &blocked).await.0,
+        403
+    );
 
     let (status, resp) = http::handle_link_call(&host, Some(&auth), &body).await;
     assert_eq!(status, 200);
@@ -269,7 +282,10 @@ async fn link_call_enforces_auth_allowlist_envelope_stamping_and_revocation() {
     )
     .await
     .unwrap();
-    assert_eq!(http::handle_link_call(&host, Some(&auth), &body).await.0, 401);
+    assert_eq!(
+        http::handle_link_call(&host, Some(&auth), &body).await.0,
+        401
+    );
 }
 
 #[tokio::test]
@@ -293,10 +309,22 @@ async fn plugin_deactivated_removes_owned_allowlist_entries() {
     .await
     .unwrap();
 
-    let removed = api::on_plugin_deactivated(&state, &host, "dyna.rooms").await.unwrap();
+    let removed = api::on_plugin_deactivated(&state, &host, "dyna.rooms")
+        .await
+        .unwrap();
     assert_eq!(removed, 1);
-    assert!(crate::store::get_allow(&host, "service.dyna_rooms").await.unwrap().is_none());
-    assert!(crate::store::get_allow(&host, "service.dyna_goals").await.unwrap().is_some());
+    assert!(
+        crate::store::get_allow(&host, "service.dyna_rooms")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        crate::store::get_allow(&host, "service.dyna_goals")
+            .await
+            .unwrap()
+            .is_some()
+    );
 }
 
 #[tokio::test]
@@ -328,7 +356,10 @@ async fn loopback_http_health_and_call_round_trip() {
 
     let health = send_raw_http(
         server.addr,
-        &format!("GET /link/health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr),
+        &format!(
+            "GET /link/health HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
+            server.addr
+        ),
     )
     .await
     .unwrap();
@@ -393,6 +424,42 @@ async fn allow_service(state: &LinkState, host: &FakeHost, service: &str, method
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn host_tools_skips_a_service_whose_defs_fail_and_keeps_the_rest() {
+    let state = LinkState::new("http://127.0.0.1:9999".to_owned());
+    let host = FakeHost {
+        failing: vec!["service.dyna_ops"],
+        ..Default::default()
+    };
+    allow_service(
+        &state,
+        &host,
+        "service.dyna_ops",
+        json!(["link_tool", "link_tool_defs"]),
+    )
+    .await;
+    allow_service(
+        &state,
+        &host,
+        "service.dyna_rooms",
+        json!(["link_tool", "link_tool_defs"]),
+    )
+    .await;
+    let token = mint_as_rooms(&state, &host, "s1").await;
+    let listed: Vec<api::LinkToolDefs> = decode(
+        api::host_route(&host, &token, "tools", Value::Null)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0].service, "service.dyna_ops");
+    assert!(listed[0].defs.is_empty());
+    assert_eq!(listed[0].methods, ["link_tool", "link_tool_defs"]);
+    assert_eq!(listed[1].service, "service.dyna_rooms");
+    assert_eq!(listed[1].defs[0].name, "service.dyna_rooms-tool");
 }
 
 #[tokio::test]

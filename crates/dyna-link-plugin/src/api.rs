@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::SERVICE;
+use crate::manifest::{ID, SERVICE};
 use crate::models::{
     AllowRecord, AllowReq, AllowRes, EndpointRes, LinkEnvelope, MintTokenReq, MintTokenRes,
     RevokeSessionReq, RevokeSessionRes, TokenRecord,
@@ -53,10 +53,16 @@ async fn link_tools<H: Host + ?Sized>(
     for record in list_allow(host).await? {
         let offers = record.methods.iter().any(|m| m == "link_tool_defs");
         let defs = if offers {
-            let answer = host
-                .call(&record.service, "link_tool_defs", encode(&envelope)?)
-                .await?;
-            decode(answer)?
+            match tool_defs_of(host, &record.service, &envelope).await {
+                Ok(defs) => defs,
+                Err(err) => {
+                    eprintln!(
+                        "[{ID}][warn] {} offers no tool defs, its tools are skipped: {}: {}",
+                        record.service, err.code, err.message
+                    );
+                    Vec::new()
+                }
+            }
         } else {
             Vec::new()
         };
@@ -67,6 +73,17 @@ async fn link_tools<H: Host + ?Sized>(
         });
     }
     Ok(out)
+}
+
+async fn tool_defs_of<H: Host + ?Sized>(
+    host: &H,
+    service: &str,
+    envelope: &LinkEnvelope,
+) -> Result<Vec<ToolDef>, HostError> {
+    let answer = host
+        .call(service, "link_tool_defs", encode(envelope)?)
+        .await?;
+    decode(answer)
 }
 
 async fn system_prompt<H: Host + ?Sized>(
@@ -192,7 +209,10 @@ fn normalize_methods(raw: Vec<String>) -> Result<Vec<String>, HostError> {
     for m in raw {
         let trimmed = m.trim();
         if trimmed.is_empty() {
-            return Err(HostError::new("invalid_input", "method name cannot be empty"));
+            return Err(HostError::new(
+                "invalid_input",
+                "method name cannot be empty",
+            ));
         }
         if !methods.iter().any(|existing| existing == trimmed) {
             methods.push(trimmed.to_owned());
