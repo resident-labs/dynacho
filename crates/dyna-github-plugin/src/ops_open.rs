@@ -73,7 +73,7 @@ pub(crate) struct ExecuteApprovedReq {
     pub args: serde_json::Value,
 }
 
-fn check_approved(approved: &ExecuteApprovedReq) -> Result<(), HostError> {
+pub(crate) fn check_requested_by(approved: &ExecuteApprovedReq) -> Result<(), HostError> {
     if approved.requested_by != ID {
         return Err(HostError::new(
             "forbidden",
@@ -83,6 +83,11 @@ fn check_approved(approved: &ExecuteApprovedReq) -> Result<(), HostError> {
             ),
         ));
     }
+    Ok(())
+}
+
+fn check_approved(approved: &ExecuteApprovedReq) -> Result<(), HostError> {
+    check_requested_by(approved)?;
     if approved.kind != KIND_PR_OPEN {
         return Err(HostError::new(
             "unknown_kind",

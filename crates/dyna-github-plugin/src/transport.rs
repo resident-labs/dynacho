@@ -35,6 +35,12 @@ pub(crate) fn redact_token(raw: &str, token: &str) -> String {
     }
 }
 
+pub(crate) struct ApiResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: String,
+}
+
 #[derive(Clone)]
 pub(crate) struct NachoGitHubTransport {
     host: Arc<dyn Host>,
@@ -130,6 +136,40 @@ impl NachoGitHubTransport {
         let res = self.send_with_retry(req, &token).await?;
         let text = String::from_utf8_lossy(&res.body).into_owned();
         Ok((res.status, text))
+    }
+
+    pub(crate) async fn request(
+        &self,
+        method: &str,
+        target: &str,
+        body: Option<&Value>,
+    ) -> Result<ApiResponse, HostError> {
+        let token = self.ensure_token().await?;
+        let mut headers = BTreeMap::new();
+        headers.insert(
+            "Accept".to_owned(),
+            "application/vnd.github+json".to_owned(),
+        );
+        headers.insert("X-GitHub-Api-Version".to_owned(), "2022-11-28".to_owned());
+        let payload = body
+            .map(serde_json::to_vec)
+            .transpose()
+            .map_err(|e| HostError::new("serialize", e.to_string()))?;
+        if payload.is_some() {
+            headers.insert("Content-Type".to_owned(), "application/json".to_owned());
+        }
+        let req = HttpRequest {
+            method: method.to_owned(),
+            path: target.to_owned(),
+            headers,
+            body: payload,
+        };
+        let res = self.send_with_retry(req, &token).await?;
+        Ok(ApiResponse {
+            status: res.status,
+            headers: res.headers,
+            body: String::from_utf8_lossy(&res.body).into_owned(),
+        })
     }
 
     async fn send_with_retry(&self, req: HttpRequest, token: &str) -> Result<HttpResponse, HostError> {

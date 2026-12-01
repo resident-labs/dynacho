@@ -3,11 +3,12 @@ use std::sync::{Arc, RwLock};
 
 use dyna_github_core::{
     GitHubClient, IssueState, IssueSummary, ItemMeta, OutsideOrigin, Poller, PrState, PrSummary,
-    RoomPrWatch, SharedClientState, SharedPollerState, TrackedIssue, TrackedPr, format_rfc3339_ms,
-    valid_repo, wrap_outside,
+    RoomPrWatch, SharedClientState, SharedPollerState, TrackedIssue, TrackedPr, valid_repo,
+    wrap_outside,
 };
 use serde::{Deserialize, Serialize};
 
+use crate::gate_read::quota_guard;
 use crate::host::{Host, HostError};
 use crate::integrations::{flush_effects, hold_issue, hold_pr, release_hold};
 use crate::manifest::{KEY_ISSUES, KEY_PRS, KEY_REPOS, KEY_ROOM_WATCHES, item_key};
@@ -393,13 +394,7 @@ async fn fetch_pull_for_track(
 ) -> Result<dyna_github_core::Pull, HostError> {
     let (transport, client) = state.client(Arc::clone(host));
     if principal.is_session() {
-        let (reset_ms, low) = client.low();
-        if low {
-            return Err(HostError::new(
-                "github_quota",
-                format!("GitHub quota is low; try again after {}", format_rfc3339_ms(reset_ms)),
-            ));
-        }
+        quota_guard(&client)?;
     }
     let pull = client.pull(repo, number).await.map_err(|err| {
         if err.is_not_found() {

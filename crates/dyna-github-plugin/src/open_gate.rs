@@ -21,9 +21,11 @@ struct SessionEntry {
 }
 
 #[derive(Deserialize)]
-struct SessionName {
-    id: String,
-    name: String,
+pub(crate) struct SessionName {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub parent: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -32,21 +34,41 @@ struct Submitted {
 }
 
 #[derive(Deserialize)]
-struct SubmittedOp {
-    state: String,
+pub(crate) struct SubmittedOp {
     #[serde(default)]
-    result: Option<SubmittedResult>,
+    pub id: String,
+    pub state: String,
+    #[serde(default)]
+    pub decider: Option<Value>,
+    #[serde(default)]
+    pub result: Option<SubmittedResult>,
 }
 
 #[derive(Deserialize)]
-struct SubmittedResult {
-    ok: bool,
+pub(crate) struct SubmittedResult {
+    pub ok: bool,
     #[serde(default)]
-    summary: String,
+    pub summary: String,
     #[serde(default)]
-    cause: String,
+    pub cause: String,
     #[serde(default)]
-    output: Value,
+    pub output: Value,
+}
+
+pub(crate) async fn submit_op(host: &dyn Host, payload: Value) -> Result<SubmittedOp, HostError> {
+    let submitted: Submitted = decode(host.call(OPS_SERVICE, "op_submit", payload).await?)?;
+    Ok(submitted.operation)
+}
+
+pub(crate) fn failure(result: SubmittedResult) -> HostError {
+    HostError::new(
+        if result.cause.is_empty() {
+            "failed"
+        } else {
+            &result.cause
+        },
+        result.summary,
+    )
 }
 
 fn resolve_actor(principal: &Principal, req: &PrOpenReq) -> Result<(String, String), HostError> {
@@ -83,7 +105,10 @@ fn validate_fields(req: &PrOpenReq) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn room_sessions(host: &dyn Host, room_id: &str) -> Result<Vec<SessionName>, HostError> {
+pub(crate) async fn room_sessions(
+    host: &dyn Host,
+    room_id: &str,
+) -> Result<Vec<SessionName>, HostError> {
     let listed: SessionNames = call_json(
         host,
         ROOMS_SERVICE,
@@ -98,7 +123,7 @@ async fn room_sessions(host: &dyn Host, room_id: &str) -> Result<Vec<SessionName
         .collect())
 }
 
-fn takes_name(head: &str, name: &str) -> bool {
+pub(crate) fn takes_name(head: &str, name: &str) -> bool {
     head == name || head.starts_with(&format!("{name}-"))
 }
 
@@ -193,18 +218,10 @@ pub(crate) async fn pr_open(
         },
         "args": encode(&req)?,
     });
-    let submitted: Submitted = decode(host.call(OPS_SERVICE, "op_submit", submit).await?)?;
-    let op = submitted.operation;
+    let op = submit_op(host.as_ref(), submit).await?;
     match op.result {
         Some(result) if op.state == "done" && result.ok => decode(result.output),
-        Some(result) => Err(HostError::new(
-            if result.cause.is_empty() {
-                "failed"
-            } else {
-                &result.cause
-            },
-            result.summary,
-        )),
+        Some(result) => Err(failure(result)),
         None => Err(HostError::new(
             "not_executed",
             format!("the PR was not opened; the operation is {}", op.state),

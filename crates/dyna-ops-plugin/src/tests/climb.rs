@@ -1,6 +1,6 @@
 use super::*;
 
-fn submit(host: &FakeHost, session: &str, kind: &str) -> Operation {
+pub(super) fn submit(host: &FakeHost, session: &str, kind: &str) -> Operation {
     let res: OpSubmitRes = decode(
         call(
             host,
@@ -26,7 +26,7 @@ fn decide(host: &FakeHost, id: &str, session: &str, decision: &str) -> Result<Va
     )
 }
 
-fn grant_lead(host: &FakeHost, kind: &str) {
+pub(super) fn grant_lead(host: &FakeHost, kind: &str) {
     call(
         host,
         "link_op",
@@ -48,7 +48,7 @@ fn notices_to(host: &FakeHost, target: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-fn get(host: &FakeHost, id: &str) -> Operation {
+pub(super) fn get(host: &FakeHost, id: &str) -> Operation {
     let res: OpGetRes = decode(call(host, "op_get", json!({"id": id})).unwrap()).unwrap();
     res.operation
 }

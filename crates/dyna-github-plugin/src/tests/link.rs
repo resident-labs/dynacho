@@ -39,7 +39,7 @@ async fn link_tool_runs_as_the_stamped_session_without_asking_rooms() {
 }
 
 #[tokio::test]
-async fn link_tool_defs_returns_the_pr_and_issue_tools() {
+async fn link_tool_defs_returns_the_tools() {
     let state = PluginState::new();
     let host = MockHost::new();
     let defs: Vec<ToolDef> = serde_json::from_value(
@@ -55,7 +55,7 @@ async fn link_tool_defs_returns_the_pr_and_issue_tools() {
     )
     .unwrap();
     let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
-    assert_eq!(names, ["pr", "issue"]);
+    assert_eq!(names, ["pr", "issue", "github"]);
 }
 
 #[tokio::test]

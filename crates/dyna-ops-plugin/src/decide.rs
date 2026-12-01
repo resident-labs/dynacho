@@ -83,12 +83,14 @@ async fn notify_decider<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn notify_new_request<H: Host + ?Sized>(host: &H, op: &Operation) {
-    let Ok(view) = load_room_view(host, &op.room_id).await else {
-        return;
-    };
+pub(crate) async fn notify_new_request<H: Host + ?Sized>(
+    host: &H,
+    op: &Operation,
+) -> Option<Principal> {
+    let view = load_room_view(host, &op.room_id).await.ok()?;
     let decider = view.derive_decider(op);
     notify_decider(host, view.snap.as_ref(), op, &decider).await;
+    Some(decider)
 }
 
 pub(crate) async fn notify_decider_changes<H: Host + ?Sized>(

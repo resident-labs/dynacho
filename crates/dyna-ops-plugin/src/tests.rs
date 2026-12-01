@@ -817,5 +817,6 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
 
 mod authority;
 mod climb;
+mod decider;
 mod tools;
 mod ui;
