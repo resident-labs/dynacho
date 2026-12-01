@@ -7,6 +7,7 @@ use serde_json::{Map, Value, json};
 use crate::gate::{GithubApiReq, github_api, room_repos};
 use crate::host::{Host, HostError, decode};
 use crate::ops::{PluginState, Principal};
+use crate::ready;
 
 #[derive(Debug, Default, Deserialize)]
 struct TypedArgs {
@@ -225,6 +226,13 @@ pub(crate) async fn run(
     }
     let mut args: TypedArgs = decode(input)?;
     with_room_repo(host.as_ref(), principal, &mut args).await?;
+    if let Some(action) = method
+        .strip_prefix("pr_")
+        .filter(|a| ready::ACTIONS.contains(a))
+    {
+        let path = args.item("pulls")?;
+        return ready::run(state, host, principal, (&path, action)).await;
+    }
     let reqs = match <[GithubApiReq; 1]>::try_from(build(method, &args)?) {
         Ok([only]) => return github_api(state, host, principal, only).await,
         Err(many) => many,

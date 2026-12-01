@@ -7,6 +7,7 @@ mod open;
 mod open_checks;
 mod open_gate;
 mod plugin;
+mod ready;
 mod rest;
 mod tools;
 mod track;
