@@ -1,3 +1,10 @@
+use nacho_contracts::ui::{
+    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, BorderSide, Justify, NodeStyle,
+    SurfaceBg, TextSize, UiNode, UiTone,
+};
+
+pub(crate) use crate::chat::nodes::{bold, boxed, row, text};
+
 pub(crate) fn frame(children: Vec<UiNode>) -> UiNode {
     let card = UiNode::Box {
         style: NodeStyle {

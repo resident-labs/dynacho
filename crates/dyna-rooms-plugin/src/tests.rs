@@ -52,6 +52,7 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
+    compute: Mutex<Option<Value>>,
 }
 
 impl FakeHost {
@@ -103,6 +104,12 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::LOOP, "steer") => self.record_steer(input),
+            (services::RUNTIMES, "compute_status") => self
+                .compute
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .ok_or_else(|| HostError::new("service_not_found", format!("{service}.{method}"))),
             (svc, "deliver_post") => self.deliver_post(svc, input),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
@@ -1198,5 +1205,6 @@ mod feed_tail;
 mod sessions_sidebar;
 mod session_chat;
 mod session_page;
+mod session_panel;
 mod session_stop;
 mod turn_redraw;
