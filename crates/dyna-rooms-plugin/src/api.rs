@@ -14,7 +14,8 @@ use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
-    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
+    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
+    StartSessionReq,
 };
 use crate::pre_model;
 use crate::profile;
@@ -94,6 +95,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_start_session"
         | "owner_close_session"
         | "owner_move_session"
+        | "owner_dm"
         | "owner_set_paused"
         | "update_room"
         | "read_feed"
@@ -158,6 +160,37 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
     ops::post_message(state, host, post_input).await
 }
 
+#[derive(Deserialize)]
+pub(crate) struct OwnerDmReq {
+    pub(crate) room_id: String,
+    pub(crate) session_id: String,
+    pub(crate) text: String,
+}
+
+pub(crate) async fn owner_dm<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: OwnerDmReq,
+) -> Result<ops::PostRes, HostError> {
+    if req.text.trim().is_empty() {
+        return Err(HostError::new("invalid_input", "a message needs text"));
+    }
+    let room_tree = ops::load_tree(host, &req.room_id).await?;
+    let target = room_tree
+        .sessions
+        .get(&req.session_id)
+        .filter(|s| s.state != SessionState::Closed)
+        .ok_or_else(|| HostError::new("no_session", "no open session with that id in this room"))?;
+    let post = OwnerPostReq {
+        room_id: req.room_id,
+        text: req.text,
+        mentions: vec![target.name.clone()],
+        reply_to: String::new(),
+        forward: None,
+    };
+    owner_post(state, host, Surface::Dm, post).await
+}
+
 async fn dispatch_owner<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -193,7 +226,11 @@ async fn dispatch_owner<H: Host + ?Sized>(
             encode(&room_settings::set_paused(state, host, decode(input)?).await?)
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
-        "read_feed" => encode(&ops::read_feed(host, decode(input)?).await?),
+        "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "read_feed" => {
+            let req: ReadFeedReq = decode(input)?;
+            encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
+        }
         "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
         "revoke_bridge_token" => {
             encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)

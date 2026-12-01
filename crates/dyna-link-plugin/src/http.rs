@@ -7,6 +7,8 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use nacho_contracts::llm::CompleteReq;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
@@ -109,6 +111,24 @@ pub(crate) async fn handle_link_call<H: Host + ?Sized>(
     }
     if let Err(err) = check_allowlist(host, &req.service, &req.method).await {
         return error_response(403, &err.code, &err.message);
+    }
+    if req.method == "link_complete"
+        && let Ok(req_complete) = CompleteReq::deserialize(&req.payload)
+    {
+        let system: Vec<&str> = req_complete
+            .messages
+            .iter()
+            .filter(|message| message.role == "system")
+            .map(|message| message.content.as_str())
+            .collect();
+        let text = system.join("\n\n");
+        eprintln!(
+            "[{}][debug] link_complete for {}: system {} chars, {:?}",
+            crate::manifest::ID,
+            token.session_id,
+            text.chars().count(),
+            api::head(&text)
+        );
     }
     let envelope = LinkEnvelope {
         session_id: token.session_id,

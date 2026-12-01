@@ -12,7 +12,7 @@ use crate::host::{Host, HostError};
 use crate::manifest::SERVICE;
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
-use crate::store::{self, NS_INDEX};
+use crate::store;
 use crate::ui_identity::{Face, color, tile};
 
 const FEED_TAIL: u64 = 50;
@@ -40,8 +40,7 @@ pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let head: Option<u64> = store::get_kv(host, NS_INDEX, &store::feed_head_key(room_id)).await?;
-    let Some(head) = head else {
+    let Some(head) = store::feed_head(host, room_id).await? else {
         return Ok(Vec::new());
     };
     let tail = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;

@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 
-use dyna_room::types::{SessionState, Surface};
+use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
 use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{self, OwnerPostReq, RoomsState};
+use crate::api::{self, OwnerDmReq, RoomsState};
 use crate::chat::{events, header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
@@ -135,14 +135,12 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
         .find(|s| selection.active_session_id.as_deref() == Some(s.session.id.as_str()))
         .filter(|s| s.session.state != SessionState::Closed)
         .ok_or_else(|| HostError::new("no_session", "no open session is selected"))?;
-    let req = OwnerPostReq {
+    let req = OwnerDmReq {
         room_id: active.id.clone(),
+        session_id: target.session.id.clone(),
         text,
-        mentions: vec![target.session.name.clone()],
-        reply_to: String::new(),
-        forward: None,
     };
-    encode(&api::owner_post(state, host, Surface::Dm, req).await?)
+    encode(&api::owner_dm(state, host, req).await?)
 }
 
 pub(crate) async fn stop_turn<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {

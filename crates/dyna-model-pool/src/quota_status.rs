@@ -6,12 +6,12 @@ use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use crate::context_cell::ContextCell;
 use crate::quota::{
     BalanceState, QuotaReading, QuotaRouter, QuotaWindow, REFRESH_INTERVAL_SECS, now_unix_secs,
 };
 use crate::refresh::{RefreshManager, RefreshMode};
 use crate::store::{AccountRecord, AccountState, AccountSummary, Vendor};
-use crate::stream_draft::StreamContext;
 use crate::vendor::VendorAdapter;
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, store_to_kernel_err, vendor_error_code};
 
@@ -96,7 +96,7 @@ pub(crate) fn account_quota(
 pub(crate) struct UsageFetcher {
     pub quota: Arc<QuotaRouter>,
     pub refresh: Arc<RefreshManager>,
-    pub ctx: StreamContext,
+    pub ctx: ContextCell,
     errors: Arc<Mutex<HashMap<String, String>>>,
     attempts: Arc<Mutex<HashMap<String, i64>>>,
 }
@@ -105,7 +105,7 @@ impl UsageFetcher {
     pub(crate) fn new(
         quota: Arc<QuotaRouter>,
         refresh: Arc<RefreshManager>,
-        ctx: StreamContext,
+        ctx: ContextCell,
     ) -> Self {
         Self {
             quota,
@@ -156,7 +156,7 @@ impl UsageFetcher {
             .await
             .map_err(|e| vendor_error_code(&e))?;
         self.quota
-            .publish_reading(&active.id, active.registration_epoch, reading)
+            .publish_reading(&active.id, reading)
             .map_err(|_| "quota_store")?;
         Ok(())
     }
@@ -174,7 +174,7 @@ impl UsageFetcher {
         let now = now_unix_secs();
         let fresh = self
             .quota
-            .get_reading(&account.id, account.registration_epoch, now)
+            .get_reading(&account.id, now)
             .ok()
             .flatten()
             .is_some_and(|reading| reading.is_fresh(now));
@@ -238,18 +238,22 @@ impl DynaModelPoolPlugin {
         Ok(summaries
             .iter()
             .map(|summary| {
-                let reading = self
-                    .quota
-                    .get_reading(&summary.id, summary.registration_epoch, now)
-                    .ok()
-                    .flatten();
-                account_quota(summary, reading.as_ref(), errors.get(&summary.id).cloned(), now)
+                let reading = self.quota.get_reading(&summary.id, now).ok().flatten();
+                account_quota(
+                    summary,
+                    reading.as_ref(),
+                    errors.get(&summary.id).cloned(),
+                    now,
+                )
             })
             .collect())
     }
 
     async fn fetch_active_usage(&self) -> Result<(), KernelError> {
-        let accounts = self.store.list_accounts(None).map_err(store_to_kernel_err)?;
+        let accounts = self
+            .store
+            .list_accounts(None)
+            .map_err(store_to_kernel_err)?;
         for account in accounts
             .iter()
             .filter(|account| account.state == AccountState::Active)

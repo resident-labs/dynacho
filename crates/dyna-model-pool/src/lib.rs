@@ -1,12 +1,13 @@
 mod accounts;
 mod api_keys;
+pub mod context_cell;
 mod home_card;
-mod signin;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
 mod quota_status;
 pub mod refresh;
+mod signin;
 pub mod store;
 pub mod stream_draft;
 pub mod vendor;
@@ -18,40 +19,52 @@ mod api_keys_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
+mod plugin_tests;
+#[cfg(test)]
 mod quota_status_tests;
 #[cfg(test)]
-pub(crate) mod stream_draft_tests;
+mod signin_tests;
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+mod stream_draft_tests;
+#[cfg(test)]
+pub(crate) mod test_support;
 #[cfg(test)]
 mod tests;
-#[cfg(test)]
-mod signin_tests;
 
 use std::collections::HashSet;
-use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
+use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::{Deserialize, Serialize};
 
 use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
 
-use crate::quota_status::UsageFetcher;
+use crate::context_cell::ContextCell;
 use crate::quota::{
     AdmissionConfig, QuotaError, QuotaRouter, RouteRequest, RoutingAccountView, now_unix_secs,
 };
-use crate::refresh::{
-    DEFAULT_SHUTDOWN_DRAIN_TIMEOUT, RefreshConfig, RefreshManager, RefreshMode,
-};
+use crate::quota_status::UsageFetcher;
+use crate::refresh::{DEFAULT_SHUTDOWN_DRAIN_TIMEOUT, RefreshConfig, RefreshManager, RefreshMode};
 use crate::store::{
-    AccountRecord, AccountState, AccountSummary, PoolStore, QuarantineRequest, StoreError, Vendor,
+    AccountRecord, AccountState, AccountSummary, ImportBatch, PoolStore, QuarantineRequest,
+    StoreError, Vendor,
 };
-use crate::stream_draft::StreamContext;
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
 pub const PLUGIN_ID: &str = "dyna.model-pool";
 pub const PLUGIN_VERSION: &str = "0.1.0";
 pub const SERVICE_NAME: &str = "service.dyna_model_pool";
+pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+
+#[derive(Debug, Deserialize)]
+struct SessionClosedEvent {
+    #[serde(default)]
+    closed: Vec<String>,
+}
 
 #[derive(Debug, Deserialize)]
 struct ListAccountsReq {
@@ -113,23 +126,20 @@ pub struct DynaModelPoolPlugin {
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
     usage: UsageFetcher,
-    stream_ctx: StreamContext,
+    ctx: ContextCell,
     signin: Mutex<signin::SignInView>,
     api_keys: Mutex<api_keys::ApiKeysView>,
 }
 
+impl Default for DynaModelPoolPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DynaModelPoolPlugin {
-    pub fn open(path: impl AsRef<Path>) -> Result<Self, StoreError> {
-        let store = Arc::new(PoolStore::open(path)?);
-        Ok(Self::from_store(store))
-    }
-
-    pub fn in_memory() -> Result<Self, StoreError> {
-        let store = Arc::new(PoolStore::in_memory()?);
-        Ok(Self::from_store(store))
-    }
-
-    fn from_store(store: Arc<PoolStore>) -> Self {
+    pub fn new() -> Self {
+        let store = Arc::new(PoolStore::new(ContextCell::new()));
         let refresh = Arc::new(RefreshManager::new(
             Arc::clone(&store),
             RefreshConfig::default(),
@@ -148,23 +158,27 @@ impl DynaModelPoolPlugin {
         vendors: VendorRegistry,
     ) -> Self {
         let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
-        let stream_ctx = StreamContext::new();
-        let usage = UsageFetcher::new(Arc::clone(&quota), Arc::clone(&refresh), stream_ctx.clone());
+        let ctx = store.context().clone();
+        let usage = UsageFetcher::new(Arc::clone(&quota), Arc::clone(&refresh), ctx.clone());
         Self {
             store,
             refresh,
             quota,
             oauth,
             usage,
-            stream_ctx,
+            ctx,
             vendors: RwLock::new(vendors),
             signin: Mutex::new(signin::SignInView::default()),
             api_keys: Mutex::new(api_keys::ApiKeysView::default()),
         }
     }
 
-    pub fn stream_context(&self) -> &StreamContext {
-        &self.stream_ctx
+    pub fn context_cell(&self) -> &ContextCell {
+        &self.ctx
+    }
+
+    pub async fn import(&self, batch: ImportBatch) -> Result<(), StoreError> {
+        self.store.import(batch).await
     }
 
     pub fn store(&self) -> &Arc<PoolStore> {
@@ -208,11 +222,11 @@ impl DynaModelPoolPlugin {
             "oauth_status" => self.handle_oauth_status(input),
             "oauth_cancel" => self.handle_oauth_cancel(input),
             "list_accounts" => self.handle_list_accounts(input),
-            "activate_account" => self.handle_activate_account(input),
-            "delete_account" => self.handle_delete_account(input),
+            "activate_account" => self.handle_activate_account(input).await,
+            "delete_account" => self.handle_delete_account(input).await,
             "get_preference" => self.handle_get_preference(input),
-            "set_preference" => self.handle_set_preference(input),
-            "clear_preference" => self.handle_clear_preference(input),
+            "set_preference" => self.handle_set_preference(input).await,
+            "clear_preference" => self.handle_clear_preference(input).await,
             "set_soft_pin" => self.handle_set_soft_pin(input),
             "clear_soft_pin" => self.handle_clear_soft_pin(input),
             "routing_snapshot" => self.handle_routing_snapshot(input),
@@ -263,12 +277,14 @@ impl DynaModelPoolPlugin {
                 .await
             {
                 Ok(res) => {
-                    self.record_success(adapter, &account, req.stream_session_id.as_deref());
+                    self.record_success(adapter, &account, req.stream_session_id.as_deref())
+                        .await;
                     return Ok(res);
                 }
                 Err(err) => {
-                    let retryable =
-                        self.handle_complete_error(adapter.as_ref(), &account, &route.model, &err)?;
+                    let retryable = self
+                        .handle_complete_error(adapter.as_ref(), &account, &route.model, &err)
+                        .await?;
                     if !retryable {
                         return Err(vendor_to_kernel_err(err));
                     }
@@ -279,19 +295,17 @@ impl DynaModelPoolPlugin {
         }
     }
 
-    fn record_success(
+    async fn record_success(
         &self,
         adapter: &Arc<dyn VendorAdapter>,
         account: &AccountRecord,
         session_id: Option<&str>,
     ) {
         if let Some(session_id) = session_id {
-            let _ = self.quota.bind_session_affinity(
-                session_id,
-                account.vendor,
-                &account.id,
-                now_unix_secs(),
-            );
+            let _ = self
+                .quota
+                .bind_session_affinity(session_id, account.vendor, &account.id, now_unix_secs())
+                .await;
         }
         self.usage
             .refresh_if_stale(Arc::clone(adapter), account.clone());
@@ -304,16 +318,15 @@ impl DynaModelPoolPlugin {
         req: CompleteReq,
     ) -> Result<CompleteRes, VendorError> {
         let now = now_unix_secs();
-        let active = if account.grant.expires_at
-            <= now.saturating_add(self.refresh.fresh_margin_secs())
-        {
-            self.refresh
-                .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
-                .await
-                .unwrap_or_else(|_| account.clone())
-        } else {
-            account.clone()
-        };
+        let active =
+            if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
+                self.refresh
+                    .refresh_account(&account.id, adapter, RefreshMode::OnDemand, now)
+                    .await
+                    .unwrap_or_else(|_| account.clone())
+            } else {
+                account.clone()
+            };
         match adapter.complete(&active, req.clone()).await {
             Ok(res) => Ok(res),
             Err(err)
@@ -323,7 +336,7 @@ impl DynaModelPoolPlugin {
                 ) =>
             {
                 let mode = RefreshMode::ForceIfUnchanged {
-                    expected_updated_at: active.updated_at,
+                    expected_access_token: active.grant.access_token.clone(),
                 };
                 let refreshed = self
                     .refresh
@@ -336,22 +349,71 @@ impl DynaModelPoolPlugin {
         }
     }
 
-    fn handle_complete_error(
+    async fn handle_complete_error(
         &self,
         adapter: &dyn VendorAdapter,
         account: &AccountRecord,
         model: &str,
         err: &VendorError,
     ) -> Result<bool, KernelError> {
+        let class = adapter.classify_error(err);
+        match class {
+            ErrorClassification::QuotaRefusal { .. }
+            | ErrorClassification::Cooldown { .. }
+            | ErrorClassification::Quarantine { .. } => {
+                self.record_failure(account, model, class).await
+            }
+            ErrorClassification::Unauthorized | ErrorClassification::Transient => Ok(true),
+            ErrorClassification::Fatal => Ok(false),
+        }
+    }
+
+    async fn quarantine_after_failure(
+        &self,
+        account: &AccountRecord,
+        state: AccountState,
+        reason: String,
+        now: i64,
+    ) {
+        let _ = self
+            .store
+            .quarantine_account(QuarantineRequest {
+                id: account.id.clone(),
+                failed_access_token: account.grant.access_token.clone(),
+                state,
+                reason,
+                now,
+            })
+            .await;
+    }
+
+    async fn record_failure(
+        &self,
+        account: &AccountRecord,
+        model: &str,
+        class: ErrorClassification,
+    ) -> Result<bool, KernelError> {
         let now = now_unix_secs();
-        match adapter.classify_error(err) {
+        let lock = self
+            .store
+            .account_lock(&account.id)
+            .map_err(store_to_kernel_err)?;
+        let _guard = lock.lock().await;
+        let current = self
+            .store
+            .has_access_token(&account.id, &account.grant.access_token)
+            .map_err(store_to_kernel_err)?;
+        if !current {
+            return Ok(true);
+        }
+        match class {
             ErrorClassification::QuotaRefusal {
                 retry_after,
                 model_scoped,
             } => {
                 if !model_scoped {
                     self.quota
-                        .record_quota_refusal(&account.id, account.registration_epoch, now)
+                        .record_quota_refusal(&account.id, now)
                         .map_err(quota_to_kernel_err)?;
                 }
                 if let Some(dur) = retry_after {
@@ -360,7 +422,6 @@ impl DynaModelPoolPlugin {
                         .record_cooldown(&account.id, scope, dur, "quota_refusal")
                         .map_err(quota_to_kernel_err)?;
                 }
-                Ok(true)
             }
             ErrorClassification::Cooldown {
                 duration,
@@ -370,7 +431,6 @@ impl DynaModelPoolPlugin {
                 self.quota
                     .record_cooldown(&account.id, scope, duration, "upstream_cooldown")
                     .map_err(quota_to_kernel_err)?;
-                Ok(true)
             }
             ErrorClassification::Quarantine { permanent, reason } => {
                 let state = if permanent {
@@ -378,18 +438,14 @@ impl DynaModelPoolPlugin {
                 } else {
                     AccountState::Quarantined
                 };
-                let _ = self.store.quarantine_account(QuarantineRequest {
-                    id: account.id.clone(),
-                    expected_epoch: account.registration_epoch,
-                    state,
-                    reason,
-                    now,
-                });
-                Ok(true)
+                self.quarantine_after_failure(account, state, reason, now)
+                    .await;
             }
-            ErrorClassification::Unauthorized | ErrorClassification::Transient => Ok(true),
-            ErrorClassification::Fatal => Ok(false),
+            ErrorClassification::Unauthorized
+            | ErrorClassification::Transient
+            | ErrorClassification::Fatal => {}
         }
+        Ok(true)
     }
 
     fn adapter_for(&self, vendor: Vendor) -> Result<Arc<dyn VendorAdapter>, KernelError> {
@@ -398,7 +454,10 @@ impl DynaModelPoolPlugin {
             .read()
             .map_err(|_| KernelError::plugin("lock_poisoned", "vendor registry lock poisoned"))?;
         guard.get(vendor).ok_or_else(|| {
-            KernelError::plugin("unknown_vendor", format!("no adapter for vendor '{vendor:?}'"))
+            KernelError::plugin(
+                "unknown_vendor",
+                format!("no adapter for vendor '{vendor:?}'"),
+            )
         })
     }
 
@@ -415,19 +474,21 @@ impl DynaModelPoolPlugin {
         Payload::json(&summaries)
     }
 
-    fn handle_activate_account(&self, input: Payload) -> Result<Payload, KernelError> {
+    async fn handle_activate_account(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: AccountIdReq = input.parse_json()?;
         let updated = self
             .store
             .activate_account(&req.account_id, now_unix_secs())
+            .await
             .map_err(store_to_kernel_err)?;
         Payload::json(&updated.summary())
     }
 
-    fn handle_delete_account(&self, input: Payload) -> Result<Payload, KernelError> {
+    async fn handle_delete_account(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: AccountIdReq = input.parse_json()?;
         self.store
             .delete_account(&req.account_id)
+            .await
             .map_err(store_to_kernel_err)?;
         let _ = self.quota.evict_account(&req.account_id);
         let _ = self.refresh.evict_account(&req.account_id);
@@ -447,10 +508,11 @@ impl DynaModelPoolPlugin {
         })
     }
 
-    fn handle_set_preference(&self, input: Payload) -> Result<Payload, KernelError> {
+    async fn handle_set_preference(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: SetPreferenceReq = input.parse_json()?;
         self.store
-            .set_preference(req.vendor, &req.account_id, now_unix_secs())
+            .set_preference(req.vendor, &req.account_id)
+            .await
             .map_err(store_to_kernel_err)?;
         Payload::json(&PreferenceRes {
             vendor: req.vendor,
@@ -458,10 +520,11 @@ impl DynaModelPoolPlugin {
         })
     }
 
-    fn handle_clear_preference(&self, input: Payload) -> Result<Payload, KernelError> {
+    async fn handle_clear_preference(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: VendorReq = input.parse_json()?;
         self.store
             .clear_preference(req.vendor)
+            .await
             .map_err(store_to_kernel_err)?;
         Payload::json(&PreferenceRes {
             vendor: req.vendor,
@@ -510,6 +573,7 @@ impl DynaModelPoolPlugin {
             .map_err(oauth_to_kernel_err)?;
         if let Some(account_id) = res.account_id.as_deref() {
             let _ = self.quota.clear_cooldowns(account_id);
+            let _ = self.quota.clear_readings(account_id);
             let _ = self.refresh.reset_backoff(account_id);
         }
         Payload::json(&res)
@@ -549,7 +613,7 @@ impl PluginInstance for DynaModelPoolPlugin {
             id: PLUGIN_ID.to_owned(),
             version: PLUGIN_VERSION.to_owned(),
             provides: vec![SERVICE_NAME.to_owned()],
-            requires: Vec::new(),
+            requires: vec![services::STORAGE.to_owned()],
         }
     }
 
@@ -560,16 +624,23 @@ impl PluginInstance for DynaModelPoolPlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(SERVICE_NAME)?;
+            self.ctx.set(ctx.clone());
+            let skipped = self.store.load().await.map_err(store_to_kernel_err)?;
+            for id in &skipped {
+                eprintln!(
+                    "[{PLUGIN_ID}][warn] account {id} has a value this build cannot read; its keys were left as they are"
+                );
+            }
+            ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             home_card::register(&ctx).await;
             accounts::register(&ctx).await;
-            self.stream_ctx.set(ctx);
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let ctx = self.stream_ctx.take();
+            let ctx = self.ctx.take();
             if let Some(ctx) = ctx {
                 home_card::unregister(&ctx).await;
             }
@@ -589,6 +660,23 @@ impl PluginInstance for DynaModelPoolPlugin {
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move { self.dispatch(service, method, input).await })
     }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_SESSION_CLOSED {
+                return Ok(());
+            }
+            let event: SessionClosedEvent = data.parse_json()?;
+            for session_id in event.closed {
+                let _ = self.store.clear_session(&session_id).await;
+            }
+            Ok(())
+        })
+    }
 }
 
 fn resolve_vendor(req: &CompleteReq) -> Result<Vendor, KernelError> {
@@ -603,7 +691,11 @@ fn resolve_vendor(req: &CompleteReq) -> Result<Vendor, KernelError> {
     if model.contains("claude") {
         return Ok(Vendor::Claude);
     }
-    if model.contains("codex") || model.starts_with("gpt-") || model.starts_with("o3") || model.starts_with("o4") {
+    if model.contains("codex")
+        || model.starts_with("gpt-")
+        || model.starts_with("o3")
+        || model.starts_with("o4")
+    {
         return Ok(Vendor::Codex);
     }
     Err(KernelError::plugin(
@@ -618,12 +710,15 @@ fn resolve_vendor(req: &CompleteReq) -> Result<Vendor, KernelError> {
 fn store_to_kernel_err(err: StoreError) -> KernelError {
     let code = match &err {
         StoreError::NotFound(_) => "not_found",
-        StoreError::InvalidState { .. } => "invalid_state",
-        StoreError::EpochMismatch { .. } => "epoch_mismatch",
+        StoreError::InvalidState { .. } | StoreError::InvalidAccountState(_) => "invalid_state",
         StoreError::IdentityMismatch { .. } => "identity_mismatch",
         StoreError::VendorMismatch { .. } => "vendor_mismatch",
         StoreError::InvalidVendor(_) => "invalid_vendor",
-        StoreError::Io(_) | StoreError::Sqlite(_) | StoreError::LockPoisoned => "store_error",
+        StoreError::AlreadyImported => "already_imported",
+        StoreError::Storage(_)
+        | StoreError::Encode(_)
+        | StoreError::NotMounted
+        | StoreError::LockPoisoned => "store_error",
     };
     KernelError::plugin(code, err.to_string())
 }

@@ -16,7 +16,7 @@ use serde_json::{Map, Value, json};
 use crate::http_client::BodyStream;
 use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
-use crate::stream_draft::{StreamContext, StreamDraft};
+use crate::{context_cell::ContextCell, stream_draft::StreamDraft};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
     StartOAuthRes, VendorAdapter, VendorError, codex_stream,
@@ -259,7 +259,7 @@ pub struct CodexAdapter {
     transport: Arc<dyn CodexTransport>,
     compressor: Option<Arc<dyn ZstdEncoder>>,
     config: CodexConfig,
-    stream_ctx: StreamContext,
+    stream_ctx: ContextCell,
 }
 
 struct PreparedCodexBody<'a> {
@@ -274,7 +274,7 @@ impl CodexAdapter {
             transport,
             compressor: None,
             config: CodexConfig::default(),
-            stream_ctx: StreamContext::new(),
+            stream_ctx: ContextCell::new(),
         }
     }
 
@@ -283,7 +283,7 @@ impl CodexAdapter {
             transport,
             compressor: None,
             config,
-            stream_ctx: StreamContext::new(),
+            stream_ctx: ContextCell::new(),
         }
     }
 
@@ -292,7 +292,7 @@ impl CodexAdapter {
         self
     }
 
-    pub fn with_stream_context(mut self, stream_ctx: StreamContext) -> Self {
+    pub fn with_stream_context(mut self, stream_ctx: ContextCell) -> Self {
         self.stream_ctx = stream_ctx;
         self
     }

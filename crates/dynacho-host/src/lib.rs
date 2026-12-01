@@ -4,8 +4,11 @@ pub mod boot;
 pub mod config;
 pub mod http;
 pub mod owner_bridge;
+pub mod pool_import;
 mod wasm_plugins;
 
+#[cfg(test)]
+mod pool_import_tests;
 #[cfg(test)]
 mod tests;
 
