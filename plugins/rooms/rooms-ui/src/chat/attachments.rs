@@ -10,7 +10,6 @@ use super::nodes;
 const MEDIA_VIEWER_SERVICE: &str = "service.media_viewer";
 const MEDIA_VIEWER_PLUGIN: &str = "media-viewer";
 const SINGLE_IMAGE_WIDTH: u16 = 420;
-const SINGLE_IMAGE_HEIGHT: u16 = 300;
 const GRID_IMAGE_WIDTH: u16 = 200;
 const GRID_IMAGE_HEIGHT: u16 = 150;
 const FILE_CARD_MAX_WIDTH: u16 = 420;
@@ -56,16 +55,9 @@ pub(crate) fn render(attachments: &[AttachmentRef], meta: &AttachmentMeta<'_>) -
 
 fn image_strip(images: &[(usize, &AttachmentRef)], items: &[Value], id_prefix: &str) -> UiNode {
     let many = images.len() > 1;
-    let (width, height, fit) = if many {
-        (GRID_IMAGE_WIDTH, GRID_IMAGE_HEIGHT, ImageFit::Cover)
-    } else {
-        (SINGLE_IMAGE_WIDTH, SINGLE_IMAGE_HEIGHT, ImageFit::Contain)
-    };
     let thumbs = images
         .iter()
-        .map(|(position, file)| {
-            image_thumb(file, *position, (width, height, fit), items, id_prefix)
-        })
+        .map(|(position, file)| image_thumb(file, *position, many, items, id_prefix))
         .collect();
     nodes::boxed(
         NodeStyle {
@@ -80,18 +72,27 @@ fn image_strip(images: &[(usize, &AttachmentRef)], items: &[Value], id_prefix: &
 fn image_thumb(
     file: &AttachmentRef,
     position: usize,
-    dims: (u16, u16, ImageFit),
+    many: bool,
     items: &[Value],
     id_prefix: &str,
 ) -> UiNode {
-    let (width, height, fit) = dims;
+    let (width, height, max_width, fit) = if many {
+        (
+            Some(GRID_IMAGE_WIDTH),
+            Some(GRID_IMAGE_HEIGHT),
+            GRID_IMAGE_WIDTH,
+            ImageFit::Cover,
+        )
+    } else {
+        (None, None, SINGLE_IMAGE_WIDTH, ImageFit::Contain)
+    };
     let image = UiNode::Image {
         id: format!("{id_prefix}-img-{position}"),
         source: ImageSourceSpec::Url {
             url: file_url(&file.id),
         },
-        width: Some(width),
-        height: Some(height),
+        width,
+        height,
         radius: Some(8),
         fit,
         alt: Some(file.name.clone()),
@@ -100,7 +101,7 @@ fn image_thumb(
     UiNode::Clickable {
         id: format!("{id_prefix}-open-{position}"),
         style: NodeStyle {
-            max_width: Some(width),
+            max_width: Some(max_width),
             radius: Some(8),
             bg: Some(SurfaceBg::Panel),
             overflow: Some(OverflowMode::Hidden),
