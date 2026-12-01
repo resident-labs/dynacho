@@ -1,3 +1,10 @@
+use nacho_contracts::ui::{
+    Align, BorderSide, Justify, NodeColors, NodeStyle, PositionSpec, SurfaceBg, TextSize, UiNode,
+    UiTone,
+};
+
+use crate::chat::nodes;
+
 const LIGHTNESS: f64 = 0.70;
 const CHROMA: f64 = 0.12;
 pub(crate) const TINT_OPACITY: u8 = 10;
@@ -50,4 +57,80 @@ fn srgb_byte(linear: f64) -> u8 {
         1.055 * c.powf(1.0 / 2.4) - 0.055
     };
     (encoded * 255.0).round() as u8
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Face {
+    Owner,
+    Root,
+    Hue,
+}
+
+pub(crate) fn tile(name: &str, face: Face, size: u16) -> UiNode {
+    let mut style = NodeStyle {
+        width: Some(size),
+        height: Some(size),
+        radius: Some(size / 2),
+        align: Some(Align::Center),
+        justify: Some(Justify::Center),
+        ..NodeStyle::default()
+    };
+    let children = match face {
+        Face::Owner => {
+            style.bg = Some(SurfaceBg::Accent);
+            vec![face_icon("user", Some(ACCENT_INK), size)]
+        }
+        Face::Root => {
+            style.bg = Some(SurfaceBg::Card);
+            style.border = Some(BorderSide::All);
+            vec![face_icon("box", None, size)]
+        }
+        Face::Hue => {
+            let hue = color(name);
+            let label = UiNode::RichText {
+                value: initials(name),
+                size: TextSize::Sm,
+                tone: UiTone::Default,
+                bold: true,
+                mono: false,
+                color: Some(hue.clone()),
+                size_px: Some(size * 7 / 20),
+                weight: None,
+            };
+            vec![tint(hue, size), label]
+        }
+    };
+    nodes::boxed(style, children)
+}
+
+fn tint(hue: String, size: u16) -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            width: Some(size),
+            height: Some(size),
+            radius: Some(size / 2),
+            position: Some(PositionSpec::Absolute {
+                top: Some(0),
+                right: None,
+                bottom: None,
+                left: Some(0),
+            }),
+            opacity: Some(TINT_OPACITY),
+            colors: Some(NodeColors {
+                bg: Some(hue),
+                ..NodeColors::default()
+            }),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    )
+}
+
+fn face_icon(name: &str, color: Option<&str>, size: u16) -> UiNode {
+    UiNode::Icon {
+        name: name.to_owned(),
+        size: Some(size / 2),
+        tone: UiTone::Default,
+        color: color.map(str::to_owned),
+    }
 }

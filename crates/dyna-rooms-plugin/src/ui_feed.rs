@@ -1,8 +1,8 @@
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeColors, NodeStyle,
-    OverflowMode, PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, NodeStyle, OverflowMode, PositionSpec,
+    ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
@@ -13,7 +13,7 @@ use crate::manifest::SERVICE;
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
 use crate::store::{self, NS_INDEX};
-use crate::ui_identity::{ACCENT_INK, TINT_OPACITY, color, initials};
+use crate::ui_identity::{Face, color, tile};
 
 const FEED_TAIL: u64 = 50;
 const TILE: u16 = 40;
@@ -24,12 +24,6 @@ const LINE_GAP: u16 = 8;
 pub(crate) const COLUMN_AT_920: u16 = 564;
 const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16;
 pub(crate) const CHAR_TENTHS_PX: u16 = 66;
-
-enum Face {
-    Owner,
-    Root,
-    Hue,
-}
 
 struct Author {
     name: String,
@@ -132,7 +126,7 @@ impl Feed<'_> {
         ));
         let group = format!("post-{}", entry.seq);
         let gutter = if first {
-            tile(author)
+            tile(&author.name, author.face, TILE)
         } else {
             self.follow_time(entry, &group)
         };
@@ -304,73 +298,4 @@ fn line_box(style: NodeStyle, child: UiNode) -> UiNode {
         },
         vec![child],
     )
-}
-
-fn tile(author: &Author) -> UiNode {
-    let mut style = NodeStyle {
-        width: Some(TILE),
-        height: Some(TILE),
-        radius: Some(TILE / 2),
-        align: Some(Align::Center),
-        justify: Some(Justify::Center),
-        ..NodeStyle::default()
-    };
-    let children = match author.face {
-        Face::Owner => {
-            style.bg = Some(SurfaceBg::Accent);
-            vec![face_icon("user", Some(ACCENT_INK))]
-        }
-        Face::Root => {
-            style.bg = Some(SurfaceBg::Card);
-            style.border = Some(BorderSide::All);
-            vec![face_icon("box", None)]
-        }
-        Face::Hue => {
-            let hue = color(&author.name);
-            let label = UiNode::RichText {
-                value: initials(&author.name),
-                size: TextSize::Sm,
-                tone: UiTone::Default,
-                bold: true,
-                mono: false,
-                color: Some(hue.clone()),
-                size_px: Some(14),
-                weight: None,
-            };
-            vec![tint(hue), label]
-        }
-    };
-    nodes::boxed(style, children)
-}
-
-fn tint(hue: String) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            width: Some(TILE),
-            height: Some(TILE),
-            radius: Some(TILE / 2),
-            position: Some(PositionSpec::Absolute {
-                top: Some(0),
-                right: None,
-                bottom: None,
-                left: Some(0),
-            }),
-            opacity: Some(TINT_OPACITY),
-            colors: Some(NodeColors {
-                bg: Some(hue),
-                ..NodeColors::default()
-            }),
-            ..NodeStyle::default()
-        },
-        Vec::new(),
-    )
-}
-
-fn face_icon(name: &str, color: Option<&str>) -> UiNode {
-    UiNode::Icon {
-        name: name.to_owned(),
-        size: Some(TILE / 2),
-        tone: UiTone::Default,
-        color: color.map(str::to_owned),
-    }
 }
