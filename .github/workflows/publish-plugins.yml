@@ -107,9 +107,15 @@ jobs:
         env:
           NACHO_REPO_SIGNING_KEY: ${{ secrets.NACHO_REPO_SIGNING_KEY }}
         run: |
-          mkdir ../site
+          mkdir -p ../site ../staged-plugins
+          while read -r crate || [ -n "$crate" ]; do
+            [ -z "$crate" ] && continue
+            manifest=$(grep -rl --include=Cargo.toml "^name = \"${crate}\"$" ../dynacho/plugins)
+            dir=$(dirname "$manifest")
+            ln -s "$(cd "$dir" && pwd)" "../staged-plugins/$(basename "$dir")"
+          done < ../dynacho/wasm-plugins.txt
           plugins/plugin-repos/publisher/target/release/nacho-plugin-publisher build-index \
-            --plugins-dir ../dynacho/plugins \
+            --plugins-dir ../staged-plugins \
             --artifacts-dir ../wasm \
             --release-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
             --repo-url "https://resident-labs.github.io/dynacho" \

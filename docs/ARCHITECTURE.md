@@ -6,7 +6,7 @@ Dynacho rebuilds [Dyna](https://github.com/resident-labs/dyna) as plugins for [N
 
 ```text
 dynacho/
-├── Cargo.toml                  # Workspace root (all 36 Rust crates in [workspace] members)
+├── Cargo.toml                  # Workspace root (all 43 Rust crates in [workspace] members)
 ├── clippy.toml                 # Nacho-strict clippy limits, enforced by guardrails
 ├── wasm-plugins.txt            # Crates built by scripts/build-wasm-plugins.sh
 ├── docs/
@@ -19,6 +19,7 @@ dynacho/
 │   ├── dyna-accounts-contracts/
 │   ├── dyna-compute-hosts-contracts/
 │   ├── dyna-room/
+│   ├── dyna-session-contracts/
 │   └── dyna-ui-nodes/
 └── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
     ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
@@ -77,9 +78,9 @@ dynacho/
 
 ## Host Boot & Plugin Loading
 
-`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins and 21 `dyna.*` plugins natively in topological order (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`), unmounting in reverse order on `SIGTERM`/`SIGINT`. (`acp-agent` and `connect` are compiled in the workspace and mounted once their adapters/wiring land.)
+`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins, `nacho-media-viewer`, and 26 `dyna.*` plugins natively in topological order (`compute-hosts`, `compute-host-ssh`, `accounts`, `proxy-providers`, `responsibilities`, `link`, `profiles`, `runtime-podman`, `sharedfs`, `file-store-sharedfs`, `office-preview`, `acp-providers`, `images`, `ci`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`) plus the internal owner bridge, unmounting in reverse order on `SIGTERM`/`SIGINT`. (`session-tree` and `session-inbox` are stock-Nacho adapters compiled in the workspace; `dyna.rooms` provides those services natively in `dynacho-host`.)
 
-`dyna.ui` and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
+`dyna.home`, `dyna.ui`, and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 
 After boot, `dynacho-host` unloads Nacho's `orchestration`, `swarm`, and `plugin-devtools` plugins, as well as Nacho's `ui-sidebar` and `ui-workbench`. Agents coordinate through rooms' `session` tool instead.
 
