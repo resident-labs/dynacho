@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#09090b" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Nacho</title>
+    <link rel="icon" type="image/png" href="web/assets/nacho-logo.png" />
+    <link rel="apple-touch-icon" href="web/assets/nacho-logo.png" />
+    <link rel="modulepreload" href="web/app.js" />
+    <link rel="modulepreload" href="connect/transport.js" />
+    <link rel="stylesheet" href="web/styles.css" />
+  </head>
+  <body>
+    <div id="nacho-root"></div>
+    <noscript>Nacho needs JavaScript to show this host's interface.</noscript>
+    <script type="module">
+      import { boot } from "./web/app.js";
+      import { ConnectTransport } from "./connect/transport.js";
+      boot(new ConnectTransport());
+    </script>
+  </body>
+</html>

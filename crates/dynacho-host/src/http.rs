@@ -74,6 +74,7 @@ pub fn build_connect_router(host: &DynachoHost) -> Router {
     )
     .merge(connect_router)
     .merge(connect_page::router())
+    .layer(axum::middleware::from_fn(connect_page::index_middleware))
     .layer(axum::middleware::from_fn_with_state(
         Arc::clone(&host.connect),
         cors_middleware,
