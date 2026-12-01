@@ -26,6 +26,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.profiles",
     "dyna.runtime-podman",
     "dyna.sharedfs",
+    "dyna.office-preview",
     "dyna.acp-agent",
     "dyna.images",
     "dyna.ci",
@@ -649,4 +650,5 @@ mod connect_page;
 mod launcher_routes;
 mod link_pre_model;
 mod link_prompt;
+mod office_preview;
 mod wasm_sources;

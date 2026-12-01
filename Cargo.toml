@@ -27,6 +27,7 @@ members = [
     "plugins/link",
     "plugins/link-client",
     "plugins/model-pool",
+    "plugins/office-preview",
     "plugins/prompt-diff",
     "plugins/responsibilities",
     "plugins/rooms",
