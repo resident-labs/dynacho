@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
-    TextSize, UiNode, UiTone, WindowRegion,
+    OverflowMode, TextSize, UiNode, UiTone, WindowRegion,
 };
 use serde_json::json;
 
@@ -164,7 +164,7 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
     let group_id = format!("dyna.rooms.session-row.{}", session.id);
-    let mut children = vec![thread_card_top(meta, session, &group_id, selected)];
+    let mut children = vec![thread_card_top(meta, summary, &group_id, selected)];
     children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
@@ -211,16 +211,29 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
 
 fn thread_card_top(
     meta: &ThreadMeta<'_>,
-    session: &SessionRecord,
+    summary: &SessionSummary,
     group_id: &str,
     selected: bool,
 ) -> UiNode {
+    let session = &summary.session;
     let running = meta.running_ids.contains(&session.id);
-    let title = nodes::label(
-        truncate_label(&session.name, if running { 20 } else { 32 }),
-        TextSize::Sm,
-        UiTone::Default,
-        selected,
+    let budget = if running { 15 } else { 26 };
+    let max_chars = budget
+        .saturating_sub(summary.depth.saturating_mul(2))
+        .max(8);
+    let title = nodes::boxed(
+        NodeStyle {
+            height: Some(18),
+            flex_grow: Some(1),
+            overflow: Some(OverflowMode::Hidden),
+            ..NodeStyle::default()
+        },
+        vec![nodes::label(
+            truncate_label(&session.name, max_chars),
+            TextSize::Sm,
+            UiTone::Default,
+            selected,
+        )],
     );
     let mut right_items = Vec::new();
     if running {
