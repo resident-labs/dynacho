@@ -1,7 +1,10 @@
+use std::collections::{BTreeMap, HashMap};
+
 use serde::{Deserialize, Serialize};
 
+use crate::address::parse_address;
 use crate::route::Endpoint;
-use crate::tree::Node;
+use crate::tree::{Node, Tree};
 use crate::types::{
     BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
     SessionId, SessionState, Surface,
@@ -76,6 +79,58 @@ impl SessionRecord {
             box_want: self.box_want,
             parent_only_messaging: self.behavior.parent_only_messaging,
         }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RoomTree {
+    #[serde(default)]
+    pub sessions: BTreeMap<SessionId, SessionRecord>,
+}
+
+impl RoomTree {
+    pub fn tree(&self) -> Tree {
+        let open_nodes = self
+            .sessions
+            .values()
+            .filter(|s| s.state != SessionState::Closed)
+            .map(SessionRecord::to_node);
+        Tree::new(open_nodes)
+    }
+
+    pub fn endpoints(&self) -> HashMap<SessionId, Endpoint> {
+        self.sessions
+            .values()
+            .map(|s| (s.id.clone(), s.to_endpoint()))
+            .collect()
+    }
+
+    pub fn mention_names(&self, from: &str, mentions: &[String]) -> Vec<String> {
+        let (tree, names) = (self.tree(), self.name_map());
+        let mut out = Vec::new();
+        for mention in mentions {
+            let bare = mention.strip_prefix('@').unwrap_or(mention);
+            let ids = parse_address(&format!("@{bare}"))
+                .map(|address| tree.resolve(from, &address, &names).0)
+                .unwrap_or_default();
+            if ids.is_empty() {
+                out.push(bare.to_owned());
+            }
+            out.extend(
+                ids.iter()
+                    .filter_map(|id| self.sessions.get(id))
+                    .map(|s| s.name.clone()),
+            );
+        }
+        out
+    }
+
+    pub fn name_map(&self) -> HashMap<String, SessionId> {
+        self.sessions
+            .values()
+            .filter(|s| s.state != SessionState::Closed)
+            .map(|s| (s.name.clone(), s.id.clone()))
+            .collect()
     }
 }
 
