@@ -5,8 +5,11 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nacho_contracts::agent::{ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, TurnRes};
+use nacho_contracts::agent::{
+    ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, SystemPromptPayload, TurnRes,
+};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
+use nacho_contracts::topics;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -14,14 +17,13 @@ use tokio::sync::mpsc;
 use crate::accounts::{self, AccountChoice, StoredAccount};
 use crate::acp::AcpClient;
 use crate::events::{self, TurnProjection};
-use crate::host::{Host, HostError, call_json, random_hex};
+use crate::host::{Host, HostError, call_json, decode, encode, random_hex};
 use crate::manifest::{
     LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOPIC_ACCOUNT_SWITCH,
 };
 use crate::mcp::{McpRegistry, SessionMcpAuth};
 use crate::supervisor::{
-    DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, persisted_acp_session_id,
-    save_acp_session_id,
+    DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, persisted_acp_session, save_acp_session,
 };
 use crate::vendor::{AcpVendor, TurnErrorKind, VendorLaunchSpec};
 
@@ -113,6 +115,7 @@ struct TurnContext {
     provider_id: String,
     account: StoredAccount,
     managed: ManagedSession,
+    effective_prompt: String,
 }
 
 pub(crate) async fn run_turn<H: Host + ?Sized>(
@@ -123,8 +126,14 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
     let ctx = prepare_turn_context(state, host, &req).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
     let turn_id = u64::from(state.turn_counter.fetch_add(1, Ordering::Relaxed));
-    execute_prompt_with_retries(state, host, &vendor, &ctx, (&req.session_id, &req.prompt, turn_id))
-        .await
+    execute_prompt_with_retries(
+        state,
+        host,
+        &vendor,
+        &ctx,
+        (&req.session_id, &ctx.effective_prompt, turn_id),
+    )
+    .await
 }
 
 pub(crate) async fn resume<H: Host + ?Sized>(
@@ -197,6 +206,13 @@ pub(crate) async fn clear<H: Host + ?Sized>(
     state.supervisor.clear(host, &req.session_id).await
 }
 
+struct LaunchInputs<'a> {
+    session_id: &'a str,
+    account: &'a StoredAccount,
+    model: &'a str,
+    prompt_meta: Option<Value>,
+}
+
 async fn prepare_turn_context<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
@@ -213,19 +229,33 @@ async fn prepare_turn_context<H: Host + ?Sized>(
     }
     let (link_url, link_token) = ensure_link_token(state, host, &info.room_id, &req.session_id).await;
     let account = select_or_switch_account(host, &provider_id, &req.session_id).await?;
+    let system_prompt = compose_system_prompt(host, &req.session_id).await;
+    let prompt_meta = vendor.system_prompt_meta(&system_prompt);
     let mcp_bearer = random_hex(24)?;
-    let managed = ensure_live_session(
+    let launch = LaunchInputs {
+        session_id: &req.session_id,
+        account: &account,
+        model: &model,
+        prompt_meta: prompt_meta.clone(),
+    };
+    let (managed, is_new) = ensure_live_session(
         state,
         host,
         &vendor,
-        (&req.session_id, &account, &model),
+        &launch,
         (boxed, link_url, link_token, mcp_bearer),
     )
     .await?;
+    let effective_prompt = if is_new && prompt_meta.is_none() && !system_prompt.is_empty() {
+        format!("{system_prompt}\n\n{}", req.prompt)
+    } else {
+        req.prompt.clone()
+    };
     Ok(TurnContext {
         provider_id,
         account,
         managed,
+        effective_prompt,
     })
 }
 
@@ -251,47 +281,106 @@ async fn ensure_live_session<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
-    target: (&str, &StoredAccount, &str),
+    launch: &LaunchInputs<'_>,
     mcp: (bool, String, String, String),
-) -> Result<ManagedSession, HostError> {
-    let (session_id, account, model) = target;
+) -> Result<(ManagedSession, bool), HostError> {
     let (boxed, link_url, link_token, mcp_bearer) = mcp;
-    if let Some(existing) = state.supervisor.get(session_id)
-        && existing.account_id == account.id
-        && existing.provider_id == account.provider_id
+    if let Some(existing) = state.supervisor.get(launch.session_id)
+        && existing.account_id == launch.account.id
+        && existing.provider_id == launch.account.provider_id
     {
-        return Ok(existing);
+        sync_model(&existing, launch.model).await;
+        return Ok((existing, false));
     }
-    let acct_dir = state.account_dir(&account.provider_id, &account.id);
-    let cwd = state.session_cwd(session_id);
+    let acct_dir = state.account_dir(&launch.account.provider_id, &launch.account.id);
+    let cwd = state.session_cwd(launch.session_id);
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
-    let in_flight_mcp = register_session_mcp(state, session_id, vendor, (boxed, link_url, link_token, mcp_bearer.clone()));
-    let spec = vendor.prepare_launch(&acct_dir, &cwd, session_id)?;
+    let in_flight_mcp = register_session_mcp(
+        state,
+        launch.session_id,
+        vendor,
+        (boxed, link_url, link_token, mcp_bearer.clone()),
+    );
+    let spec = vendor.prepare_launch(&acct_dir, &cwd, launch.session_id)?;
     let client = Arc::new(state.spawn_client(&spec, &cwd)?);
     client.initialize().await?;
-    let mcp_servers = mcp_server_specs(state, session_id, &mcp_bearer);
-    let acp_session_id = open_or_resume_acp(host, &client, session_id, &cwd, mcp_servers).await?;
-    if !model.is_empty() {
-        let _ = client
-            .session_set_config_option(&acp_session_id, "model", json!(model))
-            .await;
-    }
+    let mcp_servers = mcp_server_specs(state, launch.session_id, &mcp_bearer);
+    let (acp_session_id, is_new) =
+        open_or_resume_acp(host, &client, launch, &cwd, mcp_servers).await?;
     let managed = ManagedSession {
         client,
         acp_session_id,
-        account_id: account.id.clone(),
-        provider_id: account.provider_id.clone(),
+        account_id: launch.account.id.clone(),
+        provider_id: launch.account.provider_id.clone(),
+        applied_model: Arc::new(Mutex::new(String::new())),
         in_flight_prompts: Arc::new(AtomicUsize::new(0)),
         in_flight_mcp,
         last_activity: Arc::new(Mutex::new(Instant::now())),
         running_step: Arc::new(AtomicU32::new(0)),
     };
-    if let Some(old) = state.supervisor.insert(session_id.to_owned(), managed.clone()) {
+    sync_model(&managed, launch.model).await;
+    if let Some(old) = state
+        .supervisor
+        .insert(launch.session_id.to_owned(), managed.clone())
+    {
         old.client.kill().await;
     }
-    Ok(managed)
+    Ok((managed, is_new))
+}
+
+async fn sync_model(managed: &ManagedSession, model: &str) {
+    if model.is_empty() {
+        return;
+    }
+    let current = managed
+        .applied_model
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    if current == model {
+        return;
+    }
+    if managed
+        .client
+        .session_set_config_option(&managed.acp_session_id, "model", json!(model))
+        .await
+        .is_ok()
+    {
+        *managed
+            .applied_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = model.to_owned();
+    }
+}
+
+async fn compose_system_prompt<H: Host + ?Sized>(host: &H, session_id: &str) -> String {
+    let payload = SystemPromptPayload {
+        session_id: session_id.to_owned(),
+        base: String::new(),
+        sections: Vec::new(),
+    };
+    let Ok(encoded) = encode(&payload) else {
+        return String::new();
+    };
+    let Ok(raw) = host.emit(topics::AGENT_SYSTEM_PROMPT, encoded).await else {
+        return String::new();
+    };
+    let Ok(mut resolved) = decode::<SystemPromptPayload>(raw) else {
+        return String::new();
+    };
+    resolved.sections.sort_by_key(|s| s.priority);
+    let mut parts = Vec::new();
+    if !resolved.base.trim().is_empty() {
+        parts.push(resolved.base.trim().to_owned());
+    }
+    for section in resolved.sections {
+        if !section.content.trim().is_empty() {
+            parts.push(section.content.trim().to_owned());
+        }
+    }
+    parts.join("\n\n")
 }
 
 fn register_session_mcp(
@@ -320,21 +409,29 @@ fn register_session_mcp(
 async fn open_or_resume_acp<H: Host + ?Sized>(
     host: &H,
     client: &AcpClient,
-    session_id: &str,
+    launch: &LaunchInputs<'_>,
     cwd: &Path,
     mcp_servers: Vec<Value>,
-) -> Result<String, HostError> {
-    if let Some(existing) = persisted_acp_session_id(host, session_id).await?
+) -> Result<(String, bool), HostError> {
+    if let Some(existing) = persisted_acp_session(host, launch.session_id).await?
+        && existing.account_id == launch.account.id
         && client
-            .session_resume(&existing, cwd, mcp_servers.clone())
+            .session_resume(
+                &existing.acp_session_id,
+                cwd,
+                mcp_servers.clone(),
+                launch.prompt_meta.clone(),
+            )
             .await
             .is_ok()
     {
-        return Ok(existing);
+        return Ok((existing.acp_session_id, false));
     }
-    let fresh = client.session_new(cwd, mcp_servers, None).await?;
-    save_acp_session_id(host, session_id, &fresh).await?;
-    Ok(fresh)
+    let fresh = client
+        .session_new(cwd, mcp_servers, launch.prompt_meta.clone())
+        .await?;
+    save_acp_session(host, launch.session_id, &launch.account.id, &fresh).await?;
+    Ok((fresh, true))
 }
 
 async fn execute_prompt_with_retries<H: Host + ?Sized>(

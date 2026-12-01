@@ -75,7 +75,7 @@ fn make_mcp_auth(boxed: bool, link_url: &str) -> SessionMcpAuth {
         boxed,
         link_url: link_url.to_owned(),
         link_token: "tok".to_owned(),
-        vendor: FakeVendor::new("fake-agy", true),
+        vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         dyna_tool_services: Arc::new(Mutex::new(HashMap::new())),
     }
@@ -194,7 +194,7 @@ async fn usage_limit_emits_account_switch_and_clear_limit_removes_hold() {
         .lock()
         .unwrap()
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
-    let state = test_state("switch", vec![FakeVendor::new("fake-agy", true)], Arc::clone(&log));
+    let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
     let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_sw", "neon"))
         .await
@@ -233,7 +233,7 @@ async fn restricted_error_quarantines_without_switching() {
         .lock()
         .unwrap()
         .push_back(Err("RESTRICTED_403".to_owned()));
-    let state = test_state("restrict", vec![FakeVendor::new("fake-agy", true)], Arc::clone(&log));
+    let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
     let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "neon"))
         .await

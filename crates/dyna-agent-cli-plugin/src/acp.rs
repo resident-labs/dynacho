@@ -129,16 +129,17 @@ impl AcpClient {
         session_id: &str,
         cwd: &Path,
         mcp_servers: Vec<Value>,
+        meta: Option<Value>,
     ) -> Result<Value, HostError> {
-        self.request(
-            "session/resume",
-            json!({
-                "sessionId": session_id,
-                "cwd": cwd.to_string_lossy(),
-                "mcpServers": mcp_servers,
-            }),
-        )
-        .await
+        let mut params = json!({
+            "sessionId": session_id,
+            "cwd": cwd.to_string_lossy(),
+            "mcpServers": mcp_servers,
+        });
+        if let Some(meta) = meta {
+            params["_meta"] = meta;
+        }
+        self.request("session/resume", params).await
     }
 
     pub async fn session_set_config_option(
@@ -365,14 +366,14 @@ pub(crate) fn permission_decision(params: &Value) -> Value {
 
 fn is_allowed_mcp_call(params: &Value) -> bool {
     let tool = params.get("toolCall").unwrap_or(params);
-    let names = [
-        tool.get("name").and_then(Value::as_str),
-        tool.get("title").and_then(Value::as_str),
-    ];
-    for name in names.into_iter().flatten() {
-        if is_mcp_tool_name(name) {
-            return true;
-        }
+    let Some(name) = tool.get("name").and_then(Value::as_str) else {
+        return false;
+    };
+    if is_mcp_tool_name(name) {
+        return true;
+    }
+    if name != "call_mcp_tool" {
+        return false;
     }
     let raw = tool.get("rawInput").unwrap_or(&Value::Null);
     let server = raw

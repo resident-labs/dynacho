@@ -31,6 +31,7 @@ struct FakeHost {
     session_events: Mutex<Vec<Value>>,
     profiles: Mutex<BTreeMap<String, (String, String)>>,
     session_hosts: Mutex<BTreeMap<String, (String, String)>>,
+    system_prompt: Mutex<Option<String>>,
     link_url: Mutex<String>,
     now: AtomicI64,
 }
@@ -44,9 +45,14 @@ impl FakeHost {
             session_events: Mutex::new(Vec::new()),
             profiles: Mutex::new(BTreeMap::new()),
             session_hosts: Mutex::new(BTreeMap::new()),
+            system_prompt: Mutex::new(None),
             link_url: Mutex::new("http://127.0.0.1:9999".to_owned()),
             now: AtomicI64::new(1_700_000_000),
         }
+    }
+
+    fn set_system_prompt(&self, text: &str) {
+        *self.system_prompt.lock().unwrap() = Some(text.to_owned());
     }
 
     fn set_profile(&self, name: &str, provider: &str, model: &str) {
@@ -200,7 +206,19 @@ impl Host for FakeHost {
         self.events
             .lock()
             .unwrap()
-            .push((topic.to_owned(), data));
+            .push((topic.to_owned(), data.clone()));
+        if topic == nacho_contracts::topics::AGENT_SYSTEM_PROMPT
+            && let Some(prompt) = self.system_prompt.lock().unwrap().clone()
+        {
+            let sid = data["session_id"].as_str().unwrap_or_default().to_owned();
+            return Box::pin(async move {
+                Ok(json!({
+                    "session_id": sid,
+                    "base": prompt,
+                    "sections": [],
+                }))
+            });
+        }
         Box::pin(async { Ok(Value::Null) })
     }
 
@@ -212,13 +230,23 @@ impl Host for FakeHost {
 struct FakeVendor {
     id: String,
     mid_turn_steer: bool,
+    use_prompt_meta: bool,
 }
 
 impl FakeVendor {
-    fn new(id: &str, mid_turn_steer: bool) -> Arc<dyn AcpVendor> {
+    fn arc(id: &str, mid_turn_steer: bool) -> Arc<dyn AcpVendor> {
         Arc::new(Self {
             id: id.to_owned(),
             mid_turn_steer,
+            use_prompt_meta: true,
+        })
+    }
+
+    fn arc_without_meta(id: &str) -> Arc<dyn AcpVendor> {
+        Arc::new(Self {
+            id: id.to_owned(),
+            mid_turn_steer: false,
+            use_prompt_meta: false,
         })
     }
 }
@@ -284,7 +312,7 @@ impl AcpVendor for FakeVendor {
     }
 
     fn system_prompt_meta(&self, prompt: &str) -> Option<Value> {
-        (!prompt.is_empty()).then(|| json!({ "systemPrompt": prompt }))
+        (self.use_prompt_meta && !prompt.is_empty()).then(|| json!({ "systemPrompt": prompt }))
     }
 
     fn strip_tool_args(&self, mut args: Value) -> Value {
@@ -298,10 +326,33 @@ impl AcpVendor for FakeVendor {
 #[derive(Default)]
 struct FakeAcpLog {
     methods: Mutex<Vec<String>>,
+    requests: Mutex<Vec<(String, Value)>>,
     permission_replies: Mutex<Vec<Value>>,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     prompt_delay_ms: Mutex<u64>,
     ask_permissions: Mutex<Vec<Value>>,
+}
+
+impl FakeAcpLog {
+    fn params_for(&self, method: &str) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, p)| p.clone())
+            .collect()
+    }
+}
+
+async fn wait_for_method(log: &FakeAcpLog, method: &str) -> bool {
+    for _ in 0..50 {
+        if log.methods.lock().unwrap().iter().any(|m| m == method) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    false
 }
 
 fn fake_acp_factory(log: Arc<FakeAcpLog>) -> ClientFactory {
@@ -330,7 +381,9 @@ async fn run_fake_acp(
             continue;
         }
         let method = msg["method"].as_str().unwrap_or_default().to_owned();
+        let params = msg.get("params").cloned().unwrap_or(Value::Null);
         log.methods.lock().unwrap().push(method.clone());
+        log.requests.lock().unwrap().push((method.clone(), params));
         let id = msg.get("id").cloned();
         match method.as_str() {
             "initialize" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,

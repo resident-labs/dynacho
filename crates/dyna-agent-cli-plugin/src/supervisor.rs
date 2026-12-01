@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use nacho_contracts::agent::ClearRes;
 use nacho_contracts::tools::TurnStatusRes;
+use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
 use crate::accounts::affinity_key;
@@ -22,6 +23,7 @@ pub(crate) struct ManagedSession {
     pub acp_session_id: String,
     pub account_id: String,
     pub provider_id: String,
+    pub applied_model: Arc<Mutex<String>>,
     pub in_flight_prompts: Arc<AtomicUsize>,
     pub in_flight_mcp: Arc<AtomicUsize>,
     pub last_activity: Arc<Mutex<Instant>>,
@@ -146,10 +148,10 @@ impl Supervisor {
         while managed.in_flight_prompts.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
-        if managed.in_flight_prompts.load(Ordering::SeqCst) > 0 {
-            if let Some(removed) = self.remove(session_id) {
-                removed.client.kill().await;
-            }
+        if managed.in_flight_prompts.load(Ordering::SeqCst) > 0
+            && let Some(removed) = self.remove(session_id)
+        {
+            removed.client.kill().await;
         }
         Ok(())
     }
@@ -159,7 +161,7 @@ impl Supervisor {
         host: &H,
         session_id: &str,
     ) -> Result<ClearRes, HostError> {
-        let had_persisted = persisted_acp_session_id(host, session_id).await?.is_some();
+        let had_persisted = persisted_acp_session(host, session_id).await?.is_some();
         kv_delete(host, NS, &acp_sid_key(session_id)).await?;
         kv_delete(host, NS, &affinity_key(session_id)).await?;
         let removed = self.remove(session_id);
@@ -204,21 +206,32 @@ pub(crate) fn spawn_reaper(
     tx
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistedAcpSession {
+    pub account_id: String,
+    pub acp_session_id: String,
+}
+
 pub(crate) fn acp_sid_key(session_id: &str) -> String {
     format!("acp_sid:{session_id}")
 }
 
-pub(crate) async fn persisted_acp_session_id<H: Host + ?Sized>(
+pub(crate) async fn persisted_acp_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<Option<String>, HostError> {
+) -> Result<Option<PersistedAcpSession>, HostError> {
     kv_get(host, NS, &acp_sid_key(session_id)).await
 }
 
-pub(crate) async fn save_acp_session_id<H: Host + ?Sized>(
+pub(crate) async fn save_acp_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
+    account_id: &str,
     acp_session_id: &str,
 ) -> Result<(), HostError> {
-    kv_put(host, NS, &acp_sid_key(session_id), &acp_session_id.to_owned()).await
+    let record = PersistedAcpSession {
+        account_id: account_id.to_owned(),
+        acp_session_id: acp_session_id.to_owned(),
+    };
+    kv_put(host, NS, &acp_sid_key(session_id), &record).await
 }
