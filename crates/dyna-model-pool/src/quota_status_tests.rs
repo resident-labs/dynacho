@@ -367,4 +367,14 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
     assert!(card.contains("Claude 3"));
     assert!(card.contains("No usage reading yet"));
     assert!(card.contains("model_pool.refresh_usage"));
+    assert!(card.contains("compact_icon"));
+}
+
+#[test]
+fn a_usage_error_reads_as_plain_words() {
+    let mut account = quota("Claude 3", Vec::new());
+    account.error = Some("network_error".to_owned());
+    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    assert!(card.contains("Couldn't reach Claude for usage."));
+    assert!(!card.contains("network_error"));
 }

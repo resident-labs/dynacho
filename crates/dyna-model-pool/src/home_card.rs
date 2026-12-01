@@ -11,7 +11,7 @@ use crate::accounts::nodes::{self, Action};
 use crate::accounts::{self, AccountsView};
 use crate::signin::{self, vendor_name};
 use crate::quota_status::{AccountQuota, WindowStatus};
-use crate::store::AccountState;
+use crate::store::{AccountState, Vendor};
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
@@ -120,7 +120,7 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
     }
     if let Some(error) = &account.error {
         info.push(nodes::text(
-            format!("Usage unavailable: {error}"),
+            usage_error(account.vendor, error),
             TextSize::Xs,
             UiTone::Warning,
         ));
@@ -140,6 +140,16 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
             ),
         ],
     )
+}
+
+fn usage_error(vendor: Vendor, code: &str) -> String {
+    let name = vendor_name(vendor);
+    match code {
+        "network_error" => format!("Couldn't reach {name} for usage."),
+        "invalid_grant" => "Sign-in expired. Reconnect it in Settings > Accounts.".to_owned(),
+        "not_implemented" => "Usage isn't available for this account.".to_owned(),
+        _ => format!("{name} didn't return usage. Try Refresh later."),
+    }
 }
 
 fn empty_node() -> UiNode {
@@ -179,8 +189,8 @@ pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
     } else {
         let refresh = Action::new("dyna.model-pool.refresh-usage", SERVICE_NAME, ACTION_REFRESH)
             .icon("refresh-cw")
-            .label("Refresh")
-            .variant(ButtonVariant::Ghost)
+            .tooltip("Refresh usage")
+            .variant(ButtonVariant::CompactIcon)
             .payload(json!({}))
             .build();
         accounts::group(

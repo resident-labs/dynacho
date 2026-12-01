@@ -83,10 +83,10 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
     });
     let subtitle = match account.state {
         AccountState::SignInExpired => "Sign-in expired".to_owned(),
-        AccountState::Quarantined => account
-            .quarantine_reason
-            .as_ref()
-            .map_or_else(|| "Paused".to_owned(), |reason| format!("Paused: {reason}")),
+        AccountState::Quarantined => format!(
+            "Paused after {} refused it. Reconnect to resume.",
+            vendor_name(account.vendor)
+        ),
         _ => format!("{} · {}", vendor_name(account.vendor), account.identity),
     };
     Row {

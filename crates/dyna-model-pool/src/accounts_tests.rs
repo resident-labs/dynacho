@@ -32,7 +32,8 @@ fn the_page_lists_each_account_with_its_state_and_a_reason_when_it_needs_one() {
     assert!(page.contains("Claude 1"));
     assert!(page.contains("aria@example.com"));
     assert!(page.contains("Sign-in expired"));
-    assert!(page.contains("Paused: rate limited"));
+    assert!(page.contains("Paused after Claude refused it"));
+    assert!(!page.contains("rate limited"));
     assert!(page.contains("Signed out"));
     assert!(!page.contains("sign_in_expired"));
     assert!(page.contains("AVAILABLE"));
