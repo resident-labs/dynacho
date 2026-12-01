@@ -116,6 +116,8 @@ async fn only_the_connect_listener_serves_transport_module() {
     let js_body = js_resp.into_body().collect().await.unwrap().to_bytes();
     let js_src = String::from_utf8(js_body.to_vec()).unwrap();
     assert!(js_src.contains("export class ConnectTransport"));
+    assert!(js_src.contains("from \"./js/diagnosis_view.js\""));
+    assert!(!js_src.contains("./connect_js/"));
 
     let main_resp = build_router(&host, None)
         .oneshot(
@@ -147,6 +149,8 @@ async fn only_the_connect_listener_serves_connect_js_modules() {
         "driver.js",
         "supervisor.js",
         "diagnosis.js",
+        "diagnosis_view.js",
+        "diagnosis_view_style.js",
     ] {
         let uri = format!("/connect/js/{file}");
         let req = Request::builder()

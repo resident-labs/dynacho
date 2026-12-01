@@ -270,4 +270,7 @@ test("buildDiagnosis produces exact hops and copyText for relay, tailnet, tunnel
   });
   assert.equal(dPin.headline, "Machine identity mismatch");
   assert.equal(dPin.hops.find((h) => h.id === "server")?.status, "failed");
+  assert.equal(dPin.hops.find((h) => h.id === "server")?.statusLabel, "Wrong key");
+  assert.ok(dPin.steps.every((step) => !step.includes("/connect")));
+  assert.ok(!dPin.copyText.toLowerCase().includes("dynacho"));
 });
