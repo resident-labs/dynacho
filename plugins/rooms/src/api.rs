@@ -22,6 +22,7 @@ use crate::ops::{
 use crate::pending;
 use crate::profile;
 use crate::room_settings;
+use crate::seams;
 use crate::store;
 use crate::tools::{self, ToolTarget};
 
@@ -77,6 +78,12 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
+    if meta.service == dyna_session_contracts::SESSION_INBOX {
+        return seams::dispatch_inbox(state, host, meta.method, input).await;
+    }
+    if meta.service == dyna_session_contracts::SESSION_TREE {
+        return seams::dispatch_tree(host, meta.method, input).await;
+    }
     if meta.service != SERVICE {
         return Err(HostError::new(
             "unknown_service",

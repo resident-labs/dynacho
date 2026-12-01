@@ -119,6 +119,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 config.parse_json().unwrap_or_default()
             };
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.provide_service(dyna_session_contracts::SESSION_INBOX)?;
+            let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(link::TOPIC_READY)?;

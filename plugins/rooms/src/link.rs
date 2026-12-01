@@ -43,12 +43,21 @@ fn is_service_not_found(err: &HostError) -> bool {
 }
 
 pub(crate) async fn register_allowlist<H: Host + ?Sized>(host: &H) {
-    let req = json!({
+    let rooms_req = json!({
         "plugin_id": ID,
         "service": ROOMS_SERVICE,
         "methods": ["link_tool", "link_tool_defs", "link_interrupt", "link_wake"]
     });
-    let _ = host.call(SERVICE, "allow", req).await;
+    let _ = host.call(SERVICE, "allow", rooms_req).await;
+    let inbox_req = json!({
+        "plugin_id": ID,
+        "service": dyna_session_contracts::SESSION_INBOX,
+        "methods": [
+            dyna_session_contracts::METHOD_LINK_DELIVER,
+            dyna_session_contracts::METHOD_LINK_INTERRUPT
+        ]
+    });
+    let _ = host.call(SERVICE, "allow", inbox_req).await;
 }
 
 pub(crate) async fn register_box_customizer<H: Host + ?Sized>(state: &RoomsState, host: &H) {

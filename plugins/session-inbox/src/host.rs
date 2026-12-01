@@ -1,0 +1,58 @@
+use std::future::Future;
+use std::pin::Pin;
+
+use nacho_contracts::agent::RunTurnReq;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+pub(crate) type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, Clone)]
+pub(crate) struct HostError {
+    pub code: String,
+    pub message: String,
+}
+
+impl HostError {
+    pub(crate) fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+pub(crate) trait Host: Send + Sync {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>>;
+
+    fn spawn_turn(&self, req: RunTurnReq);
+}
+
+pub(crate) async fn call_json<H, Req, Res>(
+    host: &H,
+    service: &str,
+    method: &str,
+    request: &Req,
+) -> Result<Res, HostError>
+where
+    H: Host + ?Sized,
+    Req: Serialize + ?Sized,
+    Res: DeserializeOwned,
+{
+    let raw = host.call(service, method, encode(request)?).await?;
+    decode(raw)
+}
+
+pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, HostError> {
+    serde_json::from_value(value).map_err(|err| HostError::new("decode", err.to_string()))
+}
+
+pub(crate) fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Value, HostError> {
+    serde_json::to_value(value).map_err(|err| HostError::new("encode", err.to_string()))
+}
