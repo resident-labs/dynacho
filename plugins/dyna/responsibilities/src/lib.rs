@@ -19,6 +19,8 @@ mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;
 #[cfg(test)]
+mod checkins_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
