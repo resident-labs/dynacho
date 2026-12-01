@@ -1,12 +1,14 @@
+use dyna_session_contracts::SESSION_INBOX;
 use nacho_contracts::services;
 
 pub const ID: &str = "dyna.workflows";
 pub const VERSION: &str = "0.1.0";
 pub const SERVICE: &str = "service.dyna_workflows";
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 5] = [
+pub const REQUIRES: [&str; 6] = [
     services::STORAGE,
     ROOMS_SERVICE,
+    SESSION_INBOX,
     RESP_SERVICE,
     SUBS_SERVICE,
     LINK_SERVICE,

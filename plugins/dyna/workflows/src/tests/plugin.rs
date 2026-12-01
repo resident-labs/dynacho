@@ -173,7 +173,10 @@ return await agent("return json", { schema: { type: "object", required: ["ok"] }
     .await
     .unwrap();
     assert_eq!(full["step"]["raw_text"], "not-json-at-all");
-    let notices = host.calls_to(ROOMS_SERVICE, "post_notice");
+    let notices = host.calls_to(
+        dyna_session_contracts::SESSION_INBOX,
+        dyna_session_contracts::METHOD_DELIVER,
+    );
     let nudges = notices
         .iter()
         .filter(|n| n["text"].as_str().unwrap_or("").contains("valid JSON"))

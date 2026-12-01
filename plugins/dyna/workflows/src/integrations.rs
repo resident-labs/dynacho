@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use dyna_room::tree::{Node, Tree};
+use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, call_void};
+use crate::host::{Host, HostError, call_json, call_void, encode};
 use crate::manifest::{ID, LINK_SERVICE, RESP_SERVICE, ROOMS_SERVICE, SERVICE, SUBS_SERVICE};
 
 #[derive(Debug, Clone, Deserialize)]
@@ -190,12 +191,17 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
     if room_id.is_empty() || text.is_empty() {
         return;
     }
-    let req = json!({
-        "room_id": room_id,
-        "target_session_id": target_session_id,
-        "text": text
-    });
-    let _ = host.call(ROOMS_SERVICE, "post_notice", req).await;
+    let req = DeliverReq {
+        session_id: target_session_id.unwrap_or_default().to_owned(),
+        scope_id: target_session_id.is_none().then(|| room_id.to_owned()),
+        text: text.to_owned(),
+        kind: "workflow".to_owned(),
+        wake: target_session_id.is_some(),
+        ..DeliverReq::default()
+    };
+    if let Ok(payload) = encode(&req) {
+        let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
+    }
 }
 
 pub(crate) async fn hold_workflow<H: Host + ?Sized>(
