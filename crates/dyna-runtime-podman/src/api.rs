@@ -730,21 +730,30 @@ async fn ensure_container_running<H: Host>(
     host: &H,
     params: &RunContainerParams<'_>,
 ) -> Result<bool, HostError> {
-    match podman::inspect_status(host, params.host_id, params.container_name)
-        .await
-        .as_deref()
-    {
-        Some("running") => Ok(false),
-        Some("exited" | "stopped" | "created") => {
+    let wanted = podman::configured_image_id(host, params.host_id, params.image).await?;
+    let Some(container) = podman::inspect_container(host, params.host_id, params.container_name).await
+    else {
+        podman::run_container(host, params).await?;
+        return Ok(true);
+    };
+    if container.image.as_deref() != Some(wanted.as_str()) {
+        podman::recreate_on_image(
+            host,
+            params,
+            container.status == "running",
+            container.image.as_deref().unwrap_or("no image"),
+        )
+        .await?;
+        return Ok(true);
+    }
+    match container.status.as_str() {
+        "running" => Ok(false),
+        "exited" | "stopped" | "created" => {
             podman::start_container(host, params.host_id, params.container_name).await?;
             Ok(true)
         }
-        Some(_) => {
+        _ => {
             let _ = podman::force_remove(host, params.host_id, params.container_name).await;
-            podman::run_container(host, params).await?;
-            Ok(true)
-        }
-        None => {
             podman::run_container(host, params).await?;
             Ok(true)
         }
