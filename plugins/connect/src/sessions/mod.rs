@@ -152,18 +152,18 @@ impl SessionManager {
         req: ExchangeReq,
     ) -> Result<ExchangeOutcome, ConnectError> {
         self.check_rate("session", 20, host.now_secs())?;
-        if let Some(handoff) = req.handoff.filter(|s| !s.is_empty()) {
+        if let Some(handoff) = req.handoff.as_deref().filter(|s| !s.is_empty()) {
             let issued = self
-                .exchange_handoff(host, origin, &handoff, &req.proof)
+                .exchange_handoff(host, origin, handoff, &req.proof)
                 .await?;
             return Ok(ExchangeOutcome::Issued(issued));
         }
         let code = req
             .code
-            .clone()
+            .as_deref()
             .filter(|s| !s.is_empty())
             .ok_or_else(|| ConnectError::http(400, "bad_request", "missing code"))?;
-        self.exchange_code(host, origin, &code, &req).await
+        self.exchange_code(host, origin, code, &req).await
     }
 
     pub async fn handoff(
