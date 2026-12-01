@@ -366,6 +366,60 @@ describe("machines", () => {
     expect(tok.body.token).toBe("tunnel-token-" + tid);
   });
 
+  it("links a machine without cardPort, updates origin without cardPort, and tears down cleanly", async () => {
+    const b = await owner();
+    const m = await Machine.make();
+    const start = await m.call("/v1/link/start", { pubkey: m.pub, pollHash: await sha(m.secret), name: "nacho", appPort: 7457 }, "link");
+    expect(start.status).toBe(200);
+    m.linkId = start.body.id;
+    await b.stepUp();
+    const ap = await b.ok("/v1/link/approve", { code: start.body.userCode });
+    expect(ap.machine.status).toBe("active");
+    const poll = await m.call("/v1/link/poll", { id: m.linkId, secret: m.secret }, m.linkId);
+    expect(poll.body.status).toBe("linked");
+    expect(poll.body.machine.cards).toBeUndefined();
+    expect("cards" in poll.body.machine).toBe(false);
+    m.id = poll.body.machine.id;
+    machines.set(m.id, m);
+
+    expect(cfState.tunnels.size).toBe(1);
+    const [tid, t] = [...cfState.tunnels][0];
+    expect(t.config).toEqual({
+      config: {
+        ingress: [
+          { hostname: `m-${m.id}.machines.test`, service: "http://127.0.0.1:7457" },
+          { service: "http_status:404" },
+        ],
+      },
+    });
+    const names = [...cfState.dns.values()].map((r) => `${r.type} ${r.name} ${r.content} ${r.proxied}`).sort();
+    expect(names).toEqual([`CNAME m-${m.id}.machines.test ${tid}.cfargotunnel.com true`]);
+
+    const status = await m.call("/v1/machine/status", { machine: m.id });
+    expect(status.status).toBe(200);
+    expect("cards" in status.body.machine).toBe(false);
+
+    const origin = await m.call("/v1/machine/origin", { machine: m.id, appPort: 9101 });
+    expect(origin.status).toBe(200);
+    expect(origin.body.changed).toBe(true);
+    expect(cfState.tunnels.get(tid)!.config).toEqual({
+      config: {
+        ingress: [
+          { hostname: `m-${m.id}.machines.test`, service: "http://127.0.0.1:9101" },
+          { service: "http_status:404" },
+        ],
+      },
+    });
+    const same = await m.call("/v1/machine/origin", { machine: m.id, appPort: 9101 });
+    expect(same.status).toBe(200);
+    expect(same.body.changed).toBe(false);
+
+    const unlink = await m.call("/v1/machine/unlink", { machine: m.id });
+    expect(unlink.status).toBe(200);
+    await vi.waitFor(() => expect(cfState.tunnels.size).toBe(0));
+    await vi.waitFor(() => expect(cfState.dns.size).toBe(0));
+  });
+
   it("keeps the old ports when configuring the tunnel fails, and the next report fixes it", async () => {
     const b = await owner();
     const m = await link(b);
@@ -491,6 +545,9 @@ describe("open and grants", () => {
     const routes = await m.call("/v1/machine/routes", { machine: m.id, routes: [{ kind: "tailscale", app: "https://desk.example.ts.net", cards: "https://desk.example.ts.net:8443" }] });
     expect(routes.status).toBe(200);
     expect((await b.post("/v1/open", { ...base, origin: "https://desk.example.ts.net" })).status).toBe(200);
+    const routesNoCards = await m.call("/v1/machine/routes", { machine: m.id, routes: [{ kind: "tailscale", app: "https://nacho.example.ts.net" }] });
+    expect(routesNoCards.status).toBe(200);
+    expect((await b.post("/v1/open", { ...base, origin: "https://nacho.example.ts.net" })).status).toBe(200);
     expect((await m.call("/v1/machine/routes", { machine: m.id, routes: [{ kind: "lan", app: "http://192.168.1.4:7457", cards: "http://192.168.1.4:7458" }] })).status).toBe(400);
     mintBehavior = "bad-sig";
     expect((await b.post("/v1/open", { ...base, origin: `https://m-${m.id}.machines.test` })).body.code).toBe("bad-signature");

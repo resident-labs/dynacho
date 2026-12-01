@@ -133,7 +133,7 @@ async function dashboard() {
   const out = [el("h1", {}, "Hello, ", me.user.name)];
 
   const ms = el("section", {}, el("h2", {}, "Machines"));
-  if (!me.machines.length) ms.append(el("p", { class: "muted" }, "No machines yet. On a computer, run ", el("span", { class: "mono" }, "dyna engine connect link"), "."));
+  if (!me.machines.length) ms.append(el("p", { class: "muted" }, "No machines yet. Open Settings → Sharing & access on your computer to link it."));
   for (const m of me.machines) {
     const open = el("button", { class: "primary", onclick: () => { location.href = m.app + "/"; } }, "Open");
     const un = el("button", { class: "danger" }, "Unlink");

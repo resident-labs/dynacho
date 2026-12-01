@@ -128,7 +128,7 @@ export async function linkStart(req: Request, env: Env): Promise<Response> {
     pollHash,
     name,
     appPort: port(body.appPort, "appPort"),
-    cardPort: port(body.cardPort, "cardPort"),
+    cardPort: body.cardPort === undefined || body.cardPort === null ? null : port(body.cardPort, "cardPort"),
     created: now,
     expires: now + LINK_LIFE,
   });
@@ -164,16 +164,17 @@ export async function linkPoll(req: Request, env: Env, ctx: ExecutionContext): P
 }
 
 function machineInfo(env: Env, m: Machine, ownerName: string): MachineInfo {
-  return {
+  const info: MachineInfo = {
     id: m.id,
     name: m.name,
     owner: { id: m.userId, name: ownerName },
     epoch: m.epoch,
     status: m.status,
     app: managedApp(env, m.id),
-    cards: managedCards(env, m.id),
     relay: env.RELAY_ORIGIN,
   };
+  if (m.cardPort) info.cards = managedCards(env, m.id);
+  return info;
 }
 
 export async function linkInfo(req: Request, env: Env): Promise<Response> {
@@ -223,10 +224,10 @@ export async function provision(env: Env, m: Machine) {
   if (!tid) tid = await cf.createTunnel(env, m.id);
   if (!(await d.recordTunnel(m.id, gen, tid))) return;
   const app = new URL(managedApp(env, m.id)).host;
-  const cards = new URL(managedCards(env, m.id)).host;
+  const cards = m.cardPort ? new URL(managedCards(env, m.id)).host : null;
   await cf.configureTunnel(env, tid, app, cards, m.appPort, m.cardPort);
   await cf.putRecord(env, m.id, "CNAME", app, `${tid}.cfargotunnel.com`, true);
-  await cf.putRecord(env, m.id, "CNAME", cards, `${tid}.cfargotunnel.com`, true);
+  if (cards) await cf.putRecord(env, m.id, "CNAME", cards, `${tid}.cfargotunnel.com`, true);
   await d.markActive(m.id, gen);
 }
 
@@ -235,7 +236,7 @@ async function teardown(env: Env, m: Machine) {
   const fresh = (await d.machine(m.id))!;
   try {
     await cf.deleteRecords(env, m.id, new URL(managedApp(env, m.id)).host);
-    await cf.deleteRecords(env, m.id, new URL(managedCards(env, m.id)).host);
+    if (fresh.cardPort) await cf.deleteRecords(env, m.id, new URL(managedCards(env, m.id)).host);
     const tid = fresh.tunnelId ?? (await cf.findTunnel(env, m.id));
     if (tid) await cf.deleteTunnel(env, tid);
     await d.setTeardown(m.id, fresh.generation, null);
@@ -308,11 +309,14 @@ function routeOrigin(s: unknown): string {
 export async function machineRoutes(req: Request, env: Env): Promise<Response> {
   const { m, body } = await signedMachine(req, env);
   if (!Array.isArray(body.routes) || body.routes.length > 8) throw new HttpError(400, "routes must be a list of at most 8");
-  const routes: Route[] = body.routes.map((r: Record<string, unknown>) => ({
-    kind: ["tunnel", "tailscale", "custom", "loopback"].includes(r?.kind as string) ? (r.kind as string) : "custom",
-    app: routeOrigin(r?.app),
-    cards: routeOrigin(r?.cards),
-  }));
+  const routes: Route[] = body.routes.map((r: Record<string, unknown>) => {
+    const route: Route = {
+      kind: ["tunnel", "tailscale", "custom", "loopback"].includes(r?.kind as string) ? (r.kind as string) : "custom",
+      app: routeOrigin(r?.app),
+    };
+    if (r?.cards !== undefined && r?.cards !== null && r?.cards !== "") route.cards = routeOrigin(r.cards);
+    return route;
+  });
   await dir(env).setRoutes(m.id, routes);
   return json({ ok: true });
 }
@@ -320,12 +324,19 @@ export async function machineRoutes(req: Request, env: Env): Promise<Response> {
 export async function machineOrigin(req: Request, env: Env): Promise<Response> {
   const { m, body } = await signedMachine(req, env);
   const appPort = port(body.appPort, "appPort");
-  const cardPort = port(body.cardPort, "cardPort");
+  const cardPort = body.cardPort === undefined || body.cardPort === null ? null : port(body.cardPort, "cardPort");
   // Configure first, then record, and configure on every report from an
   // active machine. A failed Cloudflare call then leaves the old record,
   // and the machine's next report tries again.
   if (m.tunnelId && m.status === "active") {
-    await cf.configureTunnel(env, m.tunnelId, new URL(managedApp(env, m.id)).host, new URL(managedCards(env, m.id)).host, appPort, cardPort);
+    await cf.configureTunnel(
+      env,
+      m.tunnelId,
+      new URL(managedApp(env, m.id)).host,
+      cardPort ? new URL(managedCards(env, m.id)).host : null,
+      appPort,
+      cardPort,
+    );
   }
   if (appPort === m.appPort && cardPort === m.cardPort) return json({ ok: true, changed: false });
   const gen = await dir(env).setOrigin(m.id, appPort, cardPort);
@@ -382,7 +393,7 @@ export async function open(req: Request, env: Env): Promise<Response> {
       signal: AbortSignal.timeout(10_000),
     });
   } catch {
-    throw new HttpError(502, `${m.name} did not answer through its tunnel; is dyna engine run running there?`, "offline");
+    throw new HttpError(502, `${m.name} did not answer through its tunnel; is dynacho-host running there?`, "offline");
   }
   const out = (await res.json().catch(() => null)) as MintResponse | null;
   if (!res.ok || !out?.code || !out.sig) throw new HttpError(502, `${m.name} refused: ${out?.error ?? res.status}`, "refused");

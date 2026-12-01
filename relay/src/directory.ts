@@ -48,7 +48,7 @@ export interface Machine {
   tunnelId: string | null;
   generation: number;
   appPort: number;
-  cardPort: number;
+  cardPort: number | null;
   routes: Route[];
   teardown: string | null; // what is left to remove after unlink
 }
@@ -56,7 +56,7 @@ export interface Machine {
 export interface Route {
   kind: string;
   app: string;
-  cards: string;
+  cards?: string;
 }
 
 export interface LinkRequest {
@@ -66,7 +66,7 @@ export interface LinkRequest {
   pollHash: string;
   name: string;
   appPort: number;
-  cardPort: number;
+  cardPort: number | null;
   created: number;
   expires: number;
   approvedBy: string | null;
@@ -436,7 +436,7 @@ export class Directory extends DurableObject {
       req.pollHash,
       req.name,
       req.appPort,
-      req.cardPort,
+      req.cardPort ?? 0,
       req.created,
       req.expires,
     );
@@ -468,7 +468,7 @@ export class Directory extends DurableObject {
       now,
       now,
       l.appPort,
-      l.cardPort,
+      l.cardPort ?? 0,
     );
     this.sql.exec("update link_requests set status = 'approved', approved_by = ?, machine_id = ? where id = ?", userId, machineId, l.id);
     this.audit(userId, userId, "machine.link", `${l.name} (${machineId})`);
@@ -514,8 +514,8 @@ export class Directory extends DurableObject {
     return c.rowsWritten > 0;
   }
 
-  setOrigin(id: string, appPort: number, cardPort: number): number {
-    this.sql.exec("update machines set app_port = ?, card_port = ?, generation = generation + 1 where id = ?", appPort, cardPort, id);
+  setOrigin(id: string, appPort: number, cardPort: number | null): number {
+    this.sql.exec("update machines set app_port = ?, card_port = ?, generation = generation + 1 where id = ?", appPort, cardPort ?? 0, id);
     return this.machine(id)!.generation;
   }
 
@@ -585,7 +585,7 @@ function linkRow(r: Row): LinkRequest {
     pollHash: r.poll_hash as string,
     name: r.name as string,
     appPort: r.app_port as number,
-    cardPort: r.card_port as number,
+    cardPort: (r.card_port as number) > 0 ? (r.card_port as number) : null,
     created: r.created as number,
     expires: r.expires as number,
     approvedBy: (r.approved_by as string) ?? null,
@@ -607,7 +607,7 @@ function machineRow(r: Row): Machine {
     tunnelId: (r.tunnel_id as string) ?? null,
     generation: r.generation as number,
     appPort: r.app_port as number,
-    cardPort: r.card_port as number,
+    cardPort: (r.card_port as number) > 0 ? (r.card_port as number) : null,
     routes: JSON.parse(r.routes as string),
     teardown: (r.teardown as string) ?? null,
   };

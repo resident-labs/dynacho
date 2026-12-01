@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Deploy the Resident Labs Connect relay.
+# Deploy the Resident Labs Connect relay (from resident-labs/dynacho/relay).
 #
 #   ./deploy.sh          production: https://connect.residentlabs.dev
 #   ./deploy.sh test     the test relay: https://connect-test.residentlabs.dev

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import vectors from "../../testdata/connect/protocol.json";
+import vectors from "./protocol.json";
 import { fingerprint, importEd25519Public, parseJws, parseSigningKeys, sha256, signJws, unb64url, verifyEd25519, verifyJws } from "../src/crypto";
 import { mintMessage, type MachineClaims, type MachineInfo, type RelayClaims } from "../src/protocol";
 

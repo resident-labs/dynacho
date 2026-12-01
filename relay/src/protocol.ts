@@ -1,6 +1,6 @@
 import { sha256 } from "./crypto";
 
-// Wire fields shared with next/engine/connect. Fixed vectors live in testdata/connect.
+// Wire fields shared with Connect clients. Fixed vectors live in relay/test/protocol.json.
 export interface MachineInfo {
   id: string;
   name: string;
@@ -8,7 +8,7 @@ export interface MachineInfo {
   epoch: number;
   status: string;
   app: string;
-  cards: string;
+  cards?: string;
   relay: string;
 }
 

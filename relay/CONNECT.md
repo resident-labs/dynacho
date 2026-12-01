@@ -1,9 +1,12 @@
 # Resident Labs Connect
 
-This guide was written for v1. The relay, its deploy steps, key rotation and the
-trust model apply as written, because v2 keeps the wire protocol. The `dyna`
-commands and `internal/` paths below are v1's, preserved at tag `v1-final`. The
-v2 machine side is `next/engine/connect`.
+The Connect relay lives in `resident-labs/dynacho` (`relay/`). Its deploy
+steps, key rotation, wire protocol and trust model are shared between
+`dynacho-host` and legacy Dyna v2 (`resident-labs/dyna`, `next/engine/connect`).
+The `cardPort` / `mc-<id>` cards origin is optional: legacy Dyna clients pass
+it, while `dynacho-host` omits it and provisions only `m-<id>`. The `dyna`
+commands and `internal/` paths below are v1's, preserved at tag `v1-final` in
+`resident-labs/dyna`.
 
 Resident Labs Connect lets you open a computer's Dyna web app from anywhere
 and sign in with a passkey. It adds four things to `dyna engine run`
@@ -411,17 +414,12 @@ unchanged. Connect may replace it later.
 ## Tests
 
 ```sh
-go test ./internal/connect/ ./internal/webpush/ ./internal/websvc/
-cd desktop && CGO_ENABLED=0 go test . && CGO_ENABLED=0 go vet .
-cd relay && npm test
+cd relay && npm ci && npm run typecheck && npm test
 ```
 
-`internal/connect` runs the full flow against a fake relay: mint, exchange,
-renew, rotation and stale values, grace, refusal, the 30-day end, revoke and
-epoch, handoff, hello and the page meta. The relay tests run in workerd:
-bootstrap, invites, step-up, Origin rules, recovery, linking and
-provisioning, replay, account separation, `/open` with the machine's
-signature, grants and teardown.
+The relay tests run in workerd: bootstrap, invites, step-up, Origin rules,
+recovery, linking and provisioning (with and without a cards port), replay,
+account separation, `/open` with the machine's signature, grants and teardown.
 
 ## Not in this build
 

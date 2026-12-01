@@ -52,19 +52,23 @@ export async function createTunnel(env: CfEnv, machineId: string): Promise<strin
   return t.id;
 }
 
-// configureTunnel points the app host at the app port and the card host
-// at the card port, both on loopback, and answers 404 for anything else.
-// The relay never accepts a host or URL from the machine here: only two
-// port numbers.
-export async function configureTunnel(env: CfEnv, tunnelId: string, appHost: string, cardHost: string, appPort: number, cardPort: number) {
+// configureTunnel points the app host at the app port and, when set, the
+// card host at the card port, both on loopback, and answers 404 for
+// anything else. The relay never accepts a host or URL from the machine
+// here: only port numbers.
+export async function configureTunnel(
+  env: CfEnv,
+  tunnelId: string,
+  appHost: string,
+  cardHost: string | null,
+  appPort: number,
+  cardPort: number | null,
+) {
+  const ingress: { hostname?: string; service: string }[] = [{ hostname: appHost, service: `http://127.0.0.1:${appPort}` }];
+  if (cardHost && cardPort) ingress.push({ hostname: cardHost, service: `http://127.0.0.1:${cardPort}` });
+  ingress.push({ service: "http_status:404" });
   await cf(env, "PUT", `/accounts/${env.CF_ACCOUNT_ID}/cfd_tunnel/${tunnelId}/configurations`, {
-    config: {
-      ingress: [
-        { hostname: appHost, service: `http://127.0.0.1:${appPort}` },
-        { hostname: cardHost, service: `http://127.0.0.1:${cardPort}` },
-        { service: "http_status:404" },
-      ],
-    },
+    config: { ingress },
   });
 }
 
