@@ -5,7 +5,8 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{KernelError, Payload};
 use serde::Serialize;
 
-use crate::quota::{ContinuingAccountStatus, QuotaError, now_unix_ms};
+use crate::quota::{QuotaError, now_unix_ms};
+use crate::quota_continuing::ContinuingAccountStatus;
 use crate::store::{AccountRecord, Vendor};
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError};
 use crate::{DynaModelPoolPlugin, quota_to_kernel_err, vendor_to_kernel_err};

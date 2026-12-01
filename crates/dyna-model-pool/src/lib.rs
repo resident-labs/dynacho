@@ -8,6 +8,7 @@ mod home_card;
 pub mod http_client;
 pub mod oauth;
 pub mod quota;
+mod quota_continuing;
 #[cfg(test)]
 mod quota_refusal_tests;
 mod quota_status;
