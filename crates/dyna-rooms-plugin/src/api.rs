@@ -15,7 +15,7 @@ use crate::ops::{
     self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
 use crate::pre_model;
-use crate::profile::{self, SetProfileReq};
+use crate::profile;
 use crate::store;
 use crate::tools::{self, ToolTarget};
 use crate::ui;
@@ -88,8 +88,9 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "read_feed"
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.method, input).await,
-        "start_session" | "close_session" | "steer_session" | "set_session_paused"
-        | "session_set_profile" => dispatch_session_lifecycle(state, host, meta.method, input).await,
+        "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
+            dispatch_session_lifecycle(state, host, meta.method, input).await
+        }
         "invoke_tool" => dispatch_tool(state, host, input).await,
         "link_tool" | "link_pre_model" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
@@ -215,10 +216,6 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
         "steer_session" => encode(&ops::steer_session(state, host, decode(input)?).await?),
         "set_session_paused" => {
             encode(&ops::set_session_paused(state, host, decode(input)?).await?)
-        }
-        "session_set_profile" => {
-            let req: SetProfileReq = decode(input)?;
-            encode(&profile::set_profile(state, host, Principal::Owner, req, false).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }

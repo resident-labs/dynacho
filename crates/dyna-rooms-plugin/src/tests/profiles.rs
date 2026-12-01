@@ -127,26 +127,19 @@ async fn a_session_started_without_a_profile_takes_its_callers_or_the_rooms_defa
     assert!(res.ok, "{}", res.output);
     let started: StartSessionRes = serde_json::from_str(&res.output).unwrap();
     assert_eq!(started.session.profile, "opus");
-}
-
-#[tokio::test]
-async fn the_owner_sets_a_sessions_profile_to_an_existing_one() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let root_id = &created.root_session.id;
-    let req = json!({"room_id": room_id, "session_id": root_id, "profile": "sonnet"});
-    owner_call(&state, &host, "session_set_profile", req)
-        .await
-        .unwrap();
-    assert_eq!(session_profile(&state, &host, root_id).await, "sonnet");
-    let missing = json!({"room_id": room_id, "session_id": root_id, "profile": "missing"});
-    let err = owner_call(&state, &host, "session_set_profile", missing)
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "profile_not_found");
-    assert_eq!(session_profile(&state, &host, root_id).await, "sonnet");
+    let typo = tool_call(
+        &state,
+        &host,
+        &created.root_session.id,
+        "session",
+        json!({"action": "start", "name": "other", "profile": "missing"}),
+    )
+    .await;
+    assert!(
+        typo.summary.contains("profile_not_found"),
+        "{}",
+        typo.summary
+    );
 }
 
 #[tokio::test]
@@ -176,25 +169,7 @@ async fn get_session_returns_the_record_with_room_and_profile_at_the_top() {
 }
 
 #[tokio::test]
-async fn a_session_changes_its_own_profile_without_asking() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let root_id = &created.root_session.id;
-    let res = tool_call(
-        &state,
-        &host,
-        root_id,
-        "session",
-        json!({"action": "set_profile", "session": root_id, "profile": "haiku"}),
-    )
-    .await;
-    assert!(res.ok, "{}", res.output);
-    assert_eq!(session_profile(&state, &host, root_id).await, "haiku");
-}
-
-#[tokio::test]
-async fn changing_another_sessions_profile_is_a_session_set_profile_request() {
+async fn every_profile_change_by_a_session_is_a_session_set_profile_request() {
     let state = RoomsState::new(RoomsConfig::default());
     let submitted: std::sync::Arc<Mutex<Vec<Value>>> = std::sync::Arc::default();
     let seen = submitted.clone();
@@ -233,6 +208,19 @@ async fn changing_another_sessions_profile_is_a_session_set_profile_request() {
     )
     .await;
     assert!(denied.summary.contains("forbidden"));
+    drop(ops);
+    let own = tool_call(
+        &state,
+        &host,
+        &lead.session.id,
+        "session",
+        json!({"action": "set_profile", "session": &lead.session.id, "profile": "haiku"}),
+    )
+    .await;
+    assert!(own.summary.contains("approval_pending"));
+    let ops = submitted.lock().unwrap();
+    assert_eq!(ops.len(), 2);
+    assert_eq!(ops[1]["actor"]["session"], json!(lead.session.id));
 }
 
 #[tokio::test]
@@ -300,6 +288,16 @@ async fn an_approved_profile_change_is_applied() {
         session_profile(&state, &host, &lead.session.id).await,
         "haiku"
     );
+    let mut missing = approved(crate::manifest::ID);
+    missing["args"]["profile"] = json!("missing");
+    let err = owner_call(&state, &host, "execute_approved", missing)
+        .await
+        .unwrap_err();
+    assert_eq!(err.code, "profile_not_found");
+    assert_eq!(
+        session_profile(&state, &host, &lead.session.id).await,
+        "haiku"
+    );
 }
 
 fn model_config(provider: &str, model: &str, base_url: Option<&str>) -> ModelConfig {
@@ -343,7 +341,7 @@ fn the_migration_rule_prefers_accounts_then_a_stock_preset() {
 }
 
 #[tokio::test]
-async fn the_migration_makes_one_profile_and_gives_it_to_every_room_and_session() {
+async fn the_migration_runs_once_and_leaves_sessions_on_the_room_default() {
     let config = RoomsConfig {
         model_config: Some(model_config(
             "anthropic",
@@ -369,9 +367,8 @@ async fn the_migration_makes_one_profile_and_gives_it_to_every_room_and_session(
     let defaults = host.profiles_calls_to("set_room_default");
     assert_eq!(defaults[0]["room_id"], json!(room_id));
     for id in [&created.root_session.id, &lead.session.id] {
-        assert_eq!(
-            session_profile(&state, &host, id).await,
-            migrate::MIGRATED_PROFILE
-        );
+        assert_eq!(session_profile(&state, &host, id).await, "");
     }
+    migrate::run(&state, &host).await;
+    assert_eq!(host.profiles_calls_to("create").len(), 1);
 }

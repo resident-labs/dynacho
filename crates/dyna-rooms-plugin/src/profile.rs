@@ -94,20 +94,28 @@ pub(crate) async fn with_start_profile<H: Host + ?Sized>(
     host: &H,
     caller: &Principal,
     mut req: StartSessionReq,
-) -> StartSessionReq {
-    if !req.profile.trim().is_empty() {
-        return req;
+) -> Result<StartSessionReq, HostError> {
+    if req.profile.trim().is_empty() {
+        let inherited = match caller {
+            Principal::Session { session } => store::get_tree(host, &req.room_id)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|tree| tree.sessions.get(session).map(|s| s.profile.clone())),
+            _ => room_default(host, &req.room_id).await.ok().flatten(),
+        };
+        req.profile = inherited.unwrap_or_default();
     }
-    let inherited = match caller {
-        Principal::Session { session } => store::get_tree(host, &req.room_id)
-            .await
-            .ok()
-            .flatten()
-            .and_then(|tree| tree.sessions.get(session).map(|s| s.profile.clone())),
-        _ => room_default(host, &req.room_id).await.ok().flatten(),
-    };
-    req.profile = inherited.unwrap_or_default();
-    req
+    if !req.profile.trim().is_empty() {
+        call_json::<_, _, Value>(
+            host,
+            PROFILES_SERVICE,
+            "get",
+            &json!({ "name": req.profile }),
+        )
+        .await?;
+    }
+    Ok(req)
 }
 
 pub(crate) async fn set_profile<H: Host + ?Sized>(
@@ -155,10 +163,10 @@ fn open_target(tree: &RoomTree, id_or_name: &str) -> Result<String, HostError> {
 }
 
 fn needs_approval(tree: &RoomTree, caller: &Principal, target: &str) -> Result<bool, HostError> {
-    if matches!(caller, Principal::Owner) || caller.session_id() == Some(target) {
+    if matches!(caller, Principal::Owner) {
         return Ok(false);
     }
-    if !tree.tree().can_manage(caller, target) {
+    if caller.session_id() != Some(target) && !tree.tree().can_manage(caller, target) {
         return Err(HostError::new(
             "forbidden",
             "caller cannot manage target session",

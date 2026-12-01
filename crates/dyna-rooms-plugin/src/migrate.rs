@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_json};
 use crate::profile::PROFILES_SERVICE;
-use crate::store::{self, NS_TREE, get_room_ids, put_kv, room_key};
+use crate::store::{self, NS_META, NS_TREE, get_kv, get_room_ids, put_kv, room_key};
 
 pub(crate) const MIGRATED_PROFILE: &str = "default";
 
@@ -19,10 +19,17 @@ pub(crate) enum Plan {
     Skip(String),
 }
 
+const MIGRATED_KEY: &str = "meta:profiles_migrated";
+
 #[derive(Debug, Deserialize)]
 struct ListRes {
     #[serde(default)]
-    profiles: Vec<Value>,
+    profiles: Vec<NamedProfile>,
+}
+
+#[derive(Debug, Deserialize)]
+struct NamedProfile {
+    name: String,
 }
 
 pub(crate) fn plan(config: &ModelConfig, stock_presets: &[String]) -> Plan {
@@ -51,15 +58,7 @@ pub(crate) async fn run<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let Some(config) = state.config.model_config.as_ref() else {
         return;
     };
-    let Ok(existing) = call_json::<_, _, ListRes>(host, PROFILES_SERVICE, "list", &json!({})).await
-    else {
-        host.log(
-            "warn",
-            "profile migration skipped: dyna.profiles is not reachable",
-        );
-        return;
-    };
-    if !existing.profiles.is_empty() {
+    if let Ok(Some(true)) = get_kv::<_, bool>(host, NS_META, MIGRATED_KEY).await {
         return;
     }
     let presets = stock_presets(host).await;
@@ -101,13 +100,20 @@ async fn apply<H: Host + ?Sized>(
         "thinking": config.reasoning_effort,
         "description": "Made from the host's former rooms model_config.",
     });
-    call_json::<_, _, Value>(
+    let created = call_json::<_, _, Value>(
         host,
         PROFILES_SERVICE,
         "create",
         &json!({ "profile": profile }),
     )
-    .await?;
+    .await;
+    if let Err(err) = created
+        && err.code != "profile_exists"
+    {
+        return Err(err);
+    }
+    let listed: ListRes = call_json(host, PROFILES_SERVICE, "list", &json!({})).await?;
+    let known: Vec<String> = listed.profiles.into_iter().map(|p| p.name).collect();
     for room_id in get_room_ids(host).await? {
         call_json::<_, _, Value>(
             host,
@@ -116,23 +122,24 @@ async fn apply<H: Host + ?Sized>(
             &json!({ "room_id": room_id, "profile": MIGRATED_PROFILE }),
         )
         .await?;
-        assign_room(state, host, &room_id).await?;
+        unpin_sessions(state, host, &room_id, &known).await?;
     }
-    Ok(())
+    put_kv(host, NS_META, MIGRATED_KEY, &true).await
 }
 
-async fn assign_room<H: Host + ?Sized>(
+async fn unpin_sessions<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     room_id: &str,
+    known: &[String],
 ) -> Result<(), HostError> {
     let _room = state.gate(&room_key(room_id)).hold_owned().await;
     let Some(mut tree) = store::get_tree(host, room_id).await? else {
         return Ok(());
     };
     for rec in tree.sessions.values_mut() {
-        if rec.state != SessionState::Closed {
-            MIGRATED_PROFILE.clone_into(&mut rec.profile);
+        if rec.state != SessionState::Closed && !known.contains(&rec.profile) {
+            rec.profile.clear();
         }
     }
     put_kv(host, NS_TREE, &room_key(room_id), &tree).await
