@@ -42,7 +42,9 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     }
     let rows: Vec<Row> = VENDORS.iter().map(|v| connect_row(view, *v)).collect();
     children.push(provider_group("AVAILABLE", rows));
-    if let Some(error) = &view.signin.error {
+    if view.signin.pending.is_none()
+        && let Some(error) = &view.signin.error
+    {
         children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
     nodes::boxed(
@@ -97,7 +99,7 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
         expanded: pending.is_some(),
         action,
         hint: "Reconnect",
-        panel: pending.map(connect_panel),
+        panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
     }
 }
 
@@ -121,11 +123,11 @@ fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
             (ACTION_START, json!({ "vendor": vendor.as_str() }))
         }),
         hint: "Connect",
-        panel: pending.map(connect_panel),
+        panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
     }
 }
 
-fn connect_panel(pending: &PendingSignIn) -> UiNode {
+fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
     let field = callback_field(&pending.attempt_id);
     let input = nodes::boxed(
         NodeStyle {
@@ -150,9 +152,7 @@ fn connect_panel(pending: &PendingSignIn) -> UiNode {
         .payload(json!({}))
         .fields(&[&field])
         .build();
-    nodes::boxed(
-        expanded_panel_style(),
-        vec![
+    let mut children = vec![
             nodes::text(
                 format!(
                     "Open this link, sign in to {}, then paste the address you land on, or the code, below.",
@@ -172,8 +172,11 @@ fn connect_panel(pending: &PendingSignIn) -> UiNode {
                 None,
                 nodes::row(8, vec![input, finish]),
             ),
-        ],
-    )
+    ];
+    if let Some(error) = error {
+        children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
+    }
+    nodes::boxed(expanded_panel_style(), children)
 }
 
 fn provider_group(heading: &str, items: Vec<Row>) -> UiNode {

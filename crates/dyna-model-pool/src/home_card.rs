@@ -139,10 +139,14 @@ fn add_account_link() -> UiNode {
 
 pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
     let children = if accounts.is_empty() {
-        vec![
-            text("No model accounts yet".to_owned(), UiTone::Muted, false),
-            add_account_link(),
-        ]
+        vec![UiNode::Row {
+            gap: 8,
+            children: vec![
+                text("No model accounts yet".to_owned(), UiTone::Muted, false),
+                UiNode::Spacer,
+                add_account_link(),
+            ],
+        }]
     } else {
         let mut nodes: Vec<UiNode> = accounts.iter().map(|a| account_node(a, now)).collect();
         nodes.push(refresh_button());

@@ -233,7 +233,7 @@ impl OAuthManager {
                 pkce_verifier: snapshot.pkce_verifier.clone(),
             })
             .await
-            .map_err(|e| self.fail_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string())))?;
+            .map_err(|e| self.reopen_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string())))?;
         self.finalize_exchange(&req.attempt_id, snapshot, exchanged, now)
     }
 
@@ -412,6 +412,16 @@ impl OAuthManager {
             now,
         )?;
         Ok(self.store.activate_account(&new_id, now)?.id)
+    }
+
+    fn reopen_attempt(&self, attempt_id: &str, reason: String, err: OAuthError) -> OAuthError {
+        if let Ok(mut attempts) = self.attempts.lock()
+            && let Some(attempt) = attempts.get_mut(attempt_id)
+        {
+            attempt.status = SignInStatus::Pending;
+            attempt.reason = Some(reason);
+        }
+        err
     }
 
     fn fail_attempt(&self, attempt_id: &str, reason: String, err: OAuthError) -> OAuthError {

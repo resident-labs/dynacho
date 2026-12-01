@@ -167,7 +167,7 @@ impl DynaModelPoolPlugin {
             }
             Err(error) => {
                 let message = format!("Sign-in failed: {error}");
-                let retry = matches!(&error, KernelError::Plugin { code, .. } if code == "invalid");
+                let retry = matches!(&error, KernelError::Plugin { code, .. } if code == "invalid" || code == "oauth_error");
                 self.set_signin(retry.then_some(pending), Some(message.clone()));
                 Err(message)
             }

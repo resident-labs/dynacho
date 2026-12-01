@@ -64,3 +64,12 @@ fn an_expired_or_paused_account_can_be_reconnected_and_a_healthy_one_cannot() {
     assert!(page.contains("\"reconnect_account_id\":\"id-Claude 3\""));
     assert!(!page.contains("\"reconnect_account_id\":\"id-Claude 1\""));
 }
+
+#[test]
+fn the_home_card_puts_the_add_account_link_on_the_text_row() {
+    let card = serde_json::to_string(&home_card::surface(&[], 1_000)).unwrap();
+    let text = card.find("No model accounts yet").unwrap();
+    let spacer = card.find("Spacer").unwrap();
+    let link = card.find("Add an account").unwrap();
+    assert!(text < spacer && spacer < link);
+}
