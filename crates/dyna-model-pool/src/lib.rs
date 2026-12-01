@@ -8,6 +8,7 @@ pub mod quota;
 mod quota_status;
 pub mod refresh;
 pub mod store;
+pub mod stream_draft;
 pub mod vendor;
 
 #[cfg(test)]
@@ -18,6 +19,8 @@ mod api_keys_tests;
 mod oauth_tests;
 #[cfg(test)]
 mod quota_status_tests;
+#[cfg(test)]
+pub(crate) mod stream_draft_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -43,6 +46,7 @@ use crate::refresh::{
 use crate::store::{
     AccountRecord, AccountState, AccountSummary, PoolStore, QuarantineRequest, StoreError, Vendor,
 };
+use crate::stream_draft::StreamContext;
 use crate::vendor::{ErrorClassification, VendorAdapter, VendorError, VendorRegistry};
 
 pub const PLUGIN_ID: &str = "dyna.model-pool";
@@ -109,6 +113,7 @@ pub struct DynaModelPoolPlugin {
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
     usage: UsageFetcher,
+    stream_ctx: StreamContext,
     signin: Mutex<signin::SignInView>,
     api_keys: Mutex<api_keys::ApiKeysView>,
 }
@@ -143,17 +148,23 @@ impl DynaModelPoolPlugin {
         vendors: VendorRegistry,
     ) -> Self {
         let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
-        let usage = UsageFetcher::new(Arc::clone(&quota), Arc::clone(&refresh));
+        let stream_ctx = StreamContext::new();
+        let usage = UsageFetcher::new(Arc::clone(&quota), Arc::clone(&refresh), stream_ctx.clone());
         Self {
             store,
             refresh,
             quota,
             oauth,
             usage,
+            stream_ctx,
             vendors: RwLock::new(vendors),
             signin: Mutex::new(signin::SignInView::default()),
             api_keys: Mutex::new(api_keys::ApiKeysView::default()),
         }
+    }
+
+    pub fn stream_context(&self) -> &StreamContext {
+        &self.stream_ctx
     }
 
     pub fn store(&self) -> &Arc<PoolStore> {
@@ -551,14 +562,14 @@ impl PluginInstance for DynaModelPoolPlugin {
             ctx.provide_service(SERVICE_NAME)?;
             home_card::register(&ctx).await;
             accounts::register(&ctx).await;
-            *self.usage.ctx.lock().unwrap_or_else(|e| e.into_inner()) = Some(ctx);
+            self.stream_ctx.set(ctx);
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let ctx = self.usage.ctx.lock().unwrap_or_else(|e| e.into_inner()).take();
+            let ctx = self.stream_ctx.take();
             if let Some(ctx) = ctx {
                 home_card::unregister(&ctx).await;
             }

@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::topics;
-use nacho_kernel::{Context, KernelError, Payload};
+use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -11,6 +11,7 @@ use crate::quota::{
 };
 use crate::refresh::{RefreshManager, RefreshMode};
 use crate::store::{AccountRecord, AccountState, AccountSummary, Vendor};
+use crate::stream_draft::StreamContext;
 use crate::vendor::VendorAdapter;
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, store_to_kernel_err, vendor_error_code};
 
@@ -95,17 +96,21 @@ pub(crate) fn account_quota(
 pub(crate) struct UsageFetcher {
     pub quota: Arc<QuotaRouter>,
     pub refresh: Arc<RefreshManager>,
-    pub ctx: Arc<Mutex<Option<Context>>>,
+    pub ctx: StreamContext,
     errors: Arc<Mutex<HashMap<String, String>>>,
     attempts: Arc<Mutex<HashMap<String, i64>>>,
 }
 
 impl UsageFetcher {
-    pub(crate) fn new(quota: Arc<QuotaRouter>, refresh: Arc<RefreshManager>) -> Self {
+    pub(crate) fn new(
+        quota: Arc<QuotaRouter>,
+        refresh: Arc<RefreshManager>,
+        ctx: StreamContext,
+    ) -> Self {
         Self {
             quota,
             refresh,
-            ctx: Arc::new(Mutex::new(None)),
+            ctx,
             errors: Arc::new(Mutex::new(HashMap::new())),
             attempts: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -157,9 +162,8 @@ impl UsageFetcher {
     }
 
     pub(crate) async fn notify_ui(&self) {
-        let ctx = self.ctx.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let data = json!({ "kind": "model_pool.usage", "plugin_id": PLUGIN_ID });
-        if let Some(ctx) = ctx
+        if let Some(ctx) = self.ctx.get()
             && let Ok(payload) = Payload::json(&data)
         {
             let _ = ctx.emit(topics::UI_UPDATED, payload).await;

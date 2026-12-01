@@ -1,7 +1,8 @@
 use std::fmt;
+use std::pin::Pin;
 use std::time::Duration;
 
-use futures_util::StreamExt;
+use futures_util::{Stream, StreamExt, TryStreamExt, stream};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 use wreq::header::{HeaderMap, HeaderName, HeaderValue, OrigHeaderMap};
@@ -11,8 +12,10 @@ use wreq::{Client, Method};
 
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
-    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexTransport,
+    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexHttpStreamResponse, CodexTransport,
 };
+
+pub type BodyStream<E> = Pin<Box<dyn Stream<Item = Result<Vec<u8>, E>> + Send>>;
 
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
@@ -135,31 +138,37 @@ pub struct HttpResponse {
 
 impl fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let redacted: Vec<(&str, &str)> = self
-            .headers
-            .iter()
-            .map(|(k, v)| {
-                if is_secret_header(k) {
-                    (k.as_str(), "[REDACTED]")
-                } else {
-                    (k.as_str(), v.as_str())
-                }
-            })
-            .collect();
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &redacted)
+            .field("headers", &redacted_headers(&self.headers))
             .field("body_len", &self.body.len())
             .finish()
     }
 }
 
+fn redacted_headers(headers: &[(String, String)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(k, v)| {
+            if is_secret_header(k) {
+                (k.as_str(), "[REDACTED]")
+            } else {
+                (k.as_str(), v.as_str())
+            }
+        })
+        .collect()
+}
+
+fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
 impl HttpResponse {
     pub fn header_ci(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(name))
-            .map(|(_, v)| v.as_str())
+        find_header(&self.headers, name)
     }
 
     pub fn retry_after_secs(&self) -> Option<u64> {
@@ -197,6 +206,63 @@ pub trait HttpTransport: Send + Sync {
         &'a self,
         req: HttpRequest,
     ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>>;
+
+    fn send_stream<'a>(
+        &'a self,
+        req: HttpRequest,
+    ) -> BoxFuture<'a, Result<HttpStreamResponse, HttpClientError>> {
+        Box::pin(async move {
+            let HttpResponse {
+                status,
+                headers,
+                body,
+            } = self.send(req).await?;
+            let body: BodyStream<HttpClientError> = Box::pin(stream::once(async move { Ok(body) }));
+            Ok(HttpStreamResponse {
+                status,
+                headers,
+                body,
+            })
+        })
+    }
+}
+
+pub struct HttpStreamResponse {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: BodyStream<HttpClientError>,
+}
+
+impl fmt::Debug for HttpStreamResponse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HttpStreamResponse")
+            .field("status", &self.status)
+            .field("headers", &redacted_headers(&self.headers))
+            .finish()
+    }
+}
+
+impl HttpStreamResponse {
+    pub fn header_ci(&self, name: &str) -> Option<&str> {
+        find_header(&self.headers, name)
+    }
+
+    pub async fn collect(self) -> Result<HttpResponse, HttpClientError> {
+        let Self {
+            status,
+            headers,
+            mut body,
+        } = self;
+        let mut out = Vec::new();
+        while let Some(chunk) = body.next().await.transpose()? {
+            out.extend_from_slice(&chunk);
+        }
+        Ok(HttpResponse {
+            status,
+            headers,
+            body: out,
+        })
+    }
 }
 
 pub struct PoolHttpClient {
@@ -219,6 +285,10 @@ impl PoolHttpClient {
     }
 
     async fn execute(&self, req: HttpRequest) -> Result<HttpResponse, HttpClientError> {
+        self.open_stream(req).await?.collect().await
+    }
+
+    async fn open_stream(&self, req: HttpRequest) -> Result<HttpStreamResponse, HttpClientError> {
         let client = match req.redirect {
             RedirectMode::Default => &self.standard,
             RedirectMode::None => &self.no_redirect,
@@ -241,8 +311,8 @@ impl PoolHttpClient {
             .map_err(|e| HttpClientError::Transport(e.to_string()))?;
         let status = resp.status().as_u16();
         let headers = extract_response_headers(resp.headers());
-        let body = read_bounded_body(resp, req.max_body_bytes).await?;
-        Ok(HttpResponse {
+        let body = bounded_stream(resp, req.max_body_bytes);
+        Ok(HttpStreamResponse {
             status,
             headers,
             body,
@@ -257,6 +327,13 @@ impl HttpTransport for PoolHttpClient {
     ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>> {
         Box::pin(self.execute(req))
     }
+
+    fn send_stream<'a>(
+        &'a self,
+        req: HttpRequest,
+    ) -> BoxFuture<'a, Result<HttpStreamResponse, HttpClientError>> {
+        Box::pin(self.open_stream(req))
+    }
 }
 
 impl CodexTransport for PoolHttpClient {
@@ -264,36 +341,53 @@ impl CodexTransport for PoolHttpClient {
         &'a self,
         req: CodexHttpRequest,
     ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        Box::pin(async move { self.execute_stream(req).await?.collect().await })
+    }
+
+    fn execute_stream<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpStreamResponse, VendorError>> {
         Box::pin(async move {
-            let mut headers = OrderedHeaders::new();
-            for (name, value) in req.headers {
-                headers.push(name, value);
-            }
-            let http_req = HttpRequest {
-                method: match req.method {
-                    CodexHttpMethod::Get => HttpMethod::Get,
-                    CodexHttpMethod::Post => HttpMethod::Post,
-                },
-                url: req.url,
-                headers,
-                body: req.body,
-                redirect: if req.allow_redirects {
-                    RedirectMode::Default
-                } else {
-                    RedirectMode::None
-                },
-                max_body_bytes: DEFAULT_MAX_BODY_BYTES,
-            };
             let resp = self
-                .execute(http_req)
+                .open_stream(to_http_request(req))
                 .await
                 .map_err(|e| VendorError::Network(e.to_string()))?;
-            Ok(CodexHttpResponse {
-                status: resp.status,
-                headers: resp.headers,
-                body: resp.body,
+            let HttpStreamResponse {
+                status,
+                headers,
+                body,
+            } = resp;
+            let body =
+                Box::pin(body.map_err(|e| VendorError::Network(e.to_string())));
+            Ok(CodexHttpStreamResponse {
+                status,
+                headers,
+                body,
             })
         })
+    }
+}
+
+fn to_http_request(req: CodexHttpRequest) -> HttpRequest {
+    let mut headers = OrderedHeaders::new();
+    for (name, value) in req.headers {
+        headers.push(name, value);
+    }
+    HttpRequest {
+        method: match req.method {
+            CodexHttpMethod::Get => HttpMethod::Get,
+            CodexHttpMethod::Post => HttpMethod::Post,
+        },
+        url: req.url,
+        headers,
+        body: req.body,
+        redirect: if req.allow_redirects {
+            RedirectMode::Default
+        } else {
+            RedirectMode::None
+        },
+        max_body_bytes: DEFAULT_MAX_BODY_BYTES,
     }
 }
 
@@ -346,22 +440,16 @@ fn extract_response_headers(map: &HeaderMap) -> Vec<(String, String)> {
         .collect()
 }
 
-async fn read_bounded_body(
-    resp: wreq::Response,
-    max_bytes: usize,
-) -> Result<Vec<u8>, HttpClientError> {
-    let mut out = Vec::new();
-    let mut stream = resp.bytes_stream();
-    while let Some(chunk) = stream
-        .next()
-        .await
-        .transpose()
-        .map_err(|e| HttpClientError::Transport(e.to_string()))?
-    {
-        if out.len().saturating_add(chunk.len()) > max_bytes {
+fn bounded_stream(resp: wreq::Response, max_bytes: usize) -> BodyStream<HttpClientError> {
+    let mut total = 0_usize;
+    Box::pin(resp.bytes_stream().map(move |chunk| {
+        let chunk = chunk
+            .map_err(|e| HttpClientError::Transport(e.to_string()))?
+            .to_vec();
+        total = total.saturating_add(chunk.len());
+        if total > max_bytes {
             return Err(HttpClientError::BodyTooLarge(max_bytes));
         }
-        out.extend_from_slice(&chunk);
-    }
-    Ok(out)
+        Ok(chunk)
+    }))
 }

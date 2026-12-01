@@ -16,8 +16,9 @@ use crate::vendor::codex::{
     CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexMetadataUpdate, CodexTransport,
     ZstdEncoder, base64url_encode, build_codex_request_body, classify_codex_http_error,
     classify_codex_vendor_error, compute_pkce_s256_challenge, merge_codex_metadata,
-    parse_codex_sse_response, parse_codex_usage_json, parse_jwt_claims,
+    parse_codex_usage_json, parse_jwt_claims,
 };
+use crate::vendor::codex_stream::parse_codex_sse_response;
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, StartOAuthReq, VendorAdapter, VendorError,
 };

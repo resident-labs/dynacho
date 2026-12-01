@@ -1,0 +1,348 @@
+use std::sync::{Arc, Mutex};
+
+use futures_util::stream;
+use nacho_contracts::topics;
+use nacho_kernel::{BoxFuture, Payload};
+use serde_json::{Value, json};
+
+use crate::SERVICE_NAME;
+use crate::http_client::BodyStream;
+use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
+use crate::stream_draft::{STREAM_NS, StreamDraft};
+use crate::stream_draft_tests::{
+    KernelLog, capture_context, complete_req, mount_kernel, pool_with, stream_updates,
+};
+use crate::vendor::VendorError;
+use crate::vendor::codex::{
+    CodexAdapter, CodexHttpRequest, CodexHttpResponse, CodexHttpStreamResponse, CodexTransport,
+    classify_codex_vendor_error,
+};
+use crate::vendor::codex_stream::{CodexSseStream, parse_codex_sse_response, read_response};
+use crate::vendor::{ErrorClassification, VendorAdapter};
+
+struct QueueTransport {
+    requests: Mutex<Vec<CodexHttpRequest>>,
+    responses: Mutex<Vec<CodexHttpResponse>>,
+}
+
+impl QueueTransport {
+    fn with_response(response: CodexHttpResponse) -> Arc<Self> {
+        Self::with_responses(vec![response])
+    }
+
+    fn with_responses(responses: Vec<CodexHttpResponse>) -> Arc<Self> {
+        Arc::new(Self {
+            requests: Mutex::new(Vec::new()),
+            responses: Mutex::new(responses),
+        })
+    }
+
+    fn requests(&self) -> Vec<CodexHttpRequest> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+impl CodexTransport for QueueTransport {
+    fn execute<'a>(
+        &'a self,
+        req: CodexHttpRequest,
+    ) -> BoxFuture<'a, Result<CodexHttpResponse, VendorError>> {
+        self.requests.lock().unwrap().push(req);
+        let next = self
+            .responses
+            .lock()
+            .unwrap()
+            .pop()
+            .ok_or_else(|| VendorError::Other("unexpected extra request".to_owned()));
+        Box::pin(async move { next })
+    }
+}
+
+fn sse_response(status: u16, body: &str) -> CodexHttpResponse {
+    CodexHttpResponse {
+        status,
+        headers: vec![("content-type".to_owned(), "text/event-stream".to_owned())],
+        body: body.as_bytes().to_vec(),
+    }
+}
+
+fn account() -> AccountRecord {
+    AccountRecord {
+        id: "acc-codex-stream".to_owned(),
+        vendor: Vendor::Codex,
+        label: "codex@example.com".to_owned(),
+        identity: "codex@example.com".to_owned(),
+        state: AccountState::Active,
+        registration_epoch: 1,
+        grant: TokenGrant {
+            access_token: SecretString::new("secret-access-token-xyz"),
+            refresh_token: SecretString::new("secret-refresh-token-abc"),
+            expires_at: 2_000_000_000,
+        },
+        vendor_meta_json: "{}".to_owned(),
+        quarantine_reason: None,
+        updated_at: 1_700_000_000,
+    }
+}
+
+const TEXT_STREAM: &str = concat!(
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\"}}\n\n",
+    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\"}}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"Héllo \"}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"🌍!\"}\n\n",
+    "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Héllo 🌍!\"}]}}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"status\":\"completed\",\"output\":[{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Héllo 🌍!\"}]}],\"usage\":{\"input_tokens\":12,\"output_tokens\":5}}}\n\n",
+);
+
+const REASONING_THEN_TEXT: &str = concat!(
+    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\"}}\n\n",
+    "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"delta\":\"Thinking hard\"}\n\n",
+    "data: {\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"delta\":\"still thinking\"}\n\n",
+    "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":1,\"delta\":\"Answer\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"Thinking hard\"}]},{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Answer\"}]}],\"usage\":{\"input_tokens\":30,\"output_tokens\":9}}}\n\n",
+);
+
+const TOOL_CALL_STREAM: &str = concat!(
+    "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\"}}\n\n",
+    "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"path\\\":\"}\n\n",
+    "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\" \\\"a.rs\\\"}\"}\n\n",
+    "data: {\"type\":\"response.function_call_arguments.done\",\"item_id\":\"fc_1\",\"output_index\":0,\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}\n\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"output\":[{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"call_1\",\"name\":\"read_file\",\"arguments\":\"{\\\"path\\\":\\\"a.rs\\\"}\"}],\"usage\":{\"input_tokens\":20,\"output_tokens\":8}}}\n\n",
+);
+
+fn feed(
+    raw: &str,
+    cuts: &[usize],
+) -> (
+    Vec<String>,
+    Result<nacho_contracts::llm::CompleteRes, VendorError>,
+) {
+    let account = account();
+    let bytes = raw.as_bytes();
+    let mut stream = CodexSseStream::new(&account, 1_700_000_000);
+    let mut deltas = Vec::new();
+    let mut start = 0;
+    let mut cuts = cuts.to_vec();
+    cuts.push(bytes.len());
+    for cut in cuts {
+        match stream.push_chunk(&bytes[start..cut]) {
+            Ok(delta) if !delta.is_empty() => deltas.push(delta),
+            Ok(_) => {}
+            Err(err) => return (deltas, Err(err)),
+        }
+        start = cut;
+    }
+    (deltas, stream.finish())
+}
+
+#[test]
+fn text_deltas_split_mid_line_and_mid_char_reach_the_draft_once() {
+    let emoji = TEXT_STREAM.find("🌍").unwrap();
+    let (deltas, res) = feed(TEXT_STREAM, &[23, emoji + 3, TEXT_STREAM.len() - 40]);
+    let res = res.unwrap();
+    assert_eq!(deltas, ["Héllo ", "🌍!"]);
+    assert_eq!(res.content, "Héllo 🌍!");
+    assert_eq!(res.finish_reason, "stop");
+    assert!(res.tool_calls.is_empty());
+    let usage = res.usage.unwrap();
+    assert_eq!((usage.prompt_tokens, usage.completion_tokens), (12, 5));
+    let whole =
+        parse_codex_sse_response(TEXT_STREAM.as_bytes(), &account(), 1_700_000_000).unwrap();
+    assert_eq!(whole.content, "Héllo 🌍!");
+}
+
+#[test]
+fn reasoning_deltas_stay_out_of_the_draft_and_content() {
+    let (deltas, res) = feed(REASONING_THEN_TEXT, &[10, 200, 201]);
+    let res = res.unwrap();
+    assert_eq!(deltas.concat(), "Answer");
+    assert_eq!(res.content, "Answer");
+    assert_eq!(res.usage.unwrap().completion_tokens, 9);
+}
+
+#[test]
+fn function_call_arguments_split_across_chunks_are_joined() {
+    let cut = TOOL_CALL_STREAM
+        .find("function_call_arguments.delta")
+        .unwrap()
+        + 90;
+    let (deltas, res) = feed(TOOL_CALL_STREAM, &[cut, cut + 20]);
+    let res = res.unwrap();
+    assert!(deltas.concat().is_empty());
+    assert_eq!(res.content, "");
+    assert_eq!(res.finish_reason, "tool_calls");
+    assert_eq!(res.tool_calls.len(), 1);
+    assert_eq!(res.tool_calls[0].id, "call_1");
+    assert_eq!(res.tool_calls[0].name, "read_file");
+    assert_eq!(res.tool_calls[0].arguments, r#"{"path":"a.rs"}"#);
+}
+
+#[test]
+fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
+    let invalid = "data: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"bad request\"}}\n\n";
+    let (_, err) = feed(invalid, &[30]);
+    let err = err.unwrap_err();
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 400,
+            code: "invalid_request_error".to_owned(),
+            message: "bad request".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Fatal
+    );
+
+    let failed = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"type\":\"usage_limit_reached\",\"message\":\"limit reached\"}}}\n\n";
+    let (_, err) = feed(failed, &[15, 60]);
+    let err = err.unwrap_err();
+    assert!(matches!(
+        err,
+        VendorError::HttpStatus { status: 429, ref code, .. }
+            if code.as_str() == "usage_limit_reached"
+    ));
+    assert!(matches!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::QuotaRefusal {
+            model_scoped: false,
+            ..
+        }
+    ));
+
+    let (_, truncated) = feed(
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"partial\"}\n\n",
+        &[],
+    );
+    let truncated = truncated.unwrap_err();
+    assert!(matches!(
+        truncated,
+        VendorError::HttpStatus { status: 502, ref code, .. }
+            if code.as_str() == "stream_truncated"
+    ));
+    assert_eq!(
+        classify_codex_vendor_error(&truncated),
+        ErrorClassification::Fatal
+    );
+
+    let (_, after_terminal) = feed(
+        "data: {\"type\":\"response.completed\",\"response\":{\"output\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"late\"}}\n\n",
+        &[],
+    );
+    assert!(after_terminal.is_ok());
+}
+
+#[tokio::test]
+async fn read_response_feeds_the_draft_and_finishes_it() {
+    let log = Arc::new(KernelLog::default());
+    let kernel = mount_kernel(&log).await;
+    let cell = capture_context(&kernel).await;
+    let account = account();
+    let emoji = TEXT_STREAM.find("🌍").unwrap();
+    let bytes = TEXT_STREAM.as_bytes();
+    let chunks = [&bytes[..emoji + 3], &bytes[emoji + 3..]];
+    let body: BodyStream<VendorError> = Box::pin(stream::iter(
+        chunks
+            .into_iter()
+            .map(|chunk| Ok::<Vec<u8>, VendorError>(chunk.to_vec())),
+    ));
+    let resp = CodexHttpStreamResponse {
+        status: 200,
+        headers: Vec::new(),
+        body,
+    };
+    let mut draft = StreamDraft::new(&cell, Some("sess-read"));
+    let res = read_response(resp, &account, 1_700_000_000, &mut draft)
+        .await
+        .unwrap();
+    assert_eq!(res.content, "Héllo 🌍!");
+    assert_eq!(draft.text(), "Héllo 🌍!");
+    let puts = log.puts();
+    assert_eq!(puts.last().unwrap().2, json!("Héllo 🌍!"));
+    assert!(
+        puts.iter()
+            .all(|(namespace, key, _)| namespace == STREAM_NS && key == "sess-read")
+    );
+}
+
+#[tokio::test]
+async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() {
+    let log = Arc::new(KernelLog::default());
+    let kernel = mount_kernel(&log).await;
+    let plugin = pool_with(Vendor::Codex, Vec::new());
+    let transport = QueueTransport::with_response(sse_response(200, TEXT_STREAM));
+    let codex = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>)
+        .with_stream_context(plugin.stream_context().clone());
+    plugin.register_vendor(Arc::new(codex)).unwrap();
+    kernel
+        .register_plugin(Arc::new(plugin), Payload::empty())
+        .await
+        .unwrap();
+
+    let res: Value = kernel
+        .call_service(
+            SERVICE_NAME,
+            "complete",
+            Payload::json(&complete_req("gpt-5.4-codex", "sess-codex")).unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(res["content"], "Héllo 🌍!");
+    assert_eq!(res["finish_reason"], "stop");
+    let sent = transport.requests();
+    let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
+    assert_eq!(body["stream"], true);
+    assert_eq!(sent[0].header("Accept"), Some("text/event-stream"));
+
+    let puts = log.puts();
+    assert_eq!(puts.len(), 1);
+    assert_eq!(
+        puts[0],
+        (
+            STREAM_NS.to_owned(),
+            "sess-codex".to_owned(),
+            json!("Héllo 🌍!")
+        )
+    );
+    let deltas = log.events_on(topics::AGENT_DELTA);
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(
+        deltas[0],
+        json!({ "session_id": "sess-codex", "delta": "Héllo 🌍!", "text": "Héllo 🌍!" })
+    );
+    assert_eq!(
+        stream_updates(&log),
+        vec![json!({ "kind": "stream", "session_id": "sess-codex" })]
+    );
+}
+
+#[tokio::test]
+async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
+    let unauthorized = QueueTransport::with_response(CodexHttpResponse {
+        status: 401,
+        headers: Vec::new(),
+        body: br#"{"error":{"type":"auth_unavailable","message":"token expired"}}"#.to_vec(),
+    });
+    let adapter = CodexAdapter::new(Arc::clone(&unauthorized) as Arc<dyn CodexTransport>);
+    let err = adapter
+        .complete(&account(), complete_req("gpt-5.4-codex", "sess-codex"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        VendorError::HttpStatus {
+            status: 401,
+            code: "auth_unavailable".to_owned(),
+            message: "token expired".to_owned(),
+            retry_after_secs: None,
+        }
+    );
+    assert_eq!(
+        classify_codex_vendor_error(&err),
+        ErrorClassification::Unauthorized
+    );
+}
