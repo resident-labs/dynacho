@@ -1,0 +1,237 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use nacho_contracts::agent::ClearRes;
+use nacho_contracts::tools::TurnStatusRes;
+use serde::{Deserialize, Serialize};
+use tokio::sync::oneshot;
+
+use crate::accounts::affinity_key;
+use crate::acp::AcpClient;
+use crate::host::{Host, HostError, kv_delete, kv_get, kv_put};
+use crate::manifest::NS;
+
+pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(30);
+pub(crate) const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
+
+#[derive(Clone)]
+pub(crate) struct ManagedSession {
+    pub client: Arc<AcpClient>,
+    pub acp_session_id: String,
+    pub account_id: String,
+    pub provider_id: String,
+    pub applied_model: Arc<Mutex<String>>,
+    pub in_flight_prompts: Arc<AtomicUsize>,
+    pub in_flight_mcp: Arc<AtomicUsize>,
+    pub last_activity: Arc<Mutex<Instant>>,
+    pub running_step: Arc<AtomicU32>,
+}
+
+impl ManagedSession {
+    pub(crate) fn is_idle(&self, idle_timeout: Duration) -> bool {
+        if self.in_flight_prompts.load(Ordering::SeqCst) > 0
+            || self.in_flight_mcp.load(Ordering::SeqCst) > 0
+        {
+            return false;
+        }
+        self.last_activity
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .elapsed()
+            >= idle_timeout
+    }
+
+    pub(crate) fn touch(&self) {
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+
+    pub(crate) fn enter_prompt(&self) -> PromptGuard {
+        self.in_flight_prompts.fetch_add(1, Ordering::SeqCst);
+        self.touch();
+        PromptGuard {
+            counter: Arc::clone(&self.in_flight_prompts),
+            last_activity: Arc::clone(&self.last_activity),
+        }
+    }
+}
+
+pub(crate) struct PromptGuard {
+    counter: Arc<AtomicUsize>,
+    last_activity: Arc<Mutex<Instant>>,
+}
+
+impl Drop for PromptGuard {
+    fn drop(&mut self) {
+        self.counter.fetch_sub(1, Ordering::SeqCst);
+        *self.last_activity.lock().unwrap_or_else(|e| e.into_inner()) = Instant::now();
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Supervisor {
+    sessions: Mutex<HashMap<String, ManagedSession>>,
+}
+
+impl Supervisor {
+    pub(crate) fn get(&self, session_id: &str) -> Option<ManagedSession> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .cloned()
+    }
+
+    pub(crate) fn insert(&self, session_id: String, managed: ManagedSession) -> Option<ManagedSession> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(session_id, managed)
+    }
+
+    pub(crate) fn remove(&self, session_id: &str) -> Option<ManagedSession> {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(session_id)
+    }
+
+    pub(crate) fn turn_status(&self, session_id: &str) -> TurnStatusRes {
+        match self.get(session_id) {
+            Some(managed) => TurnStatusRes {
+                session_id: session_id.to_owned(),
+                running: managed.in_flight_prompts.load(Ordering::SeqCst) > 0,
+                step: managed.running_step.load(Ordering::Relaxed),
+                detail: None,
+            },
+            None => TurnStatusRes {
+                session_id: session_id.to_owned(),
+                running: false,
+                step: 0,
+                detail: None,
+            },
+        }
+    }
+
+    pub(crate) async fn reap_idle(&self, idle_timeout: Duration) -> Vec<String> {
+        let doomed: Vec<(String, ManagedSession)> = {
+            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let keys: Vec<String> = guard
+                .iter()
+                .filter(|(_, m)| m.is_idle(idle_timeout))
+                .map(|(k, _)| k.clone())
+                .collect();
+            keys.into_iter()
+                .filter_map(|k| guard.remove(&k).map(|m| (k, m)))
+                .collect()
+        };
+        let mut reaped = Vec::with_capacity(doomed.len());
+        for (sid, managed) in doomed {
+            managed.client.kill().await;
+            reaped.push(sid);
+        }
+        reaped
+    }
+
+    pub(crate) async fn cancel_turn(
+        &self,
+        session_id: &str,
+        timeout: Duration,
+    ) -> Result<(), HostError> {
+        let Some(managed) = self.get(session_id) else {
+            return Ok(());
+        };
+        let _ = managed.client.session_cancel(&managed.acp_session_id).await;
+        let deadline = Instant::now() + timeout;
+        while managed.in_flight_prompts.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        if managed.in_flight_prompts.load(Ordering::SeqCst) > 0
+            && let Some(removed) = self.remove(session_id)
+        {
+            removed.client.kill().await;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn clear<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        session_id: &str,
+    ) -> Result<ClearRes, HostError> {
+        let had_persisted = persisted_acp_session(host, session_id).await?.is_some();
+        kv_delete(host, NS, &acp_sid_key(session_id)).await?;
+        kv_delete(host, NS, &affinity_key(session_id)).await?;
+        let removed = self.remove(session_id);
+        let cleared = had_persisted || removed.is_some();
+        if let Some(managed) = removed {
+            managed.client.kill().await;
+        }
+        Ok(ClearRes {
+            session_id: session_id.to_owned(),
+            cleared,
+        })
+    }
+
+    pub(crate) async fn stop_all(&self) {
+        let all: Vec<ManagedSession> = {
+            let mut guard = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            guard.drain().map(|(_, m)| m).collect()
+        };
+        for managed in all {
+            managed.client.kill().await;
+        }
+    }
+}
+
+pub(crate) fn spawn_reaper(
+    supervisor: Arc<Supervisor>,
+    interval: Duration,
+    idle_timeout: Duration,
+) -> oneshot::Sender<()> {
+    let (tx, mut rx) = oneshot::channel();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(interval);
+        loop {
+            tokio::select! {
+                _ = &mut rx => break,
+                _ = ticker.tick() => {
+                    let _ = supervisor.reap_idle(idle_timeout).await;
+                }
+            }
+        }
+    });
+    tx
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PersistedAcpSession {
+    pub account_id: String,
+    pub acp_session_id: String,
+}
+
+pub(crate) fn acp_sid_key(session_id: &str) -> String {
+    format!("acp_sid:{session_id}")
+}
+
+pub(crate) async fn persisted_acp_session<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<PersistedAcpSession>, HostError> {
+    kv_get(host, NS, &acp_sid_key(session_id)).await
+}
+
+pub(crate) async fn save_acp_session<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    account_id: &str,
+    acp_session_id: &str,
+) -> Result<(), HostError> {
+    let record = PersistedAcpSession {
+        account_id: account_id.to_owned(),
+        acp_session_id: acp_session_id.to_owned(),
+    };
+    kv_put(host, NS, &acp_sid_key(session_id), &record).await
+}
