@@ -7,10 +7,13 @@ use serde_json::Value;
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_timers, schedule_tick};
+use crate::link;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TICK_INTERVAL_MS, TOPIC_LINK_READY, TOPIC_TICK,
+    TOPIC_TRANSFERRED, VERSION,
 };
 use crate::ops::{PluginState, reconcile_room_watches};
+use crate::tools;
 
 pub struct DynaGithubNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -94,11 +97,14 @@ impl PluginInstance for DynaGithubNativePlugin {
             let _ = ctx.subscribe(topics::GITHUB_UPDATED)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
+            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let host = ContextHost {
                 ctx: ctx.clone(),
                 gate: Arc::clone(&self.gate),
             };
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
+            tools::register_tools(&host).await;
+            link::register_allowlist(&host).await;
             schedule_tick(&host, TICK_INTERVAL_MS).await;
             reconcile_room_watches(&host).await;
             Ok(())
@@ -117,6 +123,7 @@ impl PluginInstance for DynaGithubNativePlugin {
                     ctx,
                     gate: Arc::clone(&self.gate),
                 };
+                tools::unregister_tools(&host).await;
                 cancel_timers(&host).await;
             }
             Ok(())

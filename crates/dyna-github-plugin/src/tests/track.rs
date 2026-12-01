@@ -5,10 +5,10 @@ use serde_json::json;
 
 use crate::manifest::KEY_PRS;
 use crate::ops::{
-    IssueStatusRes, IssueUntrackReq, PluginState, PrListRes, PrStatusRes, PrTrackRes,
-    PrUntrackReq, Principal, issue_for, issue_untrack, pr_untrack, record_branch,
+    IssueStatusRes, IssueUntrackReq, PluginState, PrListRes, PrStatusRes, PrTrackRes, PrUntrackReq,
+    Principal, issue_for, issue_untrack, pr_untrack,
 };
-use crate::store::{BranchGrant, load_prs, put_kv};
+use crate::store::{load_prs, put_kv};
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
 
 async fn setup_rig() -> (PluginState, Arc<MockHost>) {
@@ -327,60 +327,6 @@ async fn test_bare_push_does_not_wake_pr_owner() {
     host.edit_pull("owner/repo", 1, |p| p.head = "bbb222".to_owned());
     call_owner(&state, &host, "poll", json!({})).await.unwrap();
     assert_eq!(host.notices().len(), before);
-}
-
-#[tokio::test]
-async fn test_track_pr_recovers_only_recorded_subtree_heads() {
-    let cases = [
-        ("own", "owner/repo", "feature", true),
-        ("descendant", "owner/repo", "feature", true),
-        ("descendant_case", "OWNER/REPO", "feature", true),
-        ("sibling", "owner/repo", "feature", false),
-        ("ancestor", "owner/repo", "feature", false),
-        ("unrelated", "owner/repo", "feature", false),
-        ("none", "owner/repo", "feature", false),
-        ("fork", "fork/repo", "feature", false),
-        ("empty_ref", "owner/repo", "", false),
-        ("sha_ref", "owner/repo", "commit-sha", false),
-    ];
-    for (relation, head_repo, head_ref, want) in cases {
-        let (state, host) = setup_rig().await;
-        let (recorder, subtree) = match relation {
-            "own" | "fork" | "empty_ref" | "sha_ref" => (Some("child"), vec![]),
-            "descendant" | "descendant_case" => (Some("desc"), vec!["desc"]),
-            "sibling" => (Some("sibling"), vec![]),
-            "ancestor" => (Some("root"), vec![]),
-            "unrelated" => (Some("other"), vec![]),
-            _ => (None, vec![]),
-        };
-        if let Some(rec) = recorder {
-            record_branch(
-                host.as_ref(),
-                BranchGrant {
-                    repo: "owner/repo".to_owned(),
-                    session_id: rec.to_owned(),
-                    branch: "feature".to_owned(),
-                    recorded_at_ms: 1,
-                },
-            )
-            .await
-            .unwrap();
-        }
-        host.add_pull(MockPull {
-            repo: "owner/repo".to_owned(),
-            number: 27,
-            head_repo: head_repo.to_owned(),
-            head_branch: head_ref.to_owned(),
-            head: "commit-sha".to_owned(),
-            ..MockPull::default()
-        });
-        let req = json!({ "repo": "owner/repo", "number": 27, "session_id": "child", "room_id": "room1", "subtree_sessions": subtree });
-        let res: PrTrackRes = serde_json::from_value(
-            call_owner(&state, &host, "pr_track", req).await.unwrap(),
-        )
-        .unwrap();
-        assert_eq!(res.head_branch == "feature", want, "{relation}");
-    }
 }
 
 #[tokio::test]

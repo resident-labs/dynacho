@@ -9,8 +9,8 @@ use serde_json::json;
 use crate::api;
 use crate::host::Host;
 use crate::manifest::TOPIC_TRANSFERRED;
-use crate::ops::{PluginState, PrStatusRes, PrTrackRes, reconcile_room_watches, record_branch};
-use crate::store::{BranchGrant, load_room_watches};
+use crate::ops::{PluginState, PrStatusRes, PrTrackRes, reconcile_room_watches};
+use crate::store::load_room_watches;
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
 
 #[tokio::test]
@@ -204,17 +204,7 @@ async fn seed_spoof_fixture() -> (PluginState, Arc<MockHost>) {
     call_owner(&state, &host, "register_repo", json!({ "repo": "owner/repo", "room_id": "room1" }))
         .await
         .unwrap();
-    record_branch(
-        host.as_ref(),
-        BranchGrant {
-            repo: "owner/repo".to_owned(),
-            session_id: "victim".to_owned(),
-            branch: "victim-branch".to_owned(),
-            recorded_at_ms: 1,
-        },
-    )
-    .await
-    .unwrap();
+    host.add_session("room1", "attacker", "attacker");
     for num in [20, 21] {
         host.add_pull(MockPull {
             repo: "owner/repo".to_owned(),
@@ -252,16 +242,22 @@ async fn test_link_calls_block_managed_and_subtree_session_spoofing() {
         "forbidden"
     );
     assert_eq!(
-        call_session(&state, &host, ("attacker", "room1"), "pr_open", json!({ "repo": "owner/repo", "title": "Spoof", "base": "main", "head": "victim-branch", "subtree_sessions": ["victim"] }))
+        call_session(&state, &host, ("attacker", "room1"), "pr_open", json!({ "repo": "owner/repo", "title": "Spoof", "base": "main", "head": "victim-branch" }))
             .await
             .unwrap_err()
             .code,
         "forbidden"
     );
     let tracked: PrTrackRes = serde_json::from_value(
-        call_session(&state, &host, ("attacker", "room1"), "pr_track", json!({ "repo": "owner/repo", "number": 21, "subtree_sessions": ["victim"] }))
-            .await
-            .unwrap(),
+        call_session(
+            &state,
+            &host,
+            ("attacker", "room1"),
+            "pr_track",
+            json!({ "repo": "owner/repo", "number": 21 }),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
     assert!(tracked.head_branch.is_empty());

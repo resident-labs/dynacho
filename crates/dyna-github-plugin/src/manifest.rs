@@ -6,6 +6,8 @@ pub const SERVICE: &str = "service.dyna_github";
 pub const NAMESPACE: &str = "dyna.github";
 pub const RESPONSIBILITIES_SERVICE: &str = "service.dyna_responsibilities";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
+pub const OPS_SERVICE: &str = "service.dyna_ops";
+pub const LINK_SERVICE: &str = "service.dyna_link";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 6] = [
@@ -18,6 +20,7 @@ pub const REQUIRES: [&str; 6] = [
 ];
 
 pub const TOPIC_TICK: &str = "dyna.github.tick";
+pub const TOPIC_LINK_READY: &str = "dyna.link.ready";
 pub const TOPIC_TRANSFERRED: &str = "responsibilities.transferred";
 pub const TICK_TIMER_ID: &str = "dyna.github.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;
@@ -26,7 +29,6 @@ pub const KEY_PRS: &str = "prs";
 pub const KEY_ISSUES: &str = "issues";
 pub const KEY_REPOS: &str = "repos";
 pub const KEY_POLL_STATUS: &str = "poll_status";
-pub const KEY_BRANCHES: &str = "branches";
 pub const KEY_ROOM_WATCHES: &str = "room_watches";
 
 pub fn feeds_key(repo: &str) -> String {

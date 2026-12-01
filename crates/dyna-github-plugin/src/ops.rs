@@ -9,17 +9,11 @@ use dyna_github_core::{
 use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError};
-use crate::integrations::{
-    flush_effects, hold_issue, hold_pr, release_hold,
-};
-#[cfg(test)]
-use crate::manifest::KEY_BRANCHES;
+use crate::integrations::{flush_effects, hold_issue, hold_pr, release_hold};
 use crate::manifest::{KEY_ISSUES, KEY_PRS, KEY_REPOS, KEY_ROOM_WATCHES, item_key};
-#[cfg(test)]
-use crate::store::BranchGrant;
 use crate::store::{
-    PluginPollStore, RegisteredRepo, SharedPollStore, load_branches, load_issues, load_poll_status,
-    load_prs, load_repos, load_room_watches, modify, put_kv, save_poll_status,
+    PluginPollStore, RegisteredRepo, SharedPollStore, load_issues, load_poll_status, load_prs,
+    load_repos, load_room_watches, modify, put_kv, save_poll_status,
 };
 use crate::transport::NachoGitHubTransport;
 
@@ -103,8 +97,6 @@ pub(crate) struct PrTrackReq {
     pub session_id: String,
     #[serde(default)]
     pub room_id: String,
-    #[serde(default)]
-    pub subtree_sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -354,8 +346,6 @@ pub(crate) async fn pr_track(
     if principal.is_session() {
         ensure_pr_repo_in_room(host.as_ref(), &owner_room, &pull.repo, &pull.head_repo).await?;
     }
-    let recovered_branch =
-        recover_subtree_branch(host.as_ref(), &pull, &owner_session, &req.subtree_sessions).await?;
     let row = TrackedPr {
         pr: PrSummary {
             repo: pull.repo.clone(),
@@ -371,7 +361,7 @@ pub(crate) async fn pr_track(
         session_id: owner_session.clone(),
         room_id: owner_room,
         head_repo: pull.head_repo,
-        head_branch: recovered_branch.clone(),
+        head_branch: String::new(),
         baseline: true,
         meta: pull.meta,
         ..TrackedPr::default()
@@ -390,7 +380,7 @@ pub(crate) async fn pr_track(
     Ok(PrTrackRes {
         pr: pr_for(principal.is_session(), &row, &state.viewer()),
         session_id: owner_session,
-        head_branch: recovered_branch,
+        head_branch: String::new(),
     })
 }
 
@@ -439,31 +429,6 @@ async fn ensure_pr_repo_in_room(
         ));
     }
     Ok(())
-}
-
-async fn recover_subtree_branch<H: Host + ?Sized>(
-    host: &H,
-    pull: &dyna_github_core::Pull,
-    owner_session: &str,
-    subtree_sessions: &[String],
-) -> Result<String, HostError> {
-    if pull.head_branch.is_empty()
-        || pull.head_branch == pull.head
-        || !pull.head_repo.eq_ignore_ascii_case(&pull.repo)
-    {
-        return Ok(String::new());
-    }
-    let grants = load_branches(host).await?;
-    let allowed = grants.iter().any(|g| {
-        g.repo.eq_ignore_ascii_case(&pull.repo)
-            && g.branch == pull.head_branch
-            && (g.session_id == owner_session || subtree_sessions.contains(&g.session_id))
-    });
-    if allowed {
-        Ok(pull.head_branch.clone())
-    } else {
-        Ok(String::new())
-    }
 }
 
 async fn insert_tracked_pr<H: Host + ?Sized>(host: &H, row: TrackedPr) -> Result<(), HostError> {
@@ -810,23 +775,6 @@ pub(crate) async fn reconcile_room_watches(host: &dyn Host) {
     if changed && let Err(err) = put_kv(host, KEY_ROOM_WATCHES, &watches).await {
         host.log("warn", &format!("could not write reconciled room watches: {}", err.message));
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn record_branch(
-    host: &dyn Host,
-    grant: BranchGrant,
-) -> Result<(), HostError> {
-    modify(host, KEY_BRANCHES, |grants: &mut Vec<BranchGrant>| {
-        let exists = grants.iter().any(|g| {
-            g.repo == grant.repo && g.session_id == grant.session_id && g.branch == grant.branch
-        });
-        if !exists {
-            grants.push(grant);
-        }
-        Ok(())
-    })
-    .await
 }
 
 pub(crate) async fn poll(state: &PluginState, host: Arc<dyn Host>) -> Result<(), HostError> {

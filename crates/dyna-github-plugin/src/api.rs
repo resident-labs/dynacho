@@ -6,9 +6,12 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::integrations::{handle_transferred, schedule_tick};
-use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED};
+use crate::link;
+use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_LINK_READY, TOPIC_TICK, TOPIC_TRANSFERRED};
+use crate::open_gate;
 use crate::ops::{self, PluginState, Principal};
-use crate::ops_open;
+use crate::ops_open::{self, ExecuteApprovedReq};
+use crate::tools;
 
 #[derive(Debug, Clone, Deserialize)]
 struct LinkEnvelope {
@@ -38,19 +41,28 @@ pub(crate) async fn dispatch(
             session_id: env.session_id,
             room_id: env.room_id,
         };
-        return dispatch_method(state, host, &principal, inner, env.payload).await;
+        return match inner {
+            "tool" => tools::link_tool(state, host, &principal, env.payload).await,
+            "tool_defs" => encode(&tools::tool_defs()),
+            _ => dispatch_method(state, host, &principal, inner, env.payload).await,
+        };
     }
-    dispatch_method(state, host, &Principal::Owner, method, input).await
+    match method {
+        "invoke_tool" => tools::invoke_tool(state, host, input).await,
+        "execute_approved" => encode(
+            &ops_open::execute_open(state, host, decode::<ExecuteApprovedReq>(input)?).await?,
+        ),
+        _ => dispatch_method(state, host, &Principal::Owner, method, input).await,
+    }
 }
 
 fn strip_privileged_link_fields(payload: &mut Value) {
     if let Some(map) = payload.as_object_mut() {
         map.remove("managed_sessions");
-        map.remove("subtree_sessions");
     }
 }
 
-async fn dispatch_method(
+pub(crate) async fn dispatch_method(
     state: &PluginState,
     host: Arc<dyn Host>,
     principal: &Principal,
@@ -58,7 +70,7 @@ async fn dispatch_method(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "pr_open" => encode(&ops_open::pr_open(state, host, principal, decode(input)?).await?),
+        "pr_open" => encode(&open_gate::pr_open(host, principal, decode(input)?).await?),
         "pr_track" => encode(&ops::pr_track(state, host, principal, decode(input)?).await?),
         "pr_untrack" => {
             ops::pr_untrack(host.as_ref(), principal, decode(input)?).await?;
@@ -105,6 +117,8 @@ pub(crate) async fn on_event(
 ) -> Result<(), HostError> {
     if topic == topics::GITHUB_UPDATED {
         state.clear_token();
+    } else if topic == TOPIC_LINK_READY {
+        link::register_allowlist(host.as_ref()).await;
     } else if topic == TOPIC_TRANSFERRED {
         handle_transferred(host.as_ref(), payload).await?;
     } else if topic == TOPIC_TICK {

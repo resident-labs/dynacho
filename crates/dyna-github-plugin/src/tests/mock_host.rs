@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use dyna_github_core::{format_rfc3339_ms, ymd_ms};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{
+    LINK_SERVICE, OPS_SERVICE, RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, SERVICE,
+};
 use crate::ops::PluginState;
 
 pub(crate) type HttpHook = dyn Fn(&HttpRequest) -> Option<HttpResponse> + Send + Sync;
@@ -76,6 +78,11 @@ struct MockState {
     timers: Vec<String>,
     http_hook: Option<Arc<HttpHook>>,
     cred_fetches: usize,
+    sessions: Vec<(String, String, String)>,
+    submitted: Vec<Value>,
+    ops_mounted: bool,
+    tool_calls: Vec<(String, Value)>,
+    link_calls: Vec<Value>,
 }
 
 impl MockState {
@@ -92,6 +99,11 @@ impl MockState {
             timers: Vec::new(),
             http_hook: None,
             cred_fetches: 0,
+            sessions: Vec::new(),
+            submitted: Vec::new(),
+            ops_mounted: true,
+            tool_calls: Vec::new(),
+            link_calls: Vec::new(),
         }
     }
 
@@ -105,15 +117,109 @@ pub(crate) struct MockHost {
     state: Mutex<MockState>,
     gate: Gate,
     logs: Mutex<Vec<String>>,
+    me: Weak<MockHost>,
+    ops_state: PluginState,
 }
 
 impl MockHost {
     pub(crate) fn new() -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|me| Self {
             state: Mutex::new(MockState::new()),
             gate: Gate::default(),
             logs: Mutex::new(Vec::new()),
+            me: me.clone(),
+            ops_state: PluginState::new(),
         })
+    }
+
+    pub(crate) fn add_session(&self, room_id: &str, session_id: &str, name: &str) {
+        self.state.lock().unwrap().sessions.push((
+            room_id.to_owned(),
+            session_id.to_owned(),
+            name.to_owned(),
+        ));
+    }
+
+    pub(crate) fn unmount_ops(&self) {
+        self.state.lock().unwrap().ops_mounted = false;
+    }
+
+    pub(crate) fn submitted_ops(&self) -> Vec<Value> {
+        self.state.lock().unwrap().submitted.clone()
+    }
+
+    pub(crate) fn tool_calls(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().tool_calls.clone()
+    }
+
+    pub(crate) fn link_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().link_calls.clone()
+    }
+
+    fn handle_rooms(&self, method: &str, input: &Value) -> Result<Value, HostError> {
+        let s = self.state.lock().unwrap();
+        match method {
+            "get_session_room" => {
+                let id = input["session_id"].as_str().unwrap_or("");
+                let room = s.sessions.iter().find(|(_, sid, _)| sid == id);
+                Ok(json!({ "room_id": room.map(|(room, _, _)| room) }))
+            }
+            "list_sessions" => {
+                let room_id = input["room_id"].as_str().unwrap_or("");
+                let sessions: Vec<Value> = s
+                    .sessions
+                    .iter()
+                    .filter(|(room, _, _)| room == room_id)
+                    .map(|(room, id, name)| {
+                        json!({
+                            "session": { "id": id, "room_id": room, "name": name },
+                            "depth": 0,
+                            "busy": false
+                        })
+                    })
+                    .collect();
+                Ok(json!({ "room_id": room_id, "sessions": sessions }))
+            }
+            _ => Err(HostError::new("unknown_method", method)),
+        }
+    }
+
+    async fn handle_op_submit(&self, input: Value) -> Result<Value, HostError> {
+        {
+            let mut s = self.state.lock().unwrap();
+            if !s.ops_mounted {
+                return Err(HostError::new("service_not_found", OPS_SERVICE));
+            }
+            s.submitted.push(input.clone());
+        }
+        let operation = if input["class"] == "auto" {
+            let exec = json!({
+                "op_id": "op_1",
+                "kind": input["kind"],
+                "room_id": input["room_id"],
+                "actor": { "session": input["actor_session"] },
+                "args": input["args"],
+                "requested_by": input["plugin_id"],
+            });
+            let host: Arc<dyn Host> = self.me.upgrade().unwrap();
+            let ran =
+                api::dispatch(&self.ops_state, host, (SERVICE, "execute_approved"), exec).await;
+            match ran {
+                Ok(output) => json!({
+                    "id": "op_1",
+                    "state": "done",
+                    "result": { "ok": true, "summary": "ok", "output": output }
+                }),
+                Err(err) => json!({
+                    "id": "op_1",
+                    "state": "failed",
+                    "result": { "ok": false, "summary": err.message, "cause": err.code }
+                }),
+            }
+        } else {
+            json!({ "id": "op_1", "state": "pending" })
+        };
+        Ok(json!({ "operation": operation }))
     }
 
     pub(crate) fn set_token(&self, token: &str) {
@@ -266,6 +372,9 @@ impl Host for MockHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == OPS_SERVICE && method == "op_submit" {
+            return Box::pin(self.handle_op_submit(input));
+        }
         let res = match service {
             services::STORAGE => self.handle_storage(method, input),
             services::HTTP => self.handle_http(input),
@@ -296,6 +405,19 @@ impl Host for MockHost {
                         .to_owned(),
                     text: input["text"].as_str().unwrap_or("").to_owned(),
                 });
+                Ok(json!({}))
+            }
+            ROOMS_SERVICE => self.handle_rooms(method, &input),
+            services::TOOLS => {
+                self.state
+                    .lock()
+                    .unwrap()
+                    .tool_calls
+                    .push((method.to_owned(), input));
+                Ok(json!({}))
+            }
+            LINK_SERVICE => {
+                self.state.lock().unwrap().link_calls.push(input);
                 Ok(json!({}))
             }
             _ => Err(HostError::new("service_not_found", service)),
