@@ -100,7 +100,6 @@ tick_interval_ms = 60000
 
 [plugins.context]
 owner_utc_offset_minutes = -360
-time_bucket_minutes = 5
 max_depth = 3
 
 [plugins.agents_md]
@@ -153,7 +152,6 @@ fn full_toml_parses_all_plugin_sections() {
     assert_eq!(model.model, "configured-model");
     assert_eq!(cfg.plugins.checkins.stall_ms, 600_000);
     assert_eq!(cfg.plugins.context.owner_utc_offset_minutes, -360);
-    assert_eq!(cfg.plugins.context.time_bucket_minutes, 5);
     assert_eq!(cfg.plugins.context.max_depth, 3);
     assert_eq!(cfg.plugins.agents_md.max_bytes_per_file, 16_384);
     assert_eq!(

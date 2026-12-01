@@ -3,9 +3,10 @@ use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError};
+use crate::live_context::{render_live_context, turn_started};
 use crate::models::{BridgePreModelRes, PreModelDelivery, RoomTree, SessionRuntime};
 use crate::store::{get_session_room, get_tree};
-use crate::wake::{claim_pending_steers, render_live_context};
+use crate::wake::claim_pending_steers;
 
 pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     state: &RoomsState,
@@ -50,8 +51,9 @@ async fn deliver<H: Host + ?Sized>(
     }
     let before = serde_json::to_value(&rt.value).ok();
     let mut append = Vec::new();
+    let offset = state.config.owner_utc_offset_minutes;
     if let Some(msg) =
-        diff_live_context(host, &tree, &payload.session_id, &mut rt.value).await?
+        diff_live_context(host, &tree, &payload.session_id, &mut rt.value, offset).await?
     {
         append.push(msg);
     }
@@ -81,8 +83,13 @@ async fn diff_live_context<H: Host + ?Sized>(
     room_tree: &RoomTree,
     session_id: &str,
     rt: &mut SessionRuntime,
+    offset_minutes: i32,
 ) -> Result<Option<PreModelMessage>, HostError> {
-    let live = render_live_context(host, room_tree, session_id).await?;
+    let started = rt
+        .active_turn
+        .as_ref()
+        .map(|turn| turn_started(turn.started_at_ms, offset_minutes));
+    let live = render_live_context(host, room_tree, session_id, started).await?;
     if live.is_empty() || live == rt.last_context {
         return Ok(None);
     }

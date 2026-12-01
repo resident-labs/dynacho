@@ -87,23 +87,18 @@ impl PluginInstance for DynaContextNativePlugin {
                     .await
                     .map_err(kernel_error)?;
             }
+            api::drop_old_tools(&host).await;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
-            api::register_tools(&host).await;
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let prev = self
-                .ctx
+            self.ctx
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .take();
-            if let Some(ctx) = prev {
-                let host = ContextHost { ctx };
-                api::unregister_tools(&host).await;
-            }
             Ok(())
         })
     }

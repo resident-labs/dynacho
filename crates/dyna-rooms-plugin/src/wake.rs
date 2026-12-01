@@ -110,68 +110,6 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     Ok(items)
 }
 
-pub(crate) async fn render_live_context<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-    session_id: &str,
-) -> Result<String, HostError> {
-    if room_tree
-        .sessions
-        .get(session_id)
-        .is_some_and(|s| s.behavior.isolated_context)
-    {
-        return Ok(String::new());
-    }
-    let mut sections = Vec::new();
-    if let Some(contacts) = format_contacts(room_tree, session_id) {
-        sections.push(contacts);
-    }
-    let holds = resp::list_holds(host, session_id).await?;
-    if !holds.is_empty() {
-        let labels: Vec<String> = holds
-            .iter()
-            .map(|h| {
-                if h.label.is_empty() {
-                    h.id.clone()
-                } else {
-                    format!("{} ({})", h.id, h.label)
-                }
-            })
-            .collect();
-        sections.push(format!("Holds: {}", labels.join(", ")));
-    }
-    let waits = compute_waits(host, room_tree).await?;
-    if let Some(wait) = waits.get(session_id) {
-        sections.push(format!("Waiting: {}", wait.label()));
-    }
-    Ok(sections.join("\n"))
-}
-
-fn format_contacts(room_tree: &RoomTree, session_id: &str) -> Option<String> {
-    let me = room_tree.sessions.get(session_id)?;
-    let parent_name = me
-        .parent
-        .as_deref()
-        .and_then(|pid| room_tree.sessions.get(pid))
-        .map(|p| p.name.as_str())
-        .unwrap_or("owner");
-    let children: Vec<&str> = room_tree
-        .sessions
-        .values()
-        .filter(|s| s.state != SessionState::Closed && s.parent.as_deref() == Some(session_id))
-        .map(|s| s.name.as_str())
-        .collect();
-    if children.is_empty() {
-        Some(format!("Contacts: you={}, parent={parent_name}", me.name))
-    } else {
-        Some(format!(
-            "Contacts: you={}, parent={parent_name}, children={}",
-            me.name,
-            children.join(", ")
-        ))
-    }
-}
-
 enum WakeAction {
     Start {
         turn_id: String,
@@ -747,7 +685,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
     Ok(targets)
 }
 
-async fn compute_waits<H: Host + ?Sized>(
+pub(crate) async fn compute_waits<H: Host + ?Sized>(
     host: &H,
     room_tree: &RoomTree,
 ) -> Result<HashMap<SessionId, SessionWaiting>, HostError> {
