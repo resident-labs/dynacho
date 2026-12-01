@@ -40,18 +40,26 @@ pub(crate) async fn settle_wasm_sources(kernel: &Kernel, loaded: Vec<String>) ->
         let _ = kernel.unload(id).await;
     }
     for id in persisted_ids(kernel).await {
-        let method = if listed.contains(&id) {
-            "revert_plugin"
-        } else {
-            "unload_plugin"
-        };
-        if let Ok(input) = Payload::json(&json!({ "plugin_id": id })) {
-            let _ = kernel
-                .call_service(services::KERNEL_CONTROL, method, input)
-                .await;
+        if WASM_PLUGINS.contains(&id.as_str()) && !listed.contains(&id) {
+            eprintln!(
+                "warning: {id} runs from its saved copy; put its .wasm in the plugins directory"
+            );
+            continue;
         }
+        if !listed.contains(&id) {
+            let _ = kernel.unload(&id).await;
+        }
+        forget_saved_copy(kernel, &id).await;
     }
     listed
+}
+
+async fn forget_saved_copy(kernel: &Kernel, id: &str) {
+    if let Ok(input) = Payload::json(&json!({ "plugin_id": id })) {
+        let _ = kernel
+            .call_service(services::KERNEL_CONTROL, "revert_plugin", input)
+            .await;
+    }
 }
 
 async fn persisted_ids(kernel: &Kernel) -> Vec<String> {

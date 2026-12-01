@@ -84,7 +84,7 @@ async fn a_persisted_copy_with_no_file_in_the_plugins_dir_is_dropped_at_boot() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs the dyna-ui wasm build in DYNA_UI_WASM"]
-async fn a_live_swap_with_no_file_in_the_plugins_dir_does_not_come_back_after_a_restart() {
+async fn a_live_swap_with_no_file_in_the_plugins_dir_keeps_running_from_its_saved_copy() {
     let wasm = std::env::var("DYNA_UI_WASM").expect("DYNA_UI_WASM");
     let dir = data_dir("swap-no-file");
     let config = config_in(&dir);
@@ -96,8 +96,8 @@ async fn a_live_swap_with_no_file_in_the_plugins_dir_does_not_come_back_after_a_
         host.shutdown().await;
     }
     let host = DynachoHost::boot(&config).await.unwrap();
-    assert!(!active(&host).iter().any(|id| id == "dyna.ui"));
-    assert!(persisted(&host).await.is_empty());
+    assert!(active(&host).iter().any(|id| id == "dyna.ui"));
+    assert_eq!(persisted(&host).await, vec!["dyna.ui".to_owned()]);
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
