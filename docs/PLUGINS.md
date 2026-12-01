@@ -1,18 +1,17 @@
 # Dynacho Plugins Reference
 
-Complete catalog of the 32 plugins under `plugins/<domain>/<name>/`, read from each plugin's manifest and service dispatcher.
+Complete catalog of the 29 plugins under `plugins/<domain>/<name>/`, read from each plugin's manifest and service dispatcher.
 
 | Directory | Plugin ID | Mode | Provided Service(s) | Service Methods | Topics (sub / emit / intercept) |
 |---|---|---|---|---|---|
 | `plugins/dyna` | `dyna.rooms` | native | `service.dyna_rooms`, `service.session_inbox`, `service.session_tree` | `create_room`, `update_room`, `get_room`, `list_rooms`, `list_sessions`, `get_session`, `get_session_room`, `read_feed`, `owner_post`, `owner_dm`, `owner_pending`, `owner_start_session`, `owner_close_session`, `owner_move_session`, `owner_set_paused`, `owner_set_profile`, `start_session`, `close_session`, `steer_session`, `set_session_paused`, `post_notice`, `interrupt_pending`, `customize_box`, `mint_bridge_token`, `revoke_bridge_token`, `invoke_tool`, `link_tool`, `link_tool_defs`, `link_interrupt`, `link_wake`, `execute_approved`, `run_command`; `service.session_inbox`: `deliver`, `interrupt_pending`, `link_deliver`, `link_interrupt`; `service.session_tree`: `get_node`, `list_nodes` | `dyna.accounts.switch`, `dyna.session.closed`, `session.step`, `session.turn_settled`, `dyna.rooms.tick`, `dyna.room.paused`, `dyna.link.pre_model_applied`, `dyna.link.ready`, `agent.pre_model`, `ui.updated` |
-| `plugins/dyna/checkins` | `dyna.checkins` | wasm + native | `service.dyna_checkins` | `tick`, `status` | `dyna.checkins.tick` |
 | `plugins/dyna/context` | `dyna.context` | wasm + native | `service.dyna_context` | `owner_clock`, `set_config` | `agent.system_prompt` |
 | `plugins/dyna/github` | `dyna.github` | native | `service.dyna_github` | `register_repo`, `unregister_repo`, `poll`, `poll_status`, `invoke_tool`, `execute_approved`, `github_api`, `pr_list`, `pr_read`, `pr_status`, `pr_open`, `pr_track`, `pr_untrack`, `pr_comment`, `pr_edit`, `pr_review`, `pr_merge`, `pr_close`, `pr_reopen`, `issue_list`, `issue_read`, `issue_status`, `issue_open`, `issue_track`, `issue_untrack`, `issue_comment`, `issue_edit`, `issue_close`, `issue_reopen` | `dyna.github.tick`, `dyna.link.ready`, `responsibilities.transferred`, `github.updated` |
 | `plugins/dyna/goals` | `dyna.goals` | wasm + native | `service.dyna_goals` | `set`, `item`, `done`, `journal`, `list` | `responsibilities.transferred` |
 | `plugins/dyna/jobs` | `dyna.jobs` | wasm + native | `service.dyna_jobs` | `invoke_tool` | `dyna.jobs.poll`, `dyna.session.closed` |
 | `plugins/dyna/ops` | `dyna.ops` | wasm + native | `service.dyna_ops` | `op_submit`, `op_decide`, `op_withdraw`, `op_list`, `op_get`, `op_expire`, `question_ask`, `question_answer`, `question_list`, `link_op`, `link_question`, `invoke_tool`, `link_tool`, `link_tool_defs`, `render_ui`, `ui_action` | `dyna.link.ready`, `responsibilities.transferred`, `dyna.session.closed`, `dyna.ops.tick`, `dyna.op.decided`, `dyna.op.ran`, `dyna.question.answered`, `dyna.question.withdrawn`, `ui.updated` |
 | `plugins/dyna/profiles` | `dyna.profiles` | native | `service.dyna_profiles` | `create`, `get`, `list`, `resolve`, `complete`, `link_complete`, `invoke_tool`, `link_tool`, `link_tool_defs`, `execute_approved`, `render_ui`, `ui_action` | `dyna.link.ready`, `agent.system_prompt`, `ui.updated` |
-| `plugins/dyna/responsibilities` | `dyna.responsibilities` | wasm + native | `service.dyna_responsibilities` | `hold`, `progress`, `release`, `transfer`, `holder_of`, `list` | `responsibilities.transfer`, `responsibilities.transferred` |
+| `plugins/dyna/responsibilities` | `dyna.responsibilities` | wasm + native | `service.dyna_responsibilities` | `hold`, `progress`, `release`, `transfer`, `holder_of`, `list`, `checkin_tick`, `checkin_status` | `responsibilities.transfer`, `responsibilities.transferred`, `dyna.checkins.tick` |
 | `plugins/dyna/rooms-ui` | `dyna.rooms-ui` | wasm + native | `service.dyna_rooms_ui` | `render_ui`, `ui_action` | `ui.updated` |
 | `plugins/dyna/session-adapter` | `dyna.session-adapter` | native | `service.session_tree`, `service.session_inbox` | `get_node`, `list_nodes`, `deliver`, `interrupt_pending` | — |
 | `plugins/dyna/subscriptions` | `dyna.subscriptions` | wasm + native | `service.dyna_subscriptions` | `add`, `update`, `remove`, `list`, `set_enabled`, `fire`, `state`, `tick`, `ingest_feed`, `deliver_event` | `dyna.subscriptions.tick`, `dyna.subscription.fired`, `dyna.session.closed` |
@@ -37,4 +36,4 @@ Complete catalog of the 32 plugins under `plugins/<domain>/<name>/`, read from e
 
 ### `service.session_inbox` `deliver`
 
-`DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-inbox` ignores `immediate` because it has no batching.
+`DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-adapter` ignores `immediate` because it has no batching.

@@ -1,9 +1,13 @@
+use std::sync::Mutex;
+
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
+use crate::checkins;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, VERSION};
+use crate::models::{CheckinTickReq, CheckinsConfig};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -66,7 +70,9 @@ impl Host for WasmHost {
 }
 
 #[derive(Default)]
-struct DynaResponsibilitiesGuest;
+struct DynaResponsibilitiesGuest {
+    cfg: Mutex<CheckinsConfig>,
+}
 
 impl NachoPlugin for DynaResponsibilitiesGuest {
     fn describe(&self) -> Manifest {
@@ -78,8 +84,21 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         }
     }
 
-    fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
+    fn mount(&self, ctx: PluginCtx, config: Payload) -> Result<(), PluginError> {
+        let cfg: CheckinsConfig = if config.body.is_empty() {
+            CheckinsConfig::default()
+        } else {
+            config.parse_json().unwrap_or_default()
+        };
+        *self.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.subscribe(TOPIC_CHECKINS_TICK)?;
+        block_on(checkins::schedule_tick(&cfg, &WasmHost { ctx }));
+        Ok(())
+    }
+
+    fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
+        block_on(checkins::cancel_tick(&WasmHost { ctx }));
         Ok(())
     }
 
@@ -96,12 +115,24 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
             input.parse_json()?
         };
         let host = WasmHost { ctx };
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let meta = api::CallMeta {
             service,
             method,
         };
-        let res = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
+        let res = block_on(api::dispatch(&host, &Gate, &cfg, meta, value)).map_err(plugin_error)?;
         Payload::json(&res)
+    }
+
+    fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
+        if topic != TOPIC_CHECKINS_TICK {
+            return Ok(());
+        }
+        let host = WasmHost { ctx };
+        let cfg = self.cfg.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let _ = block_on(checkins::run_tick(&cfg, &host, CheckinTickReq::default()));
+        block_on(checkins::schedule_tick(&cfg, &host));
+        Ok(())
     }
 }
 

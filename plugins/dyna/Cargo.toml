@@ -16,7 +16,6 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-dyna-checkins = { path = "checkins", features = ["native"] }
 dyna-goals = { path = "goals", features = ["native"] }
 dyna-link = { path = "../remote/link" }
 dyna-ops = { path = "ops", features = ["native"] }

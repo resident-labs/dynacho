@@ -8,58 +8,30 @@ use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, RESP_SERVICE, SERVICE, TICK_TIMER_ID, TOPIC_TICK};
-use crate::models::{CheckinsConfig, ListHoldsRes, StatusReq, StatusRes, TickReq, TickRes};
-use crate::plan::{self, EscalationTarget, SessionSnapshot};
+use crate::checkins_plan::{self, EscalationTarget, SessionSnapshot};
+use crate::host::{Host, HostError, call_json, encode};
+use crate::manifest::{CHECKINS_TICK_TIMER_ID, ID, TOPIC_CHECKINS_TICK};
+use crate::models::{
+    CheckinStatusReq, CheckinStatusRes, CheckinTickReq, CheckinTickRes, CheckinsConfig,
+};
 use crate::store;
 
-pub(crate) struct CallMeta<'a> {
-    pub service: &'a str,
-    pub method: &'a str,
-}
-
-pub(crate) async fn dispatch<H: Host + ?Sized>(
-    cfg: &CheckinsConfig,
+pub(crate) async fn status<H: Host + ?Sized>(
     host: &H,
-    meta: CallMeta<'_>,
-    input: Value,
-) -> Result<Value, HostError> {
-    if meta.service != SERVICE {
-        return Err(HostError::new(
-            "unknown_service",
-            format!("unsupported service {}.{}", meta.service, meta.method),
-        ));
-    }
-    match meta.method {
-        "tick" => {
-            let req: TickReq = if input.is_null() {
-                TickReq::default()
-            } else {
-                decode(input)?
-            };
-            encode(&run_tick(cfg, host, req).await?)
-        }
-        "status" => {
-            let req: StatusReq = decode(input)?;
-            let state = store::get_state(host, &req.session_id).await?;
-            encode(&StatusRes {
-                session_id: req.session_id,
-                state,
-            })
-        }
-        _ => Err(HostError::new(
-            "unknown_method",
-            format!("unsupported call {}.{}", meta.service, meta.method),
-        )),
-    }
+    req: CheckinStatusReq,
+) -> Result<CheckinStatusRes, HostError> {
+    let state = store::get_checkin_state(host, &req.session_id).await?;
+    Ok(CheckinStatusRes {
+        session_id: req.session_id,
+        state,
+    })
 }
 
 pub(crate) async fn run_tick<H: Host + ?Sized>(
     cfg: &CheckinsConfig,
     host: &H,
-    req: TickReq,
-) -> Result<TickRes, HostError> {
+    req: CheckinTickReq,
+) -> Result<CheckinTickRes, HostError> {
     let list_req = ListNodesReq {
         scope_id: req.room_id.filter(|s| !s.trim().is_empty()),
     };
@@ -73,7 +45,7 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
     {
         Ok(res) => res.nodes,
         Err(err) if is_service_not_found(&err) => {
-            return Ok(TickRes {
+            return Ok(CheckinTickRes {
                 checkins_sent: 0,
                 escalations_sent: 0,
             });
@@ -87,16 +59,11 @@ pub(crate) async fn run_tick<H: Host + ?Sized>(
     let mut checkins_sent = 0u32;
     let mut escalations_sent = 0u32;
     for scope_nodes in by_scope.into_values() {
-        let Some((c, e)) = tick_scope(cfg, host, scope_nodes).await? else {
-            return Ok(TickRes {
-                checkins_sent,
-                escalations_sent,
-            });
-        };
+        let (c, e) = tick_scope(cfg, host, scope_nodes).await?;
         checkins_sent = checkins_sent.saturating_add(c);
         escalations_sent = escalations_sent.saturating_add(e);
     }
-    Ok(TickRes {
+    Ok(CheckinTickRes {
         checkins_sent,
         escalations_sent,
     })
@@ -106,12 +73,10 @@ async fn tick_scope<H: Host + ?Sized>(
     cfg: &CheckinsConfig,
     host: &H,
     nodes: Vec<SessionTreeNode>,
-) -> Result<Option<(u32, u32)>, HostError> {
-    let Some(snapshots) = build_snapshots(host, nodes).await? else {
-        return Ok(None);
-    };
-    let plan = plan::plan_room(&snapshots, host.now_ms(), cfg);
-    store::save_states(host, &plan.state_updates).await?;
+) -> Result<(u32, u32), HostError> {
+    let snapshots = build_snapshots(host, nodes).await?;
+    let plan = checkins_plan::plan_room(&snapshots, host.now_ms(), cfg);
+    store::save_checkin_states(host, &plan.state_updates).await?;
     let mut checkins = 0u32;
     for notice in &plan.checkins {
         deliver_notice(host, &notice.session_id, &notice.text, true).await?;
@@ -131,44 +96,31 @@ async fn tick_scope<H: Host + ?Sized>(
         }
         escalations = escalations.saturating_add(1);
     }
-    Ok(Some((checkins, escalations)))
+    Ok((checkins, escalations))
 }
 
 async fn build_snapshots<H: Host + ?Sized>(
     host: &H,
     nodes: Vec<SessionTreeNode>,
-) -> Result<Option<Vec<SessionSnapshot>>, HostError> {
+) -> Result<Vec<SessionSnapshot>, HostError> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let (holds_count, latest_progress_ms) = match call_json::<_, _, ListHoldsRes>(
-            host,
-            RESP_SERVICE,
-            "list",
-            &json!({ "session_id": &node.session_id }),
-        )
-        .await
-        {
-            Ok(res) => {
-                let latest = res.holds.iter().map(|h| h.last_progress_at_ms).max();
-                (res.holds.len(), latest)
-            }
-            Err(err) if is_service_not_found(&err) => return Ok(None),
-            Err(err) => return Err(err),
-        };
+        let holds = store::list_session_holds(host, &node.session_id).await?;
+        let latest_progress_ms = holds.iter().map(|h| h.last_progress_at_ms).max();
         let busy = is_session_busy(host, &node.session_id).await;
-        let state = store::get_state(host, &node.session_id).await?;
+        let state = store::get_checkin_state(host, &node.session_id).await?;
         out.push(SessionSnapshot {
             id: node.session_id.clone(),
             name: node.session_id,
             parent: node.parent_id,
             open: true,
             busy,
-            holds_count,
+            holds_count: holds.len(),
             latest_progress_ms,
             state,
         });
     }
-    Ok(Some(out))
+    Ok(out)
 }
 
 async fn is_session_busy<H: Host + ?Sized>(host: &H, session_id: &str) -> bool {
@@ -209,9 +161,9 @@ async fn deliver_notice<H: Host + ?Sized>(
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(cfg: &CheckinsConfig, host: &H) {
     let req = ScheduleTimerReq {
-        timer_id: Some(TICK_TIMER_ID.to_owned()),
+        timer_id: Some(CHECKINS_TICK_TIMER_ID.to_owned()),
         delay_ms: cfg.tick_interval_ms,
-        topic: TOPIC_TICK.to_owned(),
+        topic: TOPIC_CHECKINS_TICK.to_owned(),
         payload: json!({}),
         owner_plugin_id: ID.to_owned(),
     };

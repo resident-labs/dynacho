@@ -11,8 +11,6 @@ undeclared	plugins/dyna	service.runtime.podman	optional remote box runtime
 undeclared	plugins/dyna	service.runtimes	optional runtime routing
 undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
 undeclared	plugins/dyna	service.tools	optional tool registration
-undeclared	plugins/dyna/checkins	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/dyna/checkins	service.runtimes	optional turn_status check (defaults false)
 undeclared	plugins/dyna/github	service.dyna_link	optional remote box bridge allowlist
 undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
@@ -63,10 +61,13 @@ hardcoded_peer	plugins/dyna/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling
 hardcoded_peer	plugins/dyna/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/ui	dyna.rooms	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
+cycle	plugins/dyna --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops	rooms-ops-profiles-ui untangling design

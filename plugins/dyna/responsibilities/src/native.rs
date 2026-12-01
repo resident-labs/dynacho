@@ -4,27 +4,37 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::Value;
 
 use crate::api;
+use crate::checkins;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, VERSION};
+use crate::models::{CheckinTickReq, CheckinsConfig};
+
+struct MountedState {
+    ctx: Context,
+    cfg: CheckinsConfig,
+}
 
 pub struct DynaResponsibilitiesNativePlugin {
-    ctx: Mutex<Option<Context>>,
+    mounted: Mutex<Option<MountedState>>,
     gate: Gate,
+    tick_lock: tokio::sync::Mutex<()>,
 }
 
 impl DynaResponsibilitiesNativePlugin {
     pub fn new() -> Self {
         Self {
-            ctx: Mutex::new(None),
+            mounted: Mutex::new(None),
             gate: Gate::default(),
+            tick_lock: tokio::sync::Mutex::new(()),
         }
     }
 
-    fn mounted_ctx(&self) -> Result<Context, KernelError> {
-        self.ctx
+    fn mounted_pair(&self) -> Result<(Context, CheckinsConfig), KernelError> {
+        self.mounted
             .lock()
             .unwrap_or_else(|err| err.into_inner())
-            .clone()
+            .as_ref()
+            .map(|m| (m.ctx.clone(), m.cfg.clone()))
             .ok_or_else(|| {
                 KernelError::plugin("not_mounted", "dyna.responsibilities is not mounted")
             })
@@ -110,18 +120,37 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
     fn mount<'a>(
         &'a self,
         ctx: Context,
-        _config: Payload,
+        config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            let cfg: CheckinsConfig = if config.body.is_empty() {
+                CheckinsConfig::default()
+            } else {
+                config.parse_json().unwrap_or_default()
+            };
             let _ = ctx.provide_service(SERVICE)?;
-            *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
+            let _ = ctx.subscribe(TOPIC_CHECKINS_TICK)?;
+            let host = ContextHost { ctx: ctx.clone() };
+            *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedState {
+                ctx,
+                cfg: cfg.clone(),
+            });
+            checkins::schedule_tick(&cfg, &host).await;
             Ok(())
         })
     }
 
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = self.ctx.lock().unwrap_or_else(|err| err.into_inner()).take();
+            let prev = self
+                .mounted
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .take();
+            if let Some(mounted) = prev {
+                let host = ContextHost { ctx: mounted.ctx };
+                checkins::cancel_tick(&host).await;
+            }
             Ok(())
         })
     }
@@ -133,7 +162,7 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
         Box::pin(async move {
-            let ctx = self.mounted_ctx()?;
+            let (ctx, cfg) = self.mounted_pair()?;
             let value = if input.body.is_empty() {
                 Value::Null
             } else {
@@ -144,10 +173,37 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
                 service,
                 method,
             };
-            let out = api::dispatch(&host, &self.gate, meta, value)
+            let _tick = if method == "checkin_tick" {
+                Some(self.tick_lock.lock().await)
+            } else {
+                None
+            };
+            let out = api::dispatch(&host, &self.gate, &cfg, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&out)
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        _data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_CHECKINS_TICK {
+                return Ok(());
+            }
+            let Ok((ctx, cfg)) = self.mounted_pair() else {
+                return Ok(());
+            };
+            let host = ContextHost { ctx };
+            {
+                let _tick = self.tick_lock.lock().await;
+                let _ = checkins::run_tick(&cfg, &host, CheckinTickReq::default()).await;
+            }
+            checkins::schedule_tick(&cfg, &host).await;
+            Ok(())
         })
     }
 }

@@ -8,7 +8,6 @@ members = [
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
     "plugins/dyna",
-    "plugins/dyna/checkins",
     "plugins/dyna/context",
     "plugins/dyna/github",
     "plugins/dyna/github/core",

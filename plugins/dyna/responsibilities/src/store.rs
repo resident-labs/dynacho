@@ -1,11 +1,14 @@
+use std::collections::BTreeMap;
+
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::HoldRecord;
+use crate::models::{CheckinState, HoldRecord};
 
 pub(crate) const NS_HOLDS: &str = "dyna_resp_holds";
+pub(crate) const NS_CHECKINS_SESS: &str = "dyna_checkins_sess";
 const HOLD_PREFIX: &str = "hold:";
 
 fn hold_key(kind: &str, id: &str) -> String {
@@ -77,4 +80,39 @@ pub(crate) async fn list_session_holds<H: Host + ?Sized>(
         }
     }
     Ok(holds)
+}
+
+fn checkin_sess_key(session_id: &str) -> String {
+    format!("sess:{session_id}")
+}
+
+pub(crate) async fn get_checkin_state<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<CheckinState, HostError> {
+    let req = KvGetReq {
+        namespace: NS_CHECKINS_SESS.to_owned(),
+        key: checkin_sess_key(session_id),
+    };
+    let res: KvGetRes = call_json(host, services::STORAGE, "kv_get", &req).await?;
+    match res.value {
+        Some(value) => serde_json::from_value(value)
+            .map_err(|err| HostError::new("storage_decode", err.to_string())),
+        None => Ok(CheckinState::default()),
+    }
+}
+
+pub(crate) async fn save_checkin_states<H: Host + ?Sized>(
+    host: &H,
+    updates: &BTreeMap<String, CheckinState>,
+) -> Result<(), HostError> {
+    for (session_id, next_state) in updates {
+        let req = KvPutReq {
+            namespace: NS_CHECKINS_SESS.to_owned(),
+            key: checkin_sess_key(session_id),
+            value: encode(next_state)?,
+        };
+        call_json::<_, _, Value>(host, services::STORAGE, "kv_put", &req).await?;
+    }
+    Ok(())
 }
