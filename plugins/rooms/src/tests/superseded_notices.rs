@@ -20,6 +20,7 @@ async fn post_notice(
             target_session_id: Some(target_id.to_owned()),
             text: text.to_owned(),
             notice_kind: Some(notice_kind),
+            client_id: None,
         },
     )
     .await

@@ -197,6 +197,7 @@ async fn post_text<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, 
         mentions: parsed.mentions,
         reply_to: String::new(),
         forward: quote.as_ref().map(|q| q.post.clone()),
+        client_id: None,
     };
     let posted = rooms::owner_post(host, &req).await?;
     if quote.is_some() {

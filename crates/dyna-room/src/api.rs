@@ -271,6 +271,8 @@ pub struct OwnerPostReq {
     pub reply_to: String,
     #[serde(default)]
     pub forward: Option<ForwardRef>,
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]

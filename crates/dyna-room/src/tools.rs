@@ -22,7 +22,8 @@ fn post_tool_spec() -> ToolSpec {
                 "forward": { "type": "string" },
                 "mentions": { "type": "array", "items": { "type": "string" } },
                 "reply_to": { "type": "string" },
-                "end_turn": { "type": "boolean" }
+                "end_turn": { "type": "boolean" },
+                "client_id": { "type": "string" }
             }
         }),
     }

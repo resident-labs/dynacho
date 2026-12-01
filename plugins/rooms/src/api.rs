@@ -139,6 +139,7 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
             reply_to: req.reply_to,
             end_turn: false,
             forward: None,
+            client_id: req.client_id,
         },
     };
     ops::post_message(state, host, post_input).await
@@ -164,6 +165,7 @@ pub(crate) async fn owner_dm<H: Host + ?Sized>(
         mentions: vec![target.name.clone()],
         reply_to: String::new(),
         forward: None,
+        client_id: None,
     };
     owner_post(state, host, Surface::Dm, post).await
 }

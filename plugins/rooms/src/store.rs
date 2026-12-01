@@ -1,3 +1,4 @@
+use dyna_room::types::Principal;
 use nacho_contracts::services;
 use nacho_contracts::storage::{
     KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogReadReq,
@@ -13,6 +14,17 @@ pub(crate) const NS_META: &str = "dyna_rooms_meta";
 pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
 pub(crate) const NS_SESS: &str = "dyna_rooms_sess";
 pub(crate) const NS_INDEX: &str = "dyna_rooms_index";
+pub(crate) const NS_CLIENT_POST: &str = "dyna_rooms_client_post";
+
+pub(crate) fn client_post_key(room_id: &str, from: &Principal, client_id: &str) -> String {
+    let from_key = match from {
+        Principal::Owner => "owner".to_owned(),
+        Principal::Engine => "engine".to_owned(),
+        Principal::Session { session } => format!("session:{session}"),
+        Principal::Service { name } => format!("service:{name}"),
+    };
+    format!("{room_id}:{from_key}:{client_id}")
+}
 pub(crate) fn room_key(room_id: &str) -> String {
     format!("room:{room_id}")
 }
