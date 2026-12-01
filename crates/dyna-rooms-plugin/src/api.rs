@@ -181,10 +181,10 @@ async fn dispatch_owner<H: Host + ?Sized>(
             let req: MoveSessionReq = decode(input)?;
             encode(&ops::move_session(state, host, Principal::Owner, req).await?)
         }
-        "owner_set_paused" => encode(&ops::set_paused(state, host, decode(input)?).await?),
-        "update_room" => {
-            encode(&room_settings::update_room(state, host, decode(input)?).await?)
+        "owner_set_paused" => {
+            encode(&room_settings::set_paused(state, host, decode(input)?).await?)
         }
+        "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
         "read_feed" => encode(&ops::read_feed(host, decode(input)?).await?),
         "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
         "revoke_bridge_token" => {

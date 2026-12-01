@@ -1,12 +1,11 @@
 use std::sync::Mutex;
 
-use nacho_contracts::topics;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOM_PAUSED, VERSION};
 use crate::paused;
 use crate::shell;
 
@@ -85,7 +84,7 @@ impl PluginInstance for DynaUiNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
-            let _ = ctx.subscribe(topics::UI_UPDATED)?;
+            let _ = ctx.subscribe(TOPIC_ROOM_PAUSED)?;
             shell::mount(&ContextHost { ctx: ctx.clone() }).await;
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             Ok(())

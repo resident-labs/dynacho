@@ -1,10 +1,9 @@
-use nacho_contracts::topics;
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOM_PAUSED, VERSION};
 use crate::paused;
 use crate::shell;
 
@@ -55,7 +54,7 @@ impl NachoPlugin for DynaUiPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
-        let _ = ctx.subscribe(topics::UI_UPDATED)?;
+        let _ = ctx.subscribe(TOPIC_ROOM_PAUSED)?;
         block_on(shell::mount(&WasmHost { ctx }));
         Ok(())
     }

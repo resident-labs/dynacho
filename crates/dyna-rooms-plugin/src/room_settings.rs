@@ -1,9 +1,11 @@
 use serde::Deserialize;
+use serde_json::json;
 
 use crate::api::RoomsState;
 use crate::host::{Host, HostError};
+use crate::manifest::TOPIC_ROOM_PAUSED;
 use crate::models::RoomMeta;
-use crate::ops;
+use crate::ops::{self, SetPausedReq};
 use crate::store::{self, NS_META, room_key};
 use crate::ui;
 
@@ -38,5 +40,16 @@ pub(crate) async fn update_room<H: Host + ?Sized>(
         meta
     };
     ui::emit_ui_updated(host, "room_updated").await;
+    Ok(meta)
+}
+
+pub(crate) async fn set_paused<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SetPausedReq,
+) -> Result<RoomMeta, HostError> {
+    let meta = ops::set_paused(state, host, req).await?;
+    let event = json!({ "room_id": meta.id, "paused": meta.paused });
+    let _ = host.emit(TOPIC_ROOM_PAUSED, event).await;
     Ok(meta)
 }

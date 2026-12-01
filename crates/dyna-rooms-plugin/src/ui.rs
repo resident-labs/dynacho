@@ -13,6 +13,7 @@ use crate::manifest::{ID, SERVICE};
 use crate::mentions::parse_mentions;
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::panel;
+use crate::room_settings;
 use crate::store;
 use crate::ui_escape;
 use crate::ui_forward;
@@ -203,7 +204,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 ) -> UiActionRes {
     let outcome = match req.action_id.as_str() {
         "rooms.set_paused" => match decode(req.payload) {
-            Ok(paused) => ops::set_paused(state, host, paused)
+            Ok(paused) => room_settings::set_paused(state, host, paused)
                 .await
                 .and_then(|res| encode(&res)),
             Err(err) => Err(err),

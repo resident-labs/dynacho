@@ -1,36 +1,20 @@
-use nacho_contracts::topics;
-use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api;
 use crate::host::{Host, HostError};
-use crate::manifest::ROOMS_PLUGIN_ID;
+use crate::manifest::TOPIC_ROOM_PAUSED;
 use crate::rooms;
 use crate::shell::{VIEW_ROOMS, VIEW_SESSION};
 use crate::store;
 
 const ROOMS_PANE: &str = "Settings > Rooms";
 
-#[derive(Deserialize)]
-struct UiUpdated {
-    #[serde(default)]
-    kind: String,
-    #[serde(default)]
-    plugin_id: String,
-}
-
 pub(crate) async fn on_event<H: Host + ?Sized>(
     host: &H,
     topic: &str,
-    data: Value,
+    _data: Value,
 ) -> Result<(), HostError> {
-    if topic != topics::UI_UPDATED {
-        return Ok(());
-    }
-    let Ok(event) = serde_json::from_value::<UiUpdated>(data) else {
-        return Ok(());
-    };
-    if event.plugin_id != ROOMS_PLUGIN_ID || event.kind != "room_paused" {
+    if topic != TOPIC_ROOM_PAUSED {
         return Ok(());
     }
     store::set_notice(host, "").await?;

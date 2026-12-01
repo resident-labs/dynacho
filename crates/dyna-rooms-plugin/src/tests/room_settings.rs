@@ -82,3 +82,25 @@ async fn update_room_on_an_unknown_room_fails() {
     .await;
     assert!(res.is_err());
 }
+
+#[tokio::test]
+async fn pausing_and_resuming_announce_the_room_on_its_own_topic() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.as_str();
+    for paused in [true, false] {
+        let req = json!({ "room_id": room_id, "paused": paused });
+        owner_call(&state, &host, "owner_set_paused", req)
+            .await
+            .unwrap();
+        let events = host
+            .events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (topic, data) = events.last().unwrap();
+        assert_eq!(topic, "dyna.room.paused");
+        assert_eq!(*data, json!({ "room_id": room_id, "paused": paused }));
+    }
+}
