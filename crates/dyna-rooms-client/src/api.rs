@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::llm::ToolDef;
+use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolDef};
 use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::{ID, SERVICE};
+use crate::manifest::{ID, PROFILES_SERVICE, SERVICE};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClientConfig {
@@ -41,6 +41,8 @@ struct BridgePreModelRes {
 struct LinkCallResponse<T> {
     ok: bool,
     result: Option<T>,
+    #[serde(default)]
+    code: Option<String>,
     #[serde(default)]
     message: Option<String>,
 }
@@ -75,12 +77,6 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
     cfg: &ClientConfig,
     req: InvokeToolReq,
 ) -> Result<InvokeToolRes, HostError> {
-    if !cfg.is_configured() {
-        return Err(HostError::new(
-            "not_configured",
-            "bridge_url and token are required in plugin config",
-        ));
-    }
     let body = json!({
         "service": ROOMS_SERVICE,
         "method": "link_tool",
@@ -121,14 +117,38 @@ pub(crate) async fn invoke_tool<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("link_decode", "missing result in link response"))
 }
 
+pub(crate) async fn complete<H: Host + ?Sized>(
+    host: &H,
+    cfg: &ClientConfig,
+    req: CompleteReq,
+) -> Result<CompleteRes, HostError> {
+    let body = json!({
+        "service": PROFILES_SERVICE,
+        "method": "link_complete",
+        "payload": req
+    });
+    let res = post_link(host, cfg, &body).await?;
+    let parsed: LinkCallResponse<CompleteRes> = serde_json::from_str(&res.body).map_err(|err| {
+        HostError::new("link_error", format!("link answered {}: {err}", res.status))
+    })?;
+    match parsed {
+        LinkCallResponse {
+            ok: true,
+            result: Some(result),
+            ..
+        } => Ok(result),
+        LinkCallResponse { code, message, .. } => Err(HostError::new(
+            code.unwrap_or_else(|| "link_error".to_owned()),
+            message.unwrap_or_else(|| format!("link answered {}", res.status)),
+        )),
+    }
+}
+
 pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     host: &H,
     cfg: &ClientConfig,
     mut payload: PreModelPayload,
 ) -> PreModelPayload {
-    if !cfg.is_configured() {
-        return payload;
-    }
     let Ok(payload_val) = serde_json::to_value(&payload) else {
         return payload;
     };
@@ -157,6 +177,12 @@ async fn post_link<H: Host + ?Sized>(
     cfg: &ClientConfig,
     body: &Value,
 ) -> Result<HttpResponse, HostError> {
+    if !cfg.is_configured() {
+        return Err(HostError::new(
+            "not_configured",
+            "bridge_url and token are required in plugin config",
+        ));
+    }
     let base = cfg.bridge_url.trim().trim_end_matches('/');
     let mut headers = BTreeMap::new();
     headers.insert("Authorization".to_owned(), format!("Bearer {}", cfg.token));

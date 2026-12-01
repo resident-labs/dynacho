@@ -1,6 +1,7 @@
 use std::sync::Mutex;
 
 use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::llm::CompleteReq;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
@@ -8,7 +9,7 @@ use serde_json::Value;
 
 use crate::api::{self, ClientConfig};
 use crate::host::{Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, VERSION};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -67,6 +68,7 @@ impl NachoPlugin for DynaRoomsClientGuest {
             config.parse_json()?
         };
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.provide_service(PROFILES_SERVICE)?;
         let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
         *self.config.lock().unwrap_or_else(|err| err.into_inner()) = parsed;
         let host = WasmHost { ctx };
@@ -87,14 +89,8 @@ impl NachoPlugin for DynaRoomsClientGuest {
         method: &str,
         input: Payload,
     ) -> Result<Payload, PluginError> {
-        if service != SERVICE {
-            return Err(PluginError::new(
-                "unknown_method",
-                format!("unsupported call {service}.{method}"),
-            ));
-        }
-        match method {
-            "configure" => {
+        match (service, method) {
+            (SERVICE, "configure") => {
                 let next: ClientConfig = input.parse_json()?;
                 if !next.is_configured() {
                     return Err(PluginError::new(
@@ -105,10 +101,17 @@ impl NachoPlugin for DynaRoomsClientGuest {
                 *self.config.lock().unwrap_or_else(|err| err.into_inner()) = next;
                 Payload::json(&serde_json::json!({ "configured": true }))
             }
-            "invoke_tool" => {
+            (SERVICE, "invoke_tool") => {
                 let req: InvokeToolReq = input.parse_json()?;
                 let host = WasmHost { ctx };
                 let res = block_on(api::invoke_tool(&host, &self.config(), req))
+                    .map_err(plugin_error)?;
+                Payload::json(&res)
+            }
+            (PROFILES_SERVICE, "complete") => {
+                let req: CompleteReq = input.parse_json()?;
+                let host = WasmHost { ctx };
+                let res = block_on(api::complete(&host, &self.config(), req))
                     .map_err(plugin_error)?;
                 Payload::json(&res)
             }
