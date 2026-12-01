@@ -1270,7 +1270,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let approved: OpDecideRes = owner_ops_call(
         &kernel,
         "op_decide",
-        json!({"id": &ops.operations[0].id, "approve": true}),
+        json!({"id": &ops.operations[0].id, "decision": "allow"}),
     )
     .await
     .unwrap();
@@ -1287,7 +1287,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
         &kernel,
         "service.test_ui_ops",
         "op_decide",
-        json!({"id": &ops2.operations[0].id, "approve": false, "reason": "no"}),
+        json!({"id": &ops2.operations[0].id, "decision": "deny", "reason": "no"}),
     )
     .await
     .unwrap();
@@ -1328,7 +1328,7 @@ async fn e2e_ops_default_owner_requested_by_cannot_execute_rooms_approvals() {
     let decided: OpDecideRes = owner_ops_call(
         &kernel,
         "op_decide",
-        json!({"id": &forged.operation.id, "approve": true}),
+        json!({"id": &forged.operation.id, "decision": "allow"}),
     )
     .await
     .unwrap();

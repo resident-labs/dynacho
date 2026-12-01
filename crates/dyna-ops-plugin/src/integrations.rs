@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dyna_room::tree::{Node, Tree};
 use nacho_contracts::services;
@@ -23,7 +23,7 @@ pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
         "plugin_id": ID,
         "service": SERVICE,
-        "methods": ["link_op", "link_question"]
+        "methods": ["link_op", "link_question", "link_tool", "link_tool_defs"]
     });
     let _ = host.call(LINK_SERVICE, "allow", req).await;
 }
@@ -72,7 +72,9 @@ pub(crate) async fn load_room_tree<H: Host + ?Sized>(
     };
     let mut nodes = Vec::with_capacity(res.sessions.len());
     let mut inactive = BTreeSet::new();
+    let mut names = BTreeMap::new();
     for entry in res.sessions {
+        names.insert(entry.session.id.clone(), entry.session.name.clone());
         if entry.session.state != "open" {
             inactive.insert(entry.session.id.clone());
         }
@@ -85,6 +87,7 @@ pub(crate) async fn load_room_tree<H: Host + ?Sized>(
     Ok(Some(RoomTreeSnapshot {
         tree: Tree::new(nodes),
         inactive,
+        names,
     }))
 }
 

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{
-    OpBucket, OpIndexEntry, QuestionIndexEntry, RoomGrants, RoomQuestions,
+    AuthorityRecord, OpBucket, OpIndexEntry, QuestionIndexEntry, RoomGrants, RoomQuestions,
 };
 
 pub(crate) const NS_ROOM_OPS: &str = "dyna_ops_room";
@@ -15,6 +15,7 @@ pub(crate) const NS_OP_INDEX: &str = "dyna_ops_index";
 pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
 pub(crate) const NS_GRANTS: &str = "dyna_ops_grants";
+pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
 const ROOM_PREFIX: &str = "room:";
 
 pub(crate) fn bucket_location(room_id: &str) -> (&'static str, String) {
@@ -208,4 +209,56 @@ pub(crate) async fn put_grants<H: Host + ?Sized>(
     grants: &RoomGrants,
 ) -> Result<(), HostError> {
     put_kv(host, NS_GRANTS, grants_key(room_id), grants).await
+}
+
+fn authority_prefix(room_id: &str) -> String {
+    format!("authority/{room_id}/")
+}
+
+pub(crate) async fn get_authority<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<AuthorityRecord, HostError> {
+    let key = format!("{}{session_id}", authority_prefix(room_id));
+    Ok(get_kv(host, NS_AUTHORITY, &key).await?.unwrap_or_default())
+}
+
+pub(crate) async fn put_authority<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    record: &AuthorityRecord,
+) -> Result<(), HostError> {
+    let key = format!("{}{session_id}", authority_prefix(room_id));
+    put_kv(host, NS_AUTHORITY, key, record).await
+}
+
+pub(crate) async fn list_authority<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Vec<(String, AuthorityRecord)>, HostError> {
+    let prefix = authority_prefix(room_id);
+    let req = KvListReq {
+        namespace: NS_AUTHORITY.to_owned(),
+        prefix: prefix.clone(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut records = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        let Some(session_id) = entry.key.strip_prefix(&prefix) else {
+            continue;
+        };
+        match decode(entry.value) {
+            Ok(record) => records.push((session_id.to_owned(), record)),
+            Err(err) => host.log(
+                "warn",
+                &format!(
+                    "skipping undecodable authority record {}: {}",
+                    entry.key, err.message
+                ),
+            ),
+        }
+    }
+    Ok(records)
 }
