@@ -9,11 +9,12 @@ use serde_json::Value;
 
 use super::composer::{ComposerData, composer_surface};
 use super::events;
+use super::host::{CallBytes, join2, unavailable};
 use super::nodes;
-use super::stubs::runtime;
-use super::stubs::state::{self, StudioState};
-use super::stubs::{CallBytes, join2};
 use crate::host::{Host, HostError, call_json};
+
+const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
+const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.session-composer.";
 
 struct CachedEventUi {
     session_id: String,
@@ -82,42 +83,49 @@ fn parse_events_bytes(bytes: &[u8]) -> Vec<SessionEvent> {
         .unwrap_or_default()
 }
 
-pub(crate) async fn stage<H: Host>(host: &H) -> Result<UiNode, HostError> {
-    let studio = state::load(host).await?;
-    let sid = studio.selected_session_id.as_deref();
-    let (loaded_events, running) = join2(load_events(host, &studio), turn_running(host, sid)).await;
+pub(crate) async fn stage<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    session_name: &str,
+) -> Result<UiNode, HostError> {
+    let (loaded_events, running) = join2(
+        load_events(host, session_id),
+        turn_running(host, Some(session_id)),
+    )
+    .await;
     let loaded_events = loaded_events?;
-    let (stream_draft, exec_draft) = load_live_drafts(host, &studio, running).await;
+    let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
     let main = vec![
         stream(
+            format!("{SCROLL_ID_PREFIX}{session_id}"),
             loaded_events.into_nodes(),
             running,
             stream_draft.as_deref(),
             exec_draft.as_ref(),
         ),
-        dock(running),
+        dock(session_id, session_name, running),
     ];
     Ok(nodes::stage(main))
 }
 
-async fn load_live_drafts<H: Host>(
+async fn load_live_drafts<H: Host + ?Sized>(
     host: &H,
-    studio: &StudioState,
+    session_id: &str,
     running: bool,
 ) -> (Option<String>, Option<ExecStreamDraft>) {
     if !running {
         return (None, None);
     }
-    let sid = studio.selected_session_id.as_deref();
+    let sid = Some(session_id);
     join2(load_stream_draft(host, sid), load_exec_stream(host, sid)).await
 }
 
-async fn load_events<H: Host>(host: &H, studio: &StudioState) -> Result<LoadedEvents, HostError> {
-    let Some(session_id) = studio.selected_session_id.clone() else {
-        return Ok(LoadedEvents::Empty);
-    };
+async fn load_events<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<LoadedEvents, HostError> {
     let request = GetEventsReq {
-        session_id: session_id.clone(),
+        session_id: session_id.to_owned(),
         after_seq: 0,
         limit: None,
     };
@@ -144,13 +152,13 @@ async fn load_events<H: Host>(host: &H, studio: &StudioState) -> Result<LoadedEv
     }
     let events = parse_events_bytes(&raw);
     Ok(LoadedEvents::Fresh {
-        session_id,
+        session_id: session_id.to_owned(),
         fingerprint,
         events,
     })
 }
 
-async fn load_stream_draft<H: Host>(host: &H, session_id: Option<&str>) -> Option<String> {
+async fn load_stream_draft<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> Option<String> {
     let session_id = session_id?;
     let request = KvGetReq {
         namespace: "loop_stream".to_owned(),
@@ -170,7 +178,10 @@ struct ExecStreamDraft {
     backend: Option<String>,
 }
 
-async fn load_exec_stream<H: Host>(host: &H, session_id: Option<&str>) -> Option<ExecStreamDraft> {
+async fn load_exec_stream<H: Host + ?Sized>(
+    host: &H,
+    session_id: Option<&str>,
+) -> Option<ExecStreamDraft> {
     let session_id = session_id?;
     let request = KvGetReq {
         namespace: "exec_stream".to_owned(),
@@ -191,7 +202,7 @@ async fn load_exec_stream<H: Host>(host: &H, session_id: Option<&str>) -> Option
     Some(ExecStreamDraft { text, backend })
 }
 
-pub(crate) async fn turn_running<H: Host>(host: &H, session_id: Option<&str>) -> bool {
+pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> bool {
     let Some(session_id) = session_id else {
         return false;
     };
@@ -201,7 +212,7 @@ pub(crate) async fn turn_running<H: Host>(host: &H, session_id: Option<&str>) ->
     match call_json::<_, _, TurnStatusRes>(host, services::RUNTIMES, "turn_status", &request).await
     {
         Ok(response) => response.running,
-        Err(error) if runtime::unavailable(&error) => {
+        Err(error) if unavailable(&error) => {
             call_json::<_, _, TurnStatusRes>(host, services::LOOP, "turn_status", &request)
                 .await
                 .is_ok_and(|response| response.running)
@@ -211,6 +222,7 @@ pub(crate) async fn turn_running<H: Host>(host: &H, session_id: Option<&str>) ->
 }
 
 fn stream(
+    scroll_id: String,
     mut children: Vec<UiNode>,
     running: bool,
     draft: Option<&str>,
@@ -231,7 +243,7 @@ fn stream(
     }
     let inner = nodes::centered(736, 18, children);
     UiNode::Scroll {
-        id: "chat-scroll".to_owned(),
+        id: scroll_id,
         style: NodeStyle {
             axis: Axis::Vertical,
             flex_grow: Some(1),
@@ -326,8 +338,12 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     }
 }
 
-fn dock(running: bool) -> UiNode {
-    let surface = composer_surface(ComposerData { running });
+fn dock(session_id: &str, session_name: &str, running: bool) -> UiNode {
+    let surface = composer_surface(ComposerData {
+        field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
+        session_name: session_name.to_owned(),
+        running,
+    });
     let inner = nodes::centered(736, 8, vec![surface]);
     nodes::boxed(
         NodeStyle {

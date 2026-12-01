@@ -47,6 +47,7 @@ struct FakeHost {
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
+    session_events: Mutex<Vec<Value>>,
 }
 
 impl FakeHost {
@@ -101,6 +102,9 @@ impl FakeHost {
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
+            (services::SESSION, "get_events") => Ok(json!({
+                "events": *self.session_events.lock().unwrap_or_else(|e| e.into_inner())
+            })),
             (services::LOOP, "steer") => {
                 self.loop_steers
                     .lock()
@@ -1142,4 +1146,5 @@ mod ui_view;
 mod room_composer;
 mod feed_tail;
 mod sessions_sidebar;
+mod session_chat;
 mod session_page;

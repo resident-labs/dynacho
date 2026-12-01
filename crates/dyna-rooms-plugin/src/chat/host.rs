@@ -79,25 +79,8 @@ impl<H: Host + ?Sized> CallBytes for H {
     }
 }
 
-pub(crate) mod state {
-    use crate::host::{Host, HostError};
-
-    #[derive(Default)]
-    pub(crate) struct StudioState {
-        pub selected_session_id: Option<String>,
-    }
-
-    pub(crate) async fn load<H: Host>(_host: &H) -> Result<StudioState, HostError> {
-        Ok(StudioState::default())
-    }
-}
-
-pub(crate) mod runtime {
-    use crate::host::HostError;
-
-    pub(crate) fn unavailable(error: &HostError) -> bool {
-        error.code == "unknown"
-            || error.code == "service_not_found"
-            || error.message.contains("not found")
-    }
+pub(crate) fn unavailable(error: &HostError) -> bool {
+    error.code == "unknown"
+        || error.code == "service_not_found"
+        || error.message.contains("not found")
 }
