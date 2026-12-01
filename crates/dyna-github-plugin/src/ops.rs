@@ -138,6 +138,8 @@ pub(crate) struct PrListReq {
     #[serde(default)]
     pub room_id: String,
     #[serde(default)]
+    pub session_id: String,
+    #[serde(default)]
     pub all: bool,
 }
 
@@ -190,6 +192,8 @@ pub(crate) struct IssueStatusRes {
 pub(crate) struct IssueListReq {
     #[serde(default)]
     pub room_id: String,
+    #[serde(default)]
+    pub session_id: String,
     #[serde(default)]
     pub all: bool,
 }
@@ -498,6 +502,7 @@ pub(crate) async fn pr_list(
     let list = prs
         .values()
         .filter(|row| target_room.is_empty() || row.room_id == target_room)
+        .filter(|row| req.session_id.is_empty() || row.session_id == req.session_id)
         .filter(|row| req.all || row.pr.state == PrState::Open)
         .map(|row| pr_for(principal.is_session(), row, &viewer))
         .collect();
@@ -680,6 +685,7 @@ pub(crate) async fn issue_list(
     let list = issues
         .values()
         .filter(|row| target_room.is_empty() || row.room_id == target_room)
+        .filter(|row| req.session_id.is_empty() || row.session_id == req.session_id)
         .filter(|row| req.all || row.issue.state == IssueState::Open)
         .map(|row| issue_for(principal.is_session(), row, &viewer))
         .collect();

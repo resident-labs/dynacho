@@ -1,6 +1,7 @@
 mod gate;
 mod gate_read;
 mod link;
+mod list_session;
 mod mock_host;
 mod open;
 mod open_checks;
