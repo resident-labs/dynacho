@@ -1,8 +1,9 @@
 use nacho_contracts::runtime::{ComputeSessionReq, ComputeState, ComputeStatus};
 use nacho_contracts::services;
-use nacho_contracts::ui::{Align, Axis, Justify, NodeStyle, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 
 use super::nodes;
+use super::usage::{self, Usage};
 use crate::host::{Host, call_json};
 
 pub(crate) async fn load_status<H: Host + ?Sized>(host: &H, session_id: &str) -> ComputeStatus {
@@ -18,7 +19,7 @@ pub(crate) fn is_visible(status: &ComputeStatus) -> bool {
     status.state != ComputeState::None
 }
 
-pub(crate) fn section(status: &ComputeStatus) -> UiNode {
+pub(crate) fn section(status: &ComputeStatus, usage: &Usage) -> UiNode {
     let (label, tone, icon) = state_meta(status);
     let mut items = vec![nodes::row(
         6,
@@ -30,20 +31,9 @@ pub(crate) fn section(status: &ComputeStatus) -> UiNode {
     if is_visible(status)
         && let Some(size) = &status.instance_size
     {
-        items.push(nodes::boxed(
-            NodeStyle {
-                axis: Axis::Horizontal,
-                align: Some(Align::Center),
-                justify: Some(Justify::Between),
-                gap: Some(6),
-                ..NodeStyle::default()
-            },
-            vec![
-                nodes::text("Reserved", TextSize::Xs, UiTone::Muted),
-                nodes::mono(size, TextSize::Xs, UiTone::Muted),
-            ],
-        ));
+        items.push(nodes::figure("Reserved", size));
     }
+    items.extend(usage::rows(usage));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,

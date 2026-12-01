@@ -355,3 +355,74 @@ async fn an_unknown_hold_kind_opens_nothing() {
     assert!(!res.ok);
     assert_eq!(stored(&host, "ui_hold_modal"), None);
 }
+
+fn set_compute(host: &FakeHost, session_id: &str, state: &str) {
+    *host.compute.lock().unwrap() = Some(json!({
+        "session_id": session_id,
+        "state": state,
+        "instance_size": "1000m CPU / 2048MB",
+    }));
+}
+
+#[tokio::test]
+async fn an_awake_box_shows_cpu_and_memory_meters_and_its_disk() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let lead = selected_lead(&state, &host).await;
+    set_compute(&host, &lead, "awake");
+    *host.box_stats.lock().unwrap() = Some(Ok(json!({
+        "session_id": &lead,
+        "reading": {
+            "cpu_used": 0.25,
+            "cpu_limit": 1.0,
+            "mem_used_bytes": 86_u64 * 1024 * 1024,
+            "mem_limit_bytes": 2048_u64 * 1024 * 1024,
+            "disk_used_bytes": 4_509_715_660_u64,
+            "measured_at_ms": 1,
+        },
+    })));
+    let rendered = page(&state, &host).await;
+    let cpu = find(&rendered, "label", "CPU (millicores)").unwrap();
+    assert_eq!(cpu["type"], "progress");
+    assert_eq!(
+        (cpu["value"].clone(), cpu["max"].clone()),
+        (json!(250), json!(1000))
+    );
+    let memory = find(&rendered, "label", "Memory (MB)").unwrap();
+    assert_eq!(
+        (memory["value"].clone(), memory["max"].clone()),
+        (json!(86), json!(2048))
+    );
+    assert!(find_text(&rendered, "Disk (box only)").is_some());
+    assert!(find_text(&rendered, "4.2 GB").is_some());
+    assert!(find_text(&rendered, "Unavailable").is_none());
+}
+
+#[tokio::test]
+async fn an_unreadable_box_says_unavailable_and_a_sleeping_one_shows_no_meters() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let lead = selected_lead(&state, &host).await;
+    set_compute(&host, &lead, "awake");
+    for code in ["host_unavailable", "box_stats_failed"] {
+        *host.box_stats.lock().unwrap() = Some(Err(HostError::new(code, "no reading")));
+        let rendered = page(&state, &host).await;
+        assert_eq!(
+            find_text(&rendered, "Unavailable").unwrap()["tone"],
+            "muted"
+        );
+        assert!(find(&rendered, "type", "progress").is_none());
+    }
+
+    *host.box_stats.lock().unwrap() = Some(Ok(json!({ "session_id": &lead, "reading": null })));
+    let rendered = page(&state, &host).await;
+    assert!(find(&rendered, "type", "progress").is_none());
+    assert!(find_text(&rendered, "Unavailable").is_none());
+
+    set_compute(&host, &lead, "sleeping");
+    *host.box_stats.lock().unwrap() = Some(Err(HostError::new("box_stats_failed", "stopped")));
+    let rendered = page(&state, &host).await;
+    assert!(find_text(&rendered, "Box · Sleeping").is_some());
+    assert!(find_text(&rendered, "Unavailable").is_none());
+    assert!(find(&rendered, "type", "progress").is_none());
+}

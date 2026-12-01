@@ -1,6 +1,7 @@
 use nacho_contracts::runtime::ComputeStatus;
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 
+use super::usage::{self, Usage};
 use super::{compute, holds, nodes};
 use crate::host::Host;
 use crate::ops::SessionSummary;
@@ -11,8 +12,9 @@ pub(crate) async fn render<H: Host + ?Sized>(
     sessions: &[SessionSummary],
 ) -> UiNode {
     let status = compute::load_status(host, session_id).await;
+    let usage = usage::load(host, &status).await;
     let child_count = holds::children(sessions, session_id).len();
-    nodes::frame(vec![header(), body(&status, child_count)])
+    nodes::frame(vec![header(), body(&status, &usage, child_count)])
 }
 
 fn header() -> UiNode {
@@ -33,7 +35,7 @@ fn header() -> UiNode {
     nodes::boxed(nodes::header_style(), vec![inset])
 }
 
-fn body(status: &ComputeStatus, child_count: usize) -> UiNode {
+fn body(status: &ComputeStatus, usage: &Usage, child_count: usize) -> UiNode {
     UiNode::Scroll {
         id: "dyna.rooms.panel-scroll".to_owned(),
         style: NodeStyle {
@@ -47,7 +49,7 @@ fn body(status: &ComputeStatus, child_count: usize) -> UiNode {
         on_near_start: None,
         on_near_end: None,
         children: vec![
-            compute::section(status),
+            compute::section(status, usage),
             UiNode::Divider,
             holds::section(child_count),
         ],

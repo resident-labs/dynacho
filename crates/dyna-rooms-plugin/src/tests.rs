@@ -53,6 +53,7 @@ struct FakeHost {
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
     compute: Mutex<Option<Value>>,
+    box_stats: Mutex<Option<Result<Value, HostError>>>,
 }
 
 impl FakeHost {
@@ -110,6 +111,17 @@ impl FakeHost {
                 .unwrap_or_else(|e| e.into_inner())
                 .clone()
                 .ok_or_else(|| HostError::new("service_not_found", format!("{service}.{method}"))),
+            ("service.runtime.podman", "box_stats") => self
+                .box_stats
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .unwrap_or_else(|| {
+                    Err(HostError::new(
+                        "service_not_found",
+                        format!("{service}.{method}"),
+                    ))
+                }),
             (svc, "deliver_post") => self.deliver_post(svc, input),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
