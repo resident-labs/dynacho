@@ -5,16 +5,13 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::models::{
-    AuthorityRecord, OpBucket, OpIndexEntry, QuestionIndexEntry, RoomGrants, RoomQuestions,
-};
+use crate::models::{AuthorityRecord, OpBucket, OpIndexEntry, QuestionIndexEntry, RoomQuestions};
 
 pub(crate) const NS_ROOM_OPS: &str = "dyna_ops_room";
 pub(crate) const NS_GLOBAL_OPS: &str = "dyna_ops_global";
 pub(crate) const NS_OP_INDEX: &str = "dyna_ops_index";
 pub(crate) const NS_ROOM_QUESTIONS: &str = "dyna_ops_questions";
 pub(crate) const NS_QUESTION_INDEX: &str = "dyna_ops_question_index";
-pub(crate) const NS_GRANTS: &str = "dyna_ops_grants";
 pub(crate) const NS_AUTHORITY: &str = "dyna_ops_authority";
 const ROOM_PREFIX: &str = "room:";
 
@@ -36,10 +33,6 @@ pub(crate) fn room_questions_key(room_id: &str) -> String {
 
 pub(crate) fn question_index_key(question_id: &str) -> String {
     format!("question:{question_id}")
-}
-
-pub(crate) fn grants_key(room_id: &str) -> String {
-    format!("{ROOM_PREFIX}{room_id}")
 }
 
 pub(crate) fn replay_key(
@@ -192,23 +185,6 @@ pub(crate) async fn put_question_index<H: Host + ?Sized>(
         room_id: room_id.to_owned(),
     };
     put_kv(host, NS_QUESTION_INDEX, question_index_key(question_id), &entry).await
-}
-
-pub(crate) async fn get_grants<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-) -> Result<RoomGrants, HostError> {
-    Ok(get_kv(host, NS_GRANTS, &grants_key(room_id))
-        .await?
-        .unwrap_or_default())
-}
-
-pub(crate) async fn put_grants<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    grants: &RoomGrants,
-) -> Result<(), HostError> {
-    put_kv(host, NS_GRANTS, grants_key(room_id), grants).await
 }
 
 fn authority_prefix(room_id: &str) -> String {

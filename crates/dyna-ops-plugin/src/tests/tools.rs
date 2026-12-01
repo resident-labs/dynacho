@@ -19,7 +19,7 @@ fn tool_is_defined_with_every_action() {
             .as_array()
             .unwrap()
             .len(),
-        7
+        9
     );
 }
 
@@ -71,4 +71,22 @@ fn a_worker_cannot_decide_others_through_the_tool() {
     )
     .unwrap();
     assert!(!res.ok && res.summary.contains("forbidden"));
+}
+
+#[test]
+fn ask_through_the_tool_returns_who_the_question_waits_on() {
+    let host = FakeHost::default();
+    let res: nacho_contracts::tools::InvokeToolRes = decode(
+        invoke(
+            &host,
+            "worker",
+            json!({"action": "ask", "text": "deploy now?", "meanwhile": "testing"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(res.ok, "{}", res.output);
+    let out: Value = serde_json::from_str(&res.output).unwrap();
+    assert_eq!(out["waiting_on"], "lead");
+    assert_eq!(out["question"]["session_id"], "worker");
 }

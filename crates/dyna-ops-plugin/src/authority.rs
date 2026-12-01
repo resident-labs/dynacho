@@ -6,8 +6,60 @@ use serde::{Deserialize, Serialize};
 use crate::domain::{RoomTreeSnapshot, resolve_action_actor};
 use crate::host::{Gate, Host, HostError};
 use crate::integrations::load_room_tree;
-use crate::models::{GrantEntry, OpClass, Operation};
+use crate::models::{ChainEntry, GrantEntry, OpClass, Operation, QuestionRecord};
 use crate::store::{get_authority, list_authority, put_authority};
+
+pub(crate) trait Request {
+    fn room_id(&self) -> &str;
+    fn requester(&self) -> Option<&str>;
+    fn chain(&self) -> &[ChainEntry];
+    fn class(&self) -> OpClass;
+    fn kind(&self) -> Option<&str>;
+}
+
+impl Request for Operation {
+    fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    fn requester(&self) -> Option<&str> {
+        self.actor.session_id()
+    }
+
+    fn chain(&self) -> &[ChainEntry] {
+        &self.chain
+    }
+
+    fn class(&self) -> OpClass {
+        self.class
+    }
+
+    fn kind(&self) -> Option<&str> {
+        Some(&self.kind)
+    }
+}
+
+impl Request for QuestionRecord {
+    fn room_id(&self) -> &str {
+        &self.room_id
+    }
+
+    fn requester(&self) -> Option<&str> {
+        Some(&self.session_id)
+    }
+
+    fn chain(&self) -> &[ChainEntry] {
+        &self.chain
+    }
+
+    fn class(&self) -> OpClass {
+        OpClass::Delegated
+    }
+
+    fn kind(&self) -> Option<&str> {
+        None
+    }
+}
 
 pub(crate) fn valid_pattern(pattern: &str) -> bool {
     if pattern == "*" {
@@ -112,27 +164,27 @@ impl RoomView {
                 .is_some_and(|session| self.holds(session, kind))
     }
 
-    pub(crate) fn derive_decider(&self, op: &Operation) -> Principal {
-        self.walk_up(op, &BTreeSet::new())
+    pub(crate) fn derive_decider(&self, req: &impl Request) -> Principal {
+        self.walk_up(req, &BTreeSet::new())
     }
 
     pub(crate) fn derive_decider_before_close(
         &self,
-        op: &Operation,
+        req: &impl Request,
         closed: &BTreeSet<String>,
     ) -> Principal {
-        self.walk_up(op, closed)
+        self.walk_up(req, closed)
     }
 
-    fn walk_up(&self, op: &Operation, reopened: &BTreeSet<String>) -> Principal {
-        if op.room_id.is_empty() || op.class != OpClass::Delegated {
+    fn walk_up(&self, req: &impl Request, reopened: &BTreeSet<String>) -> Principal {
+        if req.room_id().is_empty() || req.class() != OpClass::Delegated {
             return Principal::Owner;
         }
-        let (Some(snap), Some(requester)) = (&self.snap, op.actor.session_id()) else {
+        let (Some(snap), Some(requester)) = (&self.snap, req.requester()) else {
             return Principal::Owner;
         };
-        let mut current = op
-            .chain
+        let mut current = req
+            .chain()
             .iter()
             .filter(|entry| snap.tree.above(&entry.session, requester))
             .min_by_key(|entry| snap.tree.depth(&entry.session))
@@ -140,7 +192,7 @@ impl RoomView {
         while let Some(parent) = snap.tree.parent(current) {
             let present =
                 snap.is_open(parent) || (snap.tree.contains(parent) && reopened.contains(parent));
-            if present && self.holds(parent, &op.kind) {
+            if present && req.kind().is_none_or(|kind| self.holds(parent, kind)) {
                 return Principal::session(parent);
             }
             current = parent;
@@ -148,17 +200,17 @@ impl RoomView {
         Principal::Owner
     }
 
-    pub(crate) fn can_decide(&self, op: &Operation, actor: &Principal) -> bool {
+    pub(crate) fn can_decide(&self, req: &impl Request, actor: &Principal) -> bool {
         match actor {
             Principal::Owner => true,
             Principal::Session { session } => {
-                if op.room_id.is_empty() || op.actor.session_id() == Some(session.as_str()) {
+                if req.room_id().is_empty() || req.requester() == Some(session.as_str()) {
                     return false;
                 }
-                if self.derive_decider(op) == *actor {
+                if self.derive_decider(req) == *actor {
                     return true;
                 }
-                op.class == OpClass::Delegated
+                req.class() == OpClass::Delegated
                     && self
                         .snap
                         .as_ref()

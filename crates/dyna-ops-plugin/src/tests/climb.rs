@@ -38,7 +38,7 @@ pub(super) fn grant_lead(host: &FakeHost, kind: &str) {
     .unwrap();
 }
 
-fn notices_to(host: &FakeHost, target: Option<&str>) -> Vec<String> {
+pub(super) fn notices_to(host: &FakeHost, target: Option<&str>) -> Vec<String> {
     host.notices
         .lock()
         .unwrap_or_else(|e| e.into_inner())

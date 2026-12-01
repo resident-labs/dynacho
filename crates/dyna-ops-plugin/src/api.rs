@@ -11,29 +11,28 @@ use crate::domain::{
     DedupKey, can_view_op, can_withdraw, canonical_json_sha256, compute_expires_at,
     expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
     recover_interrupted_in_bucket, request_scope, resolve_action_actor, resolve_submit_actor,
-    should_run_immediately, sort_questions_for_list, truncate_label, validate_client_id,
-    validate_question_text,
+    should_run_immediately, sort_questions_for_list, validate_client_id, validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    emit_event, invoke_execute_approved, load_room_tree, post_notice, register_link_allowlist,
-    resp_hold_question, resp_release_question, schedule_tick,
+    emit_event, invoke_execute_approved, register_link_allowlist, resp_release_question,
+    schedule_tick,
 };
 use crate::manifest::{
-    SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_ANSWERED,
-    TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED,
+    SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN,
+    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
-    AskOwnerGrantReq, AskOwnerGrantRes, ExecuteApprovedReq, HOLD_LABEL_LIMIT, LinkEnvelope,
-    OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq, OpListRes, OpResult, OpState,
-    OpSubmitReq, OpSubmitRes, OpWithdrawReq, OpWithdrawRes, Operation, QuestionAnswerReq,
-    QuestionAnswerRes, QuestionAskReq, QuestionAskRes, QuestionListReq, QuestionListRes,
-    QuestionRecord, QuestionState, RoomGrants, SessionClosedEvent, TransferredEvent,
+    ExecuteApprovedReq, LinkEnvelope, OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes,
+    OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq,
+    OpWithdrawRes, Operation, QuestionAskReq, QuestionAskRes, QuestionListReq, QuestionListRes,
+    QuestionRecord, QuestionState, SessionClosedEvent, TransferredEvent,
 };
+use crate::question_climb;
 use crate::store::{
-    get_grants, get_op_bucket, get_op_index, get_question_index, get_room_questions,
-    list_op_buckets, list_room_questions, put_grants, put_op_bucket, put_op_index,
-    put_question_index, put_room_questions, replay_key,
+    get_op_bucket, get_op_index, get_question_index, get_room_questions, list_op_buckets,
+    list_room_questions, put_op_bucket, put_op_index, put_question_index, put_room_questions,
+    replay_key,
 };
 use crate::tools;
 use crate::ui;
@@ -78,12 +77,10 @@ async fn dispatch_method<H: Host + ?Sized>(
         "op_get" => encode(&handle_op_get(host, decode(input)?).await?),
         "op_expire" => encode(&handle_op_expire(host, gate, decode_or_default(input)?).await?),
         "question_ask" => encode(&handle_question_ask(host, gate, decode(input)?).await?),
-        "question_answer" => encode(&handle_question_answer(host, gate, decode(input)?).await?),
+        "question_answer" => {
+            encode(&question_climb::handle_question_answer(host, gate, decode(input)?).await?)
+        }
         "question_list" => encode(&handle_question_list(host, decode(input)?).await?),
-        "grant_ask_owner" | "revoke_ask_owner" => encode(
-            &handle_grant_ask_owner(host, gate, decode(input)?, method == "grant_ask_owner")
-                .await?,
-        ),
         "link_op" => handle_link_op(host, gate, decode(input)?).await,
         "invoke_tool" | "link_tool" | "link_tool_defs" => {
             tools::dispatch(host, gate, method, input).await
@@ -132,12 +129,14 @@ pub(crate) async fn handle_link_op<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let (action, stamped) = stamp_link_payload(env)?;
     match action.as_str() {
-        "decide" => encode(&handle_op_decide(host, gate, decode(stamped)?).await?),
-        "withdraw" => {
-            encode(&handle_op_withdraw(host, gate, decode(stamped)?).await?)
+        "decide" => question_climb::handle_decide(host, gate, decode(stamped)?).await,
+        "answer" => {
+            encode(&question_climb::handle_question_answer(host, gate, decode(stamped)?).await?)
         }
+        "withdraw" => question_climb::handle_withdraw(host, gate, decode(stamped)?).await,
         "list" => encode(&handle_op_list(host, decode(stamped)?).await?),
-        "get" => encode(&handle_op_get(host, decode(stamped)?).await?),
+        "ask" => encode(&handle_question_ask(host, gate, decode(stamped)?).await?),
+        "get" => question_climb::handle_get(host, decode(stamped)?).await,
         "grant" => encode(&authority::handle_grant(host, gate, decode(stamped)?).await?),
         "revoke" => encode(&authority::handle_revoke(host, gate, decode(stamped)?).await?),
         "authority" => encode(&authority::handle_authority(host, decode(stamped)?).await?),
@@ -157,10 +156,12 @@ async fn handle_link_question<H: Host + ?Sized>(
     match action.as_str() {
         "ask" => encode(&handle_question_ask(host, gate, decode(stamped)?).await?),
         "list" => encode(&handle_question_list(host, decode(stamped)?).await?),
-        "answer" => Err(HostError::new(
-            "forbidden",
-            "sessions cannot answer owner questions",
-        )),
+        "answer" => {
+            encode(&question_climb::handle_question_answer(host, gate, decode(stamped)?).await?)
+        }
+        "forward" => {
+            encode(&question_climb::handle_question_forward(host, gate, decode(stamped)?).await?)
+        }
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported question action '{other}'"),
@@ -512,11 +513,12 @@ async fn handle_op_list<H: Host + ?Sized>(
     req: OpListReq,
 ) -> Result<OpListRes, HostError> {
     let room_id = req.room_id.trim();
-    if room_id.is_empty() {
-        let actor = resolve_action_actor(req.actor_session.as_deref());
-        if !matches!(actor, Principal::Owner) {
-            return Err(HostError::new("forbidden", "global operations are owner-only"));
-        }
+    let actor = resolve_action_actor(req.actor_session.as_deref());
+    if room_id.is_empty() && !matches!(actor, Principal::Owner) {
+        return Err(HostError::new(
+            "forbidden",
+            "global operations are owner-only",
+        ));
     }
     let bucket = get_op_bucket(host, room_id).await?;
     let view = load_room_view(host, room_id).await?;
@@ -530,10 +532,14 @@ async fn handle_op_list<H: Host + ?Sized>(
             op
         })
         .collect();
-    Ok(OpListRes { operations })
+    let questions = question_climb::waiting_on(host, room_id, &view, &actor).await?;
+    Ok(OpListRes {
+        operations,
+        questions,
+    })
 }
 
-async fn handle_op_get<H: Host + ?Sized>(
+pub(crate) async fn handle_op_get<H: Host + ?Sized>(
     host: &H,
     req: OpGetReq,
 ) -> Result<OpGetRes, HostError> {
@@ -613,30 +619,6 @@ pub(crate) async fn reconcile_indexes<H: Host + ?Sized>(host: &H) -> Result<(), 
     Ok(())
 }
 
-async fn verify_ask_permission<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) -> Result<(), HostError> {
-    let tree = load_room_tree(host, room_id).await?;
-    if let Some(ref snap) = tree {
-        if !snap.is_open(session_id) {
-            return Err(HostError::new("session_closed", "session is not open"));
-        }
-        if snap.is_root(session_id) {
-            return Ok(());
-        }
-    }
-    let grants = get_grants(host, room_id).await?;
-    if grants.ask_owner.contains(session_id) {
-        return Ok(());
-    }
-    Err(HostError::new(
-        "no_grant",
-        "session does not hold ask_owner grant",
-    ))
-}
-
 async fn handle_question_ask<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -657,8 +639,15 @@ async fn handle_question_ask<H: Host + ?Sized>(
     let meanwhile = validate_question_text(&req.meanwhile, "meanwhile")?;
     let client_id = validate_client_id(req.client_id.as_deref())?;
     let rkey = client_id.map(|cid| replay_key("question_ask", "session", &session_id, &cid));
-    verify_ask_permission(host, &room_id, &session_id).await?;
-    let question = commit_new_question(
+    let view = load_room_view(host, &room_id).await?;
+    if view
+        .snap
+        .as_ref()
+        .is_some_and(|snap| !snap.is_open(&session_id))
+    {
+        return Err(HostError::new("session_closed", "session is not open"));
+    }
+    let (question, is_new) = commit_new_question(
         host,
         gate,
         (&room_id, &session_id),
@@ -666,12 +655,19 @@ async fn handle_question_ask<H: Host + ?Sized>(
         rkey.as_deref(),
     )
     .await?;
+    let mut waiting_on = String::new();
     if question.state == QuestionState::Pending {
-        let label = truncate_label(&question.text, HOLD_LABEL_LIMIT);
-        resp_hold_question(host, &session_id, &room_id, &question.id, &label).await?;
+        waiting_on = if is_new {
+            question_climb::announce(host, &view, &question).await?
+        } else {
+            question_climb::waiting_label(&view, &question)
+        };
     }
     ui::emit_ui_updated(host, "question_asked").await;
-    Ok(QuestionAskRes { question })
+    Ok(QuestionAskRes {
+        question,
+        waiting_on,
+    })
 }
 
 fn new_question_record(
@@ -692,6 +688,8 @@ fn new_question_record(
         asked_at_ms: now_ms,
         answered_at_ms: 0,
         withdrawn_at_ms: 0,
+        chain: Vec::new(),
+        decided_by: None,
         replay_key: None,
     }
 }
@@ -702,7 +700,7 @@ async fn commit_new_question<H: Host + ?Sized>(
     ids: (&str, &str),
     body: (&str, &str, bool),
     rkey: Option<&str>,
-) -> Result<QuestionRecord, HostError> {
+) -> Result<(QuestionRecord, bool), HostError> {
     let room_id = ids.0;
     let _hold = gate.hold().await;
     let mut rooms = get_room_questions(host, room_id).await?;
@@ -713,7 +711,7 @@ async fn commit_new_question<H: Host + ?Sized>(
             .find(|q| q.replay_key.as_deref() == Some(key))
     {
         put_question_index(host, &existing.id, room_id).await?;
-        return Ok(existing.clone());
+        return Ok((existing.clone(), false));
     }
     rooms.next_num += 1;
     let qid = make_question_id(room_id, rooms.next_num);
@@ -722,61 +720,7 @@ async fn commit_new_question<H: Host + ?Sized>(
     rooms.questions.push(record.clone());
     put_room_questions(host, room_id, &rooms).await?;
     put_question_index(host, &record.id, room_id).await?;
-    Ok(record)
-}
-
-pub(crate) async fn handle_question_answer<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    req: QuestionAnswerReq,
-) -> Result<QuestionAnswerRes, HostError> {
-    let text = validate_question_text(&req.text, "text")?;
-    let idx = get_question_index(host, &req.id)
-        .await?
-        .ok_or_else(|| HostError::new("not_found", format!("question '{}' not found", req.id)))?;
-    let answered = answer_question(host, gate, (&idx.room_id, &req.id), &text).await?;
-    emit_event(
-        host,
-        TOPIC_QUESTION_ANSWERED,
-        json!({
-            "question_id": &answered.id,
-            "room_id": &answered.room_id,
-            "session_id": &answered.session_id,
-            "answer": &answered.answer
-        }),
-    )
-    .await;
-    resp_release_question(host, &answered.session_id, &answered.id).await?;
-    let notice = format!("Owner answered question {}: {}", answered.id, answered.answer);
-    post_notice(host, &answered.room_id, Some(&answered.session_id), &notice).await;
-    ui::emit_ui_updated(host, "question_answered").await;
-    Ok(QuestionAnswerRes { question: answered })
-}
-
-async fn answer_question<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    target: (&str, &str),
-    text: &str,
-) -> Result<QuestionRecord, HostError> {
-    let (room_id, question_id) = target;
-    let _hold = gate.hold().await;
-    let mut rooms = get_room_questions(host, room_id).await?;
-    let Some(q) = rooms.questions.iter_mut().find(|q| q.id == question_id) else {
-        return Err(HostError::new(
-            "not_found",
-            format!("question '{question_id}' not found"),
-        ));
-    };
-    if q.state != QuestionState::Pending {
-        return Err(HostError::new("conflict", "question is not pending"));
-    }
-    q.state = QuestionState::Answered;
-    q.answer = text.to_owned();
-    q.answered_at_ms = host.now_ms();
-    let snapshot = q.clone();
-    put_room_questions(host, room_id, &rooms).await?;
-    Ok(snapshot)
+    Ok((record, true))
 }
 
 async fn handle_question_list<H: Host + ?Sized>(
@@ -790,35 +734,6 @@ async fn handle_question_list<H: Host + ?Sized>(
     let rooms = get_room_questions(host, room_id).await?;
     let questions = sort_questions_for_list(&rooms.questions);
     Ok(QuestionListRes { questions })
-}
-
-async fn handle_grant_ask_owner<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    req: AskOwnerGrantReq,
-    grant: bool,
-) -> Result<AskOwnerGrantRes, HostError> {
-    let room_id = req.room_id.trim();
-    let session_id = req.session_id.trim();
-    if room_id.is_empty() || session_id.is_empty() {
-        return Err(HostError::new(
-            "invalid_input",
-            "room_id and session_id are required",
-        ));
-    }
-    let _hold = gate.hold().await;
-    let mut grants: RoomGrants = get_grants(host, room_id).await?;
-    if grant {
-        grants.ask_owner.insert(session_id.to_owned());
-    } else {
-        grants.ask_owner.remove(session_id);
-    }
-    put_grants(host, room_id, &grants).await?;
-    Ok(AskOwnerGrantRes {
-        room_id: room_id.to_owned(),
-        session_id: session_id.to_owned(),
-        granted: grant,
-    })
 }
 
 pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &str, data: Value) {
@@ -877,7 +792,7 @@ async fn handle_transferred<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn withdraw_question_by_id<H: Host + ?Sized>(
+pub(crate) async fn withdraw_question_by_id<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     target: (&str, &str),

@@ -614,14 +614,8 @@ fn recover_interrupted_running_and_approved_ops() {
 }
 
 #[test]
-fn question_ask_requires_grant_and_validates_limits() {
+fn question_ask_validates_limits_and_replays() {
     let host = FakeHost::default();
-    assert_eq!(
-        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "q?", "meanwhile": "working"}))
-            .unwrap_err()
-            .code,
-        "no_grant"
-    );
     let root_q: QuestionAskRes = decode(
         call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "ship?", "meanwhile": "testing", "client_id": "q-cid"}))
             .unwrap(),
@@ -634,7 +628,6 @@ fn question_ask_requires_grant_and_validates_limits() {
     .unwrap();
     assert_eq!(replay_q.question.id, root_q.question.id);
 
-    let _ = call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     assert_eq!(
         call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ok?", "meanwhile": "   "}))
             .unwrap_err()
@@ -690,7 +683,6 @@ fn question_list_ordering_and_withdrawn_filtering() {
             .unwrap(),
     )
     .unwrap();
-    let _ = call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     let _ = call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "w", "meanwhile": "m"})).unwrap();
     block_on(api::on_event(&host, &Gate::default(), TOPIC_SESSION_CLOSED, json!({"room_id": "r1", "closed": ["worker"]})));
 
@@ -706,14 +698,8 @@ fn question_list_ordering_and_withdrawn_filtering() {
 }
 
 #[test]
-fn link_paths_answer_is_refused_and_list_works() {
+fn link_paths_list_works() {
     let host = FakeHost::default();
-    assert_eq!(
-        call(&host, "link_question", json!({"session_id": "root", "room_id": "r1", "payload": {"action": "answer", "id": "q1", "text": "no"}}))
-            .unwrap_err()
-            .code,
-        "forbidden"
-    );
     let ui_list: OpListRes = decode(call(&host, "op_list", json!({"room_id": "r1"})).unwrap()).unwrap();
     assert!(ui_list.operations.is_empty());
     let link_list: OpListRes = decode(
@@ -818,5 +804,6 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
 mod authority;
 mod climb;
 mod decider;
+mod question_climb;
 mod tools;
 mod ui;
