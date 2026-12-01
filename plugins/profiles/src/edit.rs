@@ -2,9 +2,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::ROOMS_SERVICE;
-use crate::models::{
-    Edit, Profile, ProfileRes, RemovedRes, RoomsList, Route, SessionsList, valid_name,
-};
+use crate::models::{Edit, Profile, ProfileRes, RemovedRes, RoomsList, SessionsList, valid_name};
 use crate::route;
 use crate::store;
 
@@ -20,11 +18,7 @@ async fn validate_profile<H: Host + ?Sized>(
     host: &H,
     profile: Profile,
 ) -> Result<Profile, HostError> {
-    let account_providers = if profile.route == Route::Accounts {
-        route::list_account_providers(host).await?
-    } else {
-        Vec::new()
-    };
+    let account_providers = route::list_account_providers(host).await?;
     profile.validated(&account_providers)
 }
 
