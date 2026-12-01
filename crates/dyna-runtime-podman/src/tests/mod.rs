@@ -1,5 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod ship;
+
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::Mutex;

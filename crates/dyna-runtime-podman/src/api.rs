@@ -26,6 +26,7 @@ use crate::manifest::{
 };
 use crate::podman::{self, RunContainerParams};
 use crate::replaced;
+use crate::ship;
 use crate::store;
 use crate::sweep;
 use crate::sync;
@@ -476,6 +477,7 @@ async fn settle_wake<H: Host>(
             record.ssh_target.is_some(),
         );
         let plugins = customizer::substitute_plugins(&customization.plugins, &urls);
+        ship::ship_plugin_files(host, &record.host_id, &record.container_name, &plugins).await?;
         client::apply_box_plugins(host, record.local_port, &record.token, &session_id, &plugins)
             .await?;
     }
