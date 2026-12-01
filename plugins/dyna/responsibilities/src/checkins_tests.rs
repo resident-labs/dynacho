@@ -271,6 +271,7 @@ fn tree_node(id: &str, scope_id: &str) -> SessionTreeNode {
         parent_id: None,
         ancestors: Vec::new(),
         children: Vec::new(),
+        ..SessionTreeNode::default()
     }
 }
 

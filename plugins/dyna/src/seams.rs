@@ -214,7 +214,12 @@ async fn get_node<H: Host + ?Sized>(
         ));
     };
     let room = ops::load_tree(host, &room_id).await?;
-    build_node(&room_id, &room, &req.session_id).ok_or_else(|| {
+    let scope_name = ops::get_room(host, &room_id)
+        .await
+        .ok()
+        .map(|meta| meta.name)
+        .filter(|name| !name.is_empty());
+    build_node(&room_id, scope_name.as_deref(), &room, &req.session_id).ok_or_else(|| {
         HostError::new(
             "session_not_found",
             format!("session '{}' is not open in room '{room_id}'", req.session_id),
@@ -226,23 +231,33 @@ async fn list_nodes<H: Host + ?Sized>(
     host: &H,
     req: ListNodesReq,
 ) -> Result<ListNodesRes, HostError> {
-    let room_ids = match req.scope_id {
-        Some(room_id) => vec![room_id],
+    let rooms: Vec<(String, Option<String>)> = match req.scope_id {
+        Some(room_id) => {
+            let name = ops::get_room(host, &room_id)
+                .await
+                .ok()
+                .map(|meta| meta.name)
+                .filter(|n| !n.is_empty());
+            vec![(room_id, name)]
+        }
         None => ops::list_rooms(host)
             .await?
             .rooms
             .into_iter()
-            .map(|r| r.id)
+            .map(|r| {
+                let name = (!r.name.is_empty()).then_some(r.name);
+                (r.id, name)
+            })
             .collect(),
     };
     let mut nodes = Vec::new();
-    for room_id in room_ids {
+    for (room_id, scope_name) in rooms {
         let room = ops::load_tree(host, &room_id).await?;
         for session in room.sessions.values() {
             if session.state == SessionState::Closed {
                 continue;
             }
-            if let Some(node) = build_node(&room_id, &room, &session.id) {
+            if let Some(node) = build_node(&room_id, scope_name.as_deref(), &room, &session.id) {
                 nodes.push(node);
             }
         }
@@ -255,11 +270,17 @@ async fn list_nodes<H: Host + ?Sized>(
     Ok(ListNodesRes { nodes })
 }
 
-fn build_node(room_id: &str, room: &RoomTree, session_id: &str) -> Option<SessionTreeNode> {
+fn build_node(
+    room_id: &str,
+    scope_name: Option<&str>,
+    room: &RoomTree,
+    session_id: &str,
+) -> Option<SessionTreeNode> {
     let tree = room.tree();
     if !tree.contains(session_id) {
         return None;
     }
+    let session = room.sessions.get(session_id)?;
     let parent_id = tree.parent(session_id).map(str::to_owned);
     let mut ancestors = Vec::new();
     let mut cur = session_id;
@@ -277,11 +298,21 @@ fn build_node(room_id: &str, room: &RoomTree, session_id: &str) -> Option<Sessio
         .map(|s| s.id.clone())
         .collect();
     children.sort();
+    let has_children = room
+        .sessions
+        .values()
+        .any(|s| s.parent.as_deref() == Some(session_id));
+    let name = (!session.name.is_empty()).then(|| session.name.clone());
+    let profile = (!session.profile.trim().is_empty()).then(|| session.profile.clone());
     Some(SessionTreeNode {
         session_id: session_id.to_owned(),
         scope_id: room_id.to_owned(),
+        name,
+        scope_name: scope_name.map(str::to_owned),
+        profile,
         parent_id,
         ancestors,
         children,
+        has_children,
     })
 }

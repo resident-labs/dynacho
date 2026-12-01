@@ -199,6 +199,7 @@ fn tree_node(id: &str, parent: Option<&str>, ancestors: &[&str], children: &[&st
         parent_id: parent.map(str::to_owned),
         ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
         children: children.iter().map(|s| (*s).to_owned()).collect(),
+        ..SessionTreeNode::default()
     }
 }
 
