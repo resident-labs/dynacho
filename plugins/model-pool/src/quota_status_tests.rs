@@ -13,7 +13,7 @@ use crate::quota::{
 use crate::quota_status::{AccountQuota, account_quota};
 use crate::refresh::{RefreshConfig, RefreshManager};
 use crate::store::{AccountRecord, PoolStore, Vendor};
-use crate::test_support::{TestHost, new_account, stage_and_activate};
+use crate::test_support::{TestHost, cards, new_account, stage_and_activate};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError, VendorRegistry,
@@ -316,6 +316,12 @@ async fn window_names_and_elapsed_come_from_the_window_length() {
                 used_percent: 30.0,
                 reset_at: Some(1_000),
             },
+            QuotaWindow {
+                model: None,
+                window_secs: 2_592_000,
+                used_percent: 40.0,
+                reset_at: None,
+            },
         ],
         balance: BalanceState::Subscription,
     };
@@ -326,6 +332,7 @@ async fn window_names_and_elapsed_come_from_the_window_length() {
     assert_eq!(quota.windows[1].elapsed_percent, None);
     assert_eq!(quota.windows[2].name, "2h");
     assert_eq!(quota.windows[2].elapsed_percent, Some(100.0));
+    assert_eq!(quota.windows[3].name, "monthly");
 }
 
 fn quota(label: &str, windows: Vec<crate::quota_status::WindowStatus>) -> AccountQuota {
@@ -362,7 +369,7 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
         quota("Claude 3", vec![window]),
         quota("Claude 4", Vec::new()),
     ];
-    let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&accounts), 1_000)).unwrap();
     assert!(card.contains("Weekly · resets in 1d 1h"));
     assert!(card.contains("\"value\":57"));
     assert!(card.contains("Claude 3"));
@@ -375,7 +382,7 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
 fn a_usage_error_reads_as_plain_words() {
     let mut account = quota("Claude 3", Vec::new());
     account.error = Some("network_error".to_owned());
-    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
     assert!(card.contains("Couldn't reach Claude for usage."));
     assert!(!card.contains("network_error"));
 }
@@ -384,7 +391,25 @@ fn a_usage_error_reads_as_plain_words() {
 fn a_paused_account_on_home_says_why_on_its_subtitle_line() {
     let mut account = quota("Spare Claude", Vec::new());
     account.state = crate::store::AccountState::Quarantined;
-    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
     assert!(card.contains("Claude refused its sign-in · Reconnect in Settings"));
     assert!(!card.contains("No usage reading yet"));
+}
+
+#[test]
+fn a_spent_account_on_home_says_spent_and_its_window_reads_as_reached() {
+    let window = crate::quota_status::WindowStatus {
+        name: "monthly".to_owned(),
+        model: None,
+        used_percent: 100.0,
+        elapsed_percent: None,
+        reset_at: Some(1_000 + 3_600),
+    };
+    let account = quota("Go 1", vec![window]);
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
+    assert!(card.contains("\"Spent\""));
+    assert!(!card.contains("\"Active\""));
+    assert!(card.contains("Monthly · limit reached · resets in 1h 0m"));
+    assert!(card.contains("\"bg\":\"warning_soft\""));
+    assert!(!card.contains("\"type\":\"progress\""));
 }

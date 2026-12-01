@@ -8,6 +8,7 @@ use crate::{DynaModelPoolPlugin, store_to_kernel_err};
 
 const FIVE_HOUR_SECS: i64 = 18_000;
 const WEEK_SECS: i64 = 604_800;
+const MONTH_SECS: i64 = 2_592_000;
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct QuotaStatusReq {
@@ -32,6 +33,7 @@ fn window_name(window_secs: i64) -> String {
         REFUSAL_WINDOW_SECS => "refused".to_owned(),
         FIVE_HOUR_SECS => "5-hour".to_owned(),
         WEEK_SECS => "weekly".to_owned(),
+        MONTH_SECS => "monthly".to_owned(),
         secs => format!("{}h", secs / 3600),
     }
 }

@@ -106,11 +106,28 @@ fn key_label(key: &str) -> String {
 }
 
 fn rejected_key(err: &VendorError, key: &str) -> KernelError {
-    let reason = err.to_string().replace(key, "[REDACTED]");
-    KernelError::plugin(
-        "invalid_key",
-        format!("OpenCode Go didn't accept that key: {reason}"),
-    )
+    match err {
+        VendorError::HttpStatus {
+            status: 401 | 403, ..
+        } => KernelError::plugin(
+            "invalid_key",
+            "OpenCode Go didn't accept that key. Check the key and try again.",
+        ),
+        VendorError::Network(_)
+        | VendorError::HttpStatus {
+            status: 500..=599, ..
+        } => KernelError::plugin(
+            "network_error",
+            "Couldn't reach OpenCode Go to check that key. Try again.",
+        ),
+        other => {
+            let reason = other.to_string().replace(key, "[REDACTED]");
+            KernelError::plugin(
+                "invalid_key",
+                format!("OpenCode Go didn't accept that key: {reason}"),
+            )
+        }
+    }
 }
 
 async fn save_key(

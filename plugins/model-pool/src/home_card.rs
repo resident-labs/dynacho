@@ -1,17 +1,20 @@
 use dyna_ui_nodes::{self as nodes, Action, group, group_heading, icon_tile};
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq,
-    UiActionRes, UiNode, UiSurface, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, OverflowMode, SurfaceBg, TextSize,
+    UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use dyna_accounts_contracts::{AccountAction, AccountItem, AccountProvider, AccountState};
+
+use crate::account_sources::map_state;
 use crate::accounts;
 use crate::quota::now_unix_secs;
 use crate::quota_status::{AccountQuota, WindowStatus};
-use crate::signin::{self, vendor_name};
-use crate::store::{AccountState, Vendor};
+use crate::signin::vendor_name;
+use crate::store::{AccountState as StoreState, Vendor};
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
@@ -23,6 +26,47 @@ const PRIORITY: i32 = 20;
 #[derive(Debug, Deserialize)]
 struct RenderSlotReq {
     slot: String,
+}
+
+pub(crate) struct CardAccount {
+    pub icon: String,
+    pub label: String,
+    pub badge: (&'static str, UiTone),
+    pub subtitle: String,
+    pub windows: Vec<WindowStatus>,
+    pub warning: Option<String>,
+}
+
+impl From<&AccountQuota> for CardAccount {
+    fn from(account: &AccountQuota) -> Self {
+        Self {
+            icon: accounts::vendor_icon(account.vendor).to_owned(),
+            label: account.label.clone(),
+            badge: state_badge(map_state(account.state), &account.windows),
+            subtitle: account_subtitle(account),
+            windows: account.windows.clone(),
+            warning: account
+                .error
+                .as_deref()
+                .map(|error| usage_error(account.vendor, error)),
+        }
+    }
+}
+
+impl CardAccount {
+    fn from_item(provider: &AccountProvider, item: &AccountItem) -> Option<Self> {
+        Some(Self {
+            icon: provider.icon.clone(),
+            label: item.label.clone(),
+            badge: item_badge(item),
+            subtitle: item
+                .state_detail
+                .clone()
+                .unwrap_or_else(|| provider.name.clone()),
+            windows: item.usage.clone()?,
+            warning: None,
+        })
+    }
 }
 
 pub(crate) async fn register(ctx: &Context) {
@@ -46,7 +90,25 @@ pub(crate) async fn unregister(ctx: &Context) {
     }
 }
 
-pub(crate) fn state_tone(state: AccountState) -> UiTone {
+pub(crate) fn item_badge(item: &AccountItem) -> (&'static str, UiTone) {
+    if item.state == AccountState::Active && item.actions.contains(&AccountAction::ClearLimit) {
+        return ("Limited", UiTone::Warning);
+    }
+    state_badge(item.state, item.usage.as_deref().unwrap_or_default())
+}
+
+fn state_badge(state: AccountState, windows: &[WindowStatus]) -> (&'static str, UiTone) {
+    if state == AccountState::Active && windows.iter().any(spent) {
+        return ("Spent", UiTone::Warning);
+    }
+    (state_label(state), state_tone(state))
+}
+
+fn spent(window: &WindowStatus) -> bool {
+    window.used_percent >= 100.0
+}
+
+fn state_tone(state: AccountState) -> UiTone {
     match state {
         AccountState::Active => UiTone::Success,
         AccountState::Staged => UiTone::Muted,
@@ -55,7 +117,7 @@ pub(crate) fn state_tone(state: AccountState) -> UiTone {
     }
 }
 
-pub(crate) fn state_label(state: AccountState) -> &'static str {
+fn state_label(state: AccountState) -> &'static str {
     match state {
         AccountState::Active => "Active",
         AccountState::Staged => "Setting up",
@@ -84,11 +146,60 @@ fn window_node(window: &WindowStatus, now: i64) -> UiNode {
     if let Some(first) = name.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
+    let resets = reset_in(window.reset_at, now);
+    if spent(window) {
+        return spent_window(format!("{name} · limit reached{resets}"));
+    }
     UiNode::Progress {
         value: used.round() as u32,
         max: 100,
-        label: Some(format!("{name}{}", reset_in(window.reset_at, now))),
+        label: Some(format!("{name}{resets}")),
     }
+}
+
+fn spent_window(label: String) -> UiNode {
+    let total = UiNode::RichText {
+        value: "100/100".to_owned(),
+        size: TextSize::Xs,
+        tone: UiTone::Warning,
+        bold: false,
+        mono: true,
+        color: None,
+        size_px: None,
+        weight: None,
+    };
+    let bar = nodes::boxed(
+        NodeStyle {
+            height: Some(6),
+            radius: Some(99),
+            bg: Some(SurfaceBg::WarningSoft),
+            border: Some(BorderSide::All),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    );
+    let count = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            width: Some(56),
+            justify: Some(Justify::End),
+            ..NodeStyle::default()
+        },
+        vec![total],
+    );
+    let header = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Start),
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::grow(nodes::text(label, TextSize::Xs, UiTone::Warning)),
+            count,
+        ],
+    );
+    nodes::column(4, vec![header, bar])
 }
 
 fn row_style(align: Align) -> NodeStyle {
@@ -105,9 +216,9 @@ fn row_style(align: Align) -> NodeStyle {
 fn account_subtitle(account: &AccountQuota) -> String {
     let name = vendor_name(account.vendor);
     match account.state {
-        AccountState::Quarantined => format!("{name} refused its sign-in · Reconnect in Settings"),
-        AccountState::SignInExpired => "Sign-in expired · Reconnect in Settings".to_owned(),
-        AccountState::Active if account.windows.is_empty() && account.error.is_none() => {
+        StoreState::Quarantined => format!("{name} refused its sign-in · Reconnect in Settings"),
+        StoreState::SignInExpired => "Sign-in expired · Reconnect in Settings".to_owned(),
+        StoreState::Active if account.windows.is_empty() && account.error.is_none() => {
             format!("{name} · No usage reading yet")
         }
         _ => name.to_owned(),
@@ -126,19 +237,20 @@ fn vertical(gap: u16, children: Vec<UiNode>) -> UiNode {
     )
 }
 
-fn account_node(account: &AccountQuota, now: i64) -> UiNode {
+fn account_node(account: &CardAccount, now: i64) -> UiNode {
+    let (badge, tone) = account.badge;
     let title = nodes::row(
         8,
         vec![
             nodes::bold(account.label.as_str(), TextSize::Sm, UiTone::Default),
-            nodes::badge(state_label(account.state), state_tone(account.state)),
+            nodes::badge(badge, tone),
         ],
     );
     let header = vertical(
         2,
         vec![
             title,
-            nodes::text(account_subtitle(account), TextSize::Xs, UiTone::Muted),
+            nodes::text(account.subtitle.as_str(), TextSize::Xs, UiTone::Muted),
         ],
     );
     let mut details: Vec<UiNode> = account
@@ -146,29 +258,20 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
         .iter()
         .map(|w| window_node(w, now))
         .collect();
-    if let Some(error) = &account.error {
-        details.push(nodes::text(
-            usage_error(account.vendor, error),
-            TextSize::Xs,
-            UiTone::Warning,
-        ));
+    if let Some(warning) = &account.warning {
+        details.push(nodes::text(warning.as_str(), TextSize::Xs, UiTone::Warning));
     }
-    let info = if details.is_empty() {
-        header
+    let (info, align) = if details.is_empty() {
+        (header, Align::Center)
     } else {
-        vertical(12, vec![header, vertical(8, details)])
-    };
-    let align = if account.windows.is_empty() && account.error.is_none() {
-        Align::Center
-    } else {
-        Align::Start
+        (
+            vertical(12, vec![header, vertical(8, details)]),
+            Align::Start,
+        )
     };
     nodes::boxed(
         row_style(align),
-        vec![
-            icon_tile(accounts::vendor_icon(account.vendor), false),
-            info,
-        ],
+        vec![icon_tile(&account.icon, false), info],
     )
 }
 
@@ -204,7 +307,7 @@ fn empty_node() -> UiNode {
         vec![
             nodes::bold("No model accounts yet", TextSize::Sm, UiTone::Default),
             nodes::text(
-                "Add a Claude or ChatGPT account to see its usage here.",
+                "Add a Claude, ChatGPT, or OpenCode Go account to see its usage here.",
                 TextSize::Xs,
                 UiTone::Muted,
             ),
@@ -216,7 +319,7 @@ fn empty_node() -> UiNode {
     )
 }
 
-pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
+pub(crate) fn surface(accounts: &[CardAccount], now: i64) -> UiSurface {
     let label = group_heading("MODEL USAGE");
     let root = if accounts.is_empty() {
         group(label, vec![empty_node()])
@@ -261,13 +364,9 @@ impl DynaModelPoolPlugin {
     pub(crate) async fn handle_render_ui(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: RenderSlotReq = input.parse_json()?;
         if req.slot == accounts::SLOT {
-            let summaries = self
-                .store
-                .list_summaries(None)
-                .map_err(crate::store_to_kernel_err)?;
             return Payload::json(&accounts::surface(&accounts::AccountsView {
-                accounts: summaries,
-                signin: self.signin_view(),
+                sources: self.all_snapshots().await,
+                ui: self.accounts_ui(),
             }));
         }
         if req.slot != SLOT_HOME {
@@ -276,17 +375,28 @@ impl DynaModelPoolPlugin {
                 "unsupported UI slot for dyna.model-pool",
             ));
         }
-        let accounts = self.quota_status(false).await?;
-        Payload::json(&surface(&accounts, now_unix_secs()))
+        let mut cards: Vec<CardAccount> = self
+            .quota_status(false)
+            .await?
+            .iter()
+            .map(CardAccount::from)
+            .collect();
+        for snapshot in self.external_snapshots().await {
+            cards.extend(snapshot.accounts.iter().filter_map(|item| {
+                let provider = snapshot
+                    .providers
+                    .iter()
+                    .find(|provider| provider.id == item.provider_id)?;
+                CardAccount::from_item(provider, item)
+            }));
+        }
+        Payload::json(&surface(&cards, now_unix_secs()))
     }
 
     pub(crate) async fn handle_ui_action(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: UiActionReq = input.parse_json()?;
-        if matches!(
-            req.action_id.as_str(),
-            signin::ACTION_START | signin::ACTION_FINISH | signin::ACTION_CANCEL
-        ) {
-            return Ok(self.handle_signin_action(req).await);
+        if accounts::handles(&req.action_id) {
+            return Ok(self.handle_accounts_action(req).await);
         }
         if req.action_id != ACTION_REFRESH {
             return Payload::json(&UiActionRes {

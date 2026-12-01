@@ -20,7 +20,7 @@ use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
 const USAGE_BODY: &str =
     r#"{"usage":{"rolling":{"status":"ok","percent":18,"resetsAt":"2099-10-06T14:00:00Z"}}}"#;
-const GOOD_KEY: &str = "sk-opencode-go-test-key-98765432";
+pub(crate) const GOOD_KEY: &str = "sk-opencode-go-test-key-98765432";
 
 struct FakeExternalSource {
     service: String,
@@ -157,7 +157,7 @@ fn plugin_err_code(err: KernelError) -> String {
     code
 }
 
-async fn pool_with_opencode_usage(status: u16) -> (TestHost, Arc<DynaModelPoolPlugin>) {
+pub(crate) async fn pool_with_opencode_usage(status: u16) -> (TestHost, Arc<DynaModelPoolPlugin>) {
     let host = TestHost::new().await;
     let adapter = OpenCodeGoAdapter::new(
         Arc::new(UsageTransport { status }) as Arc<dyn HttpTransport>,

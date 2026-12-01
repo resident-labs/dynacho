@@ -264,3 +264,11 @@ fn binary_manifest_url_download_url_and_sha512_verification() {
     assert!(verify_binary_file(&bin, &digest).is_ok());
     assert!(verify_binary_file(&bin, &"f".repeat(128)).is_err());
 }
+
+#[test]
+fn antigravity_uses_the_gemini_icon() {
+    let vendor = AgyVendor::new(PathBuf::from("agy"), "dyna-agy-hook");
+    let icon = vendor.provider().icon;
+    assert!(icon.starts_with("<svg"), "{icon}");
+    assert!(icon.contains("M12 2c.7 5.2 4.8 9.3 10 10"));
+}

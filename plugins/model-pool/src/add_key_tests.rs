@@ -136,9 +136,9 @@ async fn a_rejected_key_is_invalid_key_and_never_appears_in_the_message() {
         .unwrap_err();
     let (code, message) = plugin_err(err);
     assert_eq!(code, "invalid_key");
-    assert!(
-        message.starts_with("OpenCode Go didn't accept that key: "),
-        "{message}"
+    assert_eq!(
+        message,
+        "OpenCode Go didn't accept that key. Check the key and try again."
     );
     assert!(!message.contains(GOOD_KEY));
     assert!(
@@ -147,6 +147,21 @@ async fn a_rejected_key_is_invalid_key_and_never_appears_in_the_message() {
             .list_accounts(Some(Vendor::OpenCodeGo))
             .unwrap()
             .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_key_that_cannot_be_checked_says_opencode_go_was_unreachable() {
+    let (_host, plugin) = plugin_with_usage(503).await;
+    let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": GOOD_KEY}))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        plugin_err(err),
+        (
+            "network_error".to_owned(),
+            "Couldn't reach OpenCode Go to check that key. Try again.".to_owned()
+        )
     );
 }
 

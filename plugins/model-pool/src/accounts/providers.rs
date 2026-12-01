@@ -1,32 +1,36 @@
-use dyna_ui_nodes::{
-    self as nodes, Action, field_group, group, group_heading, icon_tile, section_title,
+use dyna_accounts_contracts::{
+    AccountAction, AccountItem, AccountProvider, AccountsSnapshot, ProviderCapability,
 };
+use dyna_ui_nodes::{self as nodes, Action, group, group_heading, icon_tile, section_title};
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::AccountsView;
-use crate::home_card::{state_label, state_tone};
-use crate::signin::{
-    ACTION_CANCEL, ACTION_FINISH, ACTION_START, PendingSignIn, callback_field, vendor_name,
+use super::{
+    ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_SET_PREFERRED,
+    ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_START, AccountRef, AccountsView, SourcePending, panels,
+    pending_signin,
 };
-use crate::store::{AccountState, AccountSummary, Vendor};
+use crate::account_sources::provider_id;
+use crate::home_card::item_badge;
+use crate::store::Vendor;
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
-
-const VENDORS: [Vendor; 2] = [Vendor::Claude, Vendor::Codex];
 
 pub(crate) struct Row {
     pub id: String,
     pub icon: String,
     pub title: String,
     pub badge: Option<(String, UiTone)>,
+    pub tags: Vec<String>,
     pub subtitle: String,
     pub connected: bool,
     pub expanded: bool,
-    pub action: Option<(&'static str, serde_json::Value)>,
+    pub action: Option<(&'static str, Value)>,
     pub hint: Option<&'static str>,
     pub dot: Option<UiTone>,
+    pub controls: Vec<UiNode>,
+    pub trailing: Vec<UiNode>,
     pub panel: Option<UiNode>,
 }
 
@@ -35,15 +39,31 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
         "Accounts",
         "Sign in to your accounts or add OpenCode Go keys.",
     )];
-    if !view.accounts.is_empty() {
-        let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();
-        children.push(provider_group(&format!("CONNECTED · {}", rows.len()), rows));
+    let error = page_error(view);
+    let signin = pending_signin(&view.sources);
+    let pending = signin.as_ref();
+    let connected: Vec<Row> = view
+        .sources
+        .iter()
+        .flat_map(|source| {
+            source.accounts.iter().filter_map(move |item| {
+                provider_of(source, item).map(|provider| account_row(view, pending, provider, item))
+            })
+        })
+        .collect();
+    let available: Vec<Row> = view
+        .sources
+        .iter()
+        .flat_map(|source| source.providers.iter())
+        .map(|provider| connect_row(view, pending, provider))
+        .collect();
+    let panel_shown = connected.iter().chain(&available).any(|row| row.expanded);
+    if !connected.is_empty() {
+        let heading = format!("CONNECTED · {}", connected.len());
+        children.push(provider_group(&heading, connected));
     }
-    let rows: Vec<Row> = VENDORS.iter().map(|v| connect_row(view, *v)).collect();
-    children.push(provider_group("AVAILABLE", rows));
-    if view.signin.pending.is_none()
-        && let Some(error) = &view.signin.error
-    {
+    children.push(provider_group("AVAILABLE", available));
+    if !panel_shown && let Some(error) = &error {
         children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
     }
     nodes::boxed(
@@ -64,132 +84,207 @@ pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
     }
 }
 
-fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
-    let reconnectable = matches!(
-        account.state,
-        AccountState::SignInExpired | AccountState::Quarantined
-    );
-    let pending = view
-        .signin
-        .pending
-        .as_ref()
-        .filter(|pending| pending.reconnect_account_id.as_deref() == Some(account.id.as_str()));
-    let action = reconnectable.then(|| match pending {
-        Some(_) => (ACTION_CANCEL, json!({})),
+fn page_error(view: &AccountsView) -> Option<String> {
+    view.ui
+        .error
+        .clone()
+        .or_else(|| view.sources.iter().find_map(|source| source.error.clone()))
+}
+
+fn provider_of<'a>(
+    source: &'a AccountsSnapshot,
+    item: &AccountItem,
+) -> Option<&'a AccountProvider> {
+    source
+        .providers
+        .iter()
+        .find(|provider| provider.id == item.provider_id)
+}
+
+fn takes_keys(provider: &AccountProvider) -> bool {
+    provider.service == SERVICE && provider.id == provider_id(Vendor::OpenCodeGo)
+}
+
+fn panel_for(view: &AccountsView, pending: &SourcePending) -> UiNode {
+    panels::signin_panel(pending, page_error(view).as_deref())
+}
+
+fn account_row(
+    view: &AccountsView,
+    pending: Option<&SourcePending>,
+    provider: &AccountProvider,
+    item: &AccountItem,
+) -> Row {
+    let reconnects = item.actions.contains(&AccountAction::Reconnect);
+    let pending = pending.filter(|pending| {
+        pending.service == provider.service
+            && pending.signin.reconnect_account_id.as_deref() == Some(item.id.as_str())
+    });
+    let action = reconnects.then(|| match pending {
+        Some(_) => (ACTION_SIGNIN_CANCEL, json!({})),
         None => (
-            ACTION_START,
-            json!({ "vendor": account.vendor.as_str(), "reconnect_account_id": &account.id }),
+            ACTION_SIGNIN_START,
+            json!({
+                "service": &provider.service,
+                "provider_id": &provider.id,
+                "reconnect_account_id": &item.id,
+            }),
         ),
     });
-    let subtitle = match account.state {
-        AccountState::SignInExpired => "Sign-in expired".to_owned(),
-        AccountState::Quarantined => format!(
-            "Paused after {} refused it. Reconnect to resume.",
-            vendor_name(account.vendor)
-        ),
-        _ => format!("{} · {}", vendor_name(account.vendor), account.identity),
+    let (badge, tone) = item_badge(item);
+    let (controls, trailing) = account_controls(view, provider, item);
+    let hint = if takes_keys(provider) {
+        "Replace key"
+    } else {
+        "Reconnect"
     };
     Row {
-        id: format!("account-{}", account.id),
-        icon: vendor_icon(account.vendor).to_owned(),
-        title: account.label.clone(),
-        badge: Some((
-            state_label(account.state).to_owned(),
-            state_tone(account.state),
-        )),
-        subtitle,
+        id: format!("account-{}", item.id),
+        icon: provider.icon.clone(),
+        title: item.label.clone(),
+        badge: Some((badge.to_owned(), tone)),
+        tags: item.serves.clone().unwrap_or_default(),
+        subtitle: item
+            .state_detail
+            .clone()
+            .unwrap_or_else(|| format!("{} · {}", provider.name, item.identity)),
         connected: true,
         expanded: pending.is_some(),
         action,
-        hint: reconnectable.then_some("Reconnect"),
-        dot: Some(state_tone(account.state)),
-        panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
+        hint: reconnects.then_some(hint),
+        dot: None,
+        controls,
+        trailing,
+        panel: pending.map(|pending| panel_for(view, pending)),
     }
 }
 
-fn connect_row(view: &AccountsView, vendor: Vendor) -> Row {
-    let pending = view
-        .signin
-        .pending
-        .as_ref()
-        .filter(|pending| pending.vendor == vendor && pending.reconnect_account_id.is_none());
+fn account_button(item: &AccountItem, name: &str, action_id: &str, payload: Value) -> Action {
+    Action::new(
+        ID,
+        &format!("account-{}-{name}", item.id),
+        SERVICE,
+        action_id,
+    )
+    .payload(payload)
+}
+
+fn account_controls(
+    view: &AccountsView,
+    provider: &AccountProvider,
+    item: &AccountItem,
+) -> (Vec<UiNode>, Vec<UiNode>) {
+    let target = json!({ "service": &provider.service, "account_id": &item.id });
+    let removing = AccountRef {
+        service: provider.service.clone(),
+        account_id: item.id.clone(),
+    };
+    if view.ui.removing.as_ref() == Some(&removing) {
+        let confirm = vec![
+            account_button(item, "keep", ACTION_REMOVE_KEEP, json!({}))
+                .label("Keep")
+                .variant(ButtonVariant::Ghost)
+                .build(),
+            account_button(item, "remove", ACTION_REMOVE, json!({}))
+                .icon("trash")
+                .label("Remove")
+                .variant(ButtonVariant::Danger)
+                .build(),
+        ];
+        return (Vec::new(), confirm);
+    }
+    let mut controls = Vec::new();
+    if item.actions.contains(&AccountAction::ClearLimit) {
+        controls.push(
+            account_button(item, "try-again", ACTION_CLEAR_LIMIT, target.clone())
+                .icon("rotate-ccw")
+                .label("Try again")
+                .tooltip("Use this account again before its limit resets")
+                .variant(ButtonVariant::Secondary)
+                .build(),
+        );
+    }
+    let mut trailing: Vec<UiNode> = preferred_control(provider, item, &target)
+        .into_iter()
+        .collect();
+    if item.actions.contains(&AccountAction::Remove) {
+        trailing.push(
+            account_button(item, "remove-ask", ACTION_REMOVE_ASK, target)
+                .icon("trash")
+                .tooltip("Remove account")
+                .variant(ButtonVariant::CompactIcon)
+                .build(),
+        );
+    }
+    (controls, trailing)
+}
+
+fn preferred_control(
+    provider: &AccountProvider,
+    item: &AccountItem,
+    target: &Value,
+) -> Option<UiNode> {
+    let preferred = item.preferred.filter(|_| {
+        provider
+            .capabilities
+            .contains(&ProviderCapability::Preferred)
+    })?;
+    let mut payload = target.clone();
+    payload["preferred"] = json!(!preferred);
+    let button = account_button(item, "prefer", ACTION_SET_PREFERRED, payload);
+    Some(if preferred {
+        button
+            .icon("star")
+            .label("Preferred")
+            .tooltip("Stop preferring this account")
+            .variant(ButtonVariant::Secondary)
+            .build()
+    } else {
+        button
+            .label("Prefer")
+            .tooltip("Use this account first")
+            .variant(ButtonVariant::Ghost)
+            .build()
+    })
+}
+
+fn connect_row(
+    view: &AccountsView,
+    pending: Option<&SourcePending>,
+    provider: &AccountProvider,
+) -> Row {
+    let pending = pending.filter(|pending| {
+        pending.service == provider.service
+            && pending.signin.provider_id == provider.id
+            && pending.signin.reconnect_account_id.is_none()
+    });
+    let keys = takes_keys(provider);
     Row {
-        id: format!("connect-{}", vendor.as_str()),
-        icon: vendor_icon(vendor).to_owned(),
-        title: vendor_name(vendor).to_owned(),
+        id: format!("connect-{}", provider.id),
+        icon: provider.icon.clone(),
+        title: provider.name.clone(),
         badge: None,
-        subtitle: "Sign in with your account".to_owned(),
+        tags: Vec::new(),
+        subtitle: if keys {
+            "Add an API key".to_owned()
+        } else {
+            "Sign in with your account".to_owned()
+        },
         connected: false,
         expanded: pending.is_some(),
-        action: Some(if pending.is_some() {
-            (ACTION_CANCEL, json!({}))
-        } else {
-            (ACTION_START, json!({ "vendor": vendor.as_str() }))
-        }),
-        hint: Some("Connect"),
-        dot: None,
-        panel: pending.map(|p| connect_panel(p, view.signin.error.as_deref())),
-    }
-}
-
-fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
-    let field = callback_field(&pending.attempt_id);
-    let input = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::TextInput {
-            field_id: field.clone(),
-            placeholder: "Paste the address or code".to_owned(),
-            value: String::new(),
-            icon: Some("key-round".to_owned()),
-            shortcut_hint: None,
-            masked: false,
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            submit_action: Some(ACTION_FINISH.to_owned()),
-        }],
-    );
-    let copy = Action::new(ID, "signin-copy-link", "client.clipboard", "copy")
-        .icon("copy")
-        .label("Copy sign-in link")
-        .variant(ButtonVariant::Secondary)
-        .payload(json!({ "text": &pending.auth_url }))
-        .build();
-    let finish = Action::new(ID, "signin-finish", SERVICE, ACTION_FINISH)
-        .label("Finish")
-        .variant(ButtonVariant::Primary)
-        .payload(json!({}))
-        .fields([&field])
-        .build();
-    let steps = nodes::column(
-        10,
-        vec![
-            nodes::text(
-                format!(
-                    "Copy the sign-in link and open it in your browser. After you sign in to {}, paste the address you land on, or the code it shows, below.",
-                    vendor_name(pending.vendor)
-                ),
-                TextSize::Xs,
-                UiTone::Muted,
+        action: Some(match pending {
+            Some(_) => (ACTION_SIGNIN_CANCEL, json!({})),
+            None => (
+                ACTION_SIGNIN_START,
+                json!({ "service": &provider.service, "provider_id": &provider.id }),
             ),
-            nodes::row(8, vec![copy]),
-        ],
-    );
-    let mut children = vec![
-        steps,
-        field_group(
-            "Address or code",
-            None,
-            nodes::row(8, vec![input, finish]),
-            None,
-        ),
-    ];
-    if let Some(error) = error {
-        children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
+        }),
+        hint: Some(if keys { "Add key" } else { "Connect" }),
+        dot: None,
+        controls: Vec::new(),
+        trailing: Vec::new(),
+        panel: pending.map(|pending| panel_for(view, pending)),
     }
-    nodes::boxed(expanded_panel_style(), children)
 }
 
 fn provider_group(heading: &str, items: Vec<Row>) -> UiNode {
@@ -212,8 +307,8 @@ pub(crate) fn provider_row(mut row: Row) -> UiNode {
     )
 }
 
-fn provider_row_right(row: &Row) -> UiNode {
-    let mut right = Vec::new();
+fn provider_row_right(row: &mut Row) -> UiNode {
+    let mut right = std::mem::take(&mut row.controls);
     if let Some(hint) = row.hint {
         let hint = if row.expanded { "Cancel" } else { hint };
         right.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
@@ -231,21 +326,22 @@ fn provider_row_right(row: &Row) -> UiNode {
         };
         right.push(nodes::icon(chevron, 14, UiTone::Muted));
     }
+    right.append(&mut row.trailing);
     nodes::row(8, right)
 }
 
-fn provider_row_header(row: Row) -> UiNode {
-    let tile = icon_tile(&row.icon, !row.connected);
-    let right = provider_row_right(&row);
-    let mut title_row = vec![nodes::bold(
-        row.title.as_str(),
-        TextSize::Sm,
-        UiTone::Default,
-    )];
-    if let Some((label, tone)) = row.badge {
+fn row_info(
+    title: &str,
+    badge: Option<(String, UiTone)>,
+    tags: Vec<String>,
+    subtitle: &str,
+) -> UiNode {
+    let mut title_row = vec![nodes::bold(title, TextSize::Sm, UiTone::Default)];
+    if let Some((label, tone)) = badge {
         title_row.push(nodes::badge(label, tone));
     }
-    let info = nodes::boxed(
+    title_row.extend(tags.into_iter().map(|tag| nodes::badge(tag, UiTone::Muted)));
+    nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             gap: Some(2),
@@ -254,8 +350,19 @@ fn provider_row_header(row: Row) -> UiNode {
         },
         vec![
             nodes::row(8, title_row),
-            nodes::text(row.subtitle, TextSize::Xs, UiTone::Muted),
+            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
         ],
+    )
+}
+
+fn provider_row_header(mut row: Row) -> UiNode {
+    let tile = icon_tile(&row.icon, !row.connected);
+    let right = provider_row_right(&mut row);
+    let info = row_info(
+        &row.title,
+        row.badge.take(),
+        std::mem::take(&mut row.tags),
+        &row.subtitle,
     );
     let style = NodeStyle {
         axis: Axis::Horizontal,
@@ -266,7 +373,17 @@ fn provider_row_header(row: Row) -> UiNode {
         padding_y: Some(13),
         ..NodeStyle::default()
     };
-    let children = vec![nodes::row(12, vec![tile, info]), right];
+    let left = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(12),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![tile, info],
+    );
+    let children = vec![left, right];
     let Some((action_id, payload)) = row.action else {
         return nodes::boxed(style, children);
     };
