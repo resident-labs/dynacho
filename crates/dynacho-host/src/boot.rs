@@ -350,8 +350,8 @@ async fn import_legacy_pool_file(model_pool: &DynaModelPoolPlugin, legacy_pool_d
 fn build_model_pool(config: &ModelPoolHostConfig) -> Result<DynaModelPoolPlugin, BootError> {
     let plugin = DynaModelPoolPlugin::new();
     let http = Arc::new(PoolHttpClient::claude_default()?);
-    let claude_transport: Arc<dyn HttpTransport> = Arc::clone(&http);
-    let opencode_transport: Arc<dyn HttpTransport> = Arc::clone(&http);
+    let claude_transport = Arc::clone(&http) as Arc<dyn HttpTransport>;
+    let opencode_transport = Arc::clone(&http) as Arc<dyn HttpTransport>;
     let codex_transport: Arc<dyn CodexTransport> = http;
     let stream_ctx = plugin.context_cell().clone();
     let claude = Arc::new(
