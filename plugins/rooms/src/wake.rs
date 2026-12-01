@@ -113,7 +113,7 @@ async fn run_initial_slice<H: Host + ?Sized>(
                         host,
                         session_id,
                         &attachments,
-                        model.supports_vision,
+                        model.supports_vision.unwrap_or(false),
                     )
                     .await;
                     images.extend(prepared_images);

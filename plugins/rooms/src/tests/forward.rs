@@ -277,5 +277,5 @@ async fn session_post_refuses_unknown_forward_and_empty_post() {
     let empty = tool_call(&state, &host, &root_id, "post", json!({})).await;
     assert!(!empty.ok);
     assert!(empty.summary.contains("invalid_argument"));
-    assert_eq!(empty.output, "post text or a forward is required");
+    assert_eq!(empty.output, "post text, paths, or a forward is required");
 }

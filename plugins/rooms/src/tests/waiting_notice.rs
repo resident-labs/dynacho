@@ -278,14 +278,6 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
     host.wakes.lock().unwrap().clear();
     settle_completed(&state, &host, (room_id, &worker_id), "t2", "").await;
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == root_id));
-    let root_rt = load_session(&state, &host, room_id, root_id)
-        .await
-        .unwrap()
-        .value;
-    assert!(
-        root_rt
-            .open_deliveries
-            .iter()
-            .any(|d| d.seq == end_res.seq && d.wake && d.surface == Surface::Session)
-    );
+    let root_rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
+    assert!(root_rt.open_deliveries.iter().any(|d| d.seq == end_res.seq && d.wake && d.surface == Surface::Session));
 }
