@@ -388,6 +388,30 @@ async fn the_migration_keeps_a_host_default_already_set() {
     setup_room(&state, &host).await;
     migrate::run(&state, &host).await;
     assert_eq!(host.profiles_calls_to("create").len(), 1);
-    assert_eq!(host.profiles_calls_to("get_host_default").len(), 1);
+    assert!(!host.profiles_calls_to("get_host_default").is_empty());
     assert!(host.profiles_calls_to("set_host_default").is_empty());
+}
+
+#[tokio::test]
+async fn a_host_migrated_before_host_defaults_gets_default_as_its_host_default() {
+    let config = RoomsConfig {
+        model_config: Some(model_config("anthropic", "claude-haiku-4-5", None)),
+        ..RoomsConfig::default()
+    };
+    let state = RoomsState::new(config);
+    let host = FakeHost::default();
+    *host.no_host_default.lock().unwrap() = true;
+    crate::store::put_kv(&host, crate::store::NS_META, migrate::MIGRATED_KEY, &true)
+        .await
+        .unwrap();
+    migrate::run(&state, &host).await;
+    assert!(host.profiles_calls_to("create").is_empty());
+    assert_eq!(
+        host.profiles_calls_to("get"),
+        vec![json!({"name": migrate::MIGRATED_PROFILE})]
+    );
+    assert_eq!(
+        host.profiles_calls_to("set_host_default"),
+        vec![json!({"profile": migrate::MIGRATED_PROFILE})]
+    );
 }

@@ -19,7 +19,7 @@ pub(crate) enum Plan {
     Skip(String),
 }
 
-const MIGRATED_KEY: &str = "meta:profiles_migrated";
+pub(crate) const MIGRATED_KEY: &str = "meta:profiles_migrated";
 
 #[derive(Debug, Deserialize)]
 struct ListRes {
@@ -64,6 +64,12 @@ pub(crate) async fn run<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     let Some(config) = state.config.model_config.as_ref() else {
         return;
     };
+    if let Err(err) = adopt_host_default(host).await {
+        host.log(
+            "warn",
+            &format!("host default not set: {}: {}", err.code, err.message),
+        );
+    }
     if let Ok(Some(true)) = get_kv::<_, bool>(host, NS_META, MIGRATED_KEY).await {
         return;
     }
@@ -118,23 +124,43 @@ async fn apply<H: Host + ?Sized>(
     {
         return Err(err);
     }
-    let host_default: HostDefaultRes =
-        call_json(host, PROFILES_SERVICE, "get_host_default", &json!({})).await?;
-    if host_default.profile.is_none() {
-        call_json::<_, _, Value>(
-            host,
-            PROFILES_SERVICE,
-            "set_host_default",
-            &json!({ "profile": MIGRATED_PROFILE }),
-        )
-        .await?;
-    }
+    adopt_host_default(host).await?;
     let listed: ListRes = call_json(host, PROFILES_SERVICE, "list", &json!({})).await?;
     let known: Vec<String> = listed.profiles.into_iter().map(|p| p.name).collect();
     for room_id in get_room_ids(host).await? {
         unpin_sessions(state, host, &room_id, &known).await?;
     }
     put_kv(host, NS_META, MIGRATED_KEY, &true).await
+}
+
+async fn adopt_host_default<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+    let current: HostDefaultRes =
+        call_json(host, PROFILES_SERVICE, "get_host_default", &json!({})).await?;
+    if current.profile.is_some() {
+        return Ok(());
+    }
+    let found = call_json::<_, _, Value>(
+        host,
+        PROFILES_SERVICE,
+        "get",
+        &json!({ "name": MIGRATED_PROFILE }),
+    )
+    .await;
+    if let Err(err) = found {
+        return if err.code == "profile_not_found" {
+            Ok(())
+        } else {
+            Err(err)
+        };
+    }
+    call_json::<_, _, Value>(
+        host,
+        PROFILES_SERVICE,
+        "set_host_default",
+        &json!({ "profile": MIGRATED_PROFILE }),
+    )
+    .await
+    .map(drop)
 }
 
 async fn unpin_sessions<H: Host + ?Sized>(

@@ -83,3 +83,36 @@ fn the_tools_set_host_default_is_a_profiles_edit_request() {
     let unset = call(&host, "get_host_default", json!({})).unwrap();
     assert!(unset["profile"].is_null());
 }
+
+#[test]
+fn a_rooms_default_cannot_be_removed_and_the_refusal_names_the_rooms() {
+    let host = FakeHost::new();
+    seed(&host);
+    edit(
+        &host,
+        json!({ "action": "set_room_default", "profile": "router" }),
+    )
+    .unwrap();
+    call(
+        &host,
+        "set_room_default",
+        json!({ "room_id": "room_2", "profile": "router" }),
+    )
+    .unwrap();
+    let refused = edit(&host, json!({ "action": "remove", "name": "router" })).unwrap_err();
+    assert_eq!(refused.code, "profile_in_use");
+    assert!(
+        refused.message.contains("room room_1"),
+        "{}",
+        refused.message
+    );
+    assert!(
+        refused.message.contains("room room_2"),
+        "{}",
+        refused.message
+    );
+    edit(&host, json!({ "action": "set_room_default" })).unwrap();
+    call(&host, "set_room_default", json!({ "room_id": "room_2" })).unwrap();
+    let removed = edit(&host, json!({ "action": "remove", "name": "router" })).unwrap();
+    assert_eq!(removed["removed"], true);
+}

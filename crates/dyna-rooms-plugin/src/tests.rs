@@ -147,7 +147,11 @@ impl FakeHost {
                 let none = *self.no_host_default.lock().unwrap_or_else(|e| e.into_inner());
                 Ok(json!({"profile": if none { Value::Null } else { json!("test") }}))
             }
-            "create" | "set_room_default" | "set_host_default" => Ok(input),
+            "set_host_default" => {
+                *self.no_host_default.lock().unwrap_or_else(|e| e.into_inner()) = false;
+                Ok(input)
+            }
+            "create" | "set_room_default" => Ok(input),
             _ => Err(HostError::new("service_not_found", format!("profiles.{method}"))),
         }
     }

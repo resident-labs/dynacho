@@ -1,5 +1,7 @@
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -76,14 +78,18 @@ pub(crate) async fn delete_profile<H: Host + ?Sized>(
     delete_kv(host, profile_key(name)).await
 }
 
-pub(crate) async fn list_profiles<H: Host + ?Sized>(host: &H) -> Result<Vec<Profile>, HostError> {
+async fn list_kv<H: Host + ?Sized>(host: &H, prefix: &str) -> Result<Vec<KvEntry>, HostError> {
     let req = KvListReq {
         namespace: NAMESPACE.to_owned(),
-        prefix: PROFILE_PREFIX.to_owned(),
+        prefix: prefix.to_owned(),
     };
     let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
-    let mut profiles: Vec<Profile> = res
-        .entries
+    Ok(res.entries)
+}
+
+pub(crate) async fn list_profiles<H: Host + ?Sized>(host: &H) -> Result<Vec<Profile>, HostError> {
+    let mut profiles: Vec<Profile> = list_kv(host, PROFILE_PREFIX)
+        .await?
         .into_iter()
         .filter_map(|entry| decode(entry.value).ok())
         .collect();
@@ -99,6 +105,23 @@ pub(crate) async fn get_room_default<H: Host + ?Sized>(
         Some(profile) => Ok(Some(profile)),
         None => get_host_default(host).await,
     }
+}
+
+pub(crate) async fn rooms_defaulting_to<H: Host + ?Sized>(
+    host: &H,
+    profile: &str,
+) -> Result<Vec<String>, HostError> {
+    Ok(list_kv(host, ROOM_DEFAULT_PREFIX)
+        .await?
+        .into_iter()
+        .filter(|entry| entry.value.as_str() == Some(profile))
+        .filter_map(|entry| {
+            entry
+                .key
+                .strip_prefix(ROOM_DEFAULT_PREFIX)
+                .map(str::to_owned)
+        })
+        .collect())
 }
 
 pub(crate) async fn put_room_default<H: Host + ?Sized>(

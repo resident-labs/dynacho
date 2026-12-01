@@ -48,11 +48,20 @@ async fn update<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
 
 async fn remove<H: Host + ?Sized>(host: &H, name: &str) -> Result<RemovedRes, HostError> {
     let name = valid_name(name)?;
+    let mut defaults: Vec<String> = store::rooms_defaulting_to(host, &name)
+        .await?
+        .into_iter()
+        .map(|room_id| format!("room {room_id}"))
+        .collect();
     if store::get_host_default(host).await?.as_deref() == Some(name.as_str()) {
+        defaults.insert(0, "the host".to_owned());
+    }
+    if !defaults.is_empty() {
         return Err(HostError::new(
             "profile_in_use",
             format!(
-                "profile '{name}' is the host default; make another profile the host default, or clear it, first"
+                "profile '{name}' is the default of {}; make another profile the default there, or clear it, first",
+                defaults.join(", ")
             ),
         ));
     }
