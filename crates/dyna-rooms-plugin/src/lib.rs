@@ -2,6 +2,7 @@
 
 mod api;
 mod chat;
+mod commands;
 mod fold;
 mod forward;
 mod host;

@@ -134,12 +134,6 @@ pub(crate) struct PostRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SetPausedReq {
-    pub room_id: String,
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct SteerSessionReq {
     pub room_id: String,
     pub session_id: String,
@@ -1140,22 +1134,6 @@ fn route_delivery_target(
     if !to_wake.iter().any(|id| id == target_id) {
         to_wake.push(target_id.to_owned());
     }
-}
-
-pub(crate) async fn set_paused<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: SetPausedReq,
-) -> Result<RoomMeta, HostError> {
-    let meta = {
-        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
-        let mut meta = load_meta(host, &req.room_id).await?;
-        meta.paused = req.paused;
-        put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
-        meta
-    };
-    ui::emit_ui_updated(host, "room_paused").await;
-    Ok(meta)
 }
 
 pub(crate) async fn steer_session<H: Host + ?Sized>(

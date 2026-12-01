@@ -2,6 +2,7 @@ use dyna_room::time::Clock;
 use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface};
 
 use crate::chat::{header, stage};
+use crate::commands;
 use crate::host::{Host, HostError};
 use crate::ops;
 use crate::ui;
@@ -41,6 +42,8 @@ pub(crate) async fn render<H: Host + ?Sized>(
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let children = vec![header::room_header(active), stage];
+    let mut children = vec![header::room_header(active)];
+    children.extend(commands::banner(host, &active.id).await);
+    children.push(stage);
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
 }

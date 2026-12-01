@@ -7,6 +7,7 @@ use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::commands;
 use crate::forward::{self, ForwardRef};
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
@@ -111,6 +112,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_satellite(host, meta.method, input).await
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
+        "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
         "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
         "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
