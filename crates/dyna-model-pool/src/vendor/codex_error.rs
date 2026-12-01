@@ -1,6 +1,5 @@
 use std::time::Duration;
 
-use crate::store::AccountRecord;
 use crate::vendor::codex::CODEX_STREAM_TRUNCATED_CODE;
 use crate::vendor::{ErrorClassification, VendorError};
 

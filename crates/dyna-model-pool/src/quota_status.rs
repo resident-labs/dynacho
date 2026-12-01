@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::quota::{BalanceState, QuotaReading, QuotaWindow, REFUSAL_WINDOW_SECS, now_unix_secs};
 use crate::store::{AccountState, AccountSummary, Vendor};
-use crate::usage_fetch::UsageFetcher;
 use crate::{DynaModelPoolPlugin, store_to_kernel_err};
 
 const FIVE_HOUR_SECS: i64 = 18_000;

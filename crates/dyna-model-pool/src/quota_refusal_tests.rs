@@ -438,12 +438,13 @@ async fn a_refusal_reading_keeps_its_other_windows_and_a_vendor_reset_becomes_th
     assert_eq!(reading.windows.len(), 3);
     assert_eq!(reading.windows[2].reset_at, Some(1_900));
     let req = route("claude-sonnet-4");
-    assert_eq!(
-        router.select_account(&req, &HashSet::new(), 1_850),
+    let held = router.select_account(&req, &HashSet::new(), 1_850);
+    assert!(matches!(
+        held,
         Err(QuotaError::AllSpent {
             retry_after: Some(Duration::from_secs(50))
         })
-    );
+    ));
     let view = router
         .routing_snapshot(Vendor::Claude, "claude-sonnet-4", 1_850)
         .unwrap();

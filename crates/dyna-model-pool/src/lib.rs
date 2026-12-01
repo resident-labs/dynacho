@@ -364,7 +364,7 @@ impl DynaModelPoolPlugin {
             ErrorClassification::QuotaRefusal { .. }
             | ErrorClassification::Cooldown { .. }
             | ErrorClassification::Quarantine { .. } => {
-                self.record_failure(account, model, class).await
+                self.record_failure(adapter, account, model, class).await
             }
             ErrorClassification::Unauthorized | ErrorClassification::Transient => Ok(true),
             ErrorClassification::Fatal => Ok(false),
