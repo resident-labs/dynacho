@@ -94,7 +94,7 @@ pub(crate) fn tile(name: &str, face: Face, size: u16) -> UiNode {
                 bold: true,
                 mono: false,
                 color: Some(hue.clone()),
-                size_px: Some(size * 7 / 20),
+                size_px: Some(size / 4 + 4),
                 weight: None,
             };
             vec![tint(hue, size), label]
