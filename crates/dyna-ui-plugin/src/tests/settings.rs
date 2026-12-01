@@ -45,7 +45,7 @@ fn settings_opens_on_accounts_and_lists_only_registered_sections_and_appearance(
     }
     let accounts = rendered.find("settings-tab-accounts").unwrap();
     let appearance = rendered.find("settings-tab-appearance").unwrap();
-    assert!(accounts < appearance);
+    assert!(appearance < accounts);
     assert!(rendered.contains("\"action_id\":\"back\""));
     assert!(!rendered.contains("window_controls"));
 }

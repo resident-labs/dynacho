@@ -52,15 +52,23 @@ fn update_calls(host: &FakeHost) -> Vec<Value> {
 }
 
 #[test]
-fn rooms_sits_after_accounts_and_before_appearance_with_its_count() {
+fn rooms_comes_last_after_appearance_accounts_and_profiles_with_its_count() {
     let host = FakeHost::default();
     seed_accounts(&host);
+    host.settings_sections.lock().unwrap().push(json!({
+        "id": "profiles",
+        "plugin_id": "dyna.profiles",
+        "label": "Profiles",
+        "icon": "sliders-horizontal",
+        "slot": "settings:dyna-profiles",
+    }));
     seed_rooms(&host);
     let rendered = serde_json::to_string(&settings(&host)).unwrap();
-    let accounts = rendered.find("settings-tab-accounts").unwrap();
-    let rooms = rendered.find("settings-tab-rooms").unwrap();
-    let appearance = rendered.find("settings-tab-appearance").unwrap();
-    assert!(accounts < rooms && rooms < appearance);
+    let mut order = Vec::new();
+    for tab in ["appearance", "accounts", "profiles", "rooms"] {
+        order.push(rendered.find(&format!("settings-tab-{tab}")).unwrap());
+    }
+    assert!(order.is_sorted(), "{order:?}");
     let tree = settings(&host);
     let tab = find(&tree, "id", "settings-tab-rooms").unwrap();
     assert_eq!(tab["title"], "Rooms");

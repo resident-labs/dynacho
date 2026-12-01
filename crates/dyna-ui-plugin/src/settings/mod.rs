@@ -18,8 +18,8 @@ pub(crate) const ACTION_SET_TAB: &str = "ui.set_settings_tab";
 const DEFAULT_TAB: &str = "accounts";
 
 const SECTIONS: [(&str, &str, &str); 2] = [
-    ("rooms", "Rooms", "users"),
     ("appearance", "Appearance", "monitor"),
+    ("rooms", "Rooms", "users"),
 ];
 
 #[derive(Debug, Clone, Deserialize)]
@@ -181,6 +181,8 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
         },
         vec![nodes::text("Configuration", TextSize::Xs, UiTone::Muted)],
     )];
+    let [appearance, rooms] = SECTIONS;
+    items.push(built_in_item(&view, appearance));
     for extra in view.extras {
         items.push(settings_nav_item(
             &extra.id,
@@ -190,14 +192,7 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
             view.current == extra.id,
         ));
     }
-    for (id, label, icon) in SECTIONS {
-        let badge = match id {
-            "rooms" => view.room_count.map(|count| count.to_string()),
-            _ if view.studio.theme_mode == "light" => Some("Light".to_owned()),
-            _ => Some("Dark".to_owned()),
-        };
-        items.push(settings_nav_item(id, label, icon, badge, view.current == id));
-    }
+    items.push(built_in_item(&view, rooms));
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -212,6 +207,15 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
         },
         items,
     )
+}
+
+fn built_in_item(view: &NavView<'_>, (id, label, icon): (&str, &str, &str)) -> UiNode {
+    let badge = match id {
+        "rooms" => view.room_count.map(|count| count.to_string()),
+        _ if view.studio.theme_mode == "light" => Some("Light".to_owned()),
+        _ => Some("Dark".to_owned()),
+    };
+    settings_nav_item(id, label, icon, badge, view.current == id)
 }
 
 fn settings_nav_item(
