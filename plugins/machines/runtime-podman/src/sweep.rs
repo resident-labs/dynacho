@@ -5,9 +5,9 @@ use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
 
-use crate::api::BoxRecord;
+use crate::api::{self, BoxRecord};
 use crate::host::{Gate, Host, HostError, call_json, call_void};
-use crate::launch;
+use crate::launch::{self, BoxState};
 use crate::manifest::{
     BOX_KEY_PREFIX, ID, INSTANCE_ID_KEY, NAMESPACE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP,
 };
@@ -87,6 +87,7 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H, gate: &Gate) -> Vec<(String
             .map(|c| c.container_name.as_str())
             .collect();
         launch::reconcile_launching_records(host, gate, &host_id, &records, &present).await;
+        renew_live_records(host, &host_id, &records, &present).await;
         for item in containers {
             if item.owner_id != owner_id {
                 continue;
@@ -113,6 +114,22 @@ pub(crate) async fn sweep_orphans<H: Host>(host: &H, gate: &Gate) -> Vec<(String
         }
     }
     removed
+}
+
+async fn renew_live_records<H: Host>(
+    host: &H,
+    host_id: &str,
+    records: &[(String, BoxRecord)],
+    present: &BTreeSet<&str>,
+) {
+    for (_, rec) in records {
+        if rec.host_id == host_id
+            && rec.state == BoxState::Ready
+            && present.contains(rec.container_name.as_str())
+        {
+            api::renew_reservation(host, rec).await;
+        }
+    }
 }
 
 async fn list_containers<H: Host>(

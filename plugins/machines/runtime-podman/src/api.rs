@@ -33,6 +33,7 @@ use crate::sync;
 use crate::tunnel;
 
 const RESERVATION_TTL_SECS: u64 = 300;
+const FORWARD_TTL_SECS: u64 = 900;
 const PROXY_FORWARD_KEY: &str = "__proxy__";
 
 fn default_image() -> String {
@@ -594,7 +595,7 @@ pub(crate) async fn renew_reservation<H: Host>(host: &H, record: &BoxRecord) {
             "forward_renew",
             &ForwardRenewReq {
                 forward_id: forward_id(&record.container_name),
-                ttl_secs: Some(RESERVATION_TTL_SECS),
+                ttl_secs: Some(FORWARD_TTL_SECS),
             },
         )
         .await;
@@ -661,7 +662,7 @@ async fn build_transport<H: Host>(
                 remote_port: input.remote_port,
                 reverse_tcp,
             },
-            ttl_secs: Some(RESERVATION_TTL_SECS),
+            ttl_secs: Some(FORWARD_TTL_SECS),
         },
     )
     .await?;

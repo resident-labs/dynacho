@@ -1295,14 +1295,20 @@ impl Host for SweepHost {
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "list") => Ok(json!({
                 "hosts": [{
                     "id": "arch",
-                    "plugin_id": "dyna.compute-host-ssh",
-                    "service": "service.compute_host.ssh",
                     "label": "arch",
                     "cpu_milli_total": 8000,
                     "memory_mb_total": 16384,
                     "reachable": true
                 }]
             })),
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew" | "forward_renew") => {
+                if method == "forward_renew"
+                    && let Some(id) = input["forward_id"].as_str()
+                {
+                    self.logs.lock().unwrap().push(format!("forward_renew:{id}"));
+                }
+                Ok(Value::Null)
+            }
             (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => {
                 let host_id = input["host_id"].as_str().unwrap_or_default().to_owned();
                 let argv: Vec<String> = serde_json::from_value(input["argv"].clone()).unwrap();
@@ -1385,6 +1391,13 @@ fn sweep_removes_unknown_labelled_boxes_keeps_known_and_logs() {
             .unwrap()
             .iter()
             .any(|line| line.contains("nacho-box-orphan") && line.contains("arch"))
+    );
+    assert!(
+        host.logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|line| line == "forward_renew:podman:nacho-box-known")
     );
     assert!(host.timer_calls.lock().unwrap().contains(&"schedule".to_owned()));
 }
