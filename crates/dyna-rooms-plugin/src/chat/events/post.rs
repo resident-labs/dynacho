@@ -38,7 +38,7 @@ impl PostPlace<'_> {
         let sent = result
             .filter(|item| is_ok(item))
             .and_then(|item| serde_json::from_str::<PostRes>(&item.output).ok());
-        let names: Vec<String> = match sent {
+        let mut names: Vec<String> = match sent {
             Some(sent) => sent
                 .delivered_to
                 .iter()
@@ -48,10 +48,9 @@ impl PostPlace<'_> {
             None => self.tree.mention_names(self.session_id, &typed),
         };
         if names.is_empty() {
-            "no one".to_owned()
-        } else {
-            format!("{} in #{}", names.join(", "), self.room)
+            names.push("no one".to_owned());
         }
+        format!("{} in #{}", names.join(", "), self.room)
     }
 }
 

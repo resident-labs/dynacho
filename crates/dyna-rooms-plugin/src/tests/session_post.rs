@@ -87,8 +87,7 @@ async fn a_sent_post_that_reached_nobody_says_no_one() {
         ]
     })
     .await;
-    assert!(rendered.contains("\"→ no one\""));
-    assert!(!rendered.contains("in #dyna"));
+    assert!(rendered.contains("\"→ no one in #dyna\""));
     assert!(rendered.contains("Anyone?"));
 }
 
