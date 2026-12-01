@@ -88,10 +88,6 @@ data_dir = "/tmp/dynacho-test"
 [plugins.link]
 bind_addr = "127.0.0.1:0"
 
-[plugins.rooms.model_config]
-provider = "configured-provider"
-model = "configured-model"
-
 [plugins.checkins]
 stall_ms = 600000
 checkin_interval_ms = 1800000
@@ -131,9 +127,9 @@ db_path = "/tmp/dynacho-test/custom-pool.sqlite"
 }
 
 #[test]
-fn empty_toml_has_no_hardcoded_provider_or_model() {
+fn empty_toml_sets_no_plugin_values() {
     let cfg = HostFileConfig::from_toml_str("").unwrap();
-    assert!(cfg.plugins.rooms.model_config.is_none());
+    assert!(cfg.plugins.rooms.remote_runtime.is_none());
     assert!(cfg.plugins.runtime_podman.is_none());
     assert!(cfg.host.bind.is_none());
     assert!(cfg.host.data_dir.is_none());
@@ -147,9 +143,7 @@ fn full_toml_parses_all_plugin_sections() {
         cfg.plugins.link.bind_addr.as_deref(),
         Some("127.0.0.1:0")
     );
-    let model = cfg.plugins.rooms.model_config.as_ref().unwrap();
-    assert_eq!(model.provider, "configured-provider");
-    assert_eq!(model.model, "configured-model");
+    assert_eq!(cfg.plugins.rooms.remote_runtime.as_deref(), None);
     assert_eq!(cfg.plugins.checkins.stall_ms, 600_000);
     assert_eq!(cfg.plugins.context.owner_utc_offset_minutes, -360);
     assert_eq!(cfg.plugins.context.max_depth, 3);
@@ -170,29 +164,6 @@ fn full_toml_parses_all_plugin_sections() {
             .and_then(|p| p.to_str()),
         Some("/tmp/dynacho-test/custom-pool.sqlite")
     );
-}
-
-#[test]
-fn rejects_empty_provider_or_model_in_toml() {
-    let missing_provider = r#"
-[plugins.rooms.model_config]
-provider = "   "
-model = "some-model"
-"#;
-    assert!(matches!(
-        HostFileConfig::from_toml_str(missing_provider),
-        Err(ConfigError::InvalidModelConfig)
-    ));
-
-    let missing_model = r#"
-[plugins.rooms.model_config]
-provider = "some-provider"
-model = ""
-"#;
-    assert!(matches!(
-        HostFileConfig::from_toml_str(missing_model),
-        Err(ConfigError::InvalidModelConfig)
-    ));
 }
 
 #[test]
@@ -397,6 +368,8 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     assert_eq!(accounts_resp.0, StatusCode::OK);
     assert_eq!(accounts_resp.1, json!([]));
 
+    create_smoke_profile(&router).await;
+
     let create_resp = send_owner_post(
         &router,
         "top-secret",
@@ -405,7 +378,8 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
         json!({
             "name": "e2e-smoke",
             "root_name": "root",
-            "root_host": "local"
+            "root_host": "local",
+            "root_profile": "smoke"
         }),
     )
     .await;
@@ -436,6 +410,23 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
     host.shutdown().await;
 }
 
+async fn create_smoke_profile(router: &axum::Router) {
+    let resp = send_owner_post(
+        router,
+        "top-secret",
+        "service.dyna_profiles",
+        "create",
+        json!({ "profile": {
+            "name": "smoke",
+            "provider": "mock",
+            "route": "api_key",
+            "model": "mock"
+        } }),
+    )
+    .await;
+    assert_eq!(resp.0, StatusCode::OK);
+}
+
 async fn send_owner_post(
     router: &axum::Router,
     token: &str,
@@ -455,66 +446,6 @@ async fn send_owner_post(
     let bytes = resp.into_body().collect().await.unwrap().to_bytes();
     let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     (status, value)
-}
-
-#[test]
-fn api_key_env_resolves_from_environment_and_rejects_inline_or_missing() {
-    let inline = r#"
-[plugins.rooms.model_config]
-provider = "openai"
-model = "test-model"
-base_url = "https://example.invalid/v1"
-api_key = "sk-inline-secret"
-"#;
-    assert!(matches!(
-        HostFileConfig::from_toml_str(inline),
-        Err(ConfigError::InlineApiKeyNotAllowed)
-    ));
-
-    let empty_env = r#"
-[plugins.rooms.model_config]
-provider = "openai"
-model = "test-model"
-api_key_env = "   "
-"#;
-    assert!(matches!(
-        HostFileConfig::from_toml_str(empty_env),
-        Err(ConfigError::InvalidApiKeyEnv)
-    ));
-
-    let valid = r#"
-[plugins.rooms.model_config]
-provider = "openai"
-model = "test-model"
-base_url = "https://example.invalid/v1"
-api_key_env = "E2E_PROVIDER_KEY"
-"#;
-    let file = HostFileConfig::from_toml_str(valid).unwrap();
-    let missing = ResolvedConfig::resolve_with_env(&ServeArgs::default(), file.clone(), None, |_| {
-        None
-    });
-    assert!(matches!(
-        missing,
-        Err(ConfigError::MissingApiKeyEnv(ref name)) if name == "E2E_PROVIDER_KEY"
-    ));
-
-    let resolved = ResolvedConfig::resolve_with_env(&ServeArgs::default(), file, None, |name| {
-        (name == "E2E_PROVIDER_KEY").then(|| "sk-from-env".to_owned())
-    })
-    .unwrap();
-    let mount_cfg = resolved
-        .plugins
-        .rooms
-        .to_mount_payload(0)
-        .model_config
-        .unwrap();
-    assert_eq!(mount_cfg.provider, "openai");
-    assert_eq!(mount_cfg.model, "test-model");
-    assert_eq!(
-        mount_cfg.base_url.as_deref(),
-        Some("https://example.invalid/v1")
-    );
-    assert_eq!(mount_cfg.api_key.as_deref(), Some("sk-from-env"));
 }
 
 #[test]

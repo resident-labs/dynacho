@@ -180,9 +180,8 @@ async fn mount_ui_kernel() -> Result<(Kernel, Arc<TestUiRegistryPlugin>), Kernel
     let _ = kernel
         .register_plugin(Arc::new(DynaUiNativePlugin::new()), Payload::empty())
         .await?;
-    let cfg = Payload::json(&json!({ "model_config": mock_model_config() }))?;
     let _ = kernel
-        .register_plugin(Arc::new(DynaRoomsNativePlugin::new()), cfg)
+        .register_plugin(Arc::new(DynaRoomsNativePlugin::new()), Payload::empty())
         .await?;
     let _ = kernel
         .register_plugin(Arc::new(DynaOpsNativePlugin::new()), Payload::empty())

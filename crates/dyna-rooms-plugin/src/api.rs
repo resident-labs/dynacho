@@ -200,6 +200,12 @@ async fn dispatch_owner<H: Host + ?Sized>(
     match method {
         "create_room" => {
             let req: ops::CreateRoomReq = decode(input)?;
+            if req.name.trim().is_empty() || req.root_profile.trim().is_empty() {
+                return Err(HostError::new(
+                    "invalid_args",
+                    "room name and root profile are required",
+                ));
+            }
             profile::require_known(host, &req.root_profile).await?;
             encode(&ops::create_room(state, host, req).await?)
         }

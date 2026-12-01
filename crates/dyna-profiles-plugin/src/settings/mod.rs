@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub(crate) use actions::handle_action;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::models::{Profile, Route};
 use crate::store;
 
@@ -35,8 +35,6 @@ pub(crate) const ACTION_SAVE: &str = "profiles.save";
 pub(crate) const ACTION_DELETE_ASK: &str = "profiles.delete_ask";
 pub(crate) const ACTION_DELETE_KEEP: &str = "profiles.delete_keep";
 pub(crate) const ACTION_DELETE: &str = "profiles.delete";
-pub(crate) const ACTION_ROOM_DEFAULT: &str = "profiles.room_default";
-pub(crate) const ACTION_HOST_DEFAULT: &str = "profiles.host_default";
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(crate) struct Choice {
@@ -70,7 +68,6 @@ pub(crate) struct UiState {
     pub search_generation: u64,
     pub editor: Option<Editor>,
     pub notice: Option<String>,
-    pub room_error: Option<String>,
     pub next_generation: u64,
 }
 
@@ -120,46 +117,9 @@ pub(crate) fn field_id(kind: &str, generation: u64) -> String {
     format!("profile_{kind}_{generation}")
 }
 
-pub(crate) struct RoomRow {
-    pub id: String,
-    pub name: String,
-    pub paused: bool,
-    pub default: Option<String>,
-}
-
 pub(crate) struct Data {
     pub profiles: Result<Vec<Profile>, String>,
     pub presets: Vec<ProviderPreset>,
-    pub rooms: Vec<RoomRow>,
-    pub host_default: Option<String>,
-}
-
-impl Data {
-    pub(crate) fn defaults_of(&self, name: &str) -> Vec<String> {
-        let mut places: Vec<String> = self
-            .rooms
-            .iter()
-            .filter(|room| room.default.as_deref() == Some(name))
-            .map(|room| room.name.clone())
-            .collect();
-        if self.host_default.as_deref() == Some(name) {
-            places.insert(0, "the host".to_owned());
-        }
-        places
-    }
-}
-
-#[derive(Deserialize)]
-struct RoomItem {
-    id: String,
-    name: String,
-    #[serde(default)]
-    paused: bool,
-}
-
-#[derive(Deserialize)]
-struct RoomList {
-    rooms: Vec<RoomItem>,
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
@@ -171,29 +131,7 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
             .await
             .map(|state| state.providers)
             .unwrap_or_default();
-    let listed = call_json::<_, _, RoomList>(host, ROOMS_SERVICE, "list_rooms", &json!({}))
-        .await
-        .map(|list| list.rooms)
-        .unwrap_or_default();
-    let own = store::own_room_defaults(host).await.unwrap_or_default();
-    let rooms = listed
-        .into_iter()
-        .map(|room| RoomRow {
-            default: own
-                .iter()
-                .find(|(room_id, _)| *room_id == room.id)
-                .map(|(_, name)| name.clone()),
-            id: room.id,
-            name: room.name,
-            paused: room.paused,
-        })
-        .collect();
-    Data {
-        profiles,
-        presets,
-        rooms,
-        host_default: store::get_host_default(host).await.ok().flatten(),
-    }
+    Data { profiles, presets }
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H, ui: &Ui) -> UiSurface {

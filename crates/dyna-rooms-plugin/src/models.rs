@@ -8,13 +8,11 @@ use dyna_room::types::{
     SessionId, SessionState, Surface,
 };
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
-use nacho_contracts::llm::{ImageAttachment, ModelConfig};
+use nacho_contracts::llm::ImageAttachment;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct RoomsConfig {
-    #[serde(default)]
-    pub model_config: Option<ModelConfig>,
     #[serde(default)]
     pub remote_runtime: Option<String>,
     #[serde(default)]

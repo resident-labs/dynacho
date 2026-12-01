@@ -132,25 +132,20 @@ async fn session_profile<H: Host + ?Sized>(
     session_id: &str,
     session: &RoomsSession,
 ) -> Result<Profile, HostError> {
-    let own = session.profile.trim();
-    let name = if own.is_empty() {
-        store::get_room_default(host, &session.room_id).await?
-    } else {
-        Some(own.to_owned())
-    };
-    let Some(name) = name else {
+    let name = session.profile.trim();
+    if name.is_empty() {
         return Err(HostError::new(
             "no_profile",
             format!(
-                "session {session_id} has no profile, and neither its room nor the host has a default; pick one in the session's About panel, or set a default in Settings > Profiles"
+                "session {session_id} has no profile; set one with the session tool's set_profile"
             ),
         ));
-    };
-    store::get_profile(host, &name).await?.ok_or_else(|| {
+    }
+    store::get_profile(host, name).await?.ok_or_else(|| {
         HostError::new(
             "profile_not_found",
             format!(
-                "session {session_id} runs on profile '{name}', which does not exist; pick another in the session's About panel"
+                "session {session_id} runs on profile '{name}', which does not exist; set another with the session tool's set_profile"
             ),
         )
     })

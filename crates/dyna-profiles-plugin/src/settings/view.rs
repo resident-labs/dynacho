@@ -3,11 +3,8 @@ use nacho_contracts::ui::{ButtonVariant, Justify, TextSize, UiNode, UiTone};
 use serde_json::json;
 
 use super::editor::{choice_label, editor_panel};
-use super::nodes::{self, Action, Dropdown, MenuItem, Row};
-use super::{
-    ACTION_CLOSE, ACTION_HOST_DEFAULT, ACTION_NEW, ACTION_OPEN, ACTION_ROOM_DEFAULT, ACTION_SEARCH,
-    Data, RoomRow, UiState,
-};
+use super::nodes::{self, Action, Row};
+use super::{ACTION_CLOSE, ACTION_NEW, ACTION_OPEN, ACTION_SEARCH, Data, UiState};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{Profile, Route};
 
@@ -45,9 +42,6 @@ pub(crate) fn section(ui: &UiState, data: &Data) -> UiNode {
     }
     if !profiles.is_empty() {
         children.push(profile_list(ui, data, profiles));
-    }
-    if !profiles.is_empty() {
-        children.push(room_defaults(ui, data, profiles));
     }
     nodes::column(18, children)
 }
@@ -231,153 +225,6 @@ fn provider_icon(profile: &Profile, presets: &[ProviderPreset]) -> String {
             .find(|preset| preset.id == id)
             .and_then(|preset| preset.icon.clone())
             .unwrap_or_else(|| "plug".to_owned()),
-    }
-}
-
-fn room_defaults(ui: &UiState, data: &Data, profiles: &[Profile]) -> UiNode {
-    let mut rows = vec![nodes::list_row(host_row(data, profiles))];
-    rows.extend(
-        data.rooms
-            .iter()
-            .map(|room| nodes::list_row(room_row(room, data.host_default.as_deref(), profiles))),
-    );
-    let mut children = vec![
-        nodes::group(nodes::group_heading("ROOM DEFAULTS"), rows),
-        nodes::text(
-            "Sessions you start without a profile run on their room's default, or the host's when the room has none.",
-            TextSize::Xs,
-            UiTone::Muted,
-        ),
-    ];
-    if let Some(error) = &ui.room_error {
-        children.push(nodes::text(error.as_str(), TextSize::Xs, UiTone::Danger));
-    }
-    nodes::column(8, children)
-}
-
-struct Picker<'a> {
-    id: String,
-    room_id: Option<&'a str>,
-    none_label: &'a str,
-    current: Option<&'a str>,
-    shown: &'a str,
-}
-
-fn picker(spec: Picker<'_>, profiles: &[Profile]) -> UiNode {
-    let action = if spec.room_id.is_some() {
-        ACTION_ROOM_DEFAULT
-    } else {
-        ACTION_HOST_DEFAULT
-    };
-    let payload = |profile: Option<&str>| match spec.room_id {
-        Some(room_id) => json!({ "room_id": room_id, "profile": profile }),
-        None => json!({ "profile": profile }),
-    };
-    let mut none = MenuItem::new(
-        format!("{}-none", spec.id),
-        spec.none_label,
-        ID,
-        SERVICE,
-        action,
-    )
-    .payload(payload(None))
-    .build();
-    none.active = spec.current.is_none();
-    let mut items = vec![none];
-    for profile in profiles {
-        let mut item = MenuItem::new(
-            format!("{}-{}", spec.id, profile.name),
-            &profile.name,
-            ID,
-            SERVICE,
-            action,
-        )
-        .payload(payload(Some(&profile.name)))
-        .build();
-        item.subtitle = Some(profile.model.clone());
-        item.active = spec.current == Some(profile.name.as_str());
-        items.push(item);
-    }
-    Dropdown::new(&spec.id, spec.shown).items(items).build()
-}
-
-fn host_row(data: &Data, profiles: &[Profile]) -> Row {
-    let current = data.host_default.as_deref();
-    let inheriting: Vec<&str> = data
-        .rooms
-        .iter()
-        .filter(|room| room.default.is_none())
-        .map(|room| room.name.as_str())
-        .collect();
-    let subtitle = match (current, inheriting.len()) {
-        (None, _) => "Not set: a room without its own default has none".to_owned(),
-        (Some(_), 0) => "Every room has its own default".to_owned(),
-        (Some(_), _) => format!("Used by {}", names(&inheriting)),
-    };
-    let spec = Picker {
-        id: "host-default".to_owned(),
-        room_id: None,
-        none_label: "Not set",
-        current,
-        shown: current.unwrap_or("Not set"),
-    };
-    Row {
-        id: "host-default-row".to_owned(),
-        icon: "server".to_owned(),
-        title: "Host default".to_owned(),
-        badge: None,
-        subtitle,
-        detail: None,
-        muted_icon: current.is_none(),
-        expanded: false,
-        action: None,
-        trailing: Some(picker(spec, profiles)),
-        panel: None,
-    }
-}
-
-fn names(list: &[&str]) -> String {
-    const LISTED: usize = 4;
-    if list.len() <= LISTED {
-        return list.join(", ");
-    }
-    format!(
-        "{} and {} more",
-        list[..LISTED].join(", "),
-        count(list.len() - LISTED)
-    )
-}
-
-fn room_row(room: &RoomRow, host_default: Option<&str>, profiles: &[Profile]) -> Row {
-    let own = room.default.as_deref();
-    let none_label = match host_default {
-        Some(name) => format!("Host default ({name})"),
-        None => "No default".to_owned(),
-    };
-    let (subtitle, shown) = match (own, host_default) {
-        (Some(name), _) => ("Its own default", name),
-        (None, Some(_)) => ("Uses the host default", none_label.as_str()),
-        (None, None) => ("No default profile", "No default"),
-    };
-    let spec = Picker {
-        id: format!("room-default-{}", room.id),
-        room_id: Some(&room.id),
-        none_label: &none_label,
-        current: own,
-        shown,
-    };
-    Row {
-        id: format!("room-{}", room.id),
-        icon: "users".to_owned(),
-        title: room.name.clone(),
-        badge: room.paused.then(|| ("Paused".to_owned(), UiTone::Muted)),
-        subtitle: subtitle.to_owned(),
-        detail: None,
-        muted_icon: false,
-        expanded: false,
-        action: None,
-        trailing: Some(picker(spec, profiles)),
-        panel: None,
     }
 }
 

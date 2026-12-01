@@ -10,7 +10,6 @@ mod link;
 mod live_context;
 mod manifest;
 mod mentions;
-mod migrate;
 mod models;
 mod native;
 mod ops;

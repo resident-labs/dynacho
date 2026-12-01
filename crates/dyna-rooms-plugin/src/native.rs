@@ -11,7 +11,6 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::link;
-use crate::migrate;
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
 use crate::models::RoomsConfig;
 use crate::ops;
@@ -99,9 +98,6 @@ impl Host for ContextHost {
         });
     }
 
-    fn log(&self, level: &str, message: &str) {
-        eprintln!("[{ID}][{level}] {message}");
-    }
 }
 
 impl PluginInstance for DynaRoomsNativePlugin {
@@ -139,7 +135,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             });
             link::register_allowlist(&*host).await;
-            migrate::run(&state, &*host).await;
             ops::register_box_customizer(&state, &*host).await;
             tools::register_tools(&*host).await;
             ui::register_providers(&*host).await;

@@ -11,15 +11,9 @@ use crate::manifest::NAMESPACE;
 use crate::models::Profile;
 
 const PROFILE_PREFIX: &str = "profile:";
-const ROOM_DEFAULT_PREFIX: &str = "room_default:";
-const HOST_DEFAULT_KEY: &str = "host_default";
 
 fn profile_key(name: &str) -> String {
     format!("{PROFILE_PREFIX}{name}")
-}
-
-fn room_default_key(room_id: &str) -> String {
-    format!("{ROOM_DEFAULT_PREFIX}{room_id}")
 }
 
 async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
@@ -95,71 +89,4 @@ pub(crate) async fn list_profiles<H: Host + ?Sized>(host: &H) -> Result<Vec<Prof
         .collect();
     profiles.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(profiles)
-}
-
-pub(crate) async fn get_room_default<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-) -> Result<Option<String>, HostError> {
-    match get_kv(host, room_default_key(room_id)).await? {
-        Some(profile) => Ok(Some(profile)),
-        None => get_host_default(host).await,
-    }
-}
-
-pub(crate) async fn own_room_defaults<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Vec<(String, String)>, HostError> {
-    Ok(list_kv(host, ROOM_DEFAULT_PREFIX)
-        .await?
-        .into_iter()
-        .filter_map(|entry| {
-            let room_id = entry.key.strip_prefix(ROOM_DEFAULT_PREFIX)?.to_owned();
-            Some((room_id, entry.value.as_str()?.to_owned()))
-        })
-        .collect())
-}
-
-pub(crate) async fn rooms_defaulting_to<H: Host + ?Sized>(
-    host: &H,
-    profile: &str,
-) -> Result<Vec<String>, HostError> {
-    Ok(own_room_defaults(host)
-        .await?
-        .into_iter()
-        .filter(|(_, name)| name == profile)
-        .map(|(room_id, _)| room_id)
-        .collect())
-}
-
-pub(crate) async fn put_room_default<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    profile: &str,
-) -> Result<(), HostError> {
-    put_kv(host, room_default_key(room_id), &profile).await
-}
-
-pub(crate) async fn delete_room_default<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-) -> Result<(), HostError> {
-    delete_kv(host, room_default_key(room_id)).await
-}
-
-pub(crate) async fn get_host_default<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Option<String>, HostError> {
-    get_kv(host, HOST_DEFAULT_KEY.to_owned()).await
-}
-
-pub(crate) async fn put_host_default<H: Host + ?Sized>(
-    host: &H,
-    profile: &str,
-) -> Result<(), HostError> {
-    put_kv(host, HOST_DEFAULT_KEY.to_owned(), &profile).await
-}
-
-pub(crate) async fn delete_host_default<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
-    delete_kv(host, HOST_DEFAULT_KEY.to_owned()).await
 }

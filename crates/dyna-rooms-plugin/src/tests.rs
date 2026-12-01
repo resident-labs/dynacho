@@ -57,8 +57,6 @@ struct FakeHost {
     box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
-    no_room_default: Mutex<bool>,
-    no_host_default: Mutex<bool>,
 }
 
 impl FakeHost {
@@ -139,10 +137,6 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((method.to_owned(), input.clone()));
         match method {
-            "get_room_default" => {
-                let none = *self.no_room_default.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(json!({"room_id": input["room_id"], "profile": if none { Value::Null } else { json!("test") }}))
-            }
             "resolve" => Ok(json!({
                 "model_config": {"provider": "mock", "model": "default"},
                 "supports_vision": false,
@@ -153,15 +147,7 @@ impl FakeHost {
             }
             "get" => Ok(json!({"profile": {"name": input["name"]}})),
             "list" => Ok(json!({"profiles": []})),
-            "get_host_default" => {
-                let none = *self.no_host_default.lock().unwrap_or_else(|e| e.into_inner());
-                Ok(json!({"profile": if none { Value::Null } else { json!("test") }}))
-            }
-            "set_host_default" => {
-                *self.no_host_default.lock().unwrap_or_else(|e| e.into_inner()) = false;
-                Ok(input)
-            }
-            "create" | "set_room_default" => Ok(input),
+            "create" => Ok(input),
             _ => Err(HostError::new("service_not_found", format!("profiles.{method}"))),
         }
     }
@@ -477,9 +463,14 @@ async fn set_active_turn(state: &RoomsState, host: &FakeHost, room_id: &str, ses
 
 async fn setup_room(state: &RoomsState, host: &FakeHost) -> CreateRoomRes {
     decode(
-        owner_call(state, host, "create_room", json!({"name": "dyna"}))
-            .await
-            .unwrap(),
+        owner_call(
+            state,
+            host,
+            "create_room",
+            json!({"name": "dyna", "root_profile": "test"}),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap()
 }
@@ -496,7 +487,7 @@ async fn start_child(
             state,
             host,
             "owner_start_session",
-            json!({"room_id": room_id, "name": name, "parent": parent}),
+            json!({"room_id": room_id, "name": name, "parent": parent, "profile": "test"}),
         )
         .await
         .unwrap(),
@@ -659,7 +650,7 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
             &state,
             &host,
             "owner_start_session",
-            json!({"room_id": room_id, "name": "lead", "parent": &created.root_session.id, "brief": "ship feature"}),
+            json!({"room_id": room_id, "name": "lead", "parent": &created.root_session.id, "profile": "test", "brief": "ship feature"}),
         )
         .await
         .unwrap(),
@@ -986,6 +977,7 @@ async fn handler_service_deliver_post_and_never_wakes() {
                 "room_id": room_id,
                 "name": "wf-run",
                 "parent": &created.root_session.id,
+                "profile": "test",
                 "handler_service": "service.dyna_workflows",
                 "handler_owner": "dyna.workflows",
                 "parent_only_messaging": true,
@@ -1032,6 +1024,7 @@ async fn parent_only_messaging_and_isolated_context_behavior() {
                 "room_id": room_id,
                 "name": "worker",
                 "parent": &created.root_session.id,
+                "profile": "test",
                 "parent_only_messaging": true,
                 "isolated_context": true
             }),
@@ -1068,7 +1061,7 @@ async fn step_budget_pause_resume_steer_and_session_events() {
             &state,
             &host,
             "start_session",
-            json!({"room_id": room_id, "name": "worker", "parent": &created.root_session.id, "brief": "go", "step_budget": 1}),
+            json!({"room_id": room_id, "name": "worker", "parent": &created.root_session.id, "profile": "test", "brief": "go", "step_budget": 1}),
         )
         .await
         .unwrap(),

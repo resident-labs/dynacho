@@ -55,8 +55,6 @@ pub(crate) trait Host: Send + Sync {
     }
 
     fn spawn_wake(&self, _room_id: String, _session_id: String) {}
-
-    fn log(&self, _level: &str, _message: &str) {}
 }
 
 pub(crate) async fn call_json<H, Req, Res>(

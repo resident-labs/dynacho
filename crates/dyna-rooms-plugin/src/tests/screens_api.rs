@@ -55,14 +55,14 @@ async fn call<H: Host>(state: &RoomsState, host: &H, method: &str, input: Value)
 
 async fn room_with_child<H: Host>(state: &RoomsState, host: &H) -> (String, String) {
     let created: CreateRoomRes =
-        decode(call(state, host, "create_room", json!({"name": "dyna"})).await).unwrap();
+        decode(call(state, host, "create_room", json!({"name": "dyna", "root_profile": "test"})).await).unwrap();
     let room_id = created.room.id;
     let child: StartSessionRes = decode(
         call(
             state,
             host,
             "owner_start_session",
-            json!({"room_id": room_id, "name": "lead", "parent": created.root_session.id}),
+            json!({"room_id": room_id, "name": "lead", "parent": created.root_session.id, "profile": "test"}),
         )
         .await,
     )

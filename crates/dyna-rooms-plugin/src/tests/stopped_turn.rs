@@ -10,7 +10,7 @@ async fn lead_with_brief(state: &RoomsState, host: &FakeHost) -> (String, String
             state,
             host,
             "owner_start_session",
-            json!({"room_id": &room_id, "name": "lead", "parent": &created.root_session.id, "brief": "ship feature"}),
+            json!({"room_id": &room_id, "name": "lead", "parent": &created.root_session.id, "profile": "test", "brief": "ship feature"}),
         )
         .await
         .unwrap(),
