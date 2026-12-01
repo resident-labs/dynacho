@@ -237,10 +237,7 @@ fn thread_card_top(
     );
     let mut right_items = Vec::new();
     if running {
-        right_items.push(UiNode::Spinner {
-            label: None,
-            size: Some(12),
-        });
+        right_items.push(crate::ui::busy_marker(None));
         right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
     }
     right_items.push(copy_trigger(session, group_id));

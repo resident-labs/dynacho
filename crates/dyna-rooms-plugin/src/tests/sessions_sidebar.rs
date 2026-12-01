@@ -125,14 +125,15 @@ async fn each_card_shows_its_own_busy_state_and_its_busy_children() {
     let top = serde_json::to_string(&root[0]).unwrap();
     assert!(top.contains(&created.root_session.name));
     assert!(!top.contains("Working"));
-    assert!(!top.contains("spinner"));
+    assert!(!top.contains("circle"));
     let line = serde_json::to_string(&root[1]).unwrap();
     assert!(!line.contains("idle"));
     assert!(line.contains("\"1 child session working\""));
     let top = serde_json::to_string(&child[0]).unwrap();
     assert!(top.contains("lead"));
     assert!(top.contains("Working"));
-    assert!(top.contains("spinner"));
+    assert!(top.contains("circle"));
+    assert!(!top.contains("spinner"));
     assert_eq!(child.len(), 1);
 }
 
