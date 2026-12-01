@@ -1,12 +1,10 @@
 use std::collections::{BTreeMap, HashMap};
 
 use dyna_room::address::parse_address;
+pub(crate) use dyna_room::api::{EntryDelivery, FeedEntry, SessionBehavior, SessionRecord};
 use dyna_room::route::Endpoint;
-use dyna_room::tree::{Node, Tree};
-use dyna_room::types::{
-    BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
-    SessionId, SessionState, Surface,
-};
+use dyna_room::tree::Tree;
+use dyna_room::types::{Delivery, ReplyChannel, RoomId, SessionId, SessionState};
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::llm::{ImageAttachment, ModelConfig};
 use serde::{Deserialize, Serialize};
@@ -34,78 +32,6 @@ pub(crate) struct RoomMeta {
     pub approval_required: bool,
     #[serde(default)]
     pub created_at_ms: i64,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct SessionBehavior {
-    #[serde(default)]
-    pub parent_only_messaging: bool,
-    #[serde(default)]
-    pub isolated_context: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SessionRecord {
-    pub id: SessionId,
-    pub room_id: RoomId,
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<SessionId>,
-    #[serde(default)]
-    pub host: String,
-    #[serde(default)]
-    pub profile: String,
-    #[serde(default)]
-    pub state: SessionState,
-    #[serde(default)]
-    pub box_state: BoxState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pending_reason: Option<PendingReason>,
-    #[serde(default)]
-    pub box_want: BoxWant,
-    #[serde(flatten)]
-    pub behavior: SessionBehavior,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handler_service: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handler_owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_budget: Option<u32>,
-    #[serde(default)]
-    pub created_at_ms: i64,
-}
-
-impl SessionRecord {
-    pub(crate) fn has_handler(&self) -> bool {
-        self.handler_service
-            .as_deref()
-            .is_some_and(|s| !s.is_empty())
-    }
-
-    pub(crate) fn is_handler_managed(&self) -> bool {
-        self.has_handler() || self.behavior.parent_only_messaging
-    }
-
-    pub(crate) fn to_node(&self) -> Node {
-        Node {
-            id: self.id.clone(),
-            parent: self.parent.clone(),
-            host: self.host.clone(),
-        }
-    }
-
-    pub(crate) fn to_endpoint(&self) -> Endpoint {
-        Endpoint {
-            id: self.id.clone(),
-            name: self.name.clone(),
-            parent: self.parent.clone(),
-            state: self.state,
-            box_state: self.box_state,
-            pending_reason: self.pending_reason,
-            box_want: self.box_want,
-            parent_only_messaging: self.behavior.parent_only_messaging,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -208,58 +134,6 @@ pub(crate) struct PreModelDelivery {
 impl PreModelDelivery {
     pub(crate) fn answers(&self, payload: &PreModelPayload) -> bool {
         self.turn_id == payload.turn_id && self.step == payload.step
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct FeedEntry {
-    pub id: String,
-    pub seq: u64,
-    pub from: Principal,
-    pub surface: Surface,
-    pub post: PostCreated,
-    pub created_at_ms: i64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub deliveries: Vec<EntryDelivery>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub end_turn: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct EntryDelivery {
-    pub to: Principal,
-    pub surface: Surface,
-    pub reply: ReplyChannel,
-    pub wake: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meant_for: Option<SessionId>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub why: String,
-}
-
-impl EntryDelivery {
-    pub(crate) fn wake(to: &str, surface: Surface, reply: ReplyChannel) -> Self {
-        Self {
-            to: Principal::session(to),
-            surface,
-            reply,
-            wake: true,
-            meant_for: None,
-            why: String::new(),
-        }
-    }
-}
-
-impl From<Delivery> for EntryDelivery {
-    fn from(d: Delivery) -> Self {
-        Self {
-            to: d.to,
-            surface: d.surface,
-            reply: d.reply,
-            wake: d.wake,
-            meant_for: d.meant_for,
-            why: d.why,
-        }
     }
 }
 

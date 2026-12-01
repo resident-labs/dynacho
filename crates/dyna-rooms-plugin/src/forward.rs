@@ -1,17 +1,11 @@
+pub(crate) use dyna_room::api::ForwardRef;
 use dyna_room::render::wrap_outside;
 use dyna_room::time::utc_minute;
 use dyna_room::types::Principal;
-use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
 use crate::store::{self, get_tree};
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct ForwardRef {
-    pub(crate) seq: u64,
-    pub(crate) event_id: String,
-}
 
 pub(crate) async fn find<H: Host + ?Sized>(
     host: &H,

@@ -1,3 +1,4 @@
+pub(crate) use dyna_room::api::SetPausedReq;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -8,12 +9,6 @@ use crate::models::RoomMeta;
 use crate::ops;
 use crate::store::{self, NS_META, room_key};
 use crate::ui;
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SetPausedReq {
-    pub room_id: String,
-    pub paused: bool,
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct UpdateRoomReq {
