@@ -51,6 +51,7 @@ struct FakeHost {
     loop_running: Mutex<bool>,
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
+    get_events_fails: Mutex<bool>,
 }
 
 impl FakeHost {
@@ -93,9 +94,7 @@ impl FakeHost {
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
-            (services::SESSION, "get_events") => Ok(json!({
-                "events": *self.session_events.lock().unwrap_or_else(|e| e.into_inner())
-            })),
+            (services::SESSION, "get_events") => self.get_events(&input),
             (services::LOOP, "turn_status") => Ok(self.loop_turn_status(&input)),
             (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
                 if svc == services::LOOP
@@ -273,6 +272,22 @@ impl FakeHost {
             .pop_front()
             .ok_or_else(|| HostError::new("no_turn", "no queued turn response"))??;
         encode(&res)
+    }
+
+    fn get_events(&self, input: &Value) -> Result<Value, HostError> {
+        if *self.get_events_fails.lock().unwrap_or_else(|e| e.into_inner()) {
+            return Err(HostError::new("unavailable", "get_events failed"));
+        }
+        let after = input["after_seq"].as_u64().unwrap_or(0);
+        let events: Vec<Value> = self
+            .session_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|e| e["seq"].as_u64().unwrap_or(0) > after)
+            .cloned()
+            .collect();
+        Ok(json!({ "events": events }))
     }
 
     fn resume_turn(&self, input: Value) -> Result<Value, HostError> {
@@ -1170,6 +1185,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 }
 
 mod failed_turn_wake;
+mod stopped_turn;
 mod model_limits;
 mod fold;
 mod lifecycle;
