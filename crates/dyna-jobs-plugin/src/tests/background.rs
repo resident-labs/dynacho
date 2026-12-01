@@ -186,6 +186,7 @@ async fn a_poll_never_runs_later_than_the_timeout() {
 #[tokio::test]
 async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
     let (state, host) = rig();
+    host.finish_on_start(0, "");
     host.fail_exit_checks();
     let args = json!({ "command": "make all", "description": "build it" });
     let res = tool((&state, &host), "s1", "run_command", args).await;

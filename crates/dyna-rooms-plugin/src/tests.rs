@@ -1239,15 +1239,16 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
     assert!(wakes.iter().any(|(_, sid)| sid == root_id));
 }
 
+mod commands;
 mod failed_turn_wake;
-mod stopped_turn;
-mod model_limits;
 mod fold;
+mod forward;
+mod interrupt_pending;
 mod lifecycle;
+mod model_limits;
+mod owner_pending;
 mod room_settings;
 mod screens_api;
-mod owner_pending;
-mod turn_redraw;
 mod steer_during_tool_call;
-mod forward;
-mod commands;
+mod stopped_turn;
+mod turn_redraw;
