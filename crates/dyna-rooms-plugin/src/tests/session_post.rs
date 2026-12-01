@@ -77,6 +77,22 @@ async fn a_post_with_no_mentions_names_the_room() {
 }
 
 #[tokio::test]
+async fn a_sent_post_that_reached_nobody_says_no_one() {
+    let rendered = lead_page(|ids| {
+        let sid = ids.lead.as_str();
+        vec![
+            event(1, sid, "user_message", json!({ "content": "report" })),
+            post_call(2, sid, "Anyone?", &["rooms-lead"]),
+            post_result(3, sid, 2, sent_to(&[])),
+        ]
+    })
+    .await;
+    assert!(rendered.contains("\"→ no one\""));
+    assert!(!rendered.contains("in #dyna"));
+    assert!(rendered.contains("Anyone?"));
+}
+
+#[tokio::test]
 async fn a_sent_post_names_who_it_reached_not_what_was_typed() {
     let rendered = lead_page(|ids| {
         let sid = ids.lead.as_str();

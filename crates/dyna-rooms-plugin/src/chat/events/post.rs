@@ -12,6 +12,7 @@ use super::tools::{arg_str, is_ok};
 
 const RULE_GAP: u16 = 15;
 const BODY_OPACITY: u8 = 60;
+const TOOL_HEADER_PAD_Y: u16 = 2;
 
 pub(crate) struct PostPlace<'a> {
     pub(crate) session_id: &'a str,
@@ -21,26 +22,6 @@ pub(crate) struct PostPlace<'a> {
 
 impl PostPlace<'_> {
     fn destination(&self, event: &SessionEvent, result: Option<&ToolResult>) -> String {
-        let sent = result
-            .filter(|item| is_ok(item))
-            .and_then(|item| serde_json::from_str::<PostRes>(&item.output).ok());
-        let names: Vec<String> = match sent {
-            Some(sent) => sent
-                .delivered_to
-                .iter()
-                .filter_map(|id| self.tree.sessions.get(id))
-                .map(|session| session.name.clone())
-                .collect(),
-            None => self.typed_names(event),
-        };
-        if names.is_empty() {
-            format!("#{}", self.room)
-        } else {
-            format!("{} in #{}", names.join(", "), self.room)
-        }
-    }
-
-    fn typed_names(&self, event: &SessionEvent) -> Vec<String> {
         let typed: Vec<String> = event
             .payload
             .get("arguments")
@@ -51,7 +32,26 @@ impl PostPlace<'_> {
             .filter_map(Value::as_str)
             .map(str::to_owned)
             .collect();
-        self.tree.mention_names(self.session_id, &typed)
+        if typed.is_empty() {
+            return format!("#{}", self.room);
+        }
+        let sent = result
+            .filter(|item| is_ok(item))
+            .and_then(|item| serde_json::from_str::<PostRes>(&item.output).ok());
+        let names: Vec<String> = match sent {
+            Some(sent) => sent
+                .delivered_to
+                .iter()
+                .filter_map(|id| self.tree.sessions.get(id))
+                .map(|session| session.name.clone())
+                .collect(),
+            None => self.tree.mention_names(self.session_id, &typed),
+        };
+        if names.is_empty() {
+            "no one".to_owned()
+        } else {
+            format!("{} in #{}", names.join(", "), self.room)
+        }
     }
 }
 
@@ -106,6 +106,7 @@ pub(super) fn sent(
         NodeStyle {
             axis: Axis::Horizontal,
             gap: Some(RULE_GAP),
+            padding_y: Some(TOOL_HEADER_PAD_Y),
             animation: Some(nodes::slide_up()),
             ..NodeStyle::default()
         },
