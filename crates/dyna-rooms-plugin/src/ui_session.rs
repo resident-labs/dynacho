@@ -61,15 +61,14 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let Some(selected) = selected else {
         return Ok(ui::surface(PROVIDER_ID, muted("No session selected")));
     };
-    let side = panel::render::render(host, &selected.session.id).await;
-    let stage = stage::stage(
-        host,
-        &selected.session.id,
-        &selected.session.name,
-        Some(side),
-    )
-    .await?;
-    let children = vec![header::header(active, selected), stage];
+    let panel_open = panel::toggle::is_open(host).await;
+    let side = if panel_open {
+        Some(panel::render::render(host, &selected.session.id).await)
+    } else {
+        None
+    };
+    let stage = stage::stage(host, &selected.session.id, &selected.session.name, side).await?;
+    let children = vec![header::header(active, selected, panel_open), stage];
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
 }
 

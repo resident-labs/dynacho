@@ -1,23 +1,42 @@
-fn is_drawer_open(drawer: &str) -> bool {
-    !drawer.is_empty() && drawer != "closed"
+use nacho_contracts::ui::{ButtonVariant, UiNode};
+use serde_json::Value;
+
+use crate::chat::nodes::Action;
+use crate::host::{Host, HostError};
+use crate::manifest::SERVICE;
+use crate::store::{self, NS_META};
+use crate::ui;
+
+const OPEN_KEY: &str = "ui_panel_open";
+
+pub(crate) async fn is_open<H: Host + ?Sized>(host: &H) -> bool {
+    store::get_kv::<_, bool>(host, NS_META, OPEN_KEY)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(true)
 }
 
-fn right_actions(git: &GitStatusRes, drawer_open: bool) -> UiNode {
-    let dirty = git.total_additions + git.total_deletions > 0;
-    let mut toggle = Action::new("conv-drawer-changes", "service.ui.shell", "toggle_panel")
-        .icon(if dirty { "file-diff" } else { "file-code" })
-        .tooltip(if drawer_open {
-            "Hide workbench"
-        } else {
-            "Show workbench"
-        })
-        .variant(if dirty || drawer_open {
+pub(crate) async fn toggle<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
+    let open = is_open(host).await;
+    store::put_kv(host, NS_META, OPEN_KEY, &!open).await?;
+    ui::emit_ui_updated(host, "panel_toggled").await;
+    Ok(Value::Null)
+}
+
+pub(crate) fn right_actions(panel_open: bool) -> UiNode {
+    let (id, tooltip) = if panel_open {
+        ("dyna.rooms.panel.hide", "Hide details")
+    } else {
+        ("dyna.rooms.panel.show", "Show details")
+    };
+    Action::new(id, SERVICE, "rooms.toggle_panel")
+        .icon("panel-right")
+        .tooltip(tooltip)
+        .variant(if panel_open {
             ButtonVariant::Secondary
         } else {
             ButtonVariant::Icon
-        });
-    if dirty {
-        toggle = toggle.label(&format!("+{} -{}", git.total_additions, git.total_deletions));
-    }
-    toggle.build()
+        })
+        .build()
 }

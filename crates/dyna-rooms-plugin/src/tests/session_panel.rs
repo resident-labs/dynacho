@@ -1,6 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::UiSurface;
+use nacho_contracts::ui::{UiActionRes, UiSurface};
 
 async fn page(state: &RoomsState, host: &FakeHost) -> Value {
     let value = owner_call(
@@ -21,6 +21,25 @@ async fn selected_lead(state: &RoomsState, host: &FakeHost) -> String {
     let lead = start_child(state, host, room_id, "lead", &created.root_session.id).await;
     host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
     lead.session.id
+}
+
+async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
+    let req = json!({
+        "surface_id": "dyna.rooms.session-view",
+        "plugin_id": "dyna.rooms",
+        "service": "service.dyna_rooms",
+        "action_id": action_id,
+        "payload": payload,
+    });
+    decode(owner_call(state, host, "ui_action", req).await.unwrap()).unwrap()
+}
+
+fn stored(host: &FakeHost, key: &str) -> Option<Value> {
+    host.kv
+        .lock()
+        .unwrap()
+        .get(&("dyna_rooms_meta".to_owned(), key.to_owned()))
+        .cloned()
 }
 
 fn find_text<'a>(node: &'a Value, value: &str) -> Option<&'a Value> {
@@ -96,4 +115,49 @@ async fn the_panel_renders_without_dyna_ui_available() {
     let rendered = page(&state, &host).await;
     assert!(rendered.to_string().contains("dyna.rooms.panel-scroll"));
     assert!(find_text(&rendered, "No box").is_some());
+}
+
+#[tokio::test]
+async fn the_panel_is_open_by_default_with_its_hide_toggle() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    selected_lead(&state, &host).await;
+    let text = page(&state, &host).await.to_string();
+    assert!(text.contains("dyna.rooms.panel-scroll"));
+    assert!(text.contains("No box"));
+    assert!(text.contains("dyna.rooms.panel.hide"));
+    assert!(text.contains("Hide details"));
+    assert!(text.contains("rooms.toggle_panel"));
+    assert!(!text.contains("dyna.rooms.panel.show"));
+    assert!(!text.contains("toggle_drawer"));
+    assert!(!text.contains("conv-drawer-changes"));
+    assert_eq!(stored(&host, "ui_panel_open"), None);
+}
+
+#[tokio::test]
+async fn the_toggle_flips_the_stored_key_and_the_panel_goes_and_comes_back() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    selected_lead(&state, &host).await;
+    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(false)));
+    let events = host.events.lock().unwrap().clone();
+    assert!(events.iter().any(|(topic, data)| {
+        topic == nacho_contracts::topics::UI_UPDATED && data["kind"] == "panel_toggled"
+    }));
+    let text = page(&state, &host).await.to_string();
+    assert!(!text.contains("dyna.rooms.panel-scroll"));
+    assert!(!text.contains("No box"));
+    assert!(text.contains("dyna.rooms.panel.show"));
+    assert!(text.contains("Show details"));
+    assert!(!text.contains("Hide details"));
+    assert!(text.contains("rooms.post_dm"));
+
+    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(true)));
+    let text = page(&state, &host).await.to_string();
+    assert!(text.contains("dyna.rooms.panel-scroll"));
+    assert!(text.contains("dyna.rooms.panel.hide"));
 }

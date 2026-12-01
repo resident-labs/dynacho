@@ -7,6 +7,7 @@ use serde_json::json;
 
 use super::nodes::{self, Action};
 use crate::ops::{RoomSummary, SessionSummary};
+use crate::panel::toggle;
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 
 fn clean_title(raw: &str, max_chars: usize) -> String {
@@ -18,7 +19,7 @@ fn clean_title(raw: &str, max_chars: usize) -> String {
     format!("{prefix}…")
 }
 
-pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary) -> UiNode {
+pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary, panel_open: bool) -> UiNode {
     let (label, tone) = match (selected.session.state, selected.busy) {
         (SessionState::Closed, _) => ("closed", UiTone::Danger),
         (SessionState::Closing, _) => ("closing", UiTone::Warning),
@@ -49,7 +50,10 @@ pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary) -> UiNode {
         ),
         nodes::badge(label, tone),
     ];
-    let bar_children = vec![nodes::row(10, left), nodes::row(8, Vec::new())];
+    let bar_children = vec![
+        nodes::row(10, left),
+        nodes::row(8, vec![toggle::right_actions(panel_open)]),
+    ];
     nodes::boxed(header_style(), bar_children)
 }
 
