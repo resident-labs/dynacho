@@ -4,10 +4,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_checkins::{
-    CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
+use dyna_responsibilities::{
+    CheckinStatusRes, CheckinsConfig, DynaResponsibilitiesNativePlugin, SERVICE as SERVICE_RESP,
 };
-use dyna_responsibilities::{DynaResponsibilitiesNativePlugin, SERVICE as SERVICE_RESP};
 use dyna_session_adapter::SessionAdapterNativePlugin;
 use nacho_contracts::agent::RunTurnReq;
 use nacho_contracts::services;
@@ -173,12 +172,6 @@ async fn mount_standalone_kernel(
     kernel
         .register_plugin(
             Arc::new(DynaResponsibilitiesNativePlugin::new()),
-            Payload::empty(),
-        )
-        .await?;
-    kernel
-        .register_plugin(
-            Arc::new(DynaCheckinsNativePlugin::new()),
             Payload::json(&cfg)?,
         )
         .await?;
@@ -231,14 +224,15 @@ async fn checkins_runs_standalone_on_stock_nacho_without_rooms() -> Result<(), K
     .await?;
 
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let _ = call_service(&kernel, SERVICE_CHECKINS, "tick", json!({})).await?;
-    let st1: StatusRes = from_json(
-        call_service(&kernel, SERVICE_CHECKINS, "status", json!({ "session_id": "t_child" })).await?,
+    let _ = call_service(&kernel, SERVICE_RESP, "checkin_tick", json!({})).await?;
+    let st1: CheckinStatusRes = from_json(
+        call_service(&kernel, SERVICE_RESP, "checkin_status", json!({ "session_id": "t_child" }))
+            .await?,
     )?;
     assert_eq!(st1.state.told_count, 1);
 
     tokio::time::sleep(Duration::from_millis(25)).await;
-    let _ = call_service(&kernel, SERVICE_CHECKINS, "tick", json!({})).await?;
+    let _ = call_service(&kernel, SERVICE_RESP, "checkin_tick", json!({})).await?;
     let turns = wait_for_turns(&stock, 2).await;
     assert_eq!(turns.len(), 2);
     assert_eq!(turns[0].session_id, "t_child");

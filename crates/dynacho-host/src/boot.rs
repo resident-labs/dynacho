@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_providers::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
-use dyna_checkins::DynaCheckinsNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
@@ -226,7 +225,7 @@ async fn mount_stage_2_core(
     register(
         kernel,
         Arc::new(DynaResponsibilitiesNativePlugin::new()),
-        Payload::empty(),
+        json_payload(&plugins.checkins)?,
         mounted,
     )
     .await?;
@@ -430,13 +429,6 @@ async fn mount_stage_4_coordination(
     for plugin in defaults {
         register(kernel, plugin, Payload::empty(), mounted).await?;
     }
-    register(
-        kernel,
-        Arc::new(DynaCheckinsNativePlugin::new()),
-        json_payload(&plugins.checkins)?,
-        mounted,
-    )
-    .await?;
     Ok(())
 }
 

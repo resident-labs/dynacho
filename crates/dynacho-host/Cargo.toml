@@ -19,7 +19,6 @@ dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
 dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native"] }
-dyna-checkins = { path = "../../plugins/dyna/checkins", features = ["native"] }
 dyna-ci = { path = "../../plugins/machines/ci" }
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }

@@ -39,7 +39,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.subscriptions",
     "dyna.workflows",
     "dyna.goals",
-    "dyna.checkins",
     "dyna.agents-md",
     "dyna.context",
     "dyna.prompt-diff",

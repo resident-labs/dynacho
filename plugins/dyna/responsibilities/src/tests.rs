@@ -140,7 +140,13 @@ fn call_op(
         service: SERVICE,
         method,
     };
-    block_on(api::dispatch(host, &Gate::default(), meta, input))
+    block_on(api::dispatch(
+        host,
+        &Gate::default(),
+        &crate::models::CheckinsConfig::default(),
+        meta,
+        input,
+    ))
 }
 
 fn call_typed<T: serde::de::DeserializeOwned>(

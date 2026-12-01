@@ -2,6 +2,10 @@
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod checkins;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod checkins_plan;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
@@ -18,13 +22,13 @@ mod store;
 mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-pub use manifest::{ID, SERVICE, TOPIC_TRANSFER, TOPIC_TRANSFERRED};
+pub use manifest::{ID, SERVICE, TOPIC_CHECKINS_TICK, TOPIC_TRANSFER, TOPIC_TRANSFERRED};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use models::{
-    HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes, ListReq, ListRes, ProgressReq,
-    ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload, TransferReq, TransferRes,
-    TransferredEvent,
+    CheckinState, CheckinStatusReq, CheckinStatusRes, CheckinTickReq, CheckinTickRes,
+    CheckinsConfig, HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes, ListReq, ListRes,
+    ProgressReq, ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload, TransferReq,
+    TransferRes, TransferredEvent,
 };
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 #[cfg(feature = "native")]
 pub use native::DynaResponsibilitiesNativePlugin;

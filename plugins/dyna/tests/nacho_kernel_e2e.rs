@@ -5,10 +5,6 @@ mod support;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use dyna_checkins::{
-    CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
-    TOPIC_TICK as TOPIC_CHECKINS_TICK,
-};
 use dyna_goals::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
 use dyna_link_client::{ClientConfig, DynaLinkClientPlugin};
 use dyna_link::DynaLinkNativePlugin;
@@ -17,8 +13,8 @@ use dyna_ops::{
     QuestionAnswerRes, QuestionListRes, SERVICE as SERVICE_OPS,
 };
 use dyna_responsibilities::{
-    DynaResponsibilitiesNativePlugin, ListRes, SERVICE as SERVICE_RESP, TOPIC_TRANSFER,
-    TransferHookPayload,
+    CheckinStatusRes, CheckinsConfig, DynaResponsibilitiesNativePlugin, ListRes,
+    SERVICE as SERVICE_RESP, TOPIC_CHECKINS_TICK, TOPIC_TRANSFER, TransferHookPayload,
 };
 use dyna_rooms::{DynaRoomsNativePlugin, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
 use dyna_subscriptions::{
@@ -268,7 +264,7 @@ impl PluginInstance for TestSatellitePlugin {
                 .clone()
                 .ok_or_else(|| KernelError::plugin("not_mounted", "satellite not mounted"))?;
             if method == "checkins_status" {
-                ctx.call_service(SERVICE_CHECKINS, "status", input).await
+                ctx.call_service(SERVICE_RESP, "checkin_status", input).await
             } else {
                 ctx.call_service(SERVICE_RESP, method, input).await
             }
@@ -1095,17 +1091,30 @@ async fn mount_checkins_kernel(
     codemode: Arc<MockCodeModePlugin>,
     cfg: CheckinsConfig,
 ) -> Result<Kernel, KernelError> {
-    let (kernel, _rooms) = mount_rooms_with_resp_kernel(llm, codemode).await?;
+    let kernel = mount_base_kernel(llm, codemode).await?;
     let _ = kernel
         .register_plugin(Arc::new(TestTimerPlugin::default()), Payload::empty())
         .await?;
     let _ = kernel
-        .register_plugin(Arc::new(DynaCheckinsNativePlugin::new()), Payload::json(&cfg)?)
+        .register_plugin(
+            Arc::new(DynaResponsibilitiesNativePlugin::new()),
+            Payload::json(&cfg)?,
+        )
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(TestSatellitePlugin::default()), Payload::empty())
+        .await?;
+    let rooms = Arc::new(DynaRoomsNativePlugin::new());
+    let _ = kernel
+        .register_plugin(rooms as Arc<dyn PluginInstance>, Payload::empty())
         .await?;
     Ok(kernel)
 }
 
-async fn checkin_status(kernel: &Kernel, session_id: &str) -> Result<StatusRes, KernelError> {
+async fn checkin_status(
+    kernel: &Kernel,
+    session_id: &str,
+) -> Result<CheckinStatusRes, KernelError> {
     call_json(
         kernel,
         "service.test_satellite",

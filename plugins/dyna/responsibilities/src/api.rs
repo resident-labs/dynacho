@@ -1,11 +1,12 @@
 use serde_json::{Value, json};
 
+use crate::checkins;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::manifest::{SERVICE, TOPIC_TRANSFER, TOPIC_TRANSFERRED};
 use crate::models::{
-    HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes, ListReq, ListRes, ProgressReq,
-    ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload, TransferReq, TransferRes,
-    TransferredEvent,
+    CheckinTickReq, CheckinsConfig, HoldRecord, HoldReq, HoldRes, HolderOfReq, HolderOfRes,
+    ListReq, ListRes, ProgressReq, ProgressRes, ReleaseReq, ReleaseRes, TransferHookPayload,
+    TransferReq, TransferRes, TransferredEvent,
 };
 use crate::store::{delete_hold, get_hold, list_session_holds, put_hold};
 
@@ -18,6 +19,7 @@ pub(crate) struct CallMeta<'a> {
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
+    cfg: &CheckinsConfig,
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
@@ -38,6 +40,15 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "list" => encode(&list(host, decode(input)?).await?),
         "holder_of" => encode(&holder_of(host, decode(input)?).await?),
         "transfer" => encode(&transfer(host, gate, decode(input)?).await?),
+        "checkin_tick" => {
+            let req: CheckinTickReq = if input.is_null() {
+                CheckinTickReq::default()
+            } else {
+                decode(input)?
+            };
+            encode(&checkins::run_tick(cfg, host, req).await?)
+        }
+        "checkin_status" => encode(&checkins::status(host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {service}.{method}"),
