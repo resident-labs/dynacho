@@ -321,7 +321,8 @@ impl TestHost {
 
     pub(crate) async fn store(&self) -> Arc<PoolStore> {
         let store = Arc::new(PoolStore::new(self.cell.clone()));
-        store.load().await.unwrap();
+        let skipped = store.load().await.unwrap();
+        assert!(skipped.is_empty(), "unreadable accounts: {skipped:?}");
         store
     }
 }

@@ -184,7 +184,7 @@ async fn preference_and_affinity_are_keys_and_a_new_store_loads_everything_back(
 }
 
 #[tokio::test]
-async fn load_sweeps_keys_without_a_complete_account_and_keeps_the_import_marker() {
+async fn load_sweeps_leftovers_but_keeps_what_it_cannot_read_and_the_import_marker() {
     let host = TestHost::new().await;
     host.storage
         .seed(NAMESPACE, "account:acc-ok", json!({ "id": "acc-ok", "vendor": "claude", "label": "Ok", "identity": "ok@example.com", "created_at": 1 }));
@@ -198,6 +198,20 @@ async fn load_sweeps_keys_without_a_complete_account_and_keeps_the_import_marker
         "state:acc-ok",
         json!({ "state": "active", "reason": null, "updated_at": 2 }),
     );
+    host.storage
+        .seed(NAMESPACE, "account:acc-bad", json!({ "id": "acc-bad", "vendor": "claude", "label": "Bad", "identity": "bad@example.com", "created_at": 1 }));
+    host.storage.seed(
+        NAMESPACE,
+        "grant:acc-bad",
+        json!({ "access_token": "b", "refresh_token": "b", "expires_at": 9 }),
+    );
+    host.storage.seed(
+        NAMESPACE,
+        "state:acc-bad",
+        json!({ "state": "teleported", "reason": null, "updated_at": 2 }),
+    );
+    host.storage
+        .seed(NAMESPACE, "preferred:claude", json!("acc-bad"));
     host.storage.seed(
         NAMESPACE,
         "grant:ghost",
@@ -222,9 +236,30 @@ async fn load_sweeps_keys_without_a_complete_account_and_keeps_the_import_marker
         .seed(NAMESPACE, "meta:imported", json!({ "imported_at": 7 }));
     host.storage.seed(NAMESPACE, "stray", json!(1));
 
-    let store = host.store().await;
+    let store = Arc::new(PoolStore::new(host.capture_context()));
+    assert_eq!(store.load().await.unwrap(), vec!["acc-bad".to_owned()]);
     assert_eq!(store.list_accounts(None).unwrap().len(), 1);
     assert_eq!(store.get_preference(Vendor::Codex).unwrap(), None);
+    assert_eq!(store.get_preference(Vendor::Claude).unwrap(), None);
+    let keys: Vec<String> = host
+        .storage
+        .entries_in(NAMESPACE)
+        .into_iter()
+        .map(|(key, _)| key)
+        .collect();
+    assert_eq!(
+        keys,
+        vec![
+            "account:acc-bad",
+            "account:acc-ok",
+            "grant:acc-bad",
+            "grant:acc-ok",
+            "meta:imported",
+            "preferred:claude",
+            "state:acc-bad",
+            "state:acc-ok",
+        ]
+    );
     assert_eq!(
         store
             .get_session_affinity("sess-9", Vendor::Claude)

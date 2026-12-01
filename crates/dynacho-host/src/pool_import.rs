@@ -50,26 +50,26 @@ pub(crate) fn imported_path(path: &Path) -> PathBuf {
 pub(crate) async fn import_legacy_pool(
     plugin: &DynaModelPoolPlugin,
     path: &Path,
-) -> Result<usize, ImportError> {
+) -> Result<(), ImportError> {
     let batch = read_legacy_file(path).map_err(|source| ImportError::Read {
         path: path.to_path_buf(),
         source,
     })?;
-    let count = batch.accounts.len();
-    plugin
-        .import(batch)
-        .await
-        .map_err(|source| ImportError::Import {
+    if let Err(source) = plugin.import(batch).await
+        && source != StoreError::AlreadyImported
+    {
+        return Err(ImportError::Import {
             path: path.to_path_buf(),
             source,
-        })?;
+        });
+    }
     let to = imported_path(path);
     std::fs::rename(path, &to).map_err(|source| ImportError::Rename {
         from: path.to_path_buf(),
         to,
         source,
     })?;
-    Ok(count)
+    Ok(())
 }
 
 fn read_legacy_file(path: &Path) -> Result<ImportBatch, ReadError> {
@@ -81,7 +81,7 @@ fn read_legacy_file(path: &Path) -> Result<ImportBatch, ReadError> {
          FROM accounts
          ORDER BY id",
     )?;
-    let mut rows = stmt.query([]);
+    let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let vendor: String = row.get(1)?;
         let state: String = row.get(4)?;
@@ -105,7 +105,7 @@ fn read_legacy_file(path: &Path) -> Result<ImportBatch, ReadError> {
     let mut preferences = Vec::new();
     let mut stmt =
         db.prepare("SELECT vendor, preferred_account_id FROM preferences ORDER BY vendor")?;
-    let mut rows = stmt.query([]);
+    let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let vendor: String = row.get(0)?;
         preferences.push(ImportPreference {

@@ -138,8 +138,8 @@ async fn a_legacy_file_is_imported_once_and_renamed() {
 }
 
 #[tokio::test]
-async fn a_legacy_file_left_in_place_after_an_import_is_refused_and_kept() {
-    let dirs = TempDirs::new("refused");
+async fn a_legacy_file_left_in_place_after_an_import_counts_as_done() {
+    let dirs = TempDirs::new("done");
     write_legacy_file(&dirs.legacy);
     let first = boot(&dirs).await;
     first.shutdown().await;
@@ -148,9 +148,10 @@ async fn a_legacy_file_left_in_place_after_an_import_is_refused_and_kept() {
     let second = boot(&dirs).await;
     assert_eq!(accounts(&second).await.len(), 2);
     assert!(
-        dirs.legacy.exists(),
-        "a refused import leaves the file alone"
+        !dirs.legacy.exists(),
+        "an already imported file is set aside"
     );
+    assert!(imported_path(&dirs.legacy).exists());
     second.shutdown().await;
 }
 

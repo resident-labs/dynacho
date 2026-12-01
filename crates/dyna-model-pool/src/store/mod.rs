@@ -289,11 +289,11 @@ pub enum StoreError {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct StoreState {
-    pub(super) accounts: HashMap<String, AccountRecord>,
-    pub(super) affinity: HashMap<(String, Vendor), StoredAffinity>,
-    pub(super) preferred: HashMap<Vendor, String>,
-    pub(super) imported: bool,
+struct StoreState {
+    accounts: HashMap<String, AccountRecord>,
+    affinity: HashMap<(String, Vendor), StoredAffinity>,
+    preferred: HashMap<Vendor, String>,
+    imported: bool,
 }
 
 pub struct PoolStore {
@@ -326,7 +326,7 @@ impl PoolStore {
         Ok(Arc::clone(lock))
     }
 
-    pub async fn load(&self) -> Result<(), StoreError> {
+    pub async fn load(&self) -> Result<Vec<String>, StoreError> {
         let ctx = self.ctx.get().ok_or(StoreError::NotMounted)?;
         let list = KvListReq {
             namespace: NAMESPACE.to_owned(),
@@ -336,12 +336,12 @@ impl PoolStore {
             .call_service(services::STORAGE, "kv_list", Payload::json(&list)?)
             .await?
             .parse_json()?;
-        let (state, orphans) = parse_entries(res.entries);
-        *self.write()? = state;
-        for key in orphans {
+        let loaded = parse_entries(res.entries);
+        *self.write()? = loaded.state;
+        for key in loaded.orphans {
             let _ = self.delete(&key).await;
         }
-        Ok(())
+        Ok(loaded.skipped)
     }
 }
 
@@ -395,16 +395,16 @@ impl PoolStore {
         Ok(self.read()?.preferred.get(&vendor).cloned())
     }
 
-    pub(super) fn read(&self) -> Result<RwLockReadGuard<'_, StoreState>, StoreError> {
+    fn read(&self) -> Result<RwLockReadGuard<'_, StoreState>, StoreError> {
         self.published.read().map_err(|_| StoreError::LockPoisoned)
     }
 
-    pub(super) fn write(&self) -> Result<RwLockWriteGuard<'_, StoreState>, StoreError> {
+    fn write(&self) -> Result<RwLockWriteGuard<'_, StoreState>, StoreError> {
         self.published.write().map_err(|_| StoreError::LockPoisoned)
     }
 }
 
-pub(super) fn not_found(id: &str) -> StoreError {
+fn not_found(id: &str) -> StoreError {
     StoreError::NotFound(id.to_owned())
 }
 

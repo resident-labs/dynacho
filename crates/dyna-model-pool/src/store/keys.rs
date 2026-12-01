@@ -45,6 +45,7 @@ struct RawEntries {
     metas: HashMap<String, String>,
     pending: Vec<(String, Value)>,
     imported: bool,
+    unreadable: HashSet<String>,
     orphans: Vec<String>,
 }
 
@@ -57,48 +58,71 @@ impl RawEntries {
         let (kind, rest) = (kind.to_owned(), rest.to_owned());
         let value = entry.value;
         match kind.as_str() {
-            "account" => keep(&mut self.accounts, &kind, &rest, value, &mut self.orphans),
-            "grant" => keep(&mut self.grants, &kind, &rest, value, &mut self.orphans),
-            "state" => keep(&mut self.states, &kind, &rest, value, &mut self.orphans),
+            "account" => keep(&mut self.accounts, &rest, value, &mut self.unreadable),
+            "grant" => keep(&mut self.grants, &rest, value, &mut self.unreadable),
+            "state" => keep(&mut self.states, &rest, value, &mut self.unreadable),
             "meta" if rest == "imported" => self.imported = true,
             "meta" => match value.as_str() {
                 Some(meta) => {
                     self.metas.insert(rest, meta.to_owned());
                 }
-                None => self.orphans.push(format!("meta:{rest}")),
+                None => {
+                    self.unreadable.insert(rest);
+                }
             },
             "preferred" | "affinity" => self.pending.push((format!("{kind}:{rest}"), value)),
             _ => self.orphans.push(format!("{kind}:{rest}")),
         }
     }
 
-    fn into_state(mut self) -> (StoreState, Vec<String>) {
-        let mut state = StoreState {
+    fn into_state(mut self) -> Loaded {
+        let mut loaded = Loaded {
             imported: self.imported,
-            ..StoreState::default()
+            ..Loaded::default()
         };
         let mut known = HashSet::new();
         for (id, account) in &self.accounts {
+            if self.unreadable.contains(id) {
+                continue;
+            }
             if let (Some(grant), Some(account_state)) = (self.grants.get(id), self.states.get(id)) {
                 let record = load_record(account, grant, account_state, self.metas.get(id));
-                state.accounts.insert(record.id.clone(), record);
+                loaded.state.accounts.insert(record.id.clone(), record);
                 known.insert(id.clone());
             }
         }
-        sweep(self.accounts.keys(), &known, account_key, &mut self.orphans);
-        sweep(self.grants.keys(), &known, grant_key, &mut self.orphans);
-        sweep(self.states.keys(), &known, state_key, &mut self.orphans);
-        sweep(self.metas.keys(), &known, meta_key, &mut self.orphans);
+        let resident: HashSet<String> = known.union(&self.unreadable).cloned().collect();
+        sweep(
+            self.accounts.keys(),
+            &resident,
+            account_key,
+            &mut self.orphans,
+        );
+        sweep(self.grants.keys(), &resident, grant_key, &mut self.orphans);
+        sweep(self.states.keys(), &resident, state_key, &mut self.orphans);
+        sweep(self.metas.keys(), &resident, meta_key, &mut self.orphans);
         for (key, value) in self.pending {
-            if !attach_pending(&mut state, &key, value, &known) {
+            if !attach_pending(&mut loaded.state, &key, value, &resident) {
                 self.orphans.push(key);
             }
         }
-        (state, self.orphans)
+        let mut skipped: Vec<String> = self.unreadable.into_iter().collect();
+        skipped.sort();
+        loaded.skipped = skipped;
+        loaded.orphans = self.orphans;
+        loaded
     }
 }
 
-pub(super) fn parse_entries(entries: Vec<KvEntry>) -> (StoreState, Vec<String>) {
+#[derive(Default)]
+pub(super) struct Loaded {
+    pub(super) state: StoreState,
+    pub(super) imported: bool,
+    pub(super) skipped: Vec<String>,
+    pub(super) orphans: Vec<String>,
+}
+
+pub(super) fn parse_entries(entries: Vec<KvEntry>) -> Loaded {
     let mut raw = RawEntries::default();
     for entry in entries {
         raw.add(entry);
@@ -108,26 +132,27 @@ pub(super) fn parse_entries(entries: Vec<KvEntry>) -> (StoreState, Vec<String>) 
 
 fn keep<T: serde::de::DeserializeOwned>(
     map: &mut HashMap<String, T>,
-    kind: &str,
     id: &str,
     value: Value,
-    orphans: &mut Vec<String>,
+    unreadable: &mut HashSet<String>,
 ) {
     match serde_json::from_value(value) {
         Ok(parsed) => {
             map.insert(id.to_owned(), parsed);
         }
-        Err(_) => orphans.push(format!("{kind}:{id}")),
+        Err(_) => {
+            unreadable.insert(id.to_owned());
+        }
     }
 }
 
 fn sweep<'a>(
     ids: impl Iterator<Item = &'a String>,
-    known: &HashSet<String>,
+    resident: &HashSet<String>,
     key: fn(&str) -> String,
     orphans: &mut Vec<String>,
 ) {
-    for id in ids.filter(|id| !known.contains(*id)) {
+    for id in ids.filter(|id| !resident.contains(*id)) {
         orphans.push(key(id));
     }
 }

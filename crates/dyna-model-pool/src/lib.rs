@@ -19,6 +19,8 @@ mod api_keys_tests;
 #[cfg(test)]
 mod oauth_tests;
 #[cfg(test)]
+mod plugin_tests;
+#[cfg(test)]
 mod quota_status_tests;
 #[cfg(test)]
 mod signin_tests;
@@ -127,6 +129,12 @@ pub struct DynaModelPoolPlugin {
     ctx: ContextCell,
     signin: Mutex<signin::SignInView>,
     api_keys: Mutex<api_keys::ApiKeysView>,
+}
+
+impl Default for DynaModelPoolPlugin {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl DynaModelPoolPlugin {
@@ -360,6 +368,25 @@ impl DynaModelPoolPlugin {
         }
     }
 
+    async fn quarantine_after_failure(
+        &self,
+        account: &AccountRecord,
+        state: AccountState,
+        reason: String,
+        now: i64,
+    ) {
+        let _ = self
+            .store
+            .quarantine_account(QuarantineRequest {
+                id: account.id.clone(),
+                failed_access_token: account.grant.access_token.clone(),
+                state,
+                reason,
+                now,
+            })
+            .await;
+    }
+
     async fn record_failure(
         &self,
         account: &AccountRecord,
@@ -411,15 +438,7 @@ impl DynaModelPoolPlugin {
                 } else {
                     AccountState::Quarantined
                 };
-                let _ = self
-                    .store
-                    .quarantine_account(QuarantineRequest {
-                        id: account.id.clone(),
-                        failed_access_token: account.grant.access_token.clone(),
-                        state,
-                        reason,
-                        now,
-                    })
+                self.quarantine_after_failure(account, state, reason, now)
                     .await;
             }
             ErrorClassification::Unauthorized
@@ -606,7 +625,12 @@ impl PluginInstance for DynaModelPoolPlugin {
         Box::pin(async move {
             ctx.provide_service(SERVICE_NAME)?;
             self.ctx.set(ctx.clone());
-            self.store.load().await.map_err(store_to_kernel_err)?;
+            let skipped = self.store.load().await.map_err(store_to_kernel_err)?;
+            for id in &skipped {
+                eprintln!(
+                    "[{PLUGIN_ID}][warn] account {id} has a value this build cannot read; its keys were left as they are"
+                );
+            }
             ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             home_card::register(&ctx).await;
             accounts::register(&ctx).await;
