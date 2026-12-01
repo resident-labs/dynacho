@@ -92,6 +92,7 @@ async fn an_empty_log_renders_the_composer_and_no_stream_rows() {
     assert!(!rendered.contains("user_bubble"));
     assert!(!rendered.contains("\"type\":\"markdown\""));
     assert!(!rendered.contains("\"type\":\"collapsible\""));
+    assert!(rendered.contains("No messages yet"));
 }
 
 #[tokio::test]
