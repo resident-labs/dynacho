@@ -205,19 +205,25 @@ async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let root_id = &created.root_session.id;
-    let _lead = start_child(&state, &host, room_id, "lead", root_id).await;
+    let lead = start_child(&state, &host, room_id, "lead", root_id).await;
+    let _peer = start_child(&state, &host, room_id, "peer", root_id).await;
 
-    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "hello"}))
-        .await
-        .unwrap();
-    claim_pending_as_orphan(&state, &host, room_id, root_id, "t_post").await;
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "hello", "mentions": ["@lead"]}),
+    )
+    .await
+    .unwrap();
+    claim_pending_as_orphan(&state, &host, room_id, &lead.session.id, "t_post").await;
     let post_in = PostInput {
         room_id: room_id.clone(),
-        from: Principal::session(root_id),
+        from: Principal::session(&lead.session.id),
         surface: Surface::Feed,
         req: PostReq {
-            text: "delegating".to_owned(),
-            mentions: vec!["@lead".to_owned()],
+            text: "fyi".to_owned(),
+            mentions: vec!["@peer".to_owned()],
             reply_to: String::new(),
             end_turn: false,
             forward: None,
@@ -225,7 +231,7 @@ async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
 
-    settle_completed(&state, &host, room_id, root_id, "t_post").await;
+    settle_completed(&state, &host, room_id, &lead.session.id, "t_post").await;
 
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert_eq!(feed.iter().filter(|e| e.id == "t_post_0").count(), 1);

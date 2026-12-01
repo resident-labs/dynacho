@@ -1,13 +1,12 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::render_turn_ended;
-use dyna_room::settle::{PendingChildWork, SettleInput, SettleOutput, settle_turn};
+use dyna_room::settle::{SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
     Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
-    SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
+    SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
-use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
@@ -26,12 +25,14 @@ use crate::models::{
 };
 use crate::profile;
 use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
-use crate::resp::{self, RespHold};
+use crate::resp;
 use crate::stopped;
 use crate::store::{
     self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree, put_kv,
     room_key, sess_key,
 };
+pub(crate) use crate::waiting::compute_waits;
+use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
 
 pub(crate) struct SettleRequest {
     pub room_id: String,
@@ -495,14 +496,6 @@ fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'
     }
 }
 
-fn has_pending_wake(rt: &SessionRuntime) -> bool {
-    !rt.queued_steers.is_empty()
-        || rt
-            .open_deliveries
-            .iter()
-            .any(|d| d.state == DeliveryState::Pending && d.wake)
-}
-
 pub(crate) async fn build_switch_settle_input<H: Host + ?Sized>(
     host: &H,
     room_tree: &RoomTree,
@@ -561,7 +554,8 @@ async fn build_settle_input<H: Host + ?Sized>(
     let (turn_posts, ended_posts) =
         load_turn_posts(host, &meta.req.room_id, &meta.req.session_id, active).await?;
     let waits = compute_waits(host, room_tree).await?;
-    let child_at_work = find_child_at_work(host, room_tree, &meta.req.session_id).await?;
+    let child_at_work =
+        find_child_at_work(host, &meta.req.room_id, room_tree, &meta.req.session_id).await?;
     let holds = resp::list_holds(host, &meta.req.session_id).await?;
     let shell_jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
     Ok(SettleInput {
@@ -581,76 +575,6 @@ async fn build_settle_input<H: Host + ?Sized>(
         child_at_work,
         previous_owed: rt.replies_owed.clone(),
     })
-}
-
-pub(crate) async fn compute_waits<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-) -> Result<HashMap<SessionId, SessionWaiting>, HostError> {
-    let mut facts = Vec::new();
-    for sess in room_tree.sessions.values() {
-        if sess.state == SessionState::Closed {
-            continue;
-        }
-        let busy = standing(host, &sess.id).await?.busy;
-        let holds = resp::list_holds(host, &sess.id).await?;
-        facts.push(wait_fact(sess, busy, &holds));
-    }
-    Ok(session_waits(&facts))
-}
-
-fn wait_fact(sess: &SessionRecord, busy: bool, holds: &[RespHold]) -> WaitFact {
-    let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
-    let owner_pending = holds
-        .iter()
-        .filter(|h| resp::is_owner_kind(&h.kind))
-        .count();
-    let handler = if sess.is_handler_managed() {
-        if busy {
-            HandlerRunState::Running {
-                name: sess.name.clone(),
-            }
-        } else {
-            HandlerRunState::Idle {
-                name: sess.name.clone(),
-            }
-        }
-    } else {
-        HandlerRunState::None
-    };
-    WaitFact {
-        id: sess.id.clone(),
-        parent: sess.parent.clone(),
-        name: sess.name.clone(),
-        jobs,
-        owner_pending,
-        turn_running: busy,
-        handler,
-    }
-}
-
-async fn find_child_at_work<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-    parent_id: &str,
-) -> Result<Option<PendingChildWork>, HostError> {
-    let mut names = Vec::new();
-    for sess in room_tree.sessions.values() {
-        if sess.state == SessionState::Closed || sess.parent.as_deref() != Some(parent_id) {
-            continue;
-        }
-        if standing(host, &sess.id).await?.busy {
-            names.push(sess.name.clone());
-        }
-    }
-    if names.is_empty() {
-        return Ok(None);
-    }
-    names.sort();
-    Ok(Some(PendingChildWork {
-        count: names.len(),
-        min_name: names.into_iter().next().unwrap_or_default(),
-    }))
 }
 
 const RESTART_NOTICE_TEXT: &str = "The host restarted and interrupted your previous turn. Continue your open work until done or blocked.";
@@ -956,18 +880,34 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
             continue;
         };
         for sess in tree.sessions.values() {
-            if sess.state == SessionState::Closed || sess.has_handler() {
-                continue;
-            }
-            let rt = load_session(state, host, &room_id, &sess.id).await?.value;
-            if rt.paused {
-                continue;
-            }
-            let parked = rt.active_turn.as_ref().is_some_and(|t| t.parked);
-            if parked || (rt.active_turn.is_none() && has_pending_wake(&rt)) {
-                host.spawn_wake(room_id.clone(), sess.id.clone());
-            }
+            reconcile_session_wake(state, host, &room_id, &tree, sess).await?;
         }
+    }
+    Ok(())
+}
+
+async fn reconcile_session_wake<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    tree: &RoomTree,
+    sess: &SessionRecord,
+) -> Result<(), HostError> {
+    if sess.state == SessionState::Closed || sess.has_handler() {
+        return Ok(());
+    }
+    let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    if rt.paused {
+        return Ok(());
+    }
+    let parked = rt.active_turn.as_ref().is_some_and(|t| t.parked);
+    let should_wake = parked
+        || (rt.active_turn.is_none()
+            && (has_pending_wake(&rt)
+                || (!rt.replies_owed.is_empty()
+                    && wake_stranded_owed(host, room_id, tree, &sess.id).await?)));
+    if should_wake {
+        host.spawn_wake(room_id.to_owned(), sess.id.clone());
     }
     Ok(())
 }

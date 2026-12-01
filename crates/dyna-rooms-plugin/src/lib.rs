@@ -26,6 +26,7 @@ mod runtime_route;
 mod stopped;
 mod store;
 mod tools;
+mod waiting;
 mod wake;
 
 #[cfg(test)]
