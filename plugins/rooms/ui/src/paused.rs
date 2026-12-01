@@ -4,7 +4,7 @@ use crate::api;
 use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_ROOM_PAUSED;
 use crate::rooms;
-use crate::shell::{VIEW_ROOMS, VIEW_SESSION};
+use crate::shell::{self, VIEW_ROOMS, VIEW_SESSION};
 use crate::store;
 
 const ROOMS_PANE: &str = "Settings > Rooms";
@@ -17,7 +17,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(
     if topic != TOPIC_ROOM_PAUSED {
         return Ok(());
     }
-    store::set_notice(host, "").await?;
+    shell::set_home_notice(host, "").await?;
     leave_paused_room(host).await
 }
 
@@ -37,7 +37,7 @@ async fn leave_paused_room<H: Host + ?Sized>(host: &H) -> Result<(), HostError> 
         return Ok(());
     };
     let notice = format!("Paused {}. It's in {ROOMS_PANE}.", room.name);
-    store::set_notice(host, &notice).await?;
+    shell::set_home_notice(host, &notice).await?;
     api::select_home(host).await?;
     Ok(())
 }

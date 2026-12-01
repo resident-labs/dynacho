@@ -545,7 +545,7 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
         .await
         .unwrap();
     let ids: Vec<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
-    assert!(!ids.iter().any(|id| id == "dyna.ui" || id == "dyna.rooms-ui"));
+    assert!(!ids.iter().any(|id| id == "dyna.home" || id == "dyna.ui" || id == "dyna.rooms-ui"));
     host.shutdown().await;
 }
 

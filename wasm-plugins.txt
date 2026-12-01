@@ -1,3 +1,4 @@
+dyna-home
 dyna-ui
 dyna-link-client
 dyna-rooms-ui

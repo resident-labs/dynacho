@@ -19,6 +19,7 @@ members = [
     "plugins/connect",
     "plugins/file-store-sharedfs",
     "plugins/goals",
+    "plugins/home",
     "plugins/images",
     "plugins/images/core",
     "plugins/jobs",

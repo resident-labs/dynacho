@@ -70,15 +70,6 @@ fn selecting_a_room_and_home_update_the_selection_and_the_view() {
 }
 
 #[test]
-fn home_lists_rooms_with_open_session_counts() {
-    let host = FakeHost::default();
-    let rendered = serde_json::to_string(&render(&host, "dyna_home_main")).unwrap();
-    assert_eq!(rendered.matches("ui.select_room").count(), 2);
-    assert_eq!(rendered.matches("2 sessions").count(), 2);
-    assert_eq!(rendered.matches("Paused").count(), 0);
-}
-
-#[test]
 fn an_unknown_slot_errors() {
     let host = FakeHost::default();
     let meta = CallMeta {
@@ -99,17 +90,15 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
         methods,
         [
             "register_view",
-            "register_view",
-            "register_slot_provider",
             "register_slot_provider",
             "register_slot_provider",
             "ui_action"
         ]
     );
-    assert_eq!(calls[0].1["slot"], "dyna_home_main");
-    assert_eq!(calls[1].1["id"], "dyna.settings");
-    assert_eq!(calls[4].1["slot"], "dyna_settings_main");
-    assert_eq!(calls[5].1["payload"]["view"], "dyna.home");
+    assert_eq!(calls[0].1["id"], "dyna.settings");
+    assert_eq!(calls[1].1["slot"], "left_rail");
+    assert_eq!(calls[2].1["slot"], "dyna_settings_main");
+    assert_eq!(calls[3].1["payload"]["view"], "dyna.home");
 }
 
 #[test]

@@ -1,6 +1,6 @@
 # Dynacho Plugins Reference
 
-Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
+Complete catalog of the 31 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
 
 | Directory | Plugin ID | Mode | Provided Service(s) | Service Methods | Topics (sub / emit / intercept) |
 |---|---|---|---|---|---|
@@ -14,6 +14,7 @@ Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugi
 | `plugins/connect` | `dyna.connect` | native | `service.connect` | `status`, `start_link`, `cancel_link`, `unlink`, `get_routes`, `set_settings`, `list_devices`, `approve_device`, `revoke_device`, `list_sessions`, `revoke_session` | `dyna.connect.sweep` |
 | `plugins/file-store-sharedfs` | `dyna.file-store-sharedfs` | native | `service.file_store` | `put`, `import_path`, `get_meta`, `resolve_local`, `resolve_for_session`, `delete` | — |
 | `plugins/goals` | `dyna.goals` | wasm + native | `service.dyna_goals` | `set`, `item`, `done`, `journal`, `list` | `responsibilities.transferred` |
+| `plugins/home` | `dyna.home` | wasm + native | `service.dyna_home` | `render_ui`, `ui_action`, `set_notice` | `ui.updated` |
 | `plugins/images` | `dyna.images` | wasm + native | `service.dyna_images` | `define`, `get`, `list`, `remove`, `build`, `ensure`, `status`, `prune_host` | `dyna.images.reconcile`, `compute_hosts.updated` |
 | `plugins/jobs` | `dyna.jobs` | wasm + native | `service.dyna_jobs` | `invoke_tool` | `dyna.jobs.poll`, `dyna.session.closed` |
 | `plugins/link` | `dyna.link` | native | `service.dyna_link` | `endpoint`, `mint_token`, `revoke_session`, `allow` (HTTP bridge host routes: `tools`, `system_prompt`, `pre_model`) | `dyna.link.ready`, `dyna.link.pre_model_applied`, `agent.system_prompt`, `agent.pre_model`, `kernel.plugin.deactivated` |

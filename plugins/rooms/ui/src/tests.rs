@@ -20,7 +20,8 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
-    home_slot: Mutex<Option<Vec<Value>>>,
+    home_notices: Mutex<Vec<String>>,
+    home_missing: Mutex<bool>,
     sessions_slot: Mutex<Option<Vec<Value>>>,
     settings_sections: Mutex<Vec<Value>>,
     studio: Mutex<Value>,
@@ -70,12 +71,10 @@ impl FakeHost {
     fn shell(&self, method: &str, input: Value) -> Result<Value, HostError> {
         match method {
             "render_slot" => {
-                let slot = if input["slot"] == crate::shell::SLOT_SESSIONS {
-                    &self.sessions_slot
-                } else {
-                    &self.home_slot
-                };
-                let nodes = slot.lock().unwrap_or_else(|e| e.into_inner());
+                if input["slot"] != crate::shell::SLOT_SESSIONS {
+                    return Err(HostError::new("render_failed", "no providers"));
+                }
+                let nodes = self.sessions_slot.lock().unwrap_or_else(|e| e.into_inner());
                 nodes
                     .as_ref()
                     .map(|nodes| json!({ "nodes": nodes }))
@@ -156,6 +155,20 @@ impl FakeHost {
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
+            (crate::manifest::HOME_SERVICE, "set_notice") => {
+                if *self.home_missing.lock().unwrap_or_else(|e| e.into_inner()) {
+                    return Err(HostError::new(
+                        "service_not_found",
+                        format!("{service}.{method}"),
+                    ));
+                }
+                let text = input["text"].as_str().unwrap_or_default().to_owned();
+                self.home_notices
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(text);
+                Ok(json!({ "ok": true }))
+            }
             (crate::shell::UI_SHELL, m) => self.shell(m, input),
             (ROOMS_SERVICE, m) => {
                 self.owner_calls
@@ -332,7 +345,6 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r1"));
 }
 
-mod home;
 mod new_room;
 mod paused_rooms;
 mod rail;
