@@ -1,5 +1,5 @@
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiActionReq, UiActionRes, UiNode,
+    Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq, UiActionRes, UiNode,
     UiSurface, UiTone,
 };
 use nacho_kernel::{Context, KernelError, Payload};
@@ -105,7 +105,7 @@ fn row_style(align: Align) -> NodeStyle {
 fn account_subtitle(account: &AccountQuota) -> String {
     let name = vendor_name(account.vendor);
     match account.state {
-        AccountState::Quarantined => format!("{name} refused it · Reconnect in Settings"),
+        AccountState::Quarantined => format!("{name} refused its sign-in · Reconnect in Settings"),
         AccountState::SignInExpired => "Sign-in expired · Reconnect in Settings".to_owned(),
         AccountState::Active if account.windows.is_empty() && account.error.is_none() => {
             format!("{name} · No usage reading yet")
@@ -219,8 +219,19 @@ pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
             .variant(ButtonVariant::CompactIcon)
             .payload(json!({}))
             .build();
+        let heading = nodes::boxed(
+            NodeStyle {
+                axis: Axis::Horizontal,
+                height: Some(16),
+                align: Some(Align::Center),
+                justify: Some(Justify::Between),
+                overflow: Some(OverflowMode::Visible),
+                ..NodeStyle::default()
+            },
+            vec![label, refresh],
+        );
         accounts::group(
-            nodes::justify_row(8, Justify::Between, vec![label, refresh]),
+            heading,
             accounts.iter().map(|a| account_node(a, now)).collect(),
         )
     };

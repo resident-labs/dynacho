@@ -384,6 +384,6 @@ fn a_paused_account_on_home_says_why_on_its_subtitle_line() {
     let mut account = quota("Spare Claude", Vec::new());
     account.state = crate::store::AccountState::Quarantined;
     let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
-    assert!(card.contains("Claude refused it · Reconnect in Settings"));
+    assert!(card.contains("Claude refused its sign-in · Reconnect in Settings"));
     assert!(!card.contains("No usage reading yet"));
 }
