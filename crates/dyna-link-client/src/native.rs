@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 
-use nacho_contracts::agent::PreModelPayload;
+use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload};
 use nacho_contracts::llm::CompleteReq;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
@@ -9,37 +9,55 @@ use nacho_kernel::{
 };
 use serde_json::Value;
 
-use crate::api::{self, ClientConfig};
+use crate::api::{self, ClientConfig, LinkRoutes};
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{ID, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{
+    ID, PRE_MODEL_PRIORITY, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY,
+    VERSION,
+};
 
 struct MountedClient {
     ctx: Context,
     config: ClientConfig,
+    routes: LinkRoutes,
 }
 
-pub struct DynaRoomsClientPlugin {
+pub struct DynaLinkClientPlugin {
     mounted: Mutex<Option<MountedClient>>,
 }
 
-impl DynaRoomsClientPlugin {
+impl DynaLinkClientPlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
         }
     }
 
-    fn mounted_pair(&self) -> Result<(Context, ClientConfig), KernelError> {
+    fn mounted(&self) -> Result<(Context, ClientConfig, LinkRoutes), KernelError> {
         self.mounted
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .as_ref()
-            .map(|m| (m.ctx.clone(), m.config.clone()))
-            .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.rooms-client is not mounted"))
+            .map(|m| (m.ctx.clone(), m.config.clone(), m.routes.clone()))
+            .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.link-client is not mounted"))
+    }
+
+    async fn connect(&self, ctx: Context, config: ClientConfig) -> Result<(), KernelError> {
+        let host = ContextHost { ctx: ctx.clone() };
+        let routes = api::fetch_routes(&host, &config)
+            .await
+            .map_err(kernel_error)?;
+        api::register_tools(&host, &routes).await;
+        *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedClient {
+            ctx,
+            config,
+            routes,
+        });
+        Ok(())
     }
 }
 
-impl Default for DynaRoomsClientPlugin {
+impl Default for DynaLinkClientPlugin {
     fn default() -> Self {
         Self::new()
     }
@@ -71,7 +89,7 @@ impl Host for ContextHost {
     }
 }
 
-impl PluginInstance for DynaRoomsClientPlugin {
+impl PluginInstance for DynaLinkClientPlugin {
     fn describe(&self) -> Manifest {
         Manifest {
             id: ID.to_owned(),
@@ -94,13 +112,11 @@ impl PluginInstance for DynaRoomsClientPlugin {
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.provide_service(PROFILES_SERVICE)?;
-            let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
-            *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedClient {
-                ctx: ctx.clone(),
-                config: parsed,
-            });
-            let host = ContextHost { ctx };
-            api::register_tools(&host).await;
+            let _ = ctx.intercept(topics::AGENT_PRE_MODEL, PRE_MODEL_PRIORITY)?;
+            let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
+            if parsed.is_configured() {
+                return self.connect(ctx, parsed).await;
+            }
             Ok(())
         })
     }
@@ -113,8 +129,7 @@ impl PluginInstance for DynaRoomsClientPlugin {
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
             if let Some(mounted) = prev {
-                let host = ContextHost { ctx: mounted.ctx };
-                api::unregister_tools(&host).await;
+                api::unregister_tools(&ContextHost { ctx: mounted.ctx }).await;
             }
             Ok(())
         })
@@ -136,30 +151,25 @@ impl PluginInstance for DynaRoomsClientPlugin {
                             "bridge_url and token are required",
                         ));
                     }
-                    let mut guard = self.mounted.lock().unwrap_or_else(|err| err.into_inner());
-                    let mounted = guard.as_mut().ok_or_else(|| {
-                        KernelError::plugin("not_mounted", "dyna.rooms-client is not mounted")
-                    })?;
-                    mounted.config = next;
+                    let mounted = self.mounted()?;
+                    self.connect(mounted.0, next).await?;
                     Payload::json(&serde_json::json!({ "configured": true }))
                 }
                 (SERVICE, "invoke_tool") => {
-                    let (ctx, cfg) = self.mounted_pair()?;
+                    let (ctx, cfg, routes) = self.mounted()?;
                     let req: InvokeToolReq = input.parse_json()?;
-                    let host = ContextHost { ctx };
-                    let res = api::invoke_tool(&host, &cfg, req)
+                    api::invoke_tool(&ContextHost { ctx }, &cfg, &routes, req)
                         .await
-                        .map_err(kernel_error)?;
-                    Payload::json(&res)
+                        .map_err(kernel_error)
+                        .and_then(|res| Payload::json(&res))
                 }
                 (PROFILES_SERVICE, "complete") => {
-                    let (ctx, cfg) = self.mounted_pair()?;
+                    let (ctx, cfg, _) = self.mounted()?;
                     let req: CompleteReq = input.parse_json()?;
-                    let host = ContextHost { ctx };
-                    let res = api::complete(&host, &cfg, req)
+                    api::complete(&ContextHost { ctx }, &cfg, req)
                         .await
-                        .map_err(kernel_error)?;
-                    Payload::json(&res)
+                        .map_err(kernel_error)
+                        .and_then(|res| Payload::json(&res))
                 }
                 _ => Err(KernelError::plugin(
                     "unknown_method",
@@ -175,18 +185,34 @@ impl PluginInstance for DynaRoomsClientPlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != topics::AGENT_PRE_MODEL {
-                return Ok(InterceptOutcome::Pass(data));
-            }
-            let Ok((ctx, cfg)) = self.mounted_pair() else {
-                return Ok(InterceptOutcome::Pass(data));
-            };
-            let Ok(payload) = data.parse_json::<PreModelPayload>() else {
-                return Ok(InterceptOutcome::Pass(data));
+            let (ctx, cfg, routes) = match (topic, self.mounted()) {
+                (topics::AGENT_PRE_MODEL | topics::AGENT_SYSTEM_PROMPT, Ok(mounted)) => mounted,
+                (topics::AGENT_SYSTEM_PROMPT, Err(_)) => {
+                    return Err(KernelError::plugin(
+                        "not_configured",
+                        "the link client has no bridge_url and token, so the box has no host prompt",
+                    ));
+                }
+                _ => return Ok(InterceptOutcome::Pass(data)),
             };
             let host = ContextHost { ctx };
-            let updated = api::on_pre_model(&host, &cfg, payload).await;
-            Ok(InterceptOutcome::Pass(Payload::json(&updated)?))
+            let outcome = match topic {
+                topics::AGENT_PRE_MODEL => {
+                    let Ok(payload) = data.parse_json::<PreModelPayload>() else {
+                        return Ok(InterceptOutcome::Pass(data));
+                    };
+                    let updated = api::on_pre_model(&host, &cfg, &routes, payload).await;
+                    InterceptOutcome::Pass(Payload::json(&updated)?)
+                }
+                _ => {
+                    let payload = data.parse_json::<SystemPromptPayload>()?;
+                    let merged = api::on_system_prompt(&host, &cfg, payload)
+                        .await
+                        .map_err(kernel_error)?;
+                    InterceptOutcome::Pass(Payload::json(&merged)?)
+                }
+            };
+            Ok(outcome)
         })
     }
 }

@@ -1,5 +1,5 @@
 [package]
-name = "dyna-rooms-client"
+name = "dyna-link-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,7 +8,6 @@ license.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-dyna-room = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }

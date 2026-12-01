@@ -16,4 +16,4 @@ mod tests;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 pub use api::ClientConfig;
 #[cfg(feature = "native")]
-pub use native::DynaRoomsClientPlugin;
+pub use native::DynaLinkClientPlugin;
