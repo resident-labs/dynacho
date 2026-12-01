@@ -22,10 +22,10 @@ use crate::link::{self, LinkMintRes, LinkRevokeRes};
 use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
-    SteerItem,
 };
 use crate::redraw;
 use crate::resp;
+use crate::runtime_route;
 use crate::store::{
     self, NS_INDEX, NS_META, NS_SESS, NS_TREE, generate_id, get_meta, get_room_ids, get_tree, put_kv,
     room_key, sess_key, sess_room_key,
@@ -135,10 +135,9 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     let root_id = generate_id("ses")?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
     assign_sharedfs(host, &res.root_session.id, res.room.folder_id.as_deref()).await;
-    bind_remote_runtime(
+    runtime_route::bind_session_runtime(
         host,
-        &res.root_session.id,
-        &res.root_session.host,
+        &res.root_session,
         state.config.remote_runtime.as_deref(),
     )
     .await;
@@ -288,10 +287,9 @@ async fn start_session_inner<H: Host + ?Sized>(
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
     assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
-    bind_remote_runtime(
+    runtime_route::bind_session_runtime(
         host,
-        &res.session.id,
-        &res.session.host,
+        &res.session,
         state.config.remote_runtime.as_deref(),
     )
     .await;
@@ -386,24 +384,6 @@ async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id
             "service.dyna_sharedfs",
             "assign",
             json!({ "session_id": session_id, "folder_id": folder_id }),
-        )
-        .await;
-}
-
-async fn bind_remote_runtime<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    host_name: &str,
-    remote_runtime: Option<&str>,
-) {
-    let Some(runtime_id) = crate::models::box_runtime(remote_runtime, host_name) else {
-        return;
-    };
-    let _ = host
-        .call(
-            nacho_contracts::services::RUNTIMES,
-            "set_thread_runtime",
-            json!({ "session_id": session_id, "runtime_id": runtime_id }),
         )
         .await;
 }
@@ -860,7 +840,8 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     }
     deliver_handler_posts(state, host, &input, &event_id, handler_deliveries).await;
     if !meta.paused {
-        dispatch_wakes(host, &input.room_id, to_wake);
+        let post = runtime_route::ActivePost::new(&input.room_id, &room_tree, seq, &entry);
+        runtime_route::steer_or_wake(state, host, &post, to_wake).await?;
     }
     redraw::emit_ui_updated(host, "post_created").await;
     Ok(PostRes {
@@ -975,16 +956,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     if sess.state == SessionState::Closed {
         return Err(HostError::new("session_closed", "cannot steer closed session"));
     }
-    let mut rt = load_session(state, host, &req.room_id, &target_id).await?;
-    rt.value.queued_steers.push(SteerItem {
-        prompt: req.text.clone(),
-        images: Vec::new(),
-    });
-    rt.save(host).await?;
-    Ok(SteerSessionRes {
-        session_id: target_id,
-        queued: true,
-    })
+    runtime_route::steer_session(state, host, &req.room_id, sess, &req.text).await
 }
 
 pub(crate) async fn set_session_paused<H: Host + ?Sized>(

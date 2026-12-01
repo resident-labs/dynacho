@@ -18,8 +18,6 @@ pub(crate) const RATINGS: [(&str, &str); 4] = [
     ("cost", "Thrift"),
 ];
 
-const ACCOUNT_VENDORS: [(&str, &str); 2] = [("anthropic", "Claude"), ("openai", "ChatGPT")];
-
 const THINKING: [(Option<ReasoningEffort>, &str); 6] = [
     (None, "Model default"),
     (Some(ReasoningEffort::Off), "Off"),
@@ -29,13 +27,15 @@ const THINKING: [(Option<ReasoningEffort>, &str); 6] = [
     (Some(ReasoningEffort::Extra), "Extra high"),
 ];
 
-pub(crate) fn choice_label(route: Route, provider: &str, presets: &[ProviderPreset]) -> String {
+pub(crate) fn choice_label(route: Route, provider: &str, data: &Data) -> String {
     match route {
-        Route::Accounts => ACCOUNT_VENDORS
+        Route::Accounts => data
+            .account_providers
             .iter()
-            .find(|(id, _)| *id == provider)
-            .map_or_else(|| provider.to_owned(), |(_, label)| (*label).to_owned()),
-        Route::ApiKey => presets
+            .find(|account| account.id == provider)
+            .map_or_else(|| provider.to_owned(), |account| account.name.clone()),
+        Route::ApiKey => data
+            .presets
             .iter()
             .find(|preset| preset.id == provider)
             .map_or_else(|| provider.to_owned(), |preset| preset.label.clone()),
@@ -64,11 +64,7 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         ),
         None,
     ));
-    children.push(provider_field(
-        editor,
-        &data.presets,
-        error(Field::Provider),
-    ));
+    children.push(provider_field(editor, data, error(Field::Provider)));
     children.push(nodes::field_group(
         "Model",
         None,
@@ -99,24 +95,26 @@ fn field_error(editor: &Editor, field: Field) -> Option<&str> {
         .map(|(_, message)| message.as_str())
 }
 
-fn provider_field(editor: &Editor, presets: &[ProviderPreset], error: Option<&str>) -> UiNode {
+fn provider_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
     let g = editor.generation;
-    let mut items: Vec<DropdownItem> = ACCOUNT_VENDORS
+    let mut items: Vec<DropdownItem> = data
+        .account_providers
         .iter()
-        .map(|(id, label)| {
+        .map(|account| {
             choice_item(
                 g,
                 editor,
                 Choice {
                     route: Route::Accounts,
-                    provider: (*id).to_owned(),
+                    provider: account.id.clone(),
                 },
-                label,
+                &account.name,
                 "Accounts",
             )
         })
         .collect();
-    for preset in presets
+    for preset in data
+        .presets
         .iter()
         .filter(|preset| preset.key_source != KeySource::Missing)
     {
@@ -128,7 +126,7 @@ fn provider_field(editor: &Editor, presets: &[ProviderPreset], error: Option<&st
     }
     let (label, hint) = match &editor.choice {
         Some(choice) => {
-            let name = choice_label(choice.route, &choice.provider, presets);
+            let name = choice_label(choice.route, &choice.provider, data);
             let hint = match choice.route {
                 Route::Accounts => format!("Runs on your {name} account"),
                 Route::ApiKey => format!("Runs on your {name} API key"),

@@ -2,7 +2,10 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::ROOMS_SERVICE;
-use crate::models::{Edit, Profile, ProfileRes, RemovedRes, RoomsList, SessionsList, valid_name};
+use crate::models::{
+    Edit, Profile, ProfileRes, RemovedRes, RoomsList, Route, SessionsList, valid_name,
+};
+use crate::route;
 use crate::store;
 
 pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result<Value, HostError> {
@@ -13,8 +16,20 @@ pub(crate) async fn apply_edit<H: Host + ?Sized>(host: &H, edit: Edit) -> Result
     }
 }
 
+async fn validate_profile<H: Host + ?Sized>(
+    host: &H,
+    profile: Profile,
+) -> Result<Profile, HostError> {
+    let account_providers = if profile.route == Route::Accounts {
+        route::list_account_providers(host).await?
+    } else {
+        Vec::new()
+    };
+    profile.validated(&account_providers)
+}
+
 async fn create<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileRes, HostError> {
-    let profile = profile.validated()?;
+    let profile = validate_profile(host, profile).await?;
     if store::get_profile(host, &profile.name).await?.is_some() {
         return Err(HostError::new(
             "profile_exists",
@@ -29,7 +44,7 @@ async fn create<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileR
 }
 
 async fn update<H: Host + ?Sized>(host: &H, profile: Profile) -> Result<ProfileRes, HostError> {
-    let profile = profile.validated()?;
+    let profile = validate_profile(host, profile).await?;
     require(host, &profile.name).await?;
     store::put_profile(host, &profile).await?;
     Ok(ProfileRes { profile })

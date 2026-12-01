@@ -1,0 +1,309 @@
+use dyna_room::types::TurnOutcome;
+
+use super::*;
+use crate::profile::SET_PROFILE_KIND;
+use crate::wake::SettleRequest;
+
+fn with_agent_cli_profile(host: &FakeHost, name: &str) {
+    host.profile_runtimes
+        .lock()
+        .unwrap()
+        .insert(name.to_owned(), "agent-cli".to_owned());
+}
+
+fn set_steer_reply(host: &FakeHost, reply: Result<Value, HostError>) {
+    *host.runtime_steer_reply.lock().unwrap() = Some(reply);
+}
+
+struct NewSession<'a> {
+    room_id: &'a str,
+    parent: &'a str,
+    name: &'a str,
+    profile: &'a str,
+    box_host: &'a str,
+}
+
+async fn start_with_profile(
+    state: &RoomsState,
+    host: &FakeHost,
+    spec: NewSession<'_>,
+) -> StartSessionRes {
+    decode(
+        owner_call(
+            state,
+            host,
+            "owner_start_session",
+            json!({
+                "room_id": spec.room_id,
+                "name": spec.name,
+                "parent": spec.parent,
+                "profile": spec.profile,
+                "host": spec.box_host,
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+async fn apply_profile(
+    state: &RoomsState,
+    host: &FakeHost,
+    ids: (&str, &str, &str),
+    profile: &str,
+) {
+    let (room_id, actor_id, session_id) = ids;
+    owner_call(
+        state,
+        host,
+        "execute_approved",
+        json!({
+            "op_id": "op_profile",
+            "kind": SET_PROFILE_KIND,
+            "room_id": room_id,
+            "actor": { "kind": "session", "session": actor_id },
+            "args": { "room_id": room_id, "session_id": session_id, "profile": profile },
+            "requested_by": crate::manifest::ID,
+        }),
+    )
+    .await
+    .unwrap();
+}
+
+async fn steer_call(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    session_id: &str,
+    text: &str,
+) -> SteerSessionRes {
+    decode(
+        link_call(
+            state,
+            host,
+            "steer_session",
+            json!({ "room_id": room_id, "session_id": session_id, "text": text }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn start_session_binds_agent_cli_runtime_from_profile() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("podman".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let parent = &created.root_session.id;
+
+    let cli = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "cli", profile: "neon", box_host: "box-1" },
+    )
+    .await;
+    let pod = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "pod", profile: "test", box_host: "box-1" },
+    )
+    .await;
+
+    let bound = host.thread_runtimes.lock().unwrap().clone();
+    assert!(bound.contains(&(cli.session.id, "agent-cli".to_owned())));
+    assert!(bound.contains(&(pod.session.id, "podman".to_owned())));
+}
+
+#[tokio::test]
+async fn set_profile_rebinds_between_agent_cli_podman_and_local() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("podman".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let parent = &created.root_session.id;
+
+    let boxed = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "boxed", profile: "neon", box_host: "box-1" },
+    )
+    .await;
+    let local = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "local", profile: "neon", box_host: "" },
+    )
+    .await;
+    host.thread_runtimes.lock().unwrap().clear();
+
+    apply_profile(&state, &host, (room_id, parent, &boxed.session.id), "test").await;
+    apply_profile(&state, &host, (room_id, parent, &local.session.id), "test").await;
+
+    let rebound = host.thread_runtimes.lock().unwrap().clone();
+    assert_eq!(
+        rebound,
+        vec![
+            (boxed.session.id, "podman".to_owned()),
+            (local.session.id, "local".to_owned()),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn mid_turn_steer_session_routes_only_runtime_profiles_and_handles_queued_one() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    set_steer_reply(&host, Ok(json!({ "queued": 1 })));
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let parent = &created.root_session.id;
+
+    let cli = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "cli", profile: "neon", box_host: "" },
+    )
+    .await;
+    let loop_sess = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "loop", profile: "test", box_host: "" },
+    )
+    .await;
+    set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+    set_active_turn(&state, &host, room_id, &loop_sess.session.id, "turn_loop").await;
+
+    assert!(steer_call(&state, &host, room_id, &loop_sess.session.id, "stay on pre_model").await.queued);
+    assert!(host.runtime_steers.lock().unwrap().is_empty());
+
+    assert!(steer_call(&state, &host, room_id, &cli.session.id, "pivot now").await.queued);
+    let steers = host.runtime_steers.lock().unwrap().clone();
+    assert_eq!(steers.len(), 1);
+    assert_eq!(steers[0]["session_id"], cli.session.id);
+    assert_eq!(steers[0]["content"], "pivot now");
+    assert_eq!(steers[0]["visible"], true);
+    let cli_rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
+    assert!(cli_rt.queued_steers.is_empty());
+    assert!(cli_rt.open_deliveries.is_empty());
+}
+
+#[tokio::test]
+async fn mid_turn_steer_session_with_queued_zero_stays_pending_and_wakes_on_settle() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    set_steer_reply(&host, Ok(json!({ "queued": 0 })));
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let cli = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent: &created.root_session.id, name: "cli", profile: "neon", box_host: "" },
+    )
+    .await;
+    set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+    host.wakes.lock().unwrap().clear();
+
+    assert!(steer_call(&state, &host, room_id, &cli.session.id, "next turn").await.queued);
+    let rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
+    assert!(rt.queued_steers.is_empty());
+    assert_eq!(rt.open_deliveries.len(), 1);
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
+    assert!(rt.open_deliveries[0].wake);
+
+    let req = SettleRequest {
+        room_id: room_id.clone(),
+        session_id: cli.session.id.clone(),
+        turn_id: "turn_cli".to_owned(),
+        outcome: TurnOutcome::Completed,
+        cause: dyna_room::types::TurnCause::None,
+        final_text: "done".to_owned(),
+        error: String::new(),
+    };
+    wake::settle_active_turn(&state, &host, req).await.unwrap();
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, sid)| sid == &cli.session.id));
+}
+
+#[tokio::test]
+async fn mid_turn_dm_marks_delivery_taken_on_queued_one_and_pending_on_queued_zero() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let cli = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent: &created.root_session.id, name: "cli", profile: "neon", box_host: "" },
+    )
+    .await;
+    set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+
+    set_steer_reply(&host, Ok(json!({ "queued": 1 })));
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "accepted" }),
+    )
+    .await
+    .unwrap();
+
+    set_steer_reply(&host, Ok(json!({ "queued": 0 })));
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "deferred" }),
+    )
+    .await
+    .unwrap();
+
+    {
+        let steers = host.runtime_steers.lock().unwrap();
+        assert!(steers[0]["content"].as_str().unwrap().starts_with("[Dyna]"));
+        assert!(steers[0]["content"].as_str().unwrap().contains("accepted"));
+    }
+    let rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
+    assert_eq!(rt.open_deliveries.len(), 2);
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Taken);
+    assert_eq!(rt.open_deliveries[0].turn.as_deref(), Some("turn_cli"));
+    assert!(rt.open_deliveries[0].steered);
+    assert_eq!(rt.open_deliveries[1].state, DeliveryState::Pending);
+    assert!(rt.open_deliveries[1].wake);
+}
+
+#[tokio::test]
+async fn create_room_binds_agent_cli_runtime_for_root_profile() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("podman".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "agy-room", "root_profile": "neon" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let bound = host.thread_runtimes.lock().unwrap().clone();
+    assert!(bound.contains(&(created.root_session.id, "agent-cli".to_owned())));
+}

@@ -7,6 +7,8 @@ pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 1] = [services::STORAGE];
 
 pub const OPS_SERVICE: &str = "service.dyna_ops";
+pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
+pub const RUNTIMES_SERVICE: &str = services::RUNTIMES;
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
 pub const TOPIC_SESSION_STEP: &str = "session.step";
 pub const TOPIC_SESSION_TURN_SETTLED: &str = "session.turn_settled";

@@ -96,6 +96,7 @@ async fn a_turn_for_a_session_with_an_empty_profile_fails_without_a_model_call()
     )
     .await
     .unwrap();
+    let before_wake = host.profiles_calls_to("resolve").len();
     wake::wake_session(&state, &host, room_id, &created.root_session.id)
         .await
         .unwrap();
@@ -111,7 +112,7 @@ async fn a_turn_for_a_session_with_an_empty_profile_fails_without_a_model_call()
         "{error}"
     );
     assert!(host.turn_reqs.lock().unwrap().is_empty());
-    assert!(host.profiles_calls_to("resolve").is_empty());
+    assert_eq!(host.profiles_calls_to("resolve").len(), before_wake);
 }
 
 #[tokio::test]
