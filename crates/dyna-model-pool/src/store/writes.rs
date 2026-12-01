@@ -8,9 +8,9 @@ use super::keys::{
     grant_value, meta_key, normal_meta, preferred_key, state_key, to_value,
 };
 use super::{
-    AccountRecord, AccountState, IMPORTED_KEY, ImportAccount, ImportPreference, NAMESPACE,
-    NewAccount, PoolStore, QuarantineRequest, ReconnectRequest, StoreError, TokenGrant, Vendor,
-    identities_match, not_found,
+    AccountRecord, AccountState, IMPORTED_KEY, ImportAccount, ImportBatch, ImportPreference,
+    NAMESPACE, NewAccount, PoolStore, QuarantineRequest, ReconnectRequest, StoreError, TokenGrant,
+    Vendor, identities_match, not_found,
 };
 
 impl PoolStore {
@@ -151,12 +151,14 @@ impl PoolStore {
         for key in [grant_key(id), state_key(id), meta_key(id)] {
             self.delete(&key).await?;
         }
-        let mut state = self.write()?;
-        state.accounts.remove(id);
-        let cascades = cascade_keys(&state, id);
-        state.affinity.retain(|_, pinned| pinned.account_id != id);
-        state.preferred.retain(|_, preferred| preferred != id);
-        drop(state);
+        let cascades = {
+            let mut state = self.write()?;
+            state.accounts.remove(id);
+            let cascades = cascade_keys(&state, id);
+            state.affinity.retain(|_, pinned| pinned.account_id != id);
+            state.preferred.retain(|_, preferred| preferred != id);
+            cascades
+        };
         for key in cascades {
             let _ = self.delete(&key).await;
         }
@@ -361,7 +363,7 @@ impl PoolStore {
         Ok(())
     }
 
-    async fn delete(&self, key: &str) -> Result<(), StoreError> {
+    pub(super) async fn delete(&self, key: &str) -> Result<(), StoreError> {
         let ctx = self.ctx.get().ok_or(StoreError::NotMounted)?;
         let req = KvDeleteReq {
             namespace: NAMESPACE.to_owned(),

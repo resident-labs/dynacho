@@ -162,7 +162,7 @@ async fn preference_and_affinity_are_keys_and_a_new_store_loads_everything_back(
         ]
     );
 
-    let reloaded = Arc::new(PoolStore::new(host.capture_context().await));
+    let reloaded = Arc::new(PoolStore::new(host.capture_context()));
     reloaded.load().await.unwrap();
     let accounts = reloaded.list_accounts(None).unwrap();
     assert_eq!(accounts.len(), 2);
@@ -321,7 +321,7 @@ async fn import_writes_the_legacy_accounts_once_and_refuses_a_second_time() {
     assert_eq!(store.import(batch).await, Err(StoreError::AlreadyImported));
     assert_eq!(host.log.puts_in(NAMESPACE).len(), 10);
 
-    let reloaded = Arc::new(PoolStore::new(host.capture_context().await));
+    let reloaded = Arc::new(PoolStore::new(host.capture_context()));
     reloaded.load().await.unwrap();
     assert_eq!(reloaded.list_accounts(None).unwrap().len(), 2);
     assert_eq!(

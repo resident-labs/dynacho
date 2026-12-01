@@ -200,7 +200,7 @@ pub(super) fn cascade_keys(state: &StoreState, account_id: &str) -> Vec<String> 
     let preferred = state
         .preferred
         .iter()
-        .filter(|(_, preferred)| preferred == account_id)
+        .filter(|(_, preferred)| *preferred == account_id)
         .map(|(vendor, _)| preferred_key(*vendor));
     affinity.chain(preferred).collect()
 }

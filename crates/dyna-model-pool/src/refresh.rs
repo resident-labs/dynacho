@@ -227,7 +227,7 @@ impl RefreshManager {
             } else {
                 AccountState::Quarantined
             };
-            let quarantined = self
+            if self
                 .store
                 .quarantine_account(QuarantineRequest {
                     id: account.id.clone(),
@@ -236,10 +236,11 @@ impl RefreshManager {
                     reason: reason.clone(),
                     now,
                 })
-                .await?;
-            let Some(quarantined) = quarantined else {
+                .await?
+                .is_none()
+            {
                 return self.current_record(account);
-            };
+            }
             self.reset_backoff(&account.id)?;
             return Err(RefreshError::Quarantined {
                 account_id: account.id.clone(),

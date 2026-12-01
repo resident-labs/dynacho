@@ -247,6 +247,7 @@ impl OAuthManager {
                 )
             })?;
         self.finalize_exchange(&req.attempt_id, snapshot, exchanged, now)
+            .await
     }
 
     pub fn attempt_vendor(&self, attempt_id: &str) -> Result<Vendor, OAuthError> {
@@ -355,7 +356,7 @@ impl OAuthManager {
         })
     }
 
-    fn finalize_exchange(
+    async fn finalize_exchange(
         &self,
         attempt_id: &str,
         snapshot: ExchangeSnapshot,

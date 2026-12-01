@@ -131,7 +131,7 @@ async fn plugin_with(
     }
     let mut registry = VendorRegistry::new();
     registry.register(Arc::clone(adapter) as Arc<dyn VendorAdapter>);
-    let plugin = DynaModelPoolPlugin::with_parts(
+    let plugin = Arc::new(DynaModelPoolPlugin::with_parts(
         Arc::clone(&store),
         Arc::new(RefreshManager::new(
             Arc::clone(&store),
@@ -142,7 +142,7 @@ async fn plugin_with(
             AdmissionConfig::default(),
         )),
         registry,
-    );
+    ));
     host.mount_pool(Arc::clone(&plugin)).await;
     (plugin, store)
 }

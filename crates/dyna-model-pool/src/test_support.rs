@@ -16,6 +16,7 @@ use crate::stream_draft::STREAM_NS;
 use crate::vendor::{VendorAdapter, VendorRegistry};
 use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
+#[derive(Default)]
 pub(crate) struct StorageLog {
     pub(crate) puts: Vec<(String, String, Value)>,
     pub(crate) deletes: Vec<(String, String)>,

@@ -165,7 +165,7 @@ impl DynaModelPoolPlugin {
         }
     }
 
-    pub fn context(&self) -> &ContextCell {
+    pub fn context_cell(&self) -> &ContextCell {
         &self.ctx
     }
 

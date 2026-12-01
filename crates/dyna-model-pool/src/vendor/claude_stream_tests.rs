@@ -353,7 +353,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_asks_upstream_to_stream(
         &[9, emoji + 2, TEXT_STREAM.len() - 7],
     ));
     let claude = ClaudeAdapter::with_transport(Arc::clone(&transport) as Arc<dyn HttpTransport>)
-        .with_stream_context(plugin.context().clone());
+        .with_stream_context(plugin.context_cell().clone());
     plugin.register_vendor(Arc::new(claude)).unwrap();
 
     let res: Value = kernel

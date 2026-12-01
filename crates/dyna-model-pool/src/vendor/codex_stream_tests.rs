@@ -70,6 +70,7 @@ fn sse_response(status: u16, body: &str) -> CodexHttpResponse {
 fn account() -> AccountRecord {
     AccountRecord {
         id: "acc-codex-stream".to_owned(),
+        created_at: 1,
         vendor: Vendor::Codex,
         label: "codex@example.com".to_owned(),
         identity: "codex@example.com".to_owned(),
@@ -275,7 +276,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() 
     let plugin = pool_with_account(&host, Vendor::Codex, Vec::new()).await;
     let transport = QueueTransport::with_response(sse_response(200, TEXT_STREAM));
     let codex = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>)
-        .with_stream_context(plugin.context().clone());
+        .with_stream_context(plugin.context_cell().clone());
     plugin.register_vendor(Arc::new(codex)).unwrap();
 
     let res: Value = kernel

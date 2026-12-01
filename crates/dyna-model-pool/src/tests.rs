@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use nacho_contracts::llm::{ChatMessage, CompleteReq, CompleteRes};
-use nacho_kernel::{BoxFuture, Payload};
+use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use tokio::sync::Notify;
 
 use crate::quota::{
@@ -166,7 +166,8 @@ impl VendorAdapter for ReconnectingAdapter {
                     vendor_meta_json: None,
                     now: 1_600,
                 })
-                .await?;
+                .await
+                .unwrap();
             Err(VendorError::HttpStatus {
                 status: 429,
                 code: "rate_limit_error".to_owned(),

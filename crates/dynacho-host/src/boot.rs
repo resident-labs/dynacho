@@ -344,7 +344,7 @@ fn build_model_pool() -> Result<DynaModelPoolPlugin, BootError> {
     let claude_http = Arc::clone(&http);
     let claude_transport: Arc<dyn HttpTransport> = claude_http;
     let codex_transport: Arc<dyn CodexTransport> = http;
-    let stream_ctx = plugin.context().clone();
+    let stream_ctx = plugin.context_cell().clone();
     let claude = Arc::new(
         ClaudeAdapter::with_transport(claude_transport).with_stream_context(stream_ctx.clone()),
     );

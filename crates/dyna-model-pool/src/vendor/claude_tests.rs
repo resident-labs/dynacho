@@ -58,6 +58,7 @@ impl HttpTransport for QueueTransport {
 fn sample_account() -> AccountRecord {
     AccountRecord {
         id: "claude-acc-1".to_owned(),
+        created_at: 1,
         vendor: Vendor::Claude,
         label: "aria".to_owned(),
         identity: "aria@example.com".to_owned(),
