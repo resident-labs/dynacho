@@ -461,8 +461,9 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
                 return events::finish_turn(host, session_id, turn_id, projection).await;
             }
             Err(err) => {
+                let raw = format!("{}: {}", err.code, err.message);
                 let kind =
-                    vendor.classify_error(&acct_dir, &ctx.managed.acp_session_id, &err.message);
+                    vendor.classify_error(&acct_dir, &ctx.managed.acp_session_id, &raw);
                 if matches!(kind, TurnErrorKind::Transient { .. })
                     && attempt < state.retry_delays.len()
                 {

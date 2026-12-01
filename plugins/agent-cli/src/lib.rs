@@ -12,6 +12,7 @@ mod native;
 mod supervisor;
 pub mod turn;
 pub mod vendor;
+pub mod vibe;
 
 #[cfg(test)]
 mod tests;
@@ -20,3 +21,4 @@ pub use agy::AgyVendor;
 pub use manifest::{ID, RUNTIME_ID, SERVICE};
 pub use native::DynaAgentCliNativePlugin;
 pub use vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
+pub use vibe::VibeVendor;
