@@ -141,21 +141,18 @@ struct WakeCtx<'a> {
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
     gate: &Gate,
-    meta: CallMeta<'_>,
+    CallMeta { service, method }: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
-    let CallMeta {
-        service,
-        method,
-    } = meta;
     if service != SERVICE {
         return Err(unknown(service, method));
     }
     match method {
         "configure" => configure(host, decode(input)?).await,
         "disconnect" => disconnect(host).await,
-        "register_customizer" => customizer::register(host, gate, decode(input)?).await,
-        "unregister_customizer" => customizer::unregister(host, gate, decode(input)?).await,
+        "register_customizer" | "unregister_customizer" => {
+            customizer::handle(host, gate, method, decode(input)?).await
+        }
         "ui_action" => ui_action(host, decode(input)?).await,
         "run_turn" => run_turn(host, gate, decode(input)?).await,
         "resume" => resume(host, gate, decode(input)?).await,
@@ -165,6 +162,7 @@ pub(crate) async fn dispatch<H: Host>(
         "pull_changes" => pull_changes(host, decode(input)?).await,
         "remote_git_status" => remote_git_status(host, decode(input)?).await,
         "remote_git_diff" => remote_git_diff(host, decode(input)?).await,
+        "box_stats" => crate::stats::box_stats(host, decode(input)?).await,
         _ => Err(unknown(SERVICE, method)),
     }
 }
@@ -930,7 +928,7 @@ async fn record_turn_error<H: Host>(
     emit_updated(host).await
 }
 
-async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError> {
+pub(crate) async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError> {
     Ok(store::get(host, NAMESPACE, CONFIG_KEY)
         .await?
         .unwrap_or_default())

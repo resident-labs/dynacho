@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 mod cancel;
 mod launch;
+mod stats;
 mod sync_logs;
 
 use crate::api;
@@ -64,6 +65,10 @@ struct FakeHost {
     fail_remote_write: Mutex<Option<String>>,
     git_ls_files: Mutex<String>,
     logs: Mutex<Vec<String>>,
+    clock_ms: Mutex<Option<u64>>,
+    stats_output: Mutex<String>,
+    du_output: Mutex<String>,
+    host_unavailable: Mutex<bool>,
 }
 
 impl FakeHost {
@@ -179,6 +184,9 @@ impl FakeHost {
         let req: HostExecReq = decode(input)?;
         let argv = req.argv.clone();
         self.exec_calls.lock().unwrap().push(req);
+        if *self.host_unavailable.lock().unwrap() {
+            return Err(HostError::new("host_unavailable", "host is unreachable"));
+        }
         let res = match argv.first().map(String::as_str) {
             Some("podman") => self.podman_exec(&argv),
             Some("sh") => self.sh_exec(),
@@ -220,6 +228,16 @@ impl FakeHost {
                 *self.container_running.lock().unwrap() = false;
                 HostExecRes::default()
             }
+            Some("stats") => HostExecRes {
+                stdout: self.stats_output.lock().unwrap().clone(),
+                stderr: String::new(),
+                exit_code: 0,
+            },
+            Some("exec") if argv.iter().any(|arg| arg.as_str() == "du") => HostExecRes {
+                stdout: self.du_output.lock().unwrap().clone(),
+                stderr: String::new(),
+                exit_code: 0,
+            },
             _ => HostExecRes::default(),
         }
     }
@@ -532,6 +550,15 @@ impl Host for FakeHost {
 
     fn log(&self, level: &str, message: &str) {
         self.logs.lock().unwrap().push(format!("{level}:{message}"));
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.clock_ms.lock().unwrap().unwrap_or_else(|| {
+            let since_epoch = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap();
+            u64::try_from(since_epoch.as_millis()).unwrap()
+        })
     }
 }
 

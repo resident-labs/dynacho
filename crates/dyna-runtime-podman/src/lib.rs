@@ -19,6 +19,8 @@ mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod podman;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod stats;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod sweep;
