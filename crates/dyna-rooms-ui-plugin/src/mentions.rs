@@ -1,8 +1,7 @@
 use std::collections::HashSet;
 
+use dyna_room::api::SessionRecord;
 use dyna_room::types::SessionState;
-
-use crate::models::SessionRecord;
 
 const GROUPS: [&str; 3] = ["parent", "children", "siblings"];
 const TRAILING: [char; 6] = ['.', ',', ';', ':', '!', '?'];

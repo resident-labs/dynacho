@@ -4,6 +4,8 @@
 mod api;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod chat;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod commands;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
@@ -17,11 +19,19 @@ mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod panel;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod rooms;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod sidebar;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod ui_escape;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_feed;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod ui_forward;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod ui_identity;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

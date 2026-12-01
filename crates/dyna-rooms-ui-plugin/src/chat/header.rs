@@ -1,3 +1,4 @@
+use dyna_room::api::{RoomSummary, SessionSummary};
 use dyna_room::types::SessionState;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, TextSize, UiNode, UiTone,
@@ -6,7 +7,6 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use super::nodes::{self, Action};
-use crate::ops::{RoomSummary, SessionSummary};
 use crate::panel::toggle;
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 

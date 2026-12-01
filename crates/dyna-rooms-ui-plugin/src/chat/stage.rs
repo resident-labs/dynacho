@@ -1,5 +1,6 @@
 use std::sync::{Mutex, OnceLock};
 
+use dyna_room::api::SessionSummary;
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
@@ -87,7 +88,7 @@ fn parse_events_bytes(bytes: &[u8]) -> Vec<SessionEvent> {
 pub(crate) async fn stage<H: Host + ?Sized>(
     host: &H,
     place: &events::PostPlace<'_>,
-    session_name: &str,
+    selected: &SessionSummary,
     panel: Option<UiNode>,
 ) -> Result<UiNode, HostError> {
     let session_id = place.session_id;
@@ -99,9 +100,9 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let loaded_events = loaded_events?;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
     let mut transcript = loaded_events.into_nodes(place);
-    if let Some(session) = place.tree.sessions.get(session_id) {
-        transcript.extend(pending::owner_pending(host, &session.room_id, session_id).await);
-    }
+    let session = &selected.session;
+    let queued = pending::owner_pending(host, &session.room_id, session_id, selected.busy).await;
+    transcript.extend(queued);
     let main = vec![
         stream(
             format!("{SCROLL_ID_PREFIX}{session_id}"),
@@ -112,7 +113,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         ),
         dock(
             format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
-            session_name,
+            &session.name,
             "rooms.post_dm",
             running,
             None,

@@ -2,7 +2,7 @@ use nacho_contracts::services;
 use nacho_contracts::ui::{KeybindingScope, RegisterKeybindingsReq, UiKeybinding};
 use serde_json::Value;
 
-use crate::api::RoomsState;
+use crate::api::UiState;
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{ID, SERVICE};
 use crate::panel::holds;
@@ -15,7 +15,7 @@ pub(crate) async fn escape<H: Host + ?Sized>(host: &H) -> Result<Value, HostErro
     ui_forward::remove(host).await
 }
 
-pub(crate) async fn sync<H: Host + ?Sized>(state: &RoomsState, host: &H, wanted: bool) {
+pub(crate) async fn sync<H: Host + ?Sized>(state: &UiState, host: &H, wanted: bool) {
     if !state.escape_bound(wanted) {
         return;
     }

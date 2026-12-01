@@ -3,19 +3,21 @@ use std::sync::Mutex;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
-use crate::api::{self, CallMeta};
+use crate::api::{self, CallMeta, UiState};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 use crate::ui;
 
 pub struct DynaRoomsUiNativePlugin {
     ctx: Mutex<Option<Context>>,
+    state: UiState,
 }
 
 impl DynaRoomsUiNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
+            state: UiState::default(),
         }
     }
 
@@ -24,7 +26,9 @@ impl DynaRoomsUiNativePlugin {
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .clone()
-            .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.rooms-ui plugin is not mounted"))
+            .ok_or_else(|| {
+                KernelError::plugin("not_mounted", "dyna.rooms-ui plugin is not mounted")
+            })
     }
 }
 
@@ -113,11 +117,8 @@ impl PluginInstance for DynaRoomsUiNativePlugin {
             let ctx = self.mounted_ctx()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let meta = CallMeta {
-                service,
-                method,
-            };
-            let output = api::dispatch(&host, meta, value)
+            let meta = CallMeta { service, method };
+            let output = api::dispatch(&self.state, &host, meta, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)

@@ -14,6 +14,7 @@ mod models;
 mod native;
 mod ops;
 mod panel;
+mod pending;
 mod pre_model;
 mod profile;
 mod resp;

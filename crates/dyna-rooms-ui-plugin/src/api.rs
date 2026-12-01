@@ -1,8 +1,22 @@
+use std::sync::Mutex;
+
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::ui;
+
+#[derive(Default)]
+pub(crate) struct UiState {
+    escape: Mutex<Option<bool>>,
+}
+
+impl UiState {
+    pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
+        let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
+        bound.replace(wanted) != Some(wanted)
+    }
+}
 
 pub(crate) struct CallMeta<'a> {
     pub service: &'a str,
@@ -10,6 +24,7 @@ pub(crate) struct CallMeta<'a> {
 }
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
+    state: &UiState,
     host: &H,
     meta: CallMeta<'_>,
     input: Value,
@@ -21,7 +36,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         ));
     }
     match meta.method {
-        "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
+        "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         "ui_action" => encode(&ui::handle_action(host, decode(input)?).await),
         _ => Err(HostError::new(
             "unknown_method",

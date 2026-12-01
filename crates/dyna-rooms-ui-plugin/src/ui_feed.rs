@@ -1,3 +1,4 @@
+use dyna_room::api::{FeedEntry, RoomSummary, SessionSummary};
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
@@ -10,9 +11,7 @@ use crate::chat::header::clean_title;
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::host::{Host, HostError};
 use crate::manifest::SERVICE;
-use crate::models::FeedEntry;
-use crate::ops::SessionSummary;
-use crate::store;
+use crate::rooms;
 use crate::ui_identity::{Face, color, tile};
 
 const FEED_TAIL: u64 = 50;
@@ -38,13 +37,13 @@ struct Feed<'a> {
 
 pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
+    room: &RoomSummary,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let Some(head) = store::feed_head(host, room_id).await? else {
-        return Ok(Vec::new());
+    let Some(head) = room.feed_head else {
+        return rooms::read_feed(host, &room.id, 0, None).await;
     };
     let tail = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
-    store::read_feed(host, room_id, tail, Some(2 * FEED_TAIL as usize)).await
+    rooms::read_feed(host, &room.id, tail, Some(2 * FEED_TAIL as usize)).await
 }
 
 pub(crate) fn build(

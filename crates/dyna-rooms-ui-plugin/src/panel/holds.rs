@@ -1,3 +1,4 @@
+use dyna_room::api::SessionSummary;
 use dyna_room::types::SessionState;
 use nacho_contracts::ui::{
     Align, Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiActionTarget, UiNode, UiTone,
@@ -10,7 +11,6 @@ use super::nodes;
 use crate::chat::nodes::Action;
 use crate::host::{Host, HostError, decode};
 use crate::manifest::{ID, SERVICE};
-use crate::ops::SessionSummary;
 use crate::sidebar::render::session_cards;
 use crate::store::{self, NS_META};
 use crate::ui;

@@ -1,15 +1,15 @@
 use std::collections::BTreeMap;
 
+use dyna_room::api::ForwardRef;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{Align, Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
-use crate::forward::{self, ForwardRef};
 use crate::host::{Host, HostError, decode};
 use crate::manifest::SERVICE;
-use crate::ops;
+use crate::rooms;
 use crate::store::{self, NS_META};
 use crate::ui;
 use crate::ui_feed::OWNER_LABEL;
@@ -35,7 +35,7 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H, room_id: &str) -> Option<Qu
 }
 
 async fn active_room<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
-    let rooms = ops::list_rooms(host).await?.rooms;
+    let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = ui::fetch_selection(host).await;
     ui::select_active_room(&rooms, selection.active_room_id.as_deref())
         .map(|room| room.id.clone())
@@ -52,10 +52,21 @@ pub(crate) async fn on_screen<H: Host + ?Sized>(host: &H) -> bool {
 pub(crate) async fn choose<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
     let post: ForwardRef = decode(payload)?;
     let room_id = active_room(host).await?;
-    let entry = forward::find(host, &room_id, &post).await?;
+    let feed = rooms::read_feed(host, &room_id, post.seq.saturating_sub(1), Some(1)).await?;
+    let entry = feed
+        .into_iter()
+        .find(|e| e.seq == post.seq && e.id == post.event_id)
+        .ok_or_else(|| HostError::new("not_found", format!("no post {}", post.event_id)))?;
     let author = match entry.from {
         Principal::Owner => OWNER_LABEL.to_owned(),
-        _ => forward::author(host, &room_id, &entry.from).await?,
+        Principal::Engine => "engine".to_owned(),
+        Principal::Service { name } => name,
+        Principal::Session { session } => rooms::list_sessions(host, &room_id)
+            .await?
+            .sessions
+            .into_iter()
+            .find(|s| s.session.id == session)
+            .map_or(session, |s| s.session.name),
     };
     let mut all = quotes(host).await;
     all.insert(room_id, Quote { post, author });

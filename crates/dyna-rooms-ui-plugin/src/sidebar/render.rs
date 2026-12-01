@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use dyna_room::api::{RoomSummary, SessionRecord, SessionSummary};
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, DropdownItem, MenuDivider, NodeStyle, OverflowMode, PositionSpec,
     TextSize, UiNode, UiTone, WindowRegion,
@@ -8,8 +9,6 @@ use serde_json::json;
 
 use super::nodes;
 use crate::manifest::ID;
-use crate::models::SessionRecord;
-use crate::ops::{RoomSummary, SessionSummary};
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
 use crate::ui_identity::{Face, color, tile};
 

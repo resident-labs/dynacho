@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use dyna_room::api::{OwnerDmReq, RoomTree};
 use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
@@ -7,13 +8,11 @@ use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{self, OwnerDmReq, RoomsState};
 use crate::chat::{events, header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
-use crate::models::RoomTree;
-use crate::ops;
 use crate::panel;
+use crate::rooms;
 use crate::ui::{self, UI_SHELL};
 
 pub(crate) const SLOT: &str = "dyna_rooms_session";
@@ -59,13 +58,13 @@ pub(crate) async fn register<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let rooms = ops::list_rooms(host).await?.rooms;
+    let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = ui::fetch_selection(host).await;
     let active = ui::select_active_room(&rooms, selection.active_room_id.as_deref());
     let Some(active) = active else {
         return Ok(ui::surface(PROVIDER_ID, muted("No session selected")));
     };
-    let sessions = ops::list_sessions(host, &active.id).await?.sessions;
+    let sessions = rooms::list_sessions(host, &active.id).await?.sessions;
     let selected = sessions
         .iter()
         .find(|s| selection.active_session_id.as_deref() == Some(s.session.id.as_str()));
@@ -94,7 +93,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
                 .collect(),
         },
     };
-    let stage = stage::stage(host, &place, &selected.session.name, side).await?;
+    let stage = stage::stage(host, &place, selected, side).await?;
     let mut children = vec![header::header(active, selected, panel_open), stage];
     children.extend(panel::holds::modal(host, &active.id, session_id, &sessions, &held).await);
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
@@ -116,7 +115,6 @@ fn muted(text: &str) -> UiNode {
 }
 
 pub(crate) async fn post_dm<H: Host + ?Sized>(
-    state: &RoomsState,
     host: &H,
     payload: Value,
 ) -> Result<Value, HostError> {
@@ -124,12 +122,12 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }
-    let rooms = ops::list_rooms(host).await?.rooms;
+    let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = ui::fetch_selection(host).await;
     let Some(active) = ui::select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_session", "no session is selected"));
     };
-    let sessions = ops::list_sessions(host, &active.id).await?.sessions;
+    let sessions = rooms::list_sessions(host, &active.id).await?.sessions;
     let target = sessions
         .iter()
         .find(|s| selection.active_session_id.as_deref() == Some(s.session.id.as_str()))
@@ -140,7 +138,7 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
         session_id: target.session.id.clone(),
         text,
     };
-    encode(&api::owner_dm(state, host, req).await?)
+    encode(&rooms::owner_dm(host, &req).await?)
 }
 
 pub(crate) async fn stop_turn<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {

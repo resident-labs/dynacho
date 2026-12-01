@@ -1,10 +1,10 @@
+use dyna_room::api::SessionSummary;
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 
 use super::github::Held;
 use super::usage::{self, Usage};
 use super::{holds, nodes};
 use crate::host::Host;
-use crate::ops::SessionSummary;
 
 pub(crate) async fn render<H: Host + ?Sized>(
     host: &H,

@@ -1,10 +1,9 @@
+use dyna_room::api::{PostRes, RoomTree};
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{Axis, BorderSide, NodeStyle, TextSize, UiNode, UiTone};
 use serde_json::Value;
 
 use crate::chat::nodes;
-use crate::models::RoomTree;
-use crate::ops::PostRes;
 use crate::ui_feed::{self, CHAR_TENTHS_PX, COLUMN_AT_920};
 
 use super::ToolResult;

@@ -1,7 +1,7 @@
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
-use crate::api::{self, CallMeta};
+use crate::api::{self, CallMeta, UiState};
 use crate::host::{Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
 use crate::ui;
@@ -39,7 +39,9 @@ impl Host for WasmHost {
 }
 
 #[derive(Default)]
-struct DynaRoomsUiPlugin;
+struct DynaRoomsUiPlugin {
+    state: UiState,
+}
 
 impl NachoPlugin for DynaRoomsUiPlugin {
     fn describe(&self) -> Manifest {
@@ -71,11 +73,9 @@ impl NachoPlugin for DynaRoomsUiPlugin {
     ) -> Result<Payload, PluginError> {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
-        let meta = CallMeta {
-            service,
-            method,
-        };
-        let output = block_on(api::dispatch(&host, meta, value)).map_err(plugin_error)?;
+        let meta = CallMeta { service, method };
+        let output =
+            block_on(api::dispatch(&self.state, &host, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 }

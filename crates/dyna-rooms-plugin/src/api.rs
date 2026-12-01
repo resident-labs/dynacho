@@ -18,6 +18,7 @@ use crate::ops::{
     self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
     StartSessionReq,
 };
+use crate::pending;
 use crate::pre_model;
 use crate::profile;
 use crate::room_settings;
@@ -97,6 +98,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_close_session"
         | "owner_move_session"
         | "owner_dm"
+        | "owner_pending"
         | "owner_set_paused"
         | "update_room"
         | "read_feed"
@@ -209,6 +211,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
         "read_feed" => {
             let req: ReadFeedReq = decode(input)?;
             encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)

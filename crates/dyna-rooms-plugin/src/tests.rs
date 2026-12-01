@@ -1284,6 +1284,7 @@ mod sessions_sidebar;
 mod session_chat;
 mod session_post;
 mod screens_api;
+mod owner_pending;
 mod session_page;
 mod session_panel;
 mod panel_holds;

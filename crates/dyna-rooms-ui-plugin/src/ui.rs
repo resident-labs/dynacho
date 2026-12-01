@@ -1,4 +1,5 @@
-use dyna_room::types::{SessionState, Surface};
+use dyna_room::api::{OwnerPostReq, RoomSummary, SessionSummary};
+use dyna_room::types::SessionState;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
     Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, NodeStyle, TextSize, UiActionReq,
@@ -7,14 +8,14 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::api::{self, RoomsState};
+use crate::api::UiState;
 use crate::commands;
 use crate::host::{Host, HostError, call_void, decode, encode};
+pub(crate) use crate::manifest::UI_SHELL;
 use crate::manifest::{ID, SERVICE};
 use crate::mentions::parse_mentions;
-use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::panel;
-use crate::room_settings;
+use crate::rooms;
 use crate::store;
 use crate::ui_escape;
 use crate::ui_forward;
@@ -26,7 +27,7 @@ pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_STATE_NAMESPACE: &str = "dyna_ui_state";
 const UI_SELECTION_KEY: &str = "selection";
 pub(crate) const UI_SERVICE: &str = "service.dyna_ui";
-pub(crate) const UI_SHELL: &str = "service.ui.shell";
+const ROOMS_VIEW_ID: &str = "dyna.rooms";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenderSlotReq {
@@ -43,7 +44,7 @@ pub(crate) struct UiSelectionView {
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
     let view = json!({
-        "id": ID,
+        "id": ROOMS_VIEW_ID,
         "plugin_id": ID,
         "title": "Rooms",
         "icon": "users",
@@ -68,7 +69,13 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
-    let _ = call_void(host, UI_SHELL, "unregister_plugin", &json!({ "plugin_id": ID })).await;
+    let _ = call_void(
+        host,
+        UI_SHELL,
+        "unregister_plugin",
+        &json!({ "plugin_id": ID }),
+    )
+    .await;
 }
 
 pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
@@ -78,13 +85,13 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
 }
 
 pub(crate) async fn render_ui<H: Host + ?Sized>(
-    state: &RoomsState,
+    state: &UiState,
     host: &H,
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
         ui_view::SLOT => {
-            let surface = ui_view::render(host, state.config.owner_utc_offset_minutes).await;
+            let surface = ui_view::render(host).await;
             ui_escape::sync(state, host, ui_forward::on_screen(host).await).await;
             surface
         }
@@ -96,7 +103,7 @@ pub(crate) async fn render_ui<H: Host + ?Sized>(
         ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
             "unknown_slot",
-            "unsupported UI slot for dyna.rooms",
+            "unsupported UI slot for dyna.rooms-ui",
         )),
     }
 }
@@ -167,13 +174,9 @@ fn append_children<'a>(
     }
 }
 
-async fn post_text<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    payload: Value,
-) -> Result<Value, HostError> {
+async fn post_text<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
     let text = decode::<ui_session::ComposerPayload>(payload)?.into_text();
-    let rooms = ops::list_rooms(host).await?.rooms;
+    let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = fetch_selection(host).await;
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
@@ -182,32 +185,28 @@ async fn post_text<H: Host + ?Sized>(
     if text.trim().is_empty() && quote.is_none() {
         return Ok(Value::Null);
     }
-    let Some(text) = commands::from_composer(host, &active.id, text).await? else {
+    let sessions = rooms::list_sessions(host, &active.id).await?.sessions;
+    let Some(text) = commands::from_composer(host, &active.id, &sessions, text).await? else {
         emit_ui_updated(host, "room_banner").await;
         return Ok(Value::Null);
     };
-    let tree = store::get_tree(host, &active.id).await?.unwrap_or_default();
-    let parsed = parse_mentions(&text, tree.sessions.values());
-    let req = api::OwnerPostReq {
+    let parsed = parse_mentions(&text, sessions.iter().map(|s| &s.session));
+    let req = OwnerPostReq {
         room_id: active.id.clone(),
         text: parsed.text,
         mentions: parsed.mentions,
         reply_to: String::new(),
         forward: quote.as_ref().map(|q| q.post.clone()),
     };
-    let posted = api::owner_post(state, host, Surface::Feed, req).await?;
+    let posted = rooms::owner_post(host, &req).await?;
     if quote.is_some() {
         ui_forward::clear(host, &active.id).await?;
     }
     encode(&posted)
 }
 
-pub(crate) async fn handle_action<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: UiActionReq,
-) -> UiActionRes {
-    match room_action(state, host, req).await {
+pub(crate) async fn handle_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> UiActionRes {
+    match room_action(host, req).await {
         Ok(data) => UiActionRes {
             ok: true,
             message: None,
@@ -221,31 +220,21 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
     }
 }
 
-async fn room_action<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: UiActionReq,
-) -> Result<Value, HostError> {
+async fn room_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> Result<Value, HostError> {
     match req.action_id.as_str() {
-        "rooms.set_paused" => {
-            encode(&room_settings::set_paused(state, host, decode(req.payload)?).await?)
-        }
-        "rooms.post_text" => post_text(state, host, req.payload).await,
+        "rooms.set_paused" => rooms::owner_set_paused(host, &decode(req.payload)?).await,
+        "rooms.post_text" => post_text(host, req.payload).await,
         "rooms.forward_post" => ui_forward::choose(host, req.payload).await,
         "rooms.remove_forward" => ui_forward::remove(host).await,
         "rooms.escape" => ui_escape::escape(host).await,
         commands::ACTION_DISMISS_BANNER => commands::dismiss(host).await,
-        _ => session_action(state, host, req).await,
+        _ => session_action(host, req).await,
     }
 }
 
-async fn session_action<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    req: UiActionReq,
-) -> Result<Value, HostError> {
+async fn session_action<H: Host + ?Sized>(host: &H, req: UiActionReq) -> Result<Value, HostError> {
     match req.action_id.as_str() {
-        "rooms.post_dm" => ui_session::post_dm(state, host, req.payload).await,
+        "rooms.post_dm" => ui_session::post_dm(host, req.payload).await,
         "rooms.stop_turn" => ui_session::stop_turn(host).await,
         "rooms.toggle_panel" => panel::toggle::toggle(host).await,
         "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
