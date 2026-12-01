@@ -336,23 +336,28 @@ fn every_rail_button_is_one_icon_button_box_and_selection_changes_colour_only() 
     else {
         unreachable!();
     };
-    assert_eq!(selected_style, other_style);
-    assert_eq!(
-        (selected_style.width, selected_style.height),
-        (Some(28), Some(28))
-    );
-    let face = |children: &[UiNode]| {
-        let UiNode::Box { style, children } = &children[1] else {
+    for style in [selected_style, other_style] {
+        assert_eq!((style.width, style.height), (Some(28), Some(28)));
+    }
+    let face = |children: &[UiNode], at: usize| {
+        let UiNode::Box { style, children } = &children[at] else {
             panic!("the initials sit in a box over the button");
         };
         (style.clone(), serde_json::to_value(&children[0]).unwrap())
     };
-    let (selected_box, selected_label) = face(selected_children);
-    let (other_box, other_label) = face(other_children);
+    let (selected_box, selected_label) = face(selected_children, 1);
+    let (other_box, other_label) = face(other_children, 1);
+    let (hover_box, hover_label) = face(other_children, 2);
+    assert_eq!(selected_children.len(), 2);
     assert_eq!(selected_box, other_box);
     assert_eq!(selected_label["value"], "DY");
     assert_eq!(selected_label["color"], "#FFFFFF");
     assert_eq!(other_label["color"], Value::Null);
+    assert_eq!(other_label["tone"], "muted");
+    assert_eq!(hover_label["tone"], "default");
+    assert_eq!(hover_label["value"], other_label["value"]);
+    assert_eq!(hover_box.reveal_on_hover_group, other_style.hover_group);
+    assert!(other_style.hover_group.is_some());
     assert_eq!(selected_label["size"], other_label["size"]);
     assert_eq!(selected_label["weight"], other_label["weight"]);
 }

@@ -177,10 +177,10 @@ fn rail_section(
 }
 
 fn room_tile(room: &RoomView, active: bool) -> UiNode {
-    let (variant, color) = if active {
-        (ButtonVariant::Primary, Some(ACCENT_INK.to_owned()))
+    let variant = if active {
+        ButtonVariant::Primary
     } else {
-        (ButtonVariant::Icon, None)
+        ButtonVariant::Icon
     };
     let tile = button(
         format!("dyna.ui.rail.room.{}", room.id),
@@ -189,17 +189,39 @@ fn room_tile(room: &RoomView, active: bool) -> UiNode {
         variant,
         own_target("ui.select_room", json!({ "room_id": room.id })),
     );
+    let group = format!("dyna.ui.rail.tile.{}", room.id);
+    let letters = initials(&room.name);
+    let mut children = vec![tile];
+    if active {
+        children.push(face(&letters, UiTone::Default, Some(ACCENT_INK), None));
+    } else {
+        children.push(face(&letters, UiTone::Muted, None, None));
+        children.push(face(&letters, UiTone::Default, None, Some(group.clone())));
+    }
+    UiNode::Box {
+        style: NodeStyle {
+            width: Some(ICON_BUTTON_BOX),
+            height: Some(ICON_BUTTON_BOX),
+            position: Some(PositionSpec::Relative),
+            hover_group: Some(group),
+            ..NodeStyle::default()
+        },
+        children,
+    }
+}
+
+fn face(letters: &str, tone: UiTone, color: Option<&str>, reveal_on: Option<String>) -> UiNode {
     let label = UiNode::RichText {
-        value: initials(&room.name),
+        value: letters.to_owned(),
         size: TextSize::Xs,
-        tone: UiTone::Default,
+        tone,
         bold: false,
         mono: false,
-        color,
+        color: color.map(str::to_owned),
         size_px: None,
         weight: Some(FontWeightSpec::Medium),
     };
-    let face = UiNode::Box {
+    UiNode::Box {
         style: NodeStyle {
             width: Some(ICON_BUTTON_BOX),
             height: Some(ICON_BUTTON_BOX),
@@ -211,18 +233,10 @@ fn room_tile(room: &RoomView, active: bool) -> UiNode {
                 bottom: None,
                 left: Some(0),
             }),
+            reveal_on_hover_group: reveal_on,
             ..NodeStyle::default()
         },
         children: vec![label],
-    };
-    UiNode::Box {
-        style: NodeStyle {
-            width: Some(ICON_BUTTON_BOX),
-            height: Some(ICON_BUTTON_BOX),
-            position: Some(PositionSpec::Relative),
-            ..NodeStyle::default()
-        },
-        children: vec![tile, face],
     }
 }
 
