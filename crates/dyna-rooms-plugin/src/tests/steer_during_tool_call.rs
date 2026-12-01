@@ -165,7 +165,7 @@ async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
     assert!(appended.iter().any(|content| content == "first"));
     assert_eq!(
         state_of(&state, &host, ids, "first").await,
-        DeliveryState::Taken
+        DeliveryState::Sent { turn_id: 1, step: 1 }
     );
     assert!(host.loop_steers.lock().unwrap().is_empty());
 }
@@ -183,7 +183,7 @@ async fn a_dm_left_at_turn_end_starts_the_next_turn() {
 
     assert_eq!(
         state_of(&state, &host, ids, "first").await,
-        DeliveryState::Read
+        DeliveryState::Sent { turn_id: 1, step: 1 }
     );
     assert_eq!(
         state_of(&state, &host, ids, "second").await,

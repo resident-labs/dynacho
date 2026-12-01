@@ -1,12 +1,15 @@
+use dyna_room::types::DeliveryState;
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
+use serde::Deserialize;
+use serde_json::Value;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, decode};
 use crate::live_context::{render_live_context, turn_started};
-use crate::models::{PreModelDelivery, RoomTree, SessionRuntime};
+use crate::models::{PreModelDelivery, RoomTree, SessionRuntime, box_runtime};
 use crate::store::{get_session_room, get_tree};
-use crate::wake::claim_pending_steers;
+use crate::wake::{Claim, claim_pending_steers};
 
 pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     state: &RoomsState,
@@ -45,8 +48,15 @@ async fn deliver<H: Host + ?Sized>(
         append.push(msg);
     }
     if let Some(active) = rt.value.active_turn.clone() {
-        let steers =
-            claim_pending_steers(host, room_id, &mut rt.value, &active.turn_id, true).await?;
+        let runs_in_box = tree.sessions.get(&payload.session_id).is_some_and(|sess| {
+            box_runtime(state.config.remote_runtime.as_deref(), &sess.host).is_some()
+        });
+        let claim = Claim {
+            turn_id: &active.turn_id,
+            steered: true,
+            sent_at: runs_in_box.then_some((payload.turn_id, payload.step)),
+        };
+        let steers = claim_pending_steers(host, room_id, &mut rt.value, &claim).await?;
         append.extend(steers.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,
@@ -64,6 +74,38 @@ async fn deliver<H: Host + ?Sized>(
         rt.save(host).await?;
     }
     Ok(append)
+}
+
+#[derive(Deserialize)]
+struct PreModelApplied {
+    session_id: String,
+    turn_id: u64,
+    step: u32,
+}
+
+pub(crate) async fn on_applied<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    data: Value,
+) -> Result<(), HostError> {
+    let applied: PreModelApplied = decode(data)?;
+    let Some(room_id) = get_session_room(host, &applied.session_id).await? else {
+        return Ok(());
+    };
+    let mut rt = load_session(state, host, &room_id, &applied.session_id).await?;
+    let mut changed = false;
+    for delivery in &mut rt.value.open_deliveries {
+        if let DeliveryState::Sent { turn_id, step } = delivery.state
+            && (turn_id, step) <= (applied.turn_id, applied.step)
+        {
+            delivery.state = DeliveryState::Taken;
+            changed = true;
+        }
+    }
+    if changed {
+        rt.save(host).await?;
+    }
+    Ok(())
 }
 
 async fn diff_live_context<H: Host + ?Sized>(

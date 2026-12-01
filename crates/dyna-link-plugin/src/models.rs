@@ -21,6 +21,14 @@ pub struct LinkCallReq {
     pub method: String,
     #[serde(default)]
     pub payload: Value,
+    #[serde(default)]
+    pub applied: Option<AppliedStep>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppliedStep {
+    pub turn_id: u64,
+    pub step: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -27,6 +27,7 @@ use crate::store;
 use crate::wake;
 
 mod pre_model_tests;
+mod sent_steers;
 mod profiles;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;

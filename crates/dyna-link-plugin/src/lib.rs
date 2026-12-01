@@ -11,9 +11,9 @@ mod store;
 #[cfg(test)]
 mod tests;
 
-pub use manifest::{ID, SERVICE, TOPIC_READY};
+pub use manifest::{ID, SERVICE, TOPIC_PRE_MODEL_APPLIED, TOPIC_READY};
 pub use models::{
-    AllowReq, AllowRes, EndpointRes, LinkCallReq, LinkConfig, LinkEnvelope, MintTokenReq,
-    MintTokenRes, RevokeSessionReq, RevokeSessionRes,
+    AllowReq, AllowRes, AppliedStep, EndpointRes, LinkCallReq, LinkConfig, LinkEnvelope,
+    MintTokenReq, MintTokenRes, RevokeSessionReq, RevokeSessionRes,
 };
 pub use native::DynaLinkNativePlugin;

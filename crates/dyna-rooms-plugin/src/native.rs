@@ -11,7 +11,9 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::link;
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_TICK, VERSION};
+use crate::manifest::{
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_PRE_MODEL_APPLIED, TOPIC_ROOMS_TICK, VERSION,
+};
 use crate::models::RoomsConfig;
 use crate::ops;
 use crate::pre_model;
@@ -124,6 +126,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(link::TOPIC_READY)?;
+            let _ = ctx.subscribe(TOPIC_PRE_MODEL_APPLIED)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -191,10 +194,13 @@ impl PluginInstance for DynaRoomsNativePlugin {
     fn on_event<'a>(
         &'a self,
         topic: &'a str,
-        _data: Payload,
+        data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_ROOMS_TICK && topic != link::TOPIC_READY {
+            if topic != TOPIC_ROOMS_TICK
+                && topic != link::TOPIC_READY
+                && topic != TOPIC_PRE_MODEL_APPLIED
+            {
                 return Ok(());
             }
             let Ok((ctx, state)) = self.mounted_pair() else {
@@ -206,6 +212,10 @@ impl PluginInstance for DynaRoomsNativePlugin {
             };
             if topic == link::TOPIC_READY {
                 link::register_allowlist(&host).await;
+            } else if topic == TOPIC_PRE_MODEL_APPLIED {
+                if let Ok(value) = data.parse_json() {
+                    let _ = pre_model::on_applied(&state, &host, value).await;
+                }
             } else {
                 wake::on_tick(&state, &host).await;
             }

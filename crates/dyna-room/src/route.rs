@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::tree::Tree;
 use crate::types::{
-    BoxState, BoxWant, Delivery, DeliveryState, PendingReason, Principal, SessionId, SessionState,
+    BoxState, BoxWant, Delivery, PendingReason, Principal, SessionId, SessionState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -188,8 +188,7 @@ pub fn drop_undelivered(
 ) -> DroppedUndelivered {
     let mut dropped = 0usize;
     deliveries.retain(|d| {
-        let matches_target = d.to.session_id() == Some(closing_id)
-            && matches!(d.state, DeliveryState::Pending | DeliveryState::Taken);
+        let matches_target = d.to.session_id() == Some(closing_id) && d.state.is_open();
         if matches_target {
             if !ignored_seqs.contains(&d.seq) {
                 dropped += 1;

@@ -534,6 +534,7 @@ async fn the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+mod claim_ack;
 mod launcher_routes;
 mod link_pre_model;
 mod link_prompt;

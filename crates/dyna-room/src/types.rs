@@ -86,8 +86,18 @@ pub enum DeliveryState {
     #[default]
     Pending,
     Taken,
+    Sent {
+        turn_id: u64,
+        step: u32,
+    },
     Read,
     Closed,
+}
+
+impl DeliveryState {
+    pub fn is_open(self) -> bool {
+        matches!(self, Self::Pending | Self::Taken | Self::Sent { .. })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

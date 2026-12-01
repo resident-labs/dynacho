@@ -102,7 +102,7 @@ pub(crate) async fn handle_link_call<H: Host + ?Sized>(
         Err(err) => return error_response(400, "invalid_request", &err.to_string()),
     };
     if req.service == api::HOST {
-        return match api::host_route(host, &token, &req.method, req.payload).await {
+        return match api::host_route(host, &token, &req.method, req.payload, req.applied).await {
             Ok(result) => (200, json!({ "ok": true, "result": result })),
             Err(err) => error_response(status_for_error(&err.code), &err.code, &err.message),
         };

@@ -10,11 +10,13 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+use crate::applied::{self, AppliedStep};
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{ID, PROFILES_SERVICE, SERVICE};
 
 const HOST: &str = "host";
 const SYSTEM_PROMPT_TRIES: usize = 3;
+const PRE_MODEL_TRIES: usize = 2;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ClientConfig {
@@ -174,19 +176,47 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     let body = json!({
         "service": HOST,
         "method": "pre_model",
-        "payload": value
+        "payload": value,
+        "applied": applied::load(host).await
     });
-    match post_link(host, cfg, &body)
-        .await
-        .and_then(decode_answer::<PreModelPayload>)
-    {
-        Ok(host_payload) => payload.messages.extend(host_payload.messages),
+    match fetch_pre_model(host, cfg, &body).await {
+        Ok(host_payload) => {
+            payload.messages.extend(host_payload.messages);
+            let step = AppliedStep {
+                turn_id: payload.turn_id,
+                step: payload.step,
+            };
+            if let Err(err) = applied::save(host, step).await {
+                eprintln!(
+                    "[{ID}][warn] the applied step was not stored: {}: {}",
+                    err.code, err.message
+                );
+            }
+        }
         Err(err) => eprintln!(
             "[{ID}][warn] the host's pre-model appends did not arrive: {}: {}",
             err.code, err.message
         ),
     }
     payload
+}
+
+async fn fetch_pre_model<H: Host + ?Sized>(
+    host: &H,
+    cfg: &ClientConfig,
+    body: &Value,
+) -> Result<PreModelPayload, HostError> {
+    let mut last = HostError::new("link_unreachable", "the host did not answer");
+    for _ in 0..PRE_MODEL_TRIES {
+        match post_link(host, cfg, body)
+            .await
+            .and_then(decode_answer::<PreModelPayload>)
+        {
+            Ok(answer) => return Ok(answer),
+            Err(err) => last = err,
+        }
+    }
+    Err(last)
 }
 
 pub(crate) async fn on_system_prompt<H: Host + ?Sized>(

@@ -20,6 +20,8 @@ use crate::models::{
 };
 use crate::store;
 
+mod pre_model_applied;
+
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
@@ -449,7 +451,7 @@ async fn host_tools_skips_a_service_whose_defs_fail_and_keeps_the_rest() {
     .await;
     let token = mint_as_rooms(&state, &host, "s1").await;
     let listed: Vec<api::LinkToolDefs> = decode(
-        api::host_route(&host, &token, "tools", Value::Null)
+        api::host_route(&host, &token, "tools", Value::Null, None)
             .await
             .unwrap(),
     )
@@ -488,7 +490,7 @@ async fn host_tools_collects_the_defs_of_every_allowlisted_service_sorted_by_nam
     .await;
     let token = mint_as_rooms(&state, &host, "s1").await;
     let listed: Vec<api::LinkToolDefs> = decode(
-        api::host_route(&host, &token, "tools", Value::Null)
+        api::host_route(&host, &token, "tools", Value::Null, None)
             .await
             .unwrap(),
     )
@@ -525,6 +527,7 @@ async fn host_system_prompt_emits_for_the_token_session_with_the_box_base_and_no
             "base": "You are Nacho.",
             "sections": [{"id": "nacho.projects", "priority": 10, "content": "Active project: box"}]
         }),
+        None,
     )
     .await
     .unwrap();
@@ -549,7 +552,7 @@ async fn host_route_rejects_unknown_methods() {
     let state = LinkState::new("http://127.0.0.1:9999".to_owned());
     let host = FakeHost::default();
     let token = mint_as_rooms(&state, &host, "s1").await;
-    let err = api::host_route(&host, &token, "steer", Value::Null)
+    let err = api::host_route(&host, &token, "steer", Value::Null, None)
         .await
         .unwrap_err();
     assert_eq!(err.code, "unknown_method");

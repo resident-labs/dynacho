@@ -41,18 +41,27 @@ pub(crate) struct SettleRequest {
     pub error: String,
 }
 
+pub(crate) struct Claim<'a> {
+    pub turn_id: &'a str,
+    pub steered: bool,
+    pub sent_at: Option<(u64, u32)>,
+}
+
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     rt: &mut SessionRuntime,
-    turn_id: &str,
-    steered: bool,
+    claim: &Claim<'_>,
 ) -> Result<Vec<SteerItem>, HostError> {
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
+    let resendable = |d: &Delivery| {
+        d.state == DeliveryState::Pending
+            || (claim.sent_at.is_some() && matches!(d.state, DeliveryState::Sent { .. }))
+    };
     let min_seq = rt
         .open_deliveries
         .iter()
-        .filter(|d| d.state == DeliveryState::Pending)
+        .filter(|d| resendable(d))
         .map(|d| d.seq)
         .min();
     let Some(min_seq) = min_seq else {
@@ -61,13 +70,18 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     let feed = store::read_feed(host, room_id, min_seq.saturating_sub(1), None).await?;
     let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
     for delivery in &mut rt.open_deliveries {
-        if delivery.state != DeliveryState::Pending {
+        if !resendable(delivery) {
             continue;
         }
-        delivery.state = DeliveryState::Taken;
-        delivery.turn = Some(turn_id.to_owned());
+        delivery.state = claim
+            .sent_at
+            .map_or(DeliveryState::Taken, |(turn_id, step)| DeliveryState::Sent {
+                turn_id,
+                step,
+            });
+        delivery.turn = Some(claim.turn_id.to_owned());
         delivery.queue = None;
-        delivery.steered = steered;
+        delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
             items.push(SteerItem {
                 prompt: render_post(&entry.post),
@@ -344,7 +358,12 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     rt: &mut Session,
 ) -> Result<Option<WakeAction>, HostError> {
     let (room_id, turn_id) = ids;
-    let items = claim_pending_steers(host, room_id, &mut rt.value, turn_id, false).await?;
+    let claim = Claim {
+        turn_id,
+        steered: false,
+        sent_at: None,
+    };
+    let items = claim_pending_steers(host, room_id, &mut rt.value, &claim).await?;
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
         started_at_ms: host.now_ms(),
@@ -844,7 +863,9 @@ async fn recover_unposted_orphan<H: Host + ?Sized>(
     orphan: &Orphan<'_>,
 ) -> Result<(bool, bool), HostError> {
     for d in &mut rt.value.open_deliveries {
-        if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(orphan.active.turn_id.as_str()) {
+        if matches!(d.state, DeliveryState::Taken | DeliveryState::Sent { .. })
+            && d.turn.as_deref() == Some(orphan.active.turn_id.as_str())
+        {
             d.state = DeliveryState::Pending;
             d.turn = None;
             d.queue = None;
@@ -866,7 +887,9 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
     let (turn_posts, ended_posts) = posts;
     let mut turn_inputs = Vec::new();
     for d in &mut rt.value.open_deliveries {
-        if d.state == DeliveryState::Taken && d.turn.as_deref() == Some(orphan.active.turn_id.as_str()) {
+        if matches!(d.state, DeliveryState::Taken | DeliveryState::Sent { .. })
+            && d.turn.as_deref() == Some(orphan.active.turn_id.as_str())
+        {
             d.state = DeliveryState::Read;
             turn_inputs.push(d.clone());
         }

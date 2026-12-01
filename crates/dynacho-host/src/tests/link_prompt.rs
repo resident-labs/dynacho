@@ -42,7 +42,7 @@ pub(super) async fn post_link(url: &str, token: &str, body: &Value) -> Value {
     }
 }
 
-async fn call_json(host: &DynachoHost, service: &str, method: &str, req: Value) -> Value {
+pub(super) async fn call_json(host: &DynachoHost, service: &str, method: &str, req: Value) -> Value {
     host.kernel
         .call_service(service, method, Payload::json(&req).unwrap())
         .await
