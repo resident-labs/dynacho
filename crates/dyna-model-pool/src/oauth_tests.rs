@@ -326,7 +326,7 @@ async fn oauth_reconnect_rejects_a_wrong_identity() {
             .grant
             .access_token
             .expose(),
-        "[masked]"
+        "sk-ant-oat01-top-secret-access"
     );
 }
 
