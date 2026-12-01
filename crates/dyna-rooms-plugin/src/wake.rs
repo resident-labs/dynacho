@@ -62,11 +62,7 @@ pub(crate) async fn steer_local_session<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn deliver_local_steers<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    items: &[SteerItem],
-) {
+async fn deliver_local_steers<H: Host + ?Sized>(host: &H, session_id: &str, items: &[SteerItem]) {
     for item in items {
         let req = SteerReq {
             session_id: session_id.to_owned(),
