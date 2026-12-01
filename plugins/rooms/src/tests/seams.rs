@@ -1,0 +1,181 @@
+use dyna_session_contracts::{
+    DeliverRes, InterruptPendingRes, ListNodesRes, METHOD_DELIVER, METHOD_GET_NODE,
+    METHOD_INTERRUPT_PENDING, METHOD_LINK_DELIVER, METHOD_LINK_INTERRUPT, METHOD_LIST_NODES,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+};
+use serde_json::{Value, json};
+
+use crate::api::{self, CallMeta, RoomsState};
+use crate::host::{HostError, decode};
+use crate::models::RoomsConfig;
+use crate::store;
+use crate::tests::{FakeHost, owner_call, setup_room, start_child};
+
+async fn inbox_call(
+    state: &RoomsState,
+    host: &FakeHost,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    api::dispatch(
+        state,
+        host,
+        CallMeta {
+            service: SESSION_INBOX,
+            method,
+        },
+        input,
+    )
+    .await
+}
+
+async fn tree_call(
+    state: &RoomsState,
+    host: &FakeHost,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    api::dispatch(
+        state,
+        host,
+        CallMeta {
+            service: SESSION_TREE,
+            method,
+        },
+        input,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn rooms_session_inbox_delivers_and_dedupes() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let req = json!({
+        "session_id": lead.session.id,
+        "text": "job done",
+        "kind": "job",
+        "wake": true,
+        "dedupe_key": "j1"
+    });
+
+    let first: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req.clone()).await.unwrap()).unwrap();
+    assert_eq!(first, DeliverRes { delivered: true, woke: true });
+
+    let dup: DeliverRes =
+        decode(inbox_call(&state, &host, METHOD_DELIVER, req).await.unwrap()).unwrap();
+    assert_eq!(dup, DeliverRes { delivered: false, woke: false });
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    assert_eq!(feed.iter().filter(|e| e.post.text == "job done").count(), 1);
+}
+
+#[tokio::test]
+async fn rooms_session_inbox_link_deliver_and_interrupts() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+
+    let delivered: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_LINK_DELIVER,
+            json!({
+                "session_id": lead.session.id,
+                "room_id": room_id,
+                "payload": { "text": "from box", "kind": "job", "wake": true, "dedupe_key": "j2" }
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(delivered.delivered && delivered.woke);
+
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "stop now", "mentions": ["@lead"]}),
+    )
+    .await
+    .unwrap();
+
+    let interrupt: InterruptPendingRes = decode(
+        inbox_call(&state, &host, METHOD_INTERRUPT_PENDING, json!({ "session_id": lead.session.id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(interrupt.pending && interrupt.reason.as_deref() == Some("The owner"));
+
+    let link_interrupt: InterruptPendingRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_LINK_INTERRUPT,
+            json!({ "session_id": lead.session.id, "room_id": room_id, "payload": {} }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(link_interrupt, interrupt);
+}
+
+#[tokio::test]
+async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let worker = start_child(&state, &host, room_id, "worker", &lead.session.id).await;
+
+    let worker_node: SessionTreeNode = decode(
+        tree_call(&state, &host, METHOD_GET_NODE, json!({ "session_id": worker.session.id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(worker_node.scope_id, *room_id);
+    assert_eq!(worker_node.parent_id.as_deref(), Some(lead.session.id.as_str()));
+    assert_eq!(
+        worker_node.ancestors,
+        vec![lead.session.id.clone(), created.root_session.id.clone()]
+    );
+    assert!(worker_node.children.is_empty());
+
+    let root_node: SessionTreeNode = decode(
+        tree_call(
+            &state,
+            &host,
+            METHOD_GET_NODE,
+            json!({ "session_id": created.root_session.id }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(root_node.parent_id.is_none() && root_node.ancestors.is_empty());
+    assert_eq!(root_node.children, vec![lead.session.id.clone()]);
+
+    let listed: ListNodesRes =
+        decode(tree_call(&state, &host, METHOD_LIST_NODES, json!({})).await.unwrap()).unwrap();
+    assert_eq!(listed.nodes.len(), 3);
+
+    let scoped: ListNodesRes = decode(
+        tree_call(&state, &host, METHOD_LIST_NODES, json!({ "scope_id": room_id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scoped.nodes.len(), 3);
+}

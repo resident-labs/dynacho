@@ -4,6 +4,7 @@ members = [
     "crates/dyna-accounts-contracts",
     "crates/dyna-compute-hosts-contracts",
     "crates/dyna-room",
+    "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
     "plugins/agent-cli",
@@ -32,6 +33,8 @@ members = [
     "plugins/rooms",
     "plugins/rooms-ui",
     "plugins/runtime-podman",
+    "plugins/session-inbox",
+    "plugins/session-tree",
     "plugins/sharedfs",
     "plugins/subscriptions",
     "plugins/ui",
@@ -68,6 +71,7 @@ dyna-ci-core = { path = "plugins/ci/core" }
 dyna-github-core = { path = "plugins/github/core" }
 dyna-images-core = { path = "plugins/images/core" }
 dyna-room = { path = "crates/dyna-room" }
+dyna-session-contracts = { path = "crates/dyna-session-contracts" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
 dyna-workflows-core = { path = "plugins/workflows/core" }
 futures-util = "0.3"

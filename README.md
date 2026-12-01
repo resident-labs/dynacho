@@ -28,6 +28,8 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.compute-hosts` | `plugins/compute-hosts` | Registry of compute machines with atomic capacity reservations, TTL leases, and Home Machines card (`crates/dyna-compute-hosts-contracts`). | Implemented |
 | `dyna.compute-host-ssh` | `plugins/compute-host-ssh` | SSH and opt-in local compute-host provider (`service.compute_host.ssh`), inert until a host is added. | Implemented |
 | `dyna.runtime-podman` | `plugins/runtime-podman` | Podman container boxes per thread over `service.compute_hosts`, shipping box WASM plugins from beside `dynacho-host` at wake. | Implemented |
+| `dyna.session-inbox` | `plugins/session-inbox` | Stock-Nacho implementation of `service.session_inbox` (`deliver`, `interrupt_pending`) over `service.runtimes`, `service.providers`, and `service.session` for running Dyna primitives without rooms. | Implemented |
+| `dyna.session-tree` | `plugins/session-tree` | Stock-Nacho implementation of `service.session_tree` (`get_node`, `list_nodes`) over `service.session` for running tree-aware primitives without rooms. | Implemented |
 | `dyna.images` | `plugins/images` | Shared per-host container image definitions, content-addressed tagging, and leased Podman builds (`plugins/images/core`). | Implemented |
 | `dyna.ci` | `plugins/ci` | Ephemeral rootless Podman GitHub Actions runners (`dyna-small`..`dyna-xlarge`) with `plugins/ci/core`, `plugins/ci/egress`, and Go helper `plugins/ci/scaleset`. | Implemented |
 | `dyna.github` | `plugins/github` | GitHub PR/issue tracking, ETag/GraphQL polling, `pr`/`issue`/`github` tools gated through `dyna.ops`, and pure `plugins/github/core`. | Implemented |

@@ -1,0 +1,12 @@
+[package]
+name = "dyna-session-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared zero-logic JSON contracts for service.session_inbox and service.session_tree."
+
+[dependencies]
+serde = { workspace = true }
+
+[lints]
+workspace = true
