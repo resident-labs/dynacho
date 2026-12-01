@@ -23,6 +23,7 @@ mod resp;
 mod room_settings;
 mod runtime_route;
 mod seams;
+mod session_meta;
 mod stopped;
 mod store;
 mod tools;

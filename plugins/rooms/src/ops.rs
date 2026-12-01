@@ -27,9 +27,11 @@ use crate::models::{
 use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
+use crate::session_meta;
 use crate::store::{
-    self, NS_CLIENT_POST, NS_INDEX, NS_META, NS_SESS, NS_TREE, client_post_key, generate_id,
-    get_kv, get_meta, get_room_ids, get_tree, put_kv, room_key, sess_key, sess_room_key,
+    self, NS_CLIENT_POST, NS_INDEX, NS_META, NS_SESS, client_post_key, generate_id, get_kv,
+    get_meta, get_room_ids, get_stored_tree, get_tree, put_kv, put_tree, room_key, sess_key,
+    sess_room_key,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -104,11 +106,8 @@ async fn write_room<H: Host + ?Sized>(
     req: &CreateRoomReq,
 ) -> Result<CreateRoomRes, HostError> {
     let _room = state.gate(&room_key(room_id)).hold_owned().await;
-    if get_tree(host, room_id).await?.is_some() {
-        return Err(HostError::new(
-            "room_exists",
-            format!("room {room_id} already exists"),
-        ));
+    if get_stored_tree(host, room_id).await?.is_some() {
+        return Err(HostError::new("room_exists", format!("room {room_id} already exists")));
     }
     let now = host.now_ms();
     let meta = RoomMeta {
@@ -139,15 +138,14 @@ async fn write_room<H: Host + ?Sized>(
     };
     let mut tree = RoomTree::default();
     tree.sessions.insert(root_id.to_owned(), root.clone());
+    let title = session_meta::root_title(&req.name, &root.name);
+    session_meta::create_root(host, root_id, &title).await?;
     put_kv(host, NS_SESS, &sess_key(root_id), &SessionRuntime::default()).await?;
     put_kv(host, NS_INDEX, &sess_room_key(root_id), &room_id).await?;
     put_kv(host, NS_META, &room_key(room_id), &meta).await?;
     put_kv(host, NS_INDEX, &room_key(room_id), &room_id).await?;
-    put_kv(host, NS_TREE, &room_key(room_id), &tree).await?;
-    Ok(CreateRoomRes {
-        room: meta,
-        root_session: root,
-    })
+    put_tree(host, room_id, &tree).await?;
+    Ok(CreateRoomRes { room: meta, root_session: root })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -291,7 +289,7 @@ async fn commit_start<H: Host + ?Sized>(
     let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
     ensure_unique_name(&tree, &req.name)?;
     let now = host.now_ms();
-    let record = build_session_record(session_id, parent_id, req, handler, now);
+    let record = build_session_record(session_id, parent_id.clone(), req, handler, now);
     tree.sessions.insert(session_id.to_owned(), record.clone());
     let depth = tree.tree().depth(session_id);
     let mut runtime = SessionRuntime {
@@ -313,17 +311,11 @@ async fn commit_start<H: Host + ?Sized>(
     } else {
         false
     };
+    session_meta::create_child(host, session_id, &req.name, &parent_id).await?;
     put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
-    put_kv(host, NS_TREE, &room_key(&req.room_id), &tree).await?;
-    Ok((
-        StartSessionRes {
-            session: record,
-            depth,
-        },
-        meta.folder_id,
-        should_wake,
-    ))
+    put_tree(host, &req.room_id, &tree).await?;
+    Ok((StartSessionRes { session: record, depth }, meta.folder_id, should_wake))
 }
 
 async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id: Option<&str>) {
@@ -561,7 +553,7 @@ async fn commit_close<H: Host + ?Sized>(
         let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
         store::append_post(host, &req.room_id, &entry).await?;
     }
-    put_kv(host, NS_TREE, &room_key(&req.room_id), &tree).await?;
+    put_tree(host, &req.room_id, &tree).await?;
     for (_, rt) in &runtimes {
         rt.save(host).await?;
     }
@@ -703,7 +695,7 @@ async fn commit_move<H: Host + ?Sized>(
         rec.parent = Some(parent_id.clone());
     }
     let depth = room_tree.tree().depth(&session_id);
-    put_kv(host, NS_TREE, &room_key(&req.room_id), &room_tree).await?;
+    session_meta::create_child(host, &session_id, &name, &parent_id).await?;
     Ok((
         MoveSessionRes {
             session_id,
@@ -1031,7 +1023,7 @@ pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRe
     let ids = get_room_ids(host).await?;
     let mut rooms = Vec::with_capacity(ids.len());
     for id in ids {
-        if get_tree(host, &id).await?.is_none() {
+        if get_stored_tree(host, &id).await?.is_none() {
             continue;
         }
         if let Some(meta) = get_meta(host, &id).await? {

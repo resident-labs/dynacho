@@ -70,8 +70,9 @@ fn action(service: &str, action_id: &str, payload: Value) -> Value {
 async fn mounted() -> (Kernel, Arc<ShellStub>) {
     let kernel = Kernel::new();
     let shell = Arc::new(ShellStub::default());
-    let plugins: [Arc<dyn PluginInstance>; 6] = [
+    let plugins: [Arc<dyn PluginInstance>; 7] = [
         Arc::new(SqliteStoragePlugin::in_memory().unwrap()),
+        Arc::new(session_log::SessionLogNativePlugin::new()),
         shell.clone(),
         Arc::new(ProfilesStub),
         Arc::new(DynaUiNativePlugin::new()),

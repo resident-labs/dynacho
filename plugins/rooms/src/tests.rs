@@ -69,6 +69,7 @@ struct FakeHost {
     clears: Mutex<Vec<(String, Value)>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
+    sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
 }
 
 impl FakeHost {
@@ -112,6 +113,10 @@ impl FakeHost {
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::SESSION, "get_events") => self.get_events(&input),
+            (services::SESSION, "create_session") => self.create_session(input),
+            (services::SESSION, "create_child_session") => self.create_child_session(input),
+            (services::SESSION, "get_session") => self.get_session_meta(input),
+            (services::SESSION, "list_sessions") => self.list_session_metas(),
             (services::LOOP, "turn_status") => Ok(self.loop_turn_status(&input)),
             (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
                 if svc == services::LOOP
@@ -150,6 +155,61 @@ impl FakeHost {
             },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
+    }
+
+    fn create_session(&self, input: Value) -> Result<Value, HostError> {
+        let req: nacho_contracts::session::CreateSessionReq = decode(input)?;
+        let meta = nacho_contracts::session::SessionMeta {
+            id: req.id.clone(),
+            title: req.title,
+            parent_session_id: None,
+            forked_from_seq: None,
+            kind: nacho_contracts::session::SessionKind::Thread,
+        };
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req.id, meta.clone());
+        encode(&meta)
+    }
+
+    fn create_child_session(&self, input: Value) -> Result<Value, HostError> {
+        let req: nacho_contracts::session::CreateChildSessionReq = decode(input)?;
+        let meta = nacho_contracts::session::SessionMeta {
+            id: req.id.clone(),
+            title: req.title,
+            parent_session_id: Some(req.parent_session_id),
+            forked_from_seq: None,
+            kind: nacho_contracts::session::SessionKind::Subagent,
+        };
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req.id, meta.clone());
+        encode(&meta)
+    }
+
+    fn get_session_meta(&self, input: Value) -> Result<Value, HostError> {
+        let req: nacho_contracts::session::GetSessionReq = decode(input)?;
+        let meta = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&req.id)
+            .cloned()
+            .ok_or_else(|| HostError::new("not_found", format!("session '{}' not found", req.id)))?;
+        encode(&meta)
+    }
+
+    fn list_session_metas(&self) -> Result<Value, HostError> {
+        let sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .values()
+            .cloned()
+            .collect();
+        encode(&nacho_contracts::session::ListSessionsRes { sessions })
     }
 
     fn profiles_call(&self, method: &str, input: Value) -> Result<Value, HostError> {

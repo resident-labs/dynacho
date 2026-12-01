@@ -83,16 +83,18 @@ async fn list_nodes<H: Host + ?Sized>(
     Ok(ListNodesRes { nodes })
 }
 
+fn subagent_parent(meta: &SessionMeta) -> Option<&str> {
+    meta.parent_session_id
+        .as_deref()
+        .filter(|p| !p.is_empty() && meta.is_subagent())
+}
+
 fn build_node(
     sessions: &BTreeMap<String, SessionMeta>,
     session_id: &str,
 ) -> Option<SessionTreeNode> {
     let meta = sessions.get(session_id)?;
-    let parent_id = meta
-        .parent_session_id
-        .as_deref()
-        .filter(|p| !p.is_empty())
-        .map(str::to_owned);
+    let parent_id = subagent_parent(meta).map(str::to_owned);
     let mut ancestors = Vec::new();
     let mut cur = parent_id.as_deref();
     while let Some(parent) = cur {
@@ -100,14 +102,11 @@ fn build_node(
             break;
         }
         ancestors.push(parent.to_owned());
-        cur = sessions
-            .get(parent)
-            .and_then(|m| m.parent_session_id.as_deref())
-            .filter(|p| !p.is_empty());
+        cur = sessions.get(parent).and_then(subagent_parent);
     }
     let children: Vec<String> = sessions
         .values()
-        .filter(|m| m.parent_session_id.as_deref() == Some(session_id))
+        .filter(|m| subagent_parent(m) == Some(session_id))
         .map(|m| m.id.clone())
         .collect();
     Some(SessionTreeNode {

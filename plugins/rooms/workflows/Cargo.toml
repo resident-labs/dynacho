@@ -24,7 +24,7 @@ tokio = { workspace = true }
 dyna-responsibilities-plugin = { path = "../../responsibilities", features = ["native"] }
 dyna-rooms-plugin = { path = ".." }
 dyna-subscriptions-plugin = { path = "../../subscriptions", features = ["native"] }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "bf0d853" }
 
 [lints]
 workspace = true

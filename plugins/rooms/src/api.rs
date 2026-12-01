@@ -312,7 +312,7 @@ async fn verify_open_session<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
-    let Some(room_tree) = store::get_tree(host, room_id).await? else {
+    let Some(room_tree) = store::get_stored_tree(host, room_id).await? else {
         return Err(HostError::new("unauthorized", "room not found"));
     };
     let Some(sess) = room_tree.sessions.get(session_id) else {
