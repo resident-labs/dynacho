@@ -1290,6 +1290,7 @@ mod room_settings;
 mod sessions_sidebar;
 mod session_chat;
 mod session_post;
+mod screens_api;
 mod session_page;
 mod session_panel;
 mod panel_holds;
