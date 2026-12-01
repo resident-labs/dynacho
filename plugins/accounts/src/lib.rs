@@ -429,7 +429,7 @@ impl PluginInstance for DynaAccountsPlugin {
             id: PLUGIN_ID.to_owned(),
             version: PLUGIN_VERSION.to_owned(),
             provides: vec![SERVICE_NAME.to_owned()],
-            requires: vec![services::STORAGE.to_owned()],
+            requires: vec![services::STORAGE.to_owned(), "service.ui.shell".to_owned()],
         }
     }
 

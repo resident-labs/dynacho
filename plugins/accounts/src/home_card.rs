@@ -17,8 +17,8 @@ use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
 const SHELL_PLUGIN_ID: &str = "nacho.ui.shell";
-const DYNA_UI_SERVICE: &str = "service.dyna_ui";
-const DYNA_UI_PLUGIN_ID: &str = "dyna.ui";
+const SETTINGS_VIEW_TITLE: &str = "Settings";
+const FALLBACK_SETTINGS_VIEW: &str = "settings";
 
 pub(crate) const SLOT_HOME: &str = "dyna.home";
 const PROVIDER_ID: &str = "dyna.accounts.home-card";
@@ -29,6 +29,19 @@ const PRIORITY: i32 = 20;
 #[derive(Debug, Deserialize)]
 struct RenderSlotReq {
     slot: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct ShellView {
+    id: String,
+    #[serde(default)]
+    title: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ShellExtensionsRes {
+    #[serde(default)]
+    views: Vec<ShellView>,
 }
 
 pub(crate) struct CardAccount {
@@ -484,24 +497,13 @@ impl DynaAccountsPlugin {
                 Some("Accounts service isn't running.".to_owned()),
             ));
         };
-        let dyna_ui_req = UiActionReq {
-            surface_id: PROVIDER_ID.to_owned(),
-            plugin_id: DYNA_UI_PLUGIN_ID.to_owned(),
-            service: DYNA_UI_SERVICE.to_owned(),
-            action_id: "ui.set_settings_tab".to_owned(),
-            payload: json!({ "tab": "accounts" }),
-        };
-        if let Ok(payload) = Payload::json(&dyna_ui_req)
-            && ctx.call_service(DYNA_UI_SERVICE, "ui_action", payload).await.is_ok()
-        {
-            return Ok(ui::actions::outcome(true, None));
-        }
+        let view_id = resolve_settings_view(&ctx).await;
         let shell_req = UiActionReq {
             surface_id: PROVIDER_ID.to_owned(),
             plugin_id: SHELL_PLUGIN_ID.to_owned(),
             service: SHELL.to_owned(),
             action_id: "set_view".to_owned(),
-            payload: json!({ "view": "settings" }),
+            payload: json!({ "view": view_id }),
         };
         let ok = if let Ok(payload) = Payload::json(&shell_req) {
             ctx.call_service(SHELL, "ui_action", payload).await.is_ok()
@@ -510,4 +512,20 @@ impl DynaAccountsPlugin {
         };
         Ok(ui::actions::outcome(ok, None))
     }
+}
+
+async fn resolve_settings_view(ctx: &Context) -> String {
+    let Ok(out) = ctx
+        .call_service(SHELL, "list_extensions", Payload::empty())
+        .await
+    else {
+        return FALLBACK_SETTINGS_VIEW.to_owned();
+    };
+    let Ok(ext) = out.parse_json::<ShellExtensionsRes>() else {
+        return FALLBACK_SETTINGS_VIEW.to_owned();
+    };
+    ext.views
+        .into_iter()
+        .find(|view| view.title == SETTINGS_VIEW_TITLE)
+        .map_or_else(|| FALLBACK_SETTINGS_VIEW.to_owned(), |view| view.id)
 }

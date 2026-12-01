@@ -176,6 +176,7 @@ pub(crate) struct FakeService {
     pub(crate) calls: Mutex<Vec<(String, Value)>>,
     pub(crate) pending: Mutex<Option<PendingSignIn>>,
     pub(crate) refresh_res: Mutex<RefreshUsageRes>,
+    pub(crate) views: Mutex<Vec<Value>>,
 }
 
 impl FakeService {
@@ -186,6 +187,7 @@ impl FakeService {
             calls: Mutex::new(Vec::new()),
             pending: Mutex::new(None),
             refresh_res: Mutex::new(RefreshUsageRes::default()),
+            views: Mutex::new(Vec::new()),
         }
     }
 
@@ -239,6 +241,10 @@ impl PluginInstance for FakeService {
                 }
                 contracts::SIGNIN_FINISH => {
                     Payload::json(&json!({ "account_id": "acc-new" }))
+                }
+                "list_extensions" => {
+                    let views = self.views.lock().unwrap().clone();
+                    Payload::json(&json!({ "views": views }))
                 }
                 "ui_action" => Payload::json(&json!({ "ok": true, "message": null, "data": null })),
                 _ => Ok(Payload::empty()),

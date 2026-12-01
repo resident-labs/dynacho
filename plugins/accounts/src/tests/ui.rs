@@ -161,6 +161,21 @@ async fn home_card_empty_state_and_open_settings_fallback() {
     assert!(shell_calls.iter().any(|(m, v)| {
         m == "ui_action" && v["action_id"] == "set_view" && v["payload"]["view"] == "settings"
     }));
+
+    *host.shell.views.lock().unwrap() = vec![
+        json!({ "id": "dyna.home", "title": "Home" }),
+        json!({ "id": "dyna.settings", "title": "Settings" }),
+    ];
+    let open_registered: UiActionRes = host
+        .call("ui_action", action_req(ACTION_OPEN_SETTINGS, json!({})))
+        .await
+        .parse_json()
+        .unwrap();
+    assert!(open_registered.ok);
+    let shell_calls = host.shell.calls();
+    assert!(shell_calls.iter().any(|(m, v)| {
+        m == "ui_action" && v["action_id"] == "set_view" && v["payload"]["view"] == "dyna.settings"
+    }));
 }
 
 #[tokio::test]
