@@ -1,8 +1,8 @@
 use dyna_room::types::{SessionState, Surface};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, ButtonVariant, NodeStyle, TextSize,
-    UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
+    Align, Axis, ButtonVariant, NodeStyle, TextSize, UiActionReq, UiActionRes, UiNode, UiSurface,
+    UiTone,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -268,39 +268,11 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 
 const BUSY_DOT: &str = "svg:<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\"><circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"currentColor\"/></svg>";
 
-pub(crate) fn busy_marker(label: Option<&str>) -> UiNode {
-    let mut children = vec![UiNode::Icon {
+pub(crate) fn busy_marker() -> UiNode {
+    UiNode::Icon {
         name: BUSY_DOT.to_owned(),
         size: Some(8),
         tone: UiTone::Accent,
         color: None,
-    }];
-    if let Some(text) = label {
-        children.push(UiNode::RichText {
-            value: text.to_owned(),
-            size: TextSize::Xs,
-            tone: UiTone::Muted,
-            bold: false,
-            mono: false,
-            color: None,
-            size_px: None,
-            weight: None,
-        });
-    }
-    UiNode::Box {
-        style: NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            gap: Some(8),
-            animation: Some(AnimationSpec {
-                kind: AnimationKind::Pulse,
-                duration_ms: 1400,
-                easing: AnimationEasing::EaseInOut,
-                repeat: true,
-                live: true,
-            }),
-            ..NodeStyle::default()
-        },
-        children,
     }
 }
