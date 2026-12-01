@@ -10,4 +10,5 @@ mod plugin;
 mod rest;
 mod tools;
 mod track;
+mod typed;
 mod user_agent;
