@@ -106,16 +106,19 @@ pub(crate) async fn with_start_profile<H: Host + ?Sized>(
         };
         req.profile = inherited.unwrap_or_default();
     }
-    if !req.profile.trim().is_empty() {
-        call_json::<_, _, Value>(
-            host,
-            PROFILES_SERVICE,
-            "get",
-            &json!({ "name": req.profile }),
-        )
-        .await?;
-    }
+    require_known(host, &req.profile).await?;
     Ok(req)
+}
+
+pub(crate) async fn require_known<H: Host + ?Sized>(
+    host: &H,
+    profile: &str,
+) -> Result<(), HostError> {
+    if !profile.trim().is_empty() {
+        call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile }))
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn set_profile<H: Host + ?Sized>(

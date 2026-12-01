@@ -145,7 +145,11 @@ async fn dispatch_owner<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "create_room" => encode(&ops::create_room(state, host, decode(input)?).await?),
+        "create_room" => {
+            let req: ops::CreateRoomReq = decode(input)?;
+            profile::require_known(host, &req.root_profile).await?;
+            encode(&ops::create_room(state, host, req).await?)
+        }
         "owner_post" => encode(&owner_post(state, host, Surface::Feed, decode(input)?).await?),
         "owner_start_session" => {
             let req: StartSessionReq = decode(input)?;
