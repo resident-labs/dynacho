@@ -374,26 +374,35 @@ fn provider_row_header(mut row: Row) -> UiNode {
         std::mem::take(&mut row.tags),
         &row.subtitle,
     );
-    let style = NodeStyle {
-        axis: Axis::Horizontal,
-        align: Some(Align::Center),
-        justify: Some(Justify::Between),
-        gap: Some(12),
-        padding_x: Some(16),
-        padding_y: Some(13),
-        ..NodeStyle::default()
-    };
-    let left = nodes::boxed(
-        NodeStyle {
+    let (style, children) = if row.connected {
+        let left = nodes::boxed(
+            NodeStyle {
+                axis: Axis::Horizontal,
+                align: Some(Align::Center),
+                gap: Some(12),
+                ..NodeStyle::default()
+            },
+            vec![tile, info],
+        );
+        let style = NodeStyle {
+            axis: Axis::Vertical,
+            padding_x: Some(16),
+            padding_y: Some(13),
+            ..NodeStyle::default()
+        };
+        (style, vec![nodes::row(12, vec![left, UiNode::Spacer, right])])
+    } else {
+        let style = NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
+            justify: Some(Justify::Between),
             gap: Some(12),
-            flex_grow: Some(1),
+            padding_x: Some(16),
+            padding_y: Some(13),
             ..NodeStyle::default()
-        },
-        vec![tile, info],
-    );
-    let children = vec![left, right];
+        };
+        (style, vec![nodes::row(12, vec![tile, info]), right])
+    };
     let Some((action_id, payload)) = row.action else {
         return nodes::boxed(style, children);
     };
