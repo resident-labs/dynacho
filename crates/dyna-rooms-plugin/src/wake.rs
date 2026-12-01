@@ -14,23 +14,23 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
 
 use crate::api::RoomsState;
+use crate::claim::{Claim, claim_pending_steers};
+use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::manifest::{
     ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
     TOPIC_SESSION_TURN_SETTLED,
 };
-use crate::claim::{Claim, claim_pending_steers};
-use crate::fold::{Session, load_session, standing};
-use crate::profile;
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
 };
+use crate::profile;
 use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp::{self, RespHold};
 use crate::stopped;
 use crate::store::{
-    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree,
-    put_kv, room_key, sess_key,
+    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree, put_kv,
+    room_key, sess_key,
 };
 
 pub(crate) struct SettleRequest {
@@ -279,7 +279,14 @@ async fn claim_turn<H: Host + ?Sized>(
     if !has_pending_wake(&rt.value) {
         return Ok(None);
     }
-    claim_fresh_turn(host, &tree, (room_id, session_id, &turn_id), step_budget, &mut rt).await
+    claim_fresh_turn(
+        host,
+        &tree,
+        (room_id, session_id, &turn_id),
+        step_budget,
+        &mut rt,
+    )
+    .await
 }
 
 async fn try_unpark_turn<H: Host + ?Sized>(
@@ -370,7 +377,13 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     host: &H,
     req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
-    let outcome = commit_settle(state, host, &req).await?;
+    let outcome = if req.outcome == TurnOutcome::Failed
+        && crate::account_switch::has_fresh(host, &req.session_id).await?
+    {
+        crate::account_switch::commit_switch(state, host, &req).await?
+    } else {
+        commit_settle(state, host, &req).await?
+    };
     if !outcome.paused {
         for target in outcome.targets {
             host.spawn_wake(req.room_id.clone(), target);
@@ -383,11 +396,11 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     Ok(outcome.out)
 }
 
-struct SettleCommit {
-    out: SettleOutput,
-    paused: bool,
-    targets: Vec<SessionId>,
-    parent: Option<SessionId>,
+pub(crate) struct SettleCommit {
+    pub out: SettleOutput,
+    pub paused: bool,
+    pub targets: Vec<SessionId>,
+    pub parent: Option<SessionId>,
 }
 
 async fn commit_settle<H: Host + ?Sized>(
@@ -482,9 +495,24 @@ fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'
 }
 
 fn has_pending_wake(rt: &SessionRuntime) -> bool {
-    rt.open_deliveries
-        .iter()
-        .any(|d| d.state == DeliveryState::Pending && d.wake)
+    !rt.queued_steers.is_empty()
+        || rt
+            .open_deliveries
+            .iter()
+            .any(|d| d.state == DeliveryState::Pending && d.wake)
+}
+
+pub(crate) async fn build_switch_settle_input<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    rt: &SessionRuntime,
+    active: Option<&ActiveTurn>,
+    req: &SettleRequest,
+) -> Result<SettleInput, HostError> {
+    let meta = settle_meta(room_tree, req);
+    let mut input = build_settle_input(host, room_tree, rt, active, &meta).await?;
+    input.deferred_retry = true;
+    Ok(input)
 }
 
 struct SettleMeta<'a> {
@@ -572,7 +600,10 @@ pub(crate) async fn compute_waits<H: Host + ?Sized>(
 
 fn wait_fact(sess: &SessionRecord, busy: bool, holds: &[RespHold]) -> WaitFact {
     let jobs = holds.iter().filter(|h| resp::is_job_kind(&h.kind)).count();
-    let owner_pending = holds.iter().filter(|h| resp::is_owner_kind(&h.kind)).count();
+    let owner_pending = holds
+        .iter()
+        .filter(|h| resp::is_owner_kind(&h.kind))
+        .count();
     let handler = if sess.is_handler_managed() {
         if busy {
             HandlerRunState::Running {
@@ -621,8 +652,7 @@ async fn find_child_at_work<H: Host + ?Sized>(
     }))
 }
 
-const RESTART_NOTICE_TEXT: &str =
-    "The host restarted and interrupted your previous turn. Continue your open work until done or blocked.";
+const RESTART_NOTICE_TEXT: &str = "The host restarted and interrupted your previous turn. Continue your open work until done or blocked.";
 
 pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
     state: &RoomsState,
@@ -702,6 +732,7 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     }
     drop(held);
     state.drop_gate(&sess_key(session_id));
+    let _ = crate::account_switch::clear_fresh(host, session_id).await;
     Ok(())
 }
 
@@ -747,7 +778,8 @@ async fn commit_recovery<H: Host + ?Sized>(
         room_paused: meta.paused,
         active: &active,
     };
-    let (turn_posts, ended_posts) = load_turn_posts(host, room_id, session_id, Some(&active)).await?;
+    let (turn_posts, ended_posts) =
+        load_turn_posts(host, room_id, session_id, Some(&active)).await?;
     if turn_posts.is_empty() {
         recover_unposted_orphan(host, &mut rt, &orphan).await
     } else {

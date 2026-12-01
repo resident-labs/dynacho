@@ -180,6 +180,8 @@ async fn dispatch_box<H: Host>(
         "box_stats" => crate::stats::box_stats(host, decode(input)?).await,
         "box_ensure" => crate::box_bridge::box_ensure(host, gate, decode(input)?).await,
         "box_call_service" => crate::box_bridge::box_call_service(host, gate, decode(input)?).await,
+        "clear" => crate::session_ops::clear(host, decode(input)?).await,
+        "write_file" => crate::session_ops::write_file(host, decode(input)?).await,
         _ => Err(unknown(SERVICE, method)),
     }
 }

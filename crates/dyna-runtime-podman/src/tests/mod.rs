@@ -26,6 +26,7 @@ mod cancel;
 mod image_drift;
 mod launch;
 mod replaced;
+mod session_ops;
 mod stats;
 mod sync_logs;
 

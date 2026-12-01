@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod account_switch;
 mod api;
 mod claim;
 mod commands;
