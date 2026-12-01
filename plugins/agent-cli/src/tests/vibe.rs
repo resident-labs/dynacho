@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNTS_SNAPSHOT, AccountState, AccountsSnapshot, PendingSignIn, SIGNIN_FINISH, SIGNIN_START,
-    SignInFinishRes, SignInStep,
+    ACCOUNTS_SNAPSHOT, AccountAction, AccountState, AccountsSnapshot, PendingSignIn, SIGNIN_FINISH,
+    SIGNIN_START, SignInFinishRes, SignInStep,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -20,7 +20,7 @@ use crate::vibe::config::{
     DISABLED_TOOLS, DYNA_AGENT_INSTRUCTIONS, build_clean_env, write_account_config,
 };
 use crate::vibe::errors::{classify_error, parse_account_budget};
-use crate::vibe::login::{validate_reconnect_id, validate_signin_url};
+use crate::vibe::login::{read_whoami_email, validate_reconnect_id, validate_signin_url};
 
 #[test]
 fn vibe_config_writes_explicit_disabled_tools_agent_toml_and_isolated_env() {
@@ -115,6 +115,7 @@ fn write_fake_vibe_login_script(dir: &Path) -> PathBuf {
          read line2\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v1\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=1\"}}}}'\n\
          read line3\n\
+         printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"status\":\"completed\"}}'\n",
     )
     .unwrap();
@@ -168,6 +169,77 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     assert!(after.pending_signin.is_none());
     assert_eq!(after.accounts[0].state, AccountState::Active);
     assert_eq!(after.accounts[0].label, "Pro");
+    assert_eq!(after.accounts[0].identity, "");
+    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+}
+
+#[test]
+fn read_whoami_email_reads_top_level_and_nested_account_email() {
+    let dir = temp_data_dir("vibe-whoami");
+    assert_eq!(read_whoami_email(&dir), "");
+
+    let cache = dir.join("whoami_cache.json");
+    fs::write(&cache, b"not json").unwrap();
+    assert_eq!(read_whoami_email(&dir), "");
+
+    fs::write(&cache, r#"{"email":"aria@mistral.example"}"#).unwrap();
+    assert_eq!(read_whoami_email(&dir), "aria@mistral.example");
+
+    fs::write(&cache, r#"{"account":{"email":"nested@mistral.example"}}"#).unwrap();
+    assert_eq!(read_whoami_email(&dir), "nested@mistral.example");
+
+    fs::write(&cache, r#"{"email":"  ","account":{"email":"nested@mistral.example"}}"#).unwrap();
+    assert_eq!(read_whoami_email(&dir), "nested@mistral.example");
+
+    fs::write(&cache, r#"{"account":{"email":""}}"#).unwrap();
+    assert_eq!(read_whoami_email(&dir), "");
+}
+
+#[tokio::test]
+async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hides_reconnect() {
+    let dir = temp_data_dir("vibe-login-default");
+    let script = dir.join("fake-vibe-creds.sh");
+    fs::write(
+        &script,
+        "#!/bin/sh\n\
+         read line1\n\
+         echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n\
+         read line2\n\
+         echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v2\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=2\"}}}}'\n\
+         read line3\n\
+         printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
+         printf '{\"account\":{\"email\":\"aria@mistral.example\"}}' > \"$VIBE_HOME/whoami_cache.json\"\n\
+         echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"status\":\"completed\"}}'\n",
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(script));
+    let state = AgentCliState::new(dir, vec![vendor]);
+    let host = FakeHost::new();
+
+    let _: PendingSignIn = decode(
+        api::dispatch(&state, &host, SIGNIN_START, json!({ "provider_id": "mistral-vibe" }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let _: SignInFinishRes = decode(
+        api::dispatch(&state, &host, SIGNIN_FINISH, json!({ "attempt_id": "att_v2", "input": "" }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let after: AccountsSnapshot = decode(
+        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after.accounts[0].label, "Mistral Vibe 1");
+    assert_eq!(after.accounts[0].identity, "aria@mistral.example");
+    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
 }
 
 #[test]

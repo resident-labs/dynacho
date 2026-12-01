@@ -4,7 +4,10 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dyna_accounts_contracts::{PendingSignIn, SignInFinishReq, SignInStep};
+use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::Mutex as AsyncMutex;
@@ -106,7 +109,7 @@ impl LoginManager {
         &self,
         req: &SignInFinishReq,
         data_dir: &Path,
-    ) -> Result<(String, Option<String>), HostError> {
+    ) -> Result<(String, Option<String>, String), HostError> {
         let mut guard = self.active.lock().await;
         let Some(active) = guard.as_mut() else {
             return Err(HostError::new("no_attempt", "no Antigravity sign-in is waiting"));
@@ -145,7 +148,7 @@ async fn complete_login(
     line: &str,
     data_dir: &Path,
     label: Option<String>,
-) -> Result<(String, Option<String>), HostError> {
+) -> Result<(String, Option<String>, String), HostError> {
     if let Some(mut stdin) = active.stdin.take() {
         let _ = stdin.write_all(format!("{line}\n").as_bytes()).await;
         let _ = stdin.flush().await;
@@ -172,8 +175,42 @@ async fn complete_login(
         .join(APP_DATA_DIR);
     let copied = copy_opaque_token(&src, &dst_dir);
     let _ = fs::remove_dir_all(&active.scratch_dir);
-    copied?;
-    Ok((account_id, label))
+    let token_path = copied?;
+    let identity = read_token_email(&token_path);
+    Ok((account_id, label, identity))
+}
+
+pub fn read_token_email(path: &Path) -> String {
+    let Ok(bytes) = fs::read(path) else {
+        return String::new();
+    };
+    extract_token_email(&bytes).unwrap_or_default()
+}
+
+fn extract_token_email(bytes: &[u8]) -> Option<String> {
+    let parsed: Value = serde_json::from_slice(bytes).ok()?;
+    if let Some(email) = non_empty_str(parsed.get("email")) {
+        return Some(email);
+    }
+    let id_token = parsed.get("id_token")?.as_str()?;
+    jwt_payload_email(id_token)
+}
+
+fn jwt_payload_email(token: &str) -> Option<String> {
+    let payload_b64 = token.split('.').nth(1)?;
+    let decoded = URL_SAFE_NO_PAD
+        .decode(payload_b64.trim_end_matches('='))
+        .ok()?;
+    let payload: Value = serde_json::from_slice(&decoded).ok()?;
+    non_empty_str(payload.get("email"))
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn spawn_login(

@@ -71,6 +71,7 @@ pub(crate) async fn list_stored_accounts<H: Host + ?Sized>(
 pub(crate) async fn accounts_snapshot<H: Host + ?Sized>(
     host: &H,
     vendors: &HashMap<String, Arc<dyn AcpVendor>>,
+    data_dir: &Path,
 ) -> Result<AccountsSnapshot, HostError> {
     let mut providers: Vec<_> = vendors.values().map(|v| v.provider()).collect();
     providers.sort_by(|a, b| a.id.cmp(&b.id));
@@ -81,7 +82,7 @@ pub(crate) async fn accounts_snapshot<H: Host + ?Sized>(
         let avoid_until = kv_get::<H, i64>(host, NS, &avoid_key(&acct.id))
             .await?
             .filter(|ts| *ts > now);
-        accounts.push(to_account_item(acct, avoid_until));
+        accounts.push(to_account_item(acct, avoid_until, data_dir));
     }
     let pending_signin = vendors.values().find_map(|v| v.pending_signin());
     Ok(AccountsSnapshot {
@@ -98,14 +99,22 @@ pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
 ) -> Result<(), HostError> {
     let existing = kv_get::<H, StoredAccount>(host, NS, &acct_key(&completed.account_id)).await?;
     let preferred = existing.as_ref().is_some_and(|a| a.preferred);
-    let label = completed
+    let label = match completed
         .label
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
-        .or_else(|| existing.as_ref().map(|a| a.label.clone()))
-        .unwrap_or_else(|| completed.account_id.clone());
+        .or_else(|| {
+            existing
+                .as_ref()
+                .map(|a| a.label.trim())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+        }) {
+        Some(label) => label,
+        None => next_default_label(host, &completed.provider_id, &completed.account_id).await?,
+    };
     let identity = if !completed.identity.is_empty() {
         completed.identity.clone()
     } else {
@@ -128,21 +137,86 @@ pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
     Ok(())
 }
 
-fn to_account_item(acct: StoredAccount, avoid_until: Option<i64>) -> AccountItem {
-    let mut actions = vec![AccountAction::Remove, AccountAction::Reconnect];
-    let state_detail = match (acct.state, avoid_until) {
+fn default_label_prefix(provider_id: &str) -> &str {
+    match provider_id {
+        crate::agy::PROVIDER_ID => "Antigravity",
+        crate::vibe::PROVIDER_ID => "Mistral Vibe",
+        other => other,
+    }
+}
+
+async fn next_default_label<H: Host + ?Sized>(
+    host: &H,
+    provider_id: &str,
+    exclude_id: &str,
+) -> Result<String, HostError> {
+    let prefix = default_label_prefix(provider_id);
+    let used: Vec<String> = list_stored_accounts(host)
+        .await?
+        .into_iter()
+        .filter(|a| a.provider_id == provider_id && a.id != exclude_id)
+        .map(|a| a.label)
+        .collect();
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix} {n}");
+        if !used.iter().any(|label| label == &candidate) {
+            return Ok(candidate);
+        }
+        n += 1;
+    }
+}
+
+fn credentials_missing(data_dir: &Path, provider_id: &str, account_id: &str) -> bool {
+    let path = match provider_id {
+        crate::agy::PROVIDER_ID => data_dir
+            .join(provider_id)
+            .join("accounts")
+            .join(account_id)
+            .join(crate::agy::config::APP_DATA_DIR)
+            .join(crate::agy::login::TOKEN_FILE),
+        crate::vibe::PROVIDER_ID => data_dir
+            .join(provider_id)
+            .join("accounts")
+            .join(account_id)
+            .join(".env"),
+        _ => return false,
+    };
+    !path.is_file()
+}
+
+fn to_account_item(acct: StoredAccount, avoid_until: Option<i64>, data_dir: &Path) -> AccountItem {
+    let missing = credentials_missing(data_dir, &acct.provider_id, &acct.id);
+    let (state, detail) = if missing && acct.state == AccountState::Active {
+        (
+            AccountState::SignInExpired,
+            acct.state_detail
+                .or_else(|| Some("Sign-in missing".to_owned())),
+        )
+    } else {
+        (acct.state, acct.state_detail)
+    };
+    let mut actions = vec![AccountAction::Remove];
+    if matches!(
+        state,
+        AccountState::SignInExpired | AccountState::Quarantined
+    ) || missing
+    {
+        actions.push(AccountAction::Reconnect);
+    }
+    let state_detail = match (state, avoid_until) {
         (AccountState::Active, Some(until)) => {
             actions.push(AccountAction::ClearLimit);
             Some(format!("limit reached, resumes {}", format_hhmm(until)))
         }
-        _ => acct.state_detail,
+        _ => detail,
     };
     AccountItem {
         id: acct.id,
         provider_id: acct.provider_id,
         label: acct.label,
         identity: acct.identity,
-        state: acct.state,
+        state,
         state_detail,
         preferred: Some(acct.preferred),
         serves: None,

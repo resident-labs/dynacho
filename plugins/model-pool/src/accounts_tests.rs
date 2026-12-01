@@ -136,6 +136,32 @@ fn a_state_detail_replaces_the_identity_and_states_read_as_words() {
 }
 
 #[test]
+fn empty_or_blank_identity_renders_only_the_provider_name() {
+    let mut agy_empty = item("a", "antigravity", AccountState::Active, &[]);
+    agy_empty.identity = String::new();
+    let mut vibe_blank = item("v", "mistral-vibe", AccountState::Active, &[]);
+    vibe_blank.identity = "   ".to_owned();
+    let page = render(
+        vec![cli(vec![agy_empty, vibe_blank])],
+        AccountsUi::default(),
+    );
+    let connected = page.split("AVAILABLE").next().unwrap();
+    assert!(connected.contains("\"value\":\"Antigravity\""));
+    assert!(connected.contains("\"value\":\"Mistral Vibe\""));
+    assert!(!connected.contains("Antigravity ·"));
+    assert!(!connected.contains("Mistral Vibe ·"));
+
+    let agy_email = item("a2", "antigravity", AccountState::Active, &[]);
+    let vibe_email = item("v2", "mistral-vibe", AccountState::Active, &[]);
+    let with_email = render(
+        vec![cli(vec![agy_email, vibe_email])],
+        AccountsUi::default(),
+    );
+    assert!(with_email.contains("Antigravity · aria@example.com"));
+    assert!(with_email.contains("Mistral Vibe · aria@example.com"));
+}
+
+#[test]
 fn only_accounts_offering_reconnect_start_a_reconnect_and_keys_say_replace_key() {
     let page = render(
         vec![pool(vec![
@@ -195,6 +221,40 @@ fn rows_offer_prefer_try_again_and_remove_where_the_account_allows_them() {
     assert!(page.contains("\"id\":\"account-p-remove-ask\""));
     assert!(!page.contains("account-l-remove-ask"));
     assert!(page.contains("\"dyna\""));
+}
+
+#[test]
+fn unhealthy_accounts_hide_prefer_unless_already_preferred() {
+    let expired = item(
+        "exp",
+        "antigravity",
+        AccountState::SignInExpired,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    let quarantined = item(
+        "quar",
+        "antigravity",
+        AccountState::Quarantined,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    let mut expired_preferred = item(
+        "expp",
+        "antigravity",
+        AccountState::SignInExpired,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    expired_preferred.preferred = Some(true);
+    let active = item("ok", "antigravity", AccountState::Active, &[]);
+    let page = render(
+        vec![cli(vec![expired, quarantined, expired_preferred, active])],
+        AccountsUi::default(),
+    );
+    assert!(!page.contains("account-exp-prefer"));
+    assert!(!page.contains("account-quar-prefer"));
+    assert!(page.contains("\"id\":\"account-expp-prefer\""));
+    assert!(page.contains("\"Preferred\""));
+    assert!(page.contains("\"id\":\"account-ok-prefer\""));
+    assert!(page.contains("\"Prefer\""));
 }
 
 #[test]
