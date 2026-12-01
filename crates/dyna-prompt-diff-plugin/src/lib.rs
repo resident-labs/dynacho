@@ -2,8 +2,6 @@
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod api;
-#[cfg(test)]
-mod box_tests;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod diff;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
@@ -12,8 +10,6 @@ mod guest;
 mod handler;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod host;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod link;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod manifest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

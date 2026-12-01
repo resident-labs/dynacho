@@ -2,7 +2,7 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
-use crate::models::{BridgePreModelRes, LinkEnvelope, StatusReq, StatusRes};
+use crate::models::{StatusReq, StatusRes};
 use crate::{handler, store};
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
@@ -25,11 +25,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
                 tracked: text.is_some(),
                 baseline_bytes: text.map_or(0, |t| t.len()),
             })
-        }
-        "link_pre_model" => {
-            let envelope: LinkEnvelope = decode(input)?;
-            let append = handler::link_pre_model(host, &envelope).await;
-            encode(&BridgePreModelRes { append })
         }
         other => Err(HostError::new(
             "unknown_method",

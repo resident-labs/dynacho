@@ -3,10 +3,10 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, HostFuture, block_on};
 use crate::manifest::{
-    ID, PRE_MODEL_PRIORITY, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY,
-    TOPIC_PRE_MODEL, TOPIC_SYSTEM_PROMPT, VERSION,
+    ID, PRE_MODEL_PRIORITY, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_PRE_MODEL,
+    TOPIC_SYSTEM_PROMPT, VERSION,
 };
-use crate::{api, handler, link};
+use crate::{api, handler};
 
 #[derive(Clone, Copy)]
 struct WasmHost {
@@ -60,16 +60,6 @@ impl NachoPlugin for DynaPromptDiffGuestPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(TOPIC_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
         let _ = ctx.intercept(TOPIC_PRE_MODEL, PRE_MODEL_PRIORITY)?;
-        let _ = ctx.subscribe(TOPIC_LINK_READY)?;
-        let _ = block_on(link::register_allowlist(&WasmHost { ctx }));
-        Ok(())
-    }
-
-    fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
-        if topic != TOPIC_LINK_READY {
-            return Ok(());
-        }
-        let _ = block_on(link::register_allowlist(&WasmHost { ctx }));
         Ok(())
     }
 

@@ -6,7 +6,7 @@ use serde_json::Value;
 use crate::diff;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::{ID, TOPIC_SYSTEM_PROMPT};
-use crate::models::{LinkEnvelope, StepAnswer};
+use crate::models::StepAnswer;
 use crate::store;
 
 pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
@@ -31,17 +31,6 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
         payload.messages.push(hidden(update));
     }
     encode(&payload)
-}
-
-pub(crate) async fn link_pre_model<H: Host + ?Sized>(
-    host: &H,
-    envelope: &LinkEnvelope,
-) -> Vec<PreModelMessage> {
-    let payload = &envelope.payload;
-    next_update(host, &envelope.session_id, payload.turn_id, payload.step)
-        .await
-        .map(|update| vec![hidden(update)])
-        .unwrap_or_default()
 }
 
 async fn next_update<H: Host + ?Sized>(

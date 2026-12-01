@@ -11,30 +11,29 @@ use serde_json::Value;
 
 use crate::diff::REPLACEMENT_HEADER;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ID, LINK_SERVICE, PROVIDES, REQUIRES, SERVICE, TOPIC_SYSTEM_PROMPT};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SYSTEM_PROMPT};
 use crate::models::{StatusReq, StatusRes};
 use crate::{api, handler, store};
 
-pub(crate) const SESSION: &str = "ses_a";
-pub(crate) const HEADER: &str = "[System context updated]";
+const SESSION: &str = "ses_a";
+const HEADER: &str = "[System context updated]";
 
 #[derive(Default)]
-pub(crate) struct FakeHost {
+struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
     base: Mutex<String>,
     sections: Mutex<Vec<SystemPromptSection>>,
-    calls: Mutex<Vec<(String, String, Value)>>,
     emits: AtomicUsize,
     probes: AtomicUsize,
     reject_writes: AtomicBool,
 }
 
 impl FakeHost {
-    pub(crate) fn set_base(&self, base: &str) {
+    fn set_base(&self, base: &str) {
         *self.base.lock().unwrap() = base.to_owned();
     }
 
-    pub(crate) fn set_sections(&self, sections: &[(&str, &str)]) {
+    fn set_sections(&self, sections: &[(&str, &str)]) {
         *self.sections.lock().unwrap() = sections
             .iter()
             .map(|(id, content)| SystemPromptSection {
@@ -45,32 +44,17 @@ impl FakeHost {
             .collect();
     }
 
-    pub(crate) fn baseline(&self, session_id: &str) -> Option<(String, u64)> {
+    fn baseline(&self, session_id: &str) -> Option<(String, u64)> {
         let guard = self.kv.lock().unwrap();
         let (value, version) =
             guard.get(&(store::NAMESPACE.to_owned(), store::baseline_key(session_id)))?;
         Some((value["text"].as_str().unwrap().to_owned(), *version))
     }
 
-    pub(crate) fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
-        self.calls
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|(s, m, _)| s == service && m == method)
-            .map(|(_, _, input)| input.clone())
-            .collect()
-    }
-
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
-        self.calls
-            .lock()
-            .unwrap()
-            .push((service.to_owned(), method.to_owned(), input.clone()));
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (LINK_SERVICE, "allow") => Ok(serde_json::json!({ "allowed": true })),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),
@@ -136,7 +120,7 @@ impl Host for FakeHost {
     }
 }
 
-pub(crate) fn emit_prompt(host: &FakeHost) {
+fn emit_prompt(host: &FakeHost) {
     let request = SystemPromptPayload {
         session_id: SESSION.to_owned(),
         base: String::new(),
@@ -149,7 +133,7 @@ fn pre_model(host: &FakeHost) -> PreModelPayload {
     pre_model_at(host, 7, 2)
 }
 
-pub(crate) fn pre_model_at(host: &FakeHost, turn_id: u64, step: u32) -> PreModelPayload {
+fn pre_model_at(host: &FakeHost, turn_id: u64, step: u32) -> PreModelPayload {
     let input = PreModelPayload {
         session_id: SESSION.to_owned(),
         turn_id,
@@ -164,7 +148,7 @@ fn run_pre_model(host: &FakeHost, input: PreModelPayload) -> PreModelPayload {
     decode(output).unwrap()
 }
 
-pub(crate) fn appended(output: &PreModelPayload) -> Vec<PreModelMessage> {
+fn appended(output: &PreModelPayload) -> Vec<PreModelMessage> {
     output.messages.clone()
 }
 
@@ -257,24 +241,88 @@ fn sequential_diffs_run_against_the_last_stored_baseline() {
 #[test]
 fn a_thread_without_a_baseline_gets_the_whole_prompt_once_under_the_replacement_header() {
     let host = FakeHost::default();
-    host.set_sections(&[("dyna.context", "branch: main")]);
+    host.set_sections(&[("dyna.context", "branch: main\nfiles: a\nfiles: b\nfiles: c")]);
 
     let first = appended(&pre_model_at(&host, 1, 1));
     assert_eq!(first.len(), 1);
     assert!(!first[0].visible);
     assert_eq!(
         first[0].content,
-        format!("{REPLACEMENT_HEADER}\nbranch: main")
+        format!("{REPLACEMENT_HEADER}\nbranch: main\nfiles: a\nfiles: b\nfiles: c")
     );
-    assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
+    assert_eq!(
+        host.baseline(SESSION).unwrap().0,
+        "branch: main\nfiles: a\nfiles: b\nfiles: c"
+    );
     assert!(appended(&pre_model_at(&host, 1, 2)).is_empty());
 
-    host.set_sections(&[("dyna.context", "branch: dev")]);
+    host.set_sections(&[("dyna.context", "branch: dev\nfiles: a\nfiles: b\nfiles: c")]);
     let messages = appended(&pre_model_at(&host, 1, 3));
     assert_eq!(
         messages[0].content,
         format!("{HEADER}\n- branch: main\n+ branch: dev")
     );
+}
+
+#[test]
+fn a_session_without_a_baseline_and_an_empty_prompt_appends_nothing() {
+    let host = FakeHost::default();
+    assert!(appended(&pre_model(&host)).is_empty());
+    assert_eq!(host.baseline(SESSION).unwrap().0, "");
+}
+
+#[test]
+fn a_base_change_is_diffed_like_a_section_change() {
+    let host = FakeHost::default();
+    host.set_base("role: root");
+    host.set_sections(&[("dyna.context", "branch: main\nfiles: a\nfiles: b")]);
+    emit_prompt(&host);
+    assert_eq!(
+        host.baseline(SESSION).unwrap().0,
+        "role: root\n\nbranch: main\nfiles: a\nfiles: b"
+    );
+
+    host.set_base("role: lead");
+    let messages = appended(&pre_model_at(&host, 7, 1));
+    assert_eq!(
+        messages[0].content,
+        format!("{HEADER}\n- role: root\n+ role: lead")
+    );
+    assert_eq!(
+        host.baseline(SESSION).unwrap().0,
+        "role: lead\n\nbranch: main\nfiles: a\nfiles: b"
+    );
+}
+
+#[test]
+fn a_base_context_cannot_resolve_is_dropped_with_its_lines_in_the_diff() {
+    let host = FakeHost::default();
+    host.set_base("You are Nacho.");
+    emit_prompt(&host);
+    host.set_base("");
+
+    let messages = appended(&pre_model(&host));
+    assert_eq!(messages[0].content, format!("{HEADER}\n- You are Nacho."));
+    assert_eq!(host.baseline(SESSION).unwrap().0, "");
+}
+
+#[test]
+fn a_retried_step_gets_the_same_update_and_the_next_step_nothing() {
+    let host = FakeHost::default();
+    host.set_sections(&[("dyna.context", "branch: main\nfiles: a\nfiles: b\nfiles: c")]);
+    emit_prompt(&host);
+    host.set_sections(&[("dyna.context", "branch: dev\nfiles: a\nfiles: b\nfiles: c")]);
+
+    let first = appended(&pre_model_at(&host, 3, 1));
+    let retry = appended(&pre_model_at(&host, 3, 1));
+    assert_eq!(first.len(), 1);
+    assert_eq!(retry[0].content, first[0].content);
+    assert_eq!(
+        first[0].content,
+        format!("{HEADER}\n- branch: main\n+ branch: dev")
+    );
+    assert!(appended(&pre_model_at(&host, 3, 2)).is_empty());
+    assert!(appended(&pre_model_at(&host, 3, 3)).is_empty());
 }
 
 #[test]
