@@ -50,6 +50,7 @@ pub(crate) async fn write_ahead_launching<H: Host>(
         workspace_bound: false,
         state: BoxState::Launching,
         launched_at_ms: host.now_ms(),
+        shipped: BTreeMap::new(),
     };
     let key = box_key(&plan.session_id);
     let _hold = gate.hold().await;
