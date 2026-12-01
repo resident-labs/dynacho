@@ -2,6 +2,8 @@
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod base;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
@@ -13,11 +15,7 @@ mod models;
 #[cfg(feature = "native")]
 mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod render;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod time;
 #[cfg(test)]
 mod tests;
 
@@ -25,9 +23,6 @@ mod tests;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_SYSTEM_PROMPT};
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-pub use models::{
-    ContextConfig, ProfileEntry, RenderedSection, SetProfilesReq, SetProfilesRes, ShowReq, ShowRes,
-    SystemPromptPayload, SystemPromptSection,
-};
+pub use models::{ContextConfig, SystemPromptPayload, SystemPromptSection};
 #[cfg(feature = "native")]
 pub use native::DynaContextNativePlugin;

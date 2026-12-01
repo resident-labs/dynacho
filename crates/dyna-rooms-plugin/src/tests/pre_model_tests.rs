@@ -100,3 +100,41 @@ fn pre_model_payload_has_no_kv_ops() {
     let json = serde_json::to_value(&payload).unwrap();
     assert!(json.get("kv_ops").is_none());
 }
+
+#[tokio::test]
+async fn live_context_ends_with_the_turn_start_in_utc_and_owner_time() {
+    let state = RoomsState::new(RoomsConfig {
+        owner_utc_offset_minutes: -360,
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let worker = start_child(&state, &host, &room_id, "worker", &created.root_session.id).await;
+    let sid = worker.session.id.clone();
+    let mut rt = load_session(&state, &host, &room_id, &sid).await.unwrap();
+    rt.value.active_turn = Some(ActiveTurn {
+        turn_id: "turn_1".to_owned(),
+        started_at_ms: 1_796_027_865_000,
+        start_feed_seq: 0,
+        parked: false,
+        steps_completed: 0,
+    });
+    rt.save(&host).await.unwrap();
+    drop(rt);
+    let first = pre_model::on_pre_model_local(
+        &state,
+        &host,
+        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
+    )
+    .await
+    .unwrap();
+    let live = &first.messages[0].content;
+    assert!(live.starts_with("Contacts: you=worker"));
+    assert!(live.ends_with("\nTurn started: 2026-11-30 08:37 UTC (02:37 owner time)."));
+    let next =
+        pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid, 1, 2, Vec::new()))
+            .await
+            .unwrap();
+    assert!(next.messages.is_empty());
+}

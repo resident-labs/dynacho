@@ -5,26 +5,10 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
-use crate::models::{ContextConfig, ProfileEntry};
+use crate::models::ContextConfig;
 
 pub(crate) const NAMESPACE: &str = "dyna_context";
-pub(crate) const KEY_PROFILES: &str = "profiles";
 pub(crate) const KEY_CONFIG: &str = "config";
-
-pub(crate) async fn load_profiles<H: Host + ?Sized>(host: &H) -> Vec<ProfileEntry> {
-    get_kv::<H, Vec<ProfileEntry>>(host, KEY_PROFILES)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
-pub(crate) async fn save_profiles<H: Host + ?Sized>(
-    host: &H,
-    profiles: &[ProfileEntry],
-) -> Result<(), HostError> {
-    save_kv(host, KEY_PROFILES, profiles).await
-}
 
 pub(crate) async fn load_config<H: Host + ?Sized>(host: &H) -> ContextConfig {
     get_kv::<H, ContextConfig>(host, KEY_CONFIG)

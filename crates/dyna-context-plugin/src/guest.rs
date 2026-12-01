@@ -47,13 +47,7 @@ impl NachoPlugin for DynaContextGuestPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(TOPIC_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
         let host = WasmHost { ctx };
-        block_on(api::register_tools(&host));
-        Ok(())
-    }
-
-    fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
-        let host = WasmHost { ctx };
-        block_on(api::unregister_tools(&host));
+        block_on(api::drop_old_tools(&host));
         Ok(())
     }
 

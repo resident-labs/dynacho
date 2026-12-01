@@ -5,6 +5,7 @@ mod chat;
 mod fold;
 mod host;
 mod link;
+mod live_context;
 mod manifest;
 mod migrate;
 mod models;
