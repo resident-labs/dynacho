@@ -72,13 +72,8 @@ impl NachoPlugin for DynaPromptDiffGuestPlugin {
     ) -> Result<Payload, PluginError> {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
-        let output = block_on(api::dispatch(
-            &host,
-            service,
-            method,
-            value,
-        ))
-        .map_err(plugin_error)?;
+        let output =
+            block_on(api::dispatch(&host, service, method, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 

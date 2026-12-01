@@ -1,5 +1,10 @@
 const HEADER: &str = "[System context updated]";
+pub(crate) const REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
 const MAX_LCS_LINES: usize = 500;
+
+pub(crate) fn replacement(current: &str) -> String {
+    format!("{REPLACEMENT_HEADER}\n{current}")
+}
 
 pub(crate) fn format_update(baseline: &str, current: &str) -> Option<String> {
     if baseline == current {

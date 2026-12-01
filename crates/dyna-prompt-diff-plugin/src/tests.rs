@@ -1,3 +1,5 @@
+mod base_and_steps;
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -20,6 +22,7 @@ const HEADER: &str = "[System context updated]";
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), (Value, u64)>>,
+    base: Mutex<String>,
     sections: Mutex<Vec<SystemPromptSection>>,
     emits: AtomicUsize,
     probes: AtomicUsize,
@@ -27,6 +30,10 @@ struct FakeHost {
 }
 
 impl FakeHost {
+    fn set_base(&self, base: &str) {
+        *self.base.lock().unwrap() = base.to_owned();
+    }
+
     fn set_sections(&self, sections: &[(&str, &str)]) {
         *self.sections.lock().unwrap() = sections
             .iter()
@@ -108,6 +115,7 @@ impl Host for FakeHost {
             }
             let contributed = self.sections.lock().unwrap().clone();
             payload.sections.extend(contributed);
+            payload.base = self.base.lock().unwrap().clone();
             handler::on_system_prompt(self, encode(&payload)?).await
         })
     }
@@ -123,10 +131,14 @@ fn emit_prompt(host: &FakeHost) {
 }
 
 fn pre_model(host: &FakeHost) -> PreModelPayload {
+    pre_model_at(host, 7, 2)
+}
+
+fn pre_model_at(host: &FakeHost, turn_id: u64, step: u32) -> PreModelPayload {
     let input = PreModelPayload {
         session_id: SESSION.to_owned(),
-        turn_id: 7,
-        step: 2,
+        turn_id,
+        step,
         messages: Vec::new(),
     };
     run_pre_model(host, input)
@@ -217,28 +229,14 @@ fn sequential_diffs_run_against_the_last_stored_baseline() {
     emit_prompt(&host);
 
     host.set_sections(&[("dyna.context", "b\nkeep1\nkeep2\nkeep3")]);
-    let first = appended(&pre_model(&host));
+    let first = appended(&pre_model_at(&host, 7, 1));
     assert_eq!(first[0].content, format!("{HEADER}\n- a\n+ b"));
 
     host.set_sections(&[("dyna.context", "c\nkeep1\nkeep2\nkeep3")]);
-    let second = appended(&pre_model(&host));
+    let second = appended(&pre_model_at(&host, 7, 2));
     assert_eq!(second[0].content, format!("{HEADER}\n- b\n+ c"));
 
-    assert!(appended(&pre_model(&host)).is_empty());
-}
-
-#[test]
-fn first_sighting_records_a_baseline_without_appending() {
-    let host = FakeHost::default();
-    host.set_sections(&[("dyna.context", "branch: main")]);
-
-    let output = pre_model(&host);
-    assert!(appended(&output).is_empty());
-    assert_eq!(host.baseline(SESSION).unwrap().0, "branch: main");
-
-    host.set_sections(&[("dyna.context", "branch: dev")]);
-    let messages = appended(&pre_model(&host));
-    assert_eq!(messages.len(), 1);
+    assert!(appended(&pre_model_at(&host, 7, 3)).is_empty());
 }
 
 #[test]
@@ -337,16 +335,7 @@ fn status_reports_whether_a_thread_has_a_baseline() {
             session_id: SESSION.to_owned(),
         })
         .unwrap();
-        decode(
-            block_on(api::dispatch(
-                host,
-                SERVICE,
-                "status",
-                input,
-            ))
-            .unwrap(),
-        )
-        .unwrap()
+        decode(block_on(api::dispatch(host, SERVICE, "status", input)).unwrap()).unwrap()
     };
     assert_eq!(
         status(&host),

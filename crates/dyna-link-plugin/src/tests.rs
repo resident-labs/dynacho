@@ -512,7 +512,7 @@ async fn host_tools_collects_the_defs_of_every_allowlisted_service_sorted_by_nam
 }
 
 #[tokio::test]
-async fn host_system_prompt_emits_on_the_host_kernel_with_the_token_session() {
+async fn host_system_prompt_emits_for_the_token_session_with_the_box_base_and_no_box_sections() {
     let state = LinkState::new("http://127.0.0.1:9999".to_owned());
     let host = FakeHost::default();
     let token = mint_as_rooms(&state, &host, "s1").await;
@@ -530,12 +530,18 @@ async fn host_system_prompt_emits_on_the_host_kernel_with_the_token_session() {
     .unwrap();
     let payload: SystemPromptPayload = decode(answer).unwrap();
     assert_eq!(payload.base, "You are a Dyna agent.");
-    assert_eq!(payload.sections[0].content, "Active project: box");
+    assert!(payload.sections.is_empty(), "{:?}", payload.sections);
     let emitted = host.emitted.lock().unwrap();
     assert_eq!(emitted.len(), 1);
     assert_eq!(emitted[0].0, topics::AGENT_SYSTEM_PROMPT);
     let sent: SystemPromptPayload = decode(emitted[0].1.clone()).unwrap();
     assert_eq!(sent.session_id, "s1");
+    assert_eq!(sent.base, "You are Nacho.");
+    assert!(
+        sent.sections.is_empty(),
+        "the box's sections reached the host: {:?}",
+        sent.sections
+    );
 }
 
 #[tokio::test]
