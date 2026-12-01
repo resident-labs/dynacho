@@ -109,7 +109,9 @@ async fn dispatch_accounts<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        ACCOUNTS_SNAPSHOT => encode(&accounts::accounts_snapshot(host, &state.vendors).await?),
+        ACCOUNTS_SNAPSHOT => encode(
+            &accounts::accounts_snapshot(host, &state.vendors, &state.data_dir).await?,
+        ),
         ACCOUNT_REMOVE => {
             accounts::account_remove(host, decode(input)?).await?;
             Ok(json!({ "ok": true }))

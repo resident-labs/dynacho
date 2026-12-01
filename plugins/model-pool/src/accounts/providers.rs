@@ -144,10 +144,14 @@ fn account_row(
         title: item.label.clone(),
         badge: Some((badge.to_owned(), tone)),
         tags: item.serves.clone().unwrap_or_default(),
-        subtitle: item
-            .state_detail
-            .clone()
-            .unwrap_or_else(|| format!("{} · {}", provider.name, item.identity)),
+        subtitle: item.state_detail.clone().unwrap_or_else(|| {
+            let identity = item.identity.trim();
+            if identity.is_empty() {
+                provider.name.clone()
+            } else {
+                format!("{} · {identity}", provider.name)
+            }
+        }),
         connected: true,
         expanded: pending.is_some(),
         action,

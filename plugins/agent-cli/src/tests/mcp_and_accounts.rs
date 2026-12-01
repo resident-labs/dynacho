@@ -1,21 +1,27 @@
 use std::collections::HashMap;
+use std::fs;
 use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, Mutex};
 
 use axum::routing::post;
 use axum::{Json, Router};
 use dyna_accounts_contracts::{
-    ACCOUNT_CLEAR_LIMIT, ACCOUNTS_SNAPSHOT, AccountAction, AccountState, AccountsSnapshot,
+    ACCOUNT_CLEAR_LIMIT, ACCOUNT_REMOVE, ACCOUNTS_SNAPSHOT, AccountAction, AccountState,
+    AccountsSnapshot,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::*;
+use crate::accounts::record_signin_completed;
+use crate::agy::config::APP_DATA_DIR;
+use crate::agy::login::TOKEN_FILE;
 use crate::api;
 use crate::manifest::{
     PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOOLS_SERVICE, TOPIC_ACCOUNT_SWITCH,
 };
 use crate::mcp::{self, McpRegistry, SessionMcpAuth};
+use crate::vendor::SignInCompleted;
 
 async fn spawn_fake_link() -> (String, tokio::sync::oneshot::Sender<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -250,4 +256,134 @@ async fn restricted_error_quarantines_without_switching() {
     let snap = snapshot(&state, &host).await;
     let acct1 = snap.accounts.iter().find(|a| a.id == "acct_1").unwrap();
     assert_eq!(acct1.state, AccountState::Quarantined);
+}
+
+async fn seed_with_state(host: &FakeHost, id: &str, provider: &str, state: AccountState) {
+    put_account(
+        host,
+        &StoredAccount {
+            id: id.to_owned(),
+            provider_id: provider.to_owned(),
+            label: format!("Label {id}"),
+            identity: String::new(),
+            state,
+            state_detail: None,
+            preferred: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
+fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
+    let path = match provider {
+        "antigravity" => data_dir
+            .join(provider)
+            .join("accounts")
+            .join(id)
+            .join(APP_DATA_DIR)
+            .join(TOKEN_FILE),
+        "mistral-vibe" => data_dir.join(provider).join("accounts").join(id).join(".env"),
+        other => panic!("unexpected provider {other}"),
+    };
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, b"cred").unwrap();
+}
+
+#[tokio::test]
+async fn reconnect_is_hidden_on_healthy_accounts_and_shown_when_unhealthy_or_missing_creds() {
+    let host = FakeHost::new();
+    let dir = temp_data_dir("reconnect-visibility");
+    for (provider, prefix) in [("antigravity", "agy"), ("mistral-vibe", "vibe")] {
+        let healthy = format!("{prefix}_ok");
+        let missing = format!("{prefix}_missing");
+        let expired = format!("{prefix}_exp");
+        let quarantined = format!("{prefix}_quar");
+        seed_with_state(&host, &healthy, provider, AccountState::Active).await;
+        seed_with_state(&host, &missing, provider, AccountState::Active).await;
+        seed_with_state(&host, &expired, provider, AccountState::SignInExpired).await;
+        seed_with_state(&host, &quarantined, provider, AccountState::Quarantined).await;
+        write_cred_file(&dir, provider, &healthy);
+        write_cred_file(&dir, provider, &expired);
+        write_cred_file(&dir, provider, &quarantined);
+    }
+    let state = AgentCliState::new(
+        dir,
+        vec![
+            FakeVendor::arc("antigravity", true),
+            FakeVendor::arc("mistral-vibe", false),
+        ],
+    );
+
+    let snap = snapshot(&state, &host).await;
+    for prefix in ["agy", "vibe"] {
+        let find = |suffix: &str| {
+            let id = format!("{prefix}_{suffix}");
+            snap.accounts.iter().find(|a| a.id == id).unwrap()
+        };
+        assert!(!find("ok").actions.contains(&AccountAction::Reconnect));
+        assert!(find("ok").actions.contains(&AccountAction::Remove));
+        assert!(find("missing").actions.contains(&AccountAction::Reconnect));
+        assert!(find("exp").actions.contains(&AccountAction::Reconnect));
+        assert!(find("quar").actions.contains(&AccountAction::Reconnect));
+    }
+}
+
+async fn finish_signin(host: &FakeHost, id: &str, provider: &str, label: Option<&str>) {
+    record_signin_completed(
+        host,
+        &SignInCompleted {
+            account_id: id.to_owned(),
+            provider_id: provider.to_owned(),
+            label: label.map(str::to_owned),
+            identity: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn signin_generates_numbered_default_labels_and_reuses_lowest_gap() {
+    let host = FakeHost::new();
+    for (provider, prefix, expected) in [
+        ("antigravity", "agy", "Antigravity"),
+        ("mistral-vibe", "vibe", "Mistral Vibe"),
+    ] {
+        let (id1, id2, id3) = (
+            format!("{prefix}_aaa111"),
+            format!("{prefix}_bbb222"),
+            format!("{prefix}_ccc333"),
+        );
+        finish_signin(&host, &id1, provider, None).await;
+        finish_signin(&host, &id2, provider, Some("   ")).await;
+        let state = AgentCliState::new(
+            temp_data_dir(&format!("labels-{prefix}")),
+            vec![FakeVendor::arc(provider, true)],
+        );
+        let snap = snapshot(&state, &host).await;
+        assert_eq!(
+            snap.accounts.iter().find(|a| a.id == id1).unwrap().label,
+            format!("{expected} 1")
+        );
+        assert_eq!(
+            snap.accounts.iter().find(|a| a.id == id2).unwrap().label,
+            format!("{expected} 2")
+        );
+
+        let _ = api::dispatch(&state, &host, ACCOUNT_REMOVE, json!({ "account_id": id1 }))
+            .await
+            .unwrap();
+        finish_signin(&host, &id3, provider, None).await;
+        finish_signin(&host, &id2, provider, None).await;
+        let after = snapshot(&state, &host).await;
+        assert_eq!(
+            after.accounts.iter().find(|a| a.id == id3).unwrap().label,
+            format!("{expected} 1")
+        );
+        assert_eq!(
+            after.accounts.iter().find(|a| a.id == id2).unwrap().label,
+            format!("{expected} 2")
+        );
+    }
 }

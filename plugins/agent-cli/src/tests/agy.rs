@@ -2,9 +2,11 @@ use std::fs;
 use std::path::Path;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dyna_accounts_contracts::{
-    ACCOUNTS_SNAPSHOT, AccountState, AccountsSnapshot, SIGNIN_FINISH, SIGNIN_START, SignInFinishRes,
-    SignInStep,
+    ACCOUNTS_SNAPSHOT, AccountAction, AccountState, AccountsSnapshot, SIGNIN_FINISH, SIGNIN_START,
+    SignInFinishRes, SignInStep,
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -15,7 +17,9 @@ use crate::agy::binary::{AGY_VERSION, manifest_url, validate_download_url, verif
 use crate::agy::config::{APP_DATA_DIR, build_clean_env, write_account_config};
 use crate::agy::errors::{classify_text, safe_message};
 use crate::agy::hook::evaluate_hook_input;
-use crate::agy::login::{LoginManager, TOKEN_FILE, validate_auth_url, validate_paste};
+use crate::agy::login::{
+    LoginManager, TOKEN_FILE, read_token_email, validate_auth_url, validate_paste,
+};
 use crate::agy::session_db::read_last_error_step;
 use crate::agy::AgyVendor;
 use crate::api;
@@ -241,6 +245,89 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
     assert!(after.pending_signin.is_none());
     assert_eq!(after.accounts[0].state, AccountState::Active);
     assert_eq!(after.accounts[0].label, "Personal");
+    assert_eq!(after.accounts[0].identity, "");
+    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+}
+
+fn fake_jwt_with_payload(payload: &Value) -> String {
+    let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"RS256","typ":"JWT"}"#);
+    let body = URL_SAFE_NO_PAD.encode(serde_json::to_vec(payload).unwrap());
+    format!("{header}.{body}.sig")
+}
+
+#[test]
+fn read_token_email_extracts_direct_email_and_jwt_id_token_email() {
+    let dir = temp_data_dir("agy-token-email");
+    assert_eq!(read_token_email(&dir.join("missing")), "");
+
+    let path = dir.join(TOKEN_FILE);
+    fs::write(&path, b"opaque-token-bytes").unwrap();
+    assert_eq!(read_token_email(&path), "");
+
+    fs::write(&path, r#"{"email":"aria@example.com"}"#).unwrap();
+    assert_eq!(read_token_email(&path), "aria@example.com");
+
+    let jwt = fake_jwt_with_payload(&json!({ "sub": "123", "email": "jwt@example.com" }));
+    fs::write(&path, serde_json::to_vec(&json!({ "email": "  ", "id_token": jwt })).unwrap())
+        .unwrap();
+    assert_eq!(read_token_email(&path), "jwt@example.com");
+
+    let empty_jwt = fake_jwt_with_payload(&json!({ "sub": "123", "email": "" }));
+    fs::write(&path, serde_json::to_vec(&json!({ "id_token": empty_jwt })).unwrap()).unwrap();
+    assert_eq!(read_token_email(&path), "");
+}
+
+#[tokio::test]
+async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
+    let dir = temp_data_dir("agy-login-default");
+    let jwt = fake_jwt_with_payload(&json!({ "email": "aria@google.example" }));
+    let token_json = serde_json::to_string(&json!({ "id_token": jwt })).unwrap();
+    let script = dir.join("fake-agy-jwt.sh");
+    fs::write(
+        &script,
+        format!(
+            "#!/bin/sh\n\
+             echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=st_jwt&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'\n\
+             read line\n\
+             mkdir -p \"$GEMINI_HOME/antigravity-acp\"\n\
+             printf '%s' '{token_json}' > \"$GEMINI_HOME/antigravity-acp/antigravity-oauth-token\"\n\
+             exit 0\n"
+        ),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
+    let state = AgentCliState::new(dir, vec![vendor]);
+    let host = FakeHost::new();
+
+    let started: dyna_accounts_contracts::PendingSignIn = decode(
+        api::dispatch(&state, &host, SIGNIN_START, json!({ "provider_id": "antigravity" }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let _: SignInFinishRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            SIGNIN_FINISH,
+            json!({ "attempt_id": started.attempt_id, "input": "4/0valid_code" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let after: AccountsSnapshot = decode(
+        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!(after.accounts[0].label, "Antigravity 1");
+    assert_eq!(after.accounts[0].identity, "aria@google.example");
+    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
 }
 
 #[test]

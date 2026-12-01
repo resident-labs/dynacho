@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -23,6 +23,7 @@ const COMPLETE_TIMEOUT: Duration = Duration::from_secs(300);
 struct ActiveVibeLogin {
     pending: PendingSignIn,
     account_id: String,
+    account_dir: PathBuf,
     child: Child,
     complete_rx: oneshot::Receiver<Result<(), HostError>>,
     complete_task: JoinHandle<()>,
@@ -87,6 +88,7 @@ impl VibeLoginManager {
         *guard = Some(ActiveVibeLogin {
             pending: pending.clone(),
             account_id,
+            account_dir: acct_dir,
             child,
             complete_rx: rx,
             complete_task,
@@ -97,7 +99,7 @@ impl VibeLoginManager {
     pub async fn finish_login(
         &self,
         req: &SignInFinishReq,
-    ) -> Result<(String, Option<String>), HostError> {
+    ) -> Result<(String, Option<String>, String), HostError> {
         let mut guard = self.active.lock().await;
         let matches = guard
             .as_ref()
@@ -116,7 +118,10 @@ impl VibeLoginManager {
         let result = tokio::time::timeout(COMPLETE_TIMEOUT, &mut active.complete_rx).await;
         let _ = active.child.kill().await;
         match result {
-            Ok(Ok(Ok(()))) => Ok((active.account_id, req.label.clone())),
+            Ok(Ok(Ok(()))) => {
+                let identity = read_whoami_email(&active.account_dir);
+                Ok((active.account_id, req.label.clone(), identity))
+            }
             Ok(Ok(Err(err))) => Err(err),
             _ => Err(HostError::new(
                 "signin_failed",
@@ -141,6 +146,26 @@ impl VibeLoginManager {
 async fn cleanup_login(mut active: ActiveVibeLogin) {
     active.complete_task.abort();
     let _ = active.child.kill().await;
+}
+
+pub fn read_whoami_email(account_dir: &Path) -> String {
+    let Ok(bytes) = std::fs::read(account_dir.join("whoami_cache.json")) else {
+        return String::new();
+    };
+    let Ok(parsed) = serde_json::from_slice::<Value>(&bytes) else {
+        return String::new();
+    };
+    non_empty_str(parsed.get("email"))
+        .or_else(|| non_empty_str(parsed.get("account").and_then(|a| a.get("email"))))
+        .unwrap_or_default()
+}
+
+fn non_empty_str(value: Option<&Value>) -> Option<String> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 
 fn prepare_account_dirs(

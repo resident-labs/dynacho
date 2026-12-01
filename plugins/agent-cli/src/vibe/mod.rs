@@ -121,12 +121,12 @@ impl AcpVendor for VibeVendor {
         req: &'a SignInFinishReq,
     ) -> HostFuture<'a, Result<SignInCompleted, HostError>> {
         Box::pin(async move {
-            let (account_id, label) = self.login.finish_login(req).await?;
+            let (account_id, label, identity) = self.login.finish_login(req).await?;
             Ok(SignInCompleted {
                 account_id,
                 provider_id: PROVIDER_ID.to_owned(),
                 label,
-                identity: String::new(),
+                identity,
             })
         })
     }
