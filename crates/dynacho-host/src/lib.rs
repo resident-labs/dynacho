@@ -16,9 +16,9 @@ mod tests;
 
 pub use boot::{BootError, DynachoHost};
 pub use config::{
-    ConfigError, DEFAULT_HOST, DEFAULT_PORT, HostFileConfig, HostSection, ModelPoolHostConfig,
-    PluginsConfig, PodmanRuntimeHostConfig, ResolvedConfig, RoomsHostConfig, RoomsMountPayload,
-    ServeArgs, TOKEN_ENV_VAR, validate_bind_security,
+    AgentCliHostConfig, ConfigError, DEFAULT_HOST, DEFAULT_PORT, HostFileConfig, HostSection,
+    ModelPoolHostConfig, PluginsConfig, PodmanRuntimeHostConfig, ResolvedConfig, RoomsHostConfig,
+    RoomsMountPayload, ServeArgs, TOKEN_ENV_VAR, validate_bind_security,
 };
 pub use connect_http::ConnectAuthorizer;
 pub use http::{ServeError, build_connect_router, build_router, serve, serve_with_shutdown};

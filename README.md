@@ -23,7 +23,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.subscriptions` | `plugins/subscriptions` | Durable scheduled, digest, and event/feed-driven session wakes with coalesced `service.timer` recovery and `where` filtering. | Implemented |
 | `dyna.workflows` | `plugins/workflows` | Durable QuickJS-backed agent-coordinating scripts with deterministic replay (`plugins/workflows/core`), live reload, pause/steer, and holds. | Implemented |
 | `dyna.model-pool` | `plugins/model-pool` | Multi-account Claude, ChatGPT, and OpenCode Go pool with OAuth/key management, quota-aware routing, fresh-conversation account switching, and Home/Settings UI. | Implemented |
-| `dyna.agent-cli` | `plugins/agent-cli` | Shared ACP v1 runtime core (`RuntimeTarget` `agent-cli`) driving external agent CLIs (Antigravity, Mistral Vibe) with loopback MCP bridges to box and host tools. | Implemented |
+| `dyna.agent-cli` | `plugins/agent-cli` | Shared ACP v1 runtime (`RuntimeTarget` `agent-cli`) driving external agent CLIs (Antigravity, Mistral Vibe) with loopback MCP bridges to box and host tools. | Implemented |
 | `dyna.connect` | `plugins/connect` | Machine-side Connect plugin (`dyna.connect`) with Ed25519 relay auth, `cloudflared` tunnel supervision, DPoP browser sessions, and nested Connect relay (`plugins/connect/relay`). | Implemented |
 | `dyna.compute-hosts` | `plugins/compute-hosts` | Registry of compute machines with atomic capacity reservations, TTL leases, and Home Machines card (`crates/dyna-compute-hosts-contracts`). | Implemented |
 | `dyna.compute-host-ssh` | `plugins/compute-host-ssh` | SSH and opt-in local compute-host provider (`service.compute_host.ssh`), inert until a host is added. | Implemented |
@@ -36,7 +36,6 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.context` | `plugins/context` | Dyna's base system prompt for room sessions and `owner_clock` UTC offset service. | Implemented |
 | `dyna.agents-md` | `plugins/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | Implemented |
 | `dyna.prompt-diff` | `plugins/prompt-diff` | Appends hidden compact diffs when the system prompt changes after turn 1 instead of rewriting the prompt. | Implemented |
-| `dyna.agy` | — | Antigravity vendor adapter on `dyna.agent-cli`. | Planned |
 
 A plugin adds a card to Dyna's Home by registering a slot provider for `dyna.home` on `service.ui.shell`; Home draws the cards below the room list, in priority order.
 
@@ -58,7 +57,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and 21 of the `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, and 22 of the `dyna.*` plugins (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `agent-cli`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 `dyna.ui` and `dyna.rooms-ui` are not compiled in: the host loads each from a `.wasm` in its plugins directory (`<data-dir>/plugins`, or `plugins_dir` under `[host]`) at boot, so a new build is swapped into a running host with `service.kernel_control load_plugin_file` and the same file serves the next boot. A host without one of these files starts without that UI and says so. As a wasm plugin `dyna.ui` subscribes only to topics that other plugins emit: the kernel delivers an event to its subscribers inline while the wasm runtime holds the plugin's one lock, so a plugin that subscribes to a topic it emits, or makes another plugin emit, during its own mount or a call hangs the host at boot. A room's pause reaches it on rooms' `dyna.room.paused`.
 

@@ -74,6 +74,8 @@ pub struct PluginsConfig {
     pub connect: ConnectConfig,
     #[serde(default)]
     pub model_pool: ModelPoolHostConfig,
+    #[serde(default)]
+    pub agent_cli: AgentCliHostConfig,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -146,6 +148,20 @@ pub struct ModelPoolHostConfig {
     pub db_path: Option<PathBuf>,
     #[serde(default)]
     pub opencode_go_root: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AgentCliHostConfig {
+    #[serde(default)]
+    pub data_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub bind_addr: Option<String>,
+    #[serde(default)]
+    pub agy_binary: Option<PathBuf>,
+    #[serde(default)]
+    pub agy_hook_binary: Option<String>,
+    #[serde(default)]
+    pub vibe_binary: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]

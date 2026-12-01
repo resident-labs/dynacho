@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use dyna_agent_cli_plugin::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
 use dyna_checkins_plugin::DynaCheckinsNativePlugin;
 use dyna_ci_plugin::DynaCiNativePlugin;
@@ -32,6 +33,7 @@ use dyna_workflows_plugin::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
+use serde_json::json;
 use thiserror::Error;
 
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
@@ -121,7 +123,7 @@ impl DynachoHost {
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
         let (connect, ephemeral_connect_dir, owner) =
-            mount_all_stages(&kernel, plugins, legacy_pool_db, nacho_db.is_none(), &mut mounted_ids)
+            mount_all_stages(&kernel, plugins, legacy_pool_db, nacho_db, &mut mounted_ids)
                 .await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
@@ -162,15 +164,15 @@ async fn mount_all_stages(
     kernel: &Kernel,
     plugins: &PluginsConfig,
     legacy_pool_db: Option<&Path>,
-    in_memory: bool,
+    nacho_db: Option<&Path>,
     mounted_ids: &mut Vec<String>,
 ) -> Result<MountedCore, BootError> {
     mount_stage_1_compute_hosts(kernel, mounted_ids).await?;
     let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
     import_legacy_pool_file(&model_pool, legacy_pool_db).await;
-    mount_stage_3_infra(kernel, plugins, mounted_ids).await?;
+    mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) =
-        mount_connect(kernel, &plugins.connect, in_memory, mounted_ids).await?;
+        mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
     mount_stage_4_coordination(kernel, plugins, mounted_ids).await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
@@ -245,6 +247,7 @@ async fn mount_stage_2_core(
 async fn mount_stage_3_infra(
     kernel: &Kernel,
     plugins: &PluginsConfig,
+    nacho_db: Option<&Path>,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
     register(
@@ -267,6 +270,8 @@ async fn mount_stage_3_infra(
             .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
             .await?;
     }
+    let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
+    register(kernel, agent_cli, agent_cli_payload, mounted).await?;
     register(
         kernel,
         Arc::new(DynaImagesNativePlugin::new()),
@@ -313,6 +318,40 @@ async fn mount_connect(
     )
     .await?;
     Ok((connect, ephemeral))
+}
+
+fn build_agent_cli(
+    plugins: &PluginsConfig,
+    nacho_db: Option<&Path>,
+) -> Result<(Arc<dyn PluginInstance>, Payload), BootError> {
+    let cfg = &plugins.agent_cli;
+    let data_dir = cfg
+        .data_dir
+        .clone()
+        .or_else(|| nacho_db.and_then(Path::parent).map(|p| p.join("agent-cli")))
+        .unwrap_or_else(|| std::env::temp_dir().join("dynacho-in-memory-agent-cli"));
+    let agy_bin = cfg
+        .agy_binary
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("agy"));
+    let agy_hook = cfg
+        .agy_hook_binary
+        .clone()
+        .unwrap_or_else(|| "dyna-agy-hook".to_owned());
+    let vibe_bin = cfg
+        .vibe_binary
+        .clone()
+        .unwrap_or_else(|| PathBuf::from("vibe-acp"));
+    let vendors: Vec<Arc<dyn AcpVendor>> = vec![
+        Arc::new(AgyVendor::new(agy_bin, agy_hook)),
+        Arc::new(VibeVendor::new(vibe_bin)),
+    ];
+    let plugin = Arc::new(DynaAgentCliNativePlugin::new(data_dir.clone(), vendors));
+    let payload = json_payload(&json!({
+        "data_dir": data_dir,
+        "bind_addr": cfg.bind_addr,
+    }))?;
+    Ok((plugin, payload))
 }
 
 async fn mount_stage_4_coordination(
