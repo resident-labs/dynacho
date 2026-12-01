@@ -283,9 +283,14 @@ async fn escape_is_bound_only_while_the_room_on_screen_has_a_quote() {
     main_view(&state, &host).await;
     assert_eq!(escape_bindings(&host)[0]["chord"], "escape");
     let other: CreateRoomRes = decode(
-        owner_call(&state, &host, "create_room", json!({"name": "other"}))
-            .await
-            .unwrap(),
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({"name": "other", "root_profile": "test"}),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
 

@@ -118,7 +118,7 @@ async fn boxed_session() -> (RoomsState, FakeHost, String, String) {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = created.room.id.clone();
-    let req = json!({"room_id": &room_id, "name": "boxed", "parent": &created.root_session.id, "host": "box-1"});
+    let req = json!({"room_id": &room_id, "name": "boxed", "parent": &created.root_session.id, "profile": "test", "host": "box-1"});
     let started: StartSessionRes = decode(
         owner_call(&state, &host, "owner_start_session", req)
             .await

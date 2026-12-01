@@ -29,7 +29,7 @@ fn the_tool_lists_profiles_without_asking_ops() {
 #[test]
 fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
     let host = FakeHost::new();
-    host.add_session("ses_root", "room_1", "");
+    host.add_session("ses_root", "room_1", "opus");
     let res = invoke(
         &host,
         json!({ "action": "create", "profile": profile("opus", "anthropic", "accounts", "claude-opus-4-5") }),
@@ -85,12 +85,13 @@ fn an_approved_edit_is_applied_in_the_ops_room() {
         "kind": EDIT_KIND,
         "room_id": "room_1",
         "actor": { "kind": "session", "session": "ses_root" },
-        "args": { "action": "set_room_default", "profile": "opus" },
+        "args": { "action": "remove", "name": "router" },
         "requested_by": ID,
     });
     call(&host, "execute_approved", req).unwrap();
-    let got = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
-    assert_eq!(got["profile"], "opus");
+    let listed = call(&host, "list", json!({})).unwrap();
+    assert_eq!(listed["profiles"].as_array().unwrap().len(), 1);
+    assert_eq!(listed["profiles"][0]["name"], "opus");
 }
 
 #[test]
@@ -101,7 +102,7 @@ fn execute_approved_refuses_requests_it_did_not_make() {
         "kind": EDIT_KIND,
         "room_id": "room_1",
         "actor": { "kind": "owner" },
-        "args": { "action": "remove", "name": "opus" },
+        "args": { "action": "remove", "name": "router" },
         "requested_by": "dyna.rooms",
     });
     let err = call(&host, "execute_approved", req).unwrap_err();

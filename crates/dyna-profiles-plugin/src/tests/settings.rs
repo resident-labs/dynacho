@@ -1,8 +1,8 @@
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use super::{FakeHost, SHELL, call, seed};
+use super::{FakeHost, SHELL, seed};
 use crate::host::block_on;
-use crate::settings::{self, ACTION_NEW, ACTION_ROOM_DEFAULT, Ui};
+use crate::settings::{self, ACTION_NEW, Ui};
 
 pub(super) fn render(host: &FakeHost, ui: &Ui) -> Value {
     serde_json::to_value(block_on(settings::render(host, ui)).root).unwrap()
@@ -84,64 +84,7 @@ fn each_profile_is_a_row_with_provider_model_and_route() {
     assert!(has(&root, "OpenRouter · some/model · API key"));
     assert!(has(&root, "for tests"));
     assert!(find(&root, "field_id", "profiles_search_0").is_some());
-}
-
-#[test]
-fn room_defaults_list_every_room_with_a_picker_of_profiles() {
-    let host = FakeHost::new();
-    seed(&host);
-    call(
-        &host,
-        "set_room_default",
-        json!({ "room_id": "room_1", "profile": "opus" }),
-    )
-    .unwrap();
-    let root = render(&host, &Ui::default());
-    assert!(has(&root, "ROOM DEFAULTS"));
-    assert!(has(&root, "Its own default"));
-    assert!(has(&root, "Host default"));
-    assert!(has(
-        &root,
-        "Not set: a room without its own default has none"
-    ));
-    assert!(has(&root, "No default profile"));
-    assert!(has(&root, "Paused"));
-    let picker = find(&root, "id", "room-default-room_1").unwrap();
-    assert_eq!(picker["label"], "opus");
-    let items = picker["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
-    assert_eq!(items[0]["label"], "No default");
-    assert_eq!(items[1]["action_id"], ACTION_ROOM_DEFAULT);
-    assert_eq!(items[1]["active"], true);
-}
-
-#[test]
-fn rooms_without_their_own_default_show_the_host_default() {
-    let host = FakeHost::new();
-    seed(&host);
-    call(&host, "set_host_default", json!({ "profile": "opus" })).unwrap();
-    call(
-        &host,
-        "set_room_default",
-        json!({ "room_id": "room_1", "profile": "router" }),
-    )
-    .unwrap();
-    let root = render(&host, &Ui::default());
-    let all = texts(&root);
-    let host_row = all.iter().position(|t| t == "Host default").unwrap();
-    let first_room = all.iter().position(|t| t == "dyna").unwrap();
-    assert!(host_row < first_room);
-    assert!(has(&root, "Used by web"));
-    assert_eq!(find(&root, "id", "host-default").unwrap()["label"], "opus");
-    assert!(has(&root, "Uses the host default"));
-    let web = find(&root, "id", "room-default-room_2").unwrap();
-    assert_eq!(web["label"], "Host default (opus)");
-    assert_eq!(web["items"][0]["label"], "Host default (opus)");
-    assert_eq!(web["items"][0]["active"], true);
-    assert_eq!(
-        find(&root, "id", "room-default-room_1").unwrap()["label"],
-        "router"
-    );
+    assert!(!has(&root, "ROOM DEFAULTS"));
 }
 
 #[test]
@@ -157,13 +100,7 @@ fn the_owner_methods_stay_off_the_link_allowlist() {
         .iter()
         .map(|m| m.as_str().unwrap())
         .collect();
-    for owner in [
-        "create",
-        "update",
-        "remove",
-        "set_room_default",
-        "ui_action",
-    ] {
+    for owner in ["create", "remove", "ui_action"] {
         assert!(!methods.contains(&owner), "{owner}");
     }
 }

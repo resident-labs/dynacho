@@ -74,16 +74,6 @@ fn summary(edit: &Edit) -> String {
         Edit::Create { profile } => format!("Create profile {}", profile.name),
         Edit::Update { profile } => format!("Update profile {}", profile.name),
         Edit::Remove { name } => format!("Remove profile {name}"),
-        Edit::SetRoomDefault {
-            profile: Some(name),
-        } => {
-            format!("Make {name} the room's default profile")
-        }
-        Edit::SetRoomDefault { profile: None } => "Clear the room's default profile".to_owned(),
-        Edit::SetHostDefault {
-            profile: Some(name),
-        } => format!("Make {name} the host's default profile"),
-        Edit::SetHostDefault { profile: None } => "Clear the host's default profile".to_owned(),
     }
 }
 
@@ -107,5 +97,5 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
         ));
     }
     let edit: Edit = decode(req.args)?;
-    apply_edit(host, &req.room_id, edit).await
+    apply_edit(host, edit).await
 }

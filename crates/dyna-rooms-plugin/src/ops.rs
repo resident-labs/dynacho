@@ -1,6 +1,10 @@
 use std::collections::HashSet;
 
 use dyna_room::address::parse_address;
+pub(crate) use dyna_room::api::{
+    CloseSessionReq, CloseSessionRes, ListRoomsRes, ListSessionsRes, PostRes, ReadFeedReq,
+    RoomSummary, SessionSummary, StartSessionReq, StartSessionRes,
+};
 use dyna_room::deliver::{DeliveryInput, Recipient};
 use dyna_room::render::render_session_started;
 use dyna_room::route::{DroppedNotice, drop_undelivered, route_post};
@@ -51,50 +55,6 @@ pub(crate) struct CreateRoomRes {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct StartSessionReq {
-    pub room_id: String,
-    pub name: String,
-    #[serde(default)]
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub host: String,
-    #[serde(default)]
-    pub profile: String,
-    #[serde(default)]
-    pub goal: String,
-    #[serde(default)]
-    pub done_when: String,
-    #[serde(default)]
-    pub brief: String,
-    #[serde(flatten)]
-    pub behavior: SessionBehavior,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handler_service: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub handler_owner: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub step_budget: Option<u32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct StartSessionRes {
-    pub session: SessionRecord,
-    pub depth: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct CloseSessionReq {
-    pub room_id: String,
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct CloseSessionRes {
-    pub closed: Vec<SessionId>,
-    pub dropped_deliveries: usize,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct MoveSessionReq {
     pub room_id: String,
     pub session_id: String,
@@ -124,13 +84,6 @@ pub(crate) struct PostInput {
     pub from: Principal,
     pub surface: Surface,
     pub req: PostReq,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct PostRes {
-    pub event_id: String,
-    pub seq: u64,
-    pub delivered_to: Vec<SessionId>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -172,46 +125,11 @@ pub(crate) struct RevokeTokenReq {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ReadFeedReq {
-    pub room_id: String,
-    #[serde(default)]
-    pub after_seq: u64,
-    #[serde(default)]
-    pub limit: Option<usize>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct RoomSummary {
-    pub id: String,
-    pub name: String,
-    pub paused: bool,
-    pub feed_head: Option<u64>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ListRoomsRes {
-    pub rooms: Vec<RoomSummary>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct PostNoticeReq {
     pub room_id: String,
     #[serde(default)]
     pub target_session_id: Option<String>,
     pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SessionSummary {
-    pub session: SessionRecord,
-    pub depth: usize,
-    pub busy: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ListSessionsRes {
-    pub room_id: String,
-    pub sessions: Vec<SessionSummary>,
 }
 
 pub(crate) async fn create_room<H: Host + ?Sized>(
@@ -351,7 +269,7 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     caller: Principal,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
-    let req = crate::profile::with_start_profile(host, &caller, req).await?;
+    crate::profile::check_start_profile(host, &req).await?;
     let ctx = StartCaller { principal: caller, pre_approved: false };
     start_session_inner(state, host, ctx, req).await
 }

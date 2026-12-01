@@ -15,7 +15,7 @@ pub(crate) const RATINGS: [(&str, &str); 4] = [
     ("taste", "Taste"),
     ("diagnostics", "Diagnostics"),
     ("intelligence", "Intelligence"),
-    ("cost", "Cost"),
+    ("cost", "Thrift"),
 ];
 
 const ACCOUNT_VENDORS: [(&str, &str); 2] = [("anthropic", "Claude"), ("openai", "ChatGPT")];
@@ -86,8 +86,7 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     }
     children.push(match profile {
         Some(profile) if editor.confirming => confirm_delete(editor, profile),
-        Some(profile) => footer(editor, &data.defaults_of(&profile.name)),
-        None => footer(editor, &[]),
+        _ => footer(editor),
     });
     nodes::panel(children)
 }
@@ -245,12 +244,22 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
             ))
         })
         .collect();
-    nodes::field_group(
-        "Ratings",
-        Some("1 to 10, higher is better; empty is not rated. Cost: higher is cheaper."),
-        nodes::row(8, inputs),
-        error,
-    )
+    let heading = nodes::column(
+        2,
+        vec![
+            nodes::bold("Ratings", TextSize::Xs, UiTone::Default),
+            nodes::text(
+                "1 to 10, higher is better. Empty means not rated. Thrift: higher is cheaper.",
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+        ],
+    );
+    let mut children = vec![heading, nodes::row(8, inputs)];
+    if let Some(error) = error {
+        children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
+    }
+    nodes::column(10, children)
 }
 
 pub(crate) fn form_fields(editor: &Editor) -> Vec<String> {
@@ -263,7 +272,7 @@ pub(crate) fn form_fields(editor: &Editor) -> Vec<String> {
     kinds.into_iter().map(|kind| field_id(kind, g)).collect()
 }
 
-fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
+fn footer(editor: &Editor) -> UiNode {
     let g = editor.generation;
     let save_label = if editor.existing.is_some() {
         "Save"
@@ -285,16 +294,7 @@ fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
         left.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
     }
     let mut items = vec![nodes::row(8, left)];
-    if !defaults_of.is_empty() {
-        items.push(nodes::text(
-            format!(
-                "Default of {}, so it can't be deleted",
-                defaults_of.join(", ")
-            ),
-            TextSize::Xs,
-            UiTone::Muted,
-        ));
-    } else if editor.existing.is_some() {
+    if editor.existing.is_some() {
         items.push(
             Action::new(
                 ID,

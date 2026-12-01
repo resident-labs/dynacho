@@ -313,7 +313,6 @@ impl PluginInstance for MockProfilesPlugin {
             let input: Value = if input.body.is_empty() { Value::Null } else { input.parse_json()? };
             let out = match method {
                 "resolve" => json!({ "model_config": mock_model_config() }),
-                "get_room_default" => json!({ "room_id": input["room_id"], "profile": "mock" }),
                 "get" => json!({ "profile": { "name": input["name"] } }),
                 "list" => json!({ "profiles": [{ "name": "mock" }] }),
                 "link_complete" if input["payload"]["config"]["model"] == "missing" => {
@@ -429,7 +428,7 @@ pub async fn call_json<Res: DeserializeOwned>(
 }
 
 pub async fn create_room_ids(kernel: &Kernel) -> Result<(String, String), KernelError> {
-    let created: Value = call_json(kernel, SERVICE_ROOMS, "create_room", json!({"name": "dyna"})).await?;
+    let created: Value = call_json(kernel, SERVICE_ROOMS, "create_room", json!({"name": "dyna", "root_profile": "mock"})).await?;
     let room_id = created["room"]["id"]
         .as_str()
         .ok_or_else(|| KernelError::plugin("bad_response", "missing room.id"))?

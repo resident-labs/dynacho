@@ -88,7 +88,7 @@ async fn a_turn_that_only_started_a_child_recovers_as_unposted() {
         &host,
         root_id,
         "session",
-        json!({"action": "start", "name": "kid", "brief": "go"}),
+        json!({"action": "start", "name": "kid", "profile": "test", "brief": "go"}),
     )
     .await;
     assert!(started.ok);

@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+pub(crate) use dyna_room::api::{OwnerDmReq, OwnerPostReq};
 use dyna_room::types::{Principal, SessionState, Surface};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::tools::InvokeToolReq;
@@ -8,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::commands;
-use crate::forward::{self, ForwardRef};
+use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
@@ -124,18 +125,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct OwnerPostReq {
-    pub(crate) room_id: String,
-    pub(crate) text: String,
-    #[serde(default)]
-    pub(crate) mentions: Vec<String>,
-    #[serde(default)]
-    pub(crate) reply_to: String,
-    #[serde(default)]
-    pub(crate) forward: Option<ForwardRef>,
-}
-
 pub(crate) async fn owner_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
@@ -158,13 +147,6 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
         },
     };
     ops::post_message(state, host, post_input).await
-}
-
-#[derive(Deserialize)]
-pub(crate) struct OwnerDmReq {
-    pub(crate) room_id: String,
-    pub(crate) session_id: String,
-    pub(crate) text: String,
 }
 
 pub(crate) async fn owner_dm<H: Host + ?Sized>(
@@ -200,6 +182,12 @@ async fn dispatch_owner<H: Host + ?Sized>(
     match method {
         "create_room" => {
             let req: ops::CreateRoomReq = decode(input)?;
+            if req.name.trim().is_empty() || req.root_profile.trim().is_empty() {
+                return Err(HostError::new(
+                    "invalid_args",
+                    "room name and root profile are required",
+                ));
+            }
             profile::require_known(host, &req.root_profile).await?;
             encode(&ops::create_room(state, host, req).await?)
         }

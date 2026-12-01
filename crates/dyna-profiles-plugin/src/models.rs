@@ -97,23 +97,9 @@ fn invalid(message: String) -> HostError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub(crate) enum Edit {
-    Create {
-        profile: Profile,
-    },
-    Update {
-        profile: Profile,
-    },
-    Remove {
-        name: String,
-    },
-    SetRoomDefault {
-        #[serde(default)]
-        profile: Option<String>,
-    },
-    SetHostDefault {
-        #[serde(default)]
-        profile: Option<String>,
-    },
+    Create { profile: Profile },
+    Update { profile: Profile },
+    Remove { name: String },
 }
 
 #[derive(Debug, Deserialize)]
@@ -124,29 +110,6 @@ pub(crate) struct NameReq {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ProfileReq {
     pub profile: Profile,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct RoomDefaultReq {
-    pub room_id: String,
-    #[serde(default)]
-    pub profile: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct HostDefaultReq {
-    #[serde(default)]
-    pub profile: Option<String>,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct HostDefaultRes {
-    pub profile: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct RoomReq {
-    pub room_id: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -162,12 +125,6 @@ pub(crate) struct ProfileRes {
 #[derive(Debug, Serialize)]
 pub(crate) struct RemovedRes {
     pub removed: bool,
-}
-
-#[derive(Debug, Serialize)]
-pub(crate) struct RoomDefaultRes {
-    pub room_id: String,
-    pub profile: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -195,6 +152,35 @@ pub(crate) struct RoomsSession {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct RoomsList {
+    #[serde(default)]
+    pub rooms: Vec<RoomName>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RoomName {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionsList {
+    pub sessions: Vec<SessionUse>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionUse {
+    pub session: SessionInUse,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionInUse {
+    pub name: String,
+    pub profile: String,
+    pub state: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct SessionRoomRes {
     #[serde(default)]
     pub room_id: Option<String>,
@@ -203,7 +189,6 @@ pub(crate) struct SessionRoomRes {
 #[derive(Debug, Deserialize)]
 pub(crate) struct ExecuteApprovedReq {
     pub kind: String,
-    pub room_id: String,
     #[serde(default)]
     pub args: Value,
     pub requested_by: String,
