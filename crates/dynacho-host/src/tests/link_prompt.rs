@@ -8,8 +8,8 @@ use tokio::net::TcpStream;
 use crate::boot::DynachoHost;
 use crate::config::PluginsConfig;
 
-pub(super) fn marker_file() -> (PathBuf, String) {
-    let dir = std::env::temp_dir().join(format!("dynacho-link-prompt-{}", std::process::id()));
+pub(super) fn marker_file(name: &str) -> (PathBuf, String) {
+    let dir = std::env::temp_dir().join(format!("dynacho-link-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let marker = "e2e-rule-linkprompt".to_owned();
     std::fs::write(
@@ -89,7 +89,7 @@ pub(super) async fn mint(host: &DynachoHost, room_id: &str, session_id: &str) ->
 
 #[tokio::test]
 async fn a_prompt_through_the_link_route_carries_the_hosts_agents_md() {
-    let (dir, marker) = marker_file();
+    let (dir, marker) = marker_file("prompt");
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     plugins.agents_md.extra_paths = vec![dir.join("AGENTS.md").to_string_lossy().into_owned()];

@@ -7,7 +7,7 @@ use super::link_prompt::{marker_file, mint, post_link, room_with_root};
 
 #[tokio::test]
 async fn a_pre_model_call_through_the_link_route_runs_the_hosts_interceptors() {
-    let (dir, marker) = marker_file();
+    let (dir, marker) = marker_file("pre-model");
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     plugins.agents_md.extra_paths = vec![dir.join("AGENTS.md").to_string_lossy().into_owned()];
