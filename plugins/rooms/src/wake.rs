@@ -593,6 +593,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
 ) -> Result<usize, HostError> {
     migrate_legacy_room_index(host).await?;
     crate::session_meta::migrate_parents(host).await?;
+    crate::session_meta::migrate_room_folders(host).await?;
     let mut recovered_count = 0usize;
     for room_id in get_room_ids(host).await? {
         let Some(meta) = get_meta(host, &room_id).await? else {

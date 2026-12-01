@@ -87,7 +87,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     };
     let root_id = generate_id("ses")?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
-    assign_sharedfs(host, &res.root_session.id, res.room.folder_id.as_deref()).await;
+    session_meta::assign_sharedfs(host, &res.root_session.id, res.room.folder_id.as_deref()).await;
     runtime_route::bind_session_runtime(
         host,
         &res.root_session,
@@ -114,7 +114,12 @@ async fn write_room<H: Host + ?Sized>(
         id: room_id.to_owned(),
         name: req.name.clone(),
         root_session_id: root_id.to_owned(),
-        folder_id: req.folder_id.clone(),
+        folder_id: req
+            .folder_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|f| !f.is_empty())
+            .map_or_else(|| Some(room_id.to_owned()), |f| Some(f.to_owned())),
         paused: false,
         approval_required: req.approval_required,
         created_at_ms: now,
@@ -235,7 +240,7 @@ async fn start_session_inner<H: Host + ?Sized>(
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
-    assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
+    session_meta::assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
     runtime_route::bind_session_runtime(
         host,
         &res.session,
@@ -316,19 +321,6 @@ async fn commit_start<H: Host + ?Sized>(
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
     put_tree(host, &req.room_id, &tree).await?;
     Ok((StartSessionRes { session: record, depth }, meta.folder_id, should_wake))
-}
-
-async fn assign_sharedfs<H: Host + ?Sized>(host: &H, session_id: &str, folder_id: Option<&str>) {
-    let Some(folder_id) = folder_id.filter(|f| !f.is_empty()) else {
-        return;
-    };
-    let _ = host
-        .call(
-            "service.dyna_sharedfs",
-            "assign",
-            json!({ "session_id": session_id, "folder_id": folder_id }),
-        )
-        .await;
 }
 
 fn resolve_parent(
