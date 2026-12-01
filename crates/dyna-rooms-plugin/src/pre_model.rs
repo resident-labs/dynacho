@@ -9,7 +9,7 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError, decode};
 use crate::live_context::{render_live_context, turn_started};
 use crate::models::{PreModelDelivery, RoomTree, SessionRuntime, box_runtime};
-use crate::store::{get_session_room, get_tree};
+use crate::store::{get_meta, get_session_room, get_tree};
 
 pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     state: &RoomsState,
@@ -47,7 +47,11 @@ async fn deliver<H: Host + ?Sized>(
     {
         append.push(msg);
     }
-    if let Some(active) = rt.value.active_turn.clone() {
+    let room_paused = get_meta(host, room_id).await?.is_some_and(|m| m.paused);
+    if !room_paused
+        && !rt.value.paused
+        && let Some(active) = rt.value.active_turn.clone()
+    {
         let runs_in_box = tree.sessions.get(&payload.session_id).is_some_and(|sess| {
             box_runtime(state.config.remote_runtime.as_deref(), &sess.host).is_some()
         });

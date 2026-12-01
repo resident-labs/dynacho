@@ -48,6 +48,13 @@ async fn steer_in_an_active_turn(host: &DynachoHost, room_id: &str, session_id: 
     runtime["active_turn"] = json!({ "turn_id": "turn_1", "started_at_ms": 1 });
     let put = json!({ "namespace": key["namespace"], "key": key["key"], "value": runtime });
     call_json(host, "service.storage", "kv_put", put).await;
+    call_json(
+        host,
+        "service.dyna_rooms",
+        "owner_set_paused",
+        json!({ "room_id": room_id, "paused": false }),
+    )
+    .await;
 }
 
 async fn step(url: &str, token: &str, at: (u64, u32), applied: Value) -> Vec<String> {
