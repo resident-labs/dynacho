@@ -42,6 +42,13 @@ fn stored(host: &FakeHost, key: &str) -> Option<Value> {
         .cloned()
 }
 
+fn open_panel(host: &FakeHost) {
+    host.kv.lock().unwrap().insert(
+        ("dyna_rooms_meta".to_owned(), "ui_panel_open".to_owned()),
+        json!(true),
+    );
+}
+
 fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
     if node[key] == value {
         return Some(node);
@@ -76,6 +83,7 @@ async fn a_box_with_a_reading_shows_its_reserved_size_meters_and_disk() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let lead = selected_lead(&state, &host).await;
+    open_panel(&host);
     set_reading(&host, &lead);
     let rendered = page(&state, &host).await;
     let text = rendered.to_string();
@@ -113,6 +121,7 @@ async fn without_a_running_box_the_block_is_one_muted_line() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let lead = selected_lead(&state, &host).await;
+    open_panel(&host);
     let rendered = page(&state, &host).await;
     assert_eq!(
         find_text(&rendered, "Box not running").unwrap()["tone"],
@@ -135,6 +144,7 @@ async fn an_unreadable_box_says_unavailable_without_meters() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     selected_lead(&state, &host).await;
+    open_panel(&host);
     for code in ["host_unavailable", "box_stats_failed"] {
         *host.box_stats.lock().unwrap() = Some(Err(HostError::new(code, "no reading")));
         let rendered = page(&state, &host).await;
@@ -153,6 +163,7 @@ async fn the_panel_renders_without_dyna_ui_available() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     selected_lead(&state, &host).await;
+    open_panel(&host);
     let err = host
         .handle("service.dyna_ui", "get_selection", Value::Null)
         .unwrap_err();
@@ -163,10 +174,36 @@ async fn the_panel_renders_without_dyna_ui_available() {
 }
 
 #[tokio::test]
-async fn the_panel_is_open_by_default_with_its_hide_toggle() {
+async fn the_panel_starts_closed_with_its_show_toggle() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     selected_lead(&state, &host).await;
+    let text = page(&state, &host).await.to_string();
+    assert!(!text.contains("dyna.rooms.panel-scroll"));
+    assert!(!text.contains("Box not running"));
+    assert!(!text.contains("Child sessions"));
+    assert!(text.contains("dyna.rooms.panel.show"));
+    assert!(text.contains("Show details"));
+    assert!(text.contains("rooms.toggle_panel"));
+    assert!(text.contains("rooms.post_dm"));
+    assert!(!text.contains("dyna.rooms.panel.hide"));
+    assert!(!text.contains("toggle_drawer"));
+    assert!(!text.contains("conv-drawer-changes"));
+    assert_eq!(stored(&host, "ui_panel_open"), None);
+}
+
+#[tokio::test]
+async fn the_toggle_flips_the_stored_key_and_the_panel_comes_and_goes() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    selected_lead(&state, &host).await;
+    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(true)));
+    let events = host.events.lock().unwrap().clone();
+    assert!(events.iter().any(|(topic, data)| {
+        topic == nacho_contracts::topics::UI_UPDATED && data["kind"] == "panel_toggled"
+    }));
     let text = page(&state, &host).await.to_string();
     assert!(text.contains("dyna.rooms.panel-scroll"));
     assert!(text.contains("Box not running"));
@@ -174,40 +211,15 @@ async fn the_panel_is_open_by_default_with_its_hide_toggle() {
     assert!(text.contains("Child sessions"));
     assert!(text.contains("dyna.rooms.panel.hide"));
     assert!(text.contains("Hide details"));
-    assert!(text.contains("rooms.toggle_panel"));
-    assert!(!text.contains("dyna.rooms.panel.show"));
-    assert!(!text.contains("toggle_drawer"));
-    assert!(!text.contains("conv-drawer-changes"));
-    assert_eq!(stored(&host, "ui_panel_open"), None);
-}
-
-#[tokio::test]
-async fn the_toggle_flips_the_stored_key_and_the_panel_goes_and_comes_back() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    selected_lead(&state, &host).await;
-    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
-    assert!(res.ok, "{:?}", res.message);
-    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(false)));
-    let events = host.events.lock().unwrap().clone();
-    assert!(events.iter().any(|(topic, data)| {
-        topic == nacho_contracts::topics::UI_UPDATED && data["kind"] == "panel_toggled"
-    }));
-    let text = page(&state, &host).await.to_string();
-    assert!(!text.contains("dyna.rooms.panel-scroll"));
-    assert!(!text.contains("Box not running"));
-    assert!(!text.contains("Child sessions"));
-    assert!(text.contains("dyna.rooms.panel.show"));
-    assert!(text.contains("Show details"));
-    assert!(!text.contains("Hide details"));
+    assert!(!text.contains("Show details"));
     assert!(text.contains("rooms.post_dm"));
 
     let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
     assert!(res.ok, "{:?}", res.message);
-    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(true)));
+    assert_eq!(stored(&host, "ui_panel_open"), Some(json!(false)));
     let text = page(&state, &host).await.to_string();
-    assert!(text.contains("dyna.rooms.panel-scroll"));
-    assert!(text.contains("dyna.rooms.panel.hide"));
+    assert!(!text.contains("dyna.rooms.panel-scroll"));
+    assert!(text.contains("dyna.rooms.panel.show"));
 }
 
 struct Tree {
@@ -215,6 +227,7 @@ struct Tree {
     root: String,
     lead: String,
     workers: Vec<String>,
+    grandchild: String,
 }
 
 async fn tree(state: &RoomsState, host: &FakeHost) -> Tree {
@@ -234,7 +247,10 @@ async fn tree(state: &RoomsState, host: &FakeHost) -> Tree {
                 .id,
         );
     }
-    start_child(state, host, &room_id, "g1", &workers[0]).await;
+    let grandchild = start_child(state, host, &room_id, "g1", &workers[0])
+        .await
+        .session
+        .id;
     owner_call(
         state,
         host,
@@ -248,6 +264,7 @@ async fn tree(state: &RoomsState, host: &FakeHost) -> Tree {
         root,
         lead,
         workers,
+        grandchild,
     }
 }
 
@@ -282,6 +299,7 @@ async fn the_child_count_counts_only_open_direct_children() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let tree = tree(&state, &host).await;
+    open_panel(&host);
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
     assert_eq!(holds_count(&page(&state, &host).await), "2");
     host.set_selection(Some(tree.room_id.as_str()), Some(tree.root.as_str()));
@@ -395,4 +413,64 @@ async fn an_unknown_hold_kind_opens_nothing() {
     .await;
     assert!(!res.ok);
     assert_eq!(stored(&host, "ui_hold_modal"), None);
+}
+
+#[tokio::test]
+async fn modal_rows_show_a_busy_child_and_a_child_with_busy_children() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let tree = tree(&state, &host).await;
+    set_active_turn(&state, &host, &tree.room_id, &tree.workers[1], "turn_1").await;
+    set_active_turn(&state, &host, &tree.room_id, &tree.grandchild, "turn_2").await;
+    host.set_selection(Some(tree.room_id.as_str()), Some(tree.lead.as_str()));
+    open_modal(&state, &host).await;
+    let rendered = page(&state, &host).await;
+    let modal = overlay(&rendered).unwrap();
+    let card = |id: &str| {
+        let card = find(modal, "id", &format!("dyna.rooms.select_session.{id}")).unwrap();
+        card.to_string()
+    };
+    let busy = card(tree.workers[1].as_str());
+    assert!(busy.contains("Working"));
+    assert!(busy.contains("circle cx"));
+    assert!(!busy.contains("child session"));
+    let parent = card(tree.workers[0].as_str());
+    assert!(parent.contains("1 child session working"));
+    assert!(!parent.contains("Working"));
+}
+
+#[tokio::test]
+async fn modal_rows_keep_the_sidebar_height_and_a_long_list_scrolls_under_its_cap() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = created.room.id.clone();
+    let lead = start_child(&state, &host, &room_id, "lead", &created.root_session.id)
+        .await
+        .session
+        .id;
+    host.set_selection(Some(room_id.as_str()), Some(lead.as_str()));
+    for index in 0..2 {
+        start_child(&state, &host, &room_id, &format!("w{index}"), &lead).await;
+    }
+    open_modal(&state, &host).await;
+    let rendered = page(&state, &host).await;
+    let scroll = find(&rendered, "id", "dyna.rooms.hold-modal-scroll").unwrap();
+    assert!(scroll["style"]["height"].is_null());
+    let rows = scroll["children"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        assert_eq!(row["type"], "row");
+        assert_eq!(row["children"][0]["type"], "clickable");
+    }
+
+    for index in 2..12 {
+        start_child(&state, &host, &room_id, &format!("w{index}"), &lead).await;
+    }
+    let rendered = page(&state, &host).await;
+    let scroll = find(&rendered, "id", "dyna.rooms.hold-modal-scroll").unwrap();
+    assert_eq!(scroll["type"], "scroll");
+    assert_eq!(scroll["style"]["height"], json!(420));
+    assert_eq!(scroll["children"].as_array().unwrap().len(), 12);
+    assert!(find_text(overlay(&rendered).unwrap(), "12").is_some());
 }

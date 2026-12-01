@@ -165,7 +165,7 @@ fn overlay(title: &str, empty: &str, rows: Vec<UiNode>) -> UiNode {
         id: "dyna.rooms.hold-modal-scroll".to_owned(),
         style: NodeStyle {
             axis: Axis::Vertical,
-            height: (count > 6).then_some(420),
+            height: (count > 9).then_some(420),
             padding_x: Some(12),
             padding_y: Some(10),
             gap: Some(6),

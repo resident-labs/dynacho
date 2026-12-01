@@ -113,7 +113,7 @@ pub(crate) fn session_cards(
     };
     shown
         .iter()
-        .map(|summary| thread_card(&meta, summary))
+        .map(|summary| nodes::row(0, vec![thread_card(&meta, summary)]))
         .collect()
 }
 

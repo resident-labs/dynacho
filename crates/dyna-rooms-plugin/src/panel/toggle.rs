@@ -14,7 +14,7 @@ pub(crate) async fn is_open<H: Host + ?Sized>(host: &H) -> bool {
         .await
         .ok()
         .flatten()
-        .unwrap_or(true)
+        .unwrap_or(false)
 }
 
 pub(crate) async fn toggle<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
