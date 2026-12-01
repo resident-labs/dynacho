@@ -3,7 +3,7 @@ use nacho_contracts::llm::ModelConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::{RoomsState, check_approval};
+use crate::api::{RoomsState, run_approved};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::ID;
 use crate::models::{RoomTree, SessionRecord};
@@ -36,7 +36,7 @@ pub(crate) struct SetProfileReq {
     pub profile: String,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct SetProfileRes {
     pub session_id: String,
     pub profile: String,
@@ -54,7 +54,10 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     tree.sessions.get(session_id).cloned().ok_or_else(missing)
 }
 
-async fn room_default<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<Option<String>, HostError> {
+async fn room_default<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Option<String>, HostError> {
     let res: RoomDefaultRes = call_json(
         host,
         PROFILES_SERVICE,
@@ -116,11 +119,16 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
 ) -> Result<SetProfileRes, HostError> {
     let profile = req.profile.trim().to_owned();
     if profile.is_empty() {
-        return Err(HostError::new("invalid_args", "set_profile needs a profile name"));
+        return Err(HostError::new(
+            "invalid_args",
+            "set_profile needs a profile name",
+        ));
     }
     let tree = load_tree(host, &req.room_id).await?;
     let target = open_target(&tree, &req.session_id)?;
-    authorize(host, &tree, (&caller, &target), &req, pre_approved).await?;
+    if !pre_approved && needs_approval(&tree, &caller, &target)? {
+        return run_approved(host, SET_PROFILE_KIND, &req.room_id, &caller, &req).await;
+    }
     call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
     write_profile(state, host, &req.room_id, &target, &profile).await?;
     ui::emit_ui_updated(host, "session_profile_changed").await;
@@ -138,27 +146,25 @@ fn open_target(tree: &RoomTree, id_or_name: &str) -> Result<String, HostError> {
         .get(&target)
         .is_none_or(|s| s.state == SessionState::Closed);
     if closed {
-        return Err(HostError::new("session_closed", "cannot change a closed session's profile"));
+        return Err(HostError::new(
+            "session_closed",
+            "cannot change a closed session's profile",
+        ));
     }
     Ok(target)
 }
 
-async fn authorize<H: Host + ?Sized>(
-    host: &H,
-    tree: &RoomTree,
-    who: (&Principal, &str),
-    req: &SetProfileReq,
-    pre_approved: bool,
-) -> Result<(), HostError> {
-    let (caller, target) = who;
-    let own = caller.session_id() == Some(target);
-    if pre_approved || own || matches!(caller, Principal::Owner) {
-        return Ok(());
+fn needs_approval(tree: &RoomTree, caller: &Principal, target: &str) -> Result<bool, HostError> {
+    if matches!(caller, Principal::Owner) || caller.session_id() == Some(target) {
+        return Ok(false);
     }
     if !tree.tree().can_manage(caller, target) {
-        return Err(HostError::new("forbidden", "caller cannot manage target session"));
+        return Err(HostError::new(
+            "forbidden",
+            "caller cannot manage target session",
+        ));
     }
-    check_approval(host, SET_PROFILE_KIND, &req.room_id, caller, encode(req)?).await
+    Ok(true)
 }
 
 async fn write_profile<H: Host + ?Sized>(
@@ -190,7 +196,10 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
     if req.requested_by != ID {
         return Err(HostError::new(
             "forbidden",
-            format!("execute_approved requested_by '{}' is not '{ID}'", req.requested_by),
+            format!(
+                "execute_approved requested_by '{}' is not '{ID}'",
+                req.requested_by
+            ),
         ));
     }
     let mut parsed: SetProfileReq = decode(req.args)?;

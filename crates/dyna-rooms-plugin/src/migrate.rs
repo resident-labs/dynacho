@@ -34,7 +34,10 @@ pub(crate) fn plan(config: &ModelConfig, stock_presets: &[String]) -> Plan {
     if gpt {
         return Plan::Accounts("openai");
     }
-    let custom_url = config.base_url.as_deref().is_some_and(|url| !url.trim().is_empty());
+    let custom_url = config
+        .base_url
+        .as_deref()
+        .is_some_and(|url| !url.trim().is_empty());
     if !custom_url && stock_presets.iter().any(|id| *id == config.provider) {
         return Plan::ApiKey(config.provider.clone());
     }
@@ -50,7 +53,10 @@ pub(crate) async fn run<H: Host + ?Sized>(state: &RoomsState, host: &H) {
     };
     let Ok(existing) = call_json::<_, _, ListRes>(host, PROFILES_SERVICE, "list", &json!({})).await
     else {
-        host.log("warn", "profile migration skipped: dyna.profiles is not reachable");
+        host.log(
+            "warn",
+            "profile migration skipped: dyna.profiles is not reachable",
+        );
         return;
     };
     if !existing.profiles.is_empty() {
@@ -66,7 +72,10 @@ pub(crate) async fn run<H: Host + ?Sized>(state: &RoomsState, host: &H) {
         }
     };
     if let Err(err) = apply(state, host, config, route).await {
-        host.log("warn", &format!("profile migration failed: {}: {}", err.code, err.message));
+        host.log(
+            "warn",
+            &format!("profile migration failed: {}: {}", err.code, err.message),
+        );
     }
 }
 
@@ -92,7 +101,13 @@ async fn apply<H: Host + ?Sized>(
         "thinking": config.reasoning_effort,
         "description": "Made from the host's former rooms model_config.",
     });
-    call_json::<_, _, Value>(host, PROFILES_SERVICE, "create", &json!({ "profile": profile })).await?;
+    call_json::<_, _, Value>(
+        host,
+        PROFILES_SERVICE,
+        "create",
+        &json!({ "profile": profile }),
+    )
+    .await?;
     for room_id in get_room_ids(host).await? {
         call_json::<_, _, Value>(
             host,

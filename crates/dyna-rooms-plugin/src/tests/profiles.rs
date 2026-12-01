@@ -17,17 +17,28 @@ fn completed(session_id: &str) -> TurnRes {
 }
 
 async fn run_one_turn(state: &RoomsState, host: &FakeHost, room_id: &str, session_id: &str) {
-    let _ = owner_call(state, host, "owner_post", json!({"room_id": room_id, "text": "go"}))
-        .await
-        .unwrap();
+    let _ = owner_call(
+        state,
+        host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "go"}),
+    )
+    .await
+    .unwrap();
     host.turn_results
         .lock()
         .unwrap()
         .push_back(Ok(completed(session_id)));
-    wake::wake_session(state, host, room_id, session_id).await.unwrap();
+    wake::wake_session(state, host, room_id, session_id)
+        .await
+        .unwrap();
 }
 
-async fn room_with_root_profile(state: &RoomsState, host: &FakeHost, profile: &str) -> CreateRoomRes {
+async fn room_with_root_profile(
+    state: &RoomsState,
+    host: &FakeHost,
+    profile: &str,
+) -> CreateRoomRes {
     decode(
         owner_call(
             state,
@@ -42,9 +53,14 @@ async fn room_with_root_profile(state: &RoomsState, host: &FakeHost, profile: &s
 }
 
 async fn session_profile(state: &RoomsState, host: &FakeHost, session_id: &str) -> String {
-    let record = owner_call(state, host, "get_session", json!({"session_id": session_id}))
-        .await
-        .unwrap();
+    let record = owner_call(
+        state,
+        host,
+        "get_session",
+        json!({"session_id": session_id}),
+    )
+    .await
+    .unwrap();
     record["profile"].as_str().unwrap_or_default().to_owned()
 }
 
@@ -77,9 +93,14 @@ async fn a_session_with_no_profile_to_run_on_fails_its_turn_without_a_model_call
     *host.no_room_default.lock().unwrap() = true;
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "go"}))
-        .await
-        .unwrap();
+    let _ = owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({"room_id": room_id, "text": "go"}),
+    )
+    .await
+    .unwrap();
     wake::wake_session(&state, &host, room_id, &created.root_session.id)
         .await
         .unwrap();
@@ -116,7 +137,9 @@ async fn the_owner_sets_a_sessions_profile_to_an_existing_one() {
     let room_id = &created.room.id;
     let root_id = &created.root_session.id;
     let req = json!({"room_id": room_id, "session_id": root_id, "profile": "sonnet"});
-    owner_call(&state, &host, "session_set_profile", req).await.unwrap();
+    owner_call(&state, &host, "session_set_profile", req)
+        .await
+        .unwrap();
     assert_eq!(session_profile(&state, &host, root_id).await, "sonnet");
     let missing = json!({"room_id": room_id, "session_id": root_id, "profile": "missing"});
     let err = owner_call(&state, &host, "session_set_profile", missing)
@@ -141,9 +164,14 @@ async fn get_session_returns_the_record_with_room_and_profile_at_the_top() {
     .unwrap();
     assert_eq!(record["room_id"], json!(created.room.id));
     assert_eq!(record["profile"], "opus");
-    let err = owner_call(&state, &host, "get_session", json!({"session_id": "ses_nope"}))
-        .await
-        .unwrap_err();
+    let err = owner_call(
+        &state,
+        &host,
+        "get_session",
+        json!({"session_id": "ses_nope"}),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.code, "not_found");
 }
 
@@ -192,7 +220,10 @@ async fn changing_another_sessions_profile_is_a_session_set_profile_request() {
     assert!(res.summary.contains("approval_pending"));
     let ops = submitted.lock().unwrap();
     assert_eq!(ops[0]["kind"], SET_PROFILE_KIND);
-    assert_eq!(session_profile(&state, &host, &lead.session.id).await, "test");
+    assert_eq!(
+        session_profile(&state, &host, &lead.session.id).await,
+        "test"
+    );
     let denied = tool_call(
         &state,
         &host,
@@ -202,6 +233,38 @@ async fn changing_another_sessions_profile_is_a_session_set_profile_request() {
     )
     .await;
     assert!(denied.summary.contains("forbidden"));
+}
+
+#[tokio::test]
+async fn an_approval_that_ran_returns_its_result_without_writing_again() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost {
+        ops_submit: Some(Box::new(|_| {
+            Ok(
+                json!({"operation": {"id": "op_2", "state": "done", "result": {
+                    "output": {"session_id": "ses_lead", "profile": "haiku"}
+                }}}),
+            )
+        })),
+        ..FakeHost::default()
+    };
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let res = tool_call(
+        &state,
+        &host,
+        &created.root_session.id,
+        "session",
+        json!({"action": "set_profile", "session": "lead", "profile": "haiku"}),
+    )
+    .await;
+    assert!(res.ok, "{}", res.output);
+    assert!(res.output.contains("ses_lead"));
+    assert_eq!(
+        session_profile(&state, &host, &lead.session.id).await,
+        "test"
+    );
 }
 
 #[tokio::test]
@@ -225,10 +288,18 @@ async fn an_approved_profile_change_is_applied() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "forbidden");
-    owner_call(&state, &host, "execute_approved", approved(crate::manifest::ID))
-        .await
-        .unwrap();
-    assert_eq!(session_profile(&state, &host, &lead.session.id).await, "haiku");
+    owner_call(
+        &state,
+        &host,
+        "execute_approved",
+        approved(crate::manifest::ID),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        session_profile(&state, &host, &lead.session.id).await,
+        "haiku"
+    );
 }
 
 fn model_config(provider: &str, model: &str, base_url: Option<&str>) -> ModelConfig {
@@ -247,7 +318,10 @@ fn the_migration_rule_prefers_accounts_then_a_stock_preset() {
     let presets = vec!["anthropic".to_owned(), "openrouter".to_owned()];
     let proxy = Some("http://127.0.0.1:7791/v1");
     assert_eq!(
-        plan(&model_config("anthropic", "claude-haiku-4-5", proxy), &presets),
+        plan(
+            &model_config("anthropic", "claude-haiku-4-5", proxy),
+            &presets
+        ),
         Plan::Accounts("anthropic")
     );
     assert_eq!(
@@ -271,7 +345,11 @@ fn the_migration_rule_prefers_accounts_then_a_stock_preset() {
 #[tokio::test]
 async fn the_migration_makes_one_profile_and_gives_it_to_every_room_and_session() {
     let config = RoomsConfig {
-        model_config: Some(model_config("anthropic", "claude-haiku-4-5", Some("http://127.0.0.1:7791/v1"))),
+        model_config: Some(model_config(
+            "anthropic",
+            "claude-haiku-4-5",
+            Some("http://127.0.0.1:7791/v1"),
+        )),
         remote_runtime: None,
     };
     let state = RoomsState::new(config);
@@ -291,6 +369,9 @@ async fn the_migration_makes_one_profile_and_gives_it_to_every_room_and_session(
     let defaults = host.profiles_calls_to("set_room_default");
     assert_eq!(defaults[0]["room_id"], json!(room_id));
     for id in [&created.root_session.id, &lead.session.id] {
-        assert_eq!(session_profile(&state, &host, id).await, migrate::MIGRATED_PROFILE);
+        assert_eq!(
+            session_profile(&state, &host, id).await,
+            migrate::MIGRATED_PROFILE
+        );
     }
 }
