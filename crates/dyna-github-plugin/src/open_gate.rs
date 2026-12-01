@@ -1,0 +1,213 @@
+use std::sync::Arc;
+
+use dyna_github_core::valid_repo;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::ops::Principal;
+use crate::ops_open::{KIND_PR_OPEN, PrOpenReq, PrOpenRes};
+use crate::store::load_repos;
+
+#[derive(Deserialize)]
+struct SessionNames {
+    sessions: Vec<SessionEntry>,
+}
+
+#[derive(Deserialize)]
+struct SessionEntry {
+    session: SessionName,
+}
+
+#[derive(Deserialize)]
+struct SessionName {
+    id: String,
+    name: String,
+}
+
+#[derive(Deserialize)]
+struct Submitted {
+    operation: SubmittedOp,
+}
+
+#[derive(Deserialize)]
+struct SubmittedOp {
+    state: String,
+    #[serde(default)]
+    result: Option<SubmittedResult>,
+}
+
+#[derive(Deserialize)]
+struct SubmittedResult {
+    ok: bool,
+    #[serde(default)]
+    summary: String,
+    #[serde(default)]
+    cause: String,
+    #[serde(default)]
+    output: Value,
+}
+
+fn resolve_actor(principal: &Principal, req: &PrOpenReq) -> Result<(String, String), HostError> {
+    match principal {
+        Principal::Session {
+            session_id,
+            room_id,
+        } => Ok((session_id.clone(), room_id.clone())),
+        Principal::Owner => {
+            if req.session_id.is_empty() || req.room_id.is_empty() {
+                return Err(HostError::new(
+                    "invalid",
+                    "session_id and room_id are required",
+                ));
+            }
+            Ok((req.session_id.clone(), req.room_id.clone()))
+        }
+    }
+}
+
+fn validate_fields(req: &PrOpenReq) -> Result<(), HostError> {
+    if !valid_repo(&req.repo) {
+        return Err(HostError::new(
+            "invalid",
+            "the session has no repository; specify repo",
+        ));
+    }
+    if req.title.trim().is_empty() {
+        return Err(HostError::new("invalid", "title is required"));
+    }
+    if req.base.trim().is_empty() {
+        return Err(HostError::new("invalid", "base is required, such as main"));
+    }
+    Ok(())
+}
+
+async fn room_sessions(host: &dyn Host, room_id: &str) -> Result<Vec<SessionName>, HostError> {
+    let listed: SessionNames = call_json(
+        host,
+        ROOMS_SERVICE,
+        "list_sessions",
+        &json!({ "room_id": room_id }),
+    )
+    .await?;
+    Ok(listed
+        .sessions
+        .into_iter()
+        .map(|entry| entry.session)
+        .collect())
+}
+
+fn takes_name(head: &str, name: &str) -> bool {
+    head == name || head.starts_with(&format!("{name}-"))
+}
+
+pub(crate) struct CheckedOpen {
+    pub repo: String,
+    pub head: String,
+    pub defaulted: bool,
+}
+
+pub(crate) async fn check_open(
+    host: &dyn Host,
+    req: &PrOpenReq,
+    ids: (&str, &str),
+) -> Result<CheckedOpen, HostError> {
+    let (session_id, room_id) = ids;
+    let repos = load_repos(host).await?;
+    let registered = repos
+        .values()
+        .find(|r| r.room_id == room_id && r.repo.eq_ignore_ascii_case(&req.repo))
+        .ok_or_else(|| {
+            HostError::new(
+                "forbidden",
+                format!("repository {} is not in the room", req.repo),
+            )
+        })?;
+    let sessions = room_sessions(host, room_id).await?;
+    let name = sessions
+        .iter()
+        .find(|s| s.id == session_id)
+        .map(|s| s.name.clone())
+        .ok_or_else(|| {
+            HostError::new(
+                "session_not_found",
+                format!("session '{session_id}' is not in room '{room_id}'"),
+            )
+        })?;
+    let defaulted = req.head.is_empty();
+    let head = if defaulted {
+        name.clone()
+    } else {
+        req.head.clone()
+    };
+    if !takes_name(&head, &name) {
+        return Err(HostError::new(
+            "forbidden",
+            format!(
+                "branch {head} is not allowed for session {name}; push to {name}, or to a name that starts with {name}-, and open the PR from that"
+            ),
+        ));
+    }
+    if let Some(other) = sessions
+        .iter()
+        .find(|s| s.id != session_id && s.name.len() > name.len() && takes_name(&head, &s.name))
+    {
+        return Err(HostError::new(
+            "forbidden",
+            format!("branch {head} belongs to session {}", other.name),
+        ));
+    }
+    Ok(CheckedOpen {
+        repo: registered.repo.clone(),
+        head,
+        defaulted,
+    })
+}
+
+pub(crate) async fn pr_open(
+    host: Arc<dyn Host>,
+    principal: &Principal,
+    mut req: PrOpenReq,
+) -> Result<PrOpenRes, HostError> {
+    let (session_id, room_id) = resolve_actor(principal, &req)?;
+    validate_fields(&req)?;
+    let checked = check_open(host.as_ref(), &req, (&session_id, &room_id)).await?;
+    req.repo = checked.repo;
+    req.head = checked.head;
+    req.head_defaulted = checked.defaulted;
+    req.session_id = session_id.clone();
+    req.room_id = room_id.clone();
+    let submit = json!({
+        "kind": KIND_PR_OPEN,
+        "class": "auto",
+        "room_id": room_id,
+        "actor_session": session_id,
+        "plugin_id": ID,
+        "execute_service": SERVICE,
+        "summary": format!("open a PR in {}: {}", req.repo, req.title),
+        "card": {
+            "title": format!("Open a PR in {}", req.repo),
+            "body": req.title,
+            "details": { "base": req.base, "head": req.head, "draft": req.draft },
+        },
+        "args": encode(&req)?,
+    });
+    let submitted: Submitted = decode(host.call(OPS_SERVICE, "op_submit", submit).await?)?;
+    let op = submitted.operation;
+    match op.result {
+        Some(result) if op.state == "done" && result.ok => decode(result.output),
+        Some(result) => Err(HostError::new(
+            if result.cause.is_empty() {
+                "failed"
+            } else {
+                &result.cause
+            },
+            result.summary,
+        )),
+        None => Err(HostError::new(
+            "not_executed",
+            format!("the PR was not opened; the operation is {}", op.state),
+        )),
+    }
+}

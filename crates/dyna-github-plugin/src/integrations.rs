@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use dyna_github_core::{TrackedIssue, TrackedPr};
 use nacho_contracts::services;
-#[cfg(any(target_arch = "wasm32", feature = "native"))]
+#[cfg(feature = "native")]
 use nacho_contracts::timer::CancelOwnerTimersReq;
 use nacho_contracts::timer::ScheduleTimerReq;
 use serde::Deserialize;
@@ -40,7 +40,7 @@ pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H, delay_ms: u64) {
     let _ = call_void(host, services::TIMER, "schedule", &req).await;
 }
 
-#[cfg(any(target_arch = "wasm32", feature = "native"))]
+#[cfg(feature = "native")]
 pub(crate) async fn cancel_timers<H: Host + ?Sized>(host: &H) {
     let req = CancelOwnerTimersReq {
         owner_plugin_id: ID.to_owned(),

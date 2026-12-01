@@ -4,9 +4,8 @@ use std::sync::{Arc, Mutex};
 use nacho_contracts::http::HttpResponse;
 use serde_json::{Value, json};
 
-use crate::ops::{PluginState, PrStatusRes, record_branch};
+use crate::ops::{PluginState, PrStatusRes};
 use crate::ops_open::PrOpenRes;
-use crate::store::BranchGrant;
 use crate::tests::mock_host::{MockHost, MockPull, call_owner, call_session};
 
 async fn open_fixture() -> (PluginState, Arc<MockHost>) {
@@ -20,17 +19,7 @@ async fn open_fixture() -> (PluginState, Arc<MockHost>) {
     )
     .await
     .unwrap();
-    record_branch(
-        host.as_ref(),
-        BranchGrant {
-            repo: "owner/repo".to_owned(),
-            session_id: "worker".to_owned(),
-            branch: "pr-worker".to_owned(),
-            recorded_at_ms: 1,
-        },
-    )
-    .await
-    .unwrap();
+    host.add_session("room1", "worker", "worker");
     (state, host)
 }
 
@@ -73,9 +62,10 @@ async fn test_pr_open_rejects_unowned_head() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "forbidden");
-    assert!(err
-        .message
-        .contains("push to pr-worker, or to a name that starts with pr-worker-"));
+    assert!(
+        err.message
+            .contains("push to worker, or to a name that starts with worker-")
+    );
 }
 
 #[tokio::test]
@@ -97,15 +87,16 @@ async fn test_pr_open_reports_default_head_when_github_refuses() {
     )
     .await
     .unwrap_err();
-    assert!(err1
-        .message
-        .contains("head was not given and defaulted to pr-worker; head names another branch"));
+    assert!(
+        err1.message
+            .contains("head was not given and defaulted to worker; head names another branch")
+    );
     let err2 = call_session(
         &state,
         &host,
         ("worker", "room1"),
         "pr_open",
-        json!({ "repo": "owner/repo", "title": "Trial", "base": "main", "head": "pr-worker" }),
+        json!({ "repo": "owner/repo", "title": "Trial", "base": "main", "head": "worker" }),
     )
     .await
     .unwrap_err();
@@ -182,7 +173,7 @@ async fn test_pr_open_sends_every_field_to_github() {
             "title": "Trial",
             "body": "## What\nthe body",
             "base": "main",
-            "head": "pr-worker",
+            "head": "worker",
             "draft": true
         })
     );
@@ -221,28 +212,39 @@ async fn test_draft_open_untrack_and_parent_retrack() {
     )
     .unwrap();
     assert!(opened.draft);
-    call_session(&state, &host, ("worker", "room1"), "pr_untrack", json!({ "repo": "owner/repo", "number": 435 })).await.unwrap();
-    call_owner(&state, &host, "pr_track", json!({ "repo": "owner/repo", "number": 435, "session_id": "parent", "room_id": "room1", "subtree_sessions": ["worker"] })).await.unwrap();
+    call_session(
+        &state,
+        &host,
+        ("worker", "room1"),
+        "pr_untrack",
+        json!({ "repo": "owner/repo", "number": 435 }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "pr_track",
+        json!({ "repo": "owner/repo", "number": 435, "session_id": "parent", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
     let status: PrStatusRes = serde_json::from_value(
         call_session(&state, &host, ("parent", "room1"), "pr_status", json!({ "repo": "owner/repo", "number": 435 })).await.unwrap(),
     )
     .unwrap();
     assert_eq!(status.session_id, "parent");
-    assert_eq!(status.head_branch, "pr-worker");
+    assert!(status.head_branch.is_empty());
 }
 
 #[tokio::test]
 async fn test_pr_open_on_another_room_repository() {
     let (state, host) = open_fixture().await;
-    call_owner(&state, &host, "register_repo", json!({ "repo": "owner/secondary", "room_id": "room1" })).await.unwrap();
-    record_branch(
-        host.as_ref(),
-        BranchGrant {
-            repo: "owner/secondary".to_owned(),
-            session_id: "root".to_owned(),
-            branch: "pr-worker-held".to_owned(),
-            recorded_at_ms: 1,
-        },
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/secondary", "room_id": "room1" }),
     )
     .await
     .unwrap();

@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::host::{Host, HostError, call_json, call_void, encode};
 use crate::manifest::{
-    KEY_BRANCHES, KEY_ISSUES, KEY_POLL_STATUS, KEY_PRS, KEY_REPOS, KEY_ROOM_WATCHES, NAMESPACE,
-    feeds_key, heads_key, item_key,
+    KEY_ISSUES, KEY_POLL_STATUS, KEY_PRS, KEY_REPOS, KEY_ROOM_WATCHES, NAMESPACE, feeds_key,
+    heads_key, item_key,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,15 +24,6 @@ pub(crate) struct RegisteredRepo {
     pub registration: String,
     #[serde(default)]
     pub pr_events: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct BranchGrant {
-    pub repo: String,
-    pub session_id: String,
-    pub branch: String,
-    #[serde(default)]
-    pub recorded_at_ms: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -130,12 +121,6 @@ pub(crate) async fn load_poll_status<H: Host + ?Sized>(
     host: &H,
 ) -> Result<BTreeMap<String, String>, HostError> {
     load(host, KEY_POLL_STATUS).await
-}
-
-pub(crate) async fn load_branches<H: Host + ?Sized>(
-    host: &H,
-) -> Result<Vec<BranchGrant>, HostError> {
-    load(host, KEY_BRANCHES).await
 }
 
 pub(crate) async fn load_room_watches<H: Host + ?Sized>(

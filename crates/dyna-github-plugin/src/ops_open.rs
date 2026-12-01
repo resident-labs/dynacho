@@ -1,18 +1,21 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use dyna_github_core::{PrState, PrSummary, TrackedPr, valid_repo};
+use dyna_github_core::{PrState, PrSummary, TrackedPr};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, decode};
 use crate::integrations::hold_pr;
-use crate::manifest::{KEY_PRS, item_key};
-use crate::ops::{PluginState, Principal};
-use crate::store::{BranchGrant, load_branches, load_repos, modify};
+use crate::manifest::{ID, KEY_PRS, item_key};
+use crate::open_gate::check_open;
+use crate::ops::PluginState;
+use crate::store::modify;
 use crate::transport::redact_token;
 
-#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) const KIND_PR_OPEN: &str = "github.pr_open";
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct PrOpenReq {
     #[serde(default)]
     pub repo: String,
@@ -31,7 +34,7 @@ pub(crate) struct PrOpenReq {
     #[serde(default)]
     pub room_id: String,
     #[serde(default)]
-    pub subtree_sessions: Vec<String>,
+    pub head_defaulted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,19 +64,47 @@ struct GitHubCreatePrPayload {
     errors: Vec<GitHubErrorItem>,
 }
 
-pub(crate) async fn pr_open(
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct ExecuteApprovedReq {
+    pub kind: String,
+    pub room_id: String,
+    pub requested_by: String,
+    #[serde(default)]
+    pub args: serde_json::Value,
+}
+
+fn check_approved(approved: &ExecuteApprovedReq) -> Result<(), HostError> {
+    if approved.requested_by != ID {
+        return Err(HostError::new(
+            "forbidden",
+            format!(
+                "execute_approved requested_by '{}' is not '{ID}'",
+                approved.requested_by
+            ),
+        ));
+    }
+    if approved.kind != KIND_PR_OPEN {
+        return Err(HostError::new(
+            "unknown_kind",
+            format!("unsupported approved kind '{}'", approved.kind),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn execute_open(
     state: &PluginState,
     host: Arc<dyn Host>,
-    principal: &Principal,
-    req: PrOpenReq,
+    approved: ExecuteApprovedReq,
 ) -> Result<PrOpenRes, HostError> {
-    let (session_id, room_id) = resolve_open_actor(principal, &req)?;
-    validate_open_fields(&req)?;
-    let repos = load_repos(host.as_ref()).await?;
-    if !repos.values().any(|r| r.room_id == room_id && r.repo == req.repo) {
-        return Err(HostError::new("forbidden", format!("repository {} is not in the room", req.repo)));
-    }
-    let (head, defaulted) = resolve_and_check_head(host.as_ref(), &req, &session_id).await?;
+    check_approved(&approved)?;
+    let mut req: PrOpenReq = decode(approved.args)?;
+    let session_id = req.session_id.clone();
+    let room_id = approved.room_id;
+    let checked = check_open(host.as_ref(), &req, (&session_id, &room_id)).await?;
+    req.repo = checked.repo;
+    let head = checked.head;
+    let defaulted = req.head_defaulted;
     let transport = state.transport(Arc::clone(&host));
     let payload = json!({ "title": req.title, "body": req.body, "base": req.base, "head": head, "draft": req.draft });
     let (status, resp_text) = transport.post_json(&format!("/repos/{}/pulls", req.repo), &payload).await?;
@@ -112,102 +143,6 @@ pub(crate) async fn pr_open(
         head,
         draft: req.draft,
     })
-}
-
-fn resolve_open_actor(principal: &Principal, req: &PrOpenReq) -> Result<(String, String), HostError> {
-    match principal {
-        Principal::Session {
-            session_id,
-            room_id,
-        } => Ok((session_id.clone(), room_id.clone())),
-        Principal::Owner => {
-            if req.session_id.is_empty() || req.room_id.is_empty() {
-                return Err(HostError::new(
-                    "invalid",
-                    "session_id and room_id are required",
-                ));
-            }
-            Ok((req.session_id.clone(), req.room_id.clone()))
-        }
-    }
-}
-
-fn validate_open_fields(req: &PrOpenReq) -> Result<(), HostError> {
-    if !valid_repo(&req.repo) {
-        return Err(HostError::new(
-            "invalid",
-            "the session has no repository; specify repo",
-        ));
-    }
-    if req.title.trim().is_empty() {
-        return Err(HostError::new("invalid", "title is required"));
-    }
-    if req.base.trim().is_empty() {
-        return Err(HostError::new(
-            "invalid",
-            "base is required, such as main",
-        ));
-    }
-    Ok(())
-}
-
-async fn resolve_and_check_head(
-    host: &dyn Host,
-    req: &PrOpenReq,
-    session_id: &str,
-) -> Result<(String, bool), HostError> {
-    let grants = load_branches(host).await?;
-    let own: Vec<&BranchGrant> = grants
-        .iter()
-        .filter(|g| g.session_id == session_id)
-        .collect();
-    let defaulted = req.head.is_empty();
-    let head = if defaulted {
-        own.first()
-            .map(|g| g.branch.clone())
-            .ok_or_else(|| {
-                HostError::new(
-                    "invalid",
-                    "the session has no branch recorded yet; head was not given",
-                )
-            })?
-    } else {
-        req.head.clone()
-    };
-    let held_by_other = grants
-        .iter()
-        .any(|g| g.repo == req.repo && g.branch == head && g.session_id != session_id && !req.subtree_sessions.contains(&g.session_id));
-    if held_by_other {
-        return Err(HostError::new(
-            "forbidden",
-            format!("branch {head} is held by another session on {}", req.repo),
-        ));
-    }
-    let allowed = grants.iter().any(|g| {
-        let same_owner = g.session_id == session_id || req.subtree_sessions.contains(&g.session_id);
-        same_owner && (g.branch == head || head.starts_with(&format!("{}-", g.branch)))
-    });
-    if !allowed {
-        if own.is_empty() {
-            return Err(HostError::new(
-                "forbidden",
-                format!(
-                    "branch {head} is not recorded for this session or a session under it, and this session has no branch yet"
-                ),
-            ));
-        }
-        let names: Vec<&str> = own.iter().map(|g| g.branch.as_str()).collect();
-        return Err(HostError::new(
-            "forbidden",
-            format!(
-                "branch {head} is not owned by this session on {}; push to {}, or to a name that starts with {}-, and open the PR from that",
-                req.repo,
-                names.join(" or "),
-                names[0]
-            ),
-        ));
-    }
-    Ok((head, defaulted))
 }
 
 fn format_open_error(
