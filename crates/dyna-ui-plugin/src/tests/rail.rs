@@ -1,6 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::{ButtonVariant, UiNode, UiSurface, WindowRegion};
+use nacho_contracts::ui::{ButtonVariant, NodeStyle, UiNode, UiSurface, WindowRegion};
 
 fn render(host: &FakeHost, slot: &str) -> UiSurface {
     let meta = CallMeta {
@@ -295,69 +295,83 @@ fn tile<'a>(nodes: &'a [UiNode], room_id: &str) -> Option<&'a UiNode> {
     })
 }
 
-#[test]
-fn every_rail_button_is_one_icon_button_box_and_selection_changes_colour_only() {
+fn rooms_rail() -> UiSurface {
     let host = FakeHost::default();
     let _ = selection(&host);
     seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
-    let surface = render(&host, "left_rail");
+    render(&host, "left_rail")
+}
+
+fn tile_parts(surface: &UiSurface, room_id: &str) -> (NodeStyle, Vec<UiNode>) {
+    let Some(UiNode::Box { style, children }) = tile(rail_children(surface), room_id) else {
+        panic!("room {room_id} has a tile box");
+    };
+    (style.clone(), children.clone())
+}
+
+fn face(children: &[UiNode], at: usize) -> (NodeStyle, Value) {
+    let UiNode::Box { style, children } = &children[at] else {
+        panic!("the initials sit in a box over the button");
+    };
+    (style.clone(), serde_json::to_value(&children[0]).unwrap())
+}
+
+fn assert_icon_only(node: &UiNode) {
+    let UiNode::ActionButton {
+        label,
+        icon,
+        variant,
+        ..
+    } = node
+    else {
+        panic!("a rail button is an ActionButton");
+    };
+    assert_eq!(*label, None);
+    assert!(icon.is_some());
+    assert!(matches!(
+        variant,
+        ButtonVariant::Icon | ButtonVariant::Primary
+    ));
+}
+
+#[test]
+fn every_rail_button_is_one_icon_button_box() {
+    let surface = rooms_rail();
     let mut all = Vec::new();
     buttons(rail_children(&surface), &mut all);
     assert_eq!(all.len(), 5);
-    for node in &all {
-        let UiNode::ActionButton {
-            label,
-            icon,
-            variant,
-            ..
-        } = node
-        else {
-            unreachable!();
-        };
-        assert_eq!(*label, None);
-        assert!(icon.is_some());
-        assert!(matches!(
-            variant,
-            ButtonVariant::Icon | ButtonVariant::Primary
-        ));
-    }
-    let selected = tile(rail_children(&surface), "r1").unwrap();
-    let other = tile(rail_children(&surface), "r2").unwrap();
-    let (
-        UiNode::Box {
-            style: selected_style,
-            children: selected_children,
-        },
-        UiNode::Box {
-            style: other_style,
-            children: other_children,
-        },
-    ) = (selected, other)
-    else {
-        unreachable!();
-    };
-    for style in [selected_style, other_style] {
+    all.iter().for_each(assert_icon_only);
+    for room_id in ["r1", "r2"] {
+        let (style, _) = tile_parts(&surface, room_id);
         assert_eq!((style.width, style.height), (Some(28), Some(28)));
     }
-    let face = |children: &[UiNode], at: usize| {
-        let UiNode::Box { style, children } = &children[at] else {
-            panic!("the initials sit in a box over the button");
-        };
-        (style.clone(), serde_json::to_value(&children[0]).unwrap())
-    };
-    let (selected_box, selected_label) = face(selected_children, 1);
-    let (other_box, other_label) = face(other_children, 1);
-    let (hover_box, hover_label) = face(other_children, 2);
+}
+
+#[test]
+fn selection_changes_the_initials_colour_only() {
+    let surface = rooms_rail();
+    let (_, selected_children) = tile_parts(&surface, "r1");
+    let (_, other_children) = tile_parts(&surface, "r2");
+    let (selected_box, selected_label) = face(&selected_children, 1);
+    let (other_box, other_label) = face(&other_children, 1);
     assert_eq!(selected_children.len(), 2);
     assert_eq!(selected_box, other_box);
     assert_eq!(selected_label["value"], "DY");
     assert_eq!(selected_label["color"], "#FFFFFF");
     assert_eq!(other_label["color"], Value::Null);
+    assert_eq!(selected_label["size"], other_label["size"]);
+    assert_eq!(selected_label["weight"], other_label["weight"]);
+}
+
+#[test]
+fn unselected_initials_are_muted_with_a_full_copy_shown_on_hover() {
+    let surface = rooms_rail();
+    let (other_style, other_children) = tile_parts(&surface, "r2");
+    let (_, other_label) = face(&other_children, 1);
+    let (hover_box, hover_label) = face(&other_children, 2);
     assert_eq!(other_label["tone"], "muted");
     assert_eq!(hover_label["tone"], "default");
     assert_eq!(hover_label["value"], other_label["value"]);
-    assert_eq!(hover_box.reveal_on_hover_group, other_style.hover_group);
     assert!(other_style.hover_group.is_some());
-    assert_eq!(selected_label["size"], other_label["size"]);
-    assert_eq!(selected_label["weight"], other_label["weight"]);
+    assert_eq!(hover_box.reveal_on_hover_group, other_style.hover_group);
 }
