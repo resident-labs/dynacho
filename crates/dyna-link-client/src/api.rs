@@ -93,6 +93,7 @@ pub(crate) async fn fetch_routes<H: Host + ?Sized>(
 }
 
 pub(crate) async fn register_tools<H: Host + ?Sized>(host: &H, routes: &LinkRoutes) {
+    unregister_tools(host).await;
     for def in routes.services.iter().flat_map(|service| &service.defs) {
         let req = RegisterToolReq {
             plugin_id: ID.to_owned(),
