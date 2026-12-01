@@ -35,6 +35,8 @@ pub enum ServeError {
 
 const APP_FILE: &str = "nacho-app";
 const CHUNK: usize = 64 * 1024;
+const OFFICE_HTML: &[u8] = include_bytes!("../../../plugins/office-preview/web/dist/office.html");
+pub(crate) const OFFICE_CSP: &str = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src blob: data:; font-src 'self' data:; connect-src 'none'; form-action 'none'; base-uri 'none'";
 
 #[derive(Clone)]
 struct OwnerHttpState {
@@ -65,6 +67,7 @@ pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
         .with_state(owner_state);
     nacho_host_local::build_router_with_token(host.kernel.clone(), Arc::clone(&host.rpc), token)
         .merge(owner_router)
+        .merge(office_router())
 }
 
 pub fn build_connect_router(host: &DynachoHost) -> Router {
@@ -83,11 +86,29 @@ pub fn build_connect_router(host: &DynachoHost) -> Router {
     ))
     .merge(connect_router)
     .merge(connect_page::router())
+    .merge(office_router())
     .layer(axum::middleware::from_fn(connect_page::index_middleware))
     .layer(axum::middleware::from_fn_with_state(
         Arc::clone(&host.connect),
         cors_middleware,
     ))
+}
+
+fn office_router() -> Router {
+    Router::new().route("/dyna/office.html", get(office_html))
+}
+
+async fn office_html() -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "public, max-age=3600"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_SECURITY_POLICY, OFFICE_CSP),
+        ],
+        OFFICE_HTML,
+    )
+        .into_response()
 }
 
 pub async fn serve(

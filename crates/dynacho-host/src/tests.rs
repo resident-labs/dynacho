@@ -28,6 +28,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.sharedfs",
     "dyna.file-store-sharedfs",
     "dyna.attachments",
+    "dyna.office-preview",
     "dyna.acp-agent",
     "dyna.images",
     "dyna.ci",
@@ -651,4 +652,5 @@ mod connect_page;
 mod launcher_routes;
 mod link_pre_model;
 mod link_prompt;
+mod office_preview;
 mod wasm_sources;

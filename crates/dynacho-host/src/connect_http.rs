@@ -130,7 +130,9 @@ pub(crate) async fn connect_auth_middleware(
     next: Next,
 ) -> Response {
     if matches!(*request.method(), Method::GET | Method::HEAD)
-        && request.uri().path().starts_with("/web/")
+        && (request.uri().path().starts_with("/web/")
+            || request.uri().path() == "/dyna/office.html"
+            || request.uri().path().starts_with("/dyna/office/"))
     {
         return next.run(request).await;
     }

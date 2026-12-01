@@ -33,6 +33,7 @@ dyna-compute-host-ssh = { path = "../../plugins/compute-host-ssh", features = ["
 dyna-compute-hosts = { path = "../../plugins/compute-hosts", features = ["native"] }
 dyna-link = { path = "../../plugins/link" }
 dyna-model-pool = { path = "../../plugins/model-pool" }
+dyna-office-preview = { path = "../../plugins/office-preview" }
 dyna-ops = { path = "../../plugins/rooms/ops", features = ["native"] }
 dyna-profiles = { path = "../../plugins/rooms/profiles" }
 dyna-prompt-diff = { path = "../../plugins/prompt-diff", features = ["native"] }

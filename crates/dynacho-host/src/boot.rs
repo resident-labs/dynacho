@@ -24,6 +24,7 @@ use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
 use dyna_model_pool::vendor::claude::ClaudeAdapter;
 use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
 use dyna_model_pool::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
+use dyna_office_preview::DynaOfficePreviewNativePlugin;
 use dyna_ops::DynaOpsNativePlugin;
 use dyna_profiles::DynaProfilesNativePlugin;
 use dyna_prompt_diff::DynaPromptDiffNativePlugin;
@@ -322,6 +323,13 @@ async fn mount_attachments_stack(
     register(
         kernel,
         Arc::new(DynaAttachmentsNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaOfficePreviewNativePlugin::new()),
         Payload::empty(),
         mounted,
     )
