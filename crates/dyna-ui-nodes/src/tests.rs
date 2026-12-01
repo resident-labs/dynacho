@@ -1,7 +1,7 @@
 use nacho_contracts::ui::{ButtonVariant, TextSize, UiNode, UiTone};
 use serde_json::json;
 
-use crate::{Action, field_group, group, group_heading, text};
+use crate::{Action, Dropdown, MenuItem, field_group, group, group_heading, menu_slide_down, text};
 
 #[test]
 fn an_action_carries_the_plugin_and_service_it_names() {
@@ -73,4 +73,46 @@ fn a_field_group_shows_its_error_last() {
     assert!(
         matches!(&children[2], UiNode::RichText { value, tone: UiTone::Danger, .. } if value == "bad key")
     );
+}
+
+#[test]
+fn a_menu_item_targets_the_action_it_names() {
+    let item = MenuItem::new("pick-a", "A")
+        .target("dyna.test", "service.test", "test.pick")
+        .payload(json!({ "pick": "a" }))
+        .build();
+    assert_eq!(item.id, "pick-a");
+    assert_eq!(item.label, "A");
+    assert_eq!(item.plugin_id, "dyna.test");
+    assert_eq!(item.service, "service.test");
+    assert_eq!(item.action_id, "test.pick");
+    assert_eq!(item.payload, json!({ "pick": "a" }));
+    assert!(!item.active);
+}
+
+#[test]
+fn a_dropdown_is_ghost_unless_told_otherwise() {
+    let item = MenuItem::new("a", "A").build();
+    let plain = Dropdown::new("pick", "Pick").build();
+    let secondary = Dropdown::new("pick", "Pick")
+        .variant(ButtonVariant::Secondary)
+        .items(vec![item])
+        .build();
+    let UiNode::Dropdown { variant, items, .. } = plain else {
+        panic!("not a dropdown");
+    };
+    assert_eq!(variant, ButtonVariant::Ghost);
+    assert!(items.is_empty());
+    let UiNode::Dropdown {
+        variant,
+        items,
+        menu_animation,
+        ..
+    } = secondary
+    else {
+        panic!("not a dropdown");
+    };
+    assert_eq!(variant, ButtonVariant::Secondary);
+    assert_eq!(items.len(), 1);
+    assert_eq!(menu_animation, Some(menu_slide_down()));
 }

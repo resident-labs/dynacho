@@ -3,11 +3,12 @@ use nacho_contracts::providers::{KeySource, ProviderPreset};
 use nacho_contracts::ui::{ButtonVariant, DropdownItem, Justify, TextSize, UiNode, UiTone};
 use serde_json::json;
 
-use super::nodes::{self, Action};
+use super::nodes::{self, Action, Dropdown, MenuItem};
 use super::{
     ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_PROVIDER,
     ACTION_SAVE, ACTION_THINKING, Choice, Data, Editor, Field, field_id,
 };
+use crate::manifest::{ID, SERVICE};
 use crate::models::{Profile, Route};
 
 pub(crate) const RATINGS: [(&str, &str); 4] = [
@@ -137,7 +138,10 @@ fn provider_field(editor: &Editor, presets: &[ProviderPreset], error: Option<&st
         }
         None => ("Choose a provider".to_owned(), String::new()),
     };
-    let picker = nodes::dropdown(&format!("profile-provider-{g}"), &label, items);
+    let picker = Dropdown::new(&format!("profile-provider-{g}"), &label)
+        .variant(ButtonVariant::Secondary)
+        .items(items)
+        .build();
     nodes::field_group(
         "Provider",
         (!hint.is_empty()).then_some(hint.as_str()),
@@ -151,12 +155,13 @@ fn choice_item(g: u64, editor: &Editor, choice: Choice, label: &str, group: &str
         Route::Accounts => "accounts",
         Route::ApiKey => "api_key",
     };
-    let mut item = nodes::dropdown_item(
+    let mut item = MenuItem::new(
         format!("profile-provider-{g}-{route}-{}", choice.provider),
-        label.to_owned(),
-        ACTION_PROVIDER,
-        json!({ "generation": g, "route": route, "provider": &choice.provider }),
-    );
+        label,
+    )
+    .target(ID, SERVICE, ACTION_PROVIDER)
+    .payload(json!({ "generation": g, "route": route, "provider": &choice.provider }))
+    .build();
     item.group = Some(group.to_owned());
     item.active = editor.choice.as_ref() == Some(&choice);
     item
@@ -180,12 +185,10 @@ fn thinking_field(editor: &Editor) -> UiNode {
     let items = THINKING
         .iter()
         .map(|(level, label)| {
-            let mut item = nodes::dropdown_item(
-                format!("profile-thinking-{g}-{label}"),
-                (*label).to_owned(),
-                ACTION_THINKING,
-                json!({ "generation": g, "thinking": level }),
-            );
+            let mut item = MenuItem::new(format!("profile-thinking-{g}-{label}"), *label)
+                .target(ID, SERVICE, ACTION_THINKING)
+                .payload(json!({ "generation": g, "thinking": level }))
+                .build();
             item.active = editor.thinking == *level;
             item
         })
@@ -199,11 +202,12 @@ fn thinking_field(editor: &Editor) -> UiNode {
         None,
         nodes::row(
             0,
-            vec![nodes::dropdown(
-                &format!("profile-thinking-{g}"),
-                label,
-                items,
-            )],
+            vec![
+                Dropdown::new(&format!("profile-thinking-{g}"), label)
+                    .variant(ButtonVariant::Secondary)
+                    .items(items)
+                    .build(),
+            ],
         ),
         None,
     )
@@ -261,13 +265,13 @@ fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
     } else {
         "Create profile"
     };
-    let save = Action::new(&format!("profile-save-{g}"), ACTION_SAVE)
+    let save = Action::new(ID, &format!("profile-save-{g}"), SERVICE, ACTION_SAVE)
         .label(save_label)
         .variant(ButtonVariant::Primary)
         .payload(json!({ "generation": g }))
         .fields(form_fields(editor))
         .build();
-    let cancel = Action::new(&format!("profile-cancel-{g}"), ACTION_CLOSE)
+    let cancel = Action::new(ID, &format!("profile-cancel-{g}"), SERVICE, ACTION_CLOSE)
         .label("Cancel")
         .variant(ButtonVariant::Ghost)
         .build();
@@ -287,12 +291,17 @@ fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
         ));
     } else if editor.existing.is_some() {
         items.push(
-            Action::new(&format!("profile-delete-ask-{g}"), ACTION_DELETE_ASK)
-                .icon("trash")
-                .label("Delete")
-                .variant(ButtonVariant::Danger)
-                .payload(json!({ "generation": g }))
-                .build(),
+            Action::new(
+                ID,
+                &format!("profile-delete-ask-{g}"),
+                SERVICE,
+                ACTION_DELETE_ASK,
+            )
+            .icon("trash")
+            .label("Delete")
+            .variant(ButtonVariant::Danger)
+            .payload(json!({ "generation": g }))
+            .build(),
         );
     }
     nodes::justify_row(8, Justify::Between, items)
@@ -301,16 +310,21 @@ fn footer(editor: &Editor, defaults_of: &[String]) -> UiNode {
 fn confirm_delete(editor: &Editor, profile: &Profile) -> UiNode {
     let g = editor.generation;
     let message = format!("Delete {}? This can't be undone.", profile.name);
-    let delete = Action::new(&format!("profile-delete-{g}"), ACTION_DELETE)
+    let delete = Action::new(ID, &format!("profile-delete-{g}"), SERVICE, ACTION_DELETE)
         .icon("trash")
         .label("Delete profile")
         .variant(ButtonVariant::Danger)
         .payload(json!({ "generation": g }))
         .build();
-    let keep = Action::new(&format!("profile-delete-keep-{g}"), ACTION_DELETE_KEEP)
-        .label("Keep it")
-        .variant(ButtonVariant::Ghost)
-        .build();
+    let keep = Action::new(
+        ID,
+        &format!("profile-delete-keep-{g}"),
+        SERVICE,
+        ACTION_DELETE_KEEP,
+    )
+    .label("Keep it")
+    .variant(ButtonVariant::Ghost)
+    .build();
     nodes::column(
         10,
         vec![
