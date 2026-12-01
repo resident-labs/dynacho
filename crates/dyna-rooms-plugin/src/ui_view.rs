@@ -1,7 +1,8 @@
 use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface};
 
+use crate::chat::{header, stage};
 use crate::host::{Host, HostError};
-use crate::ops::{self, RoomSummary};
+use crate::ops;
 use crate::ui;
 use crate::ui_feed;
 
@@ -17,34 +18,18 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         return Ok(ui::surface(PROVIDER_ID, ui::empty_box()));
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
-    let rows = ui_feed::window(host, &active.id)
-        .await?
-        .iter()
-        .map(|entry| ui_feed::row(entry, &sessions))
-        .collect();
-    let scroll = ui_feed::tail_scroll(format!("{SCROLL_ID_PREFIX}{}", active.id), rows);
-    let composer = ui_feed::composer(
+    let entries = ui_feed::window(host, &active.id).await?;
+    let stage = stage::feed_stage(
+        format!("{SCROLL_ID_PREFIX}{}", active.id),
+        ui_feed::build(&entries, &sessions),
         format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
-        format!("Message {}", active.name),
-        "rooms.post_text",
+        &active.name,
     );
     let style = NodeStyle {
         axis: Axis::Vertical,
         flex_grow: Some(1),
         ..NodeStyle::default()
     };
-    let children = vec![header(active), scroll, composer];
+    let children = vec![header::room_header(active), stage];
     Ok(ui::surface(PROVIDER_ID, UiNode::Box { style, children }))
-}
-
-fn header(active: &RoomSummary) -> UiNode {
-    let style = NodeStyle {
-        padding_x: Some(24),
-        padding_y: Some(12),
-        ..NodeStyle::default()
-    };
-    UiNode::Box {
-        style,
-        children: vec![ui::header_row(active)],
-    }
 }

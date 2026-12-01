@@ -201,17 +201,12 @@ pub(crate) fn header_row(active: &RoomSummary) -> UiNode {
     }
 }
 
-#[derive(Deserialize)]
-struct PostTextPayload {
-    text: String,
-}
-
 async fn post_text<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     payload: Value,
 ) -> Result<Value, HostError> {
-    let PostTextPayload { text } = decode(payload)?;
+    let text = decode::<ui_session::ComposerPayload>(payload)?.into_text();
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }

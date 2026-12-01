@@ -1,14 +1,15 @@
 use dyna_room::types::Principal;
-use nacho_contracts::ui::{Axis, NodeStyle, ScrollMode, UiNode, UiTone};
+use nacho_contracts::session::SessionEvent;
+use nacho_contracts::ui::{TextSize, UiNode, UiTone};
+use serde_json::json;
 
+use crate::chat::{events, nodes};
 use crate::host::{Host, HostError};
-use crate::manifest::{ID, SERVICE};
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
 use crate::store::{self, NS_INDEX};
 
 const FEED_TAIL: u64 = 50;
-const FEED_TEXT_CHARS: usize = 300;
 
 pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
@@ -22,86 +23,53 @@ pub(crate) async fn window<H: Host + ?Sized>(
     store::read_feed(host, room_id, tail, Some(2 * FEED_TAIL as usize)).await
 }
 
-pub(crate) fn tail_scroll(id: String, children: Vec<UiNode>) -> UiNode {
-    UiNode::Scroll {
-        id,
-        style: NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(6),
-            padding_x: Some(24),
-            padding_y: Some(20),
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        mode: ScrollMode::VirtualizedTail,
-        on_near_start: None,
-        on_near_end: None,
-        children,
+pub(crate) fn build(entries: &[FeedEntry], sessions: &[SessionSummary]) -> Vec<UiNode> {
+    let mut out = Vec::new();
+    let mut run = Vec::new();
+    let mut run_from: Option<&str> = None;
+    for entry in entries {
+        let Principal::Session { session } = &entry.from else {
+            events::flush_assistant_turn(&mut run, &mut out);
+            run_from = None;
+            out.push(other_entry(entry));
+            continue;
+        };
+        if run_from != Some(session.as_str()) {
+            events::flush_assistant_turn(&mut run, &mut out);
+            let name = session_name(session, sessions);
+            run.push(nodes::bold(name, TextSize::Xs, UiTone::Muted));
+            run_from = Some(session.as_str());
+        }
+        let event = as_event(entry, "assistant_message");
+        run.push(events::assistant_message(&event, true));
+    }
+    events::flush_assistant_turn(&mut run, &mut out);
+    out
+}
+
+fn other_entry(entry: &FeedEntry) -> UiNode {
+    let text = &entry.post.text;
+    match &entry.from {
+        Principal::Owner => events::user_message(&as_event(entry, "user_message")),
+        Principal::Service { name } => {
+            nodes::text(format!("{name}: {text}"), TextSize::Xs, UiTone::Muted)
+        }
+        _ => nodes::text(text.as_str(), TextSize::Xs, UiTone::Muted),
     }
 }
 
-pub(crate) fn composer(field_id: String, placeholder: String, action_id: &str) -> UiNode {
-    let composer = UiNode::Composer {
-        field_id,
-        placeholder,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: action_id.to_owned(),
-        supports_attachments: false,
-        attachment_hint: None,
-        bottom_left: Vec::new(),
-        bottom_right: Vec::new(),
-    };
-    let style = NodeStyle {
-        padding_x: Some(24),
-        padding_y: Some(12),
-        ..NodeStyle::default()
-    };
-    UiNode::Box {
-        style,
-        children: vec![composer],
+fn as_event(entry: &FeedEntry, kind: &str) -> SessionEvent {
+    SessionEvent {
+        seq: entry.seq,
+        session_id: String::new(),
+        kind: kind.to_owned(),
+        payload: json!({ "content": entry.post.text }),
     }
 }
 
-pub(crate) fn row(entry: &FeedEntry, sessions: &[SessionSummary]) -> UiNode {
-    UiNode::Row {
-        gap: 6,
-        children: vec![
-            UiNode::Text {
-                value: sender_label(&entry.from, sessions),
-                tone: UiTone::Muted,
-                bold: true,
-            },
-            UiNode::Box {
-                style: NodeStyle {
-                    flex_grow: Some(1),
-                    ..NodeStyle::default()
-                },
-                children: vec![UiNode::Text {
-                    value: shorten(&entry.post.text),
-                    tone: UiTone::Default,
-                    bold: false,
-                }],
-            },
-        ],
-    }
-}
-
-fn shorten(text: &str) -> String {
-    match text.char_indices().nth(FEED_TEXT_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
-}
-
-fn sender_label(from: &Principal, sessions: &[SessionSummary]) -> String {
-    match from {
-        Principal::Owner => "owner".to_owned(),
-        Principal::Engine => "engine".to_owned(),
-        Principal::Service { name } => name.clone(),
-        Principal::Session { session } => sessions
-            .iter()
-            .find(|s| &s.session.id == session)
-            .map_or_else(|| session.clone(), |s| s.session.name.clone()),
-    }
+fn session_name(session: &str, sessions: &[SessionSummary]) -> String {
+    sessions
+        .iter()
+        .find(|s| s.session.id == session)
+        .map_or_else(|| session.to_owned(), |s| s.session.name.clone())
 }
