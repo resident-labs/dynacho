@@ -1,6 +1,6 @@
 use dyna_session_contracts::{
     DeliverReq, DeliverRes, InterruptPendingReq, InterruptPendingRes, METHOD_DELIVER,
-    METHOD_INTERRUPT_PENDING,
+    METHOD_INTERRUPT_PENDING, SESSION_INBOX,
 };
 use nacho_contracts::agent::{RunTurnReq, SteerReq, SteerRes};
 use nacho_contracts::providers::ResolveModelRes;
@@ -11,22 +11,15 @@ use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{DEDUPE_NS, SERVICE};
+use crate::manifest::DEDUPE_NS;
 
 const DEFAULT_MAX_STEPS: u32 = 12;
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
-    service: &str,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    if service != SERVICE {
-        return Err(HostError::new(
-            "unknown_service",
-            format!("unsupported service {service}.{method}"),
-        ));
-    }
     match method {
         METHOD_DELIVER => encode(&deliver(host, decode(input)?).await?),
         METHOD_INTERRUPT_PENDING => {
@@ -38,7 +31,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         _ => Err(HostError::new(
             "unknown_method",
-            format!("unsupported call {SERVICE}.{method}"),
+            format!("unsupported call {SESSION_INBOX}.{method}"),
         )),
     }
 }

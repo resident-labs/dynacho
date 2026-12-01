@@ -18,8 +18,7 @@ serde_json = { workspace = true }
 
 [dev-dependencies]
 dyna-responsibilities = { path = "../responsibilities", features = ["native"] }
-dyna-session-inbox = { path = "../session-inbox" }
-dyna-session-tree = { path = "../session-tree", features = ["native"] }
+dyna-session-adapter = { path = "../session-adapter" }
 nacho-kernel = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

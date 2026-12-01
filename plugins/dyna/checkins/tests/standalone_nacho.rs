@@ -8,8 +8,7 @@ use dyna_checkins::{
     CheckinsConfig, DynaCheckinsNativePlugin, SERVICE as SERVICE_CHECKINS, StatusRes,
 };
 use dyna_responsibilities::{DynaResponsibilitiesNativePlugin, SERVICE as SERVICE_RESP};
-use dyna_session_inbox::SessionInboxNativePlugin;
-use dyna_session_tree::SessionTreeNativePlugin;
+use dyna_session_adapter::SessionAdapterNativePlugin;
 use nacho_contracts::agent::RunTurnReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::{
@@ -169,10 +168,7 @@ async fn mount_standalone_kernel(
     let kernel = Kernel::new();
     kernel.register_plugin(stock, Payload::empty()).await?;
     kernel
-        .register_plugin(Arc::new(SessionInboxNativePlugin::new()), Payload::empty())
-        .await?;
-    kernel
-        .register_plugin(Arc::new(SessionTreeNativePlugin::new()), Payload::empty())
+        .register_plugin(Arc::new(SessionAdapterNativePlugin::new()), Payload::empty())
         .await?;
     kernel
         .register_plugin(
