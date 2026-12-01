@@ -103,23 +103,29 @@ async fn a_box_with_a_reading_shows_its_reserved_size_meters_and_disk() {
     );
     assert!(find_text(&rendered, "Disk (box only)").is_some());
     assert!(find_text(&rendered, "4.2 GB").is_some());
-    assert!(find_text(&rendered, "No box").is_none());
+    assert!(find_text(&rendered, "Box not running").is_none());
     assert!(!text.contains("Unavailable"));
     assert!(!text.contains("sleep_compute"));
 }
 
 #[tokio::test]
-async fn without_a_box_the_block_is_one_muted_no_box_line() {
+async fn without_a_running_box_the_block_is_one_muted_line() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let lead = selected_lead(&state, &host).await;
     let rendered = page(&state, &host).await;
-    assert_eq!(find_text(&rendered, "No box").unwrap()["tone"], "muted");
+    assert_eq!(
+        find_text(&rendered, "Box not running").unwrap()["tone"],
+        "muted"
+    );
     assert!(find_text(&rendered, "Reserved").is_none());
 
     *host.box_stats.lock().unwrap() = Some(Ok(json!({ "session_id": &lead, "reading": null })));
     let rendered = page(&state, &host).await;
-    assert_eq!(find_text(&rendered, "No box").unwrap()["tone"], "muted");
+    assert_eq!(
+        find_text(&rendered, "Box not running").unwrap()["tone"],
+        "muted"
+    );
     assert!(find_text(&rendered, "Reserved").is_none());
     assert!(find(&rendered, "type", "progress").is_none());
 }
@@ -138,7 +144,7 @@ async fn an_unreadable_box_says_unavailable_without_meters() {
         );
         assert!(find_text(&rendered, "Reserved").is_none());
         assert!(find(&rendered, "type", "progress").is_none());
-        assert!(find_text(&rendered, "No box").is_none());
+        assert!(find_text(&rendered, "Box not running").is_none());
     }
 }
 
@@ -153,7 +159,7 @@ async fn the_panel_renders_without_dyna_ui_available() {
     assert_eq!(err.code, "service_not_found");
     let rendered = page(&state, &host).await;
     assert!(rendered.to_string().contains("dyna.rooms.panel-scroll"));
-    assert!(find_text(&rendered, "No box").is_some());
+    assert!(find_text(&rendered, "Box not running").is_some());
 }
 
 #[tokio::test]
@@ -163,7 +169,7 @@ async fn the_panel_is_open_by_default_with_its_hide_toggle() {
     selected_lead(&state, &host).await;
     let text = page(&state, &host).await.to_string();
     assert!(text.contains("dyna.rooms.panel-scroll"));
-    assert!(text.contains("No box"));
+    assert!(text.contains("Box not running"));
     assert!(text.contains("Holds"));
     assert!(text.contains("Child sessions"));
     assert!(text.contains("dyna.rooms.panel.hide"));
@@ -189,7 +195,7 @@ async fn the_toggle_flips_the_stored_key_and_the_panel_goes_and_comes_back() {
     }));
     let text = page(&state, &host).await.to_string();
     assert!(!text.contains("dyna.rooms.panel-scroll"));
-    assert!(!text.contains("No box"));
+    assert!(!text.contains("Box not running"));
     assert!(!text.contains("Child sessions"));
     assert!(text.contains("dyna.rooms.panel.show"));
     assert!(text.contains("Show details"));

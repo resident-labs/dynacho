@@ -44,7 +44,7 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H, session_id: &str) -> Usage 
 
 pub(crate) fn section(usage: &Usage) -> UiNode {
     let items = match usage {
-        Usage::Absent => vec![state_line("No box", UiTone::Muted)],
+        Usage::Absent => vec![state_line("Box not running", UiTone::Muted)],
         Usage::Unavailable => vec![state_line("Box · Unavailable", UiTone::Muted)],
         Usage::Reading(reading) => {
             let mut items = vec![
