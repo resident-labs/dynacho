@@ -74,7 +74,7 @@ async fn a_turn_runs_on_the_sessions_own_profile() {
 }
 
 #[tokio::test]
-async fn a_turn_for_a_session_with_an_empty_profile_errors_without_a_model_call() {
+async fn a_turn_for_a_session_with_an_empty_profile_fails_without_a_model_call() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = room_with_root_profile(&state, &host, "opus").await;
@@ -96,16 +96,21 @@ async fn a_turn_for_a_session_with_an_empty_profile_errors_without_a_model_call(
     )
     .await
     .unwrap();
-    let err = wake::wake_session(&state, &host, room_id, &created.root_session.id)
+    wake::wake_session(&state, &host, room_id, &created.root_session.id)
         .await
-        .unwrap_err();
-    assert_eq!(err.code, "no_profile");
+        .unwrap();
+    let events = host.events.lock().unwrap().clone();
+    let (_, settled) = events
+        .iter()
+        .find(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED)
+        .unwrap();
+    assert_eq!(settled["outcome"], "failed");
+    let error = settled["error"].as_str().unwrap();
     assert!(
-        err.message.contains(
+        error.contains(
             "has no profile; pick one in its About panel, or with the session tool's set_profile"
         ),
-        "{}",
-        err.message
+        "{error}"
     );
     assert!(host.turn_reqs.lock().unwrap().is_empty());
     assert!(host.profiles_calls_to("resolve").is_empty());
@@ -117,6 +122,7 @@ async fn a_session_started_without_a_profile_is_refused_for_the_owner_and_for_a_
     let host = FakeHost::default();
     let created = room_with_root_profile(&state, &host, "opus").await;
     let room_id = &created.room.id;
+    let gets = host.profiles_calls_to("get").len();
     let req = json!({"room_id": room_id, "name": "lead", "parent": &created.root_session.id});
     let by_owner = owner_call(&state, &host, "owner_start_session", req.clone())
         .await
@@ -138,7 +144,7 @@ async fn a_session_started_without_a_profile_is_refused_for_the_owner_and_for_a_
     assert!(!res.ok);
     assert!(res.summary.contains("invalid_args"), "{}", res.summary);
     assert!(res.output.contains("name and profile are required"));
-    assert!(host.profiles_calls_to("get").is_empty());
+    assert_eq!(host.profiles_calls_to("get").len(), gets);
     let tree = store::get_tree(&host, room_id).await.unwrap().unwrap();
     assert_eq!(tree.sessions.len(), 1);
 }
