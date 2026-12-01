@@ -1,5 +1,6 @@
 use std::future::Future;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
@@ -7,11 +8,13 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::routing::post;
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use nacho_kernel::{KernelError, Payload};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
+use tokio::io::AsyncReadExt;
 
 use crate::boot::DynachoHost;
 use crate::config::{ConfigError, validate_bind_security};
@@ -25,19 +28,31 @@ pub enum ServeError {
     Io(#[from] std::io::Error),
 }
 
+const APP_FILE: &str = "nacho-app";
+const CHUNK: usize = 64 * 1024;
+
 #[derive(Clone)]
 struct OwnerHttpState {
     owner: Arc<OwnerBridgePlugin>,
     token: Option<Arc<String>>,
+    app: Option<PathBuf>,
+}
+
+pub(crate) fn app_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join(APP_FILE))
 }
 
 pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
     let owner_state = OwnerHttpState {
         owner: Arc::clone(&host.owner),
         token: token.clone().map(Arc::new),
+        app: host.app_path.clone(),
     };
     let owner_router = Router::new()
         .route("/owner/service/{service}/{method}", post(owner_call_service))
+        .route("/owner/app", get(owner_app))
+        .route("/owner/app.sha256", get(owner_app_sha256))
         .layer(axum::middleware::from_fn_with_state(
             owner_state.clone(),
             require_auth,
@@ -111,6 +126,67 @@ fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
         diff |= a ^ b;
     }
     diff == 0
+}
+
+async fn owner_app(State(state): State<OwnerHttpState>) -> Response {
+    let Some(path) = existing_app(&state) else {
+        return app_missing();
+    };
+    let file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(_) => return app_missing(),
+    };
+    let stream = futures_util::stream::try_unfold(file, |mut file| async move {
+        let mut buf = vec![0_u8; CHUNK];
+        let read = file.read(&mut buf).await?;
+        buf.truncate(read);
+        Ok::<_, std::io::Error>((read > 0).then_some((buf, file)))
+    });
+    (
+        [(header::CONTENT_TYPE, "application/octet-stream")],
+        Body::from_stream(stream),
+    )
+        .into_response()
+}
+
+async fn owner_app_sha256(State(state): State<OwnerHttpState>) -> Response {
+    let Some(path) = existing_app(&state) else {
+        return app_missing();
+    };
+    let digest = match sha256_of(&path).await {
+        Ok(digest) => digest,
+        Err(_) => return app_missing(),
+    };
+    ([(header::CONTENT_TYPE, "text/plain")], digest).into_response()
+}
+
+fn existing_app(state: &OwnerHttpState) -> Option<PathBuf> {
+    state
+        .app
+        .as_deref()
+        .filter(|path| path.is_file())
+        .map(ToOwned::to_owned)
+}
+
+async fn sha256_of(path: &std::path::Path) -> std::io::Result<String> {
+    let mut file = tokio::fs::File::open(path).await?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0_u8; CHUNK];
+    loop {
+        let read = file.read(&mut buf).await?;
+        if read == 0 {
+            return Ok(format!("{:x}", hasher.finalize()));
+        }
+        hasher.update(&buf[..read]);
+    }
+}
+
+fn app_missing() -> Response {
+    (
+        StatusCode::NOT_FOUND,
+        Json(json!({ "error": "app_missing" })),
+    )
+        .into_response()
 }
 
 async fn owner_call_service(

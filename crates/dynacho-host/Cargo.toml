@@ -35,6 +35,7 @@ dyna-runtime-podman = { path = "../dyna-runtime-podman", features = ["native"] }
 dyna-sharedfs = { path = "../dyna-sharedfs" }
 dyna-subscriptions-plugin = { path = "../dyna-subscriptions-plugin", features = ["native"] }
 dyna-workflows-plugin = { path = "../dyna-workflows-plugin" }
+futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 nacho-kernel = { workspace = true }
@@ -42,6 +43,7 @@ rusqlite = { workspace = true }
 rpc-acp = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = "0.8"

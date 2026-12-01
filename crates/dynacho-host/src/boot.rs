@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use dyna_agents_md_plugin::DynaAgentsMdNativePlugin;
@@ -51,6 +52,7 @@ pub struct DynachoHost {
     pub kernel: Kernel,
     pub rpc: Arc<RpcAcpPlugin>,
     pub owner: Arc<OwnerBridgePlugin>,
+    pub(crate) app_path: Option<PathBuf>,
     mounted_ids: Vec<String>,
 }
 
@@ -130,6 +132,7 @@ impl DynachoHost {
             kernel,
             rpc,
             owner,
+            app_path: crate::http::app_path(),
             mounted_ids,
         })
     }
