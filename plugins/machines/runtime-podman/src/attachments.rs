@@ -176,19 +176,18 @@ async fn resolve_items<H: Host>(
     let mut planned_images = existing_images;
     for attachment in attachments {
         let resolved = resolve_one(host, session_id, &attachment.id).await;
-        let bytes = match &resolved {
-            Some(res) if needs_inline_image_bytes(res, supports_vision, planned_images) => {
-                let loaded = read_one(host, &attachment.id).await;
-                if loaded.as_ref().is_some_and(|b| {
-                    b.size_bytes > 0
-                        && b.size_bytes <= MAX_INLINE_IMAGE_BYTES
-                        && !b.bytes_base64.is_empty()
-                }) {
-                    planned_images += 1;
-                }
-                loaded
+        let bytes = if needs_inline_image_bytes(&attachment, supports_vision, planned_images) {
+            let loaded = read_one(host, &attachment.id).await;
+            if loaded.as_ref().is_some_and(|b| {
+                b.size_bytes > 0
+                    && b.size_bytes <= MAX_INLINE_IMAGE_BYTES
+                    && !b.bytes_base64.is_empty()
+            }) {
+                planned_images += 1;
             }
-            _ => None,
+            loaded
+        } else {
+            None
         };
         items.push(ResolvedAttachmentInput {
             attachment,

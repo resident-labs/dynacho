@@ -22,9 +22,12 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
     let mut entries = Vec::new();
     let mut images = Vec::new();
     for att in attachments {
-        let Some(resolved) = resolve_one(host, session_id, &att.id)
+        let Some((resolved, session_path)) = resolve_one(host, session_id, &att.id)
             .await
-            .filter(|res| !res.session_path.trim().is_empty())
+            .and_then(|res| {
+                let path = res.session_path.as_deref()?.trim().to_owned();
+                (!path.is_empty()).then_some((res, path))
+            })
         else {
             entries.push(format!(
                 "{} ({}, {}, not readable here)",
@@ -48,7 +51,7 @@ pub(crate) async fn resolve_attachments<H: Host + ?Sized>(
         }
         entries.push(format!(
             "{} ({}, {})",
-            resolved.session_path,
+            session_path,
             format_file_size(resolved.size_bytes),
             resolved.mime_type
         ));

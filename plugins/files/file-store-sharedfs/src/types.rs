@@ -9,6 +9,14 @@ pub struct FileStoreSharedFsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPathReq {
+    #[serde(default)]
+    pub session_id: String,
+    pub scope_id: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteFileRes {
     pub deleted: bool,
 }

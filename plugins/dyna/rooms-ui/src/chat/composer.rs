@@ -1,6 +1,6 @@
 use dyna_room::api::SessionRecord;
 use nacho_contracts::ui::{
-    AnimationEasing, AnimationKind, AnimationSpec, ButtonVariant, DropdownItem,
+    AnimationEasing, AnimationKind, AnimationSpec, ButtonVariant, DropdownItem, DropdownSearch,
     DropdownTriggerStyle, MenuDivider, MenuPlacement, SuggestGroup, UiNode, UiTone,
 };
 use serde::Deserialize;
@@ -77,6 +77,8 @@ pub(super) fn profile_picker(session: &SessionRecord, profiles: &[ProfileOption]
             repeat: false,
             live: false,
         }),
+        search: DropdownSearch::Auto,
+        custom_action: None,
         items,
         side_panel: None,
     }
@@ -86,6 +88,7 @@ fn profile_item(session: &SessionRecord, profile: &ProfileOption) -> DropdownIte
     DropdownItem {
         id: format!("dyna.rooms.session-profile.{}.{}", session.id, profile.name),
         label: profile.name.clone(),
+        value: None,
         subtitle: (!profile.model.is_empty()).then(|| profile.model.clone()),
         icon: None,
         badge: None,
@@ -111,6 +114,7 @@ fn configure_profiles_item(session_id: &str, divider: bool) -> DropdownItem {
     DropdownItem {
         id: format!("dyna.rooms.session-profile.{session_id}.configure"),
         label: "Configure profiles...".to_owned(),
+        value: None,
         subtitle: None,
         icon: Some("sliders-horizontal".to_owned()),
         badge: None,

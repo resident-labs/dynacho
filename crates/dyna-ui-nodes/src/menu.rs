@@ -1,5 +1,6 @@
 use nacho_contracts::ui::{
-    ButtonVariant, DropdownItem, DropdownTriggerStyle, MenuDivider, MenuPlacement, UiNode, UiTone,
+    ButtonVariant, DropdownItem, DropdownSearch, DropdownTriggerStyle, MenuDivider, MenuPlacement,
+    UiNode, UiTone,
 };
 use serde_json::Value;
 
@@ -38,6 +39,8 @@ impl Dropdown {
             trigger_style: DropdownTriggerStyle::Default,
             placement: MenuPlacement::Bottom,
             menu_animation: Some(menu_slide_down()),
+            search: DropdownSearch::Auto,
+            custom_action: None,
             items: self.items,
             side_panel: None,
         }
@@ -81,6 +84,7 @@ impl MenuItem {
         DropdownItem {
             id: self.id,
             label: self.label,
+            value: None,
             subtitle: None,
             icon: None,
             badge: None,
