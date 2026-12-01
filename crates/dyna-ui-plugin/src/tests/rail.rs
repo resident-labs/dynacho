@@ -42,7 +42,7 @@ fn rail_starts_with_a_drag_bar_and_has_a_tile_per_room() {
     assert_eq!(rendered.matches("ui.select_room").count(), 2);
     assert!(rendered.contains("ui.select_home"));
     assert!(rendered.contains("\"DY\""));
-    assert!(rendered.contains("\"view\":\"settings\""));
+    assert!(rendered.contains("\"view\":\"dyna.settings\""));
 }
 
 #[test]
@@ -99,13 +99,17 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
         methods,
         [
             "register_view",
+            "register_view",
+            "register_slot_provider",
             "register_slot_provider",
             "register_slot_provider",
             "ui_action"
         ]
     );
     assert_eq!(calls[0].1["slot"], "dyna_home_main");
-    assert_eq!(calls[3].1["payload"]["view"], "dyna.home");
+    assert_eq!(calls[1].1["id"], "dyna.settings");
+    assert_eq!(calls[4].1["slot"], "dyna_settings_main");
+    assert_eq!(calls[5].1["payload"]["view"], "dyna.home");
 }
 
 #[test]
@@ -192,7 +196,7 @@ fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
     assert_eq!(sessions_panel_children(&host), 1);
     seed_studio(&host, json!({ "active_view": "dyna.home" }));
     assert_eq!(sessions_panel_children(&host), 0);
-    seed_studio(&host, json!({ "active_view": "settings" }));
+    seed_studio(&host, json!({ "active_view": "dyna.settings" }));
     assert_eq!(sessions_panel_children(&host), 0);
 }
 

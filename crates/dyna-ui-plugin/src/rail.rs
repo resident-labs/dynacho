@@ -85,11 +85,16 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
+    let settings_variant = if studio.active_view == VIEW_SETTINGS {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Icon
+    };
     let settings = button(
         "dyna.ui.rail.settings".to_owned(),
         "Settings",
         Face::Icon("settings"),
-        ButtonVariant::Icon,
+        settings_variant,
         UiActionTarget {
             service: UI_SHELL.to_owned(),
             plugin_id: SHELL_ID.to_owned(),

@@ -21,7 +21,6 @@ mod rooms;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod shell;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-#[allow(dead_code)]
 mod settings;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod store;

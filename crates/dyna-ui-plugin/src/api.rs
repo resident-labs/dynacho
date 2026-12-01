@@ -8,7 +8,11 @@ use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
 use crate::rail;
 use crate::rooms;
-use crate::shell::{self, SLOT_HOME, SLOT_LEFT_RAIL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION};
+use crate::settings;
+use crate::shell::{
+    self, SLOT_HOME, SLOT_LEFT_RAIL, SLOT_SETTINGS, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
+    VIEW_SETTINGS,
+};
 use crate::store;
 
 #[derive(Debug, serde::Deserialize)]
@@ -53,6 +57,7 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_home" => handle_select_home(host).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
+        settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
         action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
 }
@@ -137,10 +142,28 @@ async fn handle_set_depth_filter<H: Host + ?Sized>(
     })
 }
 
+async fn handle_set_settings_tab<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let Some(tab) = required_str(payload, "tab") else {
+        return Ok(invalid_action("tab is required"));
+    };
+    store::set_settings_tab(host, &tab).await?;
+    shell::set_view(host, VIEW_SETTINGS).await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: json!({ "tab": tab }),
+    })
+}
+
 async fn render_ui<H: Host + ?Sized>(host: &H, req: RenderSlotReq) -> Result<Value, HostError> {
     match req.slot.as_str() {
         SLOT_LEFT_RAIL => encode(&rail::render(host).await?),
         SLOT_HOME => encode(&home::render(host).await?),
+        SLOT_SETTINGS => encode(&settings::render(host).await?),
         _ => Err(HostError::new(
             "unknown_slot",
             "unsupported UI slot for dyna.ui",

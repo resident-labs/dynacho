@@ -185,14 +185,14 @@ fn usage_error(vendor: Vendor, code: &str) -> String {
 fn empty_node() -> UiNode {
     let add = Action::new(
         "dyna.model-pool.add-account",
-        "service.ui.conversation",
-        "set_settings_tab",
+        "service.dyna_ui",
+        "ui.set_settings_tab",
     )
     .icon("plus")
     .label("Add account")
     .variant(ButtonVariant::Secondary)
     .payload(json!({ "tab": "accounts" }))
-    .plugin_id("nacho.ui.conversation")
+    .plugin_id("dyna.ui")
     .build();
     let info = nodes::boxed(
         NodeStyle {
