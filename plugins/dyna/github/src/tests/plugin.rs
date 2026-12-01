@@ -148,8 +148,9 @@ async fn test_post_notice_delivers_rendered_pr_change() {
     call_owner(&state, &host, "poll", json!({})).await.unwrap();
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0].room_id, "room1");
     assert_eq!(notices[0].target_session_id, "worker");
+    assert_eq!(notices[0].kind, "github");
+    assert!(notices[0].wake);
     assert!(notices[0].text.contains("PR owner/repo#9: CI passed."));
     assert!(notices[0].text.contains("The checks ran on abc123456789."));
 }

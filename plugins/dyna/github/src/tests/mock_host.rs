@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, Weak};
 
 use dyna_github_core::{format_rfc3339_ms, ymd_ms};
+use dyna_session_contracts::{
+    DeliverReq, DeliverRes, GetNodeReq, ListNodesReq, ListNodesRes, METHOD_DELIVER,
+    METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
@@ -9,9 +13,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{
-    LINK_SERVICE, OPS_SERVICE, RESPONSIBILITIES_SERVICE, ROOMS_SERVICE, SERVICE,
-};
+use crate::manifest::{LINK_SERVICE, OPS_SERVICE, RESPONSIBILITIES_SERVICE, SERVICE};
 use crate::ops::PluginState;
 
 pub(crate) type HttpHook = dyn Fn(&HttpRequest) -> Option<HttpResponse> + Send + Sync;
@@ -61,8 +63,9 @@ pub(crate) struct RecordedHold {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RecordedNotice {
-    pub room_id: String,
     pub target_session_id: String,
+    pub kind: String,
+    pub wake: bool,
     pub text: String,
 }
 
@@ -176,34 +179,45 @@ impl MockHost {
         self.state.lock().unwrap().link_calls.clone()
     }
 
-    fn handle_rooms(&self, method: &str, input: &Value) -> Result<Value, HostError> {
+    fn tree_node(s: &MockState, room: &str, id: &str, name: &str) -> SessionTreeNode {
+        let parent_id = s.parents.get(id).cloned().or_else(|| {
+            s.roots
+                .get(room)
+                .filter(|root| root.as_str() != id)
+                .cloned()
+        });
+        SessionTreeNode {
+            session_id: id.to_owned(),
+            scope_id: room.to_owned(),
+            name: (!name.is_empty()).then(|| name.to_owned()),
+            parent_id,
+            ..SessionTreeNode::default()
+        }
+    }
+
+    fn handle_session_tree(&self, method: &str, input: &Value) -> Result<Value, HostError> {
         let s = self.state.lock().unwrap();
         match method {
-            "get_session_room" => {
-                let id = input["session_id"].as_str().unwrap_or("");
-                let room = s.sessions.iter().find(|(_, sid, _)| sid == id);
-                Ok(json!({ "room_id": room.map(|(room, _, _)| room) }))
-            }
-            "list_sessions" => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let sessions: Vec<Value> = s
+            METHOD_GET_NODE => {
+                let req: GetNodeReq = serde_json::from_value(input.clone()).unwrap();
+                let found = s
                     .sessions
                     .iter()
-                    .filter(|(room, _, _)| room == room_id)
-                    .map(|(room, id, name)| {
-                        json!({
-                            "session": { "id": id, "room_id": room, "name": name, "parent": s.parents.get(id) },
-                            "depth": 0,
-                            "busy": false
-                        })
-                    })
-                    .collect();
-                Ok(json!({ "room_id": room_id, "sessions": sessions }))
+                    .find(|(_, sid, _)| sid == &req.session_id)
+                    .ok_or_else(|| {
+                        HostError::new("session_not_found", format!("missing {}", req.session_id))
+                    })?;
+                Ok(serde_json::to_value(Self::tree_node(&s, &found.0, &found.1, &found.2)).unwrap())
             }
-            "get_room" => {
-                let room_id = input["room_id"].as_str().unwrap_or("");
-                let root = s.roots.get(room_id).cloned().unwrap_or_default();
-                Ok(json!({ "id": room_id, "name": room_id, "root_session_id": root }))
+            METHOD_LIST_NODES => {
+                let req: ListNodesReq = serde_json::from_value(input.clone()).unwrap();
+                let nodes: Vec<SessionTreeNode> = s
+                    .sessions
+                    .iter()
+                    .filter(|(room, _, _)| req.scope_id.as_deref().is_none_or(|id| id == room))
+                    .map(|(room, id, name)| Self::tree_node(&s, room, id, name))
+                    .collect();
+                Ok(serde_json::to_value(ListNodesRes { nodes }).unwrap())
             }
             _ => Err(HostError::new("unknown_method", method)),
         }
@@ -436,18 +450,22 @@ impl Host for MockHost {
                 });
                 Ok(json!({}))
             }
-            ROOMS_SERVICE if method == "post_notice" => {
-                self.state.lock().unwrap().notices.push(RecordedNotice {
-                    room_id: input["room_id"].as_str().unwrap_or("").to_owned(),
-                    target_session_id: input["target_session_id"]
-                        .as_str()
-                        .unwrap_or("")
-                        .to_owned(),
-                    text: input["text"].as_str().unwrap_or("").to_owned(),
+            SESSION_INBOX if method == METHOD_DELIVER => {
+                let req: DeliverReq = serde_json::from_value(input).unwrap();
+                let mut s = self.state.lock().unwrap();
+                s.notices.push(RecordedNotice {
+                    target_session_id: req.session_id,
+                    kind: req.kind,
+                    wake: req.wake,
+                    text: req.text,
                 });
-                Ok(json!({}))
+                Ok(serde_json::to_value(DeliverRes {
+                    delivered: true,
+                    woke: req.wake,
+                })
+                .unwrap())
             }
-            ROOMS_SERVICE => self.handle_rooms(method, &input),
+            SESSION_TREE => self.handle_session_tree(method, &input),
             services::TOOLS => {
                 self.state
                     .lock()

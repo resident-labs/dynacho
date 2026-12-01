@@ -1,21 +1,15 @@
 use std::sync::Arc;
 
 use dyna_github_core::{GitHubClient, format_rfc3339_ms};
-use serde::Deserialize;
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use serde_json::{Value, json};
 
 use crate::gate::{Request, room_repos, submit};
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::ROOMS_SERVICE;
 use crate::ops::PluginState;
 use crate::ops_api::send;
 use crate::rest::{Normalised, classify};
 use crate::transport::NachoGitHubTransport;
-
-#[derive(Deserialize)]
-struct RoomRoot {
-    root_session_id: String,
-}
 
 pub(crate) fn quota_guard(client: &GitHubClient<NachoGitHubTransport>) -> Result<(), HostError> {
     let (reset_ms, low) = client.low();
@@ -72,14 +66,16 @@ async fn read_other(
     ids: (&str, &str),
     norm: &Normalised,
 ) -> Result<Value, HostError> {
-    let room: RoomRoot = call_json(
+    let node: SessionTreeNode = call_json(
         host,
-        ROOMS_SERVICE,
-        "get_room",
-        &json!({ "room_id": ids.1 }),
+        SESSION_TREE,
+        METHOD_GET_NODE,
+        &GetNodeReq {
+            session_id: ids.0.to_owned(),
+        },
     )
     .await?;
-    if room.root_session_id != ids.0 {
+    if node.parent_id.is_some() || node.scope_id != ids.1 {
         return Err(HostError::new(
             "forbidden",
             "only the room's root session may read outside the room's repositories (search, user, gists, notifications, graphql)",

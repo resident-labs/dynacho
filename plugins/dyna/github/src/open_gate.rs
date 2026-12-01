@@ -1,30 +1,19 @@
 use std::sync::Arc;
 
 use dyna_github_core::valid_repo;
+use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{ID, OPS_SERVICE, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::ops::Principal;
 use crate::ops_open::{KIND_PR_OPEN, PrOpenReq, PrOpenRes};
 use crate::store::load_repos;
 
-#[derive(Deserialize)]
-struct SessionNames {
-    sessions: Vec<SessionEntry>,
-}
-
-#[derive(Deserialize)]
-struct SessionEntry {
-    session: SessionName,
-}
-
-#[derive(Deserialize)]
 pub(crate) struct SessionName {
     pub id: String,
     pub name: String,
-    #[serde(default)]
     pub parent: Option<String>,
 }
 
@@ -109,17 +98,23 @@ pub(crate) async fn room_sessions(
     host: &dyn Host,
     room_id: &str,
 ) -> Result<Vec<SessionName>, HostError> {
-    let listed: SessionNames = call_json(
+    let listed: ListNodesRes = call_json(
         host,
-        ROOMS_SERVICE,
-        "list_sessions",
-        &json!({ "room_id": room_id }),
+        SESSION_TREE,
+        METHOD_LIST_NODES,
+        &ListNodesReq {
+            scope_id: Some(room_id.to_owned()),
+        },
     )
     .await?;
     Ok(listed
-        .sessions
+        .nodes
         .into_iter()
-        .map(|entry| entry.session)
+        .map(|node| SessionName {
+            id: node.session_id,
+            name: node.name.unwrap_or_default(),
+            parent: node.parent_id,
+        })
         .collect())
 }
 
