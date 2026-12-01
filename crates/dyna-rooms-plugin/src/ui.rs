@@ -218,6 +218,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
         "rooms.toggle_panel" => panel::toggle::toggle(host).await,
         "rooms.open_hold_modal" => panel::holds::open(host, req.payload).await,
         "rooms.close_hold_modal" => panel::holds::close(host).await,
+        "rooms.open_url" => panel::github::open_url(host, req.payload).await,
         action_id => {
             return UiActionRes {
                 ok: false,

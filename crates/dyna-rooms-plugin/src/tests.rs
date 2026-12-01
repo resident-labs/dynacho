@@ -30,6 +30,7 @@ mod pre_model_tests;
 mod profiles;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
+type ServiceFn = Box<dyn Fn(&str, &str, &Value) -> Option<Result<Value, HostError>> + Send + Sync>;
 
 #[derive(Default)]
 struct FakeHost {
@@ -46,6 +47,7 @@ struct FakeHost {
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
+    services: Option<ServiceFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     loop_running: Mutex<bool>,
@@ -80,6 +82,13 @@ impl FakeHost {
     }
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        if let Some(res) = self
+            .services
+            .as_ref()
+            .and_then(|hook| hook(service, method, &input))
+        {
+            return res;
+        }
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
             (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
@@ -1264,6 +1273,7 @@ mod session_chat;
 mod session_post;
 mod session_page;
 mod session_panel;
+mod panel_holds;
 mod session_stop;
 mod turn_redraw;
 mod mentions;

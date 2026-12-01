@@ -75,7 +75,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let session_id = selected.session.id.as_str();
     let panel_open = panel::toggle::is_open(host).await;
     let side = if panel_open {
-        Some(panel::render::render(host, session_id, &sessions).await)
+        Some(panel::render::render(host, &active.id, session_id, &sessions).await)
     } else {
         None
     };
