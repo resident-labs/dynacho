@@ -1181,3 +1181,4 @@ mod sessions_sidebar;
 mod session_chat;
 mod session_page;
 mod session_stop;
+mod turn_redraw;
