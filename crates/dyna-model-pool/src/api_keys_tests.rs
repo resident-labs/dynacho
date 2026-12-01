@@ -348,7 +348,7 @@ async fn openais_refusal_shows_only_its_first_sentence() {
     act(
         &kernel,
         "model_pool.api_provider_save",
-        key_payload("sk-fake"),
+        key_payload("sk-fake-0123456789abcdef"),
     )
     .await;
     let list = page(&kernel).await;
