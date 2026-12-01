@@ -1,0 +1,221 @@
+use nacho_contracts::tools::InvokeToolRes;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::host::{Host, HostError, call_json, decode};
+use crate::manifest::{
+    FOREGROUND_MS, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, ROOMS_SERVICE, STEP_MS, TIMEOUT_CAP_MS,
+};
+use crate::poll::{capped, schedule};
+use crate::shell;
+use crate::state::JobsState;
+use crate::store::{Job, JobState, finish, insert_job, prune_finished, session_jobs, update};
+use crate::text::{format_duration, tail_lossy};
+
+#[derive(Deserialize)]
+struct RunArgs {
+    command: String,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    timeout_ms: Option<i64>,
+}
+
+#[derive(Deserialize)]
+struct SessionRoom {
+    room_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SessionProject {
+    project: Option<ProjectRoot>,
+}
+
+#[derive(Deserialize)]
+struct ProjectRoot {
+    root_path: String,
+}
+
+pub(crate) fn result(
+    ok: bool,
+    summary: String,
+    output: String,
+    exit_code: Option<i32>,
+) -> InvokeToolRes {
+    InvokeToolRes {
+        ok,
+        summary,
+        output,
+        file_path: None,
+        additions: 0,
+        deletions: 0,
+        backend_used: Some("local".to_owned()),
+        exit_code,
+    }
+}
+
+async fn project_root(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
+    let found: SessionProject = call_json(
+        host,
+        nacho_contracts::services::PROJECTS,
+        "get_session_project",
+        &json!({ "session_id": session_id }),
+    )
+    .await?;
+    found
+        .project
+        .map(|project| project.root_path)
+        .ok_or_else(|| {
+            HostError::new(
+                "no_project",
+                "this session has no project, so there is no directory to run the command in",
+            )
+        })
+}
+
+async fn session_room(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
+    let found: SessionRoom = call_json(
+        host,
+        ROOMS_SERVICE,
+        "get_session_room",
+        &json!({ "session_id": session_id }),
+    )
+    .await?;
+    found.room_id.ok_or_else(|| {
+        HostError::new(
+            "session_not_found",
+            format!("session '{session_id}' is not registered in any room"),
+        )
+    })
+}
+
+pub(crate) async fn run_command(
+    state: &JobsState,
+    host: &dyn Host,
+    session_id: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, HostError> {
+    let args: RunArgs = decode(arguments)?;
+    if args.command.trim().is_empty() {
+        return Err(HostError::new("invalid", "command must not be empty"));
+    }
+    let cwd = project_root(host, session_id).await?;
+    let room_id = session_room(host, session_id).await?;
+    let running = session_jobs(host, session_id)
+        .await?
+        .iter()
+        .filter(|job| job.state == JobState::Running)
+        .count();
+    if running >= MAX_RUNNING {
+        return Err(HostError::new(
+            "too_many_jobs",
+            format!(
+                "{MAX_RUNNING} jobs are already running for this session; wait for one to end or cancel one"
+            ),
+        ));
+    }
+    prune_finished(host, session_id).await?;
+    let id = state.next_id(host.now_ms());
+    let started = shell::start(host, &cwd, &id, &args.command).await?;
+    let job = Job {
+        id,
+        session_id: session_id.to_owned(),
+        room_id,
+        command: args.command,
+        description: args.description.unwrap_or_default(),
+        started_ms: host.now_ms(),
+        state: JobState::Running,
+        exit_code: None,
+        pgid: started.pgid,
+        dir: started.dir,
+        background: false,
+        woken: false,
+        timeout_ms: args.timeout_ms.map(|ms| ms.clamp(1, TIMEOUT_CAP_MS)),
+        cause: None,
+        ended_ms: None,
+        read_offset: 0,
+        polls: 0,
+    };
+    insert_job(host, &job).await?;
+    wait_foreground(host, &job).await
+}
+
+async fn wait_foreground(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+    loop {
+        match shell::exit_code(host, &job.dir).await {
+            Ok(Some(code)) => return exited(host, job, code).await,
+            Ok(None) => {}
+            Err(_) => return background(host, job).await,
+        }
+        let now = host.now_ms();
+        if job.timed_out(now) {
+            return timed_out(host, job).await;
+        }
+        if now - job.started_ms >= FOREGROUND_MS {
+            return background(host, job).await;
+        }
+        host.sleep(STEP_MS).await;
+    }
+}
+
+async fn output_of(host: &dyn Host, job: &Job) -> String {
+    let raw = shell::tail(host, &job.dir, RESULT_TAIL + 1).await;
+    let (shown, cut) = tail_lossy(&raw, RESULT_TAIL);
+    if cut {
+        format!(
+            "[output cut to the last 8 KiB; full output: {}]\n{shown}",
+            job.out_path()
+        )
+    } else {
+        shown
+    }
+}
+
+async fn exited(host: &dyn Host, job: &Job, code: i32) -> Result<InvokeToolRes, HostError> {
+    let state = if code == 0 {
+        JobState::Done
+    } else {
+        JobState::Failed
+    };
+    finish(host, &job.id, (state, Some(code), None)).await?;
+    let summary = match job.description.trim() {
+        "" => format!("Command exited with code {code}"),
+        text => text.to_owned(),
+    };
+    Ok(result(
+        code == 0,
+        summary,
+        output_of(host, job).await,
+        Some(code),
+    ))
+}
+
+async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+    shell::kill(host, job.pgid).await;
+    finish(host, &job.id, (JobState::Failed, None, Some("timeout"))).await?;
+    let lasted = format_duration(host.now_ms() - job.started_ms);
+    let summary = format!("Command stopped by its timeout after {lasted}");
+    Ok(result(false, summary, output_of(host, job).await, None))
+}
+
+async fn background(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+    let moved = update(host, &job.id, |row| {
+        (row.state == JobState::Running).then(|| {
+            row.background = true;
+        })
+    })
+    .await?;
+    if moved.is_some() {
+        schedule(host, &job.id, capped(job, POLL_FIRST_MS, host.now_ms())).await;
+    }
+    let text = format!(
+        "[job {}] moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes.",
+        job.id
+    );
+    Ok(result(
+        true,
+        "Moved to the background".to_owned(),
+        text,
+        None,
+    ))
+}

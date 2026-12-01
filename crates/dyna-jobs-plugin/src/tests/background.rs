@@ -1,0 +1,222 @@
+use serde_json::{Value, json};
+
+use crate::api::on_event;
+use crate::manifest::{TOPIC_POLL, TOPIC_SESSION_CLOSED};
+use crate::state::JobsState;
+use crate::tests::mock_host::{MockHost, rig, tool};
+use crate::tools::mounted;
+use std::sync::Arc;
+
+async fn slow(state: &JobsState, host: &Arc<MockHost>, session: &str) -> String {
+    let args = json!({ "command": "make all", "description": "build it" });
+    tool((state, host), session, "run_command", args).await;
+    host.started().last().unwrap().clone()
+}
+
+async fn poll(host: &Arc<MockHost>, id: &str) {
+    on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
+}
+
+fn delays(host: &Arc<MockHost>) -> Vec<Value> {
+    host.timers()
+        .iter()
+        .map(|t| t["input"]["delay_ms"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    host.finish_job(&id, 0, "built\n");
+    host.advance(60_000);
+    poll(&host, &id).await;
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["room_id"], "room1");
+    assert_eq!(notices[0]["target_session_id"], "s1");
+    assert_eq!(notices[0]["woken_at_post"], true);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!("job {id} ended, exit 0, 1m 30s: build it\n")),
+        "{text}"
+    );
+    assert!(text.contains("built\n"));
+    assert!(text.ends_with(&format!("full output: /tmp/dyna-jobs/{id}/out")));
+    assert_eq!(host.row(&id)["state"], "done");
+    assert_eq!(host.row(&id)["woken"], true);
+    poll(&host, &id).await;
+    assert_eq!(host.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn a_poll_before_the_end_backs_off_to_five_minutes() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    for _ in 0..5 {
+        poll(&host, &id).await;
+    }
+    assert_eq!(
+        delays(&host),
+        [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
+    );
+    assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_post_leaves_the_row_for_a_retry() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    host.finish_job(&id, 1, "oops\n");
+    host.fail_notices(1);
+    poll(&host, &id).await;
+    assert!(host.notices().is_empty());
+    assert_eq!(host.row(&id)["woken"], false);
+    assert_eq!(delays(&host).last().unwrap(), 30_000);
+    poll(&host, &id).await;
+    assert_eq!(host.notices().len(), 1);
+    assert_eq!(host.row(&id)["woken"], true);
+    assert!(
+        host.notices()[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("exit 1")
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_kills_the_job_and_wakes_the_session() {
+    let (state, host) = rig();
+    let args = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 60_000 });
+    tool((&state, &host), "s1", "run_command", args).await;
+    let id = host.started()[0].clone();
+    host.advance(31_000);
+    poll(&host, &id).await;
+    assert_eq!(host.kills(), [host.pgid(&id)]);
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["text"].as_str().unwrap().starts_with(&format!(
+        "job {id} stopped by its timeout after 1m 1s: wait"
+    )));
+}
+
+#[tokio::test]
+async fn a_row_whose_process_is_gone_becomes_lost_on_mount_and_wakes_once() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    host.write_out(&id, "partial\n");
+    host.lose(&id);
+    mounted(host.as_ref()).await;
+    assert_eq!(host.row(&id)["state"], "lost");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(
+        text.starts_with(&format!(
+            "job {id} lost: the process is gone; output so far:\npartial\n"
+        )),
+        "{text}"
+    );
+    mounted(host.as_ref()).await;
+    assert_eq!(host.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn mount_wakes_for_a_job_that_ended_meanwhile_and_adopts_a_foreground_row() {
+    let (state, host) = rig();
+    let ended = slow(&state, &host, "s1").await;
+    host.finish_job(&ended, 0, "ok\n");
+    let waiting = slow(&state, &host, "s1").await;
+    let mut row = host.row(&waiting);
+    row["background"] = json!(false);
+    host.put_row(&waiting, row);
+    mounted(host.as_ref()).await;
+    assert_eq!(host.notices().len(), 1);
+    assert_eq!(host.row(&waiting)["background"], true);
+    assert_eq!(host.row(&waiting)["state"], "running");
+    assert!(delays(&host).len() >= 3);
+}
+
+#[tokio::test]
+async fn a_closed_session_cancels_its_jobs_and_never_wakes() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    on_event(
+        host.as_ref(),
+        TOPIC_SESSION_CLOSED,
+        json!({ "room_id": "room1", "closed": ["s1"] }),
+    )
+    .await;
+    assert_eq!(host.kills(), [host.pgid(&id)]);
+    assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{id}")]);
+    assert_eq!(host.row_count(), 0);
+    assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn every_timer_poll_turns_a_dead_waiter_into_lost_and_wakes() {
+    let (state, host) = rig();
+    let id = slow(&state, &host, "s1").await;
+    host.lose(&id);
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "lost");
+    assert_eq!(host.notices().len(), 1);
+    poll(&host, &id).await;
+    assert_eq!(host.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn a_poll_never_runs_later_than_the_timeout() {
+    let (state, host) = rig();
+    let args = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 40_000 });
+    tool((&state, &host), "s1", "run_command", args).await;
+    let id = host.started()[0].clone();
+    assert_eq!(delays(&host), [10_000]);
+    host.advance(5_000);
+    poll(&host, &id).await;
+    assert_eq!(delays(&host).last().unwrap(), 5_000);
+    host.advance(5_000);
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert_eq!(host.notices().len(), 1);
+}
+
+#[tokio::test]
+async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
+    let (state, host) = rig();
+    host.fail_exit_checks();
+    let args = json!({ "command": "make all", "description": "build it" });
+    let res = tool((&state, &host), "s1", "run_command", args).await;
+    let id = host.started()[0].clone();
+    assert!(res.ok);
+    assert!(
+        res.output
+            .starts_with(&format!("[job {id}] moved to the background"))
+    );
+    assert_eq!(host.row(&id)["background"], true);
+    assert_eq!(delays(&host), [30_000]);
+}
+
+#[tokio::test]
+async fn closing_a_session_removes_its_finished_rows_and_directories_too() {
+    let (state, host) = rig();
+    let running = slow(&state, &host, "s1").await;
+    let other = slow(&state, &host, "s2").await;
+    host.finish_on_start(0, "");
+    let fast = json!({ "command": "true" });
+    tool((&state, &host), "s1", "run_command", fast).await;
+    let finished = host.started()[2].clone();
+    assert_eq!(host.row_count(), 3);
+    let closed = json!({ "room_id": "room1", "closed": ["s1"] });
+    on_event(host.as_ref(), TOPIC_SESSION_CLOSED, closed).await;
+    assert_eq!(host.row_count(), 1);
+    assert_eq!(host.row(&other)["state"], "running");
+    let mut removed = host.removed();
+    removed.sort();
+    let mut expected = [running, finished].map(|id| format!("/tmp/dyna-jobs/{id}"));
+    expected.sort();
+    assert_eq!(removed, expected);
+    assert_eq!(host.kills().len(), 1);
+}
