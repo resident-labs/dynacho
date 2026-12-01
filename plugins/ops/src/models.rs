@@ -217,6 +217,8 @@ pub struct OpDecideReq {
     pub reason: String,
     #[serde(default)]
     pub actor_session: Option<String>,
+    #[serde(default)]
+    pub grant: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, call_void, decode};
 use crate::manifest::{JOB_PREFIX, NAMESPACE, job_key};
-use crate::shell;
+use crate::shell::{self, Place};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -47,9 +47,18 @@ pub(crate) struct Job {
     pub ended_ms: Option<i64>,
     pub read_offset: usize,
     pub polls: u32,
+    #[serde(default)]
+    pub host: Option<String>,
 }
 
 impl Job {
+    pub(crate) fn place(&self) -> Place<'_> {
+        match self.host.as_deref() {
+            Some(host_id) => Place::Remote(host_id),
+            None => Place::Local("/"),
+        }
+    }
+
     pub(crate) fn out_path(&self) -> String {
         format!("{}/out", self.dir)
     }
@@ -165,7 +174,7 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
     )
     .await?;
-    shell::remove(host, &job.dir).await;
+    shell::remove(host, job.place(), &job.dir).await;
     Ok(())
 }
 

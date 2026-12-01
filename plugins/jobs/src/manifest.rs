@@ -6,6 +6,9 @@ pub const SERVICE: &str = "service.dyna_jobs";
 pub const NAMESPACE: &str = "dyna.jobs";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
+pub const OPS_SERVICE: &str = "service.dyna_ops";
+pub const LINK_SERVICE: &str = "service.dyna_link";
+pub const COMPUTE_HOSTS_SERVICE: &str = "service.compute_hosts";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 6] = [
@@ -26,6 +29,7 @@ pub const GUEST_REQUIRES: [&str; 5] = [
 
 pub const TOPIC_POLL: &str = "dyna.jobs.poll";
 pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub const TOPIC_LINK_READY: &str = "dyna.link.ready";
 
 pub const RUN_COMMAND: &str = "run_command";
 pub const JOB: &str = "job";
@@ -36,6 +40,7 @@ pub const GONE_RECHECK_MS: u64 = 500;
 pub const POLL_FIRST_MS: u64 = 30_000;
 pub const POLL_CAP_MS: u64 = 300_000;
 pub const TIMEOUT_CAP_MS: i64 = 7_200_000;
+pub const HOST_DEFAULT_TIMEOUT_MS: i64 = 600_000;
 pub const MAX_RUNNING: usize = 8;
 pub const KEEP_FINISHED: usize = 20;
 pub const RESULT_TAIL: usize = 8 * 1024;

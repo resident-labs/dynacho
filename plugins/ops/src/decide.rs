@@ -4,7 +4,7 @@ use dyna_room::types::Principal;
 use serde_json::json;
 
 use crate::api::run_approved_op;
-use crate::authority::{Request, RoomView, load_room_view};
+use crate::authority::{self, GrantReq, Request, RoomView, load_room_view};
 use crate::domain::{RoomTreeSnapshot, is_expired, resolve_action_actor};
 use crate::host::{Gate, Host, HostError};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
@@ -157,11 +157,47 @@ pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation
     post_notice(host, &op.room_id, Some(target), &text).await;
 }
 
+async fn maybe_grant<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    req: &OpDecideReq,
+    decided: &Operation,
+    view: &RoomView,
+) -> Result<(), HostError> {
+    if req.decision != Decision::Allow || !req.grant || decided.room_id.is_empty() {
+        return Ok(());
+    }
+    let Some(requester) = decided.actor.session_id() else {
+        return Ok(());
+    };
+    if view.is_root(requester) {
+        return Ok(());
+    }
+    authority::handle_grant(
+        host,
+        gate,
+        GrantReq {
+            room_id: decided.room_id.clone(),
+            actor_session: req.actor_session.clone(),
+            session: requester.to_owned(),
+            kinds: vec![decided.kind.clone()],
+        },
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     req: OpDecideReq,
 ) -> Result<OpDecideRes, HostError> {
+    if req.grant && req.decision != Decision::Allow {
+        return Err(HostError::new(
+            "invalid_input",
+            "grant is only valid with allow",
+        ));
+    }
     let actor = resolve_action_actor(req.actor_session.as_deref());
     let idx = get_op_index(host, &req.id)
         .await?
@@ -181,6 +217,7 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
         }),
     )
     .await;
+    maybe_grant(host, gate, &req, &decided, &view).await?;
     let operation = match req.decision {
         Decision::Allow => {
             let ran = run_approved_op(host, gate, &idx.room_id, &req.id).await?;

@@ -221,6 +221,12 @@ pub(crate) async fn handle_decide<H: Host + ?Sized>(
     if !req.id.starts_with(QUESTION_PREFIX) {
         return encode(&handle_op_decide(host, gate, req).await?);
     }
+    if req.grant {
+        return Err(HostError::new(
+            "invalid_input",
+            "grant is only valid with allow",
+        ));
+    }
     if req.decision != Decision::Forward {
         return Err(HostError::new(
             "invalid_input",
