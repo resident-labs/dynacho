@@ -17,7 +17,7 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
-use crate::models::{ActiveTurn, RoomsConfig};
+use crate::models::{ActiveTurn, FeedEntry, RoomsConfig};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
     SetSessionPausedRes, StartSessionRes, SteerSessionRes,
@@ -654,8 +654,19 @@ async fn run_turn_return_driven_settlement_replies_owed_and_waiting_notice() {
 
     wake::wake_session(&state, &host, room_id, &lead.session.id).await.unwrap();
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
-    assert!(feed.iter().any(|e| e.post.text.contains("waiting for 1 job")));
-    assert!(load_session(&state, &host, room_id, &lead.session.id).await.unwrap().value.active_turn.is_none());
+    let notices: Vec<&FeedEntry> = feed
+        .iter()
+        .filter(|e| e.post.text.contains("waiting for 1 job"))
+        .collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].from, Principal::Engine);
+    assert_eq!(notices[0].surface, Surface::Engine);
+    assert!(notices[0].deliveries.is_empty());
+    assert!(!feed.iter().any(|e| e.from == Principal::session(&lead.session.id)));
+    let rt = load_session(&state, &host, room_id, &lead.session.id).await.unwrap().value;
+    assert!(rt.active_turn.is_none());
+    assert_eq!(rt.replies_owed.len(), 1);
+    assert_eq!(rt.replies_owed[0].target, Some(Principal::Owner));
     host.clear_resp_hold(&lead.session.id, "shell_job", "j1");
     assert!(crate::resp::list_holds(&host, &lead.session.id).await.unwrap().is_empty());
 }
@@ -1262,3 +1273,4 @@ mod screens_api;
 mod steer_during_tool_call;
 mod stopped_turn;
 mod turn_redraw;
+mod waiting_notice;

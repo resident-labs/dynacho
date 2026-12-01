@@ -25,6 +25,7 @@ use crate::profile;
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime,
 };
+use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp::{self, RespHold};
 use crate::stopped;
 use crate::store::{
@@ -408,21 +409,27 @@ async fn commit_settle<H: Host + ?Sized>(
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
-    let reply_text = out
-        .waiting_notice
-        .clone()
-        .unwrap_or_else(|| render_turn_ended(req.outcome, &req.final_text, &req.error));
+    let reply_text = render_turn_ended(req.outcome, &req.final_text, &req.error);
     let batch = FinalReplyBatch {
         room_id: &req.room_id,
         from_session: &req.session_id,
         replies: &out.replies,
+        ended_posts: &settle_in.ended_posts,
         text: &reply_text,
+        waiting_notice: out.waiting_notice.as_deref(),
         reply_seed: &req.turn_id,
         after_seq: active.as_ref().map_or(0, |a| a.start_feed_seq),
     };
-    let mut targets = deliver_final_replies(host, &batch).await?;
+    let mut targets = deliver_turn_replies(host, &batch).await?;
     if !rt.value.paused && has_pending_wake(&rt.value) {
         targets.push(req.session_id.clone());
+    }
+    rt.save(host).await?;
+    drop(rt);
+    for target in deliver_end_posts(state, host, &batch).await? {
+        if !targets.iter().any(|s| s == &target) {
+            targets.push(target);
+        }
     }
     targets.retain(|id| {
         !tree
@@ -430,7 +437,6 @@ async fn commit_settle<H: Host + ?Sized>(
             .get(id)
             .is_some_and(SessionRecord::has_handler)
     });
-    rt.save(host).await?;
     let parent = tree
         .sessions
         .get(&req.session_id)
@@ -546,68 +552,6 @@ async fn build_settle_input<H: Host + ?Sized>(
         child_at_work,
         previous_owed: rt.replies_owed.clone(),
     })
-}
-
-struct FinalReplyBatch<'a> {
-    room_id: &'a str,
-    from_session: &'a str,
-    replies: &'a [dyna_room::types::FinalReply],
-    text: &'a str,
-    reply_seed: &'a str,
-    after_seq: u64,
-}
-
-async fn deliver_final_replies<H: Host + ?Sized>(
-    host: &H,
-    batch: &FinalReplyBatch<'_>,
-) -> Result<Vec<SessionId>, HostError> {
-    let mut targets = Vec::new();
-    if batch.text.is_empty() {
-        return Ok(targets);
-    }
-    let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
-        .await?
-        .into_iter()
-        .map(|e| e.id)
-        .collect();
-    for (idx, reply) in batch.replies.iter().enumerate() {
-        let Some(target) = reply.reply.target.as_ref().filter(|_| reply.posted.is_empty()) else {
-            continue;
-        };
-        let target_id = target.session_id();
-        let id = format!("{}_{idx}", batch.reply_seed);
-        let entry = FeedEntry {
-            id,
-            seq: 0,
-            from: Principal::session(batch.from_session),
-            surface: Surface::Session,
-            post: PostCreated {
-                text: batch.text.to_owned(),
-                home: reply.reply.home.clone(),
-                mentions: vec![target.clone()],
-                context: String::new(),
-                spoken: false,
-                source: None,
-                hook: String::new(),
-            },
-            created_at_ms: host.now_ms(),
-            deliveries: target_id
-                .map(|id| EntryDelivery::wake(id, Surface::Session, ReplyChannel::none()))
-                .into_iter()
-                .collect(),
-            end_turn: false,
-        };
-        if !written.contains(&entry.id) {
-            store::append_post(host, batch.room_id, &entry).await?;
-        }
-        let Some(target_id) = target_id else {
-            continue;
-        };
-        if !targets.iter().any(|s| s == target_id) {
-            targets.push(target_id.to_owned());
-        }
-    }
-    Ok(targets)
 }
 
 pub(crate) async fn compute_waits<H: Host + ?Sized>(

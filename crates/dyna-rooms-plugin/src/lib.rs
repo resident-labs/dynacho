@@ -18,6 +18,7 @@ mod pending;
 mod pre_model;
 mod profile;
 mod redraw;
+mod replies;
 mod resp;
 mod room_settings;
 mod stopped;

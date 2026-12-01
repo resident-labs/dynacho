@@ -165,3 +165,32 @@ fn parity_waiting_reasons_clearing_and_visual_fixture() {
     assert_eq!(waits.get("ask"), Some(&SessionWaiting { kind: WaitKind::Owner, count: 1, name: String::new() }));
     assert!(!waits.contains_key("root") && !waits.contains_key("idle"));
 }
+
+#[test]
+fn parity_waiting_turn_keeps_owner_in_replies_owed_until_non_waiting_turn() {
+    let owner_ch = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(Principal::Owner),
+        home: Conversation::Feed,
+        reply_to: String::new(),
+    };
+    let mut ds = vec![taken(1, owner_ch.clone())];
+    let mut first = base_settle();
+    first.shell_jobs = 1;
+    let out1 = settle_turn(&mut ds, &first);
+    assert_eq!(out1.next_owed, vec![owner_ch.clone()]);
+    assert_eq!(
+        out1.waiting_notice.as_deref(),
+        Some("child's turn ended; it is waiting for 1 job.")
+    );
+
+    let mut second = base_settle();
+    second.turn_id = "turn2".to_owned();
+    second.final_text = "all done".to_owned();
+    second.previous_owed = out1.next_owed;
+    let out2 = settle_turn(&mut ds, &second);
+    assert!(out2.next_owed.is_empty());
+    assert!(out2.waiting_notice.is_none());
+    assert_eq!(out2.replies.len(), 1);
+    assert_eq!(out2.replies[0].reply, owner_ch);
+}

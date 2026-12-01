@@ -247,13 +247,17 @@ fn record_waiting_debt(later: &mut Vec<ReplyChannel>, replies: &[FinalReply], in
         }
         let owes_session = matches!(reply.reply.target, Some(Principal::Session { .. }))
             && input.ended_posts.is_empty();
+        let owes_owner = matches!(reply.reply.target, Some(Principal::Owner))
+            && !matches!(reply.reply.home, Conversation::Discord { .. })
+            && input.ended_posts.is_empty()
+            && reply.posted.is_empty();
         let owes_discord = matches!(reply.reply.home, Conversation::Discord { .. })
             && input.final_text.is_empty()
             && reply.posted.is_empty();
         let already = later
             .iter()
             .any(|to| to.target == reply.reply.target && to.home == reply.reply.home);
-        if (owes_session || owes_discord) && !already {
+        if (owes_session || owes_owner || owes_discord) && !already {
             later.push(reply.reply.clone());
         }
     }
