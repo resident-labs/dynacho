@@ -6,6 +6,8 @@ mod cancel;
 mod client;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod customizer;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod compute;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
