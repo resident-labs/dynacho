@@ -172,12 +172,6 @@ impl SessionManager {
         session: &ConnectSession,
         req: HandoffReq,
     ) -> Result<HandoffRes, ConnectError> {
-        let now = host.now_secs();
-        let link = require_link(host).await?;
-        if req.target == origin || !self.is_allowed_origin(&link, &req.target) {
-            return Err(ConnectError::http(400, "invalid_target", "invalid target"));
-        }
-        self.check_rate(&format!("handoff:{}", session.id), 10, now)?;
         let htu = format!("{origin}/api/connect/handoff");
         let verified = self
             .verify_proof_and_nonce(
@@ -193,6 +187,22 @@ impl SessionManager {
         if verified.jkt != session.jkt {
             return Err(ConnectError::http(403, "invalid_proof", "proof key mismatch"));
         }
+        self.issue_handoff(host, origin, session, req.target).await
+    }
+
+    pub async fn issue_handoff(
+        &self,
+        host: &dyn Host,
+        origin: &str,
+        session: &ConnectSession,
+        target: String,
+    ) -> Result<HandoffRes, ConnectError> {
+        let now = host.now_secs();
+        let link = require_link(host).await?;
+        if target == origin || !self.is_allowed_origin(&link, &target) {
+            return Err(ConnectError::http(400, "invalid_target", "invalid target"));
+        }
+        self.check_rate(&format!("handoff:{}", session.id), 10, now)?;
         let code = random_b64url(32)?;
         let mut rt = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
         rt.handoffs.retain(|_, h| now < h.expires_at);
@@ -200,7 +210,7 @@ impl SessionManager {
             sha256_b64url(code.as_bytes()),
             HandoffCode {
                 session: session.clone(),
-                target: req.target,
+                target,
                 expires_at: now.saturating_add(HANDOFF_CODE_TTL_SECS),
             },
         );

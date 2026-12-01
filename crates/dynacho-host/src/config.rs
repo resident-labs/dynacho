@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use dyna_agents_md_plugin::AgentsMdConfig;
 use dyna_checkins_plugin::CheckinsConfig;
 use dyna_ci_plugin::CiPluginConfig;
+use dyna_connect_plugin::ConnectConfig;
 use dyna_context_plugin::ContextConfig;
 use dyna_link_plugin::LinkConfig;
 use dyna_sharedfs::SharedFsConfig;
@@ -44,6 +45,8 @@ pub struct HostSection {
     #[serde(default)]
     pub bind: Option<String>,
     #[serde(default)]
+    pub connect_port: Option<u16>,
+    #[serde(default)]
     pub data_dir: Option<PathBuf>,
     #[serde(default)]
     pub plugins_dir: Option<PathBuf>,
@@ -67,6 +70,8 @@ pub struct PluginsConfig {
     pub runtime_podman: Option<PodmanRuntimeHostConfig>,
     #[serde(default)]
     pub ci: CiPluginConfig,
+    #[serde(default)]
+    pub connect: ConnectConfig,
     #[serde(default)]
     pub model_pool: ModelPoolHostConfig,
 }
@@ -147,15 +152,18 @@ pub struct ModelPoolHostConfig {
 pub struct ServeArgs {
     pub host: Option<IpAddr>,
     pub port: Option<u16>,
+    pub connect_port: Option<u16>,
     pub data_dir: Option<PathBuf>,
     pub config: Option<PathBuf>,
     pub token: Option<String>,
     pub safe_mode: bool,
+    pub no_tunnel: bool,
 }
 
 #[derive(Debug, Clone)]
 pub struct ResolvedConfig {
     pub bind_addr: SocketAddr,
+    pub connect_port: Option<u16>,
     pub data_dir: PathBuf,
     pub nacho_db_path: PathBuf,
     pub model_pool_db_path: PathBuf,
@@ -210,6 +218,13 @@ fn apply_cli_flag<'a>(
                 .map_err(|e| ConfigError::InvalidArg(format!("--port '{value}': {e}")))?;
             parsed.port = Some(port);
         }
+        "--connect-port" => {
+            let value = next_flag_value(arg, iter)?;
+            let port = value
+                .parse::<u16>()
+                .map_err(|e| ConfigError::InvalidArg(format!("--connect-port '{value}': {e}")))?;
+            parsed.connect_port = Some(port);
+        }
         "--data-dir" => {
             parsed.data_dir = Some(PathBuf::from(next_flag_value(arg, iter)?));
         }
@@ -221,6 +236,9 @@ fn apply_cli_flag<'a>(
         }
         "--safe-mode" => {
             parsed.safe_mode = true;
+        }
+        "--no-tunnel" => {
+            parsed.no_tunnel = true;
         }
         other => {
             return Err(ConfigError::InvalidArg(format!("unknown option: {other}")));
@@ -272,16 +290,50 @@ impl ResolvedConfig {
             .db_path
             .clone()
             .unwrap_or_else(|| data_dir.join("model-pool.sqlite"));
+        let connect_port = args
+            .connect_port
+            .or(file.host.connect_port)
+            .filter(|&port| port > 0);
+        let mut plugins = file.plugins;
+        apply_connect_defaults(
+            &mut plugins.connect,
+            &data_dir,
+            connect_port,
+            args.no_tunnel,
+            token.as_deref(),
+        );
         Ok(Self {
             bind_addr,
+            connect_port,
             data_dir,
             nacho_db_path,
             model_pool_db_path,
             plugins_dir,
             token,
             safe_mode: args.safe_mode,
-            plugins: file.plugins,
+            plugins,
         })
+    }
+}
+
+fn apply_connect_defaults(
+    connect: &mut ConnectConfig,
+    data_dir: &Path,
+    connect_port: Option<u16>,
+    no_tunnel: bool,
+    token: Option<&str>,
+) {
+    if connect.data_dir.is_none() {
+        connect.data_dir = Some(data_dir.to_string_lossy().into_owned());
+    }
+    if let Some(port) = connect_port {
+        connect.app_port = port;
+    }
+    if no_tunnel {
+        connect.no_tunnel = true;
+    }
+    if connect.static_token.is_none() {
+        connect.static_token = token.map(ToOwned::to_owned);
     }
 }
 

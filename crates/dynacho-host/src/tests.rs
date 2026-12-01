@@ -27,6 +27,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.runtime-podman",
     "dyna.images",
     "dyna.ci",
+    "dyna.connect",
     "dyna.rooms",
     "dyna.jobs",
     "dyna.ops",
