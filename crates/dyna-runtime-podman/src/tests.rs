@@ -62,7 +62,7 @@ struct FakeHost {
     record_on_reserve: Mutex<Option<(String, Value)>>,
     box_unreachable: Mutex<bool>,
     cancel_status: Mutex<Option<u16>>,
-    disable_reply: Mutex<Option<(u16, String)>>,
+    disable_reply: Mutex<Option<(String, u16, String)>>,
     fail_mkdir: Mutex<bool>,
     fail_remote_write: Mutex<Option<String>>,
     git_ls_files: Mutex<String>,
@@ -351,8 +351,10 @@ impl FakeHost {
         {
             return (status, "boom".to_owned());
         }
+        let disable = self.disable_reply.lock().unwrap().clone();
         if url.ends_with("/service/service.kernel_control/disable_plugin")
-            && let Some((status, body)) = self.disable_reply.lock().unwrap().clone()
+            && let Some((plugin_id, status, body)) = disable
+            && req_body.is_some_and(|body| body.contains(&format!("\"plugin_id\":\"{plugin_id}\"")))
         {
             return (status, body);
         }

@@ -419,36 +419,41 @@ async fn finalize_wake<H: Host>(
     let host_id = input.host_id.to_owned();
     let container_name = input.container_name.to_owned();
     let reservation_id = input.reservation_id.to_owned();
-    let session_id = input.session_id.to_owned();
-    let mut record = match build_transport(host, existing, input).await {
-        Ok(rec) => rec,
-        Err(err) => {
-            cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us)
-                .await;
-            return Err(err);
-        }
-    };
+    let built = build_transport(host, existing, input).await;
+    if built.is_err() {
+        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+    }
+    let mut record = built?;
+    settle_wake(host, gate, &mut record, customization, started_by_us).await?;
+    Ok(record)
+}
+
+async fn settle_wake<H: Host>(
+    host: &H,
+    gate: &Gate,
+    record: &mut BoxRecord,
+    customization: &BoxCustomization,
+    started_by_us: bool,
+) -> Result<(), HostError> {
+    let session_id = record.session_id.clone();
     if let Err(err) = client::wait_ready(host, record.local_port, &record.token, &session_id).await
     {
-        close_record_tunnel(host, &record).await;
-        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+        abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = save_box(host, gate, &record).await {
-        close_record_tunnel(host, &record).await;
-        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+    if let Err(err) = save_box(host, gate, record).await {
+        abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = replaced::disable_in_box(host, &record).await {
-        close_record_tunnel(host, &record).await;
-        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+    if let Err(err) = replaced::disable_in_box(host, record).await {
+        abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
     if !record.workspace_bound {
         match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
             Ok(()) => {
                 record.workspace_bound = true;
-                let _ = save_box(host, gate, &record).await;
+                let _ = save_box(host, gate, record).await;
             }
             Err(err) => host.log(
                 "warn",
@@ -474,7 +479,19 @@ async fn finalize_wake<H: Host>(
         client::apply_box_plugins(host, record.local_port, &record.token, &session_id, &plugins)
             .await?;
     }
-    Ok(record)
+    Ok(())
+}
+
+async fn abandon_wake<H: Host>(host: &H, record: &BoxRecord, started_by_us: bool) {
+    close_record_tunnel(host, record).await;
+    cleanup_failed_wake(
+        host,
+        &record.host_id,
+        &record.container_name,
+        &record.reservation_id,
+        started_by_us,
+    )
+    .await;
 }
 
 async fn close_record_tunnel<H: Host>(host: &H, record: &BoxRecord) {

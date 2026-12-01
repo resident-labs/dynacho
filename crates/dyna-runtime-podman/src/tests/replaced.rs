@@ -50,6 +50,7 @@ fn every_wake_disables_the_replaced_nacho_plugins_in_the_box() {
 fn a_plugin_the_box_lacks_counts_as_disabled() {
     let host = FakeHost::default();
     *host.disable_reply.lock().unwrap() = Some((
+        "nacho.swarm".to_owned(),
         404,
         json!({ "error": "plugin 'nacho.swarm' not found" }).to_string(),
     ));
@@ -67,7 +68,8 @@ fn any_other_disable_answer_fails_the_wake() {
         (500, "boom".to_owned()),
     ] {
         let host = FakeHost::default();
-        *host.disable_reply.lock().unwrap() = Some((status, body));
+        *host.disable_reply.lock().unwrap() =
+            Some(("nacho.orchestration".to_owned(), status, body));
         let err = call(&host, "run_turn", turn_input("s-down", None)).expect_err("wake fails");
         assert_eq!(err.code, "podman_http");
         assert!(
