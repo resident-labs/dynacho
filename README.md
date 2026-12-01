@@ -33,6 +33,8 @@ Dyna runs teams of agents: a tree of sessions that post to each other, each work
 
 A plugin adds a card to Dyna's Home by registering a slot provider for `dyna.home` on `service.ui.shell`; Home draws the cards below the room list, in priority order.
 
+Plugins build their UI nodes with `dyna-ui-nodes`, a library of pure `UiNode` builders (rows, text, buttons, settings groups) that each plugin links statically; it holds no state, calls no service and names no plugin, so plugins stay independent and hot-swappable.
+
 ## Changes to Nacho
 
 These go to Nacho upstream, not here.

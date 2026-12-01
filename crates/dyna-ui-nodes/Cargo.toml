@@ -1,0 +1,13 @@
+[package]
+name = "dyna-ui-nodes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure UiNode builders shared by Dyna's plugins, linked statically into each."
+
+[dependencies]
+nacho-contracts = { workspace = true }
+serde_json = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,3 +1,4 @@
+use dyna_ui_nodes::{self as nodes, Action, field_group, group, group_heading, section_title};
 use nacho_contracts::providers::ProviderPreset;
 use nacho_contracts::ui::{Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiNode, UiTone};
 use serde_json::json;
@@ -6,8 +7,7 @@ use super::view::{ProvidersView, Summary, ready};
 use super::{
     ACTION_CLEAR, ACTION_CLOSE, ACTION_OPEN, ACTION_SAVE, ACTION_SELECT, ACTION_TEST, Notice,
 };
-use crate::accounts::nodes::{self, Action};
-use crate::accounts::{Row, expanded_panel_style, field_group, group, provider_row, section_title};
+use crate::accounts::{Row, expanded_panel_style, provider_row};
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
 pub(crate) fn entry_group(summary: Summary) -> UiNode {
@@ -29,10 +29,7 @@ pub(crate) fn entry_group(summary: Summary) -> UiNode {
         dot: (summary.connected > 0).then_some(UiTone::Success),
         panel: None,
     };
-    group(
-        nodes::bold("API KEYS", TextSize::Xs, UiTone::Muted),
-        vec![provider_row(row)],
-    )
+    group(group_heading("API KEYS"), vec![provider_row(row)])
 }
 
 pub(super) fn page(view: &ProvidersView) -> UiNode {
@@ -67,7 +64,7 @@ pub(super) fn page(view: &ProvidersView) -> UiNode {
 }
 
 fn header() -> UiNode {
-    let back = Action::new("api-providers-back", SERVICE, ACTION_CLOSE)
+    let back = Action::new(ID, "api-providers-back", SERVICE, ACTION_CLOSE)
         .icon("arrow-left")
         .label("Accounts")
         .tooltip("Back to Accounts")
@@ -103,7 +100,7 @@ fn empty_providers_card() -> UiNode {
 
 fn provider_group(heading: &str, view: &ProvidersView, items: &[&ProviderPreset]) -> UiNode {
     group(
-        nodes::bold(heading, TextSize::Xs, UiTone::Muted),
+        group_heading(heading),
         items
             .iter()
             .map(|provider| provider_row(provider_entry(view, provider)))
@@ -235,7 +232,7 @@ fn connect_key_field(provider: &ProviderPreset) -> UiNode {
         "key-round",
         true,
     );
-    let connect = Action::new("provider-save", SERVICE, ACTION_SAVE)
+    let connect = Action::new(ID, "provider-save", SERVICE, ACTION_SAVE)
         .icon("plug")
         .label("Connect")
         .variant(ButtonVariant::Primary)
@@ -244,8 +241,9 @@ fn connect_key_field(provider: &ProviderPreset) -> UiNode {
         .build();
     field_group(
         "API Key",
-        Some("Checked with a short test request".to_owned()),
+        Some("Checked with a short test request"),
         nodes::row(8, vec![input, connect]),
+        None,
     )
 }
 
@@ -256,7 +254,7 @@ fn connect_endpoint_field(provider: &ProviderPreset) -> UiNode {
         .clone()
         .unwrap_or_else(|| provider.default_base_url.clone());
     let input = text_input(&url_field, &provider.default_base_url, value, "link", false);
-    let connect = Action::new("provider-save", SERVICE, ACTION_SAVE)
+    let connect = Action::new(ID, "provider-save", SERVICE, ACTION_SAVE)
         .icon("plug")
         .label("Connect")
         .variant(ButtonVariant::Primary)
@@ -265,8 +263,9 @@ fn connect_endpoint_field(provider: &ProviderPreset) -> UiNode {
         .build();
     field_group(
         "Endpoint URL",
-        Some("Connects and discovers available models".to_owned()),
+        Some("Connects and discovers available models"),
         nodes::row(8, vec![input, connect]),
+        None,
     )
 }
 
@@ -284,13 +283,18 @@ fn update_key_field(provider: &ProviderPreset) -> UiNode {
         "key-round",
         true,
     );
-    let update = Action::new("provider-save", SERVICE, ACTION_SAVE)
+    let update = Action::new(ID, "provider-save", SERVICE, ACTION_SAVE)
         .label("Update")
         .variant(ButtonVariant::Secondary)
         .payload(json!({ "provider_id": &provider.id }))
         .fields(&[&key_field, &url_field])
         .build();
-    field_group("API Key", hint, nodes::row(8, vec![input, update]))
+    field_group(
+        "API Key",
+        hint.as_deref(),
+        nodes::row(8, vec![input, update]),
+        None,
+    )
 }
 
 fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
@@ -306,7 +310,7 @@ fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
     let mut row_items = vec![input];
     if ready(provider) {
         row_items.push(
-            Action::new("provider-save-url", SERVICE, ACTION_SAVE)
+            Action::new(ID, "provider-save-url", SERVICE, ACTION_SAVE)
                 .label("Save")
                 .variant(ButtonVariant::Secondary)
                 .payload(json!({ "provider_id": &provider.id }))
@@ -325,20 +329,21 @@ fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
         live: false,
         children: vec![field_group(
             "Base URL",
-            Some("Optional".to_owned()),
+            Some("Optional"),
             nodes::row(8, row_items),
+            None,
         )],
     }
 }
 
 fn connected_footer(provider: &ProviderPreset) -> UiNode {
-    let test = Action::new("provider-test", SERVICE, ACTION_TEST)
+    let test = Action::new(ID, "provider-test", SERVICE, ACTION_TEST)
         .icon("zap")
         .label("Test connection")
         .variant(ButtonVariant::Secondary)
         .payload(json!({ "provider_id": &provider.id }))
         .build();
-    let disconnect = Action::new("provider-clear", SERVICE, ACTION_CLEAR)
+    let disconnect = Action::new(ID, "provider-clear", SERVICE, ACTION_CLEAR)
         .icon("trash")
         .label("Disconnect")
         .variant(ButtonVariant::Danger)
