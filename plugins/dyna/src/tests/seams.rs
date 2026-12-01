@@ -193,7 +193,59 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
             .unwrap(),
     )
     .unwrap();
-    assert!(lead_after.children.is_empty() && lead_after.has_children);
+    assert!(lead_after.children.is_empty() && lead_after.has_children && lead_after.active);
+}
+
+#[tokio::test]
+async fn rooms_session_seams_include_inactive_and_scope_deliver() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let _ = owner_call(
+        &state,
+        &host,
+        "close_session",
+        json!({ "room_id": room_id, "session_id": lead.session.id }),
+    )
+    .await
+    .unwrap();
+
+    let active_only: ListNodesRes = decode(
+        tree_call(&state, &host, METHOD_LIST_NODES, json!({ "scope_id": room_id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(active_only.nodes.len(), 1);
+
+    let all: ListNodesRes = decode(
+        tree_call(
+            &state,
+            &host,
+            METHOD_LIST_NODES,
+            json!({ "scope_id": room_id, "include_inactive": true }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(all.nodes.len(), 2);
+    assert!(all.nodes.iter().any(|n| n.session_id == lead.session.id && !n.active));
+
+    let scope_notice: DeliverRes = decode(
+        inbox_call(
+            &state,
+            &host,
+            METHOD_DELIVER,
+            json!({ "scope_id": room_id, "text": "waits for owner", "kind": "ops", "wake": false }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(scope_notice, DeliverRes { delivered: true, woke: false });
 }
 
 #[tokio::test]

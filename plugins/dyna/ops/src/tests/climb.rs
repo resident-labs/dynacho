@@ -43,7 +43,7 @@ pub(super) fn notices_to(host: &FakeHost, target: Option<&str>) -> Vec<String> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .iter()
-        .filter(|n| n["target_session_id"].as_str() == target)
+        .filter(|n| n["session_id"].as_str().filter(|s| !s.is_empty()) == target)
         .map(|n| n["text"].as_str().unwrap_or_default().to_owned())
         .collect()
 }

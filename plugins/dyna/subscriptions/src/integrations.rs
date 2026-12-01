@@ -57,6 +57,7 @@ pub(crate) async fn load_tree<H: Host + ?Sized>(
 ) -> Result<TreeSnapshot, HostError> {
     let req = ListNodesReq {
         scope_id: (!scope_id.is_empty()).then(|| scope_id.to_owned()),
+        ..ListNodesReq::default()
     };
     let res: ListNodesRes = call_json(host, SESSION_TREE, METHOD_LIST_NODES, &req).await?;
     let mut nodes = BTreeMap::new();
@@ -81,8 +82,7 @@ pub(crate) async fn deliver_notice<H: Host + ?Sized>(
         kind: "subscription".to_owned(),
         wake: true,
         immediate,
-        dedupe_key: None,
-        attachments: Vec::new(),
+        ..DeliverReq::default()
     };
     if let Ok(payload) = encode(&req) {
         let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;

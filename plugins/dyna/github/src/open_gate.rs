@@ -104,6 +104,7 @@ pub(crate) async fn room_sessions(
         METHOD_LIST_NODES,
         &ListNodesReq {
             scope_id: Some(room_id.to_owned()),
+            ..ListNodesReq::default()
         },
     )
     .await?;

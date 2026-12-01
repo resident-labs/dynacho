@@ -38,7 +38,23 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 
 async fn deliver<H: Host + ?Sized>(host: &H, req: DeliverReq) -> Result<DeliverRes, HostError> {
     let session_id = req.session_id.trim();
-    if session_id.is_empty() || req.text.trim().is_empty() {
+    if req.text.trim().is_empty() {
+        return Err(HostError::new(
+            "invalid_input",
+            "session_id and text are required",
+        ));
+    }
+    if session_id.is_empty() {
+        if req
+            .scope_id
+            .as_deref()
+            .is_some_and(|scope| !scope.trim().is_empty())
+        {
+            return Ok(DeliverRes {
+                delivered: false,
+                woke: false,
+            });
+        }
         return Err(HostError::new(
             "invalid_input",
             "session_id and text are required",

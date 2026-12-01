@@ -127,9 +127,7 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
         text: text.to_owned(),
         kind: "github".to_owned(),
         wake: true,
-        immediate: false,
-        dedupe_key: None,
-        attachments: Vec::new(),
+        ..DeliverReq::default()
     };
     let _ = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req).await;
 }

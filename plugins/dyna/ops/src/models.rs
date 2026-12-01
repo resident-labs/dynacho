@@ -377,25 +377,3 @@ pub(crate) struct SessionClosedEvent {
     #[serde(default)]
     pub closed: Vec<String>,
 }
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SessionInfo {
-    pub id: String,
-    #[serde(default)]
-    pub parent: Option<String>,
-    #[serde(default)]
-    pub state: String,
-    #[serde(default)]
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SessionEntry {
-    pub session: SessionInfo,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct ListSessionsRes {
-    #[serde(default)]
-    pub sessions: Vec<SessionEntry>,
-}
