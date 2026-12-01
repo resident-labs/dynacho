@@ -1,52 +1,205 @@
-use nacho_contracts::projects::{AddProjectReq, ProjectInfo, SelectProjectReq};
 use nacho_contracts::providers::{
-    SaveProviderReq, SelectModelReq, SetReasoningReq, TestProviderReq, TestProviderRes,
+    ProviderStateRes, SaveProviderReq, TestProviderReq, TestProviderRes,
 };
-use nacho_contracts::runtime::{SetDefaultRuntimeReq, SetThreadRuntimeReq};
-use nacho_contracts::services;
-use nacho_contracts::ui::{UiActionReq, UiActionRes};
-use serde::Deserialize;
+use nacho_contracts::ui::{UiActionReq, UiTone};
+use nacho_kernel::{Context, KernelError, Payload};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, call_void, decode, encode};
-use crate::manifest::{ID, SERVICE};
-use crate::providers;
-use crate::render;
-use crate::state::{self, StudioState};
+use super::page::{key_field, url_field};
+use super::view::{self, ready};
+use super::{
+    ACTION_CLOSE, ACTION_OPEN, ACTION_SAVE, ACTION_SELECT, ACTION_TEST, ApiKeysView, Notice,
+};
+use crate::DynaModelPoolPlugin;
+use crate::signin::outcome;
 
-async fn provider_action<H: Host>(
-    host: &H,
-    request: &UiActionReq,
-) -> Result<UiActionRes, HostError> {
-    match request.action_id.as_str() {
-        "set_provider" => set_provider(host, &request.payload).await,
-        "save_provider" => save_provider(host, &request.payload).await,
-        "test_provider" => test_provider(host, &request.payload).await,
-        "clear_provider_key" => clear_provider_key(host, &request.payload).await,
-        _ => Ok(failed(format!("unsupported action {}", request.action_id))),
+const DETAIL_LIMIT: usize = 160;
+
+impl DynaModelPoolPlugin {
+    pub(crate) async fn handle_api_keys_action(&self, req: UiActionReq) -> Payload {
+        let result = match req.action_id.as_str() {
+            ACTION_OPEN => {
+                self.update_api_keys(|ui| {
+                    *ui = ApiKeysView {
+                        open: true,
+                        ..ApiKeysView::default()
+                    }
+                });
+                Ok(())
+            }
+            ACTION_CLOSE => {
+                self.update_api_keys(|ui| *ui = ApiKeysView::default());
+                Ok(())
+            }
+            ACTION_SELECT => self.select_provider(&req.payload),
+            ACTION_SAVE => self.save_provider(&req.payload).await,
+            ACTION_TEST => self.test_provider(&req.payload).await,
+            _ => self.clear_provider_key(&req.payload).await,
+        };
+        self.usage.notify_ui().await;
+        match result {
+            Ok(()) => outcome(true, None),
+            Err(message) => outcome(false, Some(message)),
+        }
+    }
+
+    fn select_provider(&self, payload: &Value) -> Result<(), String> {
+        let provider_id = string(payload, "provider_id").ok_or("missing provider_id")?;
+        self.update_api_keys(|ui| {
+            ui.notice = None;
+            ui.selected = if ui.selected.as_deref() == Some(provider_id.as_str()) {
+                None
+            } else {
+                Some(provider_id)
+            };
+        });
+        Ok(())
+    }
+
+    fn report(&self, provider_id: &str, result: &Result<String, String>) {
+        let (message, tone) = match result {
+            Ok(message) => (message.clone(), UiTone::Success),
+            Err(message) => (message.clone(), UiTone::Danger),
+        };
+        self.update_api_keys(|ui| {
+            ui.selected = Some(provider_id.to_owned());
+            ui.notice = Some(Notice {
+                provider_id: provider_id.to_owned(),
+                message,
+                tone,
+            });
+        });
+    }
+
+    async fn save_provider(&self, payload: &Value) -> Result<(), String> {
+        let provider_id = provider_id_from_payload(payload).ok_or("missing provider_id")?;
+        let ctx = self.context().ok_or("Providers aren't available yet.")?;
+        let before = view::get_state(Some(&ctx)).await;
+        let preset = before
+            .providers
+            .iter()
+            .find(|preset| preset.id == provider_id)
+            .ok_or_else(|| format!("No provider named {provider_id}."))?;
+        let check = KeyCheck {
+            provider_id: &provider_id,
+            label: &preset.label,
+            was_ready: ready(preset),
+        };
+        let request = save_request_from_payload(&provider_id, payload);
+        let key_entered = request.api_key.is_some();
+        let result = match view::call::<ProviderStateRes>(&ctx, "save_provider", &request).await {
+            Ok(state) if key_entered => check.verify(&ctx, &state).await,
+            Ok(state) => Ok(connected_banner(&state, &provider_id, &preset.label)),
+            Err(error) => Err(plain(&error)),
+        };
+        self.report(&provider_id, &result);
+        result.map(|_| ())
+    }
+
+    async fn test_provider(&self, payload: &Value) -> Result<(), String> {
+        let provider_id = string(payload, "provider_id").ok_or("missing provider_id")?;
+        let ctx = self.context().ok_or("Providers aren't available yet.")?;
+        let result = match run_test(&ctx, &provider_id).await {
+            Ok(message) => Ok(message),
+            Err(detail) => Err(short(&detail)),
+        };
+        self.report(&provider_id, &result);
+        result.map(|_| ())
+    }
+
+    async fn clear_provider_key(&self, payload: &Value) -> Result<(), String> {
+        let provider_id = string(payload, "provider_id").ok_or("missing provider_id")?;
+        let ctx = self.context().ok_or("Providers aren't available yet.")?;
+        let request = json!({ "provider_id": &provider_id });
+        if view::call::<Value>(&ctx, "clear_key", &request)
+            .await
+            .is_ok()
+        {
+            self.update_api_keys(|ui| {
+                ui.selected = None;
+                ui.notice = None;
+            });
+            return Ok(());
+        }
+        let message = "Could not disconnect this provider. Try again.".to_owned();
+        self.report(&provider_id, &Err(message.clone()));
+        Err(message)
     }
 }
 
-async fn set_provider<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let mut expanded = provider_id.clone();
-    update(host, |studio| {
-        if studio.selected_provider_id == provider_id {
-            studio.selected_provider_id = state::NONE_SELECTED.to_owned();
-            expanded = String::new();
-        } else {
-            studio.selected_provider_id = provider_id.clone();
+struct KeyCheck<'a> {
+    provider_id: &'a str,
+    label: &'a str,
+    was_ready: bool,
+}
+
+impl KeyCheck<'_> {
+    async fn verify(&self, ctx: &Context, state: &ProviderStateRes) -> Result<String, String> {
+        let Err(detail) = run_test(ctx, self.provider_id).await else {
+            return Ok(connected_banner(state, self.provider_id, self.label));
+        };
+        if !self.was_ready {
+            let request = json!({ "provider_id": self.provider_id });
+            let _ = view::call::<Value>(ctx, "clear_key", &request).await;
         }
-    })
-    .await?;
-    Ok(done(json!({ "provider_id": expanded })))
+        Err(format!(
+            "{} didn't accept that key. {}",
+            self.label,
+            short(&detail)
+        ))
+    }
+}
+
+async fn run_test(ctx: &Context, provider_id: &str) -> Result<String, String> {
+    let request = TestProviderReq {
+        provider_id: provider_id.to_owned(),
+        model: None,
+    };
+    match view::call::<TestProviderRes>(ctx, "test_provider", &request).await {
+        Ok(res) if res.ok => Ok(res.message),
+        Ok(res) => Err(res.message),
+        Err(error) => Err(plain(&error)),
+    }
+}
+
+fn plain(error: &KernelError) -> String {
+    match error {
+        KernelError::Plugin { message, .. } => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn short(detail: &str) -> String {
+    let line = detail.lines().next().unwrap_or_default().trim();
+    if line.chars().count() <= DETAIL_LIMIT {
+        return line.to_owned();
+    }
+    let cut: String = line.chars().take(DETAIL_LIMIT).collect();
+    format!("{}…", cut.trim_end())
+}
+
+fn string(payload: &Value, key: &str) -> Option<String> {
+    payload.get(key).and_then(Value::as_str).map(str::to_owned)
+}
+
+fn field(payload: &Value, key: &str) -> Option<String> {
+    payload
+        .get("fields")
+        .and_then(|fields| fields.get(key))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|value| !value.trim().is_empty())
+}
+
+fn submitted_text(payload: &Value) -> Option<String> {
+    string(payload, "value")
+        .or_else(|| string(payload, "text"))
+        .filter(|text| !text.trim().is_empty())
 }
 
 fn provider_id_from_payload(payload: &Value) -> Option<String> {
-    state::payload_string(payload, "provider_id").or_else(|| {
-        let field_id = state::payload_string(payload, "field_id")?;
+    string(payload, "provider_id").or_else(|| {
+        let field_id = string(payload, "field_id")?;
         field_id
             .strip_prefix("provider_api_key_")
             .or_else(|| field_id.strip_prefix("provider_base_url_"))
@@ -54,184 +207,35 @@ fn provider_id_from_payload(payload: &Value) -> Option<String> {
     })
 }
 
-fn save_request_from_payload(
-    provider_id: &str,
-    model: Option<String>,
-    payload: &Value,
-) -> SaveProviderReq {
-    let key_field = format!("provider_api_key_{provider_id}");
-    let url_field = format!("provider_base_url_{provider_id}");
-    let field_id = state::payload_string(payload, "field_id");
+fn save_request_from_payload(provider_id: &str, payload: &Value) -> SaveProviderReq {
+    let key_field = key_field(provider_id);
+    let url_field = url_field(provider_id);
+    let field_id = string(payload, "field_id");
     let direct_key = field_id
         .as_deref()
         .filter(|id| *id == key_field)
-        .and_then(|_| state::payload_text(payload, "value"));
+        .and_then(|_| submitted_text(payload));
     let direct_url = field_id
         .as_deref()
         .filter(|id| *id == url_field)
-        .and_then(|_| state::payload_text(payload, "value"));
+        .and_then(|_| submitted_text(payload));
     SaveProviderReq {
         provider_id: provider_id.to_owned(),
-        model,
-        api_key: field(payload, &key_field)
-            .or_else(|| field(payload, "provider_api_key"))
-            .or(direct_key),
-        base_url: field(payload, &url_field)
-            .or_else(|| field(payload, "provider_base_url"))
-            .or(direct_url),
-    }
-}
-
-async fn save_provider<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = provider_id_from_payload(payload) else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let view = providers::load(host, &provider_id).await;
-    let model = view.selected.as_ref().and_then(|provider| {
-        if provider.id == view.state.active_provider_id && !view.state.active_model.is_empty() {
-            Some(view.state.active_model.clone())
-        } else {
-            provider.models.first().cloned()
-        }
-    });
-    let request = save_request_from_payload(&provider_id, model, payload);
-    match call_json::<_, _, Value>(host, services::PROVIDERS, "save_provider", &request).await {
-        Ok(value) => {
-            let banner = connected_banner(&value, &provider_id);
-            update(host, |studio| {
-                studio.selected_provider_id = provider_id.clone();
-                studio.status_banner = Some(banner);
-            })
-            .await?;
-            Ok(done(json!({ "provider_id": provider_id })))
-        }
-        Err(error) => {
-            let res = failure(error);
-            let msg = res.message.clone();
-            let _ = update(host, |studio| studio.status_banner = msg).await;
-            Ok(res)
-        }
-    }
-}
-
-fn connected_banner(value: &Value, provider_id: &str) -> String {
-    let parsed = serde_json::from_value::<nacho_contracts::providers::ProviderStateRes>(
-        value.clone(),
-    )
-    .ok();
-    let Some(provider) = parsed.and_then(|state| {
-        state
-            .providers
-            .into_iter()
-            .find(|preset| preset.id == provider_id)
-    }) else {
-        return format!("Connected {provider_id}.");
-    };
-    let count = provider.models.len();
-    if count > 0 {
-        format!("Connected {} — {count} models loaded.", provider.label)
-    } else {
-        format!("Connected {}.", provider.label)
-    }
-}
-
-async fn test_provider<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let request = TestProviderReq {
-        provider_id,
         model: None,
-    };
-    match call_json::<_, _, TestProviderRes>(
-        host,
-        services::PROVIDERS,
-        "test_provider",
-        &request,
-    )
-    .await
-    {
-        Ok(response) => {
-            let banner = response.message.clone();
-            let _ = update(host, |studio| studio.status_banner = Some(banner)).await;
-            if response.ok {
-                Ok(done(json!({ "message": response.message })))
-            } else {
-                Ok(failed(response.message))
-            }
-        }
-        Err(error) => {
-            let res = failure(error);
-            let msg = res.message.clone();
-            let _ = update(host, |studio| studio.status_banner = msg).await;
-            Ok(res)
-        }
+        api_key: field(payload, &key_field).or(direct_key),
+        base_url: field(payload, &url_field).or(direct_url),
     }
 }
 
-async fn clear_provider_key<H: Host>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let Some(provider_id) = state::payload_string(payload, "provider_id") else {
-        return Ok(failed("missing provider_id".to_owned()));
-    };
-    let view = providers::load(host, &provider_id).await;
-    let label = view
-        .selected
-        .as_ref()
-        .filter(|preset| preset.id == provider_id)
-        .map_or(provider_id.as_str(), |preset| preset.label.as_str())
-        .to_owned();
-    let request = json!({ "provider_id": &provider_id });
-    if host
-        .call(services::PROVIDERS, "clear_key", request)
-        .await
-        .is_ok()
-    {
-        let _ = update(host, |studio| {
-            studio.selected_provider_id = state::NONE_SELECTED.to_owned();
-            studio.status_banner = Some(format!("Disconnected {label}."));
-        })
-        .await;
-        return Ok(done(json!({ "cleared": provider_id })));
-    }
-    Ok(failed("Could not disconnect provider.".to_owned()))
-}
-
-pub(super) fn field(payload: &Value, key: &str) -> Option<String> {
-    state::payload_field(payload, key).filter(|value| !value.trim().is_empty())
-}
-
-
-pub(super) async fn update<H: Host, F>(host: &H, change: F) -> Result<(), HostError>
-where
-    F: FnOnce(&mut StudioState),
-{
-    let mut studio = state::load(host).await?;
-    change(&mut studio);
-    state::save(host, &studio).await?;
-    state::emit_updated(host).await
-}
-
-pub(super) fn done(data: Value) -> UiActionRes {
-    UiActionRes {
-        ok: true,
-        message: None,
-        data,
-    }
-}
-
-pub(super) fn failed(message: String) -> UiActionRes {
-    UiActionRes {
-        ok: false,
-        message: Some(message),
-        data: Value::Null,
-    }
-}
-
-pub(super) fn failure(error: HostError) -> UiActionRes {
-    let message = if error.code.is_empty() || error.code == "kernel" {
-        error.message
+fn connected_banner(state: &ProviderStateRes, provider_id: &str, label: &str) -> String {
+    let count = state
+        .providers
+        .iter()
+        .find(|preset| preset.id == provider_id)
+        .map_or(0, |preset| preset.models.len());
+    if count > 0 {
+        format!("Connected {label} — {count} models loaded.")
     } else {
-        format!("{}: {}", error.code, error.message)
-    };
-    failed(message)
+        format!("Connected {label}.")
+    }
 }

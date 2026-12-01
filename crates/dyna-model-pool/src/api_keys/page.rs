@@ -1,45 +1,59 @@
 use nacho_contracts::providers::ProviderPreset;
-use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
-};
+use nacho_contracts::ui::{Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiNode, UiTone};
 use serde_json::json;
 
-use crate::manifest::{ID, SERVICE};
-use crate::nodes::{self, Action};
-use crate::providers::{self, ProvidersView};
+use super::view::{ProvidersView, Summary, ready};
+use super::{
+    ACTION_CLEAR, ACTION_CLOSE, ACTION_OPEN, ACTION_SAVE, ACTION_SELECT, ACTION_TEST, Notice,
+};
+use crate::accounts::nodes::{self, Action};
+use crate::accounts::{Row, expanded_panel_style, field_group, group, provider_row, section_title};
+use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
-use super::{section_title, settings_group_style};
+pub(crate) fn entry_group(summary: Summary) -> UiNode {
+    let subtitle = match (summary.total, summary.connected) {
+        (0, _) => "No provider plugins are loaded".to_owned(),
+        (total, 0) => format!("None connected · {total} available"),
+        (total, connected) => format!("{connected} of {total} connected"),
+    };
+    let row = Row {
+        id: "api-providers".to_owned(),
+        icon: "plug".to_owned(),
+        title: "API providers".to_owned(),
+        badge: None,
+        subtitle,
+        connected: summary.connected > 0,
+        expanded: false,
+        action: Some((ACTION_OPEN, json!({}))),
+        hint: None,
+        dot: (summary.connected > 0).then_some(UiTone::Success),
+        panel: None,
+    };
+    group(
+        nodes::bold("API KEYS", TextSize::Xs, UiTone::Muted),
+        vec![provider_row(row)],
+    )
+}
 
-pub(super) fn providers_section(view: &ProvidersView) -> UiNode {
-    let mut children = vec![section_title(
-        "Models & Providers",
-        "Connect your model providers and choose your default coding model.",
-    )];
+pub(super) fn page(view: &ProvidersView) -> UiNode {
+    let mut children = vec![header()];
     if view.state.providers.is_empty() {
         children.push(empty_providers_card());
     } else {
-        let connected: Vec<&ProviderPreset> = view
+        let (connected, available): (Vec<&ProviderPreset>, Vec<&ProviderPreset>) = view
             .state
             .providers
             .iter()
-            .filter(|provider| providers::ready(provider))
-            .collect();
-        let available: Vec<&ProviderPreset> = view
-            .state
-            .providers
-            .iter()
-            .filter(|provider| !providers::ready(provider))
-            .collect();
+            .partition(|provider| ready(provider));
         if !connected.is_empty() {
             children.push(provider_group(
                 &format!("CONNECTED · {}", connected.len()),
                 view,
                 &connected,
-                true,
             ));
         }
         if !available.is_empty() {
-            children.push(provider_group("AVAILABLE", view, &available, false));
+            children.push(provider_group("AVAILABLE", view, &available));
         }
     }
     nodes::boxed(
@@ -52,172 +66,80 @@ pub(super) fn providers_section(view: &ProvidersView) -> UiNode {
     )
 }
 
+fn header() -> UiNode {
+    let back = Action::new("api-providers-back", SERVICE, ACTION_CLOSE)
+        .icon("chevron-left")
+        .tooltip("Back to Accounts")
+        .variant(ButtonVariant::Icon)
+        .build();
+    nodes::justify_row(
+        10,
+        Justify::Start,
+        vec![
+            back,
+            section_title(
+                "API providers",
+                "Connect model providers with an API key or a local endpoint.",
+            ),
+        ],
+    )
+}
+
 fn empty_providers_card() -> UiNode {
     UiNode::Card {
         title: Some("No provider plugins".to_owned()),
         tone: UiTone::Warning,
         children: vec![nodes::text(
-            "Enable or load a model provider plugin from Plugins to get started.",
+            "This host has no model provider plugins loaded.",
             TextSize::Sm,
             UiTone::Muted,
         )],
     }
 }
 
-fn provider_group(
-    heading: &str,
-    view: &ProvidersView,
-    items: &[&ProviderPreset],
-    connected: bool,
-) -> UiNode {
-    let mut rows = Vec::new();
-    for (idx, provider) in items.iter().enumerate() {
-        if idx > 0 {
-            rows.push(UiNode::Divider);
-        }
-        rows.push(provider_row(view, provider, connected));
-    }
-    let label = nodes::boxed(
-        NodeStyle {
-            padding_x: Some(4),
-            ..NodeStyle::default()
-        },
-        vec![nodes::bold(heading, TextSize::Xs, UiTone::Muted)],
-    );
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(8),
-            ..NodeStyle::default()
-        },
-        vec![label, nodes::boxed(settings_group_style(), rows)],
+fn provider_group(heading: &str, view: &ProvidersView, items: &[&ProviderPreset]) -> UiNode {
+    group(
+        nodes::bold(heading, TextSize::Xs, UiTone::Muted),
+        items
+            .iter()
+            .map(|provider| provider_row(provider_entry(view, provider)))
+            .collect(),
     )
 }
 
-fn provider_row(view: &ProvidersView, provider: &ProviderPreset, connected: bool) -> UiNode {
-    let expanded = view
-        .selected
+fn provider_entry(view: &ProvidersView, provider: &ProviderPreset) -> Row {
+    let connected = ready(provider);
+    let expanded = view.selected.as_deref() == Some(provider.id.as_str());
+    let notice = view
+        .notice
         .as_ref()
-        .is_some_and(|current| current.id == provider.id);
-    let is_active = connected && view.state.active_provider_id == provider.id;
-    let mut blocks = vec![provider_row_header(
-        view, provider, connected, is_active, expanded,
-    )];
-    if expanded {
-        blocks.push(if connected {
-            connected_panel(view, provider, is_active)
+        .filter(|notice| notice.provider_id == provider.id);
+    let panel = expanded.then(|| {
+        if connected {
+            connected_panel(provider, notice)
         } else {
-            connect_panel(provider)
-        });
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            ..NodeStyle::default()
-        },
-        blocks,
-    )
-}
-
-fn provider_icon_tile(provider: &ProviderPreset, connected: bool) -> UiNode {
-    let icon_tone = if connected {
-        UiTone::Default
-    } else {
-        UiTone::Muted
-    };
-    nodes::boxed(
-        NodeStyle {
-            width: Some(32),
-            height: Some(32),
-            radius: Some(8),
-            bg: Some(SurfaceBg::Card),
-            border: Some(BorderSide::All),
-            align: Some(Align::Center),
-            justify: Some(Justify::Center),
-            ..NodeStyle::default()
-        },
-        vec![nodes::icon(
-            provider.icon.as_deref().unwrap_or("sparkles"),
-            15,
-            icon_tone,
-        )],
-    )
-}
-
-fn provider_row_right(connected: bool, expanded: bool) -> UiNode {
-    let chevron = if expanded {
-        "chevron-down"
-    } else {
-        "chevron-right"
-    };
-    let mut right = Vec::new();
-    if connected {
-        right.push(UiNode::StatusDot {
-            tone: UiTone::Success,
-            size: Some(6),
-        });
-    } else {
-        let hint = if expanded { "Cancel" } else { "Connect" };
-        right.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
-    }
-    right.push(nodes::icon(chevron, 14, UiTone::Muted));
-    nodes::row(8, right)
-}
-
-fn provider_row_header(
-    view: &ProvidersView,
-    provider: &ProviderPreset,
-    connected: bool,
-    is_active: bool,
-    expanded: bool,
-) -> UiNode {
-    let icon_tile = provider_icon_tile(provider, connected);
-    let mut title_row = vec![nodes::bold(
-        provider.label.as_str(),
-        TextSize::Sm,
-        UiTone::Default,
-    )];
-    let subtitle = provider_row_subtitle(view, provider, connected, is_active);
-    let info = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(2),
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![
-            nodes::row(8, title_row),
-            nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
-        ],
-    );
-    let right = provider_row_right(connected, expanded);
-    UiNode::Clickable {
+            connect_panel(provider, notice)
+        }
+    });
+    Row {
         id: format!("provider-{}", provider.id),
-        style: NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(12),
-            padding_x: Some(16),
-            padding_y: Some(13),
-            ..NodeStyle::default()
-        },
-        active: expanded,
-        service: SERVICE.to_owned(),
-        plugin_id: ID.to_owned(),
-        action_id: "set_provider".to_owned(),
-        payload: json!({ "provider_id": &provider.id }),
-        children: vec![nodes::row(12, vec![icon_tile, info]), right],
-        context_menu: Vec::new(),
+        icon: provider
+            .icon
+            .clone()
+            .unwrap_or_else(|| "sparkles".to_owned()),
+        title: provider.label.clone(),
+        badge: None,
+        subtitle: provider_row_subtitle(provider, connected),
+        connected,
+        expanded,
+        action: Some((ACTION_SELECT, json!({ "provider_id": &provider.id }))),
+        hint: (!connected).then_some("Connect"),
+        dot: connected.then_some(UiTone::Success),
+        panel,
     }
 }
 
-fn provider_row_subtitle(
-    view: &ProvidersView,
-    provider: &ProviderPreset,
-    connected: bool,
-    is_active: bool,
-) -> String {
+fn provider_row_subtitle(provider: &ProviderPreset, connected: bool) -> String {
     if !connected {
         return if provider.requires_key {
             "API key required".to_owned()
@@ -225,38 +147,35 @@ fn provider_row_subtitle(
             "Local endpoint".to_owned()
         };
     }
-    let mut parts = Vec::new();
-    parts.push(format!("{} models", provider.models.len()));
+    let mut parts = vec![format!("{} models", provider.models.len())];
     if let Some(masked) = provider.masked_key.as_deref() {
         parts.push(masked.to_owned());
     }
     parts.join(" · ")
 }
 
-pub(super) fn expanded_panel_style() -> NodeStyle {
-    NodeStyle {
-        axis: Axis::Vertical,
-        gap: Some(14),
-        padding_x: Some(16),
-        padding_y: Some(16),
-        bg: Some(SurfaceBg::Code),
-        border: Some(BorderSide::Top),
-        animation: Some(nodes::slide_up()),
-        ..NodeStyle::default()
+fn with_notice(mut children: Vec<UiNode>, notice: Option<&Notice>) -> UiNode {
+    if let Some(notice) = notice {
+        let at = children.len().min(1);
+        children.insert(
+            at,
+            nodes::text(notice.message.as_str(), TextSize::Xs, notice.tone),
+        );
     }
+    nodes::boxed(expanded_panel_style(), children)
 }
 
-fn connected_panel(view: &ProvidersView, provider: &ProviderPreset, is_active: bool) -> UiNode {
+fn connected_panel(provider: &ProviderPreset, notice: Option<&Notice>) -> UiNode {
     let mut children = Vec::new();
     if provider.requires_key {
         children.push(update_key_field(provider));
     }
     children.push(custom_endpoint_disclosure(provider));
-    children.push(connected_footer(provider, is_active));
-    nodes::boxed(expanded_panel_style(), children)
+    children.push(connected_footer(provider));
+    with_notice(children, notice)
 }
 
-fn connect_panel(provider: &ProviderPreset) -> UiNode {
+fn connect_panel(provider: &ProviderPreset, notice: Option<&Notice>) -> UiNode {
     let children = if provider.requires_key {
         vec![
             connect_key_field(provider),
@@ -265,30 +184,54 @@ fn connect_panel(provider: &ProviderPreset) -> UiNode {
     } else {
         vec![connect_endpoint_field(provider)]
     };
-    nodes::boxed(expanded_panel_style(), children)
+    with_notice(children, notice)
 }
 
-fn connect_key_field(provider: &ProviderPreset) -> UiNode {
-    let key_field = format!("provider_api_key_{}", provider.id);
-    let url_field = format!("provider_base_url_{}", provider.id);
-    let input = nodes::boxed(
+fn text_input(
+    field_id: &str,
+    placeholder: &str,
+    value: String,
+    icon: &str,
+    masked: bool,
+) -> UiNode {
+    nodes::boxed(
         NodeStyle {
             flex_grow: Some(1),
             ..NodeStyle::default()
         },
         vec![UiNode::TextInput {
-            field_id: key_field.clone(),
-            placeholder: "Paste API key...".to_owned(),
-            value: String::new(),
-            icon: Some("key-round".to_owned()),
+            field_id: field_id.to_owned(),
+            placeholder: placeholder.to_owned(),
+            value,
+            icon: Some(icon.to_owned()),
             shortcut_hint: None,
-            masked: true,
+            masked,
             service: SERVICE.to_owned(),
             plugin_id: ID.to_owned(),
-            submit_action: Some("save_provider".to_owned()),
+            submit_action: Some(ACTION_SAVE.to_owned()),
         }],
+    )
+}
+
+pub(super) fn key_field(provider_id: &str) -> String {
+    format!("provider_api_key_{provider_id}")
+}
+
+pub(super) fn url_field(provider_id: &str) -> String {
+    format!("provider_base_url_{provider_id}")
+}
+
+fn connect_key_field(provider: &ProviderPreset) -> UiNode {
+    let key_field = key_field(&provider.id);
+    let url_field = url_field(&provider.id);
+    let input = text_input(
+        &key_field,
+        "Paste API key...",
+        String::new(),
+        "key-round",
+        true,
     );
-    let connect = Action::new("provider-save", SERVICE, "save_provider")
+    let connect = Action::new("provider-save", SERVICE, ACTION_SAVE)
         .icon("plug")
         .label("Connect")
         .variant(ButtonVariant::Primary)
@@ -297,35 +240,19 @@ fn connect_key_field(provider: &ProviderPreset) -> UiNode {
         .build();
     field_group(
         "API Key",
-        Some("Models load automatically once connected".to_owned()),
+        Some("Checked with a short test request".to_owned()),
         nodes::row(8, vec![input, connect]),
     )
 }
 
 fn connect_endpoint_field(provider: &ProviderPreset) -> UiNode {
-    let url_field = format!("provider_base_url_{}", provider.id);
+    let url_field = url_field(&provider.id);
     let value = provider
         .base_url_override
         .clone()
         .unwrap_or_else(|| provider.default_base_url.clone());
-    let input = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::TextInput {
-            field_id: url_field.clone(),
-            placeholder: provider.default_base_url.clone(),
-            value,
-            icon: Some("link".to_owned()),
-            shortcut_hint: None,
-            masked: false,
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            submit_action: Some("save_provider".to_owned()),
-        }],
-    );
-    let connect = Action::new("provider-save", SERVICE, "save_provider")
+    let input = text_input(&url_field, &provider.default_base_url, value, "link", false);
+    let connect = Action::new("provider-save", SERVICE, ACTION_SAVE)
         .icon("plug")
         .label("Connect")
         .variant(ButtonVariant::Primary)
@@ -340,30 +267,20 @@ fn connect_endpoint_field(provider: &ProviderPreset) -> UiNode {
 }
 
 fn update_key_field(provider: &ProviderPreset) -> UiNode {
-    let key_field = format!("provider_api_key_{}", provider.id);
-    let url_field = format!("provider_base_url_{}", provider.id);
+    let key_field = key_field(&provider.id);
+    let url_field = url_field(&provider.id);
     let hint = provider
         .masked_key
         .as_deref()
         .map(|masked| format!("Saved · {masked}"));
-    let input = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::TextInput {
-            field_id: key_field.clone(),
-            placeholder: "Enter new API key to replace...".to_owned(),
-            value: String::new(),
-            icon: Some("key-round".to_owned()),
-            shortcut_hint: None,
-            masked: true,
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            submit_action: Some("save_provider".to_owned()),
-        }],
+    let input = text_input(
+        &key_field,
+        "Enter new API key to replace...",
+        String::new(),
+        "key-round",
+        true,
     );
-    let update = Action::new("provider-save", SERVICE, "save_provider")
+    let update = Action::new("provider-save", SERVICE, ACTION_SAVE)
         .label("Update")
         .variant(ButtonVariant::Secondary)
         .payload(json!({ "provider_id": &provider.id }))
@@ -373,29 +290,19 @@ fn update_key_field(provider: &ProviderPreset) -> UiNode {
 }
 
 fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
-    let url_field = format!("provider_base_url_{}", provider.id);
-    let key_field = format!("provider_api_key_{}", provider.id);
-    let input = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::TextInput {
-            field_id: url_field.clone(),
-            placeholder: provider.default_base_url.clone(),
-            value: provider.base_url_override.clone().unwrap_or_default(),
-            icon: Some("link".to_owned()),
-            shortcut_hint: None,
-            masked: false,
-            service: SERVICE.to_owned(),
-            plugin_id: ID.to_owned(),
-            submit_action: None,
-        }],
+    let url_field = url_field(&provider.id);
+    let key_field = key_field(&provider.id);
+    let input = text_input(
+        &url_field,
+        &provider.default_base_url,
+        provider.base_url_override.clone().unwrap_or_default(),
+        "link",
+        false,
     );
     let mut row_items = vec![input];
-    if providers::ready(provider) {
+    if ready(provider) {
         row_items.push(
-            Action::new("provider-save-url", SERVICE, "save_provider")
+            Action::new("provider-save-url", SERVICE, ACTION_SAVE)
                 .label("Save")
                 .variant(ButtonVariant::Secondary)
                 .payload(json!({ "provider_id": &provider.id }))
@@ -420,37 +327,18 @@ fn custom_endpoint_disclosure(provider: &ProviderPreset) -> UiNode {
     }
 }
 
-fn connected_footer(provider: &ProviderPreset, is_active: bool) -> UiNode {
-    let mut left = Vec::new();
-    left.push(
-        Action::new("provider-test", SERVICE, "test_provider")
-            .icon("zap")
-            .label("Test connection")
-            .variant(ButtonVariant::Secondary)
-            .payload(json!({ "provider_id": &provider.id }))
-            .build(),
-    );
-    let disconnect = Action::new("provider-clear", SERVICE, "clear_provider_key")
+fn connected_footer(provider: &ProviderPreset) -> UiNode {
+    let test = Action::new("provider-test", SERVICE, ACTION_TEST)
+        .icon("zap")
+        .label("Test connection")
+        .variant(ButtonVariant::Secondary)
+        .payload(json!({ "provider_id": &provider.id }))
+        .build();
+    let disconnect = Action::new("provider-clear", SERVICE, ACTION_CLEAR)
         .icon("trash")
         .label("Disconnect")
         .variant(ButtonVariant::Danger)
         .payload(json!({ "provider_id": &provider.id }))
         .build();
-    nodes::justify_row(8, Justify::Between, vec![nodes::row(8, left), disconnect])
+    nodes::justify_row(8, Justify::Between, vec![test, disconnect])
 }
-
-fn field_group(label: &str, hint: Option<String>, control: UiNode) -> UiNode {
-    let mut top = vec![nodes::bold(label, TextSize::Xs, UiTone::Default)];
-    if let Some(text) = hint {
-        top.push(nodes::text(text, TextSize::Xs, UiTone::Muted));
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        vec![nodes::justify_row(8, Justify::Between, top), control],
-    )
-}
-

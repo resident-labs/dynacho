@@ -68,7 +68,7 @@ fn finish_error(vendor: Vendor, error: &KernelError) -> String {
     }
 }
 
-fn outcome(ok: bool, message: Option<String>) -> Payload {
+pub(crate) fn outcome(ok: bool, message: Option<String>) -> Payload {
     Payload::json(&UiActionRes {
         ok,
         message,
