@@ -165,16 +165,18 @@ pub(crate) struct RoomName {
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SessionsList {
-    #[serde(default)]
     pub sessions: Vec<SessionUse>,
 }
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct SessionUse {
+    pub session: SessionInUse,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct SessionInUse {
     pub name: String,
-    #[serde(default)]
     pub profile: String,
-    #[serde(default)]
     pub state: String,
 }
 

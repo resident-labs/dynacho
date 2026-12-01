@@ -71,6 +71,7 @@ async fn open_sessions_on<H: Host + ?Sized>(
         open.extend(
             res.sessions
                 .into_iter()
+                .map(|s| s.session)
                 .filter(|s| s.profile.trim() == profile && s.state != "closed")
                 .map(|s| format!("{}/{}", room.name, s.name)),
         );

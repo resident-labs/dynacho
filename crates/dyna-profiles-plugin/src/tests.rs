@@ -39,7 +39,7 @@ impl FakeHost {
     fn add_session(&self, id: &str, room_id: &str, profile: &str) {
         self.sessions.lock().unwrap().insert(
             id.to_owned(),
-            json!({ "id": id, "room_id": room_id, "profile": profile, "state": "open" }),
+            json!({ "id": id, "room_id": room_id, "name": id, "profile": profile, "state": "open" }),
         );
     }
 
