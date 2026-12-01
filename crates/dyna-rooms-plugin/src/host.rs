@@ -61,6 +61,8 @@ pub(crate) trait Host: Send + Sync {
     fn spawn_steer(&self, _room_id: String, _session_id: String) -> bool {
         false
     }
+
+    fn log(&self, _level: &str, _message: &str) {}
 }
 
 pub(crate) async fn call_json<H, Req, Res>(

@@ -139,3 +139,18 @@ fn the_tool_refuses_a_call_without_a_session() {
     .unwrap_err();
     assert_eq!(err.code, "invalid_input");
 }
+
+#[test]
+fn a_box_gets_the_profile_tool_through_the_link() {
+    let host = FakeHost::new();
+    let defs = call(&host, "link_tool_defs", Value::Null).unwrap();
+    assert_eq!(defs[0]["name"], "profile");
+    block_on(crate::link::register_allowlist(&host));
+    let allowed = host
+        .calls_to(crate::manifest::LINK_SERVICE, "allow")
+        .remove(0);
+    assert_eq!(
+        allowed["methods"],
+        json!(["link_complete", "link_tool", "link_tool_defs"])
+    );
+}

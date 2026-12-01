@@ -27,6 +27,7 @@ use crate::store;
 use crate::wake;
 
 mod pre_model_tests;
+mod profiles;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 
@@ -53,6 +54,8 @@ struct FakeHost {
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
     box_stats: Mutex<Option<Result<Value, HostError>>>,
+    profiles_calls: Mutex<Vec<(String, Value)>>,
+    no_room_default: Mutex<bool>,
 }
 
 impl FakeHost {
@@ -79,13 +82,7 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
-            (services::PROVIDERS, "resolve_model") => Ok(json!({
-                "config": {"provider": "mock", "model": "default"},
-                "provider_label": "mock",
-                "supports_vision": false,
-                "context_window": 200000,
-                "ready": true
-            })),
+            (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
@@ -123,6 +120,41 @@ impl FakeHost {
             },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
+    }
+
+    fn profiles_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        self.profiles_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((method.to_owned(), input.clone()));
+        match method {
+            "get_room_default" => {
+                let none = *self.no_room_default.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(json!({"room_id": input["room_id"], "profile": if none { Value::Null } else { json!("test") }}))
+            }
+            "resolve" => Ok(json!({
+                "model_config": {"provider": "mock", "model": "default"},
+                "supports_vision": false,
+                "context_window": 200000
+            })),
+            "get" if input["name"] == "missing" => {
+                Err(HostError::new("profile_not_found", "no profile named 'missing'"))
+            }
+            "get" => Ok(json!({"profile": {"name": input["name"]}})),
+            "list" => Ok(json!({"profiles": []})),
+            "create" | "set_room_default" => Ok(input),
+            _ => Err(HostError::new("service_not_found", format!("profiles.{method}"))),
+        }
+    }
+
+    fn profiles_calls_to(&self, method: &str) -> Vec<Value> {
+        self.profiles_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(m, _)| m == method)
+            .map(|(_, input)| input.clone())
+            .collect()
     }
 
     fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {

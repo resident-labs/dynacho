@@ -9,8 +9,6 @@ use dyna_room::types::{
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes};
-use nacho_contracts::llm::ModelConfig;
-use nacho_contracts::providers::ResolveModelRes;
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
@@ -22,6 +20,7 @@ use crate::manifest::{
     TOPIC_SESSION_TURN_SETTLED,
 };
 use crate::fold::{Session, load_session, standing};
+use crate::profile;
 use crate::models::{
     ActiveTurn, EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem,
 };
@@ -200,7 +199,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     let Some(action) = claim_turn(state, host, room_id, session_id).await? else {
         return Ok(());
     };
-    let (turn_id, step_budget, initial) = run_initial_slice(state, host, session_id, action).await;
+    let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;
     let ids = (room_id, session_id);
     let settled = drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?;
     let Some((outcome, final_text, error)) = settled else {
@@ -220,7 +219,6 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
 }
 
 async fn run_initial_slice<H: Host + ?Sized>(
-    state: &RoomsState,
     host: &H,
     session_id: &str,
     action: WakeAction,
@@ -231,30 +229,22 @@ async fn run_initial_slice<H: Host + ?Sized>(
             prompt,
             step_budget,
         } => {
-            let model_config = state
-                .config
-                .model_config
-                .clone()
-                .unwrap_or_else(default_model_config);
-            let resolved: Option<ResolveModelRes> = call_json(
-                host,
-                services::PROVIDERS,
-                "resolve_model",
-                &json!({"provider_id": &model_config.provider, "model": &model_config.model}),
-            )
-            .await
-            .ok();
-            let req = RunTurnReq {
-                session_id: session_id.to_owned(),
-                prompt,
-                images: Vec::new(),
-                model_config,
-                max_steps: 12,
-                step_budget,
-                supports_vision: resolved.as_ref().map(|r| r.supports_vision),
-                context_window: resolved.and_then(|r| r.context_window),
+            let res = match profile::turn_model(host, session_id).await {
+                Ok(model) => {
+                    let req = RunTurnReq {
+                        session_id: session_id.to_owned(),
+                        prompt,
+                        images: Vec::new(),
+                        model_config: model.model_config,
+                        max_steps: 12,
+                        step_budget,
+                        supports_vision: model.supports_vision,
+                        context_window: model.context_window,
+                    };
+                    execute_run_turn(host, &req).await
+                }
+                Err(err) => Err(err),
             };
-            let res = execute_run_turn(host, &req).await;
             (turn_id, step_budget, res)
         }
         WakeAction::Resume {
@@ -1137,15 +1127,4 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
         }
     }
     Ok(())
-}
-
-fn default_model_config() -> ModelConfig {
-    ModelConfig {
-        provider: "mock".to_owned(),
-        model: "default".to_owned(),
-        base_url: None,
-        api_key: None,
-        max_tokens: None,
-        reasoning_effort: None,
-    }
 }

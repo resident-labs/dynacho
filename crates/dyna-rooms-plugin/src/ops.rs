@@ -356,10 +356,8 @@ pub(crate) async fn start_session<H: Host + ?Sized>(
     caller: Principal,
     req: StartSessionReq,
 ) -> Result<StartSessionRes, HostError> {
-    let ctx = StartCaller {
-        principal: caller,
-        pre_approved: false,
-    };
+    let req = crate::profile::with_start_profile(host, &caller, req).await?;
+    let ctx = StartCaller { principal: caller, pre_approved: false };
     start_session_inner(state, host, ctx, req).await
 }
 
@@ -1401,7 +1399,7 @@ fn resolve_mentions(
     Ok((recipients, principals, has_mentions))
 }
 
-fn resolve_session_id(room_tree: &RoomTree, id_or_name: &str) -> Option<SessionId> {
+pub(crate) fn resolve_session_id(room_tree: &RoomTree, id_or_name: &str) -> Option<SessionId> {
     if room_tree.sessions.contains_key(id_or_name) {
         return Some(id_or_name.to_owned());
     }
