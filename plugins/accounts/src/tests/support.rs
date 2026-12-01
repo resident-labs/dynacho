@@ -249,7 +249,6 @@ impl PluginInstance for FakeService {
 
 pub(crate) struct TestHost {
     pub(crate) kernel: Kernel,
-    pub(crate) storage: Arc<FakeStorage>,
     pub(crate) events: Arc<EventLog>,
     pub(crate) shell: Arc<FakeService>,
 }
@@ -264,7 +263,7 @@ impl TestHost {
         let events = Arc::new(EventLog::default());
         let shell = Arc::new(FakeService::new("nacho.ui.shell", "service.ui.shell"));
         kernel
-            .register_plugin(Arc::clone(&storage) as Arc<dyn PluginInstance>, Payload::empty())
+            .register_plugin(storage as Arc<dyn PluginInstance>, Payload::empty())
             .await
             .unwrap();
         kernel
@@ -277,7 +276,6 @@ impl TestHost {
             .unwrap();
         Self {
             kernel,
-            storage,
             events,
             shell,
         }

@@ -121,7 +121,6 @@ async fn migrates_demo_accounts_deletes_non_secrets_and_is_idempotent() {
     assert_migrated_accounts(&plugin);
     assert_deleted_legacy_keys(&storage);
 
-    // Re-mounting is idempotent even if stale keys appear later.
     storage.seed(
         ACP_AGENT_NAMESPACE,
         "acct:should-not-run",

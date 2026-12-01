@@ -78,13 +78,13 @@ pub enum StoreError {
 }
 
 #[derive(Debug, Default)]
-pub(super) struct StoreState {
-    pub(super) accounts: HashMap<String, AccountRecord>,
-    pub(super) affinity: HashMap<(String, String), StoredAffinity>,
-    pub(super) preferred: HashMap<String, String>,
-    pub(super) limits: HashMap<String, StoredLimit>,
-    pub(super) migrated_model_pool: bool,
-    pub(super) migrated_acp_agent: bool,
+struct StoreState {
+    accounts: HashMap<String, AccountRecord>,
+    affinity: HashMap<(String, String), StoredAffinity>,
+    preferred: HashMap<String, String>,
+    limits: HashMap<String, StoredLimit>,
+    migrated_model_pool: bool,
+    migrated_acp_agent: bool,
 }
 
 pub struct AccountStore {
@@ -180,15 +180,15 @@ impl AccountStore {
         Ok(self.read()?.limits.get(account_id).cloned())
     }
 
-    pub(super) fn read(&self) -> Result<RwLockReadGuard<'_, StoreState>, StoreError> {
+    fn read(&self) -> Result<RwLockReadGuard<'_, StoreState>, StoreError> {
         self.published.read().map_err(|_| StoreError::LockPoisoned)
     }
 
-    pub(super) fn write(&self) -> Result<RwLockWriteGuard<'_, StoreState>, StoreError> {
+    fn write(&self) -> Result<RwLockWriteGuard<'_, StoreState>, StoreError> {
         self.published.write().map_err(|_| StoreError::LockPoisoned)
     }
 }
 
-pub(super) fn not_found(id: &str) -> StoreError {
+fn not_found(id: &str) -> StoreError {
     StoreError::NotFound(id.to_owned())
 }

@@ -111,17 +111,36 @@ impl DynaAccountsPlugin {
         if service != SERVICE_NAME {
             return Err(KernelError::ServiceNotFound(service.to_owned()));
         }
+        if let Some(res) = self.dispatch_routing(method, &input).await {
+            return res;
+        }
+        self.dispatch_admin(method, input).await
+    }
+
+    async fn dispatch_routing(
+        &self,
+        method: &str,
+        input: &Payload,
+    ) -> Option<Result<Payload, KernelError>> {
+        match method {
+            contracts::ACQUIRE_ACCOUNT => Some(self.handle_acquire_account(input.clone()).await),
+            contracts::REPORT_OUTCOME => Some(self.handle_report_outcome(input.clone()).await),
+            contracts::PUBLISH_READING => Some(self.handle_publish_reading(input.clone()).await),
+            contracts::CLEAR_SESSION_AFFINITY => {
+                Some(self.handle_clear_session_affinity(input.clone()).await)
+            }
+            contracts::SET_SOFT_PIN => Some(self.handle_set_soft_pin(input.clone())),
+            contracts::CLEAR_SOFT_PIN => Some(self.handle_clear_soft_pin(input.clone())),
+            contracts::ROUTING_SNAPSHOT => Some(self.handle_routing_snapshot(input.clone())),
+            _ => None,
+        }
+    }
+
+    async fn dispatch_admin(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
         match method {
             contracts::REGISTER_PROVIDER => self.handle_register_provider(input).await,
             contracts::UNREGISTER_PLUGIN => self.handle_unregister_plugin(input).await,
             contracts::LIST_ACCOUNT_PROVIDERS => self.handle_list_account_providers(),
-            contracts::ACQUIRE_ACCOUNT => self.handle_acquire_account(input).await,
-            contracts::REPORT_OUTCOME => self.handle_report_outcome(input).await,
-            contracts::PUBLISH_READING => self.handle_publish_reading(input).await,
-            contracts::CLEAR_SESSION_AFFINITY => self.handle_clear_session_affinity(input).await,
-            contracts::SET_SOFT_PIN => self.handle_set_soft_pin(input),
-            contracts::CLEAR_SOFT_PIN => self.handle_clear_soft_pin(input),
-            contracts::ROUTING_SNAPSHOT => self.handle_routing_snapshot(input),
             contracts::SET_ACCOUNT_STATE => self.handle_set_account_state(input).await,
             contracts::UPSERT_ACCOUNT => self.handle_upsert_account(input).await,
             contracts::LIST_ACCOUNTS => self.handle_list_accounts(input),

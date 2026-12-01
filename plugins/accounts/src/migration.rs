@@ -218,13 +218,15 @@ impl AcpRaw {
                 }
                 "avoid_until" => {
                     if let Some(until) = entry.value.as_i64() {
-                        raw.avoid_until.push((entry.key, rest.to_owned(), until));
+                        let id = rest.to_owned();
+                        raw.avoid_until.push((entry.key, id, until));
                     }
                 }
                 "affinity" => {
                     if let Some(account_id) = entry.value.as_str() {
+                        let session_id = rest.to_owned();
                         raw.affinity
-                            .push((entry.key, rest.to_owned(), account_id.to_owned()));
+                            .push((entry.key, session_id, account_id.to_owned()));
                     }
                 }
                 _ => {}
