@@ -201,9 +201,9 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
         .iter()
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .collect();
+    assert!(!provider_ids.iter().any(|id| id == "dyna.rooms.header-controls"));
     for expected in [
         "dyna.rooms.main-view",
-        "dyna.rooms.header-controls",
         "dyna.rooms.sessions-panel",
         "dyna.ops.status-pill",
         "dyna.ops.composer-banner",
@@ -228,7 +228,7 @@ async fn e2e_ui_slots_render_and_route_actions_through_dyna_ui() {
         .await
         .unwrap();
     assert_eq!(paused["ok"], true, "{paused}");
-    let header = registry_call(&kernel, "service.dyna_rooms", "render_ui", render_slot("header_extra"))
+    let header = registry_call(&kernel, "service.dyna_rooms", "render_ui", render_slot("dyna_rooms_main"))
         .await
         .unwrap();
     assert!(header.to_string().contains("Paused"));

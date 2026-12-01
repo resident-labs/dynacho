@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{ScrollMode, UiNode, UiSurface};
 
-async fn feed_rows(state: &RoomsState, host: &FakeHost) -> Vec<UiNode> {
+pub(super) async fn feed_rows(state: &RoomsState, host: &FakeHost) -> Vec<UiNode> {
     let value = owner_call(
         state,
         host,
@@ -15,15 +15,24 @@ async fn feed_rows(state: &RoomsState, host: &FakeHost) -> Vec<UiNode> {
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
     };
-    let UiNode::Scroll {
-        mode,
-        children: rows,
-        ..
+    let UiNode::Box {
+        children: stage, ..
     } = &children[1]
     else {
-        panic!("second child is not the feed scroll");
+        panic!("second child is not the stage");
+    };
+    let UiNode::Scroll {
+        mode,
+        children: scrolled,
+        ..
+    } = &stage[0]
+    else {
+        panic!("the stage does not start with the feed scroll");
     };
     assert_eq!(*mode, ScrollMode::VirtualizedTail);
+    let UiNode::Box { children: rows, .. } = &scrolled[0] else {
+        panic!("the feed scroll does not hold a column");
+    };
     rows.clone()
 }
 
@@ -48,22 +57,29 @@ async fn head(host: &FakeHost, room_id: &str) -> u64 {
 }
 
 #[tokio::test]
-async fn the_feed_scroll_holds_one_row_per_entry_and_no_sessions_tree() {
+async fn the_feed_scroll_holds_one_row_per_notice_and_no_sessions_tree() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
-    let before = store::read_feed(&host, room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
+    notice(&state, &host, room_id, "zero").await;
+    let before = feed_rows(&state, &host).await.len();
     for text in ["one", "two", "three"] {
         notice(&state, &host, room_id, text).await;
     }
     let rows = feed_rows(&state, &host).await;
     assert_eq!(rows.len(), before + 3);
-    assert!(rows.iter().all(|row| matches!(row, UiNode::Row { .. })));
+    assert!(
+        rows[before..]
+            .iter()
+            .all(|row| matches!(row, UiNode::RichText { .. }))
+    );
+    assert!(
+        !serde_json::to_string(&rows)
+            .unwrap()
+            .contains("ui.select_session")
+    );
 }
 
 #[tokio::test]

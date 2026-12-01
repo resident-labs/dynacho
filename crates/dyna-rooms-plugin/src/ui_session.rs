@@ -20,11 +20,21 @@ pub(crate) const PROVIDER_ID: &str = "dyna.rooms.session-view";
 const VIEW_ID: &str = "dyna.session";
 
 #[derive(Deserialize)]
-struct PostDmPayload {
+pub(crate) struct ComposerPayload {
     #[serde(default)]
     text: String,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+}
+
+impl ComposerPayload {
+    pub(crate) fn into_text(self) -> String {
+        if self.text.is_empty() {
+            self.fields.into_values().next().unwrap_or_default()
+        } else {
+            self.text
+        }
+    }
 }
 
 pub(crate) async fn register<H: Host + ?Sized>(host: &H) {
@@ -94,12 +104,7 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
     host: &H,
     payload: Value,
 ) -> Result<Value, HostError> {
-    let PostDmPayload { text, fields } = decode(payload)?;
-    let text = if text.is_empty() {
-        fields.into_values().next().unwrap_or_default()
-    } else {
-        text
-    };
+    let text = decode::<ComposerPayload>(payload)?.into_text();
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }

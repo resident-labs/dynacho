@@ -4,7 +4,7 @@ use super::*;
 async fn render_ui_handles_empty_rooms() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    let header_req = json!({ "slot": "header_extra" });
+    let header_req = json!({ "slot": "dyna_rooms_main" });
 
     let ok_meta = CallMeta {
         service: SERVICE,
@@ -16,7 +16,7 @@ async fn render_ui_handles_empty_rooms() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(empty_surface.id, "dyna.rooms.header-controls");
+    assert_eq!(empty_surface.id, "dyna.rooms.main-view");
     assert!(matches!(
         empty_surface.root,
         nacho_contracts::ui::UiNode::Box { ref children, .. } if children.is_empty()
@@ -45,7 +45,7 @@ async fn render_ui_renders_header_controls_and_emits_ui_updated() {
             json!({ "slot": slot }),
         )
     };
-    let (m2, r2) = meta("header_extra");
+    let (m2, r2) = meta("dyna_rooms_main");
     let header: nacho_contracts::ui::UiSurface =
         decode(api::dispatch(&state, &host, m2, r2).await.unwrap()).unwrap();
     let header_json = serde_json::to_string(&header).unwrap();
@@ -60,7 +60,7 @@ async fn ui_action_pauses_a_room() {
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let req = json!({
-        "surface_id": "dyna.rooms.header-controls",
+        "surface_id": "dyna.rooms.main-view",
         "plugin_id": "dyna.rooms",
         "service": "service.dyna_rooms",
         "action_id": "rooms.set_paused",

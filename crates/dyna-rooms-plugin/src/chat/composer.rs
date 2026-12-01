@@ -5,7 +5,8 @@ use crate::manifest::{ID, SERVICE};
 
 pub(super) struct ComposerData {
     pub(super) field_id: String,
-    pub(super) session_name: String,
+    pub(super) name: String,
+    pub(super) action_id: &'static str,
     pub(super) running: bool,
 }
 
@@ -13,15 +14,15 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
     let placeholder = if data.running {
         "Send a follow-up to steer the current turn...".to_owned()
     } else {
-        format!("Message {}", data.session_name)
+        format!("Message {}", data.name)
     };
-    let bottom_right = composer_right(&data.field_id, data.running);
+    let bottom_right = composer_right(&data.field_id, data.action_id, data.running);
     UiNode::Composer {
         field_id: data.field_id,
         placeholder,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
-        action_id: "rooms.post_dm".to_owned(),
+        action_id: data.action_id.to_owned(),
         supports_attachments: false,
         attachment_hint: None,
         bottom_left: Vec::new(),
@@ -29,8 +30,8 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
     }
 }
 
-fn composer_right(field_id: &str, running: bool) -> Vec<UiNode> {
-    let send = Action::new(&format!("conv-send-{field_id}"), SERVICE, "rooms.post_dm")
+fn composer_right(field_id: &str, action_id: &str, running: bool) -> Vec<UiNode> {
+    let send = Action::new(&format!("conv-send-{field_id}"), SERVICE, action_id)
         .icon("arrow-up")
         .tooltip(if running {
             "Queue follow-up (Enter)"

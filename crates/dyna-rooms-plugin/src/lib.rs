@@ -18,6 +18,7 @@ mod store;
 mod tools;
 mod ui;
 mod ui_feed;
+mod ui_identity;
 mod ui_session;
 mod ui_sessions;
 mod ui_view;

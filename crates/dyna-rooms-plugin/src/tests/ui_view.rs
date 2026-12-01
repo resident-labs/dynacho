@@ -1,6 +1,6 @@
 use super::*;
 
-use nacho_contracts::ui::UiSurface;
+use nacho_contracts::ui::{UiNode, UiSurface};
 
 use crate::store::NS_INDEX;
 
@@ -75,19 +75,19 @@ async fn a_post_writes_the_feed_head() {
 }
 
 #[tokio::test]
-async fn main_view_shortens_a_long_post() {
+async fn main_view_header_carries_the_pause_button() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
-    let text = "é".repeat(1000);
-    let _ = link_call(&state, &host, "post_notice", json!({"room_id": room_id, "text": text}))
-        .await
-        .unwrap();
-
     let surface: UiSurface = decode(render_main(&state, &host, "dyna_rooms_main").await.unwrap()).unwrap();
-    let rendered = serde_json::to_string(&surface).unwrap();
-    assert!(rendered.contains(&format!("{}…", "é".repeat(300))));
-    assert!(!rendered.contains(&"é".repeat(301)));
+    let UiNode::Box { children, .. } = surface.root else {
+        panic!("main view root is not a box");
+    };
+    let header = serde_json::to_string(&children[0]).unwrap();
+    assert!(header.contains(&created.room.name));
+    assert!(header.contains("Active"));
+    assert!(header.contains(&format!("dyna.rooms.toggle_pause.{room_id}")));
+    assert!(header.contains("rooms.set_paused"));
 }

@@ -104,7 +104,12 @@ pub(crate) async fn stage<H: Host + ?Sized>(
             stream_draft.as_deref(),
             exec_draft.as_ref(),
         ),
-        dock(session_id, session_name, running),
+        dock(
+            format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
+            session_name,
+            "rooms.post_dm",
+            running,
+        ),
     ];
     Ok(stage_body(main, panel))
 }
@@ -121,6 +126,18 @@ fn stage_body(main: Vec<UiNode>, panel: Option<UiNode>) -> UiNode {
         },
         cols,
     )
+}
+
+pub(crate) fn feed_stage(
+    scroll_id: String,
+    children: Vec<UiNode>,
+    field_id: String,
+    room_name: &str,
+) -> UiNode {
+    nodes::stage(vec![
+        stream(scroll_id, children, false, None, None),
+        dock(field_id, room_name, "rooms.post_text", false),
+    ])
 }
 
 async fn load_live_drafts<H: Host + ?Sized>(
@@ -353,10 +370,11 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     crate::ui::busy_marker(Some(label))
 }
 
-fn dock(session_id: &str, session_name: &str, running: bool) -> UiNode {
+fn dock(field_id: String, name: &str, action_id: &'static str, running: bool) -> UiNode {
     let surface = composer_surface(ComposerData {
-        field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
-        session_name: session_name.to_owned(),
+        field_id,
+        name: name.to_owned(),
+        action_id,
         running,
     });
     let inner = nodes::centered(736, 8, vec![surface]);

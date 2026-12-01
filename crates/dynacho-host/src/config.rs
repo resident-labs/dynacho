@@ -114,6 +114,7 @@ pub struct RoomsMountPayload {
     pub model_config: Option<ModelConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_runtime: Option<String>,
+    pub owner_utc_offset_minutes: i32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -125,13 +126,14 @@ pub struct RoomsHostConfig {
 }
 
 impl RoomsHostConfig {
-    pub fn to_mount_payload(&self) -> RoomsMountPayload {
+    pub fn to_mount_payload(&self, owner_utc_offset_minutes: i32) -> RoomsMountPayload {
         RoomsMountPayload {
             model_config: self
                 .model_config
                 .as_ref()
                 .map(RoomsModelConfig::to_model_config),
             remote_runtime: self.remote_runtime.clone(),
+            owner_utc_offset_minutes,
         }
     }
 }

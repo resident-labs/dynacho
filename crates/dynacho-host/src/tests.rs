@@ -504,7 +504,12 @@ api_key_env = "E2E_PROVIDER_KEY"
         (name == "E2E_PROVIDER_KEY").then(|| "sk-from-env".to_owned())
     })
     .unwrap();
-    let mount_cfg = resolved.plugins.rooms.to_mount_payload().model_config.unwrap();
+    let mount_cfg = resolved
+        .plugins
+        .rooms
+        .to_mount_payload(0)
+        .model_config
+        .unwrap();
     assert_eq!(mount_cfg.provider, "openai");
     assert_eq!(mount_cfg.model, "test-model");
     assert_eq!(

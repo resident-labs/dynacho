@@ -99,7 +99,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
         "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
-        "render_ui" => encode(&ui::render_ui(host, decode(input)?).await?),
+        "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),

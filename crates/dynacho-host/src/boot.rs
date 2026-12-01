@@ -228,7 +228,11 @@ async fn mount_stage_4_coordination(
     register(
         kernel,
         Arc::new(DynaRoomsNativePlugin::new()),
-        json_payload(&plugins.rooms.to_mount_payload())?,
+        json_payload(
+            &plugins
+                .rooms
+                .to_mount_payload(plugins.context.owner_utc_offset_minutes),
+        )?,
         mounted,
     )
     .await?;

@@ -1,8 +1,8 @@
 use dyna_room::types::{SessionState, Surface};
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
-    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, ButtonVariant, NodeStyle, TextSize,
-    UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
+    Align, AnimationEasing, AnimationKind, AnimationSpec, Axis, NodeStyle, TextSize, UiActionReq,
+    UiActionRes, UiNode, UiSurface, UiTone,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,8 +21,6 @@ pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_STATE_NAMESPACE: &str = "dyna_ui_state";
 const UI_SELECTION_KEY: &str = "selection";
 pub(crate) const UI_SERVICE: &str = "service.dyna_ui";
-const HEADER_PROVIDER_ID: &str = "dyna.rooms.header-controls";
-const SLOT_HEADER_EXTRA: &str = "header_extra";
 pub(crate) const UI_SHELL: &str = "service.ui.shell";
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +47,6 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
     });
     let _ = call_void(host, UI_SHELL, "register_view", &view).await;
     for (id, slot) in [
-        (HEADER_PROVIDER_ID, SLOT_HEADER_EXTRA),
         (ui_view::PROVIDER_ID, ui_view::SLOT),
         (ui_sessions::PROVIDER_ID, ui_sessions::SLOT),
     ] {
@@ -76,12 +73,12 @@ pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {
 }
 
 pub(crate) async fn render_ui<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
     req: RenderSlotReq,
 ) -> Result<UiSurface, HostError> {
     match req.slot.as_str() {
-        SLOT_HEADER_EXTRA => render_header_controls(host).await,
-        ui_view::SLOT => ui_view::render(host).await,
+        ui_view::SLOT => ui_view::render(host, state.config.owner_utc_offset_minutes).await,
         ui_session::SLOT => ui_session::render(host).await,
         ui_sessions::SLOT => ui_sessions::render(host).await,
         _ => Err(HostError::new(
@@ -157,61 +154,12 @@ fn append_children<'a>(
     }
 }
 
-async fn render_header_controls<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
-    let rooms = ops::list_rooms(host).await?.rooms;
-    let selection = fetch_selection(host).await;
-    let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
-        return Ok(surface(HEADER_PROVIDER_ID, empty_box()));
-    };
-    Ok(surface(HEADER_PROVIDER_ID, header_row(active)))
-}
-
-pub(crate) fn header_row(active: &RoomSummary) -> UiNode {
-    let (status_label, status_tone, toggle_label) = if active.paused {
-        ("Paused", UiTone::Warning, "Resume")
-    } else {
-        ("Active", UiTone::Success, "Pause")
-    };
-    UiNode::Row {
-        gap: 8,
-        children: vec![
-            UiNode::Text {
-                value: active.name.clone(),
-                tone: UiTone::Default,
-                bold: true,
-            },
-            UiNode::Badge {
-                label: status_label.to_owned(),
-                tone: status_tone,
-            },
-            UiNode::ActionButton {
-                id: format!("dyna.rooms.toggle_pause.{}", active.id),
-                label: Some(toggle_label.to_owned()),
-                icon: None,
-                tooltip: None,
-                variant: ButtonVariant::Secondary,
-                service: SERVICE.to_owned(),
-                plugin_id: ID.to_owned(),
-                action_id: "rooms.set_paused".to_owned(),
-                payload: json!({ "room_id": active.id, "paused": !active.paused }),
-                field_ids: Vec::new(),
-                disabled: false,
-            },
-        ],
-    }
-}
-
-#[derive(Deserialize)]
-struct PostTextPayload {
-    text: String,
-}
-
 async fn post_text<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     payload: Value,
 ) -> Result<Value, HostError> {
-    let PostTextPayload { text } = decode(payload)?;
+    let text = decode::<ui_session::ComposerPayload>(payload)?.into_text();
     if text.trim().is_empty() {
         return Ok(Value::Null);
     }

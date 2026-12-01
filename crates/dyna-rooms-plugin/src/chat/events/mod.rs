@@ -93,7 +93,7 @@ fn next_in_same_turn(rest: &[SessionEvent]) -> bool {
     false
 }
 
-fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<UiNode>) {
+pub(crate) fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<UiNode>) {
     if turn_items.is_empty() {
         return;
     }
@@ -344,7 +344,7 @@ fn mention_display_name(token: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-fn user_message(event: &SessionEvent) -> UiNode {
+pub(crate) fn user_message(event: &SessionEvent) -> UiNode {
     let group_id = format!("msg-{}", event.seq);
     let raw_text = content(&event.payload);
     let display_text = format_user_display_text(&raw_text);
@@ -399,7 +399,7 @@ fn user_message(event: &SessionEvent) -> UiNode {
     )
 }
 
-fn assistant_message(event: &SessionEvent, show_actions: bool) -> UiNode {
+pub(crate) fn assistant_message(event: &SessionEvent, show_actions: bool) -> UiNode {
     let group_id = format!("msg-{}", event.seq);
     let text = content(&event.payload);
     let markdown = UiNode::Markdown {
@@ -451,7 +451,7 @@ fn user_hover_actions(event: &SessionEvent, text: &str, group_id: &str) -> UiNod
 fn assistant_hover_actions(seq: u64, text: &str, group_id: &str) -> UiNode {
     let copy = Action::new(&format!("msg-copy-{seq}"), "client.clipboard", "copy")
         .icon("copy")
-        .tooltip("Copy response")
+        .tooltip("Copy")
         .variant(ButtonVariant::CompactIcon)
         .payload(json!({ "text": text }))
         .build();
