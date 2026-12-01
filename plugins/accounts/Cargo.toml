@@ -1,0 +1,20 @@
+[package]
+name = "dyna-accounts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Accounts host plugin: unified provider registry, account store, quota routing, switching, Settings > Accounts UI, and Home usage card."
+
+[dependencies]
+dyna-accounts-contracts = { workspace = true }
+dyna-ui-nodes = { workspace = true }
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[lints]
+workspace = true

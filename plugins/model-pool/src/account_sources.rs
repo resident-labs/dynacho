@@ -51,6 +51,11 @@ fn pool_provider(vendor: Vendor) -> contracts::AccountProvider {
         icon: vendor_icon(vendor).to_owned(),
         service: SERVICE_NAME.to_owned(),
         runtime_id: None,
+        auth_kind: if vendor == Vendor::OpenCodeGo {
+            contracts::AuthKind::ApiKey
+        } else {
+            contracts::AuthKind::SignIn
+        },
         capabilities: vec![
             contracts::ProviderCapability::Usage,
             contracts::ProviderCapability::Preferred,

@@ -1,0 +1,341 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use dyna_accounts_contracts::{
+    self as contracts, AccountProvider, AccountState, AuthKind, PendingSignIn, ProviderCapability,
+    RefreshUsageRes, RegisterProviderReq, SignInPendingRes, TOPIC_ACCOUNT_SWITCH, UpsertAccountReq,
+};
+use nacho_contracts::storage::{KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq};
+use nacho_contracts::{services, topics};
+use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use serde_json::{Value, json};
+
+use crate::{DynaAccountsPlugin, SERVICE_NAME};
+
+#[derive(Default)]
+pub(crate) struct EventLog {
+    events: Mutex<Vec<(String, Value)>>,
+}
+
+impl EventLog {
+    pub(crate) fn events_on(&self, topic: &str) -> Vec<Value> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| t == topic)
+            .map(|(_, v)| v.clone())
+            .collect()
+    }
+}
+
+pub(crate) struct FakeStorage {
+    entries: Mutex<HashMap<(String, String), Value>>,
+}
+
+impl FakeStorage {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn locked(&self) -> MutexGuard<'_, HashMap<(String, String), Value>> {
+        self.entries.lock().unwrap()
+    }
+
+    pub(crate) fn seed(&self, namespace: &str, key: &str, value: Value) {
+        self.locked()
+            .insert((namespace.to_owned(), key.to_owned()), value);
+    }
+
+    pub(crate) fn get(&self, namespace: &str, key: &str) -> Option<Value> {
+        self.locked()
+            .get(&(namespace.to_owned(), key.to_owned()))
+            .cloned()
+    }
+
+    pub(crate) fn keys_in(&self, namespace: &str) -> Vec<String> {
+        let mut keys: Vec<String> = self
+            .locked()
+            .keys()
+            .filter(|(ns, _)| ns == namespace)
+            .map(|(_, k)| k.clone())
+            .collect();
+        keys.sort();
+        keys
+    }
+
+    fn call(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
+        match method {
+            "kv_get" => {
+                let req: KvGetReq = input.parse_json()?;
+                let value = self.locked().get(&(req.namespace, req.key)).cloned();
+                Payload::json(&KvGetRes { value })
+            }
+            "kv_put" => {
+                let req: KvPutReq = input.parse_json()?;
+                self.locked().insert((req.namespace, req.key), req.value);
+                Ok(Payload::empty())
+            }
+            "kv_delete" => {
+                let req: KvDeleteReq = input.parse_json()?;
+                self.locked().remove(&(req.namespace, req.key));
+                Ok(Payload::empty())
+            }
+            "kv_list" => {
+                let req: KvListReq = input.parse_json()?;
+                let entries = self
+                    .locked()
+                    .iter()
+                    .filter(|((ns, key), _)| *ns == req.namespace && key.starts_with(&req.prefix))
+                    .map(|((_, key), value)| KvEntry {
+                        key: key.clone(),
+                        value: value.clone(),
+                    })
+                    .collect();
+                Payload::json(&KvListRes { entries })
+            }
+            other => Err(KernelError::plugin("unknown_method", other)),
+        }
+    }
+}
+
+impl PluginInstance for FakeStorage {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.storage".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::STORAGE.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.provide_service(services::STORAGE)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move { self.call(method, input) })
+    }
+}
+
+struct EventRecorder(Arc<EventLog>);
+
+impl PluginInstance for EventRecorder {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.event_recorder".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: Vec::new(),
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.subscribe(topics::UI_UPDATED)?;
+            ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
+            Ok(())
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let value: Value = data.parse_json()?;
+            self.0.events.lock().unwrap().push((topic.to_owned(), value));
+            Ok(())
+        })
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct FakeService {
+    pub(crate) id: String,
+    pub(crate) service: String,
+    pub(crate) calls: Mutex<Vec<(String, Value)>>,
+    pub(crate) pending: Mutex<Option<PendingSignIn>>,
+    pub(crate) refresh_res: Mutex<RefreshUsageRes>,
+}
+
+impl FakeService {
+    pub(crate) fn new(id: &str, service: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            service: service.to_owned(),
+            calls: Mutex::new(Vec::new()),
+            pending: Mutex::new(None),
+            refresh_res: Mutex::new(RefreshUsageRes::default()),
+        }
+    }
+
+    pub(crate) fn calls(&self) -> Vec<(String, Value)> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+impl PluginInstance for FakeService {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: self.id.clone(),
+            version: "0.1.0".to_owned(),
+            provides: vec![self.service.clone()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        _config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.provide_service(&self.service)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let val: Value = if input.body.is_empty() {
+                Value::Null
+            } else {
+                input.parse_json().unwrap_or(Value::Null)
+            };
+            self.calls.lock().unwrap().push((method.to_owned(), val));
+            match method {
+                contracts::SIGNIN_PENDING => {
+                    let pending = self.pending.lock().unwrap().clone();
+                    Payload::json(&SignInPendingRes { pending })
+                }
+                contracts::REFRESH_USAGE => {
+                    let res = self.refresh_res.lock().unwrap().clone();
+                    Payload::json(&res)
+                }
+                contracts::SIGNIN_FINISH => {
+                    Payload::json(&json!({ "account_id": "acc-new" }))
+                }
+                "ui_action" => Payload::json(&json!({ "ok": true, "message": null, "data": null })),
+                _ => Ok(Payload::empty()),
+            }
+        })
+    }
+}
+
+pub(crate) struct TestHost {
+    pub(crate) kernel: Kernel,
+    pub(crate) storage: Arc<FakeStorage>,
+    pub(crate) events: Arc<EventLog>,
+    pub(crate) shell: Arc<FakeService>,
+}
+
+impl TestHost {
+    pub(crate) async fn new() -> Self {
+        Self::with_storage(Arc::new(FakeStorage::new())).await
+    }
+
+    pub(crate) async fn with_storage(storage: Arc<FakeStorage>) -> Self {
+        let kernel = Kernel::new();
+        let events = Arc::new(EventLog::default());
+        let shell = Arc::new(FakeService::new("nacho.ui.shell", "service.ui.shell"));
+        kernel
+            .register_plugin(Arc::clone(&storage) as Arc<dyn PluginInstance>, Payload::empty())
+            .await
+            .unwrap();
+        kernel
+            .register_plugin(Arc::new(EventRecorder(Arc::clone(&events))), Payload::empty())
+            .await
+            .unwrap();
+        kernel
+            .register_plugin(Arc::clone(&shell) as Arc<dyn PluginInstance>, Payload::empty())
+            .await
+            .unwrap();
+        Self {
+            kernel,
+            storage,
+            events,
+            shell,
+        }
+    }
+
+    pub(crate) async fn mount_accounts(&self) -> Arc<DynaAccountsPlugin> {
+        let plugin = Arc::new(DynaAccountsPlugin::new());
+        self.kernel
+            .register_plugin(Arc::clone(&plugin) as Arc<dyn PluginInstance>, Payload::empty())
+            .await
+            .unwrap();
+        plugin
+    }
+
+    pub(crate) async fn call(&self, method: &str, body: Value) -> Payload {
+        self.kernel
+            .call_service(SERVICE_NAME, method, Payload::json(&body).unwrap())
+            .await
+            .unwrap()
+    }
+
+    pub(crate) async fn register_provider(&self, plugin_id: &str, provider: AccountProvider) {
+        let req = RegisterProviderReq {
+            plugin_id: plugin_id.to_owned(),
+            provider,
+        };
+        self.call(contracts::REGISTER_PROVIDER, serde_json::to_value(req).unwrap())
+            .await;
+    }
+
+    pub(crate) async fn upsert_account(
+        &self,
+        id: &str,
+        provider_id: &str,
+        label: &str,
+        state: AccountState,
+    ) {
+        let req = UpsertAccountReq {
+            id: id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            label: label.to_owned(),
+            identity: format!("{id}@example.test"),
+            state,
+            reason: None,
+        };
+        self.call(contracts::UPSERT_ACCOUNT, serde_json::to_value(req).unwrap())
+            .await;
+    }
+}
+
+pub(crate) fn sample_provider(id: &str, name: &str, service: &str, auth_kind: AuthKind) -> AccountProvider {
+    AccountProvider {
+        id: id.to_owned(),
+        name: name.to_owned(),
+        icon: "sparkles".to_owned(),
+        service: service.to_owned(),
+        runtime_id: None,
+        auth_kind,
+        capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+    }
+}
