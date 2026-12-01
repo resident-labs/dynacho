@@ -138,3 +138,14 @@ fn box_stats_reports_unreadable_podman_output_as_an_error() {
     .expect_err("unreadable");
     assert_eq!(err.code, "box_stats_failed");
 }
+
+#[test]
+fn box_stats_counts_cpu_in_cores_over_wall_time() {
+    let host = awake_box("s-stats-cores");
+    read(&host, "s-stats-cores");
+    *host.stats_output.lock().unwrap() = stats_line(19_000_000_000, 110_000_000_000);
+    *host.clock_ms.lock().unwrap() = Some(1_010_000);
+    let reading = read(&host, "s-stats-cores");
+    assert!((reading.cpu_used - 1.5).abs() < 1e-9);
+    assert!(reading.cpu_used <= reading.cpu_limit);
+}
