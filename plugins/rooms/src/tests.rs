@@ -1043,6 +1043,7 @@ async fn pre_model_appends_only_the_new_delivery_once_per_step_and_keeps_earlier
     let prior = PreModelMessage {
         content: "from earlier interceptor".to_owned(),
         images: Vec::new(),
+        attachments: Vec::new(),
         visible: false,
     };
 
@@ -1378,6 +1379,8 @@ async fn reconcile_startup_posted_orphan_marks_read_and_does_not_rewake() {
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
@@ -1420,6 +1423,8 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();

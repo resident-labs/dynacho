@@ -23,6 +23,8 @@ async fn post_feed(
                 end_turn: false,
                 forward: None,
                 client_id: Some(cid.to_owned()),
+                paths: Vec::new(),
+                attachments: Vec::new(),
             },
         },
     )
@@ -47,6 +49,7 @@ async fn post_job(
             notice_kind: None,
             client_id: Some(client_id.to_owned()),
             immediate: false,
+            attachments: Vec::new(),
         },
     )
     .await

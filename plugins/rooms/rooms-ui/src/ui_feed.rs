@@ -7,6 +7,7 @@ use nacho_contracts::ui::{
 };
 use serde_json::json;
 
+use crate::chat::attachments::{self, AttachmentMeta};
 use crate::chat::header::clean_title;
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::host::{Host, HostError};
@@ -129,14 +130,7 @@ impl Feed<'_> {
 
     fn post(&self, entry: &FeedEntry, author: &Author, head: &FeedEntry) -> UiNode {
         let first = entry.seq == head.seq;
-        let mut column = Vec::new();
-        if first {
-            column.push(self.name_line(entry, author));
-        }
-        column.push(nodes::post_body(
-            format!("post-body-{}", entry.seq),
-            &entry.post.text,
-        ));
+        let column = self.post_column(entry, author, first);
         let group = format!("post-{}", entry.seq);
         let gutter = if first {
             tile(&author.name, author.face, TILE)
@@ -171,6 +165,35 @@ impl Feed<'_> {
             },
             vec![gutter, body, reserved, copy],
         )
+    }
+
+    fn post_column(&self, entry: &FeedEntry, author: &Author, first: bool) -> Vec<UiNode> {
+        let mut column = Vec::new();
+        if first {
+            column.push(self.name_line(entry, author));
+        }
+        let post_attachments = if !entry.attachments.is_empty() {
+            &entry.attachments
+        } else {
+            &entry.post.attachments
+        };
+        if !entry.post.text.trim().is_empty() || post_attachments.is_empty() {
+            column.push(nodes::post_body(
+                format!("post-body-{}", entry.seq),
+                &entry.post.text,
+            ));
+        }
+        let stamp = self.clock.stamp(entry.created_at_ms);
+        let id_prefix = format!("post-att-{}", entry.seq);
+        let att_meta = AttachmentMeta {
+            id_prefix: &id_prefix,
+            sender: Some(&author.name),
+            timestamp: Some(&stamp),
+        };
+        if let Some(att_node) = attachments::render(post_attachments, &att_meta) {
+            column.push(att_node);
+        }
+        column
     }
 
     fn name_line(&self, entry: &FeedEntry, author: &Author) -> UiNode {

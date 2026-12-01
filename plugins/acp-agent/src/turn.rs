@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -12,13 +12,14 @@ use dyna_accounts_contracts::{
 use nacho_contracts::agent::{
     ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, SystemPromptPayload, TurnRes,
 };
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::acp::AcpClient;
+use crate::acp::{AcpClient, PromptInput};
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, call_json, decode, encode, random_hex};
 use crate::installer::UiNotifier;
@@ -139,17 +140,31 @@ struct TurnContext {
 pub(crate) async fn run_turn<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
-    req: RunTurnReq,
+    mut req: RunTurnReq,
 ) -> Result<TurnRes, HostError> {
     let ctx = prepare_turn_context(state, host, &req).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
+    let supports_vision = req.supports_vision.unwrap_or(false);
+    ctx.managed
+        .supports_vision
+        .store(supports_vision, Ordering::SeqCst);
+    let (suffix, extra_images) = crate::attachments::resolve_attachments(
+        host,
+        &req.session_id,
+        std::mem::take(&mut req.attachments),
+        supports_vision,
+        req.images.len(),
+    )
+    .await;
+    let prompt = crate::attachments::append_suffix(&ctx.effective_prompt, &suffix);
+    req.images.extend(extra_images);
     let turn_id = u64::from(state.turn_counter.fetch_add(1, Ordering::Relaxed));
     execute_prompt_with_retries(
         state,
         host,
         &vendor,
         &ctx,
-        (&req.session_id, &ctx.effective_prompt, turn_id),
+        (&req.session_id, &prompt, &req.images, turn_id),
     )
     .await
 }
@@ -170,8 +185,8 @@ pub(crate) async fn resume<H: Host + ?Sized>(
 
 pub(crate) async fn steer<H: Host + ?Sized>(
     state: &AgentCliState,
-    _host: &H,
-    req: SteerReq,
+    host: &H,
+    mut req: SteerReq,
 ) -> Result<SteerRes, HostError> {
     let Some(managed) = state.supervisor.get(&req.session_id) else {
         return Ok(SteerRes { queued: 0 });
@@ -185,9 +200,19 @@ pub(crate) async fn steer<H: Host + ?Sized>(
     if !vendor.supports_mid_turn_steer() {
         return Ok(SteerRes { queued: 0 });
     }
+    let (suffix, extra_images) = crate::attachments::resolve_attachments(
+        host,
+        &req.session_id,
+        std::mem::take(&mut req.attachments),
+        managed.supports_vision.load(Ordering::SeqCst),
+        req.images.len(),
+    )
+    .await;
+    let content = crate::attachments::append_suffix(&req.content, &suffix);
+    req.images.extend(extra_images);
     match managed
         .client
-        .session_steer(&managed.acp_session_id, &req.content)
+        .session_steer(&managed.acp_session_id, &content, &req.images)
         .await
     {
         Ok(_) => Ok(SteerRes { queued: 1 }),
@@ -355,6 +380,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         in_flight_mcp,
         last_activity: Arc::new(Mutex::new(Instant::now())),
         running_step: Arc::new(AtomicU32::new(0)),
+        supports_vision: Arc::new(AtomicBool::new(false)),
     };
     sync_model(&managed, launch.model).await;
     if let Some(old) = state
@@ -475,17 +501,22 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     ctx: &TurnContext,
-    turn: (&str, &str, u64),
+    turn: (&str, &str, &[ImageAttachment], u64),
 ) -> Result<TurnRes, HostError> {
-    let (session_id, prompt, turn_id) = turn;
+    let (session_id, prompt, images, turn_id) = turn;
     let _guard = ctx.managed.enter_prompt();
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let prompt_fut = ctx
-            .managed
-            .client
-            .session_prompt(&ctx.managed.acp_session_id, prompt, None, tx);
+        let prompt_fut = ctx.managed.client.session_prompt(
+            &ctx.managed.acp_session_id,
+            PromptInput {
+                text: prompt,
+                images,
+            },
+            None,
+            tx,
+        );
         let mut projection = TurnProjection::default();
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
         match res {

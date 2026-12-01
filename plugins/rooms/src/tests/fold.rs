@@ -138,11 +138,13 @@ async fn an_entry_appended_without_dispatch_still_reaches_the_session() {
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: 1,
         deliveries: vec![EntryDelivery::wake(&worker.session.id, Surface::Feed, ReplyChannel::none())],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     let seq = store::append_post(&host, room_id, &entry).await.unwrap();
 

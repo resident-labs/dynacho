@@ -107,15 +107,22 @@ async fn run_post_tool<H: Host + ?Sized>(
         .take()
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
+    let paths = std::mem::take(&mut req.paths);
+    if !paths.is_empty() {
+        match crate::attachments::attach_paths(host, room_id, session_id, &paths).await {
+            Ok(attached) => req.attachments.extend(attached),
+            Err(err) => return Ok(err_tool(&err.code, &err.message)),
+        }
+    }
     if let Some(event_id) = forward_id {
         match forward::quote_for_session(host, room_id, session_id, &event_id, &req.text).await {
             Ok(quoted) => req.text = quoted,
             Err(err) => return Ok(err_tool(&err.code, &err.message)),
         }
-    } else if req.text.trim().is_empty() {
+    } else if req.text.trim().is_empty() && req.attachments.is_empty() {
         return Ok(err_tool(
             "invalid_argument",
-            "post text or a forward is required",
+            "post text, paths, or a forward is required",
         ));
     }
     let input = PostInput {

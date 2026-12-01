@@ -276,3 +276,68 @@ async fn warm_session_updates_model_on_profile_switch_and_skips_cross_account_re
     assert!(log.params_for("session/resume").is_empty());
     assert_eq!(log.params_for("session/new").len(), 2);
 }
+
+#[tokio::test]
+async fn session_prompt_and_steer_emit_text_and_image_blocks() {
+    let host = FakeHost::new();
+    host.set_profile("neon", "fake-agy", "m");
+    seed_account(&host, "a1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state("imgs", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
+
+    let mut turn_input = run_turn_input("ses_img", "neon", "look at this");
+    turn_input["images"] = json!([
+        {
+            "id": "att_1",
+            "name": "shot.png",
+            "mime_type": "image/png",
+            "size_bytes": 8,
+            "data_base64": "iVBORw0KGgo="
+        }
+    ]);
+    let _ = api::dispatch(&state, &host, "run_turn", turn_input)
+        .await
+        .unwrap();
+
+    let guard = state.supervisor.get("ses_img").unwrap().enter_prompt();
+    let steer_res: SteerRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "steer",
+            json!({
+                "session_id": "ses_img",
+                "content": "and this one",
+                "images": [{
+                    "id": "att_2",
+                    "name": "photo.jpg",
+                    "mime_type": "image/jpeg",
+                    "size_bytes": 6,
+                    "data_base64": "/9j/4AAQ"
+                }]
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    drop(guard);
+    assert_eq!(steer_res.queued, 1);
+
+    let calls = log.params_for("session/prompt");
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls[0]["prompt"],
+        json!([
+            { "type": "text", "text": "look at this" },
+            { "type": "image", "data": "iVBORw0KGgo=", "mimeType": "image/png" }
+        ])
+    );
+    assert_eq!(
+        calls[1]["prompt"],
+        json!([
+            { "type": "text", "text": "and this one" },
+            { "type": "image", "data": "/9j/4AAQ", "mimeType": "image/jpeg" }
+        ])
+    );
+}

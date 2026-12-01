@@ -127,7 +127,16 @@ async fn the_composer_sits_below_the_scroll_area() {
     else {
         panic!("the dock does not hold a column");
     };
-    assert!(matches!(column[0], UiNode::Composer { .. }));
+    let UiNode::Composer {
+        supports_attachments,
+        attachment_scope,
+        ..
+    } = &column[0]
+    else {
+        panic!("expected UiNode::Composer");
+    };
+    assert!(*supports_attachments);
+    assert_eq!(attachment_scope.as_deref(), Some(created.room.id.as_str()));
     assert_eq!(children.len(), 2);
 }
 

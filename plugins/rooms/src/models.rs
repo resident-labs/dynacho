@@ -2,7 +2,10 @@ pub(crate) use dyna_room::api::{
     EntryDelivery, FeedEntry, RoomTree, SessionBehavior, SessionRecord,
 };
 use dyna_room::settle::NoticeKind;
-use dyna_room::types::{Delivery, Principal, ReplyChannel, RoomId, SessionId, Surface};
+use dyna_room::types::{
+    AttachmentRef, Conversation, Delivery, PostCreated, Principal, ReplyChannel, RoomId, SessionId,
+    Surface,
+};
 use nacho_contracts::agent::{PreModelMessage, PreModelPayload};
 use nacho_contracts::llm::ImageAttachment;
 use serde::{Deserialize, Serialize};
@@ -99,6 +102,8 @@ pub(crate) struct SteerItem {
     pub prompt: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<ImageAttachment>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -115,6 +120,10 @@ pub(crate) struct PostReq {
     pub forward: Option<String>,
     #[serde(default)]
     pub client_id: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 pub(crate) struct PostInput {
@@ -122,6 +131,36 @@ pub(crate) struct PostInput {
     pub from: Principal,
     pub surface: Surface,
     pub req: PostReq,
+}
+
+pub(crate) fn post_entry(
+    event_id: &str,
+    input: &PostInput,
+    post: (Conversation, Vec<Principal>),
+    deliveries: Vec<Delivery>,
+    created_at_ms: i64,
+) -> FeedEntry {
+    FeedEntry {
+        id: event_id.to_owned(),
+        seq: 0,
+        from: input.from.clone(),
+        surface: input.surface,
+        post: PostCreated {
+            text: input.req.text.clone(),
+            home: post.0,
+            mentions: post.1,
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: input.req.attachments.clone(),
+        },
+        created_at_ms,
+        deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
+        end_turn: input.req.end_turn,
+        notice_kind: None,
+        attachments: input.req.attachments.clone(),
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -136,6 +175,8 @@ pub(crate) struct PostNoticeReq {
     pub client_id: Option<String>,
     #[serde(default)]
     pub immediate: bool,
+    #[serde(default)]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

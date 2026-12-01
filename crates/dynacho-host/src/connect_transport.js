@@ -40,9 +40,18 @@ import { createDiagnosisModal, renderDiagnosisPanel } from "./connect_js/diagnos
  *
  * @typedef {{ ok: boolean, message?: string | null, data?: unknown }} UiActionRes
  *
+ * @typedef {{
+ *   id: string,
+ *   name: string,
+ *   mime_type: string,
+ *   size_bytes: number,
+ * }} AttachmentRef
+ *
  * @typedef {Object} HostTransport
  * @property {() => Promise<UiSnapshot>} fetchSnapshot
  * @property {(req: UiActionReq) => Promise<UiActionRes>} dispatchAction
+ * @property {(path: string, init?: RequestInit) => Promise<Response>} fetchFile
+ * @property {(file: File | Blob & { name: string, type?: string }, scopeId: string) => Promise<AttachmentRef>} uploadFile
  * @property {(onEvent: () => void, onStatus: (s: RouteStatus) => void) => () => void} subscribe
  * @property {(path: string) => string} assetUrl
  * @property {() => AuthState} authState
@@ -721,6 +730,47 @@ export class ConnectTransport {
     }
     this.#auth = "ready";
     return /** @type {UiActionRes} */ (await response.json());
+  }
+
+  /**
+   * @param {string} path
+   * @param {RequestInit} [init]
+   * @returns {Promise<Response>}
+   */
+  async fetchFile(path, init = {}) {
+    if (!isSafeReturnPath(path)) {
+      throw new TransportError("File path must be a relative path starting with '/'.", 400);
+    }
+    return this.#authedFetch(path, {
+      method: "GET",
+      ...init,
+    });
+  }
+
+  /**
+   * @param {File | (Blob & { name: string, type?: string })} file
+   * @param {string} scopeId
+   * @returns {Promise<AttachmentRef>}
+   */
+  async uploadFile(file, scopeId) {
+    const response = await this.#authedFetch("/files", {
+      method: "POST",
+      headers: {
+        "X-File-Name": encodeURIComponent(file.name),
+        "X-Scope-Id": scopeId,
+        "Content-Type": file.type || "application/octet-stream",
+      },
+      body: file,
+    });
+    if (!response.ok) {
+      const detail = await response.text().catch(() => "");
+      throw new TransportError(
+        detail.trim() || `The host answered ${response.status}.`,
+        response.status,
+      );
+    }
+    this.#auth = "ready";
+    return /** @type {AttachmentRef} */ (await response.json());
   }
 
   /**

@@ -11,6 +11,6 @@ pub const CONFIG_KEY: &str = "config";
 pub const SHAREDFS_NS: &str = "dyna_sharedfs";
 pub const SHAREDFS_CONFIG_KEY: &str = "config";
 pub const SHAREDFS_ASSIGN_PREFIX: &str = "assign:";
-pub const PODMAN_SERVICE: &str = "service.runtime.podman";
+pub const TOPIC_STAGE_FROM_SESSION: &str = "dyna.file_store.stage_from_session";
 pub const CONTAINER_SHARED_PREFIX: &str = "/box/shared/";
 pub const DEFAULT_SERVER_ROOT: &str = "/var/lib/dynacho/sharedfs";

@@ -77,12 +77,12 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
     let inputs = vec![mk_in(owner.clone(), feed.clone())];
     let to_lead = PostEvent {
         id: "to-lead".to_owned(), seq: 2, from: root.clone(),
-        post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: vec![lead], context: String::new(), spoken: false, source: None, hook: String::new() },
+        post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: vec![lead], context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() },
     };
     assert!(posts_for_replies(&inputs, std::slice::from_ref(&to_lead), "root").is_empty());
     let to_owner = PostEvent {
         id: "to-owner".to_owned(), seq: 3, from: root.clone(),
-        post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new() },
+        post: PostCreated { text: "hi".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() },
     };
     let got = posts_for_replies(&inputs, &[to_lead, to_owner], "root");
     assert_eq!(got.get(&Destination { target: owner, home: feed.clone() }).map(String::as_str), Some("to-owner"));
@@ -90,8 +90,8 @@ fn parity_post_to_others_does_not_answer_owner_and_matches_home() {
     let parent = Principal::session("parent");
     let home_inputs = vec![mk_in(parent.clone(), feed.clone()), mk_in(parent.clone(), dm.clone())];
     let home_posts = vec![
-        PostEvent { id: "right".to_owned(), seq: 1, from: Principal::session("child"), post: PostCreated { text: "a".to_owned(), home: feed.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new() } },
-        PostEvent { id: "wrong".to_owned(), seq: 2, from: Principal::session("child"), post: PostCreated { text: "b".to_owned(), home: dm.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new() } },
+        PostEvent { id: "right".to_owned(), seq: 1, from: Principal::session("child"), post: PostCreated { text: "a".to_owned(), home: feed.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() } },
+        PostEvent { id: "wrong".to_owned(), seq: 2, from: Principal::session("child"), post: PostCreated { text: "b".to_owned(), home: dm.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() } },
     ];
     let by_home = posts_for_replies(&home_inputs, &home_posts, "child");
     assert_eq!(by_home.get(&Destination { target: parent.clone(), home: feed }).map(String::as_str), Some("right"));
@@ -123,6 +123,7 @@ fn parity_box_update_all_cases_and_cross_room_outside() {
         text: "from other".to_owned(), home: Conversation::Feed, mentions: Vec::new(),
         context: String::new(), spoken: false, hook: String::new(),
         source: Some(CrossRoomSource { room: "r2".to_owned(), room_name: "ops".to_owned(), session_name: "root".to_owned() }),
+        attachments: Vec::new(),
     };
     assert_eq!(
         render_post(&cross),
@@ -162,6 +163,7 @@ fn plain_post(text: &str) -> PostCreated {
         spoken: false,
         source: None,
         hook: String::new(),
+        attachments: Vec::new(),
     }
 }
 
@@ -176,6 +178,7 @@ fn entry_for(from: Principal, surface: Surface, post: PostCreated) -> FeedEntry 
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     }
 }
 

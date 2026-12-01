@@ -268,9 +268,7 @@ async fn run_turn<H: Host>(
             return Err(error);
         }
     };
-    renew_reservation(host, &record.reservation_id).await;
-    sync::sync_project_workspace(host, &record, &request.session_id).await;
-    rewrite_model_url(&mut request, &record);
+    prepare_box_turn(host, &record, &mut request).await;
     let result = client::post_stream(
         host,
         record.local_port,
@@ -292,6 +290,13 @@ async fn run_turn<H: Host>(
             Err(error)
         }
     }
+}
+
+async fn prepare_box_turn<H: Host>(host: &H, record: &BoxRecord, request: &mut RunTurnReq) {
+    renew_reservation(host, &record.reservation_id).await;
+    sync::sync_project_workspace(host, record, &request.session_id).await;
+    rewrite_model_url(request, record);
+    crate::attachments::resolve_run_turn(host, request).await;
 }
 
 async fn resume<H: Host>(host: &H, gate: &Gate, request: ResumeReq) -> Result<Value, HostError> {

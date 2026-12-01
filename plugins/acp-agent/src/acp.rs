@@ -4,6 +4,7 @@ use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use nacho_contracts::llm::ImageAttachment;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
@@ -16,6 +17,11 @@ use crate::vendor::VendorLaunchSpec;
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type UpdateSink = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+
+pub struct PromptInput<'a> {
+    pub text: &'a str,
+    pub images: &'a [ImageAttachment],
+}
 
 pub struct AcpClient {
     next_id: AtomicU64,
@@ -162,14 +168,14 @@ impl AcpClient {
     pub async fn session_prompt(
         &self,
         session_id: &str,
-        prompt: &str,
+        input: PromptInput<'_>,
         meta: Option<Value>,
         updates: mpsc::UnboundedSender<Value>,
     ) -> Result<Value, HostError> {
         *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(updates);
         let mut params = json!({
             "sessionId": session_id,
-            "prompt": [{ "type": "text", "text": prompt }],
+            "prompt": prompt_blocks(input.text, input.images),
         });
         if let Some(meta) = meta {
             params["_meta"] = meta;
@@ -179,12 +185,17 @@ impl AcpClient {
         result
     }
 
-    pub async fn session_steer(&self, session_id: &str, prompt: &str) -> Result<Value, HostError> {
+    pub async fn session_steer(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        images: &[ImageAttachment],
+    ) -> Result<Value, HostError> {
         self.request(
             "session/prompt",
             json!({
                 "sessionId": session_id,
-                "prompt": [{ "type": "text", "text": prompt }],
+                "prompt": prompt_blocks(prompt, images),
             }),
         )
         .await
@@ -237,6 +248,19 @@ impl AcpClient {
         rx.await
             .map_err(|_| HostError::new("acp_closed", format!("ACP closed during {method}")))?
     }
+}
+
+fn prompt_blocks(prompt: &str, images: &[ImageAttachment]) -> Vec<Value> {
+    let mut blocks = Vec::with_capacity(1 + images.len());
+    blocks.push(json!({ "type": "text", "text": prompt }));
+    for img in images {
+        blocks.push(json!({
+            "type": "image",
+            "data": img.data_base64,
+            "mimeType": img.mime_type,
+        }));
+    }
+    blocks
 }
 
 async fn write_message(writer: &WriterHandle, value: &Value) -> Result<(), HostError> {

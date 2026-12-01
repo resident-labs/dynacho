@@ -27,6 +27,7 @@ async fn append_non_waking_owner_post(
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery {
@@ -40,6 +41,7 @@ async fn append_non_waking_owner_post(
         }],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await.unwrap()
 }

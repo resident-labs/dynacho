@@ -117,6 +117,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         name: session.name.clone(),
         action_id: "rooms.post_dm",
         running,
+        attachment_scope: Some(session.room_id.clone()),
         bottom_left,
         suggest: Vec::new(),
     };

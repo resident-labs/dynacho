@@ -58,6 +58,8 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, input).await.unwrap();
@@ -99,11 +101,13 @@ async fn a_post_from_another_room_names_its_room_and_is_outside_text() {
                 session_name: "scout".to_owned(),
             }),
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: JAN_2_15_04,
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     let seq = store::append_post(&host, &room_id, &entry).await.unwrap();
     let post = json!({ "seq": seq, "event_id": "evt_relayed" });
@@ -273,5 +277,5 @@ async fn session_post_refuses_unknown_forward_and_empty_post() {
     let empty = tool_call(&state, &host, &root_id, "post", json!({})).await;
     assert!(!empty.ok);
     assert!(empty.summary.contains("invalid_argument"));
-    assert_eq!(empty.output, "post text or a forward is required");
+    assert_eq!(empty.output, "post text, paths, or a forward is required");
 }

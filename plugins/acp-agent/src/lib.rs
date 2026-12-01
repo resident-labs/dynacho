@@ -4,6 +4,7 @@ pub mod accounts;
 pub mod acp;
 pub mod agy;
 pub mod api;
+mod attachments;
 mod events;
 pub mod host;
 pub mod installer;

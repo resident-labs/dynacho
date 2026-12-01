@@ -129,6 +129,8 @@ async fn waiting_notice_skips_parent_already_posted_to_in_turn() {
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, mid).await.unwrap();
@@ -195,6 +197,8 @@ async fn waiting_notice_skips_owner_and_keeps_replies_owed_until_non_waiting_tur
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, done_in).await.unwrap();
@@ -238,6 +242,8 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, mid).await.unwrap();
@@ -264,20 +270,14 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             end_turn: true,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     let end_res = ops::post_message(&state, &host, end_post).await.unwrap();
     host.wakes.lock().unwrap().clear();
     settle_completed(&state, &host, (room_id, &worker_id), "t2", "").await;
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == root_id));
-    let root_rt = load_session(&state, &host, room_id, root_id)
-        .await
-        .unwrap()
-        .value;
-    assert!(
-        root_rt
-            .open_deliveries
-            .iter()
-            .any(|d| d.seq == end_res.seq && d.wake && d.surface == Surface::Session)
-    );
+    let root_rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
+    assert!(root_rt.open_deliveries.iter().any(|d| d.seq == end_res.seq && d.wake && d.surface == Surface::Session));
 }

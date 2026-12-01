@@ -185,11 +185,13 @@ async fn settle_retried_after_the_reply_was_written_does_not_append_it_again() {
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: 1,
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     store::append_post(&host, room_id, &written).await.unwrap();
 
@@ -229,6 +231,8 @@ async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();

@@ -23,6 +23,7 @@ use crate::link::{self, LinkMintRes, LinkRevokeRes};
 use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
+    post_entry,
 };
 use crate::redraw;
 use crate::resp;
@@ -393,11 +394,13 @@ async fn enqueue_start_brief<H: Host + ?Sized>(
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery::wake(brief.session_id, Surface::Session, reply)],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await
 }
@@ -616,6 +619,7 @@ fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEn
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: now_ms,
         deliveries: vec![EntryDelivery::batched_wake(
@@ -625,6 +629,7 @@ fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEn
         )],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     }
 }
 
@@ -704,34 +709,6 @@ struct HandlerDelivery {
     service: String,
     handler_owner: Option<String>,
     seq: u64,
-}
-
-fn post_entry(
-    event_id: &str,
-    input: &PostInput,
-    post: (Conversation, Vec<Principal>),
-    deliveries: Vec<dyna_room::types::Delivery>,
-    created_at_ms: i64,
-) -> FeedEntry {
-    FeedEntry {
-        id: event_id.to_owned(),
-        seq: 0,
-        from: input.from.clone(),
-        surface: input.surface,
-        post: PostCreated {
-            text: input.req.text.clone(),
-            home: post.0,
-            mentions: post.1,
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
-        },
-        created_at_ms,
-        deliveries: deliveries.into_iter().map(EntryDelivery::from).collect(),
-        end_turn: input.req.end_turn,
-        notice_kind: None,
-    }
 }
 
 pub(crate) async fn post_message<H: Host + ?Sized>(
@@ -830,7 +807,7 @@ async fn post_message_inner<H: Host + ?Sized>(
         runtime_route::steer_or_wake(state, host, &post, to_wake).await?;
     }
     redraw::emit_ui_updated(host, "post_created").await;
-    Ok(PostRes { event_id, seq, delivered_to })
+    Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
 }
 
 async fn deliver_handler_posts<H: Host + ?Sized>(
@@ -1058,6 +1035,8 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             end_turn: false,
             forward: None,
             client_id: req.client_id,
+            paths: Vec::new(),
+            attachments: req.attachments,
         },
     };
     post_message_with_notice(state, host, input, (req.notice_kind, req.immediate)).await

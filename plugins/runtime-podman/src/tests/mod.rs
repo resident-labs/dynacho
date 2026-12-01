@@ -21,6 +21,7 @@ use nacho_contracts::topics;
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
+mod attachments;
 mod box_bridge;
 mod cancel;
 mod image_drift;
@@ -82,6 +83,8 @@ struct FakeHost {
     stats_output: Mutex<String>,
     du_output: Mutex<String>,
     host_unavailable: Mutex<bool>,
+    file_store_resolved: Mutex<BTreeMap<String, Value>>,
+    file_store_bytes: Mutex<BTreeMap<String, Value>>,
 }
 
 impl FakeHost {
@@ -109,6 +112,24 @@ impl FakeHost {
             (services::FS_LOCAL, "list") => self.local_fs_list(),
             (services::FS_LOCAL, "read") => self.local_fs_read(input),
             (services::FS_LOCAL, "write") => self.local_fs_write(input),
+            (services::FILE_STORE, "resolve_for_session") => {
+                let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
+                self.file_store_resolved
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| HostError::new("not_found", format!("missing {id}")))
+            }
+            (services::FILE_STORE, "read_bytes") => {
+                let id = input.get("id").and_then(Value::as_str).unwrap_or_default();
+                self.file_store_bytes
+                    .lock()
+                    .unwrap()
+                    .get(id)
+                    .cloned()
+                    .ok_or_else(|| HostError::new("not_found", format!("missing {id}")))
+            }
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         }
     }

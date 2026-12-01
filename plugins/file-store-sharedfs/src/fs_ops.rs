@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use nacho_contracts::file_store::MAX_FILE_BYTES;
@@ -278,6 +278,48 @@ pub(crate) fn infer_mime_type(name: &str) -> String {
     mime.to_owned()
 }
 
-pub(crate) fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
+pub(crate) fn read_regular_nofollow_bounded(
+    path: &Path,
+    max_bytes: u64,
+) -> Result<Vec<u8>, HostError> {
+    let limit = max_bytes.min(MAX_FILE_BYTES);
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = opts.open(path).map_err(map_open_error)?;
+    let meta = file
+        .metadata()
+        .map_err(|err| HostError::new("io_error", format!("failed to stat file: {err}")))?;
+    if !meta.is_file() {
+        return Err(HostError::new(
+            "invalid_path",
+            "path must refer to a regular file",
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|err| HostError::new("io_error", format!("failed to read file: {err}")))?;
+    if bytes.len() as u64 > limit {
+        return Err(HostError::new(
+            "payload_too_large",
+            format!("file exceeds {limit} byte limit"),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn map_open_error(err: io::Error) -> HostError {
+    if err.kind() == ErrorKind::NotFound {
+        return HostError::new("not_found", "file unavailable");
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(libc::ELOOP) {
+        return HostError::new("invalid_path", "symlink is not allowed");
+    }
+    HostError::new("io_error", format!("failed to open file: {err}"))
 }

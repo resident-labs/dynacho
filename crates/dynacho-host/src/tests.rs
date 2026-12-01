@@ -26,6 +26,8 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.profiles",
     "dyna.runtime-podman",
     "dyna.sharedfs",
+    "dyna.file-store-sharedfs",
+    "nacho.media-viewer",
     "dyna.office-preview",
     "dyna.acp-agent",
     "dyna.images",

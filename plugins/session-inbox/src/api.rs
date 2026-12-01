@@ -99,6 +99,7 @@ async fn deliver_inner<H: Host + ?Sized>(
                 session_id: session_id.to_owned(),
                 content: req.text.clone(),
                 images: Vec::new(),
+                attachments: req.attachments.clone(),
                 visible: true,
             },
         )
@@ -113,7 +114,7 @@ async fn deliver_inner<H: Host + ?Sized>(
     if !req.wake {
         return append_silent_notice(host, session_id, req).await;
     }
-    wake_idle(host, session_id, &req.text).await
+    wake_idle(host, session_id, &req.text, req.attachments.clone()).await
 }
 
 async fn append_silent_notice<H: Host + ?Sized>(
@@ -142,6 +143,7 @@ async fn wake_idle<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     text: &str,
+    attachments: Vec<dyna_session_contracts::AttachmentRef>,
 ) -> Result<DeliverRes, HostError> {
     let resolved: ResolveModelRes =
         call_json(host, services::PROVIDERS, "resolve_model", &json!({})).await?;
@@ -155,6 +157,7 @@ async fn wake_idle<H: Host + ?Sized>(
         session_id: session_id.to_owned(),
         prompt: text.to_owned(),
         images: Vec::new(),
+        attachments,
         model_config: resolved.config,
         max_steps: DEFAULT_MAX_STEPS,
         step_budget: None,

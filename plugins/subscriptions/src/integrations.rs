@@ -82,6 +82,7 @@ pub(crate) async fn deliver_notice<H: Host + ?Sized>(
         wake: true,
         immediate,
         dedupe_key: None,
+        attachments: Vec::new(),
     };
     if let Ok(payload) = encode(&req) {
         let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;

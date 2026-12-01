@@ -1,7 +1,7 @@
 use dyna_room::render::{input_frame_for_delivery, render_input};
 use dyna_room::types::{
-    Conversation, DeliveryState, PostCreated, Principal, ReplyChannel, SessionId, SessionState,
-    Surface,
+    AttachmentRef, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel, SessionId,
+    SessionState, Surface,
 };
 use nacho_contracts::agent::{SteerReq, SteerRes};
 use serde_json::json;
@@ -109,11 +109,13 @@ async fn send_runtime_steer<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     content: String,
+    attachments: Vec<AttachmentRef>,
 ) -> bool {
     let req = SteerReq {
         session_id: session_id.to_owned(),
         content,
         images: Vec::new(),
+        attachments,
         visible: true,
     };
     call_json::<_, _, SteerRes>(host, RUNTIMES_SERVICE, "steer", &req)
@@ -131,7 +133,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     let mut rt = load_session(state, host, room_id, &sess.id).await?;
     if rt.value.active_turn.is_some() && profile_runtime_id(host, &sess.profile).await.is_some() {
         drop(rt);
-        if !send_runtime_steer(host, &sess.id, text.to_owned()).await {
+        if !send_runtime_steer(host, &sess.id, text.to_owned(), Vec::new()).await {
             append_pending_steer(state, host, room_id, &sess.id, text).await?;
         }
         return Ok(SteerSessionRes {
@@ -142,6 +144,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     rt.value.queued_steers.push(SteerItem {
         prompt: text.to_owned(),
         images: Vec::new(),
+        attachments: Vec::new(),
     });
     rt.save(host).await?;
     Ok(SteerSessionRes {
@@ -170,6 +173,7 @@ async fn append_pending_steer<H: Host + ?Sized>(
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery::wake(
@@ -179,6 +183,7 @@ async fn append_pending_steer<H: Host + ?Sized>(
         )],
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     };
     store::append_post(host, room_id, &entry).await?;
     let _ = load_session(state, host, room_id, session_id).await?;
@@ -237,7 +242,8 @@ async fn steer_one_delivery<H: Host + ?Sized>(
         let frame = input_frame_for_delivery(post.tree, &sess.id, post.entry, pending);
         render_input(&frame, &post.entry.post)
     };
-    if !send_runtime_steer(host, &sess.id, content).await {
+    let attachments = crate::attachments::entry_attachments(post.entry).to_vec();
+    if !send_runtime_steer(host, &sess.id, content, attachments).await {
         return Ok(false);
     }
     mark_delivery_taken(state, host, post.room_id, &sess.id, post.seq).await

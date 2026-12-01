@@ -44,6 +44,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         name: active.name.clone(),
         action_id: "rooms.post_text",
         running: false,
+        attachment_scope: Some(active.id.clone()),
         bottom_left: Vec::new(),
         suggest: command_suggestions(host).await,
     };

@@ -198,6 +198,7 @@ async fn deliver_notice<H: Host + ?Sized>(
         wake,
         immediate: false,
         dedupe_key: None,
+        attachments: Vec::new(),
     };
     match host.call(SESSION_INBOX, METHOD_DELIVER, encode(&req)?).await {
         Ok(_) => Ok(()),

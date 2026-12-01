@@ -4,30 +4,38 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
-use nacho_contracts::runtime::{ComputeSessionReq, ComputeState, ComputeStatus, GetThreadRuntimeReq, ThreadRuntimeRes};
+use nacho_contracts::runtime::{GetThreadRuntimeReq, ThreadRuntimeRes};
 use nacho_contracts::services;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use nacho_contracts::file_store::{
     AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, ImportPathReq, MAX_FILE_BYTES,
-    PutFileReq, ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq, ResolveLocalRes,
+    PutFileReq, ReadBytesReq, ReadBytesRes, ResolveForSessionReq, ResolveForSessionRes,
+    ResolveLocalReq, ResolveLocalRes,
 };
 use crate::fs_ops::{
     confine_regular_file, copy_host_file_to_shared, generate_attachment_id, infer_mime_type,
-    move_staged_to_shared, remove_owned_file, sanitize_filename, shell_quote, validate_rel_path,
-    validate_token, write_bytes_to_shared,
+    move_staged_to_shared, read_regular_nofollow_bounded, remove_owned_file, sanitize_filename,
+    validate_rel_path, validate_token, write_bytes_to_shared,
 };
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{
-    CONFIG_KEY, CONFIG_NS, CONTAINER_SHARED_PREFIX, DEFAULT_SERVER_ROOT, FILE_STORE_NS,
-    PODMAN_SERVICE, SERVICE, SHAREDFS_ASSIGN_PREFIX, SHAREDFS_CONFIG_KEY, SHAREDFS_NS,
+    CONFIG_KEY, CONFIG_NS, CONTAINER_SHARED_PREFIX, DEFAULT_SERVER_ROOT, FILE_STORE_NS, SERVICE,
+    SHAREDFS_ASSIGN_PREFIX, SHAREDFS_CONFIG_KEY, SHAREDFS_NS, TOPIC_STAGE_FROM_SESSION,
 };
 use crate::store;
 use crate::types::{DeleteFileRes, FileStoreSharedFsConfig, StoredFileRecord};
 
-const BOX_COPY_TIMEOUT_MS: u64 = 30_000;
+#[derive(Debug, Deserialize)]
+struct StageFromSessionRes {
+    #[serde(default)]
+    handled: bool,
+    #[serde(default)]
+    error_code: Option<String>,
+    #[serde(default)]
+    error_message: Option<String>,
+}
 
 #[derive(Debug, Deserialize)]
 struct SharedFsRootConfig {
@@ -46,6 +54,7 @@ pub(crate) async fn dispatch<H: Host>(
         "get_meta" => encode(&get_meta(host, decode(input)?).await?),
         "resolve_local" => encode(&resolve_local(host, decode(input)?).await?),
         "resolve_for_session" => encode(&resolve_for_session(host, decode(input)?).await?),
+        "read_bytes" => encode(&read_bytes(host, decode(input)?).await?),
         "delete" => encode(&delete_file(host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
@@ -188,42 +197,29 @@ async fn stage_from_box<H: Host>(
 ) -> Result<(), HostError> {
     let dst_dir = format!("{CONTAINER_SHARED_PREFIX}attachments/{id}");
     let dst_path = format!("{dst_dir}/{safe_name}");
-    let command = format!(
-        "src={}; dst={}; [ -f \"$src\" ] && [ ! -L \"$src\" ] || {{ echo 'source must be a regular file' >&2; exit 2; }}; size=$(stat -c %s \"$src\" 2>/dev/null || stat -f %z \"$src\") || exit 1; [ \"$size\" -le {MAX_FILE_BYTES} ] || {{ echo 'file exceeds size limit' >&2; exit 3; }}; mkdir -p -- {} && cp -- \"$src\" \"$dst\"",
-        shell_quote(src_path),
-        shell_quote(&dst_path),
-        shell_quote(&dst_dir),
-    );
-    let shell_req = ShellRunReq {
-        cwd: "/".to_owned(),
-        command,
-        timeout_ms: Some(BOX_COPY_TIMEOUT_MS),
-        session_id: None,
-        stdin: None,
-    };
-    let req = json!({
+    let payload = json!({
         "session_id": session_id,
-        "service": services::SHELL_LOCAL,
-        "method": "run",
-        "payload": shell_req,
+        "src_path": src_path,
+        "dst_dir": dst_dir,
+        "dst_path": dst_path,
+        "max_bytes": MAX_FILE_BYTES,
+        "handled": false,
     });
-    let res: ShellRunRes = call_json(host, PODMAN_SERVICE, "box_call_service", &req).await?;
-    if res.exit_code == 0 {
-        return Ok(());
+    let out = host.emit(TOPIC_STAGE_FROM_SESSION, payload).await?;
+    let res: StageFromSessionRes = decode(out)?;
+    if let Some(code) = res.error_code {
+        let message = res
+            .error_message
+            .unwrap_or_else(|| "box staging failed".to_owned());
+        return Err(HostError::new(code, message));
     }
-    let detail = if !res.stderr.trim().is_empty() {
-        res.stderr.trim().to_owned()
-    } else if !res.stdout.trim().is_empty() {
-        res.stdout.trim().to_owned()
-    } else {
-        format!("box copy exited with status {}", res.exit_code)
-    };
-    let code = match res.exit_code {
-        2 => "invalid_path",
-        3 => "payload_too_large",
-        _ => "import_failed",
-    };
-    Err(HostError::new(code, detail))
+    if !res.handled {
+        return Err(HostError::new(
+            "import_failed",
+            "no runtime staged private session path",
+        ));
+    }
+    Ok(())
 }
 
 async fn get_meta<H: Host>(host: &H, req: GetMetaReq) -> Result<AttachmentMeta, HostError> {
@@ -267,6 +263,16 @@ async fn resolve_for_session<H: Host>(
     })
 }
 
+async fn read_bytes<H: Host>(host: &H, req: ReadBytesReq) -> Result<ReadBytesRes, HostError> {
+    let (_, host_path) = resolve_record_host_path(host, &req.id).await?;
+    let bytes = read_regular_nofollow_bounded(Path::new(&host_path), req.max_bytes)?;
+    let size_bytes = bytes.len() as u64;
+    Ok(ReadBytesRes {
+        bytes_base64: STANDARD.encode(&bytes),
+        size_bytes,
+    })
+}
+
 async fn delete_file<H: Host>(host: &H, req: DeleteFileReq) -> Result<DeleteFileRes, HostError> {
     validate_token("id", &req.id)?;
     let Some(record) = store::get::<H, StoredFileRecord>(host, FILE_STORE_NS, &req.id).await? else {
@@ -304,28 +310,15 @@ async fn is_boxed_session<H: Host>(host: &H, session_id: &str) -> bool {
     let runtime_req = GetThreadRuntimeReq {
         session_id: session_id.to_owned(),
     };
-    if let Ok(res) = call_json::<_, _, ThreadRuntimeRes>(
-        host,
-        services::RUNTIMES,
-        "get_thread_runtime",
-        &runtime_req,
-    )
-    .await
-    {
-        let rt = res.runtime_id.trim();
-        if rt == "podman" {
-            return true;
-        }
-        if rt == "local" {
-            return false;
-        }
-    }
-    let status_req = ComputeSessionReq {
-        session_id: session_id.to_owned(),
-    };
     matches!(
-        call_json::<_, _, ComputeStatus>(host, PODMAN_SERVICE, "compute_status", &status_req).await,
-        Ok(status) if status.state != ComputeState::None
+        call_json::<_, _, ThreadRuntimeRes>(
+            host,
+            services::RUNTIMES,
+            "get_thread_runtime",
+            &runtime_req,
+        )
+        .await,
+        Ok(res) if res.runtime_id.trim() == "podman"
     )
 }
 

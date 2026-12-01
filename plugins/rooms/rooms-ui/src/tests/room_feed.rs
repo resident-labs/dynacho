@@ -30,11 +30,13 @@ pub(super) fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> Fee
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: at_ms,
         deliveries: Vec::new(),
         end_turn: false,
         notice_kind: None,
+        attachments: Vec::new(),
     }
 }
 

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ pub(crate) struct ManagedSession {
     pub in_flight_mcp: Arc<AtomicUsize>,
     pub last_activity: Arc<Mutex<Instant>>,
     pub running_step: Arc<AtomicU32>,
+    pub supports_vision: Arc<AtomicBool>,
 }
 
 impl ManagedSession {

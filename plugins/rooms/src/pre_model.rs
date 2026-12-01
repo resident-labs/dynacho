@@ -67,6 +67,7 @@ async fn deliver<H: Host + ?Sized>(
         append.extend(steers.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,
+            attachments: item.attachments,
             visible: true,
         }));
     }
@@ -139,6 +140,7 @@ async fn diff_live_context<H: Host + ?Sized>(
     Ok(Some(PreModelMessage {
         content: live,
         images: Vec::new(),
+        attachments: Vec::new(),
         visible: false,
     }))
 }
