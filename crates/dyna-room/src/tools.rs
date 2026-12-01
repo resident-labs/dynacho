@@ -31,11 +31,11 @@ fn post_tool_spec() -> ToolSpec {
 fn session_tool_spec() -> ToolSpec {
     ToolSpec {
         name: "session",
-        description: "Manage sessions in the room tree: start, close, move, or list.",
+        description: "Manage sessions in the room tree: start, close, move, list, or set_profile. start without a profile gives the new session yours. set_profile takes session and profile and changes which profile that session's next model step runs on: your own at once, another session's as a session.set_profile request that climbs the session tree.",
         parameters: json!({
             "type": "object",
             "properties": {
-                "action": { "type": "string", "enum": ["start", "close", "move", "list"] },
+                "action": { "type": "string", "enum": ["start", "close", "move", "list", "set_profile"] },
                 "name": { "type": "string" },
                 "parent": { "type": "string" },
                 "session": { "type": "string" },

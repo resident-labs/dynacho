@@ -118,6 +118,18 @@ pub(crate) struct NameReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub(crate) struct ProfileReq {
+    pub profile: Profile,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct RoomDefaultReq {
+    pub room_id: String,
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
 pub(crate) struct RoomReq {
     pub room_id: String,
 }

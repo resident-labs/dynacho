@@ -12,9 +12,10 @@ use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
-    self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
+    self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
 use crate::pre_model;
+use crate::profile::{self, SetProfileReq};
 use crate::store;
 use crate::tools::{self, ToolTarget};
 use crate::ui;
@@ -87,14 +88,13 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "read_feed"
         | "mint_bridge_token"
         | "revoke_bridge_token" => dispatch_owner(state, host, meta.method, input).await,
-        "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
-            dispatch_session_lifecycle(state, host, meta.method, input).await
-        }
+        "start_session" | "close_session" | "steer_session" | "set_session_paused"
+        | "session_set_profile" => dispatch_session_lifecycle(state, host, meta.method, input).await,
         "invoke_tool" => dispatch_tool(state, host, input).await,
         "link_tool" | "link_pre_model" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
-        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" => {
+        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session" => {
             dispatch_satellite(host, meta.method, input).await
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
@@ -216,6 +216,10 @@ async fn dispatch_session_lifecycle<H: Host + ?Sized>(
         "set_session_paused" => {
             encode(&ops::set_session_paused(state, host, decode(input)?).await?)
         }
+        "session_set_profile" => {
+            let req: SetProfileReq = decode(input)?;
+            encode(&profile::set_profile(state, host, Principal::Owner, req, false).await?)
+        }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }
@@ -277,7 +281,11 @@ async fn dispatch_execute_approved<H: Host + ?Sized>(
     host: &H,
     input: Value,
 ) -> Result<Value, HostError> {
-    ops::execute_approved(state, host, decode(input)?).await
+    let req: ExecuteApprovedReq = decode(input)?;
+    if req.kind == profile::SET_PROFILE_KIND {
+        return profile::execute_approved(state, host, req).await;
+    }
+    ops::execute_approved(state, host, req).await
 }
 
 async fn dispatch_satellite<H: Host + ?Sized>(
@@ -299,6 +307,10 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             let req: SessionIdReq = decode(input)?;
             let room_id = store::get_session_room(host, &req.session_id).await?;
             encode(&SessionRoomRes { room_id })
+        }
+        "get_session" => {
+            let req: SessionIdReq = decode(input)?;
+            encode(&profile::get_session(host, &req.session_id).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }

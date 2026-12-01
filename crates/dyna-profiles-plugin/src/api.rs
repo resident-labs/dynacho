@@ -1,9 +1,11 @@
 use serde_json::Value;
 
 use crate::approval;
-use crate::edit::require;
+use crate::edit::{apply_edit, require, set_room_default};
 use crate::host::{Host, HostError, decode, encode};
-use crate::models::{ListRes, NameReq, ProfileRes, RoomDefaultRes, RoomReq};
+use crate::models::{
+    Edit, ListRes, NameReq, ProfileReq, ProfileRes, RoomDefaultReq, RoomDefaultRes, RoomReq,
+};
 use crate::route;
 use crate::store;
 use crate::tools;
@@ -46,9 +48,25 @@ async fn dispatch_calls<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
+        "create" => {
+            let req: ProfileReq = decode(input)?;
+            apply_edit(
+                host,
+                "",
+                Edit::Create {
+                    profile: req.profile,
+                },
+            )
+            .await
+        }
+        "set_room_default" => {
+            let req: RoomDefaultReq = decode(input)?;
+            encode(&set_room_default(host, &req.room_id, req.profile.as_deref()).await?)
+        }
         "execute_approved" => approval::execute_approved(host, decode(input)?).await,
         "invoke_tool" => encode(&tools::invoke_tool(host, decode(input)?).await?),
         "link_tool" => encode(&tools::link_tool(host, decode(input)?).await?),
+        "link_tool_defs" => encode(&[tools::tool_def()]),
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported method {}.{other}", crate::manifest::SERVICE),

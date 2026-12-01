@@ -21,6 +21,7 @@ use tokio::sync::Notify;
 
 pub const SERVICE_ROOMS: &str = "service.dyna_rooms";
 pub const SERVICE_CLIENT: &str = "service.dyna_rooms_client";
+pub const SERVICE_PROFILES: &str = "service.dyna_profiles";
 
 #[derive(Default)]
 pub struct MemoryStoragePlugin {
@@ -283,6 +284,46 @@ pub fn mock_model_config() -> ModelConfig {
 }
 
 #[derive(Default)]
+pub struct MockProfilesPlugin;
+
+impl PluginInstance for MockProfilesPlugin {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: "test.profiles".to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![SERVICE_PROFILES.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let _ = ctx.provide_service(SERVICE_PROFILES)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        _service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            let input: Value = if input.body.is_empty() { Value::Null } else { input.parse_json()? };
+            let out = match method {
+                "resolve" => json!({ "model_config": mock_model_config() }),
+                "get_room_default" => json!({ "room_id": input["room_id"], "profile": "mock" }),
+                "get" => json!({ "profile": { "name": input["name"] } }),
+                "list" => json!({ "profiles": [{ "name": "mock" }] }),
+                other => return Err(KernelError::plugin("unknown_method", other)),
+            };
+            Payload::json(&out)
+        })
+    }
+}
+
+#[derive(Default)]
 pub struct TestOwnerPlugin {
     pub ctx: Mutex<Option<Context>>,
 }
@@ -355,6 +396,9 @@ pub async fn mount_base_kernel(
         .await?;
     let _ = kernel
         .register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty())
+        .await?;
+    let _ = kernel
+        .register_plugin(Arc::new(MockProfilesPlugin), Payload::empty())
         .await?;
     Ok(kernel)
 }

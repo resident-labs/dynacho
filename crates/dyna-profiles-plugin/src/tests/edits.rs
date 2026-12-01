@@ -106,3 +106,22 @@ fn a_room_default_must_name_an_existing_profile_and_can_be_cleared() {
     let cleared = call(&host, "get_room_default", json!({ "room_id": "room_1" })).unwrap();
     assert!(cleared["profile"].is_null());
 }
+
+#[test]
+fn the_migration_creates_a_profile_and_room_default_directly() {
+    let host = FakeHost::new();
+    call(
+        &host,
+        "create",
+        json!({ "profile": profile("default", "anthropic", "accounts", "claude-haiku-4-5") }),
+    )
+    .unwrap();
+    call(
+        &host,
+        "set_room_default",
+        json!({ "room_id": "room_9", "profile": "default" }),
+    )
+    .unwrap();
+    let got = call(&host, "get_room_default", json!({ "room_id": "room_9" })).unwrap();
+    assert_eq!(got["profile"], "default");
+}

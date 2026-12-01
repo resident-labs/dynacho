@@ -1927,6 +1927,7 @@ async fn mount_restartable_rooms_kernel(
     let _ = kernel.register_plugin(codemode, Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(DurableLoopNativePlugin::new()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty()).await?;
+    let _ = kernel.register_plugin(Arc::new(MockProfilesPlugin), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty()).await?;
     if with_link {
         let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;

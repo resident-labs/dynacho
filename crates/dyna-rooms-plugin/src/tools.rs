@@ -8,6 +8,7 @@ use crate::api::RoomsState;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::SessionBehavior;
+use crate::profile::{self, SetProfileReq};
 use crate::ops::{
     self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
 };
@@ -126,25 +127,20 @@ async fn dispatch_session_action<H: Host + ?Sized>(
     args: SessionToolArgs,
 ) -> Result<Value, HostError> {
     match args.action.as_str() {
-        "start" => {
-            let name = args
-                .name
-                .ok_or_else(|| HostError::new("invalid_args", "session.start requires name"))?;
-            let req = StartSessionReq {
+        "start" => encode(&ops::start_session(state, host, caller, start_req(room_id, args)?).await?),
+        "set_profile" => {
+            let session_id = args.session.ok_or_else(|| {
+                HostError::new("invalid_args", "session.set_profile requires session")
+            })?;
+            let name = args.profile.ok_or_else(|| {
+                HostError::new("invalid_args", "session.set_profile requires profile")
+            })?;
+            let req = SetProfileReq {
                 room_id: room_id.to_owned(),
-                name,
-                parent: args.parent,
-                host: args.host.unwrap_or_default(),
-                profile: args.profile.unwrap_or_default(),
-                goal: args.goal.unwrap_or_default(),
-                done_when: args.done_when.unwrap_or_default(),
-                brief: args.brief.unwrap_or_default(),
-                behavior: SessionBehavior::default(),
-                handler_service: None,
-                handler_owner: None,
-                step_budget: None,
+                session_id,
+                profile: name,
             };
-            encode(&ops::start_session(state, host, caller, req).await?)
+            encode(&profile::set_profile(state, host, caller, req, false).await?)
         }
         "close" => {
             let session_id = args
@@ -176,6 +172,26 @@ async fn dispatch_session_action<H: Host + ?Sized>(
             format!("unsupported session action '{other}'"),
         )),
     }
+}
+
+fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSessionReq, HostError> {
+    let name = args
+        .name
+        .ok_or_else(|| HostError::new("invalid_args", "session.start requires name"))?;
+    Ok(StartSessionReq {
+        room_id: room_id.to_owned(),
+        name,
+        parent: args.parent,
+        host: args.host.unwrap_or_default(),
+        profile: args.profile.unwrap_or_default(),
+        goal: args.goal.unwrap_or_default(),
+        done_when: args.done_when.unwrap_or_default(),
+        brief: args.brief.unwrap_or_default(),
+        behavior: SessionBehavior::default(),
+        handler_service: None,
+        handler_owner: None,
+        step_budget: None,
+    })
 }
 
 fn ok_tool(summary: &str, output: String) -> InvokeToolRes {
