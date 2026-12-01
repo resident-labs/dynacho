@@ -21,6 +21,7 @@ use serde_json::{Value, json};
 
 mod cancel;
 mod launch;
+mod replaced;
 mod stats;
 mod sync_logs;
 
@@ -61,6 +62,7 @@ struct FakeHost {
     record_on_reserve: Mutex<Option<(String, Value)>>,
     box_unreachable: Mutex<bool>,
     cancel_status: Mutex<Option<u16>>,
+    disable_status: Mutex<Option<u16>>,
     fail_mkdir: Mutex<bool>,
     fail_remote_write: Mutex<Option<String>>,
     git_ls_files: Mutex<String>,
@@ -346,6 +348,11 @@ impl FakeHost {
     fn mock_box_http(&self, url: &str, req_body: Option<&str>) -> (u16, String) {
         if url.ends_with("/service/service.loop/cancel_turn")
             && let Some(status) = *self.cancel_status.lock().unwrap()
+        {
+            return (status, "boom".to_owned());
+        }
+        if url.ends_with("/service/service.kernel_control/disable_plugin")
+            && let Some(status) = *self.disable_status.lock().unwrap()
         {
             return (status, "boom".to_owned());
         }

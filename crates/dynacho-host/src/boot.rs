@@ -17,7 +17,7 @@ use dyna_ops_plugin::DynaOpsNativePlugin;
 use dyna_prompt_diff_plugin::DynaPromptDiffNativePlugin;
 use dyna_responsibilities_plugin::DynaResponsibilitiesNativePlugin;
 use dyna_rooms_plugin::DynaRoomsNativePlugin;
-use dyna_runtime_podman::RuntimePodmanNativePlugin;
+use dyna_runtime_podman::{REPLACED_NACHO_PLUGINS, RuntimePodmanNativePlugin};
 use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions_plugin::DynaSubscriptionsNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
@@ -33,14 +33,6 @@ use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
-const REPLACED_NACHO_PLUGINS: [&str; 5] = [
-    "nacho.orchestration",
-    "nacho.swarm",
-    "nacho.ui.sidebar",
-    "nacho.ui.workbench",
-    "nacho.plugin-devtools",
-];
-
 #[derive(Debug, Error)]
 pub enum BootError {
     #[error("failed to prepare data directory: {0}")]

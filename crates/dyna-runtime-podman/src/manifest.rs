@@ -23,3 +23,10 @@ pub(crate) const WORKSPACE_PATH: &str = "/box/workspace";
 pub(crate) const TOPIC_SWEEP: &str = "dyna.runtime_podman.sweep";
 pub(crate) const SWEEP_TIMER_ID: &str = "dyna.runtime_podman.sweep";
 pub(crate) const SWEEP_INTERVAL_MS: u64 = 300_000;
+pub(crate) const REPLACED_NACHO_PLUGINS: [&str; 5] = [
+    "nacho.orchestration",
+    "nacho.swarm",
+    "nacho.ui.sidebar",
+    "nacho.ui.workbench",
+    "nacho.plugin-devtools",
+];

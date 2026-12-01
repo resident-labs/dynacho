@@ -25,6 +25,7 @@ use crate::manifest::{
     SSH_PROVIDER_SERVICE,
 };
 use crate::podman::{self, RunContainerParams};
+use crate::replaced;
 use crate::store;
 use crate::sweep;
 use crate::sync;
@@ -434,6 +435,11 @@ async fn finalize_wake<H: Host>(
         return Err(err);
     }
     if let Err(err) = save_box(host, gate, &record).await {
+        close_record_tunnel(host, &record).await;
+        cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
+        return Err(err);
+    }
+    if let Err(err) = replaced::disable_in_box(host, &record).await {
         close_record_tunnel(host, &record).await;
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
         return Err(err);
