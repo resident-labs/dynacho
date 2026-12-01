@@ -258,6 +258,8 @@ pub struct PostRes {
     pub event_id: String,
     pub seq: u64,
     pub delivered_to: Vec<SessionId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

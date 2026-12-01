@@ -178,14 +178,14 @@ fn append_children<'a>(
 }
 
 async fn post_text<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, HostError> {
-    let text = decode::<ui_session::ComposerPayload>(payload)?.into_text();
+    let (text, attachments) = decode::<ui_session::ComposerPayload>(payload)?.into_parts();
     let rooms = rooms::list_rooms(host).await?.rooms;
     let selection = fetch_selection(host).await;
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
     };
     let quote = ui_forward::load(host, &active.id).await;
-    if text.trim().is_empty() && quote.is_none() {
+    if text.trim().is_empty() && quote.is_none() && attachments.is_empty() {
         return Ok(Value::Null);
     }
     let sessions = rooms::list_sessions(host, &active.id).await?.sessions;
@@ -201,6 +201,7 @@ async fn post_text<H: Host + ?Sized>(host: &H, payload: Value) -> Result<Value, 
         reply_to: String::new(),
         forward: quote.as_ref().map(|q| q.post.clone()),
         client_id: None,
+        attachments,
     };
     let posted = rooms::owner_post(host, &req).await?;
     if quote.is_some() {
