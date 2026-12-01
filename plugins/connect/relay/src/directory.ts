@@ -427,8 +427,9 @@ export class Directory extends DurableObject {
     return true;
   }
 
-  acceptTotpStep(userId: string, step: number) {
-    this.sql.exec("update totp set last_step = ?, last_used = ? where user_id = ?", step, Date.now(), userId);
+  acceptTotpStep(userId: string, step: number): boolean {
+    const c = this.sql.exec("update totp set last_step = ?, last_used = ? where user_id = ? and last_step < ?", step, Date.now(), userId, step);
+    return c.rowsWritten > 0;
   }
 
   removeTotp(userId: string, actor: string): boolean {

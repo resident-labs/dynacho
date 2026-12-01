@@ -116,7 +116,7 @@ function signInView(after) {
 
   const name = el("input", { id: "totp-name", autocomplete: "username", placeholder: "Your account name", required: true });
   const code = el("input", { id: "totp-code", class: "mono code-input", inputmode: "numeric", autocomplete: "one-time-code", placeholder: "000 000", maxlength: "10", required: true });
-  const submit = el("button", { type: "submit", class: "primary", id: "totp-signin" }, "Sign in with code");
+  const submit = el("button", { type: "submit", class: "accent", id: "totp-signin" }, "Sign in with code");
   const form = el("form", { class: "totp-form", id: "totp-form", hidden: true },
     el("label", { class: "field" }, el("span", {}, "Account name"), name),
     el("label", { class: "field" }, el("span", {}, "6-digit code"), code),
@@ -189,7 +189,7 @@ async function dashboard() {
   out.push(ds);
 
   const ps = el("section", {}, el("h2", {}, "Passkeys"));
-  for (const p of me.passkeys) ps.append(el("div", { class: "row" }, el("div", {}, p.name, el("div", { class: "muted small" }, "added " + when(p.created) + " · used " + when(p.lastUsed)))));
+  for (const p of me.passkeys) ps.append(el("div", { class: "row" }, el("div", {}, el("b", {}, p.name), el("div", { class: "muted small" }, "added " + when(p.created) + " · used " + when(p.lastUsed)))));
   if (me.totp) {
     const rm = el("button", { class: "danger", id: "totp-remove" }, "Remove");
     rm.addEventListener("click", busy(rm, async () => {
@@ -220,7 +220,7 @@ async function dashboard() {
     const r = await withStepUp(() => api("/v1/recovery-codes"));
     showCodes(r.recoveryCodes, dashboard);
   }));
-  ps.append(el("p", { class: "muted small" }, me.recoveryCodesLeft + " recovery codes left."), el("div", { class: "actions" }, add, rc));
+  ps.append(el("p", { class: "muted small recovery-note" }, me.recoveryCodesLeft + " recovery codes left."), el("div", { class: "actions" }, add, rc));
   out.push(ps);
 
   if (me.user.role === "admin") {
@@ -288,7 +288,7 @@ function showTotpSetup(setup) {
         el("div", { class: "qr-frame" }, el("img", { class: "qr", src: setup.qr, alt: "Authenticator app QR code", width: "192", height: "192" })),
         el("div", { class: "totp-setup-side" },
           el("div", { class: "actions" },
-            el("a", { class: "btn primary", id: "totp-open-app", href: setup.otpauth }, "Open in authenticator app"),
+            el("a", { class: "btn accent", id: "totp-open-app", href: setup.otpauth }, "Open in authenticator app"),
             copy),
           el("div", {},
             el("p", { class: "muted small" }, "Or enter this key manually:"),

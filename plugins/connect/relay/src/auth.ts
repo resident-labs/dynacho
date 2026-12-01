@@ -330,7 +330,7 @@ export async function authTotp(req: Request, env: Env): Promise<Response> {
   const secretBytes = await decryptSecret(env.RELAY_SIGNING_KEYS, t.kid, "totp:" + user.id, t.secretEnc);
   const res = await verifyTotp(secretBytes, code, t.lastStep);
   if (!res.ok) throw new HttpError(403, "account name or code is not valid");
-  await d.acceptTotpStep(user.id, res.step);
+  if (!(await d.acceptTotpStep(user.id, res.step))) throw new HttpError(403, "account name or code is not valid");
   const s = await newSession(env, user.id, deviceName(req, body), false, "totp.sign-in");
   return json({ user }, 200, { "Set-Cookie": s.cookie });
 }
