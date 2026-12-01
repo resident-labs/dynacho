@@ -1,33 +1,27 @@
 use std::collections::BTreeMap;
 
 use dyna_session_contracts::{
-    GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SessionTreeNode,
+    GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
+    SessionTreeNode,
 };
 use nacho_contracts::services;
 use nacho_contracts::session::{ListSessionsRes, SessionMeta};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{DEFAULT_SCOPE, SERVICE};
+use crate::manifest::DEFAULT_SCOPE;
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
-    service: &str,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
-    if service != SERVICE {
-        return Err(HostError::new(
-            "unknown_service",
-            format!("unsupported service {service}.{method}"),
-        ));
-    }
     match method {
         METHOD_GET_NODE => encode(&get_node(host, decode(input)?).await?),
         METHOD_LIST_NODES => encode(&list_nodes(host, decode_or_default(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
-            format!("unsupported call {SERVICE}.{method}"),
+            format!("unsupported call {SESSION_TREE}.{method}"),
         )),
     }
 }

@@ -1,17 +1,19 @@
 use std::sync::Mutex;
 
+use nacho_contracts::agent::RunTurnReq;
+use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, VERSION};
 
-pub struct SessionTreeNativePlugin {
+pub struct SessionAdapterNativePlugin {
     mounted: Mutex<Option<Context>>,
 }
 
-impl SessionTreeNativePlugin {
+impl SessionAdapterNativePlugin {
     pub fn new() -> Self {
         Self {
             mounted: Mutex::new(None),
@@ -24,17 +26,18 @@ impl SessionTreeNativePlugin {
             .unwrap_or_else(|err| err.into_inner())
             .clone()
             .ok_or_else(|| {
-                KernelError::plugin("not_mounted", "dyna.session-tree plugin is not mounted")
+                KernelError::plugin("not_mounted", "dyna.session-adapter plugin is not mounted")
             })
     }
 }
 
-impl Default for SessionTreeNativePlugin {
+impl Default for SessionAdapterNativePlugin {
     fn default() -> Self {
         Self::new()
     }
 }
 
+#[derive(Clone)]
 struct ContextHost {
     ctx: Context,
 }
@@ -56,9 +59,21 @@ impl Host for ContextHost {
             response_json(&response)
         })
     }
+
+    fn spawn_turn(&self, req: RunTurnReq) {
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let ctx = self.ctx.clone();
+        handle.spawn(async move {
+            if let Ok(payload) = Payload::json(&req) {
+                let _ = ctx.call_service(services::RUNTIMES, "run_turn", payload).await;
+            }
+        });
+    }
 }
 
-impl PluginInstance for SessionTreeNativePlugin {
+impl PluginInstance for SessionAdapterNativePlugin {
     fn describe(&self) -> Manifest {
         Manifest {
             id: ID.to_owned(),
@@ -74,7 +89,9 @@ impl PluginInstance for SessionTreeNativePlugin {
         _config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
-            let _ = ctx.provide_service(SERVICE)?;
+            for service in PROVIDES {
+                let _ = ctx.provide_service(service)?;
+            }
             *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             Ok(())
         })

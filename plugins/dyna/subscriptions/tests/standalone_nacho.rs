@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use dyna_session_inbox::SessionInboxNativePlugin;
-use dyna_session_tree::SessionTreeNativePlugin;
+use dyna_session_adapter::SessionAdapterNativePlugin;
 use dyna_subscriptions::{DynaSubscriptionsNativePlugin, SERVICE as SERVICE_SUBS};
 use nacho_contracts::agent::RunTurnReq;
 use nacho_contracts::services;
@@ -163,10 +162,7 @@ async fn mount_standalone_kernel(stock: Arc<StockNachoMock>) -> Result<Kernel, K
     let kernel = Kernel::new();
     kernel.register_plugin(stock, Payload::empty()).await?;
     kernel
-        .register_plugin(Arc::new(SessionInboxNativePlugin::new()), Payload::empty())
-        .await?;
-    kernel
-        .register_plugin(Arc::new(SessionTreeNativePlugin::new()), Payload::empty())
+        .register_plugin(Arc::new(SessionAdapterNativePlugin::new()), Payload::empty())
         .await?;
     kernel
         .register_plugin(

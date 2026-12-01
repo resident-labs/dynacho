@@ -1,9 +1,9 @@
 [package]
-name = "dyna-session-inbox"
+name = "dyna-session-adapter"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Stock-Nacho implementation of service.session_inbox over service.runtimes, service.providers, and service.session."
+description = "Stock-Nacho adapter providing service.session_tree and service.session_inbox over service.session, service.runtimes, and service.providers."
 
 [dependencies]
 dyna-session-contracts = { workspace = true }
