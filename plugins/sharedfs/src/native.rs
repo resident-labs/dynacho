@@ -120,17 +120,19 @@ impl PluginInstance for DynaSharedFsNativePlugin {
 }
 
 async fn register_customizer<H: Host>(host: &H, method: &str) {
-    let _ = host
-        .call(
-            PODMAN_SERVICE,
-            method,
-            json!({
-                "plugin_id": ID,
-                "service": SERVICE,
-                "method": "customize_box",
-            }),
-        )
-        .await;
+    let payload = json!({
+        "plugin_id": ID,
+        "service": SERVICE,
+        "method": "customize_box",
+    });
+    if let Err(err) = host.call(PODMAN_SERVICE, method, payload).await
+        && err.code != "service_not_found"
+    {
+        eprintln!(
+            "warning: {ID} {method} on {PODMAN_SERVICE} failed: {}: {}",
+            err.code, err.message
+        );
+    }
 }
 
 pub(crate) async fn invoke<H: Host>(
