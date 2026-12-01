@@ -2,15 +2,18 @@ use std::sync::Arc;
 
 use nacho_contracts::topics;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
+use crate::api_unit;
+use crate::gate;
 use crate::host::{Host, HostError, decode, encode};
 use crate::integrations::{handle_transferred, schedule_tick};
 use crate::link;
 use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_LINK_READY, TOPIC_TICK, TOPIC_TRANSFERRED};
 use crate::open_gate;
 use crate::ops::{self, PluginState, Principal};
-use crate::ops_open::{self, ExecuteApprovedReq};
+use crate::ops_api;
+use crate::ops_open::ExecuteApprovedReq;
 use crate::tools;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -49,9 +52,9 @@ pub(crate) async fn dispatch(
     }
     match method {
         "invoke_tool" => tools::invoke_tool(state, host, input).await,
-        "execute_approved" => encode(
-            &ops_open::execute_open(state, host, decode::<ExecuteApprovedReq>(input)?).await?,
-        ),
+        "execute_approved" => {
+            ops_api::execute_approved(state, host, decode::<ExecuteApprovedReq>(input)?).await
+        }
         _ => dispatch_method(state, host, &Principal::Owner, method, input).await,
     }
 }
@@ -70,36 +73,20 @@ pub(crate) async fn dispatch_method(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
+        "github_api" => gate::github_api(state, host, principal, decode(input)?).await,
         "pr_open" => encode(&open_gate::pr_open(host, principal, decode(input)?).await?),
         "pr_track" => encode(&ops::pr_track(state, host, principal, decode(input)?).await?),
-        "pr_untrack" => {
-            ops::pr_untrack(host.as_ref(), principal, decode(input)?).await?;
-            Ok(json!({ "ok": true }))
+        "pr_untrack" | "issue_untrack" | "register_repo" | "unregister_repo" | "poll" => {
+            api_unit::unit_method(state, host, principal, (method, input)).await
         }
         "pr_status" => encode(&ops::pr_status(state, host.as_ref(), principal, decode(input)?).await?),
         "pr_list" => encode(&ops::pr_list(state, host.as_ref(), principal, decode(input)?).await?),
         "issue_track" => encode(&ops::issue_track(state, host, principal, decode(input)?).await?),
-        "issue_untrack" => {
-            ops::issue_untrack(host.as_ref(), principal, decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
         "issue_status" => {
             encode(&ops::issue_status(state, host.as_ref(), principal, decode(input)?).await?)
         }
         "issue_list" => {
             encode(&ops::issue_list(state, host.as_ref(), principal, decode(input)?).await?)
-        }
-        "register_repo" => {
-            ops::register_repo(host.as_ref(), decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
-        "unregister_repo" => {
-            ops::unregister_repo(host.as_ref(), decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
-        "poll" => {
-            ops::poll(state, host).await?;
-            Ok(json!({ "ok": true }))
         }
         "poll_status" => encode(&ops::poll_status(host.as_ref()).await?),
         other => Err(HostError::new(

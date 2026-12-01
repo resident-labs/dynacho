@@ -79,6 +79,8 @@ struct MockState {
     http_hook: Option<Arc<HttpHook>>,
     cred_fetches: usize,
     sessions: Vec<(String, String, String)>,
+    parents: BTreeMap<String, String>,
+    roots: BTreeMap<String, String>,
     submitted: Vec<Value>,
     ops_mounted: bool,
     tool_calls: Vec<(String, Value)>,
@@ -100,6 +102,8 @@ impl MockState {
             http_hook: None,
             cred_fetches: 0,
             sessions: Vec::new(),
+            parents: BTreeMap::new(),
+            roots: BTreeMap::new(),
             submitted: Vec::new(),
             ops_mounted: true,
             tool_calls: Vec::new(),
@@ -140,6 +144,22 @@ impl MockHost {
         ));
     }
 
+    pub(crate) fn set_parent(&self, session_id: &str, parent: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .parents
+            .insert(session_id.to_owned(), parent.to_owned());
+    }
+
+    pub(crate) fn set_root(&self, room_id: &str, session_id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .roots
+            .insert(room_id.to_owned(), session_id.to_owned());
+    }
+
     pub(crate) fn unmount_ops(&self) {
         self.state.lock().unwrap().ops_mounted = false;
     }
@@ -172,13 +192,18 @@ impl MockHost {
                     .filter(|(room, _, _)| room == room_id)
                     .map(|(room, id, name)| {
                         json!({
-                            "session": { "id": id, "room_id": room, "name": name },
+                            "session": { "id": id, "room_id": room, "name": name, "parent": s.parents.get(id) },
                             "depth": 0,
                             "busy": false
                         })
                     })
                     .collect();
                 Ok(json!({ "room_id": room_id, "sessions": sessions }))
+            }
+            "get_room" => {
+                let room_id = input["room_id"].as_str().unwrap_or("");
+                let root = s.roots.get(room_id).cloned().unwrap_or_default();
+                Ok(json!({ "id": room_id, "name": room_id, "root_session_id": root }))
             }
             _ => Err(HostError::new("unknown_method", method)),
         }
@@ -192,7 +217,18 @@ impl MockHost {
             }
             s.submitted.push(input.clone());
         }
-        let operation = if input["class"] == "auto" {
+        let room_root = self
+            .state
+            .lock()
+            .unwrap()
+            .roots
+            .get(input["room_id"].as_str().unwrap_or(""))
+            .cloned();
+        let runs_at_once = input["class"] == "auto"
+            || (input["class"] == "delegated"
+                && room_root.is_some()
+                && room_root.as_deref() == input["actor_session"].as_str());
+        let operation = if runs_at_once {
             let exec = json!({
                 "op_id": "op_1",
                 "kind": input["kind"],
@@ -217,7 +253,11 @@ impl MockHost {
                 }),
             }
         } else {
-            json!({ "id": "op_1", "state": "pending" })
+            json!({
+                "id": "op_1",
+                "state": "pending",
+                "decider": room_root.map(|root| json!({ "kind": "session", "session": root })),
+            })
         };
         Ok(json!({ "operation": operation }))
     }

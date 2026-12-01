@@ -1,0 +1,96 @@
+use std::sync::Arc;
+
+use dyna_github_core::{GitHubClient, format_rfc3339_ms};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::gate::{Request, room_repos, submit};
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::ROOMS_SERVICE;
+use crate::ops::PluginState;
+use crate::ops_api::send;
+use crate::rest::{Normalised, classify};
+use crate::transport::NachoGitHubTransport;
+
+#[derive(Deserialize)]
+struct RoomRoot {
+    root_session_id: String,
+}
+
+pub(crate) fn quota_guard(client: &GitHubClient<NachoGitHubTransport>) -> Result<(), HostError> {
+    let (reset_ms, low) = client.low();
+    if low {
+        return Err(HostError::new(
+            "github_quota",
+            format!(
+                "GitHub quota is low; try again after {}",
+                format_rfc3339_ms(reset_ms)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn read(
+    state: &PluginState,
+    host: Arc<dyn Host>,
+    ids: (&str, &str),
+    norm: &Normalised,
+) -> Result<Value, HostError> {
+    quota_guard(&state.client(Arc::clone(&host)).1)?;
+    let Some(repo) = norm.repo() else {
+        return read_other(host.as_ref(), ids, norm).await;
+    };
+    if !room_repos(host.as_ref(), ids.1).await?.contains(&repo) {
+        require_public(state, &host, &repo).await?;
+    }
+    send(state, host, norm).await
+}
+
+async fn require_public(
+    state: &PluginState,
+    host: &Arc<dyn Host>,
+    repo: &str,
+) -> Result<(), HostError> {
+    let transport = state.transport(Arc::clone(host));
+    let response = transport
+        .request("GET", &format!("/repos/{repo}"), None)
+        .await?;
+    state.sync_token_from(&transport);
+    let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+    if response.status == 200 && parsed["private"] == json!(false) {
+        return Ok(());
+    }
+    Err(HostError::new(
+        "forbidden",
+        format!("{repo} is not public and not in your room, so it cannot be read"),
+    ))
+}
+
+async fn read_other(
+    host: &dyn Host,
+    ids: (&str, &str),
+    norm: &Normalised,
+) -> Result<Value, HostError> {
+    let room: RoomRoot = call_json(
+        host,
+        ROOMS_SERVICE,
+        "get_room",
+        &json!({ "room_id": ids.1 }),
+    )
+    .await?;
+    if room.root_session_id != ids.0 {
+        return Err(HostError::new(
+            "forbidden",
+            "only the room's root session may read outside the room's repositories (search, user, gists, notifications, graphql)",
+        ));
+    }
+    let class = classify(norm, "");
+    let request = Request {
+        ids,
+        norm,
+        group: class.group,
+        kind: class.kind(true),
+    };
+    submit(host, &request).await
+}

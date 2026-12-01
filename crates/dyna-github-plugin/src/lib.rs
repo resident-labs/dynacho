@@ -3,6 +3,12 @@
 #[cfg(any(feature = "native", test))]
 pub mod api;
 #[cfg(any(feature = "native", test))]
+mod api_unit;
+#[cfg(any(feature = "native", test))]
+mod gate;
+#[cfg(any(feature = "native", test))]
+mod gate_read;
+#[cfg(any(feature = "native", test))]
 mod host;
 #[cfg(any(feature = "native", test))]
 mod integrations;
@@ -17,7 +23,13 @@ mod open_gate;
 #[cfg(any(feature = "native", test))]
 mod ops;
 #[cfg(any(feature = "native", test))]
+mod ops_api;
+#[cfg(any(feature = "native", test))]
 mod ops_open;
+#[cfg(any(feature = "native", test))]
+mod rest;
+#[cfg(any(feature = "native", test))]
+mod rest_card;
 #[cfg(any(feature = "native", test))]
 mod store;
 #[cfg(any(feature = "native", test))]

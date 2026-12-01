@@ -56,14 +56,15 @@ async fn tools_register_and_unregister_under_the_plugin_id() {
     tools::register_tools(host.as_ref()).await;
     tools::unregister_tools(host.as_ref()).await;
     let calls = host.tool_calls();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
     assert_eq!(calls[0].0, "register_tool");
     assert_eq!(calls[0].1["plugin_id"], "dyna.github");
     assert_eq!(calls[0].1["service"], "service.dyna_github");
     assert_eq!(calls[0].1["def"]["name"], "pr");
     assert_eq!(calls[1].1["def"]["name"], "issue");
-    assert_eq!(calls[2].0, "unregister_plugin");
-    assert_eq!(calls[2].1["plugin_id"], "dyna.github");
+    assert_eq!(calls[2].1["def"]["name"], "github");
+    assert_eq!(calls[3].0, "unregister_plugin");
+    assert_eq!(calls[3].1["plugin_id"], "dyna.github");
 }
 
 #[tokio::test]

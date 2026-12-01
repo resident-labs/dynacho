@@ -337,11 +337,11 @@ async fn submit_locked<H: Host + ?Sized>(
 async fn finish_submit<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
-    created: Operation,
+    mut created: Operation,
     immediate: bool,
 ) -> Result<OpSubmitRes, HostError> {
     if !immediate {
-        notify_new_request(host, &created).await;
+        created.decider = notify_new_request(host, &created).await;
         ui::emit_ui_updated(host, "op_submitted").await;
         return Ok(OpSubmitRes {
             operation: created,
