@@ -1,13 +1,16 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{SERVICE, SERVICE_ROOMS};
+use crate::manifest::SERVICE;
 use crate::models::{ContextConfig, SystemPromptPayload};
 
 const NACHO_BASE: &str = "You are Nacho, an autonomous coding agent.";
@@ -15,18 +18,17 @@ const NACHO_BASE: &str = "You are Nacho, an autonomous coding agent.";
 #[derive(Default)]
 struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
-    room_id: Option<String>,
-    room_name: Option<String>,
-    sessions: Option<Value>,
+    nodes: BTreeMap<String, SessionTreeNode>,
 }
 
 impl FakeHost {
-    fn rooms(sessions: Value) -> Self {
+    fn with_nodes(nodes: Vec<SessionTreeNode>) -> Self {
         Self {
-            room_id: Some("room_1".to_owned()),
-            room_name: Some("dyna".to_owned()),
-            sessions: Some(sessions),
-            ..Self::default()
+            kv: Mutex::new(BTreeMap::new()),
+            nodes: nodes
+                .into_iter()
+                .map(|n| (n.session_id.clone(), n))
+                .collect(),
         }
     }
 
@@ -35,13 +37,13 @@ impl FakeHost {
         match (service, method) {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
-            (SERVICE_ROOMS, "get_session_room") => Ok(json!({ "room_id": self.room_id })),
-            (SERVICE_ROOMS, "list_sessions") => self.sessions.clone().ok_or_else(missing),
-            (SERVICE_ROOMS, "get_room") => self
-                .room_name
-                .as_ref()
-                .map(|name| json!({ "id": "room_1", "name": name }))
-                .ok_or_else(missing),
+            (SESSION_TREE, METHOD_GET_NODE) => {
+                let req: GetNodeReq = decode(input)?;
+                self.nodes
+                    .get(&req.session_id)
+                    .ok_or_else(|| HostError::new("session_not_found", "missing"))
+                    .and_then(encode)
+            }
             _ => Err(missing()),
         }
     }
@@ -79,25 +81,32 @@ impl Host for FakeHost {
     }
 }
 
-fn session(id: &str, name: &str, parent: Option<&str>, depth: usize, state: &str) -> Value {
-    json!({
-        "depth": depth,
-        "busy": false,
-        "session": { "id": id, "name": name, "parent": parent, "profile": "opus", "state": state }
-    })
+fn node(
+    id: &str,
+    name: &str,
+    scope_name: Option<&str>,
+    ancestors: &[&str],
+    has_children: bool,
+) -> SessionTreeNode {
+    SessionTreeNode {
+        session_id: id.to_owned(),
+        scope_id: "room_1".to_owned(),
+        name: Some(name.to_owned()),
+        scope_name: scope_name.map(str::to_owned),
+        parent_id: ancestors.first().map(|s| (*s).to_owned()),
+        ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
+        children: Vec::new(),
+        has_children,
+    }
 }
 
-fn tree() -> Value {
-    json!({
-        "room_id": "room_1",
-        "sessions": [
-            session("ses_root", "root", None, 0, "idle"),
-            session("ses_lead", "build-lead", Some("ses_root"), 1, "working"),
-            session("ses_worker", "build-implementer", Some("ses_lead"), 2, "working"),
-            session("ses_done", "old-helper", Some("ses_worker"), 3, "closed"),
-            session("ses_leaf", "build-reviewer", Some("ses_lead"), 2, "idle"),
-        ]
-    })
+fn tree(scope_name: Option<&str>) -> Vec<SessionTreeNode> {
+    vec![
+        node("ses_root", "root", scope_name, &[], true),
+        node("ses_lead", "build-lead", scope_name, &["ses_root"], true),
+        node("ses_worker", "build-implementer", scope_name, &["ses_lead", "ses_root"], true),
+        node("ses_leaf", "build-reviewer", scope_name, &["ses_lead", "ses_root"], false),
+    ]
 }
 
 fn base_for(host: &FakeHost, session_id: &str) -> String {
@@ -129,7 +138,7 @@ fn set_max_depth(host: &FakeHost, max_depth: usize) {
 
 #[test]
 fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
-    let base = base_for(&FakeHost::rooms(tree()), "ses_root");
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
     assert!(base.starts_with("You are a Dyna agent"));
     assert!(!base.contains("Nacho"));
     assert!(base.contains("# Your role: root"));
@@ -156,7 +165,7 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
 
 #[test]
 fn a_session_with_children_gets_the_lead_role() {
-    let base = base_for(&FakeHost::rooms(tree()), "ses_lead");
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_lead");
     assert!(base.contains("# Your role: lead"));
     assert!(base.contains("**A result** is the child's final text"));
     assert!(base.contains("**Goals.**"));
@@ -168,14 +177,14 @@ fn a_session_with_children_gets_the_lead_role() {
 
 #[test]
 fn a_session_whose_only_child_is_closed_is_still_a_lead() {
-    let base = base_for(&FakeHost::rooms(tree()), "ses_worker");
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_worker");
     assert!(base.contains("# Your role: lead"));
     assert!(base.contains("Your parent is build-lead."));
 }
 
 #[test]
 fn a_session_without_children_gets_the_worker_role() {
-    let base = base_for(&FakeHost::rooms(tree()), "ses_leaf");
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_leaf");
     assert!(base.contains("# Your role: worker"));
     assert!(!base.contains("# Your role: lead"));
     assert!(base.contains("Your branches are named build-reviewer or start with build-reviewer-."));
@@ -183,7 +192,7 @@ fn a_session_without_children_gets_the_worker_role() {
 
 #[test]
 fn the_base_names_only_tools_dynacho_registers() {
-    let base = base_for(&FakeHost::rooms(tree()), "ses_root");
+    let base = base_for(&FakeHost::with_nodes(tree(Some("dyna"))), "ses_root");
     for gone in [
         "advisor",
         "workflow",
@@ -213,7 +222,7 @@ fn the_base_names_only_tools_dynacho_registers() {
 
 #[test]
 fn a_session_at_the_depth_limit_is_told_not_to_start_children() {
-    let host = FakeHost::rooms(tree());
+    let host = FakeHost::with_nodes(tree(Some("dyna")));
     set_max_depth(&host, 2);
     assert!(
         base_for(&host, "ses_leaf")
@@ -224,17 +233,14 @@ fn a_session_at_the_depth_limit_is_told_not_to_start_children() {
 
 #[test]
 fn the_room_id_stands_in_when_the_room_has_no_name() {
-    let host = FakeHost {
-        room_name: None,
-        ..FakeHost::rooms(tree())
-    };
+    let host = FakeHost::with_nodes(tree(None));
     assert!(base_for(&host, "ses_root").contains("You are root of room room_1 (ID room_1)"));
 }
 
 #[test]
 fn a_thread_outside_any_room_keeps_nachos_base() {
     assert_eq!(base_for(&FakeHost::default(), "thread_1"), NACHO_BASE);
-    let unknown = FakeHost::rooms(tree());
+    let unknown = FakeHost::with_nodes(tree(Some("dyna")));
     assert_eq!(base_for(&unknown, "ses_elsewhere"), NACHO_BASE);
 }
 

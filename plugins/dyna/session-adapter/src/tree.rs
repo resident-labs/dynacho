@@ -103,11 +103,16 @@ fn build_node(
         .filter(|m| subagent_parent(m) == Some(session_id))
         .map(|m| m.id.clone())
         .collect();
+    let has_children = !children.is_empty();
+    let name = (!meta.title.trim().is_empty()).then(|| meta.title.clone());
     Some(SessionTreeNode {
         session_id: session_id.to_owned(),
         scope_id: DEFAULT_SCOPE.to_owned(),
+        name,
+        scope_name: None,
         parent_id,
         ancestors,
         children,
+        has_children,
     })
 }

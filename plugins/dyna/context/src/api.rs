@@ -1,3 +1,4 @@
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 use nacho_contracts::services;
 use serde_json::{Value, json};
@@ -6,10 +7,8 @@ use crate::base::{self, Role, SessionFacts};
 use crate::host::{Host, HostError, call_json, decode, encode};
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 use crate::manifest::ID;
-use crate::manifest::{SERVICE, SERVICE_ROOMS};
-use crate::models::{
-    ContextConfig, RoomListSessionsRes, RoomMeta, SessionRoomRes, SystemPromptPayload,
-};
+use crate::manifest::SERVICE;
+use crate::models::{ContextConfig, SystemPromptPayload};
 use crate::store;
 
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
@@ -57,56 +56,53 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let mut payload: SystemPromptPayload = decode(input)?;
-    if let Some(facts) = fetch_room_info(host, &payload.session_id).await {
+    if let Some(facts) = fetch_session_facts(host, &payload.session_id).await {
         let config = store::load_config(host).await;
         payload.base = base::render(&facts, config.max_depth);
     }
     encode(&payload)
 }
 
-async fn fetch_room_info<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<SessionFacts> {
-    let room_req = json!({ "session_id": session_id });
-    let room_id =
-        call_json::<_, _, SessionRoomRes>(host, SERVICE_ROOMS, "get_session_room", &room_req)
-            .await
-            .ok()?
-            .room_id?;
-    let list_req = json!({ "room_id": &room_id });
-    let list =
-        call_json::<_, _, RoomListSessionsRes>(host, SERVICE_ROOMS, "list_sessions", &list_req)
-            .await
-            .ok()?;
-    let me = list
-        .sessions
-        .iter()
-        .find(|item| item.session.id == session_id)?;
-    let parent = me.session.parent.as_deref().map(|parent_id| {
-        list.sessions
-            .iter()
-            .find(|item| item.session.id == parent_id)
-            .map_or(parent_id, |item| item.session.name.as_str())
-    });
-    let has_children = list
-        .sessions
-        .iter()
-        .any(|item| item.session.parent.as_deref() == Some(session_id));
-    let room = call_json::<_, _, RoomMeta>(host, SERVICE_ROOMS, "get_room", &list_req)
+async fn fetch_session_facts<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Option<SessionFacts> {
+    let req = GetNodeReq {
+        session_id: session_id.to_owned(),
+    };
+    let node: SessionTreeNode = call_json(host, SESSION_TREE, METHOD_GET_NODE, &req)
         .await
-        .map(|meta| meta.name)
-        .ok()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| room_id.clone());
+        .ok()?;
+    let parent = match node.parent_id.as_deref() {
+        Some(parent_id) => {
+            let preq = GetNodeReq {
+                session_id: parent_id.to_owned(),
+            };
+            call_json::<_, _, SessionTreeNode>(host, SESSION_TREE, METHOD_GET_NODE, &preq)
+                .await
+                .ok()
+                .and_then(|p| p.name)
+                .unwrap_or_else(|| parent_id.to_owned())
+        }
+        None => "owner".to_owned(),
+    };
+    let has_children = node.has_children || !node.children.is_empty();
+    let role = match (node.parent_id.is_some(), has_children) {
+        (false, _) => Role::Root,
+        (true, true) => Role::Lead,
+        (true, false) => Role::Worker,
+    };
+    let room = node
+        .scope_name
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| node.scope_id.clone());
     Some(SessionFacts {
-        role: match (parent, has_children) {
-            (None, _) => Role::Root,
-            (Some(_), true) => Role::Lead,
-            (Some(_), false) => Role::Worker,
-        },
-        name: me.session.name.clone(),
+        role,
+        name: node.name.unwrap_or_else(|| session_id.to_owned()),
         id: session_id.to_owned(),
         room,
-        room_id,
-        parent: parent.unwrap_or("owner").to_owned(),
-        depth: me.depth,
+        room_id: node.scope_id,
+        parent,
+        depth: node.ancestors.len(),
     })
 }

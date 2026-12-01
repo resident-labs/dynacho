@@ -468,6 +468,7 @@ impl MockHost {
                     parent_id: None,
                     ancestors: Vec::new(),
                     children: Vec::new(),
+                    ..SessionTreeNode::default()
                 })
                 .unwrap())
             }

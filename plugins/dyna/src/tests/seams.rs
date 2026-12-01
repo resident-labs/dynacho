@@ -146,26 +146,25 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
     )
     .unwrap();
     assert_eq!(worker_node.scope_id, *room_id);
+    assert_eq!(worker_node.name.as_deref(), Some("worker"));
+    assert_eq!(worker_node.scope_name.as_deref(), Some(created.room.name.as_str()));
     assert_eq!(worker_node.parent_id.as_deref(), Some(lead.session.id.as_str()));
     assert_eq!(
         worker_node.ancestors,
         vec![lead.session.id.clone(), created.root_session.id.clone()]
     );
-    assert!(worker_node.children.is_empty());
+    assert!(worker_node.children.is_empty() && !worker_node.has_children);
 
     let root_node: SessionTreeNode = decode(
-        tree_call(
-            &state,
-            &host,
-            METHOD_GET_NODE,
-            json!({ "session_id": created.root_session.id }),
-        )
-        .await
-        .unwrap(),
+        tree_call(&state, &host, METHOD_GET_NODE, json!({ "session_id": created.root_session.id }))
+            .await
+            .unwrap(),
     )
     .unwrap();
     assert!(root_node.parent_id.is_none() && root_node.ancestors.is_empty());
+    assert_eq!(root_node.name.as_deref(), Some("root"));
     assert_eq!(root_node.children, vec![lead.session.id.clone()]);
+    assert!(root_node.has_children);
 
     let listed: ListNodesRes =
         decode(tree_call(&state, &host, METHOD_LIST_NODES, json!({})).await.unwrap()).unwrap();
@@ -178,6 +177,22 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
     )
     .unwrap();
     assert_eq!(scoped.nodes.len(), 3);
+
+    let _ = owner_call(
+        &state,
+        &host,
+        "close_session",
+        json!({ "room_id": room_id, "session_id": worker.session.id }),
+    )
+    .await
+    .unwrap();
+    let lead_after: SessionTreeNode = decode(
+        tree_call(&state, &host, METHOD_GET_NODE, json!({ "session_id": lead.session.id }))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(lead_after.children.is_empty() && lead_after.has_children);
 }
 
 #[tokio::test]
