@@ -71,5 +71,5 @@ fn session_name(session: &str, sessions: &[SessionSummary]) -> String {
     sessions
         .iter()
         .find(|s| s.session.id == session)
-        .map_or_else(|| session.to_owned(), |s| s.session.name.clone())
+        .map_or_else(|| "Former session".to_owned(), |s| s.session.name.clone())
 }
