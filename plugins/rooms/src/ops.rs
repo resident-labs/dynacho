@@ -807,7 +807,7 @@ async fn post_message_inner<H: Host + ?Sized>(
         runtime_route::steer_or_wake(state, host, &post, to_wake).await?;
     }
     redraw::emit_ui_updated(host, "post_created").await;
-    Ok(PostRes { event_id, seq, delivered_to })
+    Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
 }
 
 async fn deliver_handler_posts<H: Host + ?Sized>(

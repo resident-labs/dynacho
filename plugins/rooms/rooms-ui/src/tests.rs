@@ -18,6 +18,7 @@ use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{CONTEXT_SERVICE, ID, PROFILES_SERVICE, ROOMS_SERVICE, SERVICE};
 use crate::rooms;
 
+mod attachments;
 mod commands;
 mod composer_suggest;
 mod event_rows;

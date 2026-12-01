@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 
 use dyna_room::api::{OwnerDmReq, RoomTree};
-use dyna_room::types::SessionState;
+use dyna_room::types::{AttachmentRef, SessionState};
 use nacho_contracts::services;
 use nacho_contracts::tools::CancelTurnReq;
 use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
@@ -25,15 +25,18 @@ pub(crate) struct ComposerPayload {
     text: String,
     #[serde(default)]
     fields: BTreeMap<String, String>,
+    #[serde(default)]
+    attachments: Vec<AttachmentRef>,
 }
 
 impl ComposerPayload {
-    pub(crate) fn into_text(self) -> String {
-        if self.text.is_empty() {
+    pub(crate) fn into_parts(self) -> (String, Vec<AttachmentRef>) {
+        let text = if self.text.is_empty() {
             self.fields.into_values().next().unwrap_or_default()
         } else {
             self.text
-        }
+        };
+        (text, self.attachments)
     }
 }
 
@@ -118,8 +121,8 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
     host: &H,
     payload: Value,
 ) -> Result<Value, HostError> {
-    let text = decode::<ComposerPayload>(payload)?.into_text();
-    if text.trim().is_empty() {
+    let (text, attachments) = decode::<ComposerPayload>(payload)?.into_parts();
+    if text.trim().is_empty() && attachments.is_empty() {
         return Ok(Value::Null);
     }
     let rooms = rooms::list_rooms(host).await?.rooms;
@@ -137,6 +140,7 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
         room_id: active.id.clone(),
         session_id: target.session.id.clone(),
         text,
+        attachments,
     };
     encode(&rooms::owner_dm(host, &req).await?)
 }
