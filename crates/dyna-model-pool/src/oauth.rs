@@ -575,6 +575,7 @@ fn default_redirect_uri(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => DEFAULT_CLAUDE_REDIRECT_URI,
         Vendor::Codex => DEFAULT_CODEX_REDIRECT_URI,
+        Vendor::OpenCodeGo => DEFAULT_CODEX_REDIRECT_URI,
     }
 }
 
@@ -599,7 +600,7 @@ fn generate_csprng_hex(num_bytes: usize) -> Result<String, OAuthError> {
     Ok(out)
 }
 
-fn generate_opaque_id(prefix: &str) -> String {
+pub(crate) fn generate_opaque_id(prefix: &str) -> String {
     let seq = ATTEMPT_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)

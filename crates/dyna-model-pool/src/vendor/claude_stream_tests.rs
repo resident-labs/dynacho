@@ -360,7 +360,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_asks_upstream_to_stream(
         .call_service(
             SERVICE_NAME,
             "complete",
-            Payload::json(&complete_req("claude-sonnet-4", "sess-live")).unwrap(),
+            Payload::json(&complete_req("anthropic", "claude-sonnet-4", "sess-live")).unwrap(),
         )
         .await
         .unwrap()

@@ -52,19 +52,31 @@ fn an_api_key_profile_without_a_key_is_not_ready() {
 }
 
 #[test]
-fn an_accounts_profile_runs_on_the_pool_with_its_own_model() {
+fn an_accounts_profile_runs_on_the_pool_with_its_own_provider_and_model() {
     let host = FakeHost::new();
     seed(&host);
     host.add_session("ses_1", "room_1", "opus");
     let res = call(&host, "complete", complete_req(Some("ses_1"))).unwrap();
     assert_eq!(res["content"], "from pool");
     let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
-    assert_eq!(sent["config"]["provider"], POOL_SERVICE);
+    assert_eq!(sent["config"]["provider"], "anthropic");
     assert_eq!(sent["config"]["model"], "claude-opus-4-5");
     assert_eq!(sent["config"]["reasoning_effort"], "high");
     assert_eq!(sent["config"]["max_tokens"], 512);
     assert_eq!(sent["stream_session_id"], "ses_1");
     assert!(host.calls_to(services::LLM, "complete").is_empty());
+}
+
+#[test]
+fn an_opencode_go_accounts_profile_runs_on_the_pool_as_opencode_go() {
+    let host = FakeHost::new();
+    create(&host, profile("go", "opencode-go", "accounts", "glm-5.3"));
+    host.add_session("ses_2", "room_1", "go");
+    let res = call(&host, "complete", complete_req(Some("ses_2"))).unwrap();
+    assert_eq!(res["content"], "from pool");
+    let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
+    assert_eq!(sent["config"]["provider"], "opencode-go");
+    assert_eq!(sent["config"]["model"], "glm-5.3");
 }
 
 #[test]

@@ -161,7 +161,7 @@ async fn dispatch<H: Host + ?Sized>(
         return complete_with_key(host, profile, req).await;
     }
     let config = ModelConfig {
-        provider: POOL_SERVICE.to_owned(),
+        provider: profile.provider.clone(),
         model: profile.model.clone(),
         base_url: None,
         api_key: None,

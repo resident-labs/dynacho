@@ -62,6 +62,7 @@ pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "sparkles",
         Vendor::Codex => "message-circle",
+        Vendor::OpenCodeGo => "key-round",
     }
 }
 

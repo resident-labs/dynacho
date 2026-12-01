@@ -16,6 +16,7 @@ use dyna_model_pool::DynaModelPoolPlugin;
 use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
 use dyna_model_pool::vendor::claude::ClaudeAdapter;
 use dyna_model_pool::vendor::codex::{CodexAdapter, CodexTransport};
+use dyna_model_pool::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
 use dyna_ops_plugin::DynaOpsNativePlugin;
 use dyna_profiles_plugin::DynaProfilesNativePlugin;
 use dyna_prompt_diff_plugin::DynaPromptDiffNativePlugin;
@@ -30,7 +31,7 @@ use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
 use thiserror::Error;
 
-use crate::config::{PluginsConfig, ResolvedConfig};
+use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
@@ -174,7 +175,7 @@ async fn mount_stage_2_core(
     plugins: &PluginsConfig,
     mounted: &mut Vec<String>,
 ) -> Result<Arc<DynaModelPoolPlugin>, BootError> {
-    let model_pool = Arc::new(build_model_pool()?);
+    let model_pool = Arc::new(build_model_pool(&plugins.model_pool)?);
     register(
         kernel,
         Arc::clone(&model_pool) as Arc<dyn PluginInstance>,
@@ -346,19 +347,28 @@ async fn import_legacy_pool_file(model_pool: &DynaModelPoolPlugin, legacy_pool_d
     }
 }
 
-fn build_model_pool() -> Result<DynaModelPoolPlugin, BootError> {
+fn build_model_pool(config: &ModelPoolHostConfig) -> Result<DynaModelPoolPlugin, BootError> {
     let plugin = DynaModelPoolPlugin::new();
     let http = Arc::new(PoolHttpClient::claude_default()?);
-    let claude_http = Arc::clone(&http);
-    let claude_transport: Arc<dyn HttpTransport> = claude_http;
+    let claude_transport: Arc<dyn HttpTransport> = Arc::clone(&http);
+    let opencode_transport: Arc<dyn HttpTransport> = Arc::clone(&http);
     let codex_transport: Arc<dyn CodexTransport> = http;
     let stream_ctx = plugin.context_cell().clone();
     let claude = Arc::new(
         ClaudeAdapter::with_transport(claude_transport).with_stream_context(stream_ctx.clone()),
     );
     let codex = Arc::new(CodexAdapter::new(codex_transport).with_stream_context(stream_ctx));
+    let opencode_root = config
+        .opencode_go_root
+        .clone()
+        .unwrap_or_else(|| OPENCODE_GO_DEFAULT_ROOT.to_owned());
+    let opencode = Arc::new(
+        OpenCodeGoAdapter::new(opencode_transport, opencode_root)
+            .with_context(plugin.context_cell().clone()),
+    );
     plugin.register_vendor(claude)?;
     plugin.register_vendor(codex)?;
+    plugin.register_vendor(opencode)?;
     Ok(plugin)
 }
 

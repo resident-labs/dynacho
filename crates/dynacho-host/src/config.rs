@@ -139,6 +139,8 @@ impl Default for PodmanRuntimeHostConfig {
 pub struct ModelPoolHostConfig {
     #[serde(default)]
     pub db_path: Option<PathBuf>,
+    #[serde(default)]
+    pub opencode_go_root: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

@@ -90,7 +90,7 @@ impl VendorAdapter for ReconnectingAdapter {
 fn sample_complete_req(session_id: Option<&str>) -> CompleteReq {
     CompleteReq {
         config: nacho_contracts::llm::ModelConfig {
-            provider: SERVICE_NAME.to_owned(),
+            provider: "anthropic".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             base_url: None,
             api_key: None,

@@ -150,7 +150,7 @@ async fn plugin_with(
 fn complete_req() -> CompleteReq {
     CompleteReq {
         config: ModelConfig {
-            provider: "service.dyna_model_pool".to_owned(),
+            provider: "anthropic".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             base_url: None,
             api_key: None,

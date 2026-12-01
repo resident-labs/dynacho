@@ -19,18 +19,7 @@ impl PoolStore {
         new: NewAccount,
         now: i64,
     ) -> Result<AccountRecord, StoreError> {
-        let record = AccountRecord {
-            id: new.id,
-            vendor: new.vendor,
-            label: new.label,
-            identity: new.identity,
-            created_at: now,
-            state: AccountState::Staged,
-            grant: new.grant,
-            vendor_meta_json: normal_meta(new.vendor_meta_json),
-            quarantine_reason: None,
-            updated_at: now,
-        };
+        let record = new.staged(now);
         self.write_account(&record).await?;
         self.write()?
             .accounts
