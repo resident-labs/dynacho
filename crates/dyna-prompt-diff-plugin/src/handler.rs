@@ -56,8 +56,8 @@ async fn next_update<H: Host + ?Sized>(
     }
     let current = assemble(host, session_id).await.ok()?;
     let stored = store::load_baseline(host, session_id).await.ok()?;
-    let update = match stored {
-        Some(old) => diff::format_update(&old, &current),
+    let update = match &stored {
+        Some(old) => diff::format_update(old, &current),
         None if current.is_empty() => None,
         None => Some(diff::replacement(&current)),
     };
