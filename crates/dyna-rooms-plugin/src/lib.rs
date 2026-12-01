@@ -3,6 +3,7 @@
 mod api;
 mod chat;
 mod fold;
+mod forward;
 mod host;
 mod link;
 mod live_context;
