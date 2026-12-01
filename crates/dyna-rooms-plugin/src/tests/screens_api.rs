@@ -38,12 +38,8 @@ impl Host for NoUiHost {
         self.inner.now_ms()
     }
 
-    fn spawn_wake(&self, room_id: String, session_id: String) -> bool {
-        self.inner.spawn_wake(room_id, session_id)
-    }
-
-    fn spawn_steer(&self, room_id: String, session_id: String) -> bool {
-        self.inner.spawn_steer(room_id, session_id)
+    fn spawn_wake(&self, room_id: String, session_id: String) {
+        self.inner.spawn_wake(room_id, session_id);
     }
 }
 
