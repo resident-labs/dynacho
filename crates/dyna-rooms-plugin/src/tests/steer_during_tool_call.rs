@@ -93,9 +93,7 @@ async fn a_busy_local_session_gets_the_dm_at_its_next_step_without_a_loop_steer(
     assert!(host.loop_steers.lock().unwrap().is_empty());
 }
 
-#[tokio::test]
-async fn a_remote_bound_session_collects_the_dm_at_link_pre_model_and_a_leftover_starts_the_next_turn()
- {
+async fn boxed_session() -> (RoomsState, FakeHost, String, String) {
     let config = RoomsConfig {
         remote_runtime: Some("podman".to_owned()),
         ..RoomsConfig::default()
@@ -104,81 +102,93 @@ async fn a_remote_bound_session_collects_the_dm_at_link_pre_model_and_a_leftover
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = created.room.id.clone();
+    let req = json!({"room_id": &room_id, "name": "boxed", "parent": &created.root_session.id, "host": "box-1"});
     let started: StartSessionRes = decode(
-        owner_call(
-            &state,
-            &host,
-            "owner_start_session",
-            json!({"room_id": &room_id, "name": "boxed", "parent": &created.root_session.id, "host": "box-1"}),
-        )
-        .await
-        .unwrap(),
+        owner_call(&state, &host, "owner_start_session", req)
+            .await
+            .unwrap(),
     )
     .unwrap();
     let sid = started.session.id;
     set_active_turn(&state, &host, &room_id, &sid, "turn_r").await;
-    let post =
-        |text: &'static str| json!({"room_id": &room_id, "text": text, "mentions": ["@boxed"]});
+    (state, host, room_id, sid)
+}
 
-    owner_call(&state, &host, "owner_post", post("first"))
+async fn post_to_boxed(state: &RoomsState, host: &FakeHost, room_id: &str, text: &str) {
+    let req = json!({"room_id": room_id, "text": text, "mentions": ["@boxed"]});
+    owner_call(state, host, "owner_post", req).await.unwrap();
+}
+
+async fn state_of(
+    state: &RoomsState,
+    host: &FakeHost,
+    ids: (&str, &str),
+    text: &str,
+) -> DeliveryState {
+    delivery_of(state, host, ids.0, ids.1, text).await.state
+}
+
+async fn bridge_step(state: &RoomsState, host: &FakeHost, sid: &str) -> Vec<String> {
+    let payload = pre_model_payload(sid.to_owned(), 1, 1, Vec::new());
+    let res = pre_model::on_pre_model_bridge(state, host, payload)
         .await
         .unwrap();
+    res.append.into_iter().map(|m| m.content).collect()
+}
+
+async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, sid: &str) {
+    let req = SettleRequest {
+        room_id: room_id.to_owned(),
+        session_id: sid.to_owned(),
+        turn_id: "turn_r".to_owned(),
+        outcome: TurnOutcome::Completed,
+        cause: dyna_room::types::TurnCause::None,
+        final_text: "done".to_owned(),
+        error: String::new(),
+    };
+    wake::settle_active_turn(state, host, req).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_remote_bound_session_collects_the_dm_at_link_pre_model() {
+    let (state, host, room_id, sid) = boxed_session().await;
+    let ids = (room_id.as_str(), sid.as_str());
+
+    post_to_boxed(&state, &host, &room_id, "first").await;
     assert_eq!(
-        delivery_of(&state, &host, &room_id, &sid, "first")
-            .await
-            .state,
+        state_of(&state, &host, ids, "first").await,
         DeliveryState::Pending
     );
-    let step = pre_model::on_pre_model_bridge(
-        &state,
-        &host,
-        pre_model_payload(sid.clone(), 1, 1, Vec::new()),
-    )
-    .await
-    .unwrap();
-    assert!(step.append.iter().any(|m| m.content == "first"));
+    let appended = bridge_step(&state, &host, &sid).await;
+
+    assert!(appended.iter().any(|content| content == "first"));
     assert_eq!(
-        delivery_of(&state, &host, &room_id, &sid, "first")
-            .await
-            .state,
+        state_of(&state, &host, ids, "first").await,
         DeliveryState::Taken
     );
-
-    owner_call(&state, &host, "owner_post", post("second"))
-        .await
-        .unwrap();
-    host.wakes.lock().unwrap().clear();
-    wake::settle_active_turn(
-        &state,
-        &host,
-        SettleRequest {
-            room_id: room_id.clone(),
-            session_id: sid.clone(),
-            turn_id: "turn_r".to_owned(),
-            outcome: TurnOutcome::Completed,
-            cause: dyna_room::types::TurnCause::None,
-            final_text: "done".to_owned(),
-            error: String::new(),
-        },
-    )
-    .await
-    .unwrap();
-
     assert!(host.loop_steers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_dm_left_at_turn_end_starts_the_next_turn() {
+    let (state, host, room_id, sid) = boxed_session().await;
+    let ids = (room_id.as_str(), sid.as_str());
+    post_to_boxed(&state, &host, &room_id, "first").await;
+    bridge_step(&state, &host, &sid).await;
+    post_to_boxed(&state, &host, &room_id, "second").await;
+    host.wakes.lock().unwrap().clear();
+
+    settle_completed(&state, &host, &room_id, &sid).await;
+
     assert_eq!(
-        delivery_of(&state, &host, &room_id, &sid, "first")
-            .await
-            .state,
+        state_of(&state, &host, ids, "first").await,
         DeliveryState::Read
     );
     assert_eq!(
-        delivery_of(&state, &host, &room_id, &sid, "second")
-            .await
-            .state,
+        state_of(&state, &host, ids, "second").await,
         DeliveryState::Pending
     );
     assert!(host.wakes.lock().unwrap().iter().any(|(_, s)| s == &sid));
-
     host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
         session_id: sid.clone(),
         turn_id: 2,
@@ -199,8 +209,7 @@ async fn a_remote_bound_session_collects_the_dm_at_link_pre_model_and_a_leftover
         .unwrap()
         .prompt
         .clone();
-    assert!(prompt.contains("second"));
-    assert!(!prompt.contains("first"));
+    assert!(prompt.contains("second") && !prompt.contains("first"));
 }
 
 #[tokio::test]
