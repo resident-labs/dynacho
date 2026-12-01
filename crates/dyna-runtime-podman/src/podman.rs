@@ -383,7 +383,7 @@ pub(crate) async fn stop_container<H: Host>(
     Ok(())
 }
 
-async fn host_exec<H: Host>(
+pub(crate) async fn host_exec<H: Host>(
     host: &H,
     host_id: &str,
     argv: Vec<String>,
