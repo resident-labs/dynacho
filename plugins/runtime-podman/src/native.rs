@@ -1,11 +1,16 @@
 use std::sync::Mutex;
 
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde_json::Value;
 
 use crate::api;
+use crate::attachments;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SWEEP, VERSION};
+use crate::manifest::{
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_STAGE_FROM_SESSION, TOPIC_SWEEP, VERSION,
+};
 use crate::sweep;
 
 pub struct RuntimePodmanNativePlugin {
@@ -92,6 +97,7 @@ impl PluginInstance for RuntimePodmanNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
+            let _ = ctx.intercept(TOPIC_STAGE_FROM_SESSION, 0)?;
             let host = ContextHost { ctx: ctx.clone() };
             api::mount(&host, &self.gate).await.map_err(kernel_error)?;
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
@@ -147,6 +153,25 @@ impl PluginInstance for RuntimePodmanNativePlugin {
             let host = ContextHost { ctx };
             sweep::on_event(&host, &self.gate, topic).await;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_STAGE_FROM_SESSION {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let ctx = self.context()?;
+            let host = ContextHost { ctx };
+            let value = request_json(&data)?;
+            let out = attachments::intercept_stage_from_session(&host, &self.gate, value)
+                .await
+                .map_err(kernel_error)?;
+            Ok(InterceptOutcome::Pass(Payload::json(&out)?))
         })
     }
 }

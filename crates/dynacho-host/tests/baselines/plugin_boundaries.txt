@@ -6,7 +6,6 @@ undeclared	plugins/checkins	service.runtimes	optional turn_status check (default
 undeclared	plugins/compute-hosts	service.kernel_control	optional UI refresh control
 undeclared	plugins/compute-hosts	service.ui.shell	optional UI slot registration
 undeclared	plugins/connect	service.ui.shell	optional UI registration
-undeclared	plugins/file-store-sharedfs	service.runtime.podman	optional boxed runtime check
 undeclared	plugins/file-store-sharedfs	service.runtimes	optional runtime resolution
 undeclared	plugins/goals	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/jobs	service.compute_hosts	optional remote host execution

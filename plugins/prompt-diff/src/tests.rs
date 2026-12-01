@@ -300,6 +300,7 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
         messages: vec![PreModelMessage {
             content: "earlier".to_owned(),
             images: Vec::new(),
+            attachments: Vec::new(),
             visible: true,
         }],
     };

@@ -1043,6 +1043,7 @@ async fn pre_model_appends_only_the_new_delivery_once_per_step_and_keeps_earlier
     let prior = PreModelMessage {
         content: "from earlier interceptor".to_owned(),
         images: Vec::new(),
+        attachments: Vec::new(),
         visible: false,
     };
 

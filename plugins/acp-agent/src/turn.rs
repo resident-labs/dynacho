@@ -140,17 +140,27 @@ struct TurnContext {
 pub(crate) async fn run_turn<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
-    req: RunTurnReq,
+    mut req: RunTurnReq,
 ) -> Result<TurnRes, HostError> {
     let ctx = prepare_turn_context(state, host, &req).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
+    let (suffix, extra_images) = crate::attachments::resolve_attachments(
+        host,
+        &req.session_id,
+        std::mem::take(&mut req.attachments),
+        req.supports_vision.unwrap_or(false),
+        req.images.len(),
+    )
+    .await;
+    let prompt = crate::attachments::append_suffix(&ctx.effective_prompt, &suffix);
+    req.images.extend(extra_images);
     let turn_id = u64::from(state.turn_counter.fetch_add(1, Ordering::Relaxed));
     execute_prompt_with_retries(
         state,
         host,
         &vendor,
         &ctx,
-        (&req.session_id, &ctx.effective_prompt, &req.images, turn_id),
+        (&req.session_id, &prompt, &req.images, turn_id),
     )
     .await
 }
@@ -171,8 +181,8 @@ pub(crate) async fn resume<H: Host + ?Sized>(
 
 pub(crate) async fn steer<H: Host + ?Sized>(
     state: &AgentCliState,
-    _host: &H,
-    req: SteerReq,
+    host: &H,
+    mut req: SteerReq,
 ) -> Result<SteerRes, HostError> {
     let Some(managed) = state.supervisor.get(&req.session_id) else {
         return Ok(SteerRes { queued: 0 });
@@ -186,9 +196,19 @@ pub(crate) async fn steer<H: Host + ?Sized>(
     if !vendor.supports_mid_turn_steer() {
         return Ok(SteerRes { queued: 0 });
     }
+    let (suffix, extra_images) = crate::attachments::resolve_attachments(
+        host,
+        &req.session_id,
+        std::mem::take(&mut req.attachments),
+        true,
+        req.images.len(),
+    )
+    .await;
+    let content = crate::attachments::append_suffix(&req.content, &suffix);
+    req.images.extend(extra_images);
     match managed
         .client
-        .session_steer(&managed.acp_session_id, &req.content, &req.images)
+        .session_steer(&managed.acp_session_id, &content, &req.images)
         .await
     {
         Ok(_) => Ok(SteerRes { queued: 1 }),

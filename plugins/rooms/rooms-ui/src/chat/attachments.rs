@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::nodes;
 
 const MEDIA_VIEWER_SERVICE: &str = "service.media_viewer";
-const MEDIA_VIEWER_PLUGIN: &str = "media-viewer";
+const MEDIA_VIEWER_PLUGIN: &str = "nacho.media-viewer";
 const SINGLE_IMAGE_WIDTH: u16 = 420;
 const GRID_IMAGE_WIDTH: u16 = 200;
 const GRID_IMAGE_HEIGHT: u16 = 150;
@@ -248,9 +248,8 @@ fn format_bytes(bytes: u64) -> String {
     if bytes < KIB {
         format!("{bytes} B")
     } else if bytes < MIB {
-        format!("{} KB", bytes / KIB)
+        format!("{} KB", bytes.div_ceil(KIB))
     } else {
-        let tenths = (bytes * 10) / MIB;
-        format!("{}.{} MB", tenths / 10, tenths % 10)
+        format!("{:.1} MB", (bytes as f64) / (MIB as f64))
     }
 }

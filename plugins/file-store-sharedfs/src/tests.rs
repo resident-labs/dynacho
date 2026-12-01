@@ -9,7 +9,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
@@ -20,7 +19,7 @@ use nacho_contracts::file_store::{
 };
 use crate::types::DeleteFileRes;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{CONFIG_KEY, CONFIG_NS, PODMAN_SERVICE};
+use crate::manifest::{CONFIG_KEY, CONFIG_NS, TOPIC_STAGE_FROM_SESSION};
 use crate::types::FileStoreSharedFsConfig;
 
 static NEXT_DIR_ID: AtomicU64 = AtomicU64::new(1);
@@ -112,28 +111,21 @@ impl FakeHost {
                     .unwrap_or_else(|| "local".to_owned());
                 Ok(json!({ "session_id": sid, "runtime_id": runtime_id }))
             }
-            (PODMAN_SERVICE, "box_call_service") => self.handle_box_call(input),
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         }
     }
 
-    fn handle_box_call(&self, input: Value) -> Result<Value, HostError> {
+    fn handle_stage_event(&self, input: Value) -> Result<Value, HostError> {
         self.box_calls.lock().unwrap().push(input.clone());
-        let shell_req: ShellRunReq = decode(input["payload"].clone())?;
+        let dst_path = input["dst_path"].as_str().unwrap_or_default();
         if let Some((shared_root, content)) = self.box_copy_source.lock().unwrap().clone()
-            && let Some(start) = shell_req.command.find("/box/shared/attachments/")
+            && let Some(rel) = dst_path.strip_prefix("/box/shared/")
         {
-            let rest = &shell_req.command[start + "/box/shared/".len()..];
-            let rel = rest.split('\'').next().unwrap_or_default();
             let dest = shared_root.join(rel);
             fs::create_dir_all(dest.parent().unwrap()).unwrap();
             fs::write(&dest, content).unwrap();
         }
-        encode(&ShellRunRes {
-            stdout: String::new(),
-            stderr: String::new(),
-            exit_code: 0,
-        })
+        Ok(json!({ "handled": true }))
     }
 }
 
@@ -145,6 +137,15 @@ impl Host for FakeHost {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
         let res = self.handle(service, method, input);
+        Box::pin(async move { res })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<Value, HostError>> {
+        let res = if topic == TOPIC_STAGE_FROM_SESSION {
+            self.handle_stage_event(data)
+        } else {
+            Ok(data)
+        };
         Box::pin(async move { res })
     }
 }
@@ -312,7 +313,7 @@ async fn import_private_box_path_stages_via_podman_and_resolves_for_session() {
     assert_eq!(att.mime_type, "image/png");
     assert_eq!(att.size_bytes, 8);
     assert_eq!(host.box_calls.lock().unwrap().len(), 1);
-    assert_eq!(host.box_calls.lock().unwrap()[0]["service"], services::SHELL_LOCAL);
+    assert_eq!(host.box_calls.lock().unwrap()[0]["src_path"], "/box/work/plot.png");
 
     let boxed: ResolveForSessionRes = decode(
         api::dispatch(&host, "resolve_for_session", json!({ "id": att.id, "session_id": "sess_box" }))
@@ -399,4 +400,56 @@ async fn enforces_50_mib_size_cap() {
     .await
     .unwrap_err();
     assert_eq!(err.code, "payload_too_large");
+}
+
+#[tokio::test]
+async fn read_bytes_returns_base64_and_enforces_limit_and_missing() {
+    let dir = TempDir::new("readbytes");
+    let host = FakeHost::configured(dir.path(), None);
+    let att: AttachmentRef = decode(
+        api::dispatch(
+            &host,
+            "put",
+            json!({
+                "scope_id": "room_e",
+                "name": "sample.png",
+                "mime_type": "image/png",
+                "bytes_base64": STANDARD.encode(b"0123456789")
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+
+    let ok: nacho_contracts::file_store::ReadBytesRes = decode(
+        api::dispatch(
+            &host,
+            "read_bytes",
+            json!({ "id": att.id, "max_bytes": 10 }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ok.size_bytes, 10);
+    assert_eq!(STANDARD.decode(&ok.bytes_base64).unwrap(), b"0123456789");
+
+    let too_big = api::dispatch(
+        &host,
+        "read_bytes",
+        json!({ "id": att.id, "max_bytes": 9 }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(too_big.code, "payload_too_large");
+
+    let missing = api::dispatch(
+        &host,
+        "read_bytes",
+        json!({ "id": "att_missing", "max_bytes": 1024 }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "not_found");
 }

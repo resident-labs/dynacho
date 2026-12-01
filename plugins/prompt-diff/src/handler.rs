@@ -71,6 +71,7 @@ fn hidden(content: String) -> PreModelMessage {
     PreModelMessage {
         content,
         images: Vec::new(),
+        attachments: Vec::new(),
         visible: false,
     }
 }

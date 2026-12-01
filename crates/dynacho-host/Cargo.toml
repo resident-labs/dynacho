@@ -19,7 +19,6 @@ dyna-accounts = { path = "../../plugins/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-agent = { path = "../../plugins/acp-agent" }
 dyna-agents-md = { path = "../../plugins/agents-md", features = ["native"] }
-dyna-attachments = { path = "../../plugins/attachments", features = ["native"] }
 dyna-checkins = { path = "../../plugins/checkins", features = ["native"] }
 dyna-ci = { path = "../../plugins/ci" }
 dyna-connect = { path = "../../plugins/connect" }
@@ -45,10 +44,11 @@ dyna-subscriptions = { path = "../../plugins/subscriptions", features = ["native
 dyna-workflows = { path = "../../plugins/rooms/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "ac0189f" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }
 nacho-kernel = { workspace = true }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }
 rusqlite = { workspace = true }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "ac0189f" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "5830ebe" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

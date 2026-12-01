@@ -873,6 +873,7 @@ async fn e2e_standalone_durable_loop_without_dyna_rooms() {
             session_id: "standalone_sess".to_owned(),
             prompt: "hi".to_owned(),
             images: Vec::new(),
+            attachments: Vec::new(),
             model_config: mock_model_config(),
             max_steps: 4,
             step_budget: None,

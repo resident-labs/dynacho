@@ -317,6 +317,7 @@ fn pre_model_posts_to_the_host_route_once_and_appends_its_messages() {
             messages: vec![PreModelMessage {
                 content: "steered".to_owned(),
                 images: Vec::new(),
+                attachments: Vec::new(),
                 visible: true,
             }],
         },

@@ -1,19 +1,18 @@
 # Dynacho Plugins Reference
 
-Complete catalog of the 31 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
+Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugin's manifest and service dispatcher.
 
 | Directory | Plugin ID | Mode | Provided Service(s) | Service Methods | Topics (sub / emit / intercept) |
 |---|---|---|---|---|---|
 | `plugins/accounts` | `dyna.accounts` | native | `service.dyna_accounts` | `register_provider`, `unregister_plugin`, `list_account_providers`, `acquire_account`, `report_outcome`, `publish_reading`, `clear_session_affinity`, `set_soft_pin`, `clear_soft_pin`, `routing_snapshot`, `set_account_state`, `upsert_account`, `list_accounts`, `import_accounts`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `render_ui`, `ui_action` | `dyna.accounts.switch`, `dyna.session.closed`, `kernel.plugin.deactivated`, `ui.updated` |
 | `plugins/acp-agent` | `dyna.acp-agent` | native | `service.dyna_acp_agent` | `run_turn`, `resume`, `steer`, `cancel_turn`, `turn_status`, `clear`, `compute_status`, `sleep_compute`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `list_models`, `signin_start`, `signin_finish`, `signin_cancel`, `signin_pending`, `account_delete_credentials` | `ui.updated` |
 | `plugins/agents-md` | `dyna.agents-md` | wasm + native | — | — | `agent.system_prompt` |
-| `plugins/attachments` | `dyna.attachments` | wasm + native | `service.attachments` | `attach_from_session`, `prepare_turn` | — |
 | `plugins/checkins` | `dyna.checkins` | wasm + native | `service.dyna_checkins` | `tick`, `status` | `dyna.checkins.tick` |
 | `plugins/ci` | `dyna.ci` | native | `service.dyna_ci` | `enable_repo`, `disable_repo`, `set_host_ci`, `hold_host`, `tick`, `list_repos`, `list_hosts`, `status`, `problems` | `dyna.ci.tick`, `github.updated` |
 | `plugins/compute-host-ssh` | `dyna.compute-host-ssh` | wasm + native | `service.compute_host.ssh` | `add_host`, `add_local`, `enable_local`, `exec`, `get_target`, `list_configs`, `refresh`, `remove_host` | `exec.output` |
 | `plugins/compute-hosts` | `dyna.compute-hosts` | wasm + native | `service.compute_hosts` | `register`, `unregister`, `list`, `set_agents`, `reserve`, `renew`, `release`, `list_reservations`, `exec`, `render_ui` | `compute_hosts.updated`, `ui.updated` |
 | `plugins/connect` | `dyna.connect` | native | `service.connect` | `status`, `start_link`, `cancel_link`, `unlink`, `get_routes`, `set_settings`, `list_devices`, `approve_device`, `revoke_device`, `list_sessions`, `revoke_session` | `dyna.connect.sweep` |
-| `plugins/file-store-sharedfs` | `dyna.file-store-sharedfs` | native | `service.file_store` | `put`, `import_path`, `get_meta`, `resolve_local`, `resolve_for_session`, `delete` | — |
+| `plugins/file-store-sharedfs` | `dyna.file-store-sharedfs` | native | `service.file_store` | `put`, `import_path`, `get_meta`, `resolve_local`, `resolve_for_session`, `read_bytes`, `delete` | `dyna.file_store.stage_from_session` |
 | `plugins/goals` | `dyna.goals` | wasm + native | `service.dyna_goals` | `set`, `item`, `done`, `journal`, `list` | `responsibilities.transferred` |
 | `plugins/home` | `dyna.home` | wasm + native | `service.dyna_home` | `render_ui` | — |
 | `plugins/images` | `dyna.images` | wasm + native | `service.dyna_images` | `define`, `get`, `list`, `remove`, `build`, `ensure`, `status`, `prune_host` | `dyna.images.reconcile`, `compute_hosts.updated` |
@@ -32,7 +31,7 @@ Complete catalog of the 31 plugins under `plugins/<name>/`, read from each plugi
 | `plugins/rooms/rooms-ui` | `dyna.rooms-ui` | wasm + native | `service.dyna_rooms_ui` | `render_ui`, `ui_action` | `ui.updated` |
 | `plugins/rooms/ui` | `dyna.ui` | wasm + native | `service.dyna_ui` | `get_selection`, `render_ui`, `ui_action` | `dyna.room.paused`, `ui.updated` |
 | `plugins/rooms/workflows` | `dyna.workflows` | native | `service.dyna_workflows` | `run`, `list`, `status`, `pause`, `unpause`, `steer`, `reload`, `step`, `deliver_post`, `on_subscription_event`, `on_subscription_lifecycle`, `settings_get`, `settings_set` | `session.step`, `session.turn_settled`, `dyna.session.closed`, `responsibilities.transferred`, `dyna.link.ready`, `dyna.workflows.tick` |
-| `plugins/runtime-podman` | `dyna.runtime-podman` | wasm + native | `service.runtime.podman` | `configure`, `run_turn`, `resume`, `cancel_turn`, `clear`, `write_file`, `compute_status`, `sleep_compute`, `disconnect`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `box_ensure`, `box_stats`, `box_call_service`, `register_customizer`, `unregister_customizer`, `ui_action` | `dyna.runtime_podman.sweep`, `ui.updated` |
+| `plugins/runtime-podman` | `dyna.runtime-podman` | wasm + native | `service.runtime.podman` | `configure`, `run_turn`, `resume`, `cancel_turn`, `clear`, `write_file`, `compute_status`, `sleep_compute`, `disconnect`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `box_ensure`, `box_stats`, `box_call_service`, `register_customizer`, `unregister_customizer`, `ui_action` | `dyna.runtime_podman.sweep`, `dyna.file_store.stage_from_session`, `ui.updated` |
 | `plugins/session-inbox` | `dyna.session-inbox` | native | `service.session_inbox` | `deliver`, `interrupt_pending` | — |
 | `plugins/session-tree` | `dyna.session-tree` | wasm + native | `service.session_tree` | `get_node`, `list_nodes` | — |
 | `plugins/sharedfs` | `dyna.sharedfs` | native | `service.dyna_sharedfs` | `configure`, `assign`, `path_for`, `customize_box`, `heartbeat_host`, `status` | — |

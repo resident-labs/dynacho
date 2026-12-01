@@ -1,9 +1,12 @@
-use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
+use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
+use crate::attachments;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SWEEP, VERSION};
+use crate::manifest::{
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_STAGE_FROM_SESSION, TOPIC_SWEEP, VERSION,
+};
 use crate::sweep;
 
 #[derive(Clone, Copy)]
@@ -57,6 +60,7 @@ impl NachoPlugin for RuntimePodmanPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_SWEEP)?;
+        let _ = ctx.intercept(TOPIC_STAGE_FROM_SESSION, 0)?;
         let host = WasmHost { ctx };
         block_on(api::mount(&host, &Gate)).map_err(plugin_error)
     }
@@ -87,6 +91,22 @@ impl NachoPlugin for RuntimePodmanPlugin {
         let host = WasmHost { ctx };
         block_on(sweep::on_event(&host, &Gate, topic));
         Ok(())
+    }
+
+    fn on_intercept(
+        &self,
+        ctx: PluginCtx,
+        topic: &str,
+        data: Payload,
+    ) -> Result<InterceptOutcome, PluginError> {
+        if topic != TOPIC_STAGE_FROM_SESSION {
+            return Ok(InterceptOutcome::Pass(data));
+        }
+        let host = WasmHost { ctx };
+        let value = request_json(&data)?;
+        let out = block_on(attachments::intercept_stage_from_session(&host, &Gate, value))
+            .map_err(plugin_error)?;
+        Ok(InterceptOutcome::Pass(Payload::json(&out)?))
     }
 }
 

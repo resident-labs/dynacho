@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_agent::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
-use dyna_attachments::DynaAttachmentsNativePlugin;
 use dyna_checkins::DynaCheckinsNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
 use dyna_compute_host_ssh::ComputeHostSshNativePlugin;
@@ -35,6 +34,7 @@ use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
+use nacho_media_viewer::MediaViewerNativePlugin;
 use rpc_acp::RpcAcpPlugin;
 use serde::Serialize;
 use serde_json::json;
@@ -329,7 +329,7 @@ async fn mount_attachments_stack(
     .await?;
     register(
         kernel,
-        Arc::new(DynaAttachmentsNativePlugin::new()),
+        Arc::new(MediaViewerNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

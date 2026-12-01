@@ -103,24 +103,17 @@ async fn run_initial_slice<H: Host + ?Sized>(
         WakeAction::Start {
             turn_id,
             prompt,
-            mut images,
+            images,
             attachments,
             step_budget,
         } => {
             let res = match profile::turn_model(host, session_id).await {
                 Ok(model) => {
-                    let (suffix, prepared_images) = crate::attachments::prepare_turn(
-                        host,
-                        session_id,
-                        &attachments,
-                        model.supports_vision.unwrap_or(false),
-                    )
-                    .await;
-                    images.extend(prepared_images);
                     let req = RunTurnReq {
                         session_id: session_id.to_owned(),
-                        prompt: crate::attachments::append_prompt_suffix(prompt, &suffix),
+                        prompt,
                         images,
+                        attachments,
                         model_config: model.model_config,
                         max_steps: 12,
                         step_budget,
