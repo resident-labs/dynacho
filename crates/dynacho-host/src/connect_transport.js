@@ -1,4 +1,17 @@
+import { base64UrlEncode, createRouteDriver } from "./connect_js/driver.js";
+import {
+  createRouteFromOrigin,
+  loadRouteCatalog,
+  saveRouteCatalog,
+} from "./connect_js/routes.js";
+import { EnvironmentSupervisor } from "./connect_js/supervisor.js";
+
 /**
+ * @typedef {import("./connect_js/diagnosis.js").Diagnosis} Diagnosis
+ * @typedef {import("./connect_js/driver.js").MachinePin} MachinePin
+ * @typedef {import("./connect_js/routes.js").ConnectRoute} ConnectRoute
+ * @typedef {import("./connect_js/routes.js").ReportedEndpointLike} ReportedEndpointLike
+ *
  * @typedef {{
  *   routeLabel?: string,
  *   phase: "connecting" | "connected" | "backoff" | "offline" | "blocked",
@@ -59,14 +72,17 @@
  *   base?: URL,
  *   location?: LocationLike,
  *   storage?: Pick<Storage, "getItem" | "setItem" | "removeItem">,
+ *   routeStorage?: Pick<Storage, "getItem" | "setItem" | "removeItem">,
  *   fetchImpl?: typeof fetch,
  *   WebSocketImpl?: typeof WebSocket,
  *   loadDeviceKey?: () => Promise<CryptoKeyPair | null>,
+ *   loadMachinePin?: () => Promise<MachinePin | null>,
  *   cryptoImpl?: Crypto,
  *   documentImpl?: DocumentLike,
  *   windowImpl?: WindowLike,
  *   navigatorImpl?: { onLine?: boolean },
  *   now?: () => number,
+ *   random?: () => number,
  *   setTimer?: (fn: () => void, ms: number) => unknown,
  *   clearTimer?: (handle: unknown) => void,
  *   setIntervalImpl?: (fn: () => void, ms: number) => unknown,
@@ -88,10 +104,11 @@ export const RENEW_LEAD_MS = 120_000;
 export const MIN_RENEW_DELAY_MS = 5_000;
 export const FALLBACK_RENEW_MS = 12 * 60 * 1000;
 export const RENEW_RETRY_MS = 30_000;
-const POLL_AFTER_FAILURES = 3;
+const LONG_RESUME_THRESHOLD_MS = 60_000;
 const IDB_NAME = "dyna-connect";
 const IDB_VERSION = 1;
 const IDB_KEY_STORE = "keys";
+const IDB_PIN_STORE = "pins";
 const IDB_DEVICE_KEY = "device";
 
 const textEncoder = new TextEncoder();
@@ -105,19 +122,6 @@ export class TransportError extends Error {
     super(message);
     this.status = status;
   }
-}
-
-/**
- * @param {ArrayBuffer | Uint8Array} bytes
- * @returns {string}
- */
-function base64UrlEncode(bytes) {
-  const input = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
-  let binary = "";
-  for (let i = 0; i < input.length; i += 1) {
-    binary += String.fromCharCode(input[i]);
-  }
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
 /**
@@ -157,6 +161,15 @@ export function isUpdateFrame(raw) {
 }
 
 /**
+ * @param {unknown} raw
+ * @returns {boolean}
+ */
+function isRoutesUpdatedFrame(raw) {
+  if (typeof raw !== "string") return false;
+  return raw.includes("connect.routes_updated");
+}
+
+/**
  * @param {number} failures
  * @returns {number}
  */
@@ -165,25 +178,27 @@ export function reconnectDelay(failures) {
 }
 
 /**
- * @returns {Promise<CryptoKeyPair | null>}
+ * @param {string} storeName
+ * @param {string} key
+ * @returns {Promise<unknown>}
  */
-function loadDeviceKeyFromIdb() {
+function readIdbKey(storeName, key) {
   if (typeof indexedDB === "undefined") return Promise.resolve(null);
   return new Promise((resolve, reject) => {
     const open = indexedDB.open(IDB_NAME, IDB_VERSION);
     open.onupgradeneeded = () => {
       const db = open.result;
       if (!db.objectStoreNames.contains(IDB_KEY_STORE)) db.createObjectStore(IDB_KEY_STORE);
-      if (!db.objectStoreNames.contains("pins")) db.createObjectStore("pins");
+      if (!db.objectStoreNames.contains(IDB_PIN_STORE)) db.createObjectStore(IDB_PIN_STORE);
     };
     open.onerror = () => reject(open.error);
     open.onsuccess = () => {
       const db = open.result;
-      const tx = db.transaction(IDB_KEY_STORE, "readonly");
-      const req = tx.objectStore(IDB_KEY_STORE).get(IDB_DEVICE_KEY);
+      const tx = db.transaction(storeName, "readonly");
+      const req = tx.objectStore(storeName).get(key);
       tx.oncomplete = () => {
         db.close();
-        resolve(/** @type {CryptoKeyPair | null} */ (req.result ?? null));
+        resolve(req.result ?? null);
       };
       tx.onerror = () => {
         db.close();
@@ -197,25 +212,46 @@ function loadDeviceKeyFromIdb() {
   });
 }
 
+/** @returns {Promise<CryptoKeyPair | null>} */
+function loadDeviceKeyFromIdb() {
+  return /** @type {Promise<CryptoKeyPair | null>} */ (readIdbKey(IDB_KEY_STORE, IDB_DEVICE_KEY));
+}
+
+/**
+ * @param {string} origin
+ * @returns {Promise<MachinePin | null>}
+ */
+function loadPinFromIdb(origin) {
+  return /** @type {Promise<MachinePin | null>} */ (readIdbKey(IDB_PIN_STORE, origin));
+}
+
 /**
  * @param {Crypto} cryptoImpl
  * @param {CryptoKeyPair} pair
+ * @param {string} htm
  * @param {string} htu
  * @param {number} nowMs
+ * @param {string | null} [accessToken]
  * @returns {Promise<string>}
  */
-async function buildDpopProof(cryptoImpl, pair, htu, nowMs) {
+async function buildDpopProof(cryptoImpl, pair, htm, htu, nowMs, accessToken = null) {
   const exported = await cryptoImpl.subtle.exportKey("jwk", pair.publicKey);
   const jwk = { crv: exported.crv, kty: exported.kty, x: exported.x, y: exported.y };
   const encodeJson = (/** @type {unknown} */ value) =>
     base64UrlEncode(textEncoder.encode(JSON.stringify(value)));
   const head = encodeJson({ typ: "dpop+jwt", alg: "ES256", jwk });
-  const body = encodeJson({
-    htm: "POST",
+  /** @type {Record<string, unknown>} */
+  const claims = {
+    htm,
     htu,
     iat: Math.floor(nowMs / 1000),
     jti: randomJti(cryptoImpl),
-  });
+  };
+  if (accessToken) {
+    const hash = await cryptoImpl.subtle.digest("SHA-256", textEncoder.encode(accessToken));
+    claims.ath = base64UrlEncode(hash);
+  }
+  const body = encodeJson(claims);
   const sig = await cryptoImpl.subtle.sign(
     { name: "ECDSA", hash: "SHA-256" },
     pair.privateKey,
@@ -232,12 +268,16 @@ export class ConnectTransport {
   #base;
   /** @type {Pick<Storage, "getItem" | "setItem" | "removeItem">} */
   #storage;
+  /** @type {Pick<Storage, "getItem" | "setItem" | "removeItem"> | null} */
+  #routeStorage;
   /** @type {typeof fetch} */
   #fetch;
   /** @type {typeof WebSocket} */
   #WebSocket;
   /** @type {() => Promise<CryptoKeyPair | null>} */
   #loadDeviceKey;
+  /** @type {() => Promise<MachinePin | null>} */
+  #loadMachinePin;
   /** @type {Crypto} */
   #crypto;
   /** @type {DocumentLike | null} */
@@ -248,6 +288,8 @@ export class ConnectTransport {
   #navigator;
   /** @type {() => number} */
   #now;
+  /** @type {() => number} */
+  #random;
   /** @type {(fn: () => void, ms: number) => unknown} */
   #setTimer;
   /** @type {(handle: unknown) => void} */
@@ -267,28 +309,30 @@ export class ConnectTransport {
   #onEvent = null;
   /** @type {((status: RouteStatus) => void) | null} */
   #onStatus = null;
-  /** @type {WebSocket | null} */
-  #socket = null;
-  /** @type {unknown} */
-  #retryTimer = null;
-  /** @type {unknown} */
-  #pollTimer = null;
-  #failures = 0;
+  /** @type {Set<(diagnosis: Diagnosis) => void>} */
+  #diagnosisListeners = new Set();
+  /** @type {EnvironmentSupervisor} */
+  #supervisor;
   #active = false;
+  #hiddenAt = 0;
 
   /** @param {ConnectTransportOptions} [options] */
   constructor(options = {}) {
     this.#location = options.location ?? window.location;
     this.#base = options.base ?? new URL(".", this.#location.href);
     this.#storage = options.storage ?? window.sessionStorage;
+    this.#routeStorage =
+      options.routeStorage ?? (typeof localStorage !== "undefined" ? localStorage : null);
     this.#fetch = options.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
     this.#WebSocket = options.WebSocketImpl ?? globalThis.WebSocket;
     this.#loadDeviceKey = options.loadDeviceKey ?? loadDeviceKeyFromIdb;
+    this.#loadMachinePin = options.loadMachinePin ?? (() => loadPinFromIdb(this.#location.origin));
     this.#crypto = options.cryptoImpl ?? globalThis.crypto;
     this.#document = options.documentImpl ?? (typeof document !== "undefined" ? document : null);
     this.#window = options.windowImpl ?? (typeof window !== "undefined" ? window : null);
     this.#navigator = options.navigatorImpl ?? (typeof navigator !== "undefined" ? navigator : null);
     this.#now = options.now ?? (() => Date.now());
+    this.#random = options.random ?? (() => Math.random());
     this.#setTimer = options.setTimer ?? ((fn, ms) => setTimeout(fn, ms));
     this.#clearTimer =
       options.clearTimer ?? ((handle) => clearTimeout(/** @type {ReturnType<typeof setTimeout>} */ (handle)));
@@ -296,6 +340,71 @@ export class ConnectTransport {
     this.#clearInterval =
       options.clearIntervalImpl ??
       ((handle) => clearInterval(/** @type {ReturnType<typeof setInterval>} */ (handle)));
+
+    const initialRoutes = this.#initRoutes();
+    const allowInsecure = this.#allowInsecure();
+    const driver = createRouteDriver({
+      fetchImpl: this.#fetch,
+      cryptoImpl: this.#crypto,
+      now: this.#now,
+      setTimer: this.#setTimer,
+      clearTimer: this.#clearTimer,
+    });
+    this.#supervisor = new EnvironmentSupervisor({
+      routes: initialRoutes,
+      allowInsecure,
+      issuedOverSecure: !allowInsecure,
+      driver,
+      openSocket: (route, ticket) => this.#openRouteSocket(route, ticket),
+      mintTicket: (route) => this.#mintTicketForRoute(route),
+      isOnline: () => this.#navigator?.onLine !== false,
+      now: this.#now,
+      random: this.#random,
+      setTimer: this.#setTimer,
+      clearTimer: this.#clearTimer,
+      setIntervalImpl: this.#setInterval,
+      clearIntervalImpl: this.#clearInterval,
+      onStatus: (status) => {
+        if (this.#active && this.#auth === "ready") this.#onStatus?.(status);
+      },
+      onDiagnosis: (diag) => {
+        for (const cb of this.#diagnosisListeners) cb(diag);
+      },
+      onConnected: () => {
+        this.#onEvent?.();
+        void this.#refreshRoutes().catch(() => {});
+      },
+      onFrame: (data) => {
+        if (isRoutesUpdatedFrame(data)) {
+          void this.#refreshRoutes().catch(() => {});
+        }
+        if (isUpdateFrame(data)) this.#onEvent?.();
+      },
+      onRoutesPersisted: (routes) => saveRouteCatalog(this.#routeStorage, routes),
+    });
+  }
+
+  /** @returns {boolean} */
+  #allowInsecure() {
+    try {
+      return new URL(this.#location.origin).protocol !== "https:";
+    } catch {
+      return false;
+    }
+  }
+
+  /** @returns {ConnectRoute[]} */
+  #initRoutes() {
+    const saved = loadRouteCatalog(this.#routeStorage);
+    const entry = createRouteFromOrigin(this.#location.origin, { treatPublicAsRelay: true });
+    if (!entry) return saved;
+    if (saved.some((r) => r.origin === entry.origin)) return saved;
+    return [entry, ...saved];
+  }
+
+  /** @returns {string} */
+  #activeOrigin() {
+    return this.#supervisor.activeRoute()?.origin ?? this.#location.origin;
   }
 
   /** @returns {StoredSession | null} */
@@ -325,24 +434,55 @@ export class ConnectTransport {
 
   #handleUnauthenticated() {
     this.#auth = "unauthenticated";
-    this.#clearTimers();
-    this.#closeSocket();
+    this.#clearRenewTimer();
+    this.#supervisor.stop();
     this.#redirectToConnect();
+  }
+
+  /**
+   * @param {string} origin
+   * @param {string} path
+   * @param {RequestInit} [init]
+   * @returns {Promise<Response>}
+   */
+  async #requestOnOrigin(origin, path, init = {}) {
+    const sameOrigin = origin === this.#location.origin;
+    const url = sameOrigin ? path : `${origin}${path}`;
+    const headers = /** @type {Record<string, string>} */ ({ ...(init.headers ?? {}) });
+    if (!sameOrigin) {
+      const session = this.#readSession();
+      const pair = await this.#loadDeviceKey().catch(() => null);
+      if (session?.access_token && pair) {
+        const method = String(init.method ?? "GET").toUpperCase();
+        const proof = await buildDpopProof(
+          this.#crypto,
+          pair,
+          method,
+          `${origin}${path}`,
+          this.#now(),
+          session.access_token,
+        );
+        headers.Authorization = `DPoP ${session.access_token}`;
+        headers.DPoP = proof;
+      }
+    }
+    return this.#fetch(url, {
+      ...init,
+      headers,
+      credentials: sameOrigin ? "same-origin" : "omit",
+      cache: "no-store",
+    });
   }
 
   /**
    * @param {string} path
    * @param {RequestInit} [init]
+   * @param {string} [overrideOrigin]
    * @returns {Promise<Response>}
    */
-  async #authedFetch(path, init = {}) {
-    const doFetch = () =>
-      this.#fetch(path, {
-        ...init,
-        credentials: "same-origin",
-        cache: "no-store",
-      });
-    let response = await doFetch();
+  async #authedFetch(path, init = {}, overrideOrigin) {
+    const origin = overrideOrigin ?? this.#activeOrigin();
+    let response = await this.#requestOnOrigin(origin, path, init);
     if (response.status !== 401) return response;
     const body = /** @type {{ code?: unknown } | null} */ (
       await response.json().catch(() => null)
@@ -350,7 +490,7 @@ export class ConnectTransport {
     if (body !== null && typeof body === "object" && body.code === "renew") {
       const renewed = await this.renew();
       if (renewed) {
-        response = await doFetch();
+        response = await this.#requestOnOrigin(origin, path, init);
         if (response.status !== 401) return response;
       }
     }
@@ -369,31 +509,36 @@ export class ConnectTransport {
 
   /** @returns {Promise<boolean>} */
   async #doRenew() {
-    let pair = null;
-    try {
-      pair = await this.#loadDeviceKey();
-    } catch {
-      pair = null;
-    }
+    const pair = await this.#loadDeviceKey().catch(() => null);
     if (!pair) return false;
+    const origin = this.#activeOrigin();
+    const sameOrigin = origin === this.#location.origin;
+    const session = this.#readSession();
     let proof = "";
     try {
       proof = await buildDpopProof(
         this.#crypto,
         pair,
-        `${this.#location.origin}/api/connect/renew`,
+        "POST",
+        `${origin}/api/connect/renew`,
         this.#now(),
+        sameOrigin ? null : (session?.access_token ?? null),
       );
     } catch {
       return false;
     }
+    /** @type {Record<string, string>} */
+    const headers = { "Content-Type": "application/json", DPoP: proof };
+    if (!sameOrigin && session?.access_token) {
+      headers.Authorization = `DPoP ${session.access_token}`;
+    }
     let response;
     try {
-      response = await this.#fetch("/api/connect/renew", {
+      response = await this.#fetch(sameOrigin ? "/api/connect/renew" : `${origin}/api/connect/renew`, {
         method: "POST",
-        credentials: "same-origin",
+        credentials: sameOrigin ? "same-origin" : "omit",
         cache: "no-store",
-        headers: { "Content-Type": "application/json", DPoP: proof },
+        headers,
         body: JSON.stringify({ proof }),
       });
     } catch {
@@ -435,12 +580,16 @@ export class ConnectTransport {
     return this.#now() >= stored.expires * 1000 - RENEW_LEAD_MS;
   }
 
-  /** @param {number} [overrideMs] */
-  #scheduleRenew(overrideMs) {
+  #clearRenewTimer() {
     if (this.#renewTimer !== null) {
       this.#clearTimer(this.#renewTimer);
       this.#renewTimer = null;
     }
+  }
+
+  /** @param {number} [overrideMs] */
+  #scheduleRenew(overrideMs) {
+    this.#clearRenewTimer();
     if (!this.#active || this.#auth !== "ready") return;
     let delay = overrideMs;
     if (delay === undefined) {
@@ -455,6 +604,73 @@ export class ConnectTransport {
       this.#renewTimer = null;
       void this.renew();
     }, delay);
+  }
+
+  async #refreshRoutes() {
+    const response = await this.#requestOnOrigin(this.#activeOrigin(), "/api/connect/routes", {
+      method: "GET",
+      headers: { accept: "application/json" },
+    });
+    if (!response.ok) return;
+    const body = /** @type {{ routes?: ReportedEndpointLike[] } | null} */ (
+      await response.json().catch(() => null)
+    );
+    if (body && Array.isArray(body.routes)) {
+      this.#supervisor.learnRoutes(body.routes);
+    }
+  }
+
+  /**
+   * @param {ConnectRoute} route
+   * @returns {Promise<{ ok: boolean, ticket?: string, refused?: boolean, reason?: string }>}
+   */
+  async #mintTicketForRoute(route) {
+    try {
+      const response = await this.#authedFetch(
+        "/auth/ws-ticket",
+        { method: "POST", headers: { accept: "application/json" } },
+        route.origin,
+      );
+      if (response.status === 401 || response.status === 403) {
+        return { ok: false, refused: true, reason: `http_${response.status}` };
+      }
+      if (!response.ok) return { ok: false, reason: `http_${response.status}` };
+      const body = /** @type {{ ticket?: unknown } | null} */ (
+        await response.json().catch(() => null)
+      );
+      if (body && typeof body.ticket === "string" && body.ticket.length > 0) {
+        return { ok: true, ticket: body.ticket };
+      }
+      return { ok: false, reason: "invalid_ticket" };
+    } catch (err) {
+      if (err instanceof TransportError && err.status === 401) {
+        return { ok: false, refused: true, reason: "unauthorized" };
+      }
+      return { ok: false, reason: err instanceof Error ? err.message : "network_error" };
+    }
+  }
+
+  /**
+   * @param {ConnectRoute} route
+   * @param {string} [prefetchedTicket]
+   */
+  async #openRouteSocket(route, prefetchedTicket) {
+    let ticket = prefetchedTicket ?? null;
+    if (!ticket) {
+      const minted = await this.#mintTicketForRoute(route);
+      if (!minted.ok || !minted.ticket) {
+        return { ok: false, refused: minted.refused, reason: minted.reason };
+      }
+      ticket = minted.ticket;
+    }
+    if (!this.#active || this.#auth !== "ready") {
+      return { ok: false, reason: "stopped" };
+    }
+    const url = new URL("/ws", route.origin);
+    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.searchParams.set("ticket", ticket);
+    const socket = new this.#WebSocket(url.href);
+    return { ok: true, socket };
   }
 
   /** @returns {Promise<UiSnapshot>} */
@@ -502,137 +718,70 @@ export class ConnectTransport {
     this.#window?.addEventListener("online", this.#onOnline);
     this.#window?.addEventListener("offline", this.#onOffline);
     this.#scheduleRenew();
-    void this.#connect();
+    void this.#loadMachinePin()
+      .then((pin) => {
+        if (pin) this.#supervisor.setPin(pin);
+      })
+      .catch(() => {});
+    this.#supervisor.start();
     return () => {
       this.#active = false;
       this.#document?.removeEventListener("visibilitychange", this.#onVisible);
       this.#window?.removeEventListener("online", this.#onOnline);
       this.#window?.removeEventListener("offline", this.#onOffline);
-      this.#clearTimers();
-      this.#closeSocket();
+      this.#clearRenewTimer();
+      this.#supervisor.stop();
       this.#onEvent = null;
       this.#onStatus = null;
     };
   }
 
   #onVisible = () => {
+    if (this.#document?.visibilityState === "hidden") {
+      this.#hiddenAt = this.#now();
+      return;
+    }
     if (this.#document?.visibilityState !== "visible") return;
+    const longResume = this.#hiddenAt > 0 && this.#now() - this.#hiddenAt >= LONG_RESUME_THRESHOLD_MS;
+    this.#hiddenAt = 0;
     if (this.#shouldRenewNow()) void this.renew();
     this.#onEvent?.();
-    if (!this.#socket) this.#reconnectNow();
+    this.#supervisor.onForeground(longResume);
   };
 
   #onOnline = () => {
     if (this.#shouldRenewNow()) void this.renew();
-    this.#reconnectNow();
+    this.#supervisor.onOnline();
     this.#onEvent?.();
   };
 
   #onOffline = () => {
-    this.#onStatus?.({
-      routeLabel: "Connect",
-      phase: "offline",
-      retry: () => this.#reconnectNow(),
-    });
+    this.#supervisor.onOffline();
   };
 
-  #clearTimers() {
-    if (this.#retryTimer !== null) this.#clearTimer(this.#retryTimer);
-    if (this.#pollTimer !== null) this.#clearInterval(this.#pollTimer);
-    if (this.#renewTimer !== null) this.#clearTimer(this.#renewTimer);
-    this.#retryTimer = null;
-    this.#pollTimer = null;
-    this.#renewTimer = null;
+  /** @returns {Diagnosis} */
+  getDiagnosis() {
+    return this.#supervisor.getDiagnosis();
   }
 
-  #closeSocket() {
-    const socket = this.#socket;
-    this.#socket = null;
-    if (socket) socket.close();
-  }
-
-  #reconnectNow() {
-    if (this.#retryTimer !== null) this.#clearTimer(this.#retryTimer);
-    this.#retryTimer = null;
-    this.#failures = 0;
-    if (!this.#socket) void this.#connect();
-  }
-
-  /** @returns {URL} */
-  #socketUrl() {
-    const url = new URL("/ws", this.#base);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
-    return url;
-  }
-
-  /** @returns {Promise<string | null>} */
-  async #mintWsTicket() {
-    const response = await this.#authedFetch("/auth/ws-ticket", {
-      method: "POST",
-      headers: { accept: "application/json" },
-    });
-    if (!response.ok) return null;
-    const body = /** @type {{ ticket?: unknown } | null} */ (await response.json().catch(() => null));
-    return body !== null && typeof body === "object" && typeof body.ticket === "string"
-      ? body.ticket
-      : null;
-  }
-
-  async #connect() {
-    if (!this.#active || this.#auth !== "ready" || this.#socket) return;
-    this.#onStatus?.({ routeLabel: "Connect", phase: "connecting" });
-    let ticket = null;
-    try {
-      ticket = await this.#mintWsTicket();
-    } catch (error) {
-      if (error instanceof TransportError && error.status === 401) return;
-      ticket = null;
-    }
-    if (ticket === null) {
-      this.#fail();
-      return;
-    }
-    if (!this.#active || this.#auth !== "ready" || this.#socket) return;
-    const url = this.#socketUrl();
-    url.searchParams.set("ticket", ticket);
-    const socket = new this.#WebSocket(url.href);
-    this.#socket = socket;
-    socket.onopen = () => {
-      this.#failures = 0;
-      if (this.#pollTimer !== null) this.#clearInterval(this.#pollTimer);
-      this.#pollTimer = null;
-      this.#onStatus?.({ routeLabel: "Connect", phase: "connected" });
-      this.#onEvent?.();
-    };
-    socket.onmessage = (event) => {
-      if (isUpdateFrame(event.data)) this.#onEvent?.();
-    };
-    socket.onerror = () => {
-      if (this.#socket === socket) socket.close();
-    };
-    socket.onclose = () => {
-      if (this.#socket !== socket) return;
-      this.#socket = null;
-      this.#fail();
+  /**
+   * @param {(diagnosis: Diagnosis) => void} cb
+   * @returns {() => void}
+   */
+  onDiagnosis(cb) {
+    this.#diagnosisListeners.add(cb);
+    return () => {
+      this.#diagnosisListeners.delete(cb);
     };
   }
 
-  #fail() {
-    if (!this.#active || this.#auth !== "ready") return;
-    this.#failures += 1;
-    const offline = this.#navigator?.onLine === false;
-    this.#onStatus?.({
-      routeLabel: "Connect",
-      phase: offline ? "offline" : "backoff",
-      retry: () => this.#reconnectNow(),
-    });
-    if (this.#failures >= POLL_AFTER_FAILURES && this.#pollTimer === null) {
-      this.#pollTimer = this.#setInterval(() => this.#onEvent?.(), POLL_INTERVAL_MS);
-    }
-    this.#retryTimer = this.#setTimer(() => {
-      this.#retryTimer = null;
-      void this.#connect();
-    }, reconnectDelay(this.#failures));
+  retryNow() {
+    this.#supervisor.retryNow();
+  }
+
+  /** @param {string[]} ids */
+  reorderRoutes(ids) {
+    this.#supervisor.reorderRoutes(ids);
   }
 
   /**
@@ -671,8 +820,8 @@ export class ConnectTransport {
     }).catch(() => undefined);
     this.#storage.removeItem(SESSION_STORAGE_KEY);
     this.#auth = "unauthenticated";
-    this.#clearTimers();
-    this.#closeSocket();
+    this.#clearRenewTimer();
+    this.#supervisor.stop();
     this.#redirected = true;
     this.#location.replace("/connect");
   }
