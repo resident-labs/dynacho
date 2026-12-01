@@ -21,15 +21,6 @@ pub(crate) fn label(value: impl Into<String>, size: TextSize, tone: UiTone, bold
     }
 }
 
-pub(crate) fn icon(name: &str, size: u16, tone: UiTone) -> UiNode {
-    UiNode::Icon {
-        name: name.to_owned(),
-        size: Some(size),
-        tone,
-        color: None,
-    }
-}
-
 pub(crate) fn bar_style(height: u16) -> NodeStyle {
     NodeStyle {
         axis: Axis::Horizontal,

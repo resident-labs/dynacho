@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, DropdownItem, Justify, MenuDivider, NodeStyle, OverflowMode, TextSize,
-    UiNode, UiTone, WindowRegion,
+    Align, Axis, BorderSide, DropdownItem, MenuDivider, NodeStyle, OverflowMode, PositionSpec,
+    TextSize, UiNode, UiTone, WindowRegion,
 };
 use serde_json::json;
 
@@ -11,6 +11,11 @@ use crate::manifest::{ID, SERVICE};
 use crate::models::SessionRecord;
 use crate::ops::{RoomSummary, SessionSummary};
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
+use crate::ui_identity::{Face, color, tile};
+
+const TILE: u16 = 28;
+const TILE_GAP: u16 = 10;
+const DOT: u16 = 8;
 
 struct ThreadMeta<'a> {
     room_id: &'a str,
@@ -185,15 +190,33 @@ fn empty_threads() -> Vec<UiNode> {
 fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
-    let mut children = vec![thread_card_top(meta, summary, selected)];
-    children.extend(thread_card_bottom(meta, session));
+    let running = meta.running_ids.contains(&session.id);
+    let working_children = meta.child_counts.get(&session.id).copied().unwrap_or(0);
+    let text = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(1),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![
+            name_line(summary),
+            nodes::label(
+                state_line(running, working_children),
+                TextSize::Xs,
+                UiTone::Muted,
+                false,
+            ),
+        ],
+    );
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
-            axis: Axis::Vertical,
-            padding_x: Some(10),
-            padding_y: Some(9),
-            gap: Some(5),
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            padding_x: Some(8),
+            padding_y: Some(6),
+            gap: Some(TILE_GAP),
             radius: Some(9),
             flex_grow: Some(1),
             ..NodeStyle::default()
@@ -203,8 +226,76 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
         plugin_id: UI_PLUGIN_ID.to_owned(),
         action_id: "ui.select_session".to_owned(),
         payload: json!({ "room_id": meta.room_id, "session_id": &session.id }),
-        children,
+        children: vec![tile_with_dot(session, running), text],
         context_menu: thread_context_menu(session),
+    }
+}
+
+fn tile_with_dot(session: &SessionRecord, running: bool) -> UiNode {
+    let face = if session.parent.is_none() {
+        Face::Root
+    } else {
+        Face::Hue
+    };
+    let tone = if running {
+        UiTone::Accent
+    } else {
+        UiTone::Muted
+    };
+    let dot = nodes::boxed(
+        NodeStyle {
+            position: Some(PositionSpec::Absolute {
+                top: None,
+                right: Some(-1),
+                bottom: Some(-1),
+                left: None,
+            }),
+            ..NodeStyle::default()
+        },
+        vec![UiNode::StatusDot {
+            tone,
+            size: Some(DOT),
+        }],
+    );
+    nodes::boxed(
+        NodeStyle {
+            width: Some(TILE),
+            height: Some(TILE),
+            position: Some(PositionSpec::Relative),
+            ..NodeStyle::default()
+        },
+        vec![tile(&session.name, face, TILE), dot],
+    )
+}
+
+fn name_line(summary: &SessionSummary) -> UiNode {
+    let name = &summary.session.name;
+    let label = UiNode::RichText {
+        value: truncate_label(name, name_budget(summary.depth)),
+        size: TextSize::Sm,
+        tone: UiTone::Default,
+        bold: true,
+        mono: false,
+        color: Some(color(name)),
+        size_px: None,
+        weight: None,
+    };
+    nodes::boxed(
+        NodeStyle {
+            height: Some(18),
+            overflow: Some(OverflowMode::Hidden),
+            ..NodeStyle::default()
+        },
+        vec![label],
+    )
+}
+
+fn state_line(running: bool, working_children: usize) -> String {
+    match (running, working_children) {
+        (true, _) => "Working".to_owned(),
+        (false, 0) => "Idle".to_owned(),
+        (false, 1) => "Waiting on 1 child".to_owned(),
+        (false, n) => format!("Waiting on {n} children"),
     }
 }
 
@@ -229,44 +320,9 @@ fn thread_context_menu(session: &SessionRecord) -> Vec<DropdownItem> {
     }]
 }
 
-fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, selected: bool) -> UiNode {
-    let session = &summary.session;
-    let running = meta.running_ids.contains(&session.id);
-    let title = nodes::boxed(
-        NodeStyle {
-            height: Some(18),
-            flex_grow: Some(1),
-            overflow: Some(OverflowMode::Hidden),
-            ..NodeStyle::default()
-        },
-        vec![nodes::label(
-            truncate_label(&session.name, name_budget(summary.depth, running)),
-            TextSize::Sm,
-            UiTone::Default,
-            selected,
-        )],
-    );
-    let mut right_items = Vec::new();
-    if running {
-        right_items.push(crate::ui::busy_marker(None));
-        right_items.push(nodes::label("Working", TextSize::Xs, UiTone::Accent, true));
-    }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            height: Some(18),
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        vec![title, nodes::row(5, right_items)],
-    )
-}
-
-fn name_budget(depth: usize, running: bool) -> usize {
-    let taken = 12 * depth + if running { 72 } else { 0 };
-    (202usize.saturating_sub(taken) * 10 / 66).max(8)
+fn name_budget(depth: usize) -> usize {
+    let taken = 12 * depth + usize::from(TILE + TILE_GAP);
+    (202usize.saturating_sub(taken) * 10 / 70).max(8)
 }
 
 fn truncate_label(text: &str, max_chars: usize) -> String {
@@ -276,34 +332,4 @@ fn truncate_label(text: &str, max_chars: usize) -> String {
     }
     let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
     format!("{prefix}…")
-}
-
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {
-    let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
-    if child_count == 0 {
-        return None;
-    }
-    let noun = if child_count == 1 {
-        "child session"
-    } else {
-        "child sessions"
-    };
-    Some(nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            height: Some(16),
-            align: Some(Align::Center),
-            gap: Some(5),
-            ..NodeStyle::default()
-        },
-        vec![
-            nodes::icon("bot", 12, UiTone::Muted),
-            nodes::label(
-                format!("{child_count} {noun} working"),
-                TextSize::Xs,
-                UiTone::Muted,
-                false,
-            ),
-        ],
-    ))
 }
