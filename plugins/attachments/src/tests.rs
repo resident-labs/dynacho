@@ -7,10 +7,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
+use nacho_contracts::file_store::{
+    AttachmentRef, ImportPathReq, ResolveForSessionReq, ResolveForSessionRes,
+};
+use nacho_contracts::services::FILE_STORE as SERVICE_FILE_STORE;
 use crate::api;
 use crate::contract::{
-    AttachmentRef, ImportPathReq, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, PrepareTurnRes,
-    ResolveForSessionReq, ResolveForSessionRes, SERVICE_ATTACHMENTS, SERVICE_FILE_STORE,
+    MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, PrepareTurnRes, SERVICE_ATTACHMENTS,
 };
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 

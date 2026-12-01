@@ -1,11 +1,15 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use nacho_contracts::file_store::{
+    AttachmentRef, ImportPathReq, ResolveForSessionReq, ResolveForSessionRes,
+};
 use nacho_contracts::llm::ImageAttachment;
+use nacho_contracts::services;
 use serde_json::Value;
 
 use crate::contract::{
-    AttachFromSessionReq, AttachmentRef, ImportPathReq, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES,
-    PrepareTurnReq, PrepareTurnRes, ResolveForSessionReq, ResolveForSessionRes, SERVICE_FILE_STORE,
+    AttachFromSessionReq, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, PrepareTurnReq,
+    PrepareTurnRes,
 };
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::SERVICE;
@@ -50,7 +54,7 @@ async fn attach_from_session<H: Host + ?Sized>(
         scope_id: req.scope_id,
         path: req.path,
     };
-    call_json(host, SERVICE_FILE_STORE, "import_path", &import_req).await
+    call_json(host, services::FILE_STORE, "import_path", &import_req).await
 }
 
 async fn prepare_turn<H: Host + ?Sized>(
@@ -74,7 +78,7 @@ async fn prepare_turn<H: Host + ?Sized>(
     for att in req.attachments {
         let resolved: ResolveForSessionRes = call_json(
             host,
-            SERVICE_FILE_STORE,
+            services::FILE_STORE,
             "resolve_for_session",
             &ResolveForSessionReq {
                 id: att.id.clone(),

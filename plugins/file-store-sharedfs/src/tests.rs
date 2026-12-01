@@ -15,10 +15,10 @@ use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
 use serde_json::{Value, json};
 
 use crate::api;
-use crate::contract::{
-    AttachmentMeta, AttachmentRef, DeleteFileRes, MAX_FILE_BYTES, ResolveForSessionRes,
-    ResolveLocalRes,
+use nacho_contracts::file_store::{
+    AttachmentMeta, AttachmentRef, MAX_FILE_BYTES, ResolveForSessionRes, ResolveLocalRes,
 };
+use crate::types::DeleteFileRes;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{CONFIG_KEY, CONFIG_NS, PODMAN_SERVICE};
 use crate::types::FileStoreSharedFsConfig;

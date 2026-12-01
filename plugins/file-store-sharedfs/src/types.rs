@@ -9,6 +9,11 @@ pub struct FileStoreSharedFsConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteFileRes {
+    pub deleted: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct StoredFileRecord {
     pub id: String,
     pub scope_id: String,

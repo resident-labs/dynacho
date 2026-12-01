@@ -17,11 +17,16 @@ mod tests;
 
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use contract::{
-    AttachFromSessionReq, AttachmentRef, ImportPathReq, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES,
-    PrepareTurnReq, PrepareTurnRes, ResolveForSessionReq, ResolveForSessionRes,
-    SERVICE_ATTACHMENTS, SERVICE_FILE_STORE,
+    AttachFromSessionReq, MAX_INLINE_IMAGE_BYTES, MAX_INLINE_IMAGES, PrepareTurnReq,
+    PrepareTurnRes, SERVICE_ATTACHMENTS,
 };
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub use manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use nacho_contracts::file_store::{
+    AttachmentRef, ImportPathReq, ResolveForSessionReq, ResolveForSessionRes,
+};
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
+pub use nacho_contracts::services::FILE_STORE as SERVICE_FILE_STORE;
 #[cfg(feature = "native")]
 pub use native::DynaAttachmentsNativePlugin;

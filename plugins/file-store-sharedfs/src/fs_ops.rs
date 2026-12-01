@@ -3,7 +3,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use crate::contract::MAX_FILE_BYTES;
+use nacho_contracts::file_store::MAX_FILE_BYTES;
 use crate::host::HostError;
 
 pub(crate) fn validate_token(field: &str, value: &str) -> Result<(), HostError> {

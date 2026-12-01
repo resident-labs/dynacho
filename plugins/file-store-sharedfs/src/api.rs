@@ -10,10 +10,9 @@ use nacho_contracts::services;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::contract::{
-    AttachmentMeta, AttachmentRef, DeleteFileReq, DeleteFileRes, GetMetaReq, ImportPathReq,
-    MAX_FILE_BYTES, PutFileReq, ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq,
-    ResolveLocalRes,
+use nacho_contracts::file_store::{
+    AttachmentMeta, AttachmentRef, DeleteFileReq, GetMetaReq, ImportPathReq, MAX_FILE_BYTES,
+    PutFileReq, ResolveForSessionReq, ResolveForSessionRes, ResolveLocalReq, ResolveLocalRes,
 };
 use crate::fs_ops::{
     confine_regular_file, copy_host_file_to_shared, generate_attachment_id, infer_mime_type,
@@ -26,7 +25,7 @@ use crate::manifest::{
     PODMAN_SERVICE, SERVICE, SHAREDFS_ASSIGN_PREFIX, SHAREDFS_CONFIG_KEY, SHAREDFS_NS,
 };
 use crate::store;
-use crate::types::{FileStoreSharedFsConfig, StoredFileRecord};
+use crate::types::{DeleteFileRes, FileStoreSharedFsConfig, StoredFileRecord};
 
 const BOX_COPY_TIMEOUT_MS: u64 = 30_000;
 
