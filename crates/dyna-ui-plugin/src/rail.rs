@@ -26,16 +26,8 @@ enum Face {
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let rooms = rooms::list_rooms(host).await?;
     let selection = api::resolve_selection(host).await?;
-    let mut studio = store::studio_view(host).await?;
-    let mut room_view = studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION;
-    let selected_paused = rooms
-        .iter()
-        .any(|room| room.paused && selection.active_room_id.as_deref() == Some(room.id.as_str()));
-    if room_view && selected_paused {
-        api::select_home(host).await?;
-        studio.active_view = VIEW_HOME.to_owned();
-        room_view = false;
-    }
+    let studio = store::studio_view(host).await?;
+    let room_view = studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION;
     let mut children = vec![rail(&rooms, &selection, &studio)];
     if studio.sidebar_open && room_view {
         let nodes = shell::slot_nodes(host, SLOT_SESSIONS).await;

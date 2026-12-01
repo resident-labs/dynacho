@@ -31,39 +31,80 @@ fn the_rail_and_home_skip_a_paused_room_and_list_it_again_once_resumed() {
     assert!(drawn(&host, "dyna_home_main").contains("dyna.ui.home.room.r2"));
 }
 
-#[test]
-fn pausing_the_selected_room_selects_home() {
-    let host = FakeHost::default();
+fn room_paused(host: &FakeHost) {
+    let data = json!({ "kind": "room_paused", "plugin_id": "dyna.rooms" });
+    block_on(crate::paused::on_event(host, topics::UI_UPDATED, data)).unwrap();
+}
+
+fn notice(host: &FakeHost) -> String {
+    block_on(store::notice(host)).unwrap()
+}
+
+fn on_a_session_of_a_paused_room(host: &FakeHost) {
     act(
-        &host,
+        host,
         "ui.select_session",
         json!({ "room_id": "r2", "session_id": "s2" }),
     );
-    seed_studio(&host, json!({ "active_view": "dyna.session" }));
-    set_rooms(&host, false, true);
-    let rail = render(&host, "left_rail");
-    assert_eq!(last_view(&host), "dyna.home");
-    assert_eq!(
-        variant_of(&rail, "dyna.ui.rail.home"),
-        ButtonVariant::Primary
-    );
-    let sel = selection(&host);
-    assert_eq!(sel.active_session_id, None);
+    seed_studio(host, json!({ "active_view": "dyna.session" }));
+    set_rooms(host, false, true);
 }
 
 #[test]
-fn a_paused_room_elsewhere_leaves_the_view_alone() {
+fn pausing_the_room_on_screen_selects_home_with_a_notice() {
+    let host = FakeHost::default();
+    on_a_session_of_a_paused_room(&host);
+    room_paused(&host);
+    assert_eq!(last_view(&host), "dyna.home");
+    assert_eq!(selection(&host).active_session_id, None);
+    assert_eq!(notice(&host), "Paused work. It's in Settings > Rooms.");
+    let home = drawn(&host, "dyna_home_main");
+    assert!(home.contains("Paused work. It's in Settings > Rooms."));
+    assert!(home.contains("ui.dismiss_notice"));
+}
+
+#[test]
+fn drawing_the_rail_with_the_room_on_screen_paused_writes_nothing() {
+    let host = FakeHost::default();
+    on_a_session_of_a_paused_room(&host);
+    let calls = host.shell_calls.lock().unwrap().len();
+    let kv = host.kv.lock().unwrap().clone();
+    render(&host, "left_rail");
+    assert_eq!(host.shell_calls.lock().unwrap().len(), calls);
+    assert_eq!(*host.kv.lock().unwrap(), kv);
+}
+
+#[test]
+fn other_updates_and_a_paused_room_elsewhere_leave_the_view_alone() {
     let host = FakeHost::default();
     act(&host, "ui.select_room", json!({ "room_id": "r1" }));
     seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
     set_rooms(&host, false, true);
     let calls = host.shell_calls.lock().unwrap().len();
-    let rail = render(&host, "left_rail");
+    room_paused(&host);
+    let data = json!({ "kind": "room_updated", "plugin_id": "dyna.rooms" });
+    block_on(crate::paused::on_event(&host, topics::UI_UPDATED, data)).unwrap();
     assert_eq!(host.shell_calls.lock().unwrap().len(), calls);
+    assert_eq!(notice(&host), "");
+    let rail = render(&host, "left_rail");
     assert_eq!(
         variant_of(&rail, "dyna.ui.rail.room.r1"),
         ButtonVariant::Primary
     );
+}
+
+#[test]
+fn dismissing_or_opening_a_room_clears_the_notice() {
+    let host = FakeHost::default();
+    on_a_session_of_a_paused_room(&host);
+    room_paused(&host);
+    act(&host, "ui.dismiss_notice", Value::Null);
+    assert_eq!(notice(&host), "");
+    assert!(!drawn(&host, "dyna_home_main").contains("ui.dismiss_notice"));
+    on_a_session_of_a_paused_room(&host);
+    room_paused(&host);
+    act(&host, "ui.select_room", json!({ "room_id": "r1" }));
+    assert_eq!(notice(&host), "");
 }
 
 #[test]

@@ -1,11 +1,13 @@
 use std::sync::Mutex;
 
+use nacho_contracts::topics;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::paused;
 use crate::shell;
 
 pub struct DynaUiNativePlugin {
@@ -83,6 +85,7 @@ impl PluginInstance for DynaUiNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.subscribe(topics::UI_UPDATED)?;
             shell::mount(&ContextHost { ctx: ctx.clone() }).await;
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             Ok(())
@@ -121,6 +124,22 @@ impl PluginInstance for DynaUiNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
+        })
+    }
+
+    fn on_event<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            let Ok(ctx) = self.mounted_ctx() else {
+                return Ok(());
+            };
+            let value = request_json(&data)?;
+            paused::on_event(&ContextHost { ctx }, topic, value)
+                .await
+                .map_err(kernel_error)
         })
     }
 }

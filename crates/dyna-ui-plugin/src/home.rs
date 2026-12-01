@@ -1,13 +1,16 @@
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize, UiNode,
-    UiSurface, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, ScrollMode, SurfaceBg, TextSize,
+    UiNode, UiSurface, UiTone,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::rooms::{self, RoomView};
 use crate::shell::{self, HOME_PROVIDER_ID, SLOT_HOME_CARDS};
+use crate::store;
+
+pub(crate) const ACTION_DISMISS_NOTICE: &str = "ui.dismiss_notice";
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {
     let mut rows = Vec::new();
@@ -33,7 +36,12 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             ],
         });
     }
-    let mut sections = vec![title(), group("ROOMS", rows)];
+    let mut sections = vec![title()];
+    let notice = store::notice(host).await?;
+    if !notice.is_empty() {
+        sections.push(notice_row(notice));
+    }
+    sections.push(group("ROOMS", rows));
     sections.extend(shell::slot_nodes(host, SLOT_HOME_CARDS).await);
     let root = UiNode::Scroll {
         id: "dyna.ui.home-scroll".to_owned(),
@@ -77,6 +85,49 @@ fn title() -> UiNode {
                 false,
             ),
         ],
+    }
+}
+
+fn notice_row(message: String) -> UiNode {
+    let dismiss = UiNode::ActionButton {
+        id: "dyna.ui.home.notice-dismiss".to_owned(),
+        label: None,
+        icon: Some("x".to_owned()),
+        tooltip: Some("Dismiss".to_owned()),
+        variant: ButtonVariant::Icon,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: ACTION_DISMISS_NOTICE.to_owned(),
+        payload: Value::Null,
+        field_ids: Vec::new(),
+        disabled: false,
+    };
+    let left = UiNode::Row {
+        gap: 8,
+        children: vec![
+            UiNode::Icon {
+                name: "info".to_owned(),
+                size: Some(14),
+                tone: UiTone::Muted,
+                color: None,
+            },
+            text(message, TextSize::Xs, UiTone::Default, false),
+        ],
+    };
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            gap: Some(10),
+            padding_x: Some(14),
+            padding_y: Some(6),
+            radius: Some(10),
+            bg: Some(SurfaceBg::Card),
+            border: Some(BorderSide::All),
+            ..NodeStyle::default()
+        },
+        children: vec![left, dismiss],
     }
 }
 

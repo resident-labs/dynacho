@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::{ToggleRowSpec, toggle_setting_row};
 use crate::api::{emit_selection_updated, invalid_action, required_str};
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::manifest::{ID, ROOMS_PLUGIN_ID, ROOMS_SERVICE, SERVICE};
 use crate::rooms::RoomView;
 use crate::store;
 
@@ -213,7 +213,7 @@ fn pause_row(room: &RoomView) -> UiNode {
         ],
     );
     let button = Action::new(
-        "dyna.rooms",
+        ROOMS_PLUGIN_ID,
         "dyna.ui.settings.room-pause",
         ROOMS_SERVICE,
         "rooms.set_paused",

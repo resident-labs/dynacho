@@ -57,6 +57,7 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_home" => handle_select_home(host).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
+        home::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
         settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
         settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
@@ -80,6 +81,7 @@ async fn handle_select_room<H: Host + ?Sized>(
         sel.active_session_id = None;
     })
     .await?;
+    store::set_notice(host, "").await?;
     shell::set_view(host, VIEW_ROOMS).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
@@ -125,12 +127,23 @@ async fn handle_select_session<H: Host + ?Sized>(
         sel.active_session_id = Some(session_id.clone());
     })
     .await?;
+    store::set_notice(host, "").await?;
     shell::set_view(host, VIEW_SESSION).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,
         message: None,
         data: encode(&updated)?,
+    })
+}
+
+async fn handle_dismiss_notice<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    store::set_notice(host, "").await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: Value::Null,
     })
 }
 
