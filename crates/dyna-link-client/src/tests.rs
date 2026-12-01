@@ -434,6 +434,7 @@ fn complete_req() -> CompleteReq {
         messages: Vec::new(),
         tools: Vec::new(),
         stream_session_id: None,
+        headers: Default::default(),
     }
 }
 

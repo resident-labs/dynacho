@@ -629,6 +629,7 @@ async fn e2e_box_model_call_is_forwarded_to_the_hosts_profiles_over_the_link() {
             messages: Vec::new(),
             tools: Vec::new(),
             stream_session_id: Some("spoofed".to_owned()),
+            headers: Default::default(),
         })
     };
     let answered: CompleteRes = call_json(&box_kernel, SERVICE_PROFILES, "complete", request("worker"))

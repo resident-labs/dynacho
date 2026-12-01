@@ -87,6 +87,7 @@ fn sample_req(model: &str, messages: Vec<ChatMessage>, tools: Vec<ToolDef>) -> C
         messages,
         tools,
         stream_session_id: Some("thread-1".to_owned()),
+        headers: Default::default(),
     }
 }
 
