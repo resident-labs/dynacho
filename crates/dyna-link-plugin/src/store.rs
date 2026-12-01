@@ -124,3 +124,14 @@ pub(crate) async fn get_allow<H: Host + ?Sized>(
 ) -> Result<Option<AllowRecord>, HostError> {
     get_kv(host, NS_ALLOW, &allow_key(service)).await
 }
+
+pub(crate) async fn list_allow<H: Host + ?Sized>(host: &H) -> Result<Vec<AllowRecord>, HostError> {
+    let mut records = Vec::new();
+    for entry in list_kv(host, NS_ALLOW, "svc:").await? {
+        if let Ok(record) = serde_json::from_value::<AllowRecord>(entry.value) {
+            records.push(record);
+        }
+    }
+    records.sort_by(|a, b| a.service.cmp(&b.service));
+    Ok(records)
+}

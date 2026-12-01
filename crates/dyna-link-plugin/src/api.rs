@@ -1,15 +1,84 @@
+use nacho_contracts::agent::SystemPromptPayload;
+use nacho_contracts::llm::ToolDef;
+use nacho_contracts::topics;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::models::{
-    AllowRecord, AllowReq, AllowRes, EndpointRes, MintTokenReq, MintTokenRes, RevokeSessionReq,
-    RevokeSessionRes, TokenRecord,
+    AllowRecord, AllowReq, AllowRes, EndpointRes, LinkEnvelope, MintTokenReq, MintTokenRes,
+    RevokeSessionReq, RevokeSessionRes, TokenRecord,
 };
 use crate::store::{
-    NS_ALLOW, NS_SESS, NS_TOKENS, allow_key, delete_kv, generate_token, get_kv, list_kv,
-    put_kv, sess_key, sess_prefix, sha256_hex, token_key,
+    NS_ALLOW, NS_SESS, NS_TOKENS, allow_key, delete_kv, generate_token, get_kv, list_allow,
+    list_kv, put_kv, sess_key, sess_prefix, sha256_hex, token_key,
 };
+
+pub(crate) const HOST: &str = "host";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LinkToolDefs {
+    pub service: String,
+    pub defs: Vec<ToolDef>,
+    pub methods: Vec<String>,
+}
+
+pub(crate) async fn host_route<H: Host + ?Sized>(
+    host: &H,
+    token: &TokenRecord,
+    method: &str,
+    payload: Value,
+) -> Result<Value, HostError> {
+    match method {
+        "tools" => encode(&link_tools(host, token).await?),
+        "system_prompt" => system_prompt(host, token, payload).await,
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unsupported call {HOST}.{method}"),
+        )),
+    }
+}
+
+async fn link_tools<H: Host + ?Sized>(
+    host: &H,
+    token: &TokenRecord,
+) -> Result<Vec<LinkToolDefs>, HostError> {
+    let envelope = LinkEnvelope {
+        session_id: token.session_id.clone(),
+        room_id: token.room_id.clone(),
+        payload: Value::Null,
+    };
+    let mut out = Vec::new();
+    for record in list_allow(host).await? {
+        let offers = record.methods.iter().any(|m| m == "link_tool_defs");
+        let defs = if offers {
+            let answer = host
+                .call(&record.service, "link_tool_defs", encode(&envelope)?)
+                .await?;
+            decode(answer)?
+        } else {
+            Vec::new()
+        };
+        out.push(LinkToolDefs {
+            service: record.service,
+            defs,
+            methods: record.methods,
+        });
+    }
+    Ok(out)
+}
+
+async fn system_prompt<H: Host + ?Sized>(
+    host: &H,
+    token: &TokenRecord,
+    payload: Value,
+) -> Result<Value, HostError> {
+    let mut payload: SystemPromptPayload = decode(payload)?;
+    payload.session_id = token.session_id.clone();
+    host.emit(topics::AGENT_SYSTEM_PROMPT, encode(&payload)?)
+        .await
+}
 
 pub(crate) struct LinkState {
     pub url: String,
