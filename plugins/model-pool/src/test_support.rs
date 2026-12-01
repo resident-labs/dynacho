@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dyna_accounts_contracts::{
@@ -32,7 +31,6 @@ pub(crate) struct StorageLog {
 #[derive(Default)]
 pub(crate) struct KernelLog {
     log: Mutex<StorageLog>,
-    fail_puts: AtomicBool,
 }
 
 impl KernelLog {
@@ -47,10 +45,6 @@ impl KernelLog {
             .collect()
     }
 
-    pub(crate) fn deletes(&self) -> Vec<(String, String)> {
-        self.lock().deletes.clone()
-    }
-
     pub(crate) fn events_on(&self, topic: &str) -> Vec<Value> {
         self.lock()
             .events
@@ -63,14 +57,6 @@ impl KernelLog {
     pub(crate) fn is_empty(&self) -> bool {
         let log = self.lock();
         log.puts.is_empty() && log.deletes.is_empty() && log.events.is_empty()
-    }
-
-    pub(crate) fn fail_puts(&self, fail: bool) {
-        self.fail_puts.store(fail, Ordering::SeqCst);
-    }
-
-    pub(crate) fn failing_puts(&self) -> bool {
-        self.fail_puts.load(Ordering::SeqCst)
     }
 
     fn lock(&self) -> MutexGuard<'_, StorageLog> {
@@ -127,9 +113,6 @@ impl FakeStorage {
             }
             "kv_put" => {
                 let req: KvPutReq = input.parse_json()?;
-                if self.log.failing_puts() {
-                    return Err(KernelError::plugin("disk_full", "simulated"));
-                }
                 self.log
                     .lock()
                     .puts
@@ -209,6 +192,10 @@ pub(crate) struct FakeAccounts {
 }
 
 impl FakeAccounts {
+    pub(crate) fn get(&self, id: &str) -> Option<AccountSummary> {
+        self.accounts.lock().unwrap().get(id).cloned()
+    }
+
     pub(crate) fn upsert(&self, req: UpsertAccountReq) {
         self.accounts.lock().unwrap().insert(
             req.id.clone(),
@@ -511,12 +498,11 @@ pub(crate) async fn seed_account(
     id: &str,
     vendor: Vendor,
     identity: &str,
-    expires_at: i64,
 ) {
     let grant = TokenGrant {
         access_token: SecretString::new(format!("access-{id}-v1")),
         refresh_token: SecretString::new(format!("refresh-{id}-v1")),
-        expires_at,
+        expires_at: 9_000_000_000,
     };
     store
         .put_credentials(id, grant, "{}".to_owned())
@@ -544,7 +530,6 @@ pub(crate) async fn pool_with_account(
         &format!("acc-{vendor:?}"),
         vendor,
         "pool@example.com",
-        9_000_000_000,
     )
     .await;
     plugin

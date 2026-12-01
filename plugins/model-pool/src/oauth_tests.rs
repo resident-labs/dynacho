@@ -292,13 +292,11 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
         .await
         .unwrap();
     assert_eq!(done.status, SignInStatus::Connected);
-    let saved = plugin
-        .store()
-        .get_account(&done.account_id.unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.state, AccountState::Active);
-    assert_eq!(saved.label, "Claude Work");
+    let account_id = done.account_id.unwrap();
+    assert!(plugin.store().get_account(&account_id).unwrap().is_some());
+    let summary = host.accounts.get(&account_id).unwrap();
+    assert_eq!(summary.state, AccountState::Active);
+    assert_eq!(summary.label, "Claude Work");
 }
 
 #[tokio::test]
@@ -340,9 +338,13 @@ async fn oauth_reconnect_restores_the_account_on_match() {
     let ok = submit(&oauth, &good, &r2, "code3", 1_205).await.unwrap();
     assert_eq!(ok.status, SignInStatus::Connected);
     let reconnected = plugin.store().get_account(&acc_id).unwrap().unwrap();
-    assert_eq!(reconnected.state, AccountState::Active);
-    assert_eq!(reconnected.created_at, 1_005);
-    assert_eq!(reconnected.updated_at, 1_205);
+    assert_eq!(
+        reconnected.grant.access_token.expose(),
+        "sk-ant-oat01-top-secret-access"
+    );
+    let summary = host.accounts.get(&acc_id).unwrap();
+    assert_eq!(summary.state, AccountState::Active);
+    assert_eq!(summary.identity, "aria@example.com");
 }
 
 #[tokio::test]

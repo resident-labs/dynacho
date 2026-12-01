@@ -18,7 +18,6 @@ undeclared	plugins/link-client	service.storage	optional in minimal box kernels
 undeclared	plugins/link-client	service.tools	optional in minimal box kernels
 undeclared	plugins/model-pool	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
 undeclared	plugins/model-pool	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
-undeclared	plugins/model-pool	service.ui.shell	accounts-lead refactor (split UI from pool)
 undeclared	plugins/rooms	service.commands	optional slash-command registration
 undeclared	plugins/rooms	service.dyna_link	optional remote box bridge allowlist and customizer
 undeclared	plugins/rooms	service.dyna_ops	rooms-ops-profiles-ui untangling design
@@ -61,7 +60,6 @@ undeclared	plugins/rooms/ui	service.dyna_profiles	rooms-ops-profiles-ui untangli
 undeclared	plugins/rooms/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
 undeclared	plugins/rooms/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/rooms/ui	service.ui.shell	optional shell slot/view registration
-hardcoded_peer	plugins/model-pool	dyna.ui	accounts-lead refactor (empty card targets dyna.ui settings tab)
 hardcoded_peer	plugins/rooms/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/rooms/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/rooms/ui	dyna.rooms	rooms-ops-profiles-ui untangling design

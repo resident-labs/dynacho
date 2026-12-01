@@ -109,7 +109,7 @@ async fn mount_registers_providers_and_complete_routes_via_dyna_accounts() {
     assert!(providers.iter().any(|p| p.id == "openai" && p.auth_kind == AuthKind::SignIn));
     assert!(providers.iter().any(|p| p.id == "opencode-go" && p.auth_kind == AuthKind::ApiKey));
 
-    seed_account(&host, plugin.store(), "c1", Vendor::Claude, "a@test", 9_000_000_000).await;
+    seed_account(&host, plugin.store(), "c1", Vendor::Claude, "a@test").await;
     let req = complete_req("anthropic", "claude-sonnet-4", "ses-1");
     let res: CompleteRes = plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
