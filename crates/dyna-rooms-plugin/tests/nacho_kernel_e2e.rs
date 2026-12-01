@@ -1469,7 +1469,7 @@ async fn e2e_ops_fail_closed_without_dyna_ops() {
     let child_b = start_session_id(&kernel, &room_id, "child-b", &lead_id, "").await.unwrap();
     let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
 
-    let start_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "w"})).await.unwrap();
+    let start_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "w", "profile": "mock"})).await.unwrap();
     assert!(!start_res.ok && start_res.summary.contains("approval_required"));
     let move_res = invoke_box_tool(
         &box_kernel,
@@ -1495,7 +1495,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
     let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
 
-    let pending = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "worker"}))
+    let pending = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "worker", "profile": "mock"}))
         .await
         .unwrap();
     assert!(!pending.ok && pending.summary.contains("approval_pending"));
@@ -1517,7 +1517,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let created = sessions["sessions"].as_array().unwrap().iter().find(|s| s["session"]["name"] == "worker").unwrap();
     assert_eq!(created["session"]["parent"], lead_id);
 
-    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "denied-w"})).await.unwrap();
+    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "denied-w", "profile": "mock"})).await.unwrap();
     let ops2: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let denied: OpDecideRes = call_json(
         &kernel,
@@ -1529,7 +1529,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     .unwrap();
     assert_eq!(denied.operation.state, OpState::Denied);
 
-    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "withdrawn-w"})).await.unwrap();
+    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "withdrawn-w", "profile": "mock"})).await.unwrap();
     let ops3: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let withdrawn: OpWithdrawRes = owner_ops_call(&kernel, "op_withdraw", json!({"id": &ops3.operations[0].id}))
         .await
@@ -1549,7 +1549,7 @@ async fn e2e_ops_root_start_with_approval_required_creates_exactly_one_session()
         &box_kernel,
         "x",
         "session",
-        json!({"action": "start", "name": "solo"}),
+        json!({"action": "start", "name": "solo", "profile": "mock"}),
     )
     .await
     .unwrap();
