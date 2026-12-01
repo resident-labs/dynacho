@@ -3,15 +3,15 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dyna_accounts_contracts::{CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq};
 use nacho_contracts::agent::ClearRes;
 use nacho_contracts::tools::TurnStatusRes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::accounts::affinity_key;
 use crate::acp::AcpClient;
-use crate::host::{Host, HostError, kv_delete, kv_get, kv_put};
-use crate::manifest::NS;
+use crate::host::{Host, HostError, call_void, kv_delete, kv_get, kv_put};
+use crate::manifest::{ACCOUNTS_SERVICE, NS};
 
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(30);
@@ -163,7 +163,16 @@ impl Supervisor {
     ) -> Result<ClearRes, HostError> {
         let had_persisted = persisted_acp_session(host, session_id).await?.is_some();
         kv_delete(host, NS, &acp_sid_key(session_id)).await?;
-        kv_delete(host, NS, &affinity_key(session_id)).await?;
+        let _ = call_void(
+            host,
+            ACCOUNTS_SERVICE,
+            CLEAR_SESSION_AFFINITY,
+            &ClearSessionAffinityReq {
+                session_id: session_id.to_owned(),
+                provider_id: None,
+            },
+        )
+        .await;
         let removed = self.remove(session_id);
         let cleared = had_persisted || removed.is_some();
         if let Some(managed) = removed {

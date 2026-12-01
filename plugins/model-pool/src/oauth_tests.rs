@@ -1,8 +1,7 @@
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
 
+use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
@@ -12,7 +11,6 @@ use crate::oauth::{
     DEFAULT_OAUTH_EXPIRY_SECS, OAuthError, OAuthManager, SignInStatus, SignInStatusRes,
     StartSignInReq, StartSignInRes, SubmitCallbackReq, parse_callback_input, validate_label,
 };
-use crate::quota::{BalanceState, QuotaReading, QuotaWindow, RouteRequest, now_unix_secs};
 use crate::refresh::RefreshMode;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::TestHost;
@@ -294,13 +292,11 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
         .await
         .unwrap();
     assert_eq!(done.status, SignInStatus::Connected);
-    let saved = plugin
-        .store()
-        .get_account(&done.account_id.unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(saved.state, AccountState::Active);
-    assert_eq!(saved.label, "Claude Work");
+    let account_id = done.account_id.unwrap();
+    assert!(plugin.store().get_account(&account_id).unwrap().is_some());
+    let summary = host.accounts.get(&account_id).unwrap();
+    assert_eq!(summary.state, AccountState::Active);
+    assert_eq!(summary.label, "Claude Work");
 }
 
 #[tokio::test]
@@ -342,9 +338,13 @@ async fn oauth_reconnect_restores_the_account_on_match() {
     let ok = submit(&oauth, &good, &r2, "code3", 1_205).await.unwrap();
     assert_eq!(ok.status, SignInStatus::Connected);
     let reconnected = plugin.store().get_account(&acc_id).unwrap().unwrap();
-    assert_eq!(reconnected.state, AccountState::Active);
-    assert_eq!(reconnected.created_at, 1_005);
-    assert_eq!(reconnected.updated_at, 1_205);
+    assert_eq!(
+        reconnected.grant.access_token.expose(),
+        "sk-ant-oat01-top-secret-access"
+    );
+    let summary = host.accounts.get(&acc_id).unwrap();
+    assert_eq!(summary.state, AccountState::Active);
+    assert_eq!(summary.identity, "aria@example.com");
 }
 
 #[tokio::test]
@@ -399,14 +399,7 @@ async fn concurrent_submit_callback_rejects_second_caller() {
     assert_eq!(second, OAuthError::AttemptInactive);
     release.notify_one();
     assert_eq!(t1.await.unwrap().unwrap().status, SignInStatus::Connected);
-    assert_eq!(
-        plugin
-            .store()
-            .list_accounts(Some(Vendor::Claude))
-            .unwrap()
-            .len(),
-        1
-    );
+    assert_eq!(host.accounts.accounts.lock().unwrap().len(), 1);
 }
 
 async fn call_oauth<T: serde::de::DeserializeOwned>(
@@ -485,10 +478,6 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     .await;
     let acc_id = done.account_id.unwrap();
 
-    plugin
-        .quota()
-        .record_cooldown(&acc_id, None, Duration::from_secs(600))
-        .unwrap();
     assert!(
         plugin
             .refresh()
@@ -512,16 +501,10 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     .await;
     assert_eq!(reconn_done.status, SignInStatus::Connected);
     assert!(plugin.refresh().backoff_state(&acc_id).unwrap().is_none());
-    let req = RouteRequest {
-        vendor: Vendor::Claude,
-        model: "claude-sonnet-4".to_owned(),
-        session_id: None,
-    };
-    let sel = plugin
-        .quota()
-        .select_account(&req, &HashSet::new(), now_unix_secs())
-        .unwrap();
-    assert_eq!(sel.account.id, acc_id);
+    assert_eq!(
+        host.accounts.accounts.lock().unwrap()[&acc_id].state,
+        AccountState::Active
+    );
 }
 
 #[tokio::test]

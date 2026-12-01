@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dyna_accounts_contracts::{
-    ACCOUNTS_SNAPSHOT, AccountsSnapshot, PendingSignIn, SIGNIN_CANCEL, SIGNIN_START, SignInStep,
+    PendingSignIn, SIGNIN_CANCEL, SIGNIN_PENDING, SIGNIN_START, SignInPendingRes, SignInStep,
 };
 use serde_json::{Value, json};
 
@@ -91,13 +91,13 @@ async fn wait_for_step(
     predicate: impl Fn(&SignInStep) -> bool,
 ) -> Option<PendingSignIn> {
     for _ in 0..200 {
-        let snap: AccountsSnapshot = decode(
-            api::dispatch(state, host, ACCOUNTS_SNAPSHOT, Value::Null)
+        let snap: SignInPendingRes = decode(
+            api::dispatch(state, host, SIGNIN_PENDING, Value::Null)
                 .await
                 .unwrap(),
         )
         .unwrap();
-        if let Some(pending) = snap.pending_signin
+        if let Some(pending) = snap.pending
             && predicate(&pending.step)
         {
             return Some(pending);
@@ -324,13 +324,13 @@ async fn signin_cancel_aborts_in_progress_install_and_clears_pending() {
     .await
     .unwrap();
 
-    let snap: AccountsSnapshot = decode(
-        api::dispatch(&state, &*host, ACCOUNTS_SNAPSHOT, Value::Null)
+    let snap: SignInPendingRes = decode(
+        api::dispatch(&state, &*host, SIGNIN_PENDING, Value::Null)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert!(snap.pending_signin.is_none());
+    assert!(snap.pending.is_none());
 }
 
 #[test]

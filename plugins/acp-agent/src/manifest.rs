@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::ACCOUNTS_SERVICE as ACCOUNTS_CONTRACT_SERVICE;
 use nacho_contracts::services;
 
 pub const ID: &str = "dyna.acp-agent";
@@ -12,7 +13,7 @@ pub const SESSION_SERVICE: &str = services::SESSION;
 pub const TOOLS_SERVICE: &str = services::TOOLS;
 pub const TIMER_SERVICE: &str = services::TIMER;
 
-pub const POOL_SERVICE: &str = "service.dyna_model_pool";
+pub const ACCOUNTS_SERVICE: &str = ACCOUNTS_CONTRACT_SERVICE;
 pub const LINK_SERVICE: &str = "service.dyna_link";
 pub const PODMAN_SERVICE: &str = "service.runtime.podman";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
@@ -24,10 +25,9 @@ pub const REQUIRES: [&str; 6] = [
     RUNTIMES_SERVICE,
     SESSION_SERVICE,
     TOOLS_SERVICE,
-    POOL_SERVICE,
+    ACCOUNTS_SERVICE,
     LINK_SERVICE,
 ];
 
-pub const TOPIC_ACCOUNT_SWITCH: &str = "dyna.model_pool.account_switch";
 pub const TOPIC_UI_UPDATED: &str = "ui.updated";
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:0";

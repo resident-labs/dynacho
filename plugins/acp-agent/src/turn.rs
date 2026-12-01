@@ -5,6 +5,10 @@ use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dyna_accounts_contracts::{
+    ACQUIRE_ACCOUNT, AccountOutcome, AcquireAccountReq, AcquireAccountRes, REPORT_OUTCOME,
+    ReportOutcomeReq, ReportOutcomeRes,
+};
 use nacho_contracts::agent::{
     ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, SystemPromptPayload, TurnRes,
 };
@@ -14,13 +18,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
-use crate::accounts::{self, AccountChoice, StoredAccount};
 use crate::acp::AcpClient;
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, call_json, decode, encode, random_hex};
 use crate::installer::UiNotifier;
 use crate::manifest::{
-    LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOPIC_ACCOUNT_SWITCH,
+    ACCOUNTS_SERVICE, LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE,
 };
 use crate::mcp::{McpRegistry, SessionMcpAuth};
 use crate::supervisor::{
@@ -127,7 +130,8 @@ struct MintTokenRes {
 
 struct TurnContext {
     provider_id: String,
-    account: StoredAccount,
+    model: String,
+    account_id: String,
     managed: ManagedSession,
     effective_prompt: String,
 }
@@ -222,7 +226,8 @@ pub(crate) async fn clear<H: Host + ?Sized>(
 
 struct LaunchInputs<'a> {
     session_id: &'a str,
-    account: &'a StoredAccount,
+    provider_id: &'a str,
+    account_id: &'a str,
     model: &'a str,
     prompt_meta: Option<Value>,
 }
@@ -242,13 +247,17 @@ async fn prepare_turn_context<H: Host + ?Sized>(
             .await?;
     }
     let (link_url, link_token) = ensure_link_token(state, host, &info.room_id, &req.session_id).await;
-    let account = select_or_switch_account(host, &provider_id, &req.session_id).await?;
+    let continuing = state.supervisor.get(&req.session_id).is_some()
+        || persisted_acp_session(host, &req.session_id).await?.is_some();
+    let account_id =
+        acquire_or_switch_account(host, &provider_id, &model, &req.session_id, continuing).await?;
     let system_prompt = compose_system_prompt(host, &req.session_id).await;
     let prompt_meta = vendor.system_prompt_meta(&system_prompt);
     let mcp_bearer = random_hex(24)?;
     let launch = LaunchInputs {
         session_id: &req.session_id,
-        account: &account,
+        provider_id: &provider_id,
+        account_id: &account_id,
         model: &model,
         prompt_meta: prompt_meta.clone(),
     };
@@ -267,27 +276,40 @@ async fn prepare_turn_context<H: Host + ?Sized>(
     };
     Ok(TurnContext {
         provider_id,
-        account,
+        model,
+        account_id,
         managed,
         effective_prompt,
     })
 }
 
-async fn select_or_switch_account<H: Host + ?Sized>(
+async fn acquire_or_switch_account<H: Host + ?Sized>(
     host: &H,
     provider_id: &str,
+    model: &str,
     session_id: &str,
-) -> Result<StoredAccount, HostError> {
-    match accounts::select_account(host, provider_id, session_id).await? {
-        AccountChoice::Use(account) => Ok(account),
-        AccountChoice::Switch { from_account_id } => {
-            emit_account_switch(host, session_id, provider_id, &from_account_id).await;
-            Err(HostError::new(
-                "account_switch",
-                format!("switching {provider_id} session away from {from_account_id}"),
-            ))
-        }
-        AccountChoice::Unavailable { message } => Err(HostError::new("no_account", message)),
+    continuing: bool,
+) -> Result<String, HostError> {
+    let req = AcquireAccountReq {
+        provider_id: provider_id.to_owned(),
+        model: model.to_owned(),
+        session_id: Some(session_id.to_owned()),
+        continuing,
+        tried: Vec::new(),
+    };
+    match call_json::<_, _, AcquireAccountRes>(host, ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, &req)
+        .await?
+    {
+        AcquireAccountRes::Use { account_id } => Ok(account_id),
+        AcquireAccountRes::Switch { from_account_id } => Err(HostError::new(
+            "account_switch",
+            format!("switching {provider_id} session away from {from_account_id}"),
+        )),
+        AcquireAccountRes::Cooldown { retry_after_ms } => Err(HostError::new(
+            "no_account",
+            format!("all {provider_id} accounts are cooling down ({retry_after_ms}ms)"),
+        )),
+        AcquireAccountRes::Unavailable { message, .. } => Err(HostError::new("no_account", message)),
     }
 }
 
@@ -300,13 +322,13 @@ async fn ensure_live_session<H: Host + ?Sized>(
 ) -> Result<(ManagedSession, bool), HostError> {
     let (boxed, link_url, link_token, mcp_bearer) = mcp;
     if let Some(existing) = state.supervisor.get(launch.session_id)
-        && existing.account_id == launch.account.id
-        && existing.provider_id == launch.account.provider_id
+        && existing.account_id == launch.account_id
+        && existing.provider_id == launch.provider_id
     {
         sync_model(&existing, launch.model).await;
         return Ok((existing, false));
     }
-    let acct_dir = state.account_dir(&launch.account.provider_id, &launch.account.id);
+    let acct_dir = state.account_dir(launch.provider_id, launch.account_id);
     let cwd = state.session_cwd(launch.session_id);
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
@@ -326,8 +348,8 @@ async fn ensure_live_session<H: Host + ?Sized>(
     let managed = ManagedSession {
         client,
         acp_session_id,
-        account_id: launch.account.id.clone(),
-        provider_id: launch.account.provider_id.clone(),
+        account_id: launch.account_id.to_owned(),
+        provider_id: launch.provider_id.to_owned(),
         applied_model: Arc::new(Mutex::new(String::new())),
         in_flight_prompts: Arc::new(AtomicUsize::new(0)),
         in_flight_mcp,
@@ -428,7 +450,7 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
     mcp_servers: Vec<Value>,
 ) -> Result<(String, bool), HostError> {
     if let Some(existing) = persisted_acp_session(host, launch.session_id).await?
-        && existing.account_id == launch.account.id
+        && existing.account_id == launch.account_id
         && client
             .session_resume(
                 &existing.acp_session_id,
@@ -444,7 +466,7 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
     let fresh = client
         .session_new(cwd, mcp_servers, launch.prompt_meta.clone())
         .await?;
-    save_acp_session(host, launch.session_id, &launch.account.id, &fresh).await?;
+    save_acp_session(host, launch.session_id, launch.account_id, &fresh).await?;
     Ok((fresh, true))
 }
 
@@ -457,7 +479,7 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
 ) -> Result<TurnRes, HostError> {
     let (session_id, prompt, turn_id) = turn;
     let _guard = ctx.managed.enter_prompt();
-    let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account.id);
+    let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let prompt_fut = ctx
@@ -468,7 +490,7 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
         match res {
             Ok(_) => {
-                accounts::clear_limit(host, &ctx.account.id).await?;
+                let _ = report_outcome(host, ctx, session_id, AccountOutcome::Success).await;
                 ctx.managed
                     .running_step
                     .store(projection.steps, Ordering::Relaxed);
@@ -525,15 +547,28 @@ async fn handle_terminal_error<H: Host + ?Sized>(
 ) -> Result<TurnRes, HostError> {
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
-            accounts::record_usage_limit(host, &ctx.account.id, reset_at).await?;
-            if accounts::has_other_eligible(host, &ctx.provider_id, &ctx.account.id).await? {
-                emit_account_switch(host, session_id, &ctx.provider_id, &ctx.account.id).await;
+            let retry_after_secs = reset_at
+                .and_then(|ts| u64::try_from(ts.saturating_sub(host.now_secs())).ok())
+                .filter(|&s| s > 0);
+            let outcome = AccountOutcome::QuotaRefusal {
+                retry_after_secs,
+                model_scoped: false,
+            };
+            if matches!(
+                report_outcome(host, ctx, session_id, outcome).await?,
+                ReportOutcomeRes::Switch { .. }
+            ) {
                 return Err(HostError::new("account_switch", message));
             }
             Err(HostError::new("usage_limit", message))
         }
         TurnErrorKind::Restricted { message } => {
-            accounts::quarantine_account(host, &ctx.account.id, &message).await?;
+            let outcome = AccountOutcome::Quarantine {
+                permanent: true,
+                reason: message.clone(),
+                allow_switch: false,
+            };
+            let _ = report_outcome(host, ctx, session_id, outcome).await;
             Err(HostError::new("account_restricted", message))
         }
         TurnErrorKind::Transient { message }
@@ -542,22 +577,21 @@ async fn handle_terminal_error<H: Host + ?Sized>(
     }
 }
 
-async fn emit_account_switch<H: Host + ?Sized>(
+async fn report_outcome<H: Host + ?Sized>(
     host: &H,
+    ctx: &TurnContext,
     session_id: &str,
-    vendor: &str,
-    from_account_id: &str,
-) {
-    let _ = host
-        .emit(
-            TOPIC_ACCOUNT_SWITCH,
-            json!({
-                "session_id": session_id,
-                "vendor": vendor,
-                "from_account_id": from_account_id,
-            }),
-        )
-        .await;
+    outcome: AccountOutcome,
+) -> Result<ReportOutcomeRes, HostError> {
+    let req = ReportOutcomeReq {
+        provider_id: ctx.provider_id.clone(),
+        account_id: ctx.account_id.clone(),
+        model: ctx.model.clone(),
+        session_id: Some(session_id.to_owned()),
+        continuing: true,
+        outcome,
+    };
+    call_json(host, ACCOUNTS_SERVICE, REPORT_OUTCOME, &req).await
 }
 
 fn mcp_server_specs(state: &AgentCliState, session_id: &str, bearer: &str) -> Vec<Value> {

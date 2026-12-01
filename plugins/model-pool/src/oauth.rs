@@ -4,6 +4,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq,
+    ListAccountsRes, UPSERT_ACCOUNT, UpsertAccountReq,
+};
 use nacho_contracts::browser_auth::{
     AwaitLoopbackReq, AwaitLoopbackRes, CancelLoopbackReq, OpenUrlReq, StartLoopbackReq,
     StartLoopbackRes,
@@ -15,7 +19,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::PLUGIN_ID;
-use crate::store::{NewAccount, PoolStore, ReconnectRequest, SecretString, StoreError, Vendor};
+use crate::store::{PoolStore, SecretString, StoreError, Vendor, identities_match};
 use crate::vendor::{ExchangeOAuthReq, StartOAuthReq, VendorAdapter};
 
 pub const DEFAULT_OAUTH_EXPIRY_SECS: i64 = 3_600;
@@ -174,7 +178,7 @@ impl OAuthManager {
         adapter: &dyn VendorAdapter,
         now: i64,
     ) -> Result<StartSignInRes, OAuthError> {
-        let label = self.validate_start_request(&req, now)?;
+        let label = self.validate_start_request(&req, now).await?;
         let state = generate_csprng_hex(24)?;
         let redirect_uri = req
             .redirect_uri
@@ -291,13 +295,19 @@ impl OAuthManager {
         Ok(attempt.loopback_callback_id.take())
     }
 
-    fn validate_start_request(&self, req: &StartSignInReq, now: i64) -> Result<String, OAuthError> {
+    async fn validate_start_request(
+        &self,
+        req: &StartSignInReq,
+        now: i64,
+    ) -> Result<String, OAuthError> {
         if let Some(account_id) = req.reconnect_account_id.as_deref() {
             let existing = self
-                .store
-                .get_account(account_id)?
+                .fetch_account_summary(account_id)
+                .await
                 .ok_or_else(|| OAuthError::ReconnectUnavailable(account_id.to_owned()))?;
-            if existing.vendor != req.vendor || existing.identity.trim().is_empty() {
+            if existing.provider_id != req.vendor.provider_id()
+                || existing.identity.trim().is_empty()
+            {
                 return Err(OAuthError::ReconnectUnavailable(account_id.to_owned()));
             }
             let attempts = self.attempts.lock().map_err(|_| OAuthError::LockPoisoned)?;
@@ -314,6 +324,30 @@ impl OAuthManager {
             return Ok(existing.label);
         }
         validate_label(&req.label)
+    }
+
+    async fn fetch_account_summary(&self, account_id: &str) -> Option<AccountSummary> {
+        let ctx = self.store.context().get()?;
+        let payload = Payload::json(&ListAccountsReq::default()).ok()?;
+        let res: ListAccountsRes = ctx
+            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
+            .await
+            .ok()?
+            .parse_json()
+            .ok()?;
+        res.accounts.into_iter().find(|a| a.id == account_id)
+    }
+
+    async fn upsert_account_summary(&self, req: UpsertAccountReq) -> Result<(), OAuthError> {
+        let Some(ctx) = self.store.context().get() else {
+            return Ok(());
+        };
+        let payload = Payload::json(&req).map_err(|e| OAuthError::Store(StoreError::Storage(e)))?;
+        let _ = ctx
+            .call_service(ACCOUNTS_SERVICE, UPSERT_ACCOUNT, payload)
+            .await
+            .map_err(|e| OAuthError::Store(StoreError::Storage(e)))?;
+        Ok(())
     }
 
     fn prepare_exchange(
@@ -392,58 +426,73 @@ impl OAuthManager {
         attempt_id: &str,
         snapshot: ExchangeSnapshot,
         exchanged: crate::vendor::ExchangeOAuthRes,
-        now: i64,
+        _now: i64,
     ) -> Result<String, OAuthError> {
         if let Some(target_id) = snapshot.reconnect_account_id {
             return self
-                .reconnect_account(attempt_id, target_id, exchanged, now)
+                .reconnect_account(attempt_id, target_id, snapshot.vendor, exchanged)
                 .await;
         }
         let new_id = generate_opaque_id("acc");
         self.store
-            .stage_account(
-                NewAccount {
-                    id: new_id.clone(),
-                    vendor: snapshot.vendor,
-                    label: snapshot.label,
-                    identity: exchanged.identity,
-                    grant: exchanged.grant,
-                    vendor_meta_json: exchanged.vendor_meta_json,
-                },
-                now,
-            )
+            .put_credentials(&new_id, exchanged.grant, exchanged.vendor_meta_json)
             .await?;
-        Ok(self.store.activate_account(&new_id, now).await?.id)
+        self.upsert_account_summary(UpsertAccountReq {
+            id: new_id.clone(),
+            provider_id: snapshot.vendor.provider_id().to_owned(),
+            label: snapshot.label,
+            identity: exchanged.identity,
+            state: AccountState::Active,
+            reason: None,
+        })
+        .await?;
+        Ok(new_id)
     }
 
     async fn reconnect_account(
         &self,
         attempt_id: &str,
         target_id: String,
+        vendor: Vendor,
         exchanged: crate::vendor::ExchangeOAuthRes,
-        now: i64,
     ) -> Result<String, OAuthError> {
         let lock = self.store.account_lock(&target_id)?;
         let _guard = lock.lock().await;
-        match self
-            .store
-            .reconnect_account(ReconnectRequest {
-                id: target_id,
-                expected_identity: exchanged.identity,
-                grant: exchanged.grant,
-                vendor_meta_json: Some(exchanged.vendor_meta_json),
-                now,
-            })
+        let existing = self
+            .fetch_account_summary(&target_id)
             .await
-        {
-            Ok(record) => Ok(record.id),
-            Err(StoreError::IdentityMismatch { .. }) => Err(self.fail_attempt(
+            .ok_or_else(|| {
+                self.fail_attempt(
+                    attempt_id,
+                    "not_found".to_owned(),
+                    OAuthError::Store(StoreError::NotFound(target_id.clone())),
+                )
+            })?;
+        if !identities_match(&existing.identity, &exchanged.identity) {
+            return Err(self.fail_attempt(
                 attempt_id,
                 "wrong_account".to_owned(),
                 OAuthError::WrongAccount,
-            )),
-            Err(err) => Err(self.fail_attempt(attempt_id, err.to_string(), OAuthError::Store(err))),
+            ));
         }
+        self.store
+            .put_credentials(&target_id, exchanged.grant, exchanged.vendor_meta_json)
+            .await?;
+        let identity = if existing.identity.trim().is_empty() {
+            exchanged.identity
+        } else {
+            existing.identity
+        };
+        self.upsert_account_summary(UpsertAccountReq {
+            id: target_id.clone(),
+            provider_id: vendor.provider_id().to_owned(),
+            label: existing.label,
+            identity,
+            state: AccountState::Active,
+            reason: None,
+        })
+        .await?;
+        Ok(target_id)
     }
 
     fn reopen_attempt(&self, attempt_id: &str, reason: String, err: OAuthError) -> OAuthError {

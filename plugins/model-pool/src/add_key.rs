@@ -1,15 +1,16 @@
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountState, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
+    UPSERT_ACCOUNT, UpsertAccountReq,
+};
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::now_unix_secs;
 use crate::oauth::generate_opaque_id;
-use crate::quota::now_unix_secs;
-use crate::store::{
-    AccountRecord, NewAccount, PoolStore, ReconnectRequest, SecretString, StoreError, TokenGrant,
-    Vendor,
-};
+use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::vendor::VendorError;
-use crate::{DynaModelPoolPlugin, quota_to_kernel_err, store_to_kernel_err};
+use crate::{DynaModelPoolPlugin, store_to_kernel_err};
 
 #[derive(Deserialize)]
 pub struct AddKeyReq {
@@ -50,21 +51,69 @@ impl DynaModelPoolPlugin {
             return Err(KernelError::plugin("invalid_key", "the key is empty"));
         }
         let adapter = self.adapter_for(vendor)?;
-        let now = now_unix_secs();
-        let new = key_account(key, label);
+        let identity = key_identity(key);
+        let grant = TokenGrant {
+            access_token: SecretString::new(key),
+            refresh_token: SecretString::new(""),
+            expires_at: i64::MAX,
+        };
+        let probe = probe_record(&identity, grant.clone());
         let reading = adapter
-            .fetch_usage(&new.clone().staged(now))
+            .fetch_usage(&probe)
             .await
             .map_err(|err| rejected_key(&err, key))?;
-        let account = save_key(self.store(), new, now)
+        let existing_id = self.find_existing_key_account(&identity).await;
+        let account_id = existing_id.unwrap_or_else(|| generate_opaque_id("acc"));
+        let label = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map_or_else(|| key_label(key), str::to_owned);
+        self.store()
+            .put_credentials(&account_id, grant, "{}".to_owned())
             .await
             .map_err(store_to_kernel_err)?;
-        self.quota
-            .publish_reading(&account.id, reading)
-            .map_err(quota_to_kernel_err)?;
-        Ok(AddKeyRes {
-            account_id: account.id,
+        self.upsert_account_metadata(UpsertAccountReq {
+            id: account_id.clone(),
+            provider_id: vendor.provider_id().to_owned(),
+            label,
+            identity,
+            state: AccountState::Active,
+            reason: None,
         })
+        .await?;
+        self.usage.publish(&account_id, reading).await;
+        Ok(AddKeyRes { account_id })
+    }
+
+    async fn find_existing_key_account(&self, identity: &str) -> Option<String> {
+        let ctx = self.ctx.get()?;
+        let req = ListAccountsReq {
+            provider_id: Some(Vendor::OpenCodeGo.provider_id().to_owned()),
+        };
+        let payload = Payload::json(&req).ok()?;
+        let res: ListAccountsRes = ctx
+            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
+            .await
+            .ok()?
+            .parse_json()
+            .ok()?;
+        res.accounts
+            .into_iter()
+            .find(|a| a.identity == identity)
+            .map(|a| a.id)
+    }
+
+    pub(crate) async fn upsert_account_metadata(
+        &self,
+        req: UpsertAccountReq,
+    ) -> Result<(), KernelError> {
+        let Some(ctx) = self.ctx.get() else {
+            return Ok(());
+        };
+        let _ = ctx
+            .call_service(ACCOUNTS_SERVICE, UPSERT_ACCOUNT, Payload::json(&req)?)
+            .await?;
+        Ok(())
     }
 }
 
@@ -79,21 +128,18 @@ pub(crate) fn key_identity(key: &str) -> String {
     out
 }
 
-fn key_account(key: &str, label: Option<&str>) -> NewAccount {
-    NewAccount {
-        id: generate_opaque_id("acc"),
+fn probe_record(identity: &str, grant: TokenGrant) -> AccountRecord {
+    AccountRecord {
+        id: "probe".to_owned(),
         vendor: Vendor::OpenCodeGo,
-        label: label
-            .map(str::trim)
-            .filter(|label| !label.is_empty())
-            .map_or_else(|| key_label(key), str::to_owned),
-        identity: key_identity(key),
-        grant: TokenGrant {
-            access_token: SecretString::new(key),
-            refresh_token: SecretString::new(""),
-            expires_at: i64::MAX,
-        },
+        label: String::new(),
+        identity: identity.to_owned(),
+        created_at: now_unix_secs(),
+        state: AccountState::Staged,
+        grant,
         vendor_meta_json: "{}".to_owned(),
+        quarantine_reason: None,
+        updated_at: now_unix_secs(),
     }
 }
 
@@ -128,28 +174,4 @@ fn rejected_key(err: &VendorError, key: &str) -> KernelError {
             )
         }
     }
-}
-
-async fn save_key(
-    store: &PoolStore,
-    new: NewAccount,
-    now: i64,
-) -> Result<AccountRecord, StoreError> {
-    let existing = store
-        .list_accounts(Some(new.vendor))?
-        .into_iter()
-        .find(|account| account.identity == new.identity);
-    if let Some(existing) = existing {
-        let req = ReconnectRequest {
-            id: existing.id,
-            expected_identity: new.identity,
-            grant: new.grant,
-            vendor_meta_json: Some(new.vendor_meta_json),
-            now,
-        };
-        return store.reconnect_account(req).await;
-    }
-    let id = new.id.clone();
-    store.stage_account(new, now).await?;
-    store.activate_account(&id, now).await
 }

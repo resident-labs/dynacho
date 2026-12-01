@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNTS_SNAPSHOT, AccountAction, AccountState, AccountsSnapshot, PendingSignIn, SIGNIN_FINISH,
-    SIGNIN_START, SignInFinishRes, SignInStep,
+    AccountState, PendingSignIn, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes,
+    SignInPendingRes, SignInStep,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -145,11 +145,11 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     assert_eq!(started.attempt_id, "att_v1");
     assert!(matches!(started.step, SignInStep::BrowserPoll { .. }));
 
-    let snap: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    let pending: SignInPendingRes = decode(
+        api::dispatch(&state, &host, SIGNIN_PENDING, Value::Null).await.unwrap(),
     )
     .unwrap();
-    assert!(snap.pending_signin.is_some());
+    assert!(pending.pending.is_some());
 
     let finished: SignInFinishRes = decode(
         api::dispatch(
@@ -163,15 +163,15 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     )
     .unwrap();
     assert!(finished.account_id.starts_with("vibe_"));
-    let after: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
+    let after_pending: SignInPendingRes = decode(
+        api::dispatch(&state, &host, SIGNIN_PENDING, Value::Null).await.unwrap(),
     )
     .unwrap();
-    assert!(after.pending_signin.is_none());
-    assert_eq!(after.accounts[0].state, AccountState::Active);
-    assert_eq!(after.accounts[0].label, "Pro");
-    assert_eq!(after.accounts[0].identity, "");
-    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    assert!(after_pending.pending.is_none());
+    let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
+    assert_eq!(acct.state, AccountState::Active);
+    assert_eq!(acct.label, "Pro");
+    assert_eq!(acct.identity, "");
 }
 
 #[test]
@@ -228,19 +228,16 @@ async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hide
             .unwrap(),
     )
     .unwrap();
-    let _: SignInFinishRes = decode(
+    let finished: SignInFinishRes = decode(
         api::dispatch(&state, &host, SIGNIN_FINISH, json!({ "attempt_id": "att_v2", "input": "" }))
             .await
             .unwrap(),
     )
     .unwrap();
-    let after: AccountsSnapshot = decode(
-        api::dispatch(&state, &host, ACCOUNTS_SNAPSHOT, Value::Null).await.unwrap(),
-    )
-    .unwrap();
-    assert_eq!(after.accounts[0].label, "Mistral Vibe 1");
-    assert_eq!(after.accounts[0].identity, "aria@mistral.example");
-    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
+    assert_eq!(acct.label, "Mistral Vibe 1");
+    assert_eq!(acct.identity, "aria@mistral.example");
+    assert_eq!(acct.state, AccountState::Active);
 }
 
 #[test]

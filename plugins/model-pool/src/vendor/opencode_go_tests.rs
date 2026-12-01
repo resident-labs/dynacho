@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::http_client::{
     HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, RedirectMode,
 };
-use crate::quota::{BalanceState, QuotaWindow};
+use dyna_accounts_contracts::{BalanceState, QuotaWindow};
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::{TestHost, complete_req};
 use crate::vendor::opencode_go::{

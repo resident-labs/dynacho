@@ -8,7 +8,7 @@ use nacho_contracts::llm::{
 use nacho_kernel::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::quota::BalanceState;
+use dyna_accounts_contracts::BalanceState;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::vendor::codex::{
     CODEX_CLIENT_ID, CODEX_ORIGINATOR, CODEX_RESPONSES_URL, CODEX_ROUTING_HINT_HEADER,

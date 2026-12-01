@@ -6,20 +6,17 @@ use std::sync::{Arc, Mutex};
 use axum::routing::post;
 use axum::{Json, Router};
 use dyna_accounts_contracts::{
-    ACCOUNT_CLEAR_LIMIT, ACCOUNT_REMOVE, ACCOUNTS_SNAPSHOT, AccountAction, AccountState,
-    AccountsSnapshot,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::*;
-use crate::accounts::record_signin_completed;
+use crate::accounts::{reconcile_missing_credentials, record_signin_completed};
 use crate::agy::config::APP_DATA_DIR;
 use crate::agy::login::TOKEN_FILE;
 use crate::api;
-use crate::manifest::{
-    PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOOLS_SERVICE, TOPIC_ACCOUNT_SWITCH,
-};
+use crate::manifest::{ACCOUNTS_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOOLS_SERVICE};
 use crate::mcp::{self, McpRegistry, SessionMcpAuth};
 use crate::vendor::SignInCompleted;
 
@@ -95,15 +92,6 @@ fn turn_req(sid: &str, profile: &str) -> Value {
         "model_config": { "provider": PROFILES_SERVICE, "model": profile },
         "max_steps": 12,
     })
-}
-
-async fn snapshot(state: &AgentCliState, host: &FakeHost) -> AccountsSnapshot {
-    decode(
-        api::dispatch(state, host, ACCOUNTS_SNAPSHOT, Value::Null)
-            .await
-            .unwrap(),
-    )
-    .unwrap()
 }
 
 #[tokio::test]
@@ -190,7 +178,7 @@ async fn mcp_box_roundtrip_for_boxed_and_host_sessions() {
 }
 
 #[tokio::test]
-async fn usage_limit_emits_account_switch_and_clear_limit_removes_hold() {
+async fn usage_limit_reports_quota_refusal_and_switches() {
     let host = FakeHost::new();
     host.set_profile("neon", "fake-agy", "m");
     seed_account(&host, "acct_1", "fake-agy", true).await;
@@ -206,26 +194,10 @@ async fn usage_limit_emits_account_switch_and_clear_limit_removes_hold() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "account_switch");
-    assert!(
-        host.events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(topic, data)| topic == TOPIC_ACCOUNT_SWITCH && data["from_account_id"] == "acct_1")
-    );
-
-    let snap = snapshot(&state, &host).await;
-    let acct1 = snap.accounts.iter().find(|a| a.id == "acct_1").unwrap();
-    assert!(acct1.state_detail.as_deref().unwrap().starts_with("limit reached, resumes "));
-    assert!(acct1.actions.contains(&AccountAction::ClearLimit));
-
-    let _ = api::dispatch(&state, &host, ACCOUNT_CLEAR_LIMIT, json!({ "account_id": "acct_1" }))
-        .await
-        .unwrap();
-    let after = snapshot(&state, &host).await;
-    let acct1_after = after.accounts.iter().find(|a| a.id == "acct_1").unwrap();
-    assert!(acct1_after.state_detail.is_none());
-    assert!(!acct1_after.actions.contains(&AccountAction::ClearLimit));
+    let reports = host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME);
+    assert!(reports.iter().any(|r| {
+        r["account_id"] == "acct_1" && r["outcome"]["kind"] == "quota_refusal"
+    }));
 }
 
 #[tokio::test]
@@ -245,34 +217,32 @@ async fn restricted_error_quarantines_without_switching() {
         .await
         .unwrap_err();
     assert_eq!(err.code, "account_restricted");
-    assert!(
-        !host
-            .events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|(topic, _)| topic == TOPIC_ACCOUNT_SWITCH)
+    let reports = host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME);
+    assert!(reports.iter().any(|r| {
+        r["account_id"] == "acct_1"
+            && r["outcome"]["kind"] == "quarantine"
+            && r["outcome"]["allow_switch"] == false
+    }));
+    assert_eq!(
+        host.accounts.lock().unwrap().get("acct_1").unwrap().state,
+        AccountState::Quarantined
     );
-    let snap = snapshot(&state, &host).await;
-    let acct1 = snap.accounts.iter().find(|a| a.id == "acct_1").unwrap();
-    assert_eq!(acct1.state, AccountState::Quarantined);
 }
 
-async fn seed_with_state(host: &FakeHost, id: &str, provider: &str, state: AccountState) {
-    put_account(
-        host,
-        &StoredAccount {
+fn seed_with_state(host: &FakeHost, id: &str, provider: &str, state: AccountState) {
+    host.accounts.lock().unwrap().insert(
+        id.to_owned(),
+        AccountSummary {
             id: id.to_owned(),
             provider_id: provider.to_owned(),
             label: format!("Label {id}"),
             identity: String::new(),
             state,
-            state_detail: None,
-            preferred: false,
+            reason: None,
+            created_at: 1,
+            updated_at: 1,
         },
-    )
-    .await
-    .unwrap();
+    );
 }
 
 fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
@@ -291,52 +261,42 @@ fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
 }
 
 #[tokio::test]
-async fn reconnect_is_hidden_on_healthy_accounts_and_shown_when_unhealthy_or_missing_creds() {
+async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_removes_dir() {
     let host = FakeHost::new();
-    let dir = temp_data_dir("reconnect-visibility");
+    let dir = temp_data_dir("reconcile-creds");
     for (provider, prefix) in [("antigravity", "agy"), ("mistral-vibe", "vibe")] {
         let healthy = format!("{prefix}_ok");
         let missing = format!("{prefix}_missing");
-        let expired = format!("{prefix}_exp");
-        let quarantined = format!("{prefix}_quar");
-        seed_with_state(&host, &healthy, provider, AccountState::Active).await;
-        seed_with_state(&host, &missing, provider, AccountState::Active).await;
-        seed_with_state(&host, &expired, provider, AccountState::SignInExpired).await;
-        seed_with_state(&host, &quarantined, provider, AccountState::Quarantined).await;
+        seed_with_state(&host, &healthy, provider, AccountState::Active);
+        seed_with_state(&host, &missing, provider, AccountState::Active);
         write_cred_file(&dir, provider, &healthy);
-        write_cred_file(&dir, provider, &expired);
-        write_cred_file(&dir, provider, &quarantined);
     }
     let state = AgentCliState::new(
-        dir,
+        dir.clone(),
         vec![
             FakeVendor::arc("antigravity", true),
             FakeVendor::arc("mistral-vibe", false),
         ],
     );
 
-    let snap = snapshot(&state, &host).await;
+    reconcile_missing_credentials(&host, &state.vendors, &state.data_dir).await;
     for prefix in ["agy", "vibe"] {
-        let find = |suffix: &str| {
-            let id = format!("{prefix}_{suffix}");
-            snap.accounts.iter().find(|a| a.id == id).unwrap()
-        };
-        let ok = find("ok");
-        assert_eq!(ok.state, AccountState::Active);
-        assert_eq!(ok.state_detail, None);
-        assert!(!ok.actions.contains(&AccountAction::Reconnect));
-        assert!(ok.actions.contains(&AccountAction::Remove));
-
-        let missing = find("missing");
+        let accounts = host.accounts.lock().unwrap();
+        assert_eq!(accounts[&format!("{prefix}_ok")].state, AccountState::Active);
+        let missing = &accounts[&format!("{prefix}_missing")];
         assert_eq!(missing.state, AccountState::SignInExpired);
-        assert_eq!(missing.state_detail.as_deref(), Some("Sign-in missing"));
-        assert!(missing.actions.contains(&AccountAction::Reconnect));
-
-        assert_eq!(find("exp").state, AccountState::SignInExpired);
-        assert!(find("exp").actions.contains(&AccountAction::Reconnect));
-        assert_eq!(find("quar").state, AccountState::Quarantined);
-        assert!(find("quar").actions.contains(&AccountAction::Reconnect));
+        assert_eq!(missing.reason.as_deref(), Some("Sign-in missing"));
     }
+
+    let _ = api::dispatch(
+        &state,
+        &host,
+        ACCOUNT_DELETE_CREDENTIALS,
+        json!({ "account_id": "agy_ok" }),
+    )
+    .await
+    .unwrap();
+    assert!(!dir.join("antigravity").join("accounts").join("agy_ok").exists());
 }
 
 async fn finish_signin(host: &FakeHost, id: &str, provider: &str, label: Option<&str>) {
@@ -367,33 +327,13 @@ async fn signin_generates_numbered_default_labels_and_reuses_lowest_gap() {
         );
         finish_signin(&host, &id1, provider, None).await;
         finish_signin(&host, &id2, provider, Some("   ")).await;
-        let state = AgentCliState::new(
-            temp_data_dir(&format!("labels-{prefix}")),
-            vec![FakeVendor::arc(provider, true)],
-        );
-        let snap = snapshot(&state, &host).await;
-        assert_eq!(
-            snap.accounts.iter().find(|a| a.id == id1).unwrap().label,
-            format!("{expected} 1")
-        );
-        assert_eq!(
-            snap.accounts.iter().find(|a| a.id == id2).unwrap().label,
-            format!("{expected} 2")
-        );
+        assert_eq!(host.accounts.lock().unwrap()[&id1].label, format!("{expected} 1"));
+        assert_eq!(host.accounts.lock().unwrap()[&id2].label, format!("{expected} 2"));
 
-        let _ = api::dispatch(&state, &host, ACCOUNT_REMOVE, json!({ "account_id": id1 }))
-            .await
-            .unwrap();
+        host.accounts.lock().unwrap().remove(&id1);
         finish_signin(&host, &id3, provider, None).await;
         finish_signin(&host, &id2, provider, None).await;
-        let after = snapshot(&state, &host).await;
-        assert_eq!(
-            after.accounts.iter().find(|a| a.id == id3).unwrap().label,
-            format!("{expected} 1")
-        );
-        assert_eq!(
-            after.accounts.iter().find(|a| a.id == id2).unwrap().label,
-            format!("{expected} 2")
-        );
+        assert_eq!(host.accounts.lock().unwrap()[&id3].label, format!("{expected} 1"));
+        assert_eq!(host.accounts.lock().unwrap()[&id2].label, format!("{expected} 2"));
     }
 }

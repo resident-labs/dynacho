@@ -7,6 +7,7 @@ pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 1] = [services::STORAGE];
 
 pub const NAMESPACE: &str = "dyna_profiles";
+pub const ACCOUNTS_SERVICE: &str = dyna_accounts_contracts::ACCOUNTS_SERVICE;
 pub const POOL_SERVICE: &str = "service.dyna_model_pool";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const OPS_SERVICE: &str = "service.dyna_ops";

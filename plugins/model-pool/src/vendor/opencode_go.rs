@@ -9,7 +9,8 @@ use crate::http_client::{
     HttpMethod, HttpRequest, HttpResponse, HttpTransport, OrderedHeaders, RedirectMode,
     USAGE_MAX_BODY_BYTES,
 };
-use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
+use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
+use crate::now_unix_secs;
 use crate::store::{AccountRecord, SecretString, Vendor};
 use crate::vendor::usage_json::{is_reset_possible, parse_percent, parse_timestamp_secs};
 use crate::vendor::{

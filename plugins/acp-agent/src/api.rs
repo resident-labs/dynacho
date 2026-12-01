@@ -1,8 +1,7 @@
 use dyna_accounts_contracts::{
-    ACCOUNT_CLEAR_LIMIT, ACCOUNT_REMOVE, ACCOUNT_SET_PREFERRED, ACCOUNTS_SNAPSHOT, LIST_MODELS,
-    REGISTER_ACCOUNT_SOURCE, RegisterAccountSourceReq, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_START,
-    SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInStartReq, UNREGISTER_ACCOUNT_SOURCE,
-    UnregisterAccountSourceReq,
+    ACCOUNT_DELETE_CREDENTIALS, AccountIdReq, LIST_MODELS, REGISTER_PROVIDER, RegisterProviderReq,
+    SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
+    SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_contracts::runtime::{
     RegisterRuntimeReq, RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
@@ -12,11 +11,14 @@ use serde_json::{Value, json};
 use crate::accounts;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{
-    ID, PODMAN_SERVICE, POOL_SERVICE, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE,
+    ACCOUNTS_SERVICE, ID, PODMAN_SERVICE, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE,
 };
 use crate::turn::{self, AgentCliState};
 
-pub(crate) async fn register_services<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
+pub(crate) async fn register_services<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+) -> Result<(), HostError> {
     let target = RuntimeTarget {
         id: RUNTIME_ID.to_owned(),
         plugin_id: ID.to_owned(),
@@ -40,15 +42,16 @@ pub(crate) async fn register_services<H: Host + ?Sized>(host: &H) -> Result<(), 
         &RegisterRuntimeReq { target },
     )
     .await?;
-    let _ = call_void(
-        host,
-        POOL_SERVICE,
-        REGISTER_ACCOUNT_SOURCE,
-        &RegisterAccountSourceReq {
-            service: SERVICE.to_owned(),
-        },
-    )
-    .await;
+    let mut providers: Vec<_> = state.vendors.values().map(|v| v.provider()).collect();
+    providers.sort_by(|a, b| a.id.cmp(&b.id));
+    for provider in providers {
+        let req = RegisterProviderReq {
+            plugin_id: ID.to_owned(),
+            provider,
+        };
+        let _ = call_void(host, ACCOUNTS_SERVICE, REGISTER_PROVIDER, &req).await;
+    }
+    accounts::reconcile_missing_credentials(host, &state.vendors, &state.data_dir).await;
     Ok(())
 }
 
@@ -68,10 +71,10 @@ pub(crate) async fn unregister_services<H: Host + ?Sized>(
     .await;
     let _ = call_void(
         host,
-        POOL_SERVICE,
-        UNREGISTER_ACCOUNT_SOURCE,
-        &UnregisterAccountSourceReq {
-            service: SERVICE.to_owned(),
+        ACCOUNTS_SERVICE,
+        UNREGISTER_PLUGIN,
+        &UnregisterPluginReq {
+            plugin_id: ID.to_owned(),
         },
     )
     .await;
@@ -109,21 +112,6 @@ async fn dispatch_accounts<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        ACCOUNTS_SNAPSHOT => encode(
-            &accounts::accounts_snapshot(host, &state.vendors, &state.data_dir).await?,
-        ),
-        ACCOUNT_REMOVE => {
-            accounts::account_remove(host, decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
-        ACCOUNT_SET_PREFERRED => {
-            accounts::account_set_preferred(host, decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
-        ACCOUNT_CLEAR_LIMIT => {
-            accounts::account_clear_limit(host, decode(input)?).await?;
-            Ok(json!({ "ok": true }))
-        }
         LIST_MODELS => encode(&accounts::list_models(
             &state.vendors,
             &state.data_dir,
@@ -132,6 +120,15 @@ async fn dispatch_accounts<H: Host + ?Sized>(
         SIGNIN_START => signin_start(state, host, decode(input)?).await,
         SIGNIN_FINISH => signin_finish(state, host, decode(input)?).await,
         SIGNIN_CANCEL => signin_cancel(state, host, decode(input)?).await,
+        SIGNIN_PENDING => {
+            let pending = state.vendors.values().find_map(|v| v.pending_signin());
+            encode(&SignInPendingRes { pending })
+        }
+        ACCOUNT_DELETE_CREDENTIALS => {
+            let req: AccountIdReq = decode(input)?;
+            accounts::delete_credentials(&state.vendors, &state.data_dir, &req.account_id);
+            Ok(json!({ "ok": true }))
+        }
         other => Err(HostError::new(
             "unknown_method",
             format!("unknown method {SERVICE}.{other}"),

@@ -144,7 +144,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                     .await
                     .map_err(kernel_error)?;
             state.set_mcp_addr(mcp_server.addr);
-            api::register_services(&*host)
+            api::register_services(&state, &*host)
                 .await
                 .map_err(kernel_error)?;
             let reaper_shutdown = spawn_reaper(
