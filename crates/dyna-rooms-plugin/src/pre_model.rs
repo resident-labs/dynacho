@@ -94,11 +94,16 @@ pub(crate) async fn on_applied<H: Host + ?Sized>(
     };
     let mut rt = load_session(state, host, &room_id, &applied.session_id).await?;
     let mut changed = false;
+    let active = rt.value.active_turn.as_ref().map(|turn| turn.turn_id.clone());
     for delivery in &mut rt.value.open_deliveries {
         if let DeliveryState::Sent { turn_id, step } = delivery.state
             && (turn_id, step) <= (applied.turn_id, applied.step)
         {
-            delivery.state = DeliveryState::Taken;
+            delivery.state = if delivery.turn == active {
+                DeliveryState::Taken
+            } else {
+                DeliveryState::Read
+            };
             changed = true;
         }
     }

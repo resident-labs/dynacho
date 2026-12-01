@@ -192,3 +192,16 @@ async fn a_stopped_turn_returns_its_unacknowledged_steer_to_pending_without_a_wa
     assert!(!back.wake);
     assert_eq!(wakes_of(&host, &sid), 0);
 }
+
+#[tokio::test]
+async fn a_final_step_steer_acknowledged_in_the_next_turn_is_read_and_not_sent_again() {
+    let (state, host, room_id, sid) = box_worker().await;
+    steer_active(&state, &host, &room_id, &sid, "turn_1").await;
+    step(&state, &host, &sid, (1, 3)).await;
+    settle(&state, &host, (&room_id, &sid), ("turn_1", TurnOutcome::Completed)).await;
+    set_active_turn(&state, &host, &room_id, &sid, "turn_2").await;
+    applied(&state, &host, &sid, (1, 3)).await;
+    let read = delivery(&state, &host, (&room_id, &sid)).await;
+    assert_eq!(read.state, DeliveryState::Read);
+    assert!(step(&state, &host, &sid, (2, 1)).await.is_empty());
+}
