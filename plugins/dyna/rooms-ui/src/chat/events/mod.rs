@@ -328,22 +328,49 @@ fn user_images(payload: &Value) -> Vec<ImageAttachment> {
         .unwrap_or_default()
 }
 
-fn format_user_display_text(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
+fn strip_dyna_envelopes(text: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut skip_blank = false;
+    for line in text.lines() {
+        if line.starts_with("[Dyna] ") {
+            skip_blank = true;
+            continue;
+        }
+        if skip_blank && line.trim().is_empty() {
+            continue;
+        }
+        skip_blank = false;
+        kept.push(line);
+    }
+    while kept.last().is_some_and(|line| line.trim().is_empty()) {
+        kept.pop();
+    }
+    kept.join("\n")
+}
+
+pub(crate) fn format_user_display_text(text: &str) -> String {
+    let stripped;
+    let body = if text.starts_with("[Dyna] ") {
+        stripped = strip_dyna_envelopes(text);
+        stripped.as_str()
+    } else {
+        text
+    };
+    let mut out = String::with_capacity(body.len());
     let mut cursor = 0;
-    while cursor < text.len() {
-        let Some(rel_start) = text[cursor..].find("[Image:") else {
-            out.push_str(&text[cursor..]);
+    while cursor < body.len() {
+        let Some(rel_start) = body[cursor..].find("[Image:") else {
+            out.push_str(&body[cursor..]);
             break;
         };
         let start = cursor + rel_start;
-        let Some(rel_end) = text[start..].find(']') else {
-            out.push_str(&text[cursor..]);
+        let Some(rel_end) = body[start..].find(']') else {
+            out.push_str(&body[cursor..]);
             break;
         };
         let end = start + rel_end + 1;
-        out.push_str(&text[cursor..start]);
-        let token = &text[start..end];
+        out.push_str(&body[cursor..start]);
+        let token = &body[start..end];
         if let Some(name) = mention_display_name(token) {
             out.push('[');
             out.push_str(name);

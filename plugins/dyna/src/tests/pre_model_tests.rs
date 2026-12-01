@@ -83,7 +83,7 @@ async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
     assert_eq!(first.messages.len(), 2);
     assert_eq!(
         first.messages[1].content,
-        "[Dyna] From the owner, in the room feed.\n\nchange direction"
+        "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nchange direction"
     );
     let replay = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 1, 1, Vec::new()))
         .await

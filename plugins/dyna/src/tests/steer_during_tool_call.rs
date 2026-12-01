@@ -68,7 +68,11 @@ async fn a_busy_local_session_gets_the_dm_at_its_next_step_without_a_loop_steer(
     assert!(
         step.messages
             .iter()
-            .any(|m| m.content == "[Dyna] From the owner, in your DM.\n\nlook here" && m.visible)
+            .any(|m| {
+                m.content
+                    == "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nlook here"
+                    && m.visible
+            })
     );
     let taken = delivery_of(&state, &host, &room_id, &sid, "look here").await;
     assert_eq!(taken.state, DeliveryState::Taken);
@@ -163,9 +167,10 @@ async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
     let appended = bridge_step(&state, &host, &sid).await;
 
     assert!(
-        appended
-            .iter()
-            .any(|content| content == "[Dyna] From the owner, in the room feed.\n\nfirst")
+        appended.iter().any(|content| {
+            content
+                == "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nfirst"
+        })
     );
     assert_eq!(
         state_of(&state, &host, ids, "first").await,

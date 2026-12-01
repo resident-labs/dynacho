@@ -782,7 +782,7 @@ async fn mid_turn_steer_via_pre_model_injects_messages_and_live_context() {
     assert!(updated.messages[0].content.contains("cargo test"));
     assert_eq!(
         updated.messages[1].content,
-        "[Dyna] From the owner, in the room feed.\n\nchange direction"
+        "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nchange direction"
     );
     let rt_after = load_session(&state, &host, room_id, &worker.session.id).await.unwrap().value;
     assert_eq!(rt_after.open_deliveries[0].state, DeliveryState::Taken);
