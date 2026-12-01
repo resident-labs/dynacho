@@ -656,13 +656,30 @@ async fn fail_closed_approval_without_dyna_ops_and_stamped_approval() {
 
     let approved_host = FakeHost {
         ops_submit: Some(Box::new(|_| {
-            Ok(json!({"operation": {"id": "op_10", "state": "done"}}))
+            Ok(
+                json!({"operation": {"id": "op_10", "state": "done", "result": {"ok": true, "output": {"closed": ["s1"]}}}}),
+            )
         })),
         ..FakeHost::default()
     };
-    api::check_approval(&approved_host, "session.close", room_id, &actor, json!({}))
+    let output = api::check_approval(&approved_host, "session.close", room_id, &actor, json!({}))
         .await
         .unwrap();
+    assert_eq!(output, json!({"closed": ["s1"]}));
+
+    let failed_host = FakeHost {
+        ops_submit: Some(Box::new(|_| {
+            Ok(
+                json!({"operation": {"id": "op_11", "state": "failed", "result": {"ok": false, "summary": "no such session"}}}),
+            )
+        })),
+        ..FakeHost::default()
+    };
+    let failed = api::check_approval(&failed_host, "session.close", room_id, &actor, json!({}))
+        .await
+        .unwrap_err();
+    assert_eq!(failed.code, "approval_failed");
+    assert_eq!(failed.message, "no such session");
 }
 
 #[tokio::test]

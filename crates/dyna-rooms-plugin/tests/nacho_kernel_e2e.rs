@@ -1302,6 +1302,49 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
 }
 
 #[tokio::test]
+async fn e2e_ops_root_start_with_approval_required_creates_exactly_one_session() {
+    let llm = Arc::new(MockLlmPlugin::default());
+    let codemode = Arc::new(MockCodeModePlugin::default());
+    let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
+    let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
+    let box_kernel = mount_box_client(&kernel, &room_id, &root_id).await.unwrap();
+
+    let started = invoke_box_tool(
+        &box_kernel,
+        "x",
+        "session",
+        json!({"action": "start", "name": "solo"}),
+    )
+    .await
+    .unwrap();
+    assert!(started.ok, "{}", started.output);
+    let sessions: Value = call_json(
+        &kernel,
+        SERVICE_ROOMS,
+        "list_sessions",
+        json!({"room_id": &room_id}),
+    )
+    .await
+    .unwrap();
+    let named = sessions["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|s| s["session"]["name"] == "solo")
+        .count();
+    assert_eq!(named, 1);
+    let ops: OpListRes = owner_ops_call(
+        &kernel,
+        "op_list",
+        json!({"room_id": &room_id, "all": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(ops.operations.len(), 1);
+    assert_eq!(ops.operations[0].state, OpState::Done);
+}
+
+#[tokio::test]
 async fn e2e_ops_default_owner_requested_by_cannot_execute_rooms_approvals() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());

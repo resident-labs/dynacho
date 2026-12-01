@@ -11,21 +11,21 @@ use dyna_room::types::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::api::{RoomsState, check_approval};
+use crate::api::{RoomsState, run_approved};
+use crate::fold::{Standing, load_session, standing};
 use crate::host::{Host, HostError, decode, encode};
 use crate::link::{self, LinkMintRes, LinkRevokeRes};
 use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
-use crate::fold::{Standing, load_session, standing};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
     SteerItem,
 };
 use crate::resp;
-use crate::ui;
 use crate::store::{
     self, NS_INDEX, NS_META, NS_SESS, NS_TREE, generate_id, get_meta, get_room_ids, get_tree, put_kv,
     room_key, sess_key, sess_room_key,
 };
+use crate::ui;
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CreateRoomReq {
@@ -374,14 +374,7 @@ async fn start_session_inner<H: Host + ?Sized>(
         && !matches!(caller.principal, Principal::Owner)
         && initial_meta.approval_required
     {
-        check_approval(
-            host,
-            "session.start",
-            &req.room_id,
-            &caller.principal,
-            encode(&req)?,
-        )
-        .await?;
+        return run_approved(host, "session.start", &req.room_id, &caller.principal, &req).await;
     }
     let handler = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
     let session_id = generate_id("ses")?;
@@ -704,7 +697,7 @@ async fn close_session_inner<H: Host + ?Sized>(
         && !matches!(caller, Principal::Owner)
         && (meta.approval_required || has_active_work)
     {
-        check_approval(host, "session.close", &req.room_id, &caller, encode(&req)?).await?;
+        return run_approved(host, "session.close", &req.room_id, &caller, &req).await;
     }
     hand_up_close_holds(host, &tree, &order).await?;
     let commit = commit_close(state, host, (&caller, &req), &order).await?;
@@ -929,7 +922,7 @@ async fn move_session_inner<H: Host + ?Sized>(
 ) -> Result<MoveSessionRes, HostError> {
     let initial_meta = load_meta(host, &req.room_id).await?;
     if !pre_approved && !matches!(caller, Principal::Owner) && initial_meta.approval_required {
-        check_approval(host, "session.move", &req.room_id, &caller, encode(&req)?).await?;
+        return run_approved(host, "session.move", &req.room_id, &caller, &req).await;
     }
     let (res, old_parent, name) = commit_move(state, host, &caller, &req).await?;
     if old_parent.as_deref() != Some(res.parent.as_str()) {

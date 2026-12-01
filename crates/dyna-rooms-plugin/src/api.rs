@@ -304,13 +304,28 @@ async fn dispatch_satellite<H: Host + ?Sized>(
     }
 }
 
+pub(crate) async fn run_approved<H, R, T>(
+    host: &H,
+    action: &str,
+    room_id: &str,
+    actor: &Principal,
+    req: &R,
+) -> Result<T, HostError>
+where
+    H: Host + ?Sized,
+    R: serde::Serialize,
+    T: serde::de::DeserializeOwned,
+{
+    decode(check_approval(host, action, room_id, actor, encode(req)?).await?)
+}
+
 pub(crate) async fn check_approval<H: Host + ?Sized>(
     host: &H,
     action: &str,
     room_id: &str,
     actor: &Principal,
     args: Value,
-) -> Result<(), HostError> {
+) -> Result<Value, HostError> {
     let payload = json!({
         "plugin_id": ID,
         "kind": action,
@@ -330,7 +345,11 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
     let op = value.get("operation");
     let state = op.and_then(|o| o.get("state")).and_then(Value::as_str);
     match state {
-        Some("done") => Ok(()),
+        Some("done") => Ok(op
+            .and_then(|o| o.get("result"))
+            .and_then(|r| r.get("output"))
+            .cloned()
+            .unwrap_or(Value::Null)),
         Some("pending") => {
             let op_id = op
                 .and_then(|o| o.get("id"))
@@ -341,6 +360,14 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
                 format!("approval pending: {op_id}"),
             ))
         }
+        Some("failed") => Err(HostError::new(
+            "approval_failed",
+            op.and_then(|o| o.get("result"))
+                .and_then(|r| r.get("summary"))
+                .and_then(Value::as_str)
+                .unwrap_or("the approved action failed")
+                .to_owned(),
+        )),
         _ => Err(HostError::new(
             "approval_required",
             format!("action '{action}' requires approval"),
