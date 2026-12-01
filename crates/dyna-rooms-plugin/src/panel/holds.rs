@@ -16,6 +16,7 @@ use crate::store::{self, NS_META};
 use crate::ui;
 
 const MODAL_KEY: &str = "ui_hold_modal";
+const ROW_HEIGHT: u16 = 31;
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -138,7 +139,7 @@ fn hold_row(kind: HoldKind, count: usize, blocked: bool) -> UiNode {
             align: Some(Align::Center),
             justify: Some(Justify::Between),
             padding_x: Some(8),
-            padding_y: Some(5),
+            height: Some(ROW_HEIGHT),
             radius: Some(7),
             gap: Some(8),
             ..NodeStyle::default()
@@ -181,7 +182,7 @@ fn item_line(item: &Item, icon: &str, blocked: bool) -> UiNode {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
             padding_x: Some(8),
-            padding_y: Some(5),
+            height: Some(ROW_HEIGHT),
             gap: Some(8),
             ..NodeStyle::default()
         },

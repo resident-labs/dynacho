@@ -220,3 +220,24 @@ async fn closing_the_panel_closes_its_hold_modal() {
     assert!(!text.contains("dyna.rooms.hold-modal"));
     assert!(!text.contains("dyna.rooms.panel-scroll"));
 }
+
+#[tokio::test]
+async fn a_blocked_row_is_as_tall_as_one_without_a_pill() {
+    let world = Arc::new(Mutex::new(World::default()));
+    let host = github_host(&world);
+    let state = RoomsState::new(RoomsConfig::default());
+    let lead = lead_with_children(&state, &host, 1).await;
+    {
+        let mut world = world.lock().unwrap();
+        world.prs = vec![item(&lead, 1, "open")];
+        world.questions = vec![json!({ "session_id": &lead, "blocked": true, "state": "pending" })];
+    }
+    let rendered = page(&state, &host).await;
+    let style = |id: &str| find(&rendered, "id", id).unwrap()["style"].clone();
+    let blocked = style("dyna.rooms.holds.prs");
+    let plain = style("dyna.rooms.holds.child-sessions");
+    assert!(rendered.to_string().contains("\"label\":\"Blocked\""));
+    assert!(blocked["height"].is_u64());
+    assert_eq!(blocked["height"], plain["height"]);
+    assert!(blocked["padding_y"].is_null());
+}
