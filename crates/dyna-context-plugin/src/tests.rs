@@ -192,6 +192,8 @@ fn the_base_names_only_tools_dynacho_registers() {
         "skill",
         "/box/cache",
         "GiB",
+        " box",
+        " rg",
     ] {
         assert!(!base.contains(gone), "{gone}");
     }
