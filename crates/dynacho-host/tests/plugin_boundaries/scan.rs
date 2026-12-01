@@ -355,18 +355,104 @@ fn parse_readme_lazy(readme: &str) -> BTreeMap<String, BTreeSet<String>> {
         if cols.len() < 4 {
             continue;
         }
-        let dir = cols[2].trim_matches('`').to_owned();
-        let desc = cols[3];
-        if desc.contains("`dyna.rooms` lazily") {
-            map.entry(dir.clone())
-                .or_insert_with(BTreeSet::new)
-                .insert("service.dyna_rooms".to_owned());
+        let dir = cols[2].trim_matches('`');
+        if dir.is_empty() || dir == "Path" || dir.chars().all(|c| c == '-') {
+            continue;
         }
-        if desc.contains("`runtime-podman` as a box customizer when present") {
-            map.entry(dir)
+        let services = extract_lazy_services(cols[3]);
+        if !services.is_empty() {
+            map.entry(dir.to_owned())
                 .or_insert_with(BTreeSet::new)
-                .insert("service.runtime.podman".to_owned());
+                .extend(services);
         }
     }
     map
+}
+
+fn extract_lazy_services(desc: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for sentence in split_sentences(desc) {
+        let lower = sentence.to_ascii_lowercase();
+        if lower.contains("lazily") || lower.contains("when present") {
+            extract_backticked_services(sentence, &mut out);
+        }
+    }
+    out
+}
+
+fn split_sentences(text: &str) -> Vec<&str> {
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut in_backticks = false;
+    let bytes = text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b == b'`' {
+            in_backticks = !in_backticks;
+            continue;
+        }
+        if !in_backticks && matches!(b, b'.' | b'!' | b'?') {
+            let at_boundary = bytes.get(idx + 1).is_none_or(u8::is_ascii_whitespace);
+            if at_boundary {
+                out.push(&text[start..idx]);
+                start = idx + 1;
+            }
+        }
+    }
+    if start < text.len() {
+        out.push(&text[start..]);
+    }
+    out
+}
+
+fn extract_backticked_services(sentence: &str, out: &mut BTreeSet<String>) {
+    let mut rest = sentence;
+    while let Some(open) = rest.find('`') {
+        rest = &rest[open + 1..];
+        let Some(close) = rest.find('`') else {
+            break;
+        };
+        let token = &rest[..close];
+        if is_service_name(token) {
+            out.insert(token.to_owned());
+        }
+        rest = &rest[close + 1..];
+    }
+}
+
+fn is_service_name(token: &str) -> bool {
+    token.len() > "service.".len()
+        && token.starts_with("service.")
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+#[test]
+fn parse_readme_lazy_extracts_generic_service_names() {
+    let readme = "\
+| Plugin | Path | What it does | Status |
+|---|---|---|---|
+| `dyna.profiles` | `plugins/rooms/profiles` | Uses `service.storage`. Calls `service.dyna_rooms` lazily (mounts before rooms). | Implemented |
+| `dyna.sharedfs` | `plugins/sharedfs` | Registers with `service.runtime.podman` as a box customizer when present. | Implemented |
+| `dyna.rooms` | `plugins/rooms` | Uses `service.file_store` directly. Calls `service.attachments` and `service.extra` lazily when present; ignores `dyna.rooms` and `service.bad name`. | Implemented |
+| `dyna.plain` | `plugins/plain` | Uses `service.storage` eagerly. | Implemented |
+";
+    let parsed = parse_readme_lazy(readme);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(
+        parsed["plugins/rooms/profiles"],
+        BTreeSet::from(["service.dyna_rooms".to_owned()])
+    );
+    assert_eq!(
+        parsed["plugins/sharedfs"],
+        BTreeSet::from(["service.runtime.podman".to_owned()])
+    );
+    assert_eq!(
+        parsed["plugins/rooms"],
+        BTreeSet::from([
+            "service.attachments".to_owned(),
+            "service.extra".to_owned(),
+        ])
+    );
+    assert!(!parsed.contains_key("plugins/plain"));
 }
