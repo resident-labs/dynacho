@@ -352,7 +352,9 @@ async fn openais_refusal_shows_only_its_first_sentence() {
     )
     .await;
     let list = page(&kernel).await;
-    assert!(list.contains("\"OpenAI didn't accept that key: Incorrect API key provided.\""));
+    assert!(list.contains(
+        "\"OpenAI didn't accept that key: Incorrect API key provided: sk-fake-************cdef.\""
+    ));
     assert!(!list.contains("plugin error"));
     assert!(!list.contains("platform.openai.com"));
 }

@@ -169,12 +169,7 @@ fn reason(detail: &str) -> String {
     {
         text = rest.trim_start();
     }
-    let end = [". ", ": "]
-        .iter()
-        .filter_map(|stop| text.find(stop))
-        .min()
-        .unwrap_or(text.len());
-    let sentence = text[..end].trim_end();
+    let sentence = text.find(". ").map_or(text, |end| &text[..=end]).trim_end();
     if sentence.is_empty() {
         return "No reason given.".to_owned();
     }
