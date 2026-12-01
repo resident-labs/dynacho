@@ -1,0 +1,552 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark light">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<title>Sign in · Dyna</title>
+<style>
+  :root {
+    color-scheme: dark;
+    --canvas: #09090b;
+    --card: #141519;
+    --raised: #0c0d10;
+    --hover: #1c1e24;
+    --pressed: #24272f;
+    --line: #22242b;
+    --firm: #343742;
+    --text: #f4f5f7;
+    --muted: #9498a4;
+    --accent: #5b76ff;
+    --accent-hover: #6f88ff;
+    --accent-soft: rgba(91, 118, 255, 0.14);
+    --accent-ink: #ffffff;
+    --danger: #f87171;
+    --danger-soft: rgba(239, 68, 68, 0.13);
+    --warning: #fbbf24;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --canvas: #fafafb;
+      --card: #ffffff;
+      --raised: #f2f2f5;
+      --hover: #ececef;
+      --pressed: #e2e2e8;
+      --line: #e4e4e8;
+      --firm: #cfcfd8;
+      --text: #18181b;
+      --muted: #63636d;
+      --accent: #3b5bdb;
+      --accent-hover: #4c6ef5;
+      --accent-soft: rgba(59, 91, 219, 0.1);
+      --danger: #dc2626;
+      --danger-soft: rgba(239, 68, 68, 0.1);
+      --warning: #b45309;
+    }
+  }
+  *, *::before, *::after { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    min-height: 100dvh;
+    background: var(--canvas);
+    color: var(--text);
+    font: 15px/1.5 var(--sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+  ::selection { background: var(--accent-soft); color: var(--text); }
+  .screen {
+    display: grid;
+    place-items: center;
+    min-height: 100dvh;
+    padding: max(24px, env(safe-area-inset-top)) max(20px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) max(20px, env(safe-area-inset-left));
+  }
+  .card {
+    display: grid;
+    gap: 16px;
+    width: min(400px, 100%);
+    padding: 32px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--card);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 12px 32px -12px rgba(0, 0, 0, 0.28);
+    animation: rise 220ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+  @keyframes rise { from { opacity: 0.4; transform: translateY(4px); } }
+  .mark { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; color: var(--text); font-size: 15px; font-weight: 600; letter-spacing: -0.005em; }
+  .mark svg { flex: none; fill: none; stroke: var(--text); stroke-width: 2; stroke-linejoin: round; }
+  .mark.danger svg { stroke: var(--danger); }
+  .mark.danger { color: var(--danger); }
+  h1 { margin: 0; font-size: 22px; line-height: 1.25; font-weight: 650; letter-spacing: -0.01em; overflow-wrap: anywhere; text-wrap: balance; }
+  p { margin: 0; color: var(--muted); font-size: 14px; overflow-wrap: anywhere; text-wrap: pretty; }
+  p strong { color: var(--text); font-weight: 600; white-space: nowrap; }
+  code { color: var(--text); font: 13px/1.4 var(--mono); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+  .small { font-size: 12.5px; }
+  .danger-text { color: var(--danger); }
+  .stack { display: grid; gap: 10px; margin-top: 4px; }
+  button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    width: 100%;
+    min-height: 48px;
+    padding: 0 16px;
+    border-radius: 10px;
+    font: inherit;
+    font-size: 15px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: background-color 150ms ease-out, border-color 150ms ease-out, opacity 150ms ease-out;
+    -webkit-tap-highlight-color: transparent;
+  }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  button:disabled { cursor: progress; opacity: 0.6; }
+  .primary { border: 0; background: var(--accent); color: var(--accent-ink); }
+  .primary:hover:not(:disabled) { background: var(--accent-hover); }
+  .secondary { border: 1px solid var(--firm); background: transparent; color: var(--text); }
+  .secondary:hover:not(:disabled) { background: var(--hover); }
+  .secondary:active:not(:disabled) { background: var(--pressed); }
+  .facts { display: grid; gap: 4px; margin: 4px 0 0; padding: 14px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); }
+  .facts dt { color: var(--muted); font-size: 12.5px; }
+  .facts dd { margin: 0; }
+  .facts dd + dt { margin-top: 10px; }
+  .facts .offered code { color: var(--danger); }
+  .code {
+    display: grid;
+    justify-items: center;
+    gap: 6px;
+    margin-top: 4px;
+    padding: 20px 16px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    background: var(--raised);
+  }
+  .code span { color: var(--muted); font-size: 12.5px; }
+  .code output { font: 600 28px/1.15 var(--mono); letter-spacing: 0.08em; font-variant-numeric: tabular-nums; color: var(--text); user-select: all; }
+  .waiting { display: flex; align-items: center; gap: 10px; color: var(--muted); font-size: 13px; }
+  .pulse { position: relative; flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+  .pulse::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: var(--accent); animation: ping 1.6s cubic-bezier(0.16, 1, 0.3, 1) infinite; }
+  @keyframes ping { from { opacity: 0.55; transform: scale(1); } to { opacity: 0; transform: scale(2.6); } }
+  .key { display: flex; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+  .key code { font-size: 12.5px; color: var(--muted); }
+  .skeleton { display: grid; gap: 10px; }
+  .bar { height: 12px; border-radius: 6px; background: var(--hover); animation: shimmer 1.4s ease-in-out infinite; }
+  .bar.wide { width: 62%; height: 22px; }
+  .bar.short { width: 84%; }
+  .bar.button { height: 48px; border-radius: 10px; margin-top: 6px; }
+  @keyframes shimmer { 50% { opacity: 0.55; } }
+  @media (max-width: 520px) {
+    .screen { place-items: start stretch; padding-top: max(56px, calc(env(safe-area-inset-top) + 32px)); }
+    .card { width: 100%; padding: 4px 4px 0; border: 0; background: transparent; box-shadow: none; }
+    h1 { font-size: 24px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
+  }
+</style>
+</head>
+<body>
+<main class="screen"><div class="card" id="app" aria-live="polite">
+  <div class="mark"><svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M5 4h6.2c4.6 0 7.8 3.2 7.8 8s-3.2 8-7.8 8H5z"/></svg>Dyna</div>
+  <div class="skeleton" aria-label="Checking this machine"><div class="bar wide"></div><div class="bar"></div><div class="bar short"></div><div class="bar button"></div></div>
+</div></main>
+<noscript><p style="text-align:center;padding:0 24px 24px">Signing in needs JavaScript.</p></noscript>
+<script type="module">
+const encoder = new TextEncoder();
+const KEYS = {
+  state: "dyna-connect-state",
+  machine: "dyna-connect-machine",
+  key: "dyna-connect-key",
+  relay: "dyna-connect-relay",
+  ret: "dyna-connect-return",
+  session: "dyna-connect-session",
+  move: "dyna-connect-move",
+};
+const POLL_MS = 4000;
+const POLL_LIMIT = 150;
+const PROBLEMS = {
+  state: "This sign-in started in another tab or browser. Start again here.",
+  code: "This sign-in link no longer works. A link works once, within 5 minutes.",
+  limit: "Too many sign-ins in the last minute. Wait a minute, then try again.",
+  unreachable: "This machine did not answer. Check this device's connection, then try again.",
+  relay: "Resident Labs did not finish the sign-in. Try again.",
+  denied: "This browser was not approved. Ask for approval again, or sign in from a device you have used before.",
+  expired: "Nobody approved this browser within 10 minutes. Sign in again to ask once more.",
+};
+
+const encode = bytes => {
+  const input = bytes instanceof ArrayBuffer ? new Uint8Array(bytes) : bytes;
+  return btoa(Array.from(input, byte => String.fromCharCode(byte)).join("")).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+};
+const decode = value => {
+  const input = value.replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(input + "=".repeat((4 - input.length % 4) % 4)), char => char.charCodeAt(0));
+};
+const random = () => encode(crypto.getRandomValues(new Uint8Array(16)));
+const safePath = value => typeof value === "string" && value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\");
+
+let database;
+function db() {
+  return database ??= new Promise((resolve, reject) => {
+    const request = indexedDB.open("dyna-connect", 1);
+    request.onupgradeneeded = () => { request.result.createObjectStore("keys"); request.result.createObjectStore("pins"); };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => { database = undefined; reject(request.error); };
+  });
+}
+async function stored(name, mode, action) {
+  const connection = await db();
+  return new Promise((resolve, reject) => {
+    const transaction = connection.transaction(name, mode);
+    const request = action(transaction.objectStore(name));
+    transaction.oncomplete = () => resolve(request.result);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+const getPin = machine => stored("pins", "readonly", object => object.get(machine));
+const getOriginPin = origin => stored("pins", "readonly", object => object.get(["origin", origin]));
+const findPin = async machine => await getOriginPin(location.origin) ?? (machine ? await getPin(machine) : undefined);
+const putPin = pin => stored("pins", "readwrite", object => {
+  object.put(pin, pin.machine);
+  return object.put(pin, ["origin", location.origin]);
+});
+
+let keyPromise;
+function deviceKey() {
+  return keyPromise ??= (async () => {
+    const existing = await stored("keys", "readonly", object => object.get("device"));
+    if (existing) return existing;
+    const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+    await stored("keys", "readwrite", object => object.put(pair, "device"));
+    return pair;
+  })().catch(error => { keyPromise = undefined; throw error; });
+}
+async function publicJwk(pair) {
+  const { crv, kty, x, y } = await crypto.subtle.exportKey("jwk", pair.publicKey);
+  return { crv, kty, x, y };
+}
+async function thumbprint(pair) {
+  return encode(await crypto.subtle.digest("SHA-256", encoder.encode(JSON.stringify(await publicJwk(pair)))));
+}
+async function proof(pair, path) {
+  const part = value => encode(encoder.encode(JSON.stringify(value)));
+  const head = part({ typ: "dpop+jwt", alg: "ES256", jwk: await publicJwk(pair) });
+  const body = part({ htm: "POST", htu: location.origin + path, iat: Math.floor(Date.now() / 1000), jti: random() });
+  const sig = await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, pair.privateKey, encoder.encode(head + "." + body));
+  return head + "." + body + "." + encode(sig);
+}
+
+function allowedOrigin(value) {
+  try {
+    const url = new URL(value);
+    const loopback = url.hostname === "localhost" || url.hostname.endsWith(".localhost") || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+    return url.origin === value && !url.username && !url.password && (url.protocol === "https:" || (url.protocol === "http:" && loopback));
+  } catch { return false; }
+}
+const isHello = value => value !== null && typeof value === "object" &&
+  ["machine", "origin", "nonce", "sig", "relay", "key"].every(field => typeof value[field] === "string");
+async function hello() {
+  const nonce = random();
+  const response = await fetch("/connect/v1/hello?nonce=" + nonce, { credentials: "omit", cache: "no-store", signal: AbortSignal.timeout(3000) });
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error("hello failed");
+  const data = await response.json();
+  if (!isHello(data) || data.origin !== location.origin || data.nonce !== nonce) throw new Error("invalid hello");
+  return data;
+}
+async function verifyHello(greeting) {
+  try {
+    const key = await crypto.subtle.importKey("raw", decode(greeting.key), "Ed25519", false, ["verify"]);
+    const message = encoder.encode("dyna-connect-hello.v1\n" + greeting.machine + "\n" + greeting.origin + "\n" + greeting.nonce);
+    return await crypto.subtle.verify("Ed25519", key, decode(greeting.sig), message);
+  } catch { return false; }
+}
+async function fingerprint(key) {
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", decode(key)));
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  return Array.from(hash.slice(0, 16), byte => alphabet[byte % 32]).join("").match(/.{4}/g)?.join("-") ?? "";
+}
+
+async function checkPin(greeting, pin) {
+  if (!await verifyHello(greeting)) return pin ? { kind: "stop", pin, offered: "", field: "proof" } : { kind: "failed", problem: "unreachable" };
+  if (!pin) return undefined;
+  if (greeting.machine !== pin.machine) return { kind: "stop", pin, offered: "", field: "proof" };
+  if (greeting.key !== pin.key) return { kind: "stop", pin, offered: greeting.key, field: "key" };
+  if (greeting.relay !== pin.relay) return { kind: "stop", pin, offered: greeting.relay, field: "relay" };
+  return undefined;
+}
+
+async function beginConnect(greeting) {
+  if (!allowedOrigin(greeting.relay)) return { kind: "failed", problem: "relay" };
+  const state = random();
+  const asked = new URLSearchParams(location.search).get("return");
+  sessionStorage.setItem(KEYS.state, state);
+  sessionStorage.setItem(KEYS.machine, greeting.machine);
+  sessionStorage.setItem(KEYS.key, greeting.key);
+  sessionStorage.setItem(KEYS.relay, greeting.relay);
+  sessionStorage.setItem(KEYS.ret, safePath(asked) ? asked : sessionStorage.getItem(KEYS.ret) ?? "/");
+  const params = new URLSearchParams({ machine: greeting.machine, origin: location.origin, jkt: await thumbprint(await deviceKey()), state });
+  location.assign(greeting.relay + "/open?" + params);
+  return undefined;
+}
+
+function readLanding(fragment) {
+  const params = new URLSearchParams(fragment.replace(/^#/, ""));
+  const landing = {
+    params,
+    code: params.get("code"),
+    handoff: params.get("handoff"),
+    machine: params.get("mid"),
+    key: params.get("mk"),
+    relay: params.get("handoff") ? params.get("relay") : sessionStorage.getItem(KEYS.relay),
+    expectedMachine: sessionStorage.getItem(KEYS.machine),
+    expectedKey: sessionStorage.getItem(KEYS.key),
+    expectedState: sessionStorage.getItem(KEYS.state),
+  };
+  for (const key of [KEYS.machine, KEYS.key, KEYS.relay]) sessionStorage.removeItem(key);
+  return landing;
+}
+function landingValid(l) {
+  if ((!l.code && !l.handoff) || !l.machine || !l.key || !l.relay) return false;
+  if (!l.code) return true;
+  return !!l.expectedState && l.params.get("state") === l.expectedState && l.machine === l.expectedMachine && l.key === l.expectedKey;
+}
+
+async function verifyLanding(l, pin) {
+  if (pin && pin.machine !== l.machine) return { kind: "stop", pin, offered: "", field: "proof", returning: true };
+  if (pin && pin.key !== l.key) return { kind: "stop", pin, offered: l.key, field: "key", returning: true };
+  let greeting;
+  try { greeting = await hello(); } catch { return { kind: "failed", problem: "unreachable" }; }
+  if (!greeting || greeting.machine !== l.machine) return { kind: "failed", problem: "state" };
+  const stopped = await checkPin(greeting, pin);
+  if (stopped) return stopped.kind === "stop" ? { ...stopped, returning: true } : stopped;
+  if (greeting.relay !== l.relay) return { kind: "stop", pin: pin ?? { machine: l.machine, key: l.key, relay: l.relay, at: Date.now() }, offered: greeting.relay, field: "relay", returning: true };
+  if (!allowedOrigin(greeting.relay)) return { kind: "failed", problem: "relay" };
+  if (greeting.key !== l.key) return pin ? { kind: "stop", pin, offered: greeting.key, field: "key", returning: true } : { kind: "failed", problem: "state" };
+  if (!pin) await putPin({ machine: l.machine, key: l.key, relay: greeting.relay, at: Date.now() });
+  return undefined;
+}
+
+async function exchange(l) {
+  const body = JSON.stringify({ ...(l.handoff ? { handoff: l.handoff } : { code: l.code }), proof: await proof(await deviceKey(), "/api/connect/session") });
+  const response = await fetch("/api/connect/session", {
+    method: "POST",
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { "Content-Type": "application/json", "X-Dyna": "1" },
+    body,
+  }).catch(() => undefined);
+  if (!response) return { kind: "offline" };
+  const data = await response.json().catch(() => ({}));
+  if (response.ok) return { kind: "issued", data };
+  if (response.status === 403 && data?.error === "approval_pending" && typeof data.verification_code === "string") {
+    return { kind: "pending", code: data.verification_code };
+  }
+  if (response.status === 429) return { kind: "limit" };
+  return { kind: "refused", status: response.status };
+}
+
+function finish(l, data) {
+  sessionStorage.setItem(KEYS.session, JSON.stringify({
+    session: data.session,
+    access_token: data.access_token,
+    expires: data.expires,
+    grant_end: data.grant_end,
+  }));
+  const route = l.params.get("route");
+  if (l.handoff && route) sessionStorage.setItem(KEYS.move, new URLSearchParams({ route, name: l.params.get("name") ?? "this machine" }).toString());
+  const destination = (l.handoff ? l.params.get("return") : sessionStorage.getItem(KEYS.ret)) ?? "/";
+  sessionStorage.removeItem(KEYS.ret);
+  location.replace(safePath(destination) ? destination : "/");
+}
+
+async function landed(fragment) {
+  const l = readLanding(fragment);
+  if (!landingValid(l)) return show({ kind: "failed", problem: "state" });
+  sessionStorage.removeItem(KEYS.state);
+  show({ kind: "checking" });
+  const pin = await findPin(l.machine);
+  const stopped = await verifyLanding(l, pin);
+  if (stopped) return show(stopped);
+  return redeem(l, 0);
+}
+
+async function redeem(l, attempt) {
+  const result = await exchange(l);
+  if (result.kind === "issued") return finish(l, result.data);
+  const polling = attempt > 0;
+  if (result.kind === "pending" || (polling && (result.kind === "offline" || result.kind === "limit"))) {
+    if (attempt >= POLL_LIMIT) return show({ kind: "failed", problem: "expired" });
+    if (result.kind === "pending") current.code = result.code;
+    show({ kind: "pending", code: current.code, quiet: result.kind !== "pending" });
+    poller = setTimeout(() => void redeem(l, attempt + 1), POLL_MS);
+    return undefined;
+  }
+  if (result.kind === "offline") return show({ kind: "failed", problem: "unreachable" });
+  if (result.kind === "limit") return show({ kind: "failed", problem: "limit" });
+  if (polling && result.status === 403) return show({ kind: "failed", problem: "denied" });
+  return show({ kind: "failed", problem: result.status === 403 ? "code" : "relay" });
+}
+
+async function visited() {
+  let greeting;
+  try { greeting = await hello(); } catch { return show({ kind: "failed", problem: "unreachable", retry: true }); }
+  if (!greeting) return show({ kind: "unlinked" });
+  let pin;
+  try { pin = await findPin(greeting.machine); } catch { pin = undefined; }
+  const checked = await checkPin(greeting, pin);
+  if (checked) return show(checked);
+  if (pin) await putPin(pin).catch(() => undefined);
+  return show({ kind: "signin", greeting, pin, fingerprint: await fingerprint(greeting.key) });
+}
+
+const app = document.getElementById("app");
+const current = { code: "" };
+let poller;
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [name, value] of Object.entries(props)) {
+    if (name === "class") node.className = value;
+    else if (name === "on") for (const [event, handler] of Object.entries(value)) node.addEventListener(event, handler);
+    else node.setAttribute(name, value);
+  }
+  for (const child of children.flat()) if (child !== null && child !== undefined && child !== false) node.append(child);
+  return node;
+}
+const svg = markup => {
+  const holder = document.createElement("span");
+  holder.innerHTML = markup;
+  return holder.firstElementChild;
+};
+const LOGO = '<svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path d="M5 4h6.2c4.6 0 7.8 3.2 7.8 8s-3.2 8-7.8 8H5z"/></svg>';
+const PASSKEY = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="3.6"/><path d="M3 20a6 6 0 0 1 9.5-4.8"/><circle cx="17.5" cy="14" r="2.4"/><path d="M17.5 16.4V22M17.5 19.5h2.2"/></svg>';
+const mark = (tone, label) => el("div", { class: tone ? `mark ${tone}` : "mark" }, svg(LOGO), label);
+const host = () => el("code", {}, location.host);
+const hostOf = value => allowedOrigin(value) ? new URL(value).host : "an invalid address";
+const dateOf = at => new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+const recheck = label => {
+  const button = el("button", { class: "primary", type: "button" }, label);
+  button.addEventListener("click", () => {
+    button.disabled = true;
+    button.textContent = "Checking…";
+    visited().catch(() => show({ kind: "failed", problem: "unreachable", retry: true }));
+  });
+  return button;
+};
+const startOver = label => el("button", { class: "secondary", type: "button", on: { click: () => location.replace("/connect") } }, label);
+
+const views = {
+  checking: () => [
+    mark("", "Dyna"),
+    el("h1", {}, "Signing in…"),
+    el("p", {}, "Checking that this is the machine this browser trusts: its key must match the one saved here."),
+  ],
+  unlinked: () => [
+    mark("", "Dyna"),
+    el("h1", {}, "Connect is not linked on this machine"),
+    el("p", {}, host(), " does not take Resident Labs sign‑ins yet."),
+    el("p", {}, "On the machine itself, open ", el("strong", {}, "Settings › Sharing & access"), " and turn on Connect. Then check again here."),
+    el("div", { class: "stack" }, recheck("Check again")),
+  ],
+  signin: ({ greeting, pin, fingerprint: fp }) => {
+    const button = el("button", { class: "primary", type: "button" }, svg(PASSKEY), "Sign in with Resident Labs");
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        const value = await beginConnect(greeting);
+        if (value) show(value);
+      } catch { show({ kind: "failed", problem: "unreachable", retry: true }); }
+    });
+    return [
+      mark("", "Dyna"),
+      el("h1", {}, pin ? "Signed out" : "Sign in to Dyna"),
+      pin
+        ? el("p", {}, "Your Connect sign-in to ", host(), " on this browser ended. Sign in again to return to where you left off.")
+        : el("p", {}, host(), " uses Resident Labs Connect. Sign in with your Resident Labs passkey."),
+      el("div", { class: "stack" }, button),
+      el("p", { class: "small" }, "You sign in on ", el("code", {}, hostOf(greeting.relay)), " and come back here.",
+        pin ? "" : " From then on, this browser remembers this machine's key and checks it at every sign-in."),
+      el("div", { class: "key" }, el("span", {}, "Machine key"), el("code", {}, fp)),
+    ];
+  },
+  pending: ({ code, quiet }) => [
+    mark("", "Dyna"),
+    el("h1", {}, "Approve this browser"),
+    el("p", {}, "This browser is new to ", host(), ". On a device that is already signed in, or on the machine itself, open ",
+      el("strong", {}, "Settings › Sharing & access"), " and approve the request with this code."),
+    el("div", { class: "code" }, el("span", { id: "code-label" }, "Verification code"), el("output", { "aria-labelledby": "code-label" }, code)),
+    el("div", { class: "waiting", role: "status" }, el("span", { class: "pulse", "aria-hidden": "true" }),
+      quiet ? "The machine did not answer. Still trying…" : "Waiting for your approval…"),
+    el("p", { class: "small" }, "Once approved, this page signs you in by itself."),
+    el("div", { class: "stack" }, startOver("Cancel")),
+  ],
+  stop: value => {
+    const { pin, field, offered, returning } = value;
+    const what = field === "key" ? "key" : "sign-in service";
+    const facts = el("dl", { class: "facts" },
+      el("dt", {}, `Trusted since ${dateOf(pin.at)}`), el("dd", {}, el("code", {}, field === "relay" ? pin.relay : value.trusted)));
+    if (field !== "proof") facts.append(el("dt", {}, "Offered now"), el("dd", { class: "offered" }, el("code", {}, field === "key" ? value.offeredPrint : offered)));
+    return [
+      mark("danger", "Security check failed"),
+      el("h1", {}, "Do not continue"),
+      el("p", {}, field === "proof"
+        ? "This page could not prove that it is the machine this browser trusts."
+        : `This page offers a different ${what} for this machine than the one this browser trusts. Either the machine was set up again, or someone is posing as it.`),
+      facts,
+      field === "proof" ? null : el("p", {}, el("strong", {}, "If you set the machine up again: "),
+        "open ", el("strong", {}, "Settings › Sharing & access"), " on the machine itself and ",
+        field === "relay" ? "check its sign-in service. If it matches the offered one" : "compare its key. If it matches the offered key",
+        ", remove this site's data in your browser, then sign in again."),
+      el("p", {}, field === "proof"
+        ? (returning ? "Close this tab. Your sign-in code was not used." : "Close this tab. You have not signed in.")
+        : (returning ? "Otherwise, close this tab. Your sign-in code was not used." : "Otherwise, close this tab. You have not signed in.")),
+    ];
+  },
+  failed: ({ problem, retry }) => [
+    mark("", "Dyna"),
+    el("h1", {}, "Sign-in did not finish"),
+    el("p", { class: "danger-text", role: "alert" }, PROBLEMS[problem] ?? PROBLEMS.relay),
+    el("div", { class: "stack" }, retry ? recheck("Try again")
+      : el("button", { class: "primary", type: "button", on: { click: () => location.replace("/connect") } }, "Sign in again")),
+  ],
+};
+
+async function show(value) {
+  clearTimeout(poller);
+  if (value.kind === "stop") {
+    value.trusted = await fingerprint(value.pin.key).catch(() => "");
+    value.offeredPrint = value.field === "key" && value.offered ? await fingerprint(value.offered).catch(() => "") : "";
+  }
+  const kind = value.kind === "pending" && app.dataset.view === "pending" ? "pending-tick" : value.kind;
+  if (kind === "pending-tick") {
+    const status = app.querySelector(".waiting");
+    if (status) status.lastChild.textContent = value.quiet ? "The machine did not answer. Still trying…" : "Waiting for your approval…";
+    const output = app.querySelector(".code output");
+    if (output) output.textContent = value.code;
+    return undefined;
+  }
+  app.dataset.view = value.kind;
+  app.replaceChildren(...views[value.kind](value).filter(Boolean));
+  document.title = value.kind === "stop" ? "Do not continue · Dyna" : value.kind === "pending" ? "Approve this browser · Dyna" : "Sign in · Dyna";
+  return undefined;
+}
+
+const fragment = location.hash;
+if (/[#&](code|handoff)=/.test(fragment)) {
+  history.replaceState(null, "", "/connect");
+  landed(fragment).catch(() => show({ kind: "failed", problem: "unreachable" }));
+} else {
+  visited().catch(() => show({ kind: "failed", problem: "unreachable", retry: true }));
+}
+</script>
+</body>
+</html>

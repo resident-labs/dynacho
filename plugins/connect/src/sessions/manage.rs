@@ -44,6 +44,13 @@ impl SessionManager {
         Ok(())
     }
 
+    pub async fn deny_device(&self, host: &dyn Host, jkt: &str) -> Result<(), ConnectError> {
+        store::delete_pending_approval(host, jkt).await?;
+        let mut rt = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
+        rt.codes.retain(|_, code| code.jkt != jkt);
+        Ok(())
+    }
+
     pub async fn list_devices(&self, host: &dyn Host) -> Result<ListDevicesRes, ConnectError> {
         let now = host.now_secs();
         let trusted = store::list_devices(host).await?;

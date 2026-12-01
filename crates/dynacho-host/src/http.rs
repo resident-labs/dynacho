@@ -19,6 +19,7 @@ use tokio::io::AsyncReadExt;
 use crate::boot::DynachoHost;
 use crate::config::{ConfigError, validate_bind_security};
 use crate::connect_http::{ConnectAuthorizer, cors_middleware, routes as connect_routes};
+use crate::connect_page;
 use crate::owner_bridge::OwnerBridgePlugin;
 
 #[derive(Debug, Error)]
@@ -72,6 +73,7 @@ pub fn build_connect_router(host: &DynachoHost) -> Router {
         authorizer,
     )
     .merge(connect_router)
+    .merge(connect_page::router())
     .layer(axum::middleware::from_fn_with_state(
         Arc::clone(&host.connect),
         cors_middleware,

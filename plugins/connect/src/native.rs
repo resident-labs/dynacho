@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
+use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
 
@@ -19,6 +20,7 @@ use crate::models::{
 };
 use crate::operations::LinkOperations;
 use crate::sessions::SessionManager;
+use crate::settings::{self, Parts, Ui};
 use crate::store;
 use crate::tunnel::{CloudflaredRunner, TunnelContext, TunnelRunner, TunnelSupervisor};
 
@@ -30,11 +32,13 @@ struct MountedState {
     sessions: Arc<SessionManager>,
     tunnel: Arc<TunnelSupervisor>,
     routes: Arc<Mutex<Vec<ReportedEndpoint>>>,
+    relay: Option<String>,
 }
 
 pub struct DynaConnectNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     runner: Arc<dyn TunnelRunner>,
+    ui: Ui,
 }
 
 impl DynaConnectNativePlugin {
@@ -46,6 +50,7 @@ impl DynaConnectNativePlugin {
         Self {
             mounted: Mutex::new(None),
             runner,
+            ui: Ui::default(),
         }
     }
 
@@ -77,7 +82,9 @@ impl DynaConnectNativePlugin {
 
     pub async fn revoke(&self, jws_body: &str) -> Result<RevokeRes, ConnectError> {
         let (host, sessions) = self.session_handles()?;
-        sessions.revoke(host.as_ref(), jws_body).await
+        let revoked = sessions.revoke(host.as_ref(), jws_body).await?;
+        settings::notify(host.as_ref()).await;
+        Ok(revoked)
     }
 
     pub async fn exchange(
@@ -86,7 +93,9 @@ impl DynaConnectNativePlugin {
         req: ExchangeReq,
     ) -> Result<ExchangeOutcome, ConnectError> {
         let (host, sessions) = self.session_handles()?;
-        sessions.exchange(host.as_ref(), origin, req).await
+        let outcome = sessions.exchange(host.as_ref(), origin, req).await?;
+        settings::notify(host.as_ref()).await;
+        Ok(outcome)
     }
 
     pub async fn renew(
@@ -116,7 +125,9 @@ impl DynaConnectNativePlugin {
 
     pub async fn logout(&self, session_id: &str) -> Result<(), ConnectError> {
         let (host, sessions) = self.session_handles()?;
-        sessions.logout(host.as_ref(), session_id).await
+        sessions.logout(host.as_ref(), session_id).await?;
+        settings::notify(host.as_ref()).await;
+        Ok(())
     }
 
     pub async fn routes(
@@ -192,11 +203,59 @@ impl DynaConnectNativePlugin {
                     Arc::clone(&m.sessions),
                 )
             })
-            .ok_or_else(|| {
-                KernelError::plugin("not_mounted", "dyna.connect plugin is not mounted")
-            })
+            .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.connect plugin is not mounted"))
     }
 }
+
+impl DynaConnectNativePlugin {
+    fn ui_parts(&self) -> Result<Parts, KernelError> {
+        self.mounted
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .map(|m| Parts {
+                host: Arc::clone(&m.host),
+                ops: Arc::clone(&m.ops),
+                sessions: Arc::clone(&m.sessions),
+                relay: m.relay.clone(),
+            })
+            .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.connect plugin is not mounted"))
+    }
+
+    async fn invoke_ui(
+        &self,
+        parts: &Parts,
+        method: &str,
+        value: Value,
+    ) -> Result<Payload, KernelError> {
+        if method == "render_ui" {
+            let req: RenderReq = decode(value).map_err(host_to_kernel)?;
+            if req.slot != settings::SLOT {
+                return Err(host_to_kernel(settings::unknown_slot(&req.slot)));
+            }
+            return Payload::json(&settings::render(parts, &self.ui).await);
+        }
+        let req: UiActionReq = decode(value).map_err(host_to_kernel)?;
+        let res = settings::handle_action(parts, &self.ui, req).await;
+        settings::notify(parts.host.as_ref()).await;
+        Payload::json(&res)
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct RenderReq {
+    slot: String,
+}
+
+const MUTATING: [&str; 7] = [
+    "start_link",
+    "cancel_link",
+    "unlink",
+    "revoke_session",
+    "approve_device",
+    "revoke_device",
+    "set_settings",
+];
 
 impl Default for DynaConnectNativePlugin {
     fn default() -> Self {
@@ -287,12 +346,14 @@ impl PluginInstance for DynaConnectNativePlugin {
             ));
             let _ = ops.resume(Arc::clone(&host)).await;
             schedule_sweep(host.as_ref()).await;
+            settings::register(host.as_ref()).await;
             *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedState {
                 host,
                 ops,
                 sessions,
                 tunnel,
                 routes,
+                relay: cfg.relay.filter(|relay| !relay.trim().is_empty()),
             });
             Ok(())
         })
@@ -306,6 +367,7 @@ impl PluginInstance for DynaConnectNativePlugin {
                 .unwrap_or_else(|err| err.into_inner())
                 .take();
             if let Some(state) = taken {
+                settings::unregister(state.host.as_ref()).await;
                 cancel_timers(state.host.as_ref()).await;
                 state.ops.stop();
                 state.tunnel.stop();
@@ -324,11 +386,17 @@ impl PluginInstance for DynaConnectNativePlugin {
             if service != SERVICE {
                 return Err(KernelError::ServiceNotFound(service.to_owned()));
             }
-            let (host, ops, sessions) = self.all_handles()?;
             let value = request_json(&input)?;
-            let out = dispatch_service(host, ops, sessions, method, value)
+            if matches!(method, "render_ui" | "ui_action") {
+                return self.invoke_ui(&self.ui_parts()?, method, value).await;
+            }
+            let (host, ops, sessions) = self.all_handles()?;
+            let out = dispatch_service(Arc::clone(&host), ops, sessions, method, value)
                 .await
                 .map_err(connect_to_kernel)?;
+            if MUTATING.contains(&method) {
+                settings::notify(host.as_ref()).await;
+            }
             Payload::json(&out)
         })
     }
@@ -376,7 +444,9 @@ async fn dispatch_service(
         "list_sessions" => to_value(&sessions.list_sessions(host.as_ref()).await?),
         "revoke_session" => {
             let req: RevokeSessionReq = parse_input(input)?;
-            sessions.revoke_session(host.as_ref(), &req.session_id).await?;
+            sessions
+                .revoke_session(host.as_ref(), &req.session_id)
+                .await?;
             Ok(json!({ "ok": true }))
         }
         "list_devices" => to_value(&sessions.list_devices(host.as_ref()).await?),
@@ -478,6 +548,10 @@ fn host_error(error: KernelError) -> HostError {
         KernelError::Plugin { code, message } => HostError::new(code, message),
         other => HostError::new("kernel", other.to_string()),
     }
+}
+
+fn host_to_kernel(error: HostError) -> KernelError {
+    KernelError::plugin(error.code, error.message)
 }
 
 fn connect_to_kernel(error: ConnectError) -> KernelError {
