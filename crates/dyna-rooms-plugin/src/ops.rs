@@ -185,7 +185,7 @@ pub(crate) struct RoomSummary {
     pub id: String,
     pub name: String,
     pub paused: bool,
-    pub feed_head: u64,
+    pub feed_head: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

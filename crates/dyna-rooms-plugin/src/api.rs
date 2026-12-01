@@ -167,11 +167,14 @@ pub(crate) struct OwnerDmReq {
     pub(crate) text: String,
 }
 
-async fn owner_dm<H: Host + ?Sized>(
+pub(crate) async fn owner_dm<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: OwnerDmReq,
 ) -> Result<ops::PostRes, HostError> {
+    if req.text.trim().is_empty() {
+        return Err(HostError::new("invalid_input", "a message needs text"));
+    }
     let room_tree = ops::load_tree(host, &req.room_id).await?;
     let target = room_tree
         .sessions

@@ -83,8 +83,8 @@ async fn feed_head<H: Host>(state: &RoomsState, host: &H, room_id: &str) -> u64 
     res.rooms
         .into_iter()
         .find(|r| r.id == room_id)
-        .map(|r| r.feed_head)
-        .unwrap()
+        .and_then(|r| r.feed_head)
+        .unwrap_or(0)
 }
 
 #[tokio::test]
@@ -176,4 +176,24 @@ async fn feed_head_is_the_last_feed_seq_and_moves_with_each_post() {
     .unwrap();
     assert_eq!(feed_head(&state, &host, &room_id).await, posted.seq);
     assert!(posted.seq > last);
+}
+
+#[tokio::test]
+async fn owner_dm_refuses_blank_text() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let (room_id, session_id) = room_with_child(&state, &host).await;
+    let meta = CallMeta {
+        service: SERVICE,
+        method: "owner_dm",
+    };
+    let refused = api::dispatch(
+        &state,
+        &host,
+        meta,
+        json!({"room_id": room_id, "session_id": session_id, "text": "  "}),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(refused.code, "invalid_input");
 }
