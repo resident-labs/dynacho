@@ -5,7 +5,21 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::READ_CAP;
+use crate::manifest::{COMPUTE_HOSTS_SERVICE, READ_CAP};
+
+#[derive(Clone, Copy)]
+pub(crate) enum Place<'a> {
+    Local(&'a str),
+    Remote(&'a str),
+}
+
+pub(crate) struct RemoteStart<'a> {
+    pub host_id: &'a str,
+    pub id: &'a str,
+    pub script: &'a str,
+    pub timeout_secs: u64,
+    pub use_systemd: bool,
+}
 
 #[derive(Deserialize)]
 struct ShellOut {
@@ -37,6 +51,30 @@ pub(crate) fn start_command(id: &str, script: &str) -> String {
     )
 }
 
+pub(crate) fn start_remote_command(spec: &RemoteStart<'_>) -> String {
+    let encoded = STANDARD.encode(spec.script);
+    let inner = if spec.use_systemd {
+        format!(
+            "systemd-run --user --scope -p RuntimeMaxSec={} sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"'",
+            spec.timeout_secs
+        )
+    } else {
+        format!(
+            "sh -c 'echo $$ >\"$d/pid\"; exec timeout {} bash \"$d/cmd.sh\"'",
+            spec.timeout_secs
+        )
+    };
+    format!(
+        "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{}\"; export d; mkdir -p \"$d\" \
+         && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
+         && {{ ( setsid -w {inner} >\"$d/out\" 2>&1 </dev/null; \
+         echo $? >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
+         i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
+         echo \"$d\"; cat \"$d/pid\"",
+        spec.id
+    )
+}
+
 fn exit_command(dir: &str) -> String {
     let path = quote(&format!("{dir}/exit"));
     format!("test -f {path} && cat {path}")
@@ -63,23 +101,36 @@ fn kill_command(pgid: i64) -> String {
     )
 }
 
-async fn run_as(
+async fn run_in(
     host: &dyn Host,
-    cwd: &str,
+    place: Place<'_>,
     command: String,
     session_id: Option<&str>,
 ) -> Result<ShellOut, HostError> {
-    call_json(
-        host,
-        services::SHELL_LOCAL,
-        "run",
-        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-    )
-    .await
+    match place {
+        Place::Local(cwd) => {
+            call_json(
+                host,
+                services::SHELL_LOCAL,
+                "run",
+                &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
+            )
+            .await
+        }
+        Place::Remote(host_id) => {
+            call_json(
+                host,
+                COMPUTE_HOSTS_SERVICE,
+                "exec",
+                &json!({ "host_id": host_id, "argv": ["sh", "-c", command], "timeout_ms": 15_000 }),
+            )
+            .await
+        }
+    }
 }
 
-async fn run(host: &dyn Host, cwd: &str, command: String) -> Result<ShellOut, HostError> {
-    run_as(host, cwd, command, None).await
+async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
+    run_in(host, place, command, None).await
 }
 
 pub(crate) enum Slice {
@@ -90,6 +141,7 @@ pub(crate) enum Slice {
 
 pub(crate) async fn wait_slice(
     host: &dyn Host,
+    place: Place<'_>,
     dir: &str,
     session_id: &str,
     secs: u64,
@@ -97,7 +149,7 @@ pub(crate) async fn wait_slice(
     let exit = quote(&format!("{dir}/exit"));
     let command =
         format!("timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit}");
-    let out = run_as(host, "/", command, Some(session_id)).await?;
+    let out = run_in(host, place, command, Some(session_id)).await?;
     Ok(match out.exit_code {
         0 => Slice::Exited,
         130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
@@ -105,13 +157,7 @@ pub(crate) async fn wait_slice(
     })
 }
 
-pub(crate) async fn start(
-    host: &dyn Host,
-    cwd: &str,
-    id: &str,
-    script: &str,
-) -> Result<Started, HostError> {
-    let out = run(host, cwd, start_command(id, script)).await?;
+fn parse_started(out: ShellOut) -> Result<Started, HostError> {
     let mut lines = out.stdout.lines();
     let dir = lines.next().unwrap_or("").trim().to_owned();
     let pgid = lines.next().and_then(|line| line.trim().parse().ok());
@@ -127,8 +173,45 @@ pub(crate) async fn start(
     }
 }
 
-pub(crate) async fn exit_code(host: &dyn Host, dir: &str) -> Result<Option<i32>, HostError> {
-    let out = run(host, "/", exit_command(dir)).await?;
+pub(crate) async fn start(
+    host: &dyn Host,
+    cwd: &str,
+    id: &str,
+    script: &str,
+) -> Result<Started, HostError> {
+    let out = run(host, Place::Local(cwd), start_command(id, script)).await?;
+    parse_started(out)
+}
+
+pub(crate) async fn start_remote(
+    host: &dyn Host,
+    spec: RemoteStart<'_>,
+) -> Result<Started, HostError> {
+    let out = run(
+        host,
+        Place::Remote(spec.host_id),
+        start_remote_command(&spec),
+    )
+    .await?;
+    parse_started(out)
+}
+
+pub(crate) async fn probe_systemd_user(host: &dyn Host, host_id: &str) -> bool {
+    run(
+        host,
+        Place::Remote(host_id),
+        "systemd-run --user --scope true".to_owned(),
+    )
+    .await
+    .is_ok_and(|out| out.exit_code == 0)
+}
+
+pub(crate) async fn exit_code(
+    host: &dyn Host,
+    place: Place<'_>,
+    dir: &str,
+) -> Result<Option<i32>, HostError> {
+    let out = run(host, place, exit_command(dir)).await?;
     if out.exit_code != 0 {
         return Ok(None);
     }
@@ -141,8 +224,8 @@ fn unpack(stdout: &str) -> Result<Vec<u8>, HostError> {
         .map_err(|error| HostError::new("output_unreadable", error.to_string()))
 }
 
-pub(crate) async fn tail(host: &dyn Host, dir: &str, bytes: usize) -> Vec<u8> {
-    match run(host, "/", tail_command(dir, bytes)).await {
+pub(crate) async fn tail(host: &dyn Host, place: Place<'_>, dir: &str, bytes: usize) -> Vec<u8> {
+    match run(host, place, tail_command(dir, bytes)).await {
         Ok(out) => unpack(&out.stdout).unwrap_or_default(),
         Err(_) => Vec::new(),
     }
@@ -150,24 +233,25 @@ pub(crate) async fn tail(host: &dyn Host, dir: &str, bytes: usize) -> Vec<u8> {
 
 pub(crate) async fn read_from(
     host: &dyn Host,
+    place: Place<'_>,
     dir: &str,
     from: usize,
 ) -> Result<Vec<u8>, HostError> {
-    unpack(&run(host, "/", read_command(dir, from)).await?.stdout)
+    unpack(&run(host, place, read_command(dir, from)).await?.stdout)
 }
 
-pub(crate) async fn remove(host: &dyn Host, dir: &str) {
+pub(crate) async fn remove(host: &dyn Host, place: Place<'_>, dir: &str) {
     if dir.contains("/dyna-jobs/") {
-        let _ = run(host, "/", format!("rm -rf {}", quote(dir))).await;
+        let _ = run(host, place, format!("rm -rf {}", quote(dir))).await;
     }
 }
 
-pub(crate) async fn kill(host: &dyn Host, pgid: i64) {
-    let _ = run(host, "/", kill_command(pgid)).await;
+pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, pgid: i64) {
+    let _ = run(host, place, kill_command(pgid)).await;
 }
 
-pub(crate) async fn alive(host: &dyn Host, pgid: i64) -> bool {
-    run(host, "/", format!("kill -0 -- -{pgid}"))
+pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, pgid: i64) -> bool {
+    run(host, place, format!("kill -0 -- -{pgid}"))
         .await
         .is_ok_and(|out| out.exit_code == 0)
 }

@@ -3,9 +3,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
+use crate::host_job;
 use crate::manifest::{
-    FOREGROUND_MS, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, ROOMS_SERVICE, SLICE_SECS,
-    TIMEOUT_CAP_MS,
+    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, POLL_FIRST_MS, RESULT_TAIL, ROOMS_SERVICE,
+    SERVICE, SLICE_SECS, TIMEOUT_CAP_MS,
 };
 use crate::poll::{capped, schedule};
 use crate::shell::{self, Slice};
@@ -14,12 +15,14 @@ use crate::store::{Job, JobState, finish, insert_job, prune_finished, session_jo
 use crate::text::{format_duration, tail_lossy};
 
 #[derive(Deserialize)]
-struct RunArgs {
-    command: String,
+pub(crate) struct RunArgs {
+    pub(crate) command: String,
     #[serde(default)]
-    description: Option<String>,
+    pub(crate) description: Option<String>,
     #[serde(default)]
-    timeout_ms: Option<i64>,
+    pub(crate) timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub(crate) host: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -74,7 +77,7 @@ async fn project_root(host: &dyn Host, session_id: &str) -> Result<String, HostE
         })
 }
 
-async fn session_room(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
+pub(crate) async fn session_room(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
     let found: SessionRoom = call_json(
         host,
         ROOMS_SERVICE,
@@ -90,18 +93,7 @@ async fn session_room(host: &dyn Host, session_id: &str) -> Result<String, HostE
     })
 }
 
-pub(crate) async fn run_command(
-    state: &JobsState,
-    host: &dyn Host,
-    session_id: &str,
-    arguments: Value,
-) -> Result<InvokeToolRes, HostError> {
-    let args: RunArgs = decode(arguments)?;
-    if args.command.trim().is_empty() {
-        return Err(HostError::new("invalid", "command must not be empty"));
-    }
-    let cwd = project_root(host, session_id).await?;
-    let room_id = session_room(host, session_id).await?;
+pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     let running = session_jobs(host, session_id)
         .await?
         .iter()
@@ -115,7 +107,54 @@ pub(crate) async fn run_command(
             ),
         ));
     }
-    prune_finished(host, session_id).await?;
+    prune_finished(host, session_id).await
+}
+
+async fn run_on_host(
+    host: &dyn Host,
+    session_id: &str,
+    target: String,
+    args: RunArgs,
+    arguments: Value,
+) -> Result<InvokeToolRes, HostError> {
+    if host.is_guest() {
+        return call_json(
+            host,
+            LINK_CLIENT_SERVICE,
+            "call",
+            &json!({
+                "service": SERVICE,
+                "method": "link_host_job",
+                "payload": arguments,
+            }),
+        )
+        .await;
+    }
+    host_job::submit_host_command(host, session_id, target, args).await
+}
+
+pub(crate) async fn run_command(
+    state: &JobsState,
+    host: &dyn Host,
+    session_id: &str,
+    arguments: Value,
+) -> Result<InvokeToolRes, HostError> {
+    let args: RunArgs = decode(arguments.clone())?;
+    if args.command.trim().is_empty() {
+        return Err(HostError::new("invalid", "command must not be empty"));
+    }
+    if let Some(target) = args
+        .host
+        .as_deref()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .map(str::to_owned)
+    {
+        return run_on_host(host, session_id, target, args, arguments).await;
+    }
+    let cwd = project_root(host, session_id).await?;
+    let room_id = session_room(host, session_id).await?;
+    check_capacity(host, session_id).await?;
     let id = state.next_id(host.now_ms());
     let started = shell::start(host, &cwd, &id, &args.command).await?;
     let job = Job {
@@ -136,6 +175,7 @@ pub(crate) async fn run_command(
         ended_ms: None,
         read_offset: 0,
         polls: 0,
+        host: None,
     };
     insert_job(host, &job).await?;
     wait_foreground(host, &job).await
@@ -194,7 +234,10 @@ async fn expired(
     None
 }
 
-async fn wait_foreground(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+pub(crate) async fn wait_foreground(
+    host: &dyn Host,
+    job: &Job,
+) -> Result<InvokeToolRes, HostError> {
     loop {
         let now = host.now_ms();
         if let Some(res) = expired(host, job, now).await {
@@ -203,7 +246,15 @@ async fn wait_foreground(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, Ho
         if let Some(who) = interrupted(host, &job.session_id).await {
             return background(host, job, Some(&who)).await;
         }
-        match shell::wait_slice(host, &job.dir, &job.session_id, slice_secs(job, now)).await {
+        match shell::wait_slice(
+            host,
+            job.place(),
+            &job.dir,
+            &job.session_id,
+            slice_secs(job, now),
+        )
+        .await
+        {
             Ok(Slice::Waiting) => {}
             Ok(Slice::Cancelled) => return cancelled(host, job).await,
             Ok(Slice::Exited) => return exit_found(host, job).await,
@@ -213,21 +264,21 @@ async fn wait_foreground(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, Ho
 }
 
 async fn exit_found(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    match shell::exit_code(host, &job.dir).await {
+    match shell::exit_code(host, job.place(), &job.dir).await {
         Ok(Some(code)) => exited(host, job, code).await,
         _ => background(host, job, None).await,
     }
 }
 
 async fn cancelled(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    shell::kill(host, job.pgid).await;
+    shell::kill(host, job.place(), job.pgid).await;
     finish(host, &job.id, (JobState::Cancelled, None, None)).await?;
     let text = "Command cancelled.".to_owned();
     Ok(result(false, text.clone(), text, None))
 }
 
 async fn output_of(host: &dyn Host, job: &Job) -> String {
-    let raw = shell::tail(host, &job.dir, RESULT_TAIL + 1).await;
+    let raw = shell::tail(host, job.place(), &job.dir, RESULT_TAIL + 1).await;
     let (shown, cut) = tail_lossy(&raw, RESULT_TAIL);
     if cut {
         format!(
@@ -259,7 +310,7 @@ async fn exited(host: &dyn Host, job: &Job, code: i32) -> Result<InvokeToolRes, 
 }
 
 async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    shell::kill(host, job.pgid).await;
+    shell::kill(host, job.place(), job.pgid).await;
     finish(host, &job.id, (JobState::Failed, None, Some("timeout"))).await?;
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");

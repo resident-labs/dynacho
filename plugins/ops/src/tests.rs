@@ -803,6 +803,7 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
 
 mod authority;
 mod climb;
+mod decide_grant;
 mod decider;
 mod question_climb;
 mod tools;

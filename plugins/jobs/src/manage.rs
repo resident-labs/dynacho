@@ -1,19 +1,35 @@
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, decode};
-use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
+use crate::host::{Host, HostError, call_json, decode};
+use crate::manifest::{LINK_CLIENT_SERVICE, SERVICE, STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::run::result;
 use crate::shell;
 use crate::store::{Job, JobState, delete_job, finish, get_job, list_jobs, session_jobs, update};
 use crate::text::{clip, format_duration, tail_lossy};
+
+const NO_JOBS: &str = "no jobs in this session";
 
 #[derive(Deserialize)]
 struct JobArgs {
     action: String,
     #[serde(default)]
     id: Option<String>,
+}
+
+async fn forward_manage(host: &dyn Host, arguments: Value) -> Result<InvokeToolRes, HostError> {
+    call_json(
+        host,
+        LINK_CLIENT_SERVICE,
+        "call",
+        &json!({
+            "service": SERVICE,
+            "method": "link_host_manage",
+            "payload": arguments,
+        }),
+    )
+    .await
 }
 
 async fn own_job(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<Job, HostError> {
@@ -27,22 +43,52 @@ async fn own_job(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<
     }
 }
 
+async fn merge_guest_status(host: &dyn Host, local: String, arguments: Value) -> String {
+    let Ok(remote) = forward_manage(host, arguments).await else {
+        return local;
+    };
+    if !remote.ok || remote.output.is_empty() || remote.output == NO_JOBS {
+        return local;
+    }
+    if local == NO_JOBS {
+        remote.output
+    } else {
+        format!("{local}\n\n{}", remote.output)
+    }
+}
+
 pub(crate) async fn job_tool(
     host: &dyn Host,
     session_id: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let args: JobArgs = decode(arguments)?;
+    let args: JobArgs = decode(arguments.clone())?;
+    if !matches!(args.action.as_str(), "status" | "output" | "cancel") {
+        return Err(HostError::new(
+            "invalid",
+            format!(
+                "unknown action '{}'; use status, output or cancel",
+                args.action
+            ),
+        ));
+    }
+    if host.is_guest()
+        && let Some(id) = args.id.as_deref()
+        && get_job(host, id).await?.is_none()
+    {
+        return forward_manage(host, arguments).await;
+    }
     let text = match args.action.as_str() {
-        "status" => status(host, session_id, args.id.as_deref()).await?,
-        "output" => output(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
-        "cancel" => cancel_one(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
-        other => {
-            return Err(HostError::new(
-                "invalid",
-                format!("unknown action '{other}'; use status, output or cancel"),
-            ));
+        "status" => {
+            let local = status(host, session_id, args.id.as_deref()).await?;
+            if host.is_guest() && args.id.is_none() {
+                merge_guest_status(host, local, arguments).await
+            } else {
+                local
+            }
         }
+        "output" => output(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
+        _ => cancel_one(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
     };
     Ok(result(true, format!("job {}", args.action), text, None))
 }
@@ -55,9 +101,17 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
         (state, None) => format!("{}, {lasted}", state.name()),
     };
-    let raw = shell::tail(host, &job.dir, tail_bytes + 1).await;
+    let on = job
+        .host
+        .as_deref()
+        .map_or_else(String::new, |host_id| format!(" on {host_id}"));
+    let raw = shell::tail(host, job.place(), &job.dir, tail_bytes + 1).await;
     let (tail, _) = tail_lossy(&raw, tail_bytes);
-    format!("job {} {how}: {}\n{tail}", job.id, clip(&job.command, 100))
+    format!(
+        "job {} {how}{on}: {}\n{tail}",
+        job.id,
+        clip(&job.command, 100)
+    )
 }
 
 async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<String, HostError> {
@@ -67,7 +121,7 @@ async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<S
     }
     let jobs = session_jobs(host, session_id).await?;
     if jobs.is_empty() {
-        return Ok("no jobs in this session".to_owned());
+        return Ok(NO_JOBS.to_owned());
     }
     let mut lines = Vec::new();
     for job in &jobs {
@@ -77,7 +131,7 @@ async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<S
 }
 
 async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    let bytes = shell::read_from(host, &job.dir, job.read_offset).await?;
+    let bytes = shell::read_from(host, job.place(), &job.dir, job.read_offset).await?;
     let from = job.read_offset;
     let advanced = update(host, &job.id, |row| {
         (row.read_offset == from).then(|| {
@@ -105,7 +159,7 @@ pub(crate) async fn cancel(host: &dyn Host, id: &str) -> Result<bool, HostError>
     let Some(job) = finish(host, id, (JobState::Cancelled, None, None)).await? else {
         return Ok(false);
     };
-    shell::kill(host, job.pgid).await;
+    shell::kill(host, job.place(), job.pgid).await;
     Ok(true)
 }
 

@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{ROOMS_SERVICE, SERVICE};
+use crate::manifest::{
+    COMPUTE_HOSTS_SERVICE, LINK_CLIENT_SERVICE, LINK_SERVICE, OPS_SERVICE, ROOMS_SERVICE, SERVICE,
+};
 use crate::state::JobsState;
 
 struct MockState {
@@ -35,6 +37,15 @@ struct MockState {
     fail_notices: usize,
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
+    hosts: Vec<String>,
+    systemd_exit: i32,
+    remote_execs: Vec<(String, String)>,
+    op_submits: Vec<Value>,
+    approve_state: Option<Arc<JobsState>>,
+    is_guest: bool,
+    link_calls: Vec<Value>,
+    link_reply: Value,
+    link_allows: Vec<Value>,
 }
 
 pub(crate) struct MockHost {
@@ -80,6 +91,21 @@ impl MockHost {
                 fail_notices: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
+                hosts: Vec::new(),
+                systemd_exit: 0,
+                remote_execs: Vec::new(),
+                op_submits: Vec::new(),
+                approve_state: None,
+                is_guest: false,
+                link_calls: Vec::new(),
+                link_reply: json!({
+                    "ok": true,
+                    "summary": "forwarded",
+                    "output": "forwarded output",
+                    "additions": 0,
+                    "deletions": 0
+                }),
+                link_allows: Vec::new(),
             }),
             gate: Gate::default(),
         })
@@ -198,6 +224,42 @@ impl MockHost {
     pub(crate) fn put_row(&self, id: &str, row: Value) {
         let key = ("dyna.jobs".to_owned(), format!("job:{id}"));
         self.state.lock().unwrap().kv.insert(key, row);
+    }
+
+    pub(crate) fn set_hosts(&self, hosts: &[&str]) {
+        self.state.lock().unwrap().hosts = hosts.iter().map(|s| (*s).to_owned()).collect();
+    }
+
+    pub(crate) fn set_systemd_ok(&self, ok: bool) {
+        self.state.lock().unwrap().systemd_exit = i32::from(!ok);
+    }
+
+    pub(crate) fn approve_with(&self, state: Arc<JobsState>) {
+        self.state.lock().unwrap().approve_state = Some(state);
+    }
+
+    pub(crate) fn set_guest(&self, guest: bool) {
+        self.state.lock().unwrap().is_guest = guest;
+    }
+
+    pub(crate) fn set_link_reply(&self, reply: Value) {
+        self.state.lock().unwrap().link_reply = reply;
+    }
+
+    pub(crate) fn remote_execs(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().remote_execs.clone()
+    }
+
+    pub(crate) fn op_submits(&self) -> Vec<Value> {
+        self.state.lock().unwrap().op_submits.clone()
+    }
+
+    pub(crate) fn link_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().link_calls.clone()
+    }
+
+    pub(crate) fn link_allows(&self) -> Vec<Value> {
+        self.state.lock().unwrap().link_allows.clone()
     }
 
     fn storage(&self, method: &str, input: &Value) -> Value {
@@ -342,6 +404,22 @@ impl MockHost {
         Ok(json!({}))
     }
 
+    fn compute_exec(&self, input: &Value) -> Result<Value, HostError> {
+        let host_id = input["host_id"].as_str().unwrap_or("").to_owned();
+        let command = input["argv"][2].as_str().unwrap_or("").to_owned();
+        let mut s = self.state.lock().unwrap();
+        s.remote_execs.push((host_id, command.clone()));
+        if command == "systemd-run --user --scope true" {
+            let code = s.systemd_exit;
+            return Ok(json!({ "stdout": "", "stderr": "", "exit_code": code }));
+        }
+        if command.starts_with("timeout ") {
+            return Ok(Self::slice(&mut s, &command));
+        }
+        let (stdout, code) = Self::exec(&mut s, &command);
+        Ok(json!({ "stdout": stdout, "stderr": "", "exit_code": code }))
+    }
+
     fn other(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
         match (service, method) {
@@ -376,6 +454,18 @@ impl MockHost {
                 };
                 Ok(json!({ "room_id": room }))
             }
+            (COMPUTE_HOSTS_SERVICE, "list") => {
+                let hosts: Vec<Value> = s.hosts.iter().map(|id| json!({ "id": id })).collect();
+                Ok(json!({ "hosts": hosts }))
+            }
+            (LINK_CLIENT_SERVICE, "call") => {
+                s.link_calls.push(input);
+                Ok(s.link_reply.clone())
+            }
+            (LINK_SERVICE, "allow") => {
+                s.link_allows.push(input);
+                Ok(json!({}))
+            }
             _ => Err(HostError::new(
                 "unknown_service",
                 format!("{service}.{method}"),
@@ -389,15 +479,43 @@ impl Host for MockHost {
         &self.gate
     }
 
+    fn is_guest(&self) -> bool {
+        self.state.lock().unwrap().is_guest
+    }
+
     fn call<'a>(
         &'a self,
         service: &'a str,
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if service == OPS_SERVICE && method == "op_submit" {
+            let approve_state = {
+                let mut s = self.state.lock().unwrap();
+                s.op_submits.push(input.clone());
+                s.approve_state.clone()
+            };
+            return Box::pin(async move {
+                let Some(jobs_state) = approve_state else {
+                    return Ok(json!({ "operation": { "id": "op_1", "state": "pending" } }));
+                };
+                let exec_input = json!({ "args": input["args"] });
+                let output =
+                    api::dispatch(&jobs_state, self, (SERVICE, "execute_approved"), exec_input)
+                        .await?;
+                Ok(json!({
+                    "operation": {
+                        "id": "op_1",
+                        "state": "done",
+                        "result": { "ok": true, "summary": "ok", "output": output }
+                    }
+                }))
+            });
+        }
         let res = match (service, method) {
             (services::STORAGE, _) => Ok(self.storage(method, &input)),
             (services::SHELL_LOCAL, _) => self.shell(&input),
+            (COMPUTE_HOSTS_SERVICE, "exec") => self.compute_exec(&input),
             (ROOMS_SERVICE, "post_notice") => self.notice(input),
             _ => self.other(service, method, input),
         };

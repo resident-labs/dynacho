@@ -49,7 +49,7 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn notice_text(host: &dyn Host, job: &Job) -> String {
-    let raw = shell::tail(host, &job.dir, WAKE_TAIL + 1).await;
+    let raw = shell::tail(host, job.place(), &job.dir, WAKE_TAIL + 1).await;
     let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
     let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
     let path = job.out_path();
@@ -116,7 +116,7 @@ async fn end(
     how: (JobState, Option<i32>, Option<&str>),
 ) -> Result<(), HostError> {
     if how.2 == Some("timeout") {
-        shell::kill(host, job.pgid).await;
+        shell::kill(host, job.place(), job.pgid).await;
     }
     match finish(host, &job.id, how).await? {
         Some(row) => wake_or_retry(host, &row).await,
@@ -135,7 +135,7 @@ async fn ended(host: &dyn Host, job: &Job, code: i32) -> Result<(), HostError> {
 
 async fn gone(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     host.sleep(GONE_RECHECK_MS).await;
-    match shell::exit_code(host, &job.dir).await? {
+    match shell::exit_code(host, job.place(), &job.dir).await? {
         Some(code) => ended(host, job, code).await,
         None => end(host, job, (JobState::Lost, None, None)).await,
     }
@@ -145,8 +145,8 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.background {
         return Ok(());
     }
-    let alive = shell::alive(host, job.pgid).await;
-    if let Some(code) = shell::exit_code(host, &job.dir).await? {
+    let alive = shell::alive(host, job.place(), job.pgid).await;
+    if let Some(code) = shell::exit_code(host, job.place(), &job.dir).await? {
         return ended(host, job, code).await;
     }
     if job.timed_out(host.now_ms()) {
