@@ -1,4 +1,4 @@
-use dyna_accounts_contracts::{LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
+use dyna_accounts_contracts::{ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
 use nacho_contracts::runtime::ListRuntimesRes;
 use nacho_contracts::services;
 use nacho_kernel::{Payload, PluginState};
@@ -36,7 +36,7 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
     let providers: ListAccountProvidersRes = host
         .kernel
         .call_service(
-            dyna_acp_agent::manifest::POOL_SERVICE,
+            ACCOUNTS_SERVICE,
             LIST_ACCOUNT_PROVIDERS,
             Payload::empty(),
         )

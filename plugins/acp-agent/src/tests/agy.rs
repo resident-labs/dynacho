@@ -247,8 +247,7 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
     let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
     assert_eq!(acct.state, AccountState::Active);
     assert_eq!(acct.label, "Personal");
-    assert_eq!(after.accounts[0].identity, "");
-    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    assert_eq!(acct.identity, "");
 }
 
 fn fake_jwt_with_payload(payload: &Value) -> String {

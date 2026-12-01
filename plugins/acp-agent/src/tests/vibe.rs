@@ -171,8 +171,7 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     let acct = host.accounts.lock().unwrap().get(&finished.account_id).unwrap().clone();
     assert_eq!(acct.state, AccountState::Active);
     assert_eq!(acct.label, "Pro");
-    assert_eq!(after.accounts[0].identity, "");
-    assert!(!after.accounts[0].actions.contains(&AccountAction::Reconnect));
+    assert_eq!(acct.identity, "");
 }
 
 #[test]

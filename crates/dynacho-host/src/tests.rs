@@ -19,6 +19,7 @@ use crate::http::{ServeError, build_router, serve_with_shutdown};
 const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.compute-hosts",
     "dyna.compute-host-ssh",
+    "dyna.accounts",
     "dyna.model-pool",
     "dyna.responsibilities",
     "dyna.link",
@@ -413,7 +414,7 @@ async fn bearer_auth_rejects_missing_and_wrong_token() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/owner/service/service.dyna_model_pool/list_accounts")
+                .uri("/owner/service/service.dyna_accounts/list_accounts")
                 .header(header::AUTHORIZATION, "Bearer wrong-token")
                 .body(Body::from("{}"))
                 .unwrap(),
