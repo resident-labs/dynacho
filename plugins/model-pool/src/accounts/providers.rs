@@ -13,7 +13,7 @@ use super::{
     pending_signin,
 };
 use crate::account_sources::provider_id;
-use crate::home_card::{state_label, state_tone};
+use crate::home_card::state_badge;
 use crate::store::Vendor;
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
@@ -130,6 +130,7 @@ fn account_row(
             }),
         ),
     });
+    let (badge, tone) = state_badge(item.state, item.usage.as_deref().unwrap_or_default());
     let hint = if takes_keys(provider) {
         "Replace key"
     } else {
@@ -139,7 +140,7 @@ fn account_row(
         id: format!("account-{}", item.id),
         icon: provider.icon.clone(),
         title: item.label.clone(),
-        badge: Some((state_label(item.state).to_owned(), state_tone(item.state))),
+        badge: Some((badge.to_owned(), tone)),
         tags: item.serves.clone().unwrap_or_default(),
         subtitle: item
             .state_detail
@@ -182,7 +183,7 @@ fn account_controls(
                 .variant(ButtonVariant::Ghost)
                 .build(),
             account_button(item, "remove", ACTION_REMOVE, json!({}))
-                .icon("trash-2")
+                .icon("trash")
                 .label("Remove")
                 .variant(ButtonVariant::Danger)
                 .build(),
@@ -204,7 +205,7 @@ fn account_controls(
     if item.actions.contains(&AccountAction::Remove) {
         controls.push(
             account_button(item, "remove-ask", ACTION_REMOVE_ASK, target)
-                .icon("trash-2")
+                .icon("trash")
                 .tooltip("Remove account")
                 .variant(ButtonVariant::CompactIcon)
                 .build(),

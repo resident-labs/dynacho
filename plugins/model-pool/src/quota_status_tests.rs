@@ -316,6 +316,12 @@ async fn window_names_and_elapsed_come_from_the_window_length() {
                 used_percent: 30.0,
                 reset_at: Some(1_000),
             },
+            QuotaWindow {
+                model: None,
+                window_secs: 2_592_000,
+                used_percent: 40.0,
+                reset_at: None,
+            },
         ],
         balance: BalanceState::Subscription,
     };
@@ -326,6 +332,7 @@ async fn window_names_and_elapsed_come_from_the_window_length() {
     assert_eq!(quota.windows[1].elapsed_percent, None);
     assert_eq!(quota.windows[2].name, "2h");
     assert_eq!(quota.windows[2].elapsed_percent, Some(100.0));
+    assert_eq!(quota.windows[3].name, "monthly");
 }
 
 fn quota(label: &str, windows: Vec<crate::quota_status::WindowStatus>) -> AccountQuota {
@@ -387,4 +394,22 @@ fn a_paused_account_on_home_says_why_on_its_subtitle_line() {
     let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
     assert!(card.contains("Claude refused its sign-in · Reconnect in Settings"));
     assert!(!card.contains("No usage reading yet"));
+}
+
+#[test]
+fn a_spent_account_on_home_says_spent_and_its_window_reads_as_reached() {
+    let window = crate::quota_status::WindowStatus {
+        name: "monthly".to_owned(),
+        model: None,
+        used_percent: 100.0,
+        elapsed_percent: None,
+        reset_at: Some(1_000 + 3_600),
+    };
+    let account = quota("Go 1", vec![window]);
+    let card = serde_json::to_string(&home_card::surface(&cards(&[account]), 1_000)).unwrap();
+    assert!(card.contains("\"Spent\""));
+    assert!(!card.contains("\"Active\""));
+    assert!(card.contains("Monthly · limit reached · resets in 1h 0m"));
+    assert!(card.contains("\"bg\":\"warning_soft\""));
+    assert!(!card.contains("\"type\":\"progress\""));
 }

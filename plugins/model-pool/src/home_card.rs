@@ -1,7 +1,7 @@
 use dyna_ui_nodes::{self as nodes, Action, group, group_heading, icon_tile};
 use nacho_contracts::ui::{
-    Align, Axis, ButtonVariant, Justify, NodeStyle, OverflowMode, TextSize, UiActionReq,
-    UiActionRes, UiNode, UiSurface, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, OverflowMode, SurfaceBg, TextSize,
+    UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
@@ -90,7 +90,18 @@ pub(crate) async fn unregister(ctx: &Context) {
     }
 }
 
-pub(crate) fn state_tone(state: AccountState) -> UiTone {
+pub(crate) fn state_badge(state: AccountState, windows: &[WindowStatus]) -> (&'static str, UiTone) {
+    if state == AccountState::Active && windows.iter().any(spent) {
+        return ("Spent", UiTone::Warning);
+    }
+    (state_label(state), state_tone(state))
+}
+
+fn spent(window: &WindowStatus) -> bool {
+    window.used_percent >= 100.0
+}
+
+fn state_tone(state: AccountState) -> UiTone {
     match state {
         AccountState::Active => UiTone::Success,
         AccountState::Staged => UiTone::Muted,
@@ -99,7 +110,7 @@ pub(crate) fn state_tone(state: AccountState) -> UiTone {
     }
 }
 
-pub(crate) fn state_label(state: AccountState) -> &'static str {
+fn state_label(state: AccountState) -> &'static str {
     match state {
         AccountState::Active => "Active",
         AccountState::Staged => "Setting up",
@@ -128,11 +139,49 @@ fn window_node(window: &WindowStatus, now: i64) -> UiNode {
     if let Some(first) = name.get_mut(0..1) {
         first.make_ascii_uppercase();
     }
+    let resets = reset_in(window.reset_at, now);
+    if spent(window) {
+        return spent_window(format!("{name} · limit reached{resets}"));
+    }
     UiNode::Progress {
         value: used.round() as u32,
         max: 100,
-        label: Some(format!("{name}{}", reset_in(window.reset_at, now))),
+        label: Some(format!("{name}{resets}")),
     }
+}
+
+fn spent_window(label: String) -> UiNode {
+    let total = UiNode::RichText {
+        value: "100/100".to_owned(),
+        size: TextSize::Xs,
+        tone: UiTone::Warning,
+        bold: false,
+        mono: true,
+        color: None,
+        size_px: None,
+        weight: None,
+    };
+    let bar = nodes::boxed(
+        NodeStyle {
+            height: Some(6),
+            radius: Some(99),
+            bg: Some(SurfaceBg::WarningSoft),
+            border: Some(BorderSide::All),
+            ..NodeStyle::default()
+        },
+        Vec::new(),
+    );
+    nodes::column(
+        4,
+        vec![
+            nodes::justify_row(
+                8,
+                Justify::Between,
+                vec![nodes::text(label, TextSize::Xs, UiTone::Warning), total],
+            ),
+            bar,
+        ],
+    )
 }
 
 fn row_style(align: Align) -> NodeStyle {
@@ -171,11 +220,12 @@ fn vertical(gap: u16, children: Vec<UiNode>) -> UiNode {
 }
 
 fn account_node(account: &CardAccount, now: i64) -> UiNode {
+    let (badge, tone) = state_badge(account.state, &account.windows);
     let title = nodes::row(
         8,
         vec![
             nodes::bold(account.label.as_str(), TextSize::Sm, UiTone::Default),
-            nodes::badge(state_label(account.state), state_tone(account.state)),
+            nodes::badge(badge, tone),
         ],
     );
     let header = vertical(

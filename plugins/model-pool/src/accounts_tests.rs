@@ -198,6 +198,21 @@ fn rows_offer_prefer_try_again_and_remove_where_the_account_allows_them() {
 }
 
 #[test]
+fn an_active_account_with_a_spent_window_reads_as_spent() {
+    let mut spent = item("s", "opencode-go", AccountState::Active, &[]);
+    spent.usage = Some(vec![dyna_accounts_contracts::WindowStatus {
+        name: "monthly".to_owned(),
+        model: None,
+        used_percent: 100.0,
+        elapsed_percent: None,
+        reset_at: None,
+    }]);
+    let page = render(vec![pool(vec![spent])], AccountsUi::default());
+    assert!(page.contains("\"Spent\""));
+    assert!(!page.contains("\"Active\""));
+}
+
+#[test]
 fn remove_asks_before_it_removes() {
     let rows = vec![item(
         "p",
