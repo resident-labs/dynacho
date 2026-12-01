@@ -490,11 +490,7 @@ async fn bind_remote_runtime<H: Host + ?Sized>(
     host_name: &str,
     remote_runtime: Option<&str>,
 ) {
-    let trimmed = host_name.trim();
-    if trimmed.is_empty() || trimmed == "local" {
-        return;
-    }
-    let Some(runtime_id) = remote_runtime.map(str::trim).filter(|r| !r.is_empty()) else {
+    let Some(runtime_id) = crate::models::box_runtime(remote_runtime, host_name) else {
         return;
     };
     let _ = host

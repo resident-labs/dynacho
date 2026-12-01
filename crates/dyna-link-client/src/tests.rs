@@ -25,6 +25,7 @@ struct FakeHost {
     registered: Mutex<Vec<RegisterToolReq>>,
     unregistered: Mutex<Vec<String>>,
     tools_calls: Mutex<Vec<String>>,
+    kv: Mutex<BTreeMap<(String, String), Value>>,
 }
 
 impl FakeHost {
@@ -35,7 +36,21 @@ impl FakeHost {
             registered: Mutex::new(Vec::new()),
             unregistered: Mutex::new(Vec::new()),
             tools_calls: Mutex::new(Vec::new()),
+            kv: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    fn storage(&self, method: &str, input: &Value) -> Value {
+        let key = (
+            input["namespace"].as_str().unwrap_or("").to_owned(),
+            input["key"].as_str().unwrap_or("").to_owned(),
+        );
+        let mut kv = self.kv.lock().unwrap_or_else(|err| err.into_inner());
+        if method == "kv_put" {
+            kv.insert(key, input["value"].clone());
+            return json!({"ok": true});
+        }
+        json!({"value": kv.get(&key).cloned()})
     }
 
     fn sent(&self) -> Vec<Value> {
@@ -75,6 +90,10 @@ impl Host for FakeHost {
             }
             return Box::pin(async { Ok(Value::Null) });
         }
+        if service == services::STORAGE {
+            let out = self.storage(method, &input);
+            return Box::pin(async move { Ok(out) });
+        }
         if service != services::HTTP || method != "request" {
             return Box::pin(async { Err(HostError::new("unknown", "unexpected call")) });
         }
@@ -110,6 +129,8 @@ impl Host for FakeHost {
         })
     }
 }
+
+mod applied_step;
 
 fn block_on<F: Future>(future: F) -> F::Output {
     let mut future = std::pin::pin!(future);

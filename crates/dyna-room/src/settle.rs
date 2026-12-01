@@ -46,6 +46,7 @@ pub struct SettleOutput {
 }
 
 pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOutput {
+    requeue_unacknowledged(deliveries, input);
     requeue_unconsumed_and_mark_read(deliveries, input);
     let turn_inputs = collect_turn_inputs(deliveries, input);
     if should_requeue_failed(input) {
@@ -59,6 +60,7 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
     };
     let mut replies = final_replies(&turn_inputs, &reply_posts, &input.ended_posts);
     update_discord_reply_to(&mut replies, &turn_inputs);
+    retire_reply_of_sent(deliveries, input);
 
     if input.deferred_retry || input.cause == TurnCause::Closed {
         return SettleOutput {
@@ -77,6 +79,32 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
         replies,
         waiting_notice,
         next_owed,
+    }
+}
+
+fn is_sent_this_turn(d: &Delivery, input: &SettleInput) -> bool {
+    d.to.session_id() == Some(input.session.as_str())
+        && d.turn.as_deref() == Some(input.turn_id.as_str())
+        && matches!(d.state, DeliveryState::Sent { .. })
+}
+
+fn requeue_unacknowledged(deliveries: &mut [Delivery], input: &SettleInput) {
+    let failed = should_requeue_failed(input);
+    if !failed && input.outcome != TurnOutcome::Stopped {
+        return;
+    }
+    for d in deliveries.iter_mut().filter(|d| is_sent_this_turn(d, input)) {
+        d.state = DeliveryState::Pending;
+        d.turn = None;
+        d.queue = None;
+        d.wake = failed;
+        d.steered = false;
+    }
+}
+
+fn retire_reply_of_sent(deliveries: &mut [Delivery], input: &SettleInput) {
+    for d in deliveries.iter_mut().filter(|d| is_sent_this_turn(d, input)) {
+        d.reply = ReplyChannel::none();
     }
 }
 
@@ -105,7 +133,7 @@ fn collect_turn_inputs(deliveries: &[Delivery], input: &SettleInput) -> Vec<Deli
         .filter(|d| {
             d.to.session_id() == Some(input.session.as_str())
                 && d.turn.as_deref() == Some(input.turn_id.as_str())
-                && d.state == DeliveryState::Read
+                && matches!(d.state, DeliveryState::Read | DeliveryState::Sent { .. })
         })
         .cloned()
         .collect()
@@ -254,7 +282,7 @@ pub fn mark_superseded_notices(
     let mut newest_disk: HashMap<&str, u64> = HashMap::new();
     for d in deliveries.iter() {
         if d.to.session_id() != Some(session)
-            || !matches!(d.state, DeliveryState::Pending | DeliveryState::Taken)
+            || !d.state.is_open()
         {
             continue;
         }

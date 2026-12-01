@@ -2,12 +2,12 @@ use nacho_contracts::agent::{PreModelPayload, SystemPromptPayload};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::topics;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, decode, encode};
-use crate::manifest::{ID, SERVICE};
+use crate::manifest::{ID, SERVICE, TOPIC_PRE_MODEL_APPLIED};
 use crate::models::{
-    AllowRecord, AllowReq, AllowRes, EndpointRes, LinkEnvelope, MintTokenReq, MintTokenRes,
+    AllowRecord, AllowReq, AllowRes, AppliedStep, EndpointRes, LinkEnvelope, MintTokenReq, MintTokenRes,
     RevokeSessionReq, RevokeSessionRes, TokenRecord,
 };
 use crate::store::{
@@ -46,11 +46,12 @@ pub(crate) async fn host_route<H: Host + ?Sized>(
     token: &TokenRecord,
     method: &str,
     payload: Value,
+    applied: Option<AppliedStep>,
 ) -> Result<Value, HostError> {
     match method {
         "tools" => encode(&link_tools(host, token).await?),
         "system_prompt" => system_prompt(host, token, payload).await,
-        "pre_model" => pre_model(host, token, payload).await,
+        "pre_model" => pre_model(host, token, payload, applied).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {HOST}.{method}"),
@@ -131,15 +132,40 @@ async fn pre_model<H: Host + ?Sized>(
     host: &H,
     token: &TokenRecord,
     payload: Value,
+    applied: Option<AppliedStep>,
 ) -> Result<Value, HostError> {
     let mut payload: PreModelPayload = decode(payload)?;
     payload.session_id = token.session_id.clone();
     payload.messages.clear();
+    let acknowledged = applied.unwrap_or_else(|| step_before(&payload));
+    host.emit(
+        TOPIC_PRE_MODEL_APPLIED,
+        json!({
+            "session_id": token.session_id,
+            "turn_id": acknowledged.turn_id,
+            "step": acknowledged.step,
+        }),
+    )
+    .await?;
     let resolved = host
         .emit(topics::AGENT_PRE_MODEL, encode(&payload)?)
         .await?;
     let resolved: PreModelPayload = decode(resolved)?;
     encode(&resolved)
+}
+
+fn step_before(payload: &PreModelPayload) -> AppliedStep {
+    if payload.step > 1 {
+        AppliedStep {
+            turn_id: payload.turn_id,
+            step: payload.step - 1,
+        }
+    } else {
+        AppliedStep {
+            turn_id: payload.turn_id.saturating_sub(1),
+            step: u32::MAX,
+        }
+    }
 }
 
 pub(crate) struct LinkState {
