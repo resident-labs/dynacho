@@ -23,6 +23,8 @@ struct FakeHost {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<HttpRequest>>,
     registered: Mutex<Vec<RegisterToolReq>>,
+    unregistered: Mutex<Vec<String>>,
+    tools_calls: Mutex<Vec<String>>,
 }
 
 impl FakeHost {
@@ -31,6 +33,8 @@ impl FakeHost {
             replies: Mutex::new(replies.into()),
             requests: Mutex::new(Vec::new()),
             registered: Mutex::new(Vec::new()),
+            unregistered: Mutex::new(Vec::new()),
+            tools_calls: Mutex::new(Vec::new()),
         }
     }
 
@@ -51,12 +55,24 @@ impl Host for FakeHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        if service == services::TOOLS && method == "register_tool" {
-            let req: RegisterToolReq = serde_json::from_value(input).unwrap();
-            self.registered
+        if service == services::TOOLS {
+            self.tools_calls
                 .lock()
                 .unwrap_or_else(|err| err.into_inner())
-                .push(req);
+                .push(method.to_owned());
+            if method == "register_tool" {
+                let req: RegisterToolReq = serde_json::from_value(input).unwrap();
+                self.registered
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .push(req);
+            } else if method == "unregister_plugin" {
+                let plugin_id = input["plugin_id"].as_str().unwrap_or("").to_owned();
+                self.unregistered
+                    .lock()
+                    .unwrap_or_else(|err| err.into_inner())
+                    .push(plugin_id);
+            }
             return Box::pin(async { Ok(Value::Null) });
         }
         if service != services::HTTP || method != "request" {
@@ -139,6 +155,31 @@ fn services_list() -> Value {
             "methods": ["link_tool", "link_tool_defs"]
         }
     ])
+}
+
+#[test]
+fn each_configure_registers_the_host_s_tools_in_the_same_order_after_clearing_the_old_ones() {
+    let host = FakeHost::answering(vec![
+        Reply::Status(200, json!({ "ok": true, "result": services_list() })),
+        Reply::Status(200, json!({ "ok": true, "result": services_list() })),
+    ]);
+    let first = block_on(api::fetch_routes(&host, &config())).unwrap();
+    block_on(api::register_tools(&host, &first));
+    let second = block_on(api::fetch_routes(&host, &config())).unwrap();
+    block_on(api::register_tools(&host, &second));
+    let registered = host.registered.lock().unwrap();
+    let half = registered.len() / 2;
+    let names: Vec<&str> = registered.iter().map(|req| req.def.name.as_str()).collect();
+    assert_eq!(names[..half], names[half..]);
+    assert_eq!(names, ["post", "session", "question", "post", "session", "question"]);
+    assert_eq!(
+        *host.unregistered.lock().unwrap(),
+        ["dyna.link-client", "dyna.link-client"]
+    );
+    assert_eq!(
+        host.tools_calls.lock().unwrap().first().map(String::as_str),
+        Some("unregister_plugin")
+    );
 }
 
 #[test]
