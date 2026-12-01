@@ -99,3 +99,28 @@ fn get_node_guards_against_parent_cycles() {
     .unwrap();
     assert_eq!(node.ancestors, vec!["b"]);
 }
+
+#[test]
+fn forks_are_treated_as_roots_not_children() {
+    let host = FakeHost {
+        sessions: json!([
+            { "id": "s_root", "title": "Root", "kind": "thread" },
+            { "id": "s_child", "title": "Child", "parent_session_id": "s_root", "kind": "subagent" },
+            { "id": "s_fork", "title": "Fork", "parent_session_id": "s_root", "forked_from_seq": 3, "kind": "fork" }
+        ]),
+    };
+    let fork: SessionTreeNode = decode(
+        block_on(api::dispatch(&host, SERVICE, METHOD_GET_NODE, json!({ "session_id": "s_fork" })))
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(fork.parent_id.is_none());
+    assert!(fork.ancestors.is_empty());
+
+    let root: SessionTreeNode = decode(
+        block_on(api::dispatch(&host, SERVICE, METHOD_GET_NODE, json!({ "session_id": "s_root" })))
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(root.children, vec!["s_child"]);
+}

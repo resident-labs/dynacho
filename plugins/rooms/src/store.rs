@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::models::{FeedEntry, RoomMeta, RoomTree};
+use crate::session_meta::{self, StoredRoomTree};
 
 pub(crate) const NS_META: &str = "dyna_rooms_meta";
 pub(crate) const NS_TREE: &str = "dyna_rooms_tree";
@@ -115,11 +116,31 @@ pub(crate) async fn get_meta<H: Host + ?Sized>(
     get_kv(host, NS_META, &room_key(room_id)).await
 }
 
+pub(crate) async fn get_stored_tree<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Option<StoredRoomTree>, HostError> {
+    get_kv(host, NS_TREE, &room_key(room_id)).await
+}
+
 pub(crate) async fn get_tree<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Option<RoomTree>, HostError> {
-    get_kv(host, NS_TREE, &room_key(room_id)).await
+    let Some(stored) = get_stored_tree(host, room_id).await? else {
+        return Ok(None);
+    };
+    let parents = session_meta::list_parents(host).await?;
+    Ok(Some(stored.into_room_tree(&parents)))
+}
+
+pub(crate) async fn put_tree<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    tree: &RoomTree,
+) -> Result<(), HostError> {
+    let stored = StoredRoomTree::from(tree);
+    put_kv(host, NS_TREE, &room_key(room_id), &stored).await
 }
 
 pub(crate) async fn get_session_room<H: Host + ?Sized>(

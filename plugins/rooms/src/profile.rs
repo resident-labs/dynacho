@@ -9,7 +9,8 @@ use crate::manifest::ID;
 use crate::models::{RoomTree, SessionRecord};
 use crate::ops::{ExecuteApprovedReq, StartSessionReq, resolve_session_id};
 use crate::redraw;
-use crate::store::{self, NS_TREE, put_kv, room_key};
+use crate::session_meta;
+use crate::store::{self, put_tree, room_key};
 
 pub(crate) use crate::manifest::PROFILES_SERVICE;
 pub(crate) const SET_PROFILE_KIND: &str = "session.set_profile";
@@ -46,15 +47,26 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     let room_id = store::get_session_room(host, session_id)
         .await?
         .ok_or_else(missing)?;
-    let tree = store::get_tree(host, &room_id).await?.ok_or_else(missing)?;
-    tree.sessions.get(session_id).cloned().ok_or_else(missing)
+    let stored = store::get_stored_tree(host, &room_id)
+        .await?
+        .ok_or_else(missing)?;
+    let rec = stored.sessions.get(session_id).cloned().ok_or_else(missing)?;
+    let parent = session_meta::get_parent(host, session_id).await?;
+    Ok(rec.into_record(parent))
 }
 
 pub(crate) async fn turn_model<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<TurnModel, HostError> {
-    let record = get_session(host, session_id).await?;
+    let missing = || HostError::new("not_found", format!("session '{session_id}' not found"));
+    let room_id = store::get_session_room(host, session_id)
+        .await?
+        .ok_or_else(missing)?;
+    let stored = store::get_stored_tree(host, &room_id)
+        .await?
+        .ok_or_else(missing)?;
+    let record = stored.sessions.get(session_id).ok_or_else(missing)?;
     let name = record.profile.trim();
     if name.is_empty() {
         return Err(no_profile(session_id));
@@ -171,7 +183,7 @@ async fn write_profile<H: Host + ?Sized>(
     } else {
         None
     };
-    put_kv(host, NS_TREE, &room_key(room_id), &tree).await?;
+    put_tree(host, room_id, &tree).await?;
     Ok(updated)
 }
 

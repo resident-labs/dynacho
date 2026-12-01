@@ -41,10 +41,10 @@ dyna-subscriptions-plugin = { path = "../../plugins/subscriptions", features = [
 dyna-workflows-plugin = { path = "../../plugins/rooms/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "bf0d853" }
 nacho-kernel = { workspace = true }
 rusqlite = { workspace = true }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "bf0d853" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

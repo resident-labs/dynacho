@@ -148,6 +148,10 @@ impl FakeHost {
                     .register_plugin(Arc::new(storage), Payload::empty())
                     .await
                     .unwrap();
+                kernel
+                    .register_plugin(Arc::new(session_log::SessionLogNativePlugin::new()), Payload::empty())
+                    .await
+                    .unwrap();
                 let recorder = EventRecorder {
                     events: Arc::clone(&self.events),
                 };
