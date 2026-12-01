@@ -413,6 +413,7 @@ async fn commit_settle<H: Host + ?Sized>(
     let batch = FinalReplyBatch {
         room_id: &req.room_id,
         from_session: &req.session_id,
+        tree: &tree,
         replies: &out.replies,
         ended_posts: &settle_in.ended_posts,
         text: &reply_text,

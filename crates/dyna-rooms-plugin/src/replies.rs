@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use dyna_room::route::{Endpoint, receiver};
+use dyna_room::tree::Tree;
 use dyna_room::types::{
     Conversation, Delivery, DeliveryState, EventId, FinalReply, PostCreated, Principal,
     ReplyChannel, ReplyKind, SessionId, Surface,
@@ -8,18 +10,54 @@ use dyna_room::types::{
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError};
-use crate::models::{EntryDelivery, FeedEntry};
+use crate::models::{EntryDelivery, FeedEntry, RoomTree};
 use crate::store;
 
 pub(crate) struct FinalReplyBatch<'a> {
     pub room_id: &'a str,
     pub from_session: &'a str,
+    pub tree: &'a RoomTree,
     pub replies: &'a [FinalReply],
     pub ended_posts: &'a [EventId],
     pub text: &'a str,
     pub waiting_notice: Option<&'a str>,
     pub reply_seed: &'a str,
     pub after_seq: u64,
+}
+
+struct ReplyRouter {
+    tree: Tree,
+    endpoints: HashMap<SessionId, Endpoint>,
+    from: Principal,
+}
+
+impl ReplyRouter {
+    fn new(batch: &FinalReplyBatch<'_>) -> Self {
+        Self {
+            tree: batch.tree.tree(),
+            endpoints: batch.tree.endpoints(),
+            from: Principal::session(batch.from_session),
+        }
+    }
+
+    fn route(&self, target_id: &str) -> (SessionId, Option<SessionId>, String) {
+        match receiver(&self.tree, &self.endpoints, &self.from, target_id) {
+            Ok(routed) if routed.to != target_id => {
+                (routed.to, Some(target_id.to_owned()), routed.why)
+            }
+            _ => (target_id.to_owned(), None, String::new()),
+        }
+    }
+
+    fn entry(&self, target_id: &str, reply: ReplyChannel) -> (SessionId, EntryDelivery) {
+        let (to, meant_for, why) = self.route(target_id);
+        let delivery = EntryDelivery {
+            meant_for,
+            why,
+            ..EntryDelivery::wake(&to, Surface::Session, reply)
+        };
+        (to, delivery)
+    }
 }
 
 pub(crate) async fn deliver_turn_replies<H: Host + ?Sized>(
@@ -38,12 +76,13 @@ pub(crate) async fn deliver_turn_replies<H: Host + ?Sized>(
 fn end_post_delivery(
     entry: &FeedEntry,
     from_session: &str,
-    target_id: &str,
+    routed: (SessionId, Option<SessionId>, String),
     home: Conversation,
 ) -> Delivery {
+    let (to, meant_for, why) = routed;
     Delivery {
         seq: entry.seq,
-        to: Principal::session(target_id),
+        to: Principal::session(to),
         surface: Surface::Session,
         reply: ReplyChannel {
             kind: ReplyKind::Post,
@@ -54,8 +93,8 @@ fn end_post_delivery(
         wake: true,
         state: DeliveryState::Pending,
         turn: None,
-        meant_for: None,
-        why: String::new(),
+        meant_for,
+        why,
         steered: false,
     }
 }
@@ -68,6 +107,7 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
     if batch.ended_posts.is_empty() {
         return Ok(Vec::new());
     }
+    let router = ReplyRouter::new(batch);
     let feed = store::read_feed(host, batch.room_id, batch.after_seq, None).await?;
     let by_id: HashMap<&str, &FeedEntry> = feed.iter().map(|e| (e.id.as_str(), e)).collect();
     let mut targets = Vec::new();
@@ -75,7 +115,9 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         let Some(target_id) = reply.reply.target.as_ref().and_then(Principal::session_id) else {
             continue;
         };
-        let Some(entry) = (target_id != batch.from_session)
+        let routed = router.route(target_id);
+        let delivered_id = routed.0.as_str();
+        let Some(entry) = (target_id != batch.from_session && delivered_id != batch.from_session)
             .then(|| by_id.get(reply.posted.as_str()).copied())
             .flatten()
         else {
@@ -84,11 +126,12 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
         if entry
             .deliveries
             .iter()
-            .any(|d| d.to.session_id() == Some(target_id))
+            .any(|d| d.to.session_id() == Some(delivered_id))
         {
             continue;
         }
-        let mut target_rt = load_session(state, host, batch.room_id, target_id).await?;
+        let mut target_rt = load_session(state, host, batch.room_id, delivered_id).await?;
+        let wake_id = routed.0.clone();
         if !target_rt
             .value
             .open_deliveries
@@ -96,14 +139,16 @@ pub(crate) async fn deliver_end_posts<H: Host + ?Sized>(
             .any(|d| d.seq == entry.seq)
         {
             let home = reply.reply.home.clone();
-            target_rt
-                .value
-                .open_deliveries
-                .push(end_post_delivery(entry, batch.from_session, target_id, home));
+            target_rt.value.open_deliveries.push(end_post_delivery(
+                entry,
+                batch.from_session,
+                routed,
+                home,
+            ));
             target_rt.save(host).await?;
         }
-        if !targets.iter().any(|s| s == target_id) {
-            targets.push(target_id.to_owned());
+        if !targets.iter().any(|s| s == &wake_id) {
+            targets.push(wake_id);
         }
     }
     Ok(targets)
@@ -114,6 +159,7 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
     batch: &FinalReplyBatch<'_>,
     notice: &str,
 ) -> Result<Vec<SessionId>, HostError> {
+    let router = ReplyRouter::new(batch);
     let mut targets = Vec::new();
     let mut deliveries = Vec::new();
     for reply in batch.replies {
@@ -123,20 +169,20 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
         let Some(target_id) = reply.reply.target.as_ref().and_then(Principal::session_id) else {
             continue;
         };
-        if targets.iter().any(|s| s == target_id) {
-            continue;
-        }
-        targets.push(target_id.to_owned());
-        deliveries.push(EntryDelivery::wake(
+        let (to, delivery) = router.entry(
             target_id,
-            Surface::Session,
             ReplyChannel {
                 kind: ReplyKind::Post,
                 target: Some(Principal::session(batch.from_session)),
                 home: reply.reply.home.clone(),
                 reply_to: String::new(),
             },
-        ));
+        );
+        if targets.iter().any(|s| s == &to) {
+            continue;
+        }
+        targets.push(to);
+        deliveries.push(delivery);
     }
     let id = format!("{}_wait", batch.reply_seed);
     let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
@@ -176,6 +222,7 @@ async fn deliver_final_replies<H: Host + ?Sized>(
     if batch.text.is_empty() {
         return Ok(targets);
     }
+    let router = ReplyRouter::new(batch);
     let written: HashSet<String> = store::read_feed(host, batch.room_id, batch.after_seq, None)
         .await?
         .into_iter()
@@ -185,7 +232,13 @@ async fn deliver_final_replies<H: Host + ?Sized>(
         let Some(target) = reply.reply.target.as_ref() else {
             continue;
         };
-        let target_id = target.session_id();
+        let routed = target
+            .session_id()
+            .map(|id| router.entry(id, ReplyChannel::none()));
+        let (wake_id, deliveries) = match routed {
+            Some((to, delivery)) => (Some(to), vec![delivery]),
+            None => (None, Vec::new()),
+        };
         let id = format!("{}_{idx}", batch.reply_seed);
         let entry = FeedEntry {
             id,
@@ -202,20 +255,16 @@ async fn deliver_final_replies<H: Host + ?Sized>(
                 hook: String::new(),
             },
             created_at_ms: host.now_ms(),
-            deliveries: target_id
-                .map(|id| EntryDelivery::wake(id, Surface::Session, ReplyChannel::none()))
-                .into_iter()
-                .collect(),
+            deliveries,
             end_turn: false,
         };
         if !written.contains(&entry.id) {
             store::append_post(host, batch.room_id, &entry).await?;
         }
-        let Some(target_id) = target_id else {
-            continue;
-        };
-        if !targets.iter().any(|s| s == target_id) {
-            targets.push(target_id.to_owned());
+        if let Some(wake_id) = wake_id
+            && !targets.iter().any(|s| s == &wake_id)
+        {
+            targets.push(wake_id);
         }
     }
     Ok(targets)
