@@ -1,42 +1,42 @@
 [workspace]
 resolver = "3"
 members = [
-    "crates/dyna-checkins-plugin",
-    "crates/dyna-goals-plugin",
-    "crates/dyna-link-plugin",
-    "crates/dyna-ops-plugin",
-    "crates/dyna-profiles-plugin",
+    "crates/dyna-accounts-contracts",
+    "crates/dyna-compute-hosts-contracts",
     "crates/dyna-room",
     "crates/dyna-ui-nodes",
-    "crates/dyna-responsibilities-plugin",
-    "crates/dyna-rooms-plugin",
-    "crates/dyna-link-client",
-    "crates/dyna-rooms-ui-plugin",
-    "crates/dyna-subscriptions-plugin",
-    "crates/dyna-ui-plugin",
-    "crates/dyna-model-pool",
-    "crates/dyna-accounts-contracts",
-    "crates/dyna-agent-cli-plugin",
-    "crates/dyna-compute-hosts",
-    "crates/dyna-compute-hosts-contracts",
-    "crates/dyna-compute-host-ssh",
-    "crates/dyna-runtime-podman",
-    "crates/dyna-images-core",
-    "crates/dyna-images-plugin",
-    "crates/dyna-ci-egress",
-    "crates/dyna-ci-core",
-    "crates/dyna-ci-plugin",
-    "crates/dyna-connect-plugin",
-    "crates/dyna-sharedfs",
-    "crates/dyna-context-plugin",
-    "crates/dyna-agents-md-plugin",
-    "crates/dyna-prompt-diff-plugin",
-    "crates/dyna-github-core",
-    "crates/dyna-github-plugin",
-    "crates/dyna-jobs-plugin",
-    "crates/dyna-workflows-core",
-    "crates/dyna-workflows-plugin",
     "crates/dynacho-host",
+    "plugins/agent-cli",
+    "plugins/agents-md",
+    "plugins/checkins",
+    "plugins/ci",
+    "plugins/ci/core",
+    "plugins/ci/egress",
+    "plugins/compute-host-ssh",
+    "plugins/compute-hosts",
+    "plugins/connect",
+    "plugins/context",
+    "plugins/github",
+    "plugins/github/core",
+    "plugins/goals",
+    "plugins/images",
+    "plugins/images/core",
+    "plugins/jobs",
+    "plugins/link",
+    "plugins/link-client",
+    "plugins/model-pool",
+    "plugins/ops",
+    "plugins/profiles",
+    "plugins/prompt-diff",
+    "plugins/responsibilities",
+    "plugins/rooms",
+    "plugins/rooms-ui",
+    "plugins/runtime-podman",
+    "plugins/sharedfs",
+    "plugins/subscriptions",
+    "plugins/ui",
+    "plugins/workflows",
+    "plugins/workflows/core",
 ]
 
 [workspace.package]
@@ -64,12 +64,12 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
 dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
-dyna-ci-core = { path = "crates/dyna-ci-core" }
-dyna-github-core = { path = "crates/dyna-github-core" }
-dyna-images-core = { path = "crates/dyna-images-core" }
+dyna-ci-core = { path = "plugins/ci/core" }
+dyna-github-core = { path = "plugins/github/core" }
+dyna-images-core = { path = "plugins/images/core" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
-dyna-workflows-core = { path = "crates/dyna-workflows-core" }
+dyna-workflows-core = { path = "plugins/workflows/core" }
 futures-util = "0.3"
 getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", branch = "main" }

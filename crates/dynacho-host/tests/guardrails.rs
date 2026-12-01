@@ -108,15 +108,38 @@ fn workspace_lint_failures(root: &Path) -> Vec<String> {
     failures
 }
 
-fn crate_lint_failures(root: &Path) -> Vec<String> {
-    let Ok(entries) = fs::read_dir(root.join("crates")) else {
-        return vec!["crates: directory missing, run from the repository".to_owned()];
+fn collect_manifests(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
     };
-    let mut manifests: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path().join("Cargo.toml"))
-        .filter(|path| path.is_file())
-        .collect();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let name = path.file_name().and_then(|n| n.to_str());
+        if matches!(name, Some("target" | "node_modules" | ".git")) {
+            continue;
+        }
+        let manifest = path.join("Cargo.toml");
+        if manifest.is_file() {
+            out.push(manifest);
+        }
+        if depth > 1 {
+            collect_manifests(&path, depth - 1, out);
+        }
+    }
+}
+
+fn crate_lint_failures(root: &Path) -> Vec<String> {
+    let mut manifests = Vec::new();
+    for (dir, depth) in [("crates", 1), ("plugins", 2)] {
+        let path = root.join(dir);
+        if !path.is_dir() {
+            return vec![format!("{dir}: directory missing, run from the repository")];
+        }
+        collect_manifests(&path, depth, &mut manifests);
+    }
     manifests.sort();
     manifests
         .iter()
@@ -148,6 +171,7 @@ fn rust_sources_contain_no_comments() {
     let root = repo_root();
     let mut files = Vec::new();
     collect_rs_files(&root.join("crates"), &mut files);
+    collect_rs_files(&root.join("plugins"), &mut files);
     files.sort();
     let mut failures = Vec::new();
     for path in files {
@@ -173,6 +197,7 @@ fn rust_sources_contain_no_comments() {
 fn non_test_sources(root: &Path) -> Vec<(String, String)> {
     let mut files = Vec::new();
     collect_rs_files(&root.join("crates"), &mut files);
+    collect_rs_files(&root.join("plugins"), &mut files);
     files.sort();
     files
         .iter()

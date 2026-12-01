@@ -25,7 +25,7 @@ jobs:
         run: cargo test --workspace
       - name: Strict Clippy (wasm32-wasip2 guest crates)
         run: |
-          for dir in crates/*; do
+          for dir in plugins/*; do
             if [ -f "$dir/Cargo.toml" ] && grep -q 'crate-type = \[.*"cdylib"' "$dir/Cargo.toml"; then
               echo "=== $dir ==="
               cargo clippy --manifest-path "$dir/Cargo.toml" --target wasm32-wasip2 -- -D warnings
@@ -36,7 +36,7 @@ jobs:
           go-version: stable
       - name: Go Vet & Tests (tools)
         run: |
-          for mod in tools/*/go.mod; do
+          for mod in plugins/*/*/go.mod; do
             if [ -f "$mod" ]; then
               dir="$(dirname "$mod")"
               echo "=== $dir ==="

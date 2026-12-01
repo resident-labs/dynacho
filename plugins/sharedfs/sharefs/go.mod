@@ -1,4 +1,4 @@
-module github.com/resident-labs/dynacho/tools/dynacho-sharefs
+module github.com/resident-labs/dynacho/plugins/sharedfs/sharefs
 
 go 1.26
 
