@@ -88,30 +88,18 @@ impl Host for ContextHost {
         })
     }
 
-    fn spawn_wake(&self, room_id: String, session_id: String) -> bool {
+    fn spawn_wake(&self, room_id: String, session_id: String) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return false;
+            return;
         };
         let host = self.clone();
         handle.spawn(async move {
             let _ = wake::wake_session(&host.state, &host, &room_id, &session_id).await;
         });
-        true
     }
 
     fn log(&self, level: &str, message: &str) {
         eprintln!("[{ID}][{level}] {message}");
-    }
-
-    fn spawn_steer(&self, room_id: String, session_id: String) -> bool {
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
-            return false;
-        };
-        let host = self.clone();
-        handle.spawn(async move {
-            let _ = wake::steer_local_session(&host.state, &host, &room_id, &session_id).await;
-        });
-        true
     }
 }
 

@@ -8,7 +8,7 @@ use dyna_room::types::{
     SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
-use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes};
+use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::json;
@@ -39,38 +39,6 @@ pub(crate) struct SettleRequest {
     pub cause: TurnCause,
     pub final_text: String,
     pub error: String,
-}
-
-pub(crate) async fn steer_local_session<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) -> Result<(), HostError> {
-    let mut rt = load_session(state, host, room_id, session_id).await?;
-    let Some(active) = rt.value.active_turn.clone() else {
-        return Ok(());
-    };
-    let items = claim_pending_steers(host, room_id, &mut rt.value, &active.turn_id, true).await?;
-    if items.is_empty() {
-        return Ok(());
-    }
-    rt.save(host).await?;
-    drop(rt);
-    deliver_local_steers(host, session_id, &items).await;
-    Ok(())
-}
-
-async fn deliver_local_steers<H: Host + ?Sized>(host: &H, session_id: &str, items: &[SteerItem]) {
-    for item in items {
-        let req = SteerReq {
-            session_id: session_id.to_owned(),
-            content: item.prompt.clone(),
-            images: item.images.clone(),
-            visible: true,
-        };
-        let _ = call_void(host, services::LOOP, "steer", &req).await;
-    }
 }
 
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
@@ -430,11 +398,8 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
 ) -> Result<SettleOutput, HostError> {
     let outcome = commit_settle(state, host, &req).await?;
     if !outcome.paused {
-        for target in outcome.targets.to_wake {
-            let _ = host.spawn_wake(req.room_id.clone(), target);
-        }
-        for target in outcome.targets.to_steer {
-            let _ = host.spawn_steer(req.room_id.clone(), target);
+        for target in outcome.targets {
+            host.spawn_wake(req.room_id.clone(), target);
         }
     }
     if let Some(parent_id) = outcome.parent.as_deref() {
@@ -447,7 +412,7 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
 struct SettleCommit {
     out: SettleOutput,
     paused: bool,
-    targets: ReplyTargets,
+    targets: Vec<SessionId>,
     parent: Option<SessionId>,
 }
 
@@ -484,9 +449,14 @@ async fn commit_settle<H: Host + ?Sized>(
     };
     let mut targets = deliver_final_replies(host, &batch).await?;
     if !rt.value.paused && has_pending_wake(&rt.value) {
-        targets.to_wake.push(req.session_id.clone());
+        targets.push(req.session_id.clone());
     }
-    filter_handler_targets(&tree, &mut targets);
+    targets.retain(|id| {
+        !tree
+            .sessions
+            .get(id)
+            .is_some_and(SessionRecord::has_handler)
+    });
     rt.save(host).await?;
     let parent = tree
         .sessions
@@ -498,15 +468,6 @@ async fn commit_settle<H: Host + ?Sized>(
         targets,
         parent,
     })
-}
-
-fn filter_handler_targets(room_tree: &RoomTree, targets: &mut ReplyTargets) {
-    targets
-        .to_wake
-        .retain(|id| !room_tree.sessions.get(id).is_some_and(SessionRecord::has_handler));
-    targets
-        .to_steer
-        .retain(|id| !room_tree.sessions.get(id).is_some_and(SessionRecord::has_handler));
 }
 
 async fn emit_turn_settled<H: Host + ?Sized>(host: &H, req: &SettleRequest) {
@@ -623,17 +584,11 @@ struct FinalReplyBatch<'a> {
     after_seq: u64,
 }
 
-#[derive(Default)]
-struct ReplyTargets {
-    to_wake: Vec<SessionId>,
-    to_steer: Vec<SessionId>,
-}
-
 async fn deliver_final_replies<H: Host + ?Sized>(
     host: &H,
     batch: &FinalReplyBatch<'_>,
-) -> Result<ReplyTargets, HostError> {
-    let mut targets = ReplyTargets::default();
+) -> Result<Vec<SessionId>, HostError> {
+    let mut targets = Vec::new();
     if batch.text.is_empty() {
         return Ok(targets);
     }
@@ -675,11 +630,8 @@ async fn deliver_final_replies<H: Host + ?Sized>(
         let Some(target_id) = target_id else {
             continue;
         };
-        let busy = standing(host, target_id).await?.busy;
-        if !busy && !targets.to_wake.iter().any(|s| s == target_id) {
-            targets.to_wake.push(target_id.to_owned());
-        } else if busy && !targets.to_steer.iter().any(|s| s == target_id) {
-            targets.to_steer.push(target_id.to_owned());
+        if !targets.iter().any(|s| s == target_id) {
+            targets.push(target_id.to_owned());
         }
     }
     Ok(targets)
@@ -805,14 +757,14 @@ async fn reconcile_session<H: Host + ?Sized>(
     if let Some(active) = rt.active_turn {
         if active.parked {
             if !room_paused && !rt.paused {
-                let _ = host.spawn_wake(room_id.to_owned(), sess.id.clone());
+                host.spawn_wake(room_id.to_owned(), sess.id.clone());
             }
             return Ok(false);
         }
         return recover_orphaned_turn(state, host, room_id, &sess.id).await;
     }
     if !room_paused && !rt.paused && has_pending_wake(&rt) {
-        let _ = host.spawn_wake(room_id.to_owned(), sess.id.clone());
+        host.spawn_wake(room_id.to_owned(), sess.id.clone());
     }
     Ok(false)
 }
@@ -851,7 +803,7 @@ async fn recover_orphaned_turn<H: Host + ?Sized>(
 ) -> Result<bool, HostError> {
     let (recovered, should_wake) = commit_recovery(state, host, room_id, session_id).await?;
     if should_wake {
-        let _ = host.spawn_wake(room_id.to_owned(), session_id.to_owned());
+        host.spawn_wake(room_id.to_owned(), session_id.to_owned());
     }
     Ok(recovered)
 }
@@ -1060,7 +1012,7 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
             }
             let parked = rt.active_turn.as_ref().is_some_and(|t| t.parked);
             if parked || (rt.active_turn.is_none() && has_pending_wake(&rt)) {
-                let _ = host.spawn_wake(room_id.clone(), sess.id.clone());
+                host.spawn_wake(room_id.clone(), sess.id.clone());
             }
         }
     }

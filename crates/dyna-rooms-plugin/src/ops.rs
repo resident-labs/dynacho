@@ -392,7 +392,7 @@ async fn start_session_inner<H: Host + ?Sized>(
     )
     .await;
     if should_wake {
-        let _ = host.spawn_wake(req.room_id, res.session.id.clone());
+        host.spawn_wake(req.room_id, res.session.id.clone());
     }
     ui::emit_ui_updated(host, "session_started").await;
     Ok(res)
@@ -705,7 +705,7 @@ async fn close_session_inner<H: Host + ?Sized>(
         notices,
         tree,
     } = commit;
-    let (to_wake, to_steer) = notice_targets(host, &tree, &notices).await?;
+    let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
         let _ = link::revoke_session(host, id).await;
@@ -717,7 +717,7 @@ async fn close_session_inner<H: Host + ?Sized>(
         )
         .await;
     if !paused {
-        dispatch_wakes(host, &req.room_id, to_wake, to_steer);
+        dispatch_wakes(host, &req.room_id, to_wake);
     }
     ui::emit_ui_updated(host, "session_closed").await;
     Ok(res)
@@ -852,13 +852,8 @@ async fn hand_up_close_holds<H: Host + ?Sized>(
     Ok(())
 }
 
-async fn notice_targets<H: Host + ?Sized>(
-    host: &H,
-    room_tree: &RoomTree,
-    notices: &[DroppedNotice],
-) -> Result<(Vec<SessionId>, Vec<SessionId>), HostError> {
+fn notice_targets(room_tree: &RoomTree, notices: &[DroppedNotice]) -> Vec<SessionId> {
     let mut to_wake = Vec::new();
-    let mut to_steer = Vec::new();
     for notice in notices {
         if room_tree
             .sessions
@@ -867,14 +862,11 @@ async fn notice_targets<H: Host + ?Sized>(
         {
             continue;
         }
-        let rt = standing(host, &notice.to).await?;
-        if !rt.busy && !to_wake.contains(&notice.to) {
+        if !to_wake.contains(&notice.to) {
             to_wake.push(notice.to.clone());
-        } else if rt.busy && !to_steer.contains(&notice.to) {
-            to_steer.push(notice.to.clone());
         }
     }
-    Ok((to_wake, to_steer))
+    to_wake
 }
 
 fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEntry {
@@ -1035,7 +1027,6 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
     let entry = post_entry(&event_id, &input, mentions, deliveries, host.now_ms());
     let seq = store::append_post(host, &input.room_id, &entry).await?;
     let mut to_wake = Vec::new();
-    let mut to_steer = Vec::new();
     let mut handler_deliveries = Vec::new();
     let mut delivered_to = Vec::new();
     for delivery in &entry.deliveries {
@@ -1048,13 +1039,13 @@ pub(crate) async fn post_message<H: Host + ?Sized>(
             (target_id, seq),
             delivery,
             &rt,
-            (&mut to_wake, &mut to_steer, &mut handler_deliveries),
+            (&mut to_wake, &mut handler_deliveries),
         );
         delivered_to.push(target_id.to_owned());
     }
     deliver_handler_posts(state, host, &input, &event_id, handler_deliveries).await;
     if !meta.paused {
-        dispatch_wakes(host, &input.room_id, to_wake, to_steer);
+        dispatch_wakes(host, &input.room_id, to_wake);
     }
     ui::emit_ui_updated(host, "post_created").await;
     Ok(PostRes {
@@ -1115,25 +1106,13 @@ async fn mark_delivery_read<H: Host + ?Sized>(
     Ok(())
 }
 
-fn dispatch_wakes<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    to_wake: Vec<SessionId>,
-    to_steer: Vec<SessionId>,
-) {
+fn dispatch_wakes<H: Host + ?Sized>(host: &H, room_id: &str, to_wake: Vec<SessionId>) {
     for target in to_wake {
-        let _ = host.spawn_wake(room_id.to_owned(), target);
-    }
-    for target in to_steer {
-        let _ = host.spawn_steer(room_id.to_owned(), target);
+        host.spawn_wake(room_id.to_owned(), target);
     }
 }
 
-type PostRouteAcc<'a> = (
-    &'a mut Vec<SessionId>,
-    &'a mut Vec<SessionId>,
-    &'a mut Vec<HandlerDelivery>,
-);
+type PostRouteAcc<'a> = (&'a mut Vec<SessionId>, &'a mut Vec<HandlerDelivery>);
 
 fn route_delivery_target(
     sess: Option<&SessionRecord>,
@@ -1143,7 +1122,7 @@ fn route_delivery_target(
     acc: PostRouteAcc<'_>,
 ) {
     let (target_id, seq) = at;
-    let (to_wake, to_steer, handler_deliveries) = acc;
+    let (to_wake, handler_deliveries) = acc;
     if let Some(rec) = sess
         && let Some(svc) = rec.handler_service.as_deref().filter(|s| !s.is_empty())
     {
@@ -1158,10 +1137,8 @@ fn route_delivery_target(
     if !delivery.wake || rt.paused {
         return;
     }
-    if !rt.busy && !to_wake.iter().any(|id| id == target_id) {
+    if !to_wake.iter().any(|id| id == target_id) {
         to_wake.push(target_id.to_owned());
-    } else if rt.busy && !to_steer.iter().any(|id| id == target_id) {
-        to_steer.push(target_id.to_owned());
     }
 }
 
@@ -1204,12 +1181,7 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
         prompt: req.text.clone(),
         images: Vec::new(),
     });
-    let should_steer = rt.value.active_turn.is_some() && !sess.has_handler();
     rt.save(host).await?;
-    drop(rt);
-    if should_steer {
-        let _ = host.spawn_steer(req.room_id, target_id.clone());
-    }
     Ok(SteerSessionRes {
         session_id: target_id,
         queued: true,
@@ -1241,7 +1213,7 @@ pub(crate) async fn set_session_paused<H: Host + ?Sized>(
     rt.save(host).await?;
     drop(rt);
     if should_resume {
-        let _ = host.spawn_wake(req.room_id, target_id.clone());
+        host.spawn_wake(req.room_id, target_id.clone());
     }
     Ok(SetSessionPausedRes {
         session_id: target_id,
