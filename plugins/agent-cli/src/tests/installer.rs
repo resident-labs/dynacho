@@ -333,7 +333,7 @@ async fn signin_cancel_aborts_in_progress_install_and_clears_pending() {
 }
 
 #[test]
-fn official_install_specs_use_documented_scripts_and_isolated_env() {
+fn official_agy_install_spec_uses_documented_script_and_isolated_env() {
     let data = PathBuf::from("/var/lib/dynacho/agent-cli");
     let bin_dir = "/var/lib/dynacho/agent-cli/cli/bin";
     let home_dir = "/var/lib/dynacho/agent-cli/cli/home";
@@ -355,6 +355,13 @@ fn official_install_specs_use_documented_scripts_and_isolated_env() {
             .iter()
             .any(|(k, v)| k == "PATH" && v.starts_with(bin_dir))
     );
+}
+
+#[test]
+fn official_vibe_install_spec_uses_documented_script_and_isolated_env() {
+    let data = PathBuf::from("/var/lib/dynacho/agent-cli");
+    let bin_dir = "/var/lib/dynacho/agent-cli/cli/bin";
+    let home_dir = "/var/lib/dynacho/agent-cli/cli/home";
 
     let vibe = vibe_install_spec(&data, &data.join("cli/bin/vibe-acp"));
     assert_eq!(vibe.program, "bash");
