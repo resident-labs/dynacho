@@ -6,7 +6,22 @@ use nacho_contracts::ui::{
 pub(crate) use crate::chat::nodes::{bold, boxed, row, text};
 
 pub(crate) fn frame(children: Vec<UiNode>) -> UiNode {
-    let card = UiNode::Box {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            width: Some(312),
+            full_height: true,
+            justify: Some(Justify::Start),
+            padding_x: Some(12),
+            padding_y: Some(12),
+            ..NodeStyle::default()
+        },
+        children: vec![card(children)],
+    }
+}
+
+pub(crate) fn card(children: Vec<UiNode>) -> UiNode {
+    UiNode::Box {
         style: NodeStyle {
             axis: Axis::Vertical,
             max_height_pct: Some(100),
@@ -23,18 +38,6 @@ pub(crate) fn frame(children: Vec<UiNode>) -> UiNode {
             ..NodeStyle::default()
         },
         children,
-    };
-    UiNode::Box {
-        style: NodeStyle {
-            axis: Axis::Vertical,
-            width: Some(312),
-            full_height: true,
-            justify: Some(Justify::Start),
-            padding_x: Some(12),
-            padding_y: Some(12),
-            ..NodeStyle::default()
-        },
-        children: vec![card],
     }
 }
 

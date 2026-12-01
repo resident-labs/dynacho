@@ -84,19 +84,41 @@ fn new_session_input(room_id: &str) -> UiNode {
     )
 }
 
-fn threads(input: &ThreadListInput<'_>) -> UiNode {
-    let running_ids: BTreeSet<String> = input
-        .sessions
+fn activity(sessions: &[&SessionSummary]) -> (BTreeSet<String>, BTreeMap<String, usize>) {
+    let running_ids: BTreeSet<String> = sessions
         .iter()
         .filter(|summary| summary.busy)
         .map(|summary| summary.session.id.clone())
         .collect();
     let mut child_counts: BTreeMap<String, usize> = BTreeMap::new();
-    for summary in input.sessions.iter().filter(|summary| summary.busy) {
+    for summary in sessions.iter().filter(|summary| summary.busy) {
         if let Some(parent) = summary.session.parent.as_deref() {
             *child_counts.entry(parent.to_owned()).or_insert(0) += 1;
         }
     }
+    (running_ids, child_counts)
+}
+
+pub(crate) fn session_cards(
+    room_id: &str,
+    sessions: &[&SessionSummary],
+    shown: &[&SessionSummary],
+) -> Vec<UiNode> {
+    let (running_ids, child_counts) = activity(sessions);
+    let meta = ThreadMeta {
+        room_id,
+        selected_session_id: None,
+        child_counts: &child_counts,
+        running_ids: &running_ids,
+    };
+    shown
+        .iter()
+        .map(|summary| thread_card(&meta, summary))
+        .collect()
+}
+
+fn threads(input: &ThreadListInput<'_>) -> UiNode {
+    let (running_ids, child_counts) = activity(input.sessions);
     let meta = ThreadMeta {
         room_id: input.room_id,
         selected_session_id: input.selected_session_id,
