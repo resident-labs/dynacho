@@ -7,7 +7,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use dyna_accounts_contracts::{AccountItem, AccountProvider, AccountState};
+use dyna_accounts_contracts::{AccountAction, AccountItem, AccountProvider, AccountState};
 
 use crate::account_sources::map_state;
 use crate::accounts;
@@ -31,7 +31,7 @@ struct RenderSlotReq {
 pub(crate) struct CardAccount {
     pub icon: String,
     pub label: String,
-    pub state: AccountState,
+    pub badge: (&'static str, UiTone),
     pub subtitle: String,
     pub windows: Vec<WindowStatus>,
     pub warning: Option<String>,
@@ -42,7 +42,7 @@ impl From<&AccountQuota> for CardAccount {
         Self {
             icon: accounts::vendor_icon(account.vendor).to_owned(),
             label: account.label.clone(),
-            state: map_state(account.state),
+            badge: state_badge(map_state(account.state), &account.windows),
             subtitle: account_subtitle(account),
             windows: account.windows.clone(),
             warning: account
@@ -58,7 +58,7 @@ impl CardAccount {
         Some(Self {
             icon: provider.icon.clone(),
             label: item.label.clone(),
-            state: item.state,
+            badge: item_badge(item),
             subtitle: item
                 .state_detail
                 .clone()
@@ -90,7 +90,14 @@ pub(crate) async fn unregister(ctx: &Context) {
     }
 }
 
-pub(crate) fn state_badge(state: AccountState, windows: &[WindowStatus]) -> (&'static str, UiTone) {
+pub(crate) fn item_badge(item: &AccountItem) -> (&'static str, UiTone) {
+    if item.state == AccountState::Active && item.actions.contains(&AccountAction::ClearLimit) {
+        return ("Limited", UiTone::Warning);
+    }
+    state_badge(item.state, item.usage.as_deref().unwrap_or_default())
+}
+
+fn state_badge(state: AccountState, windows: &[WindowStatus]) -> (&'static str, UiTone) {
     if state == AccountState::Active && windows.iter().any(spent) {
         return ("Spent", UiTone::Warning);
     }
@@ -171,17 +178,28 @@ fn spent_window(label: String) -> UiNode {
         },
         Vec::new(),
     );
-    nodes::column(
-        4,
+    let count = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            width: Some(56),
+            justify: Some(Justify::End),
+            ..NodeStyle::default()
+        },
+        vec![total],
+    );
+    let header = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Start),
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
         vec![
-            nodes::justify_row(
-                8,
-                Justify::Between,
-                vec![nodes::text(label, TextSize::Xs, UiTone::Warning), total],
-            ),
-            bar,
+            nodes::grow(nodes::text(label, TextSize::Xs, UiTone::Warning)),
+            count,
         ],
-    )
+    );
+    nodes::column(4, vec![header, bar])
 }
 
 fn row_style(align: Align) -> NodeStyle {
@@ -220,7 +238,7 @@ fn vertical(gap: u16, children: Vec<UiNode>) -> UiNode {
 }
 
 fn account_node(account: &CardAccount, now: i64) -> UiNode {
-    let (badge, tone) = state_badge(account.state, &account.windows);
+    let (badge, tone) = account.badge;
     let title = nodes::row(
         8,
         vec![

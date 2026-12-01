@@ -213,6 +213,74 @@ fn an_active_account_with_a_spent_window_reads_as_spent() {
 }
 
 #[test]
+fn an_active_account_that_can_try_again_reads_as_limited() {
+    let limited = item(
+        "l",
+        "antigravity",
+        AccountState::Active,
+        &[AccountAction::ClearLimit],
+    );
+    let page = render(vec![cli(vec![limited])], AccountsUi::default());
+    assert!(page.contains("\"Limited\""));
+    assert!(!page.contains("\"Active\""));
+}
+
+#[test]
+fn row_actions_run_state_first_then_prefer_then_remove_last() {
+    let actions = [
+        AccountAction::ClearLimit,
+        AccountAction::Reconnect,
+        AccountAction::Remove,
+    ];
+    let page = render(
+        vec![cli(vec![item(
+            "x",
+            "antigravity",
+            AccountState::Active,
+            &actions,
+        )])],
+        AccountsUi::default(),
+    );
+    let order: Vec<usize> = [
+        "account-x-try-again",
+        "\"Reconnect\"",
+        "chevron-right",
+        "account-x-prefer",
+        "account-x-remove-ask",
+    ]
+    .iter()
+    .map(|needle| page.find(needle).unwrap())
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+}
+
+#[test]
+fn the_remove_confirm_ends_the_row_with_keep_then_remove() {
+    let actions = [AccountAction::Reconnect, AccountAction::Remove];
+    let ui = AccountsUi {
+        removing: Some(AccountRef {
+            service: CLI.to_owned(),
+            account_id: "x".to_owned(),
+        }),
+        ..AccountsUi::default()
+    };
+    let page = render(
+        vec![cli(vec![item(
+            "x",
+            "antigravity",
+            AccountState::Active,
+            &actions,
+        )])],
+        ui,
+    );
+    let chevron = page.find("chevron-right").unwrap();
+    let keep = page.find("account-x-keep").unwrap();
+    let remove = page.find("\"id\":\"account-x-remove\"").unwrap();
+    assert!(chevron < keep && keep < remove);
+    assert!(!page.contains("account-x-prefer"));
+}
+
+#[test]
 fn remove_asks_before_it_removes() {
     let rows = vec![item(
         "p",

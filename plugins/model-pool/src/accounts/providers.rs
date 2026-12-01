@@ -13,7 +13,7 @@ use super::{
     pending_signin,
 };
 use crate::account_sources::provider_id;
-use crate::home_card::state_badge;
+use crate::home_card::item_badge;
 use crate::store::Vendor;
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
@@ -30,6 +30,7 @@ pub(crate) struct Row {
     pub hint: Option<&'static str>,
     pub dot: Option<UiTone>,
     pub controls: Vec<UiNode>,
+    pub trailing: Vec<UiNode>,
     pub panel: Option<UiNode>,
 }
 
@@ -130,7 +131,8 @@ fn account_row(
             }),
         ),
     });
-    let (badge, tone) = state_badge(item.state, item.usage.as_deref().unwrap_or_default());
+    let (badge, tone) = item_badge(item);
+    let (controls, trailing) = account_controls(view, provider, item);
     let hint = if takes_keys(provider) {
         "Replace key"
     } else {
@@ -151,7 +153,8 @@ fn account_row(
         action,
         hint: reconnects.then_some(hint),
         dot: None,
-        controls: account_controls(view, provider, item),
+        controls,
+        trailing,
         panel: pending.map(|pending| panel_for(view, pending)),
     }
 }
@@ -170,14 +173,14 @@ fn account_controls(
     view: &AccountsView,
     provider: &AccountProvider,
     item: &AccountItem,
-) -> Vec<UiNode> {
+) -> (Vec<UiNode>, Vec<UiNode>) {
     let target = json!({ "service": &provider.service, "account_id": &item.id });
     let removing = AccountRef {
         service: provider.service.clone(),
         account_id: item.id.clone(),
     };
     if view.ui.removing.as_ref() == Some(&removing) {
-        return vec![
+        let confirm = vec![
             account_button(item, "keep", ACTION_REMOVE_KEEP, json!({}))
                 .label("Keep")
                 .variant(ButtonVariant::Ghost)
@@ -188,10 +191,9 @@ fn account_controls(
                 .variant(ButtonVariant::Danger)
                 .build(),
         ];
+        return (Vec::new(), confirm);
     }
-    let mut controls: Vec<UiNode> = preferred_control(provider, item, &target)
-        .into_iter()
-        .collect();
+    let mut controls = Vec::new();
     if item.actions.contains(&AccountAction::ClearLimit) {
         controls.push(
             account_button(item, "try-again", ACTION_CLEAR_LIMIT, target.clone())
@@ -202,8 +204,11 @@ fn account_controls(
                 .build(),
         );
     }
+    let mut trailing: Vec<UiNode> = preferred_control(provider, item, &target)
+        .into_iter()
+        .collect();
     if item.actions.contains(&AccountAction::Remove) {
-        controls.push(
+        trailing.push(
             account_button(item, "remove-ask", ACTION_REMOVE_ASK, target)
                 .icon("trash")
                 .tooltip("Remove account")
@@ -211,7 +216,7 @@ fn account_controls(
                 .build(),
         );
     }
-    controls
+    (controls, trailing)
 }
 
 fn preferred_control(
@@ -277,6 +282,7 @@ fn connect_row(
         hint: Some(if keys { "Add key" } else { "Connect" }),
         dot: None,
         controls: Vec::new(),
+        trailing: Vec::new(),
         panel: pending.map(|pending| panel_for(view, pending)),
     }
 }
@@ -320,6 +326,7 @@ fn provider_row_right(row: &mut Row) -> UiNode {
         };
         right.push(nodes::icon(chevron, 14, UiTone::Muted));
     }
+    right.append(&mut row.trailing);
     nodes::row(8, right)
 }
 

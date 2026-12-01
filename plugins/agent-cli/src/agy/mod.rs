@@ -20,6 +20,7 @@ use crate::manifest::{RUNTIME_ID, SERVICE};
 use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 
 pub const PROVIDER_ID: &str = "antigravity";
+const GEMINI_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"/></svg>"#;
 
 pub struct AgyVendor {
     binary_path: PathBuf,
@@ -42,7 +43,7 @@ impl AcpVendor for AgyVendor {
         AccountProvider {
             id: PROVIDER_ID.to_owned(),
             name: "Antigravity".to_owned(),
-            icon: "sparkles".to_owned(),
+            icon: GEMINI_ICON.to_owned(),
             service: SERVICE.to_owned(),
             runtime_id: Some(RUNTIME_ID.to_owned()),
             capabilities: vec![ProviderCapability::Preferred],
