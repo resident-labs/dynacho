@@ -141,7 +141,8 @@ async fn heartbeat_host<H: Host>(host: &H, req: HeartbeatHostReq) -> Result<Valu
 
 async fn status<H: Host>(host: &H) -> Result<Value, HostError> {
     let cfg = load_config(host).await?;
-    let server_active = is_server_active(host).await?;
+    let id = cfg.instance_id();
+    let server_active = is_server_active(host, &id).await?;
     let hosts: Vec<HostMountStatus> = store::list_prefix(host, NAMESPACE, HOST_PREFIX).await?;
     encode(&StatusRes {
         server_active,
@@ -181,7 +182,9 @@ async fn ensure_remote_path<H: Host>(
     folder_id: &str,
 ) -> Result<String, HostError> {
     let ssh_target = resolve_ssh_target(host, host_id).await?;
+    let id = cfg.instance_id();
     let spec = ForwardSpec {
+        instance_id: &id,
         host_id,
         ssh_target: &ssh_target,
         local_socket: &cfg.server_socket,
@@ -215,7 +218,8 @@ async fn heartbeat_local<H: Host>(
     host: &H,
     cfg: &SharedFsConfig,
 ) -> Result<HeartbeatHostRes, HostError> {
-    if is_server_active(host).await? {
+    let id = cfg.instance_id();
+    if is_server_active(host, &id).await? {
         return Ok(HeartbeatHostRes {
             host_id: LOCAL_HOST_ID.to_owned(),
             healthy: true,
@@ -237,7 +241,8 @@ async fn heartbeat_remote<H: Host>(
     cfg: &SharedFsConfig,
     host_id: &str,
 ) -> Result<HeartbeatHostRes, HostError> {
-    let forward_ok = forward::is_active(host, host_id).await?;
+    let id = cfg.instance_id();
+    let forward_ok = forward::is_active(host, &id, host_id).await?;
     let probe = probe_remote_health(host, cfg, host_id).await?;
     if forward_ok && probe.is_ok() {
         let state = HostMountStatus {
@@ -265,7 +270,9 @@ async fn repair_remote<H: Host>(
 ) -> Result<HeartbeatHostRes, HostError> {
     ensure_share_server(host, cfg).await?;
     let ssh_target = resolve_ssh_target(host, host_id).await?;
+    let id = cfg.instance_id();
     let spec = ForwardSpec {
+        instance_id: &id,
         host_id,
         ssh_target: &ssh_target,
         local_socket: &cfg.server_socket,
@@ -349,13 +356,14 @@ async fn ensure_remote_mount<H: Host>(
     cfg: &SharedFsConfig,
     host_id: &str,
 ) -> Result<(), HostError> {
+    let id = cfg.instance_id();
     let res = run_remote(
         host,
         host_id,
         vec![
             "bash".to_owned(),
             "-c".to_owned(),
-            share_script(),
+            share_script(&id),
             "dynacho-sharefs".to_owned(),
             cfg.remote_mount_dir.clone(),
             cfg.remote_cache_dir.clone(),
@@ -410,7 +418,8 @@ async fn ensure_share_server<H: Host>(
     host: &H,
     cfg: &SharedFsConfig,
 ) -> Result<(), HostError> {
-    let cmd = share_server_command(&cfg.local_binary, &cfg.server_root, &cfg.server_socket);
+    let id = cfg.instance_id();
+    let cmd = share_server_command(&id, &cfg.local_binary, &cfg.server_root, &cfg.server_socket);
     let res = run_local(host, cmd).await?;
     if res.exit_code != 0 {
         return Err(HostError::new(
@@ -424,8 +433,8 @@ async fn ensure_share_server<H: Host>(
     Ok(())
 }
 
-async fn is_server_active<H: Host>(host: &H) -> Result<bool, HostError> {
-    let res = run_local(host, server_active_command()).await?;
+async fn is_server_active<H: Host>(host: &H, instance_id: &str) -> Result<bool, HostError> {
+    let res = run_local(host, server_active_command(instance_id)).await?;
     Ok(res.exit_code == 0)
 }
 

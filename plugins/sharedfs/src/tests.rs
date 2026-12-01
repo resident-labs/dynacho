@@ -16,9 +16,13 @@ use crate::forward::{self, ForwardSpec, PREPARE_SOCKET_SCRIPT, WAIT_SOCKET_SCRIP
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{CONTAINER_SHARED_PATH, ID, SERVICE, SHARE_DOWN_EXIT, SHARE_UNMOUNTABLE_EXIT};
 use crate::native::{DynaSharedFsNativePlugin, apply_mount_config, invoke};
-use crate::scripts::{MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, SHARE_NEEDS, share_script, share_server_script};
+use crate::scripts::{
+    MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, SHARE_NEEDS, mount_unit, server_unit, share_script,
+    share_server_script,
+};
 use crate::types::{
     AssignRes, HeartbeatHostRes, PathForRes, PodmanMountState, SharedFsConfig, StatusRes,
+    instance_id,
 };
 
 #[derive(Default)]
@@ -101,11 +105,14 @@ impl FakeHost {
         let req: ShellRunReq = decode(input);
         self.local_calls.lock().unwrap().push(req.clone());
         let cmd = &req.command;
-        if cmd.contains("dynacho-share-server.service") && cmd.contains("systemd-run") {
+        if cmd.contains("dynacho-share-server-")
+            && cmd.contains(".service")
+            && cmd.contains("systemd-run")
+        {
             *self.server_active.lock().unwrap() = true;
             return ok_shell("");
         }
-        if cmd == "systemctl --user -q is-active dynacho-share-server.service" {
+        if cmd.starts_with("systemctl --user -q is-active dynacho-share-server-") {
             let active = *self.server_active.lock().unwrap();
             return shell_exit(if active { 0 } else { 3 }, "");
         }
@@ -211,7 +218,8 @@ fn extract_fwd_host(cmd: &str) -> Option<String> {
     let idx = cmd.find("dynacho-sharefs-fwd-")?;
     let rest = &cmd[idx + "dynacho-sharefs-fwd-".len()..];
     let end = rest.find(".service")?;
-    Some(rest[..end].to_owned())
+    let (_, host) = rest[..end].split_once('-')?;
+    Some(host.to_owned())
 }
 
 fn ok_shell(stdout: &str) -> Result<Value, HostError> {
@@ -314,19 +322,28 @@ async fn path_for_remote_ensures_server_forward_mount_and_folder() {
         .await
         .unwrap(),
     );
-    assert_eq!(res.host_path, "/tmp/dynacho-sharefs/mount/proj-alpha/shared");
+    let default_cfg = SharedFsConfig::default();
+    let id = default_cfg.instance_id();
+    assert_eq!(
+        res.host_path,
+        format!("/tmp/dynacho-sharefs-{id}/mount/proj-alpha/shared")
+    );
     assert_eq!(res.container_path, CONTAINER_SHARED_PATH);
     assert_eq!(res.webdav_url, None);
 
     let local = host.local_calls.lock().unwrap();
-    assert!(local.iter().any(|c| c.command.contains("dynacho-share-server.service")));
+    assert!(local.iter().any(|c| c.command.contains(&server_unit(&id))));
     assert!(local.iter().any(|c| {
-        c.command.contains("dynacho-sharefs-fwd-arch.service")
+        c.command.contains(&forward::unit_name(&id, "arch"))
             && c.command.contains("Restart=always")
             && c.command.contains("StreamLocalBindUnlink=yes")
     }));
     let remote = host.remote_calls.lock().unwrap();
-    assert!(remote.iter().any(|c| c.argv.iter().any(|a| a.contains("dynacho-sharefs.service"))));
+    assert!(
+        remote
+            .iter()
+            .any(|c| c.argv.iter().any(|a| a.contains(&mount_unit(&id))))
+    );
     assert!(remote.iter().any(|c| c.argv.iter().any(|a| a.contains("exit 253"))));
 }
 
@@ -440,13 +457,15 @@ fn scripts_contain_expected_guards_and_units() {
     assert!(PODMAN_SEES_SCRIPT.contains("podman-namespace.lock"));
     assert!(PODMAN_SEES_SCRIPT.contains("podman system migrate"));
     assert!(MOUNT_FOLDER_SCRIPT.contains("exit 253"));
-    let script = share_script();
-    assert!(script.contains("dynacho-sharefs.service"));
+    let script = share_script("abc123def456");
+    assert!(script.contains("dynacho-sharefs-abc123def456.service"));
     assert!(script.contains("fusermount3 -uz"));
-    assert!(share_server_script().contains("dynacho-share-server.service"));
+    assert!(
+        share_server_script("abc123def456").contains("dynacho-share-server-abc123def456.service")
+    );
     assert_eq!(
-        forward::unit_name("arch/box:1"),
-        "dynacho-sharefs-fwd-arch-box-1.service"
+        forward::unit_name("abc123def456", "arch/box:1"),
+        "dynacho-sharefs-fwd-abc123def456-arch-box-1.service"
     );
 }
 
@@ -550,6 +569,7 @@ async fn path_for_heartbeat_and_status_through_the_native_entry() {
 async fn forward_ensure_prepares_parent_dir_separates_target_and_polls_socket() {
     let host = FakeHost::with_remote("arch", "-oProxyCommand=bad");
     let spec = ForwardSpec {
+        instance_id: "abc123def456",
         host_id: "arch",
         ssh_target: "-oProxyCommand=bad",
         local_socket: "/tmp/local.sock",
@@ -607,4 +627,72 @@ async fn customize_box_returns_mount_for_assigned_session_and_empty_otherwise() 
             }]
         })
     );
+}
+
+#[test]
+fn different_server_roots_produce_disjoint_units_and_paths() {
+    let cfg_a: SharedFsConfig =
+        serde_json::from_value(json!({ "server_root": "/var/lib/dynacho/sharedfs" })).unwrap();
+    let cfg_b: SharedFsConfig =
+        serde_json::from_value(json!({ "server_root": "/tmp/dynacho-e2e-p2/sharedfs" })).unwrap();
+    let (id_a, id_b) = (cfg_a.instance_id(), cfg_b.instance_id());
+    assert_eq!(instance_id("/var/lib/dynacho/sharedfs/"), id_a);
+    assert_ne!(id_a, id_b);
+    assert_ne!(server_unit(&id_a), server_unit(&id_b));
+    assert_ne!(mount_unit(&id_a), mount_unit(&id_b));
+    assert_ne!(
+        forward::unit_name(&id_a, "ovh-rise5"),
+        forward::unit_name(&id_b, "ovh-rise5")
+    );
+    assert_ne!(cfg_a.server_socket, cfg_b.server_socket);
+    assert_ne!(cfg_a.remote_mount_dir, cfg_b.remote_mount_dir);
+    assert_ne!(cfg_a.remote_cache_dir, cfg_b.remote_cache_dir);
+    assert_ne!(cfg_a.remote_socket, cfg_b.remote_socket);
+    assert!(cfg_a.remote_mount_dir.starts_with(&format!("/tmp/dynacho-sharefs-{id_a}/")));
+    assert!(cfg_b.remote_mount_dir.starts_with(&format!("/tmp/dynacho-sharefs-{id_b}/")));
+}
+
+#[tokio::test]
+async fn different_server_roots_produce_disjoint_box_mounts() {
+    let cfg_a: SharedFsConfig =
+        serde_json::from_value(json!({ "server_root": "/var/lib/dynacho/sharedfs" })).unwrap();
+    let cfg_b: SharedFsConfig =
+        serde_json::from_value(json!({ "server_root": "/tmp/dynacho-e2e-p2/sharedfs" })).unwrap();
+    let host_a = FakeHost::with_remote("ovh-rise5", "aria@ovh-rise5");
+    let host_b = FakeHost::with_remote("ovh-rise5", "aria@ovh-rise5");
+    for (host, cfg) in [(&host_a, &cfg_a), (&host_b, &cfg_b)] {
+        let _ = api::dispatch(host, "configure", json!({ "server_root": cfg.server_root }))
+            .await
+            .unwrap();
+        let _ = api::dispatch(
+            host,
+            "assign",
+            json!({ "session_id": "s1", "folder_id": "room-1" }),
+        )
+        .await
+        .unwrap();
+    }
+    let mount_a = api::dispatch(
+        &host_a,
+        "customize_box",
+        json!({ "session_id": "s1", "host_id": "ovh-rise5" }),
+    )
+    .await
+    .unwrap();
+    let mount_b = api::dispatch(
+        &host_b,
+        "customize_box",
+        json!({ "session_id": "s1", "host_id": "ovh-rise5" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        mount_a["mounts"][0]["host_path"],
+        format!("{}/room-1/shared", cfg_a.remote_mount_dir)
+    );
+    assert_eq!(
+        mount_b["mounts"][0]["host_path"],
+        format!("{}/room-1/shared", cfg_b.remote_mount_dir)
+    );
+    assert_ne!(mount_a["mounts"][0]["host_path"], mount_b["mounts"][0]["host_path"]);
 }
