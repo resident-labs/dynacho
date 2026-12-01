@@ -105,10 +105,7 @@ impl FakeHost {
         let req: ShellRunReq = decode(input);
         self.local_calls.lock().unwrap().push(req.clone());
         let cmd = &req.command;
-        if cmd.contains("dynacho-share-server-")
-            && cmd.contains(".service")
-            && cmd.contains("systemd-run")
-        {
+        if cmd.contains("--unit=dynacho-share-server-") && cmd.contains("systemd-run") {
             *self.server_active.lock().unwrap() = true;
             return ok_shell("");
         }
