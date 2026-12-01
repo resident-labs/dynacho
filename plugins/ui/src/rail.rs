@@ -9,6 +9,7 @@ use crate::api;
 use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
+use crate::new_room;
 use crate::rooms::{self, RoomView};
 use crate::shell::{
     self, RAIL_PROVIDER_ID, SHELL_ID, SLOT_SESSIONS, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
@@ -34,6 +35,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             children.push(sessions_panel(nodes));
         }
     }
+    children.extend(new_room::modal(host, &rooms).await?);
     let root = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
@@ -84,6 +86,13 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
+    body.push(button(
+        "dyna.ui.rail.new-room".to_owned(),
+        "Create a room",
+        "plus",
+        ButtonVariant::Icon,
+        own_target(new_room::ACTION_OPEN, Value::Null),
+    ));
     let settings_variant = if studio.active_view == VIEW_SETTINGS {
         ButtonVariant::Primary
     } else {

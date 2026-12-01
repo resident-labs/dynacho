@@ -20,7 +20,7 @@ fn settings(host: &FakeHost) -> Value {
     serde_json::to_value(render(host, crate::shell::SLOT_SETTINGS)).unwrap()
 }
 
-fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
+pub(super) fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
     if node[key] == value {
         return Some(node);
     }
