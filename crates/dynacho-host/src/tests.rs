@@ -405,7 +405,6 @@ async fn owner_service_dispatches_to_rooms_and_model_pool() {
         json!({
             "name": "e2e-smoke",
             "root_name": "root",
-            "root_profile": "default",
             "root_host": "local"
         }),
     )
