@@ -170,6 +170,7 @@ async fn background_host_job_polls_wakes_and_shows_host_in_status() {
     let id = host.started()[0].clone();
     assert_eq!(host.row(&id)["host"], "ovh-rise5");
     assert_eq!(host.row(&id)["background"], true);
+    assert_eq!(host.timers()[0]["input"]["delay_ms"], 5_000);
 
     let status = tool((&state, &host), "s1", "job", json!({ "action": "status" })).await;
     assert!(status.ok);

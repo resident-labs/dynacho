@@ -4,10 +4,11 @@ use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
-    GONE_RECHECK_MS, ID, POLL_CAP_MS, POLL_FIRST_MS, TOPIC_POLL, WAKE_TAIL, timer_id,
+    GONE_RECHECK_MS, ID, POLL_LOCAL_MS, POLL_REMOTE_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL,
+    timer_id,
 };
-use crate::shell;
-use crate::store::{Job, JobState, finish, get_job, list_jobs, update};
+use crate::shell::{self, ExitInfo};
+use crate::store::{End, Job, JobState, finish, get_job, list_jobs, update};
 use crate::text::{format_duration, tail_lossy};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
@@ -36,16 +37,21 @@ pub(crate) fn capped(job: &Job, delay_ms: u64, now_ms: i64) -> u64 {
     }
 }
 
+pub(crate) fn poll_interval(job: &Job) -> u64 {
+    if job.host.is_some() {
+        POLL_REMOTE_MS
+    } else {
+        POLL_LOCAL_MS
+    }
+}
+
 async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    let polls = update(host, &job.id, |row| {
+    let _ = update(host, &job.id, |row| {
         row.polls += 1;
         Some(row.polls)
     })
     .await?;
-    let delay = POLL_FIRST_MS
-        .saturating_mul(2u64.pow(polls.unwrap_or(0).min(4)))
-        .min(POLL_CAP_MS);
-    schedule(host, &job.id, capped(job, delay, host.now_ms())).await;
+    schedule(host, &job.id, capped(job, poll_interval(job), host.now_ms())).await;
     Ok(())
 }
 
@@ -108,17 +114,13 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
 
 async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !wake(host, job).await? {
-        schedule(host, &job.id, POLL_FIRST_MS).await;
+        schedule(host, &job.id, WAKE_RETRY_MS).await;
     }
     Ok(())
 }
 
-async fn end(
-    host: &dyn Host,
-    job: &Job,
-    how: (JobState, Option<i32>, Option<&str>),
-) -> Result<(), HostError> {
-    if how.2 == Some("timeout") {
+async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
+    if how.cause == Some("timeout") {
         shell::kill(host, job.place(), job.pgid).await;
     }
     match finish(host, &job.id, how).await? {
@@ -127,20 +129,42 @@ async fn end(
     }
 }
 
-async fn ended(host: &dyn Host, job: &Job, code: i32) -> Result<(), HostError> {
-    let state = if code == 0 {
+async fn ended(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<(), HostError> {
+    let state = if info.code == 0 {
         JobState::Done
     } else {
         JobState::Failed
     };
-    end(host, job, (state, Some(code), None)).await
+    end(
+        host,
+        job,
+        End {
+            state,
+            code: Some(info.code),
+            cause: None,
+            ended_ms: info.ended_ms,
+        },
+    )
+    .await
 }
 
 async fn gone(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     host.sleep(GONE_RECHECK_MS).await;
-    match shell::exit_code(host, job.place(), &job.dir).await? {
-        Some(code) => ended(host, job, code).await,
-        None => end(host, job, (JobState::Lost, None, None)).await,
+    match shell::exit_info(host, job.place(), &job.dir).await? {
+        Some(info) => ended(host, job, info).await,
+        None => {
+            end(
+                host,
+                job,
+                End {
+                    state: JobState::Lost,
+                    code: None,
+                    cause: None,
+                    ended_ms: None,
+                },
+            )
+            .await
+        }
     }
 }
 
@@ -149,11 +173,21 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         return Ok(());
     }
     let alive = shell::alive(host, job.place(), job.pgid).await;
-    if let Some(code) = shell::exit_code(host, job.place(), &job.dir).await? {
-        return ended(host, job, code).await;
+    if let Some(info) = shell::exit_info(host, job.place(), &job.dir).await? {
+        return ended(host, job, info).await;
     }
     if job.timed_out(host.now_ms()) {
-        return end(host, job, (JobState::Failed, None, Some("timeout"))).await;
+        return end(
+            host,
+            job,
+            End {
+                state: JobState::Failed,
+                code: None,
+                cause: Some("timeout"),
+                ended_ms: None,
+            },
+        )
+        .await;
     }
     if !alive {
         return gone(host, job).await;

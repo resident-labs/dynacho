@@ -28,6 +28,7 @@ fn delays(host: &Arc<MockHost>) -> Vec<Value> {
 async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
+    host.advance(2_000);
     host.finish_job(&id, 0, "built\n");
     host.advance(60_000);
     poll(&host, &id).await;
@@ -42,7 +43,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert_eq!(notices[0]["woken_at_post"], true);
     let text = notices[0]["text"].as_str().unwrap();
     assert!(
-        text.starts_with(&format!("job {id} ended, exit 0, 1m 30s: build it\n")),
+        text.starts_with(&format!("job {id} ended, exit 0, 32s: build it\n")),
         "{text}"
     );
     assert!(text.contains("built\n"));
@@ -54,7 +55,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
 }
 
 #[tokio::test]
-async fn a_poll_before_the_end_backs_off_to_five_minutes() {
+async fn a_poll_before_the_end_keeps_a_steady_two_second_cadence() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
     for _ in 0..5 {
@@ -62,7 +63,7 @@ async fn a_poll_before_the_end_backs_off_to_five_minutes() {
     }
     assert_eq!(
         delays(&host),
-        [30_000, 60_000, 120_000, 240_000, 300_000, 300_000]
+        [2_000, 2_000, 2_000, 2_000, 2_000, 2_000]
     );
     assert!(host.notices().is_empty());
 }
@@ -76,7 +77,7 @@ async fn a_failed_post_leaves_the_row_for_a_retry() {
     poll(&host, &id).await;
     assert!(host.notices().is_empty());
     assert_eq!(host.row(&id)["woken"], false);
-    assert_eq!(delays(&host).last().unwrap(), 30_000);
+    assert_eq!(delays(&host).last().unwrap(), 10_000);
     poll(&host, &id).await;
     assert_eq!(host.notices().len(), 1);
     assert_eq!(host.row(&id)["woken"], true);
@@ -174,14 +175,14 @@ async fn every_timer_poll_turns_a_dead_waiter_into_lost_and_wakes() {
 #[tokio::test]
 async fn a_poll_never_runs_later_than_the_timeout() {
     let (state, host) = rig();
-    let args = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 40_000 });
+    let args = json!({ "command": "sleep 900", "description": "wait", "timeout_ms": 31_000 });
     tool((&state, &host), "s1", "run_command", args).await;
     let id = host.started()[0].clone();
-    assert_eq!(delays(&host), [10_000]);
-    host.advance(5_000);
+    assert_eq!(delays(&host), [1_000]);
+    host.advance(500);
     poll(&host, &id).await;
-    assert_eq!(delays(&host).last().unwrap(), 5_000);
-    host.advance(5_000);
+    assert_eq!(delays(&host).last().unwrap(), 500);
+    host.advance(500);
     poll(&host, &id).await;
     assert_eq!(host.row(&id)["cause"], "timeout");
     assert_eq!(host.notices().len(), 1);
@@ -201,7 +202,7 @@ async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
             .starts_with(&format!("[job {id}] moved to the background"))
     );
     assert_eq!(host.row(&id)["background"], true);
-    assert_eq!(delays(&host), [30_000]);
+    assert_eq!(delays(&host), [2_000]);
 }
 
 #[tokio::test]
