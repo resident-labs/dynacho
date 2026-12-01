@@ -280,10 +280,7 @@ async fn a_working_key_connects_the_provider() {
 
 #[tokio::test]
 async fn a_refused_key_is_removed_and_the_reason_shows_in_the_form() {
-    let providers = Arc::new(FakeProviders::new(
-        false,
-        "401 Unauthorized: invalid api key",
-    ));
+    let providers = Arc::new(FakeProviders::new(false, "Invalid API key"));
     let kernel = kernel(Arc::clone(&providers)).await;
     act(&kernel, "model_pool.api_providers_open", json!({})).await;
     let res = act(
@@ -295,7 +292,7 @@ async fn a_refused_key_is_removed_and_the_reason_shows_in_the_form() {
     assert!(!res.ok);
     assert!(providers.methods().contains(&"clear_key".to_owned()));
     let list = page(&kernel).await;
-    assert!(list.contains("OpenAI didn't accept that key. 401 Unauthorized: invalid api key"));
+    assert!(list.contains("OpenAI didn't accept that key: Invalid API key."));
     assert!(list.contains("\"tone\":\"danger\""));
     assert!(list.contains("provider_api_key_openai"));
     assert!(!list.contains("CONNECTED"));
@@ -343,8 +340,26 @@ async fn disconnecting_moves_the_provider_back_to_available() {
 }
 
 #[tokio::test]
-async fn a_long_provider_error_is_cut_to_one_short_line() {
-    let detail = format!("{}\nsecond line", "x".repeat(400));
+async fn openais_refusal_shows_only_its_first_sentence() {
+    let detail = "plugin error [http_status]: Incorrect API key provided: sk-fake-************cdef. \
+                  You can find your API key at https://platform.openai.com/account/api-keys. (HTTP 401)";
+    let kernel = kernel(Arc::new(FakeProviders::new(false, detail))).await;
+    act(&kernel, "model_pool.api_providers_open", json!({})).await;
+    act(
+        &kernel,
+        "model_pool.api_provider_save",
+        key_payload("sk-fake"),
+    )
+    .await;
+    let list = page(&kernel).await;
+    assert!(list.contains("\"OpenAI didn't accept that key: Incorrect API key provided.\""));
+    assert!(!list.contains("plugin error"));
+    assert!(!list.contains("platform.openai.com"));
+}
+
+#[tokio::test]
+async fn a_long_provider_error_is_cut_at_a_word() {
+    let detail = format!("{}\nsecond line", "word ".repeat(100));
     let kernel = kernel(Arc::new(FakeProviders::new(false, &detail))).await;
     act(&kernel, "model_pool.api_providers_open", json!({})).await;
     act(
@@ -354,7 +369,7 @@ async fn a_long_provider_error_is_cut_to_one_short_line() {
     )
     .await;
     let list = page(&kernel).await;
-    assert!(list.contains(&format!("{}…", "x".repeat(160))));
-    assert!(!list.contains(&"x".repeat(161)));
+    let words = ["word"; 32].join(" ");
+    assert!(list.contains(&format!("key: {words}…\"")));
     assert!(!list.contains("second line"));
 }

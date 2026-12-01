@@ -2,7 +2,7 @@ use nacho_contracts::providers::{
     ProviderStateRes, SaveProviderReq, TestProviderReq, TestProviderRes,
 };
 use nacho_contracts::ui::{UiActionReq, UiTone};
-use nacho_kernel::{Context, KernelError, Payload};
+use nacho_kernel::{Context, Payload};
 use serde_json::{Value, json};
 
 use super::page::{key_field, url_field};
@@ -90,7 +90,7 @@ impl DynaModelPoolPlugin {
         let result = match view::call::<ProviderStateRes>(&ctx, "save_provider", &request).await {
             Ok(state) if key_entered => check.verify(&ctx, &state).await,
             Ok(state) => Ok(connected_banner(&state, &provider_id, &preset.label)),
-            Err(error) => Err(plain(&error)),
+            Err(error) => Err(reason(&error.to_string())),
         };
         self.report(&provider_id, &result);
         result.map(|_| ())
@@ -99,10 +99,9 @@ impl DynaModelPoolPlugin {
     async fn test_provider(&self, payload: &Value) -> Result<(), String> {
         let provider_id = string(payload, "provider_id").ok_or("missing provider_id")?;
         let ctx = self.context().ok_or("Providers aren't available yet.")?;
-        let result = match run_test(&ctx, &provider_id).await {
-            Ok(message) => Ok(message),
-            Err(detail) => Err(short(&detail)),
-        };
+        let result = run_test(&ctx, &provider_id)
+            .await
+            .map_err(|detail| reason(&detail));
         self.report(&provider_id, &result);
         result.map(|_| ())
     }
@@ -143,9 +142,9 @@ impl KeyCheck<'_> {
             let _ = view::call::<Value>(ctx, "clear_key", &request).await;
         }
         Err(format!(
-            "{} didn't accept that key. {}",
+            "{} didn't accept that key: {}",
             self.label,
-            short(&detail)
+            reason(&detail)
         ))
     }
 }
@@ -158,24 +157,40 @@ async fn run_test(ctx: &Context, provider_id: &str) -> Result<String, String> {
     match view::call::<TestProviderRes>(ctx, "test_provider", &request).await {
         Ok(res) if res.ok => Ok(res.message),
         Ok(res) => Err(res.message),
-        Err(error) => Err(plain(&error)),
+        Err(error) => Err(error.to_string()),
     }
 }
 
-fn plain(error: &KernelError) -> String {
-    match error {
-        KernelError::Plugin { message, .. } => message.clone(),
-        other => other.to_string(),
+fn reason(detail: &str) -> String {
+    let mut text = detail.lines().next().unwrap_or_default().trim();
+    while let Some((_, rest)) = text
+        .strip_prefix("plugin error [")
+        .and_then(|rest| rest.split_once("]: "))
+    {
+        text = rest.trim_start();
     }
-}
-
-fn short(detail: &str) -> String {
-    let line = detail.lines().next().unwrap_or_default().trim();
-    if line.chars().count() <= DETAIL_LIMIT {
-        return line.to_owned();
+    let end = [". ", ": "]
+        .iter()
+        .filter_map(|stop| text.find(stop))
+        .min()
+        .unwrap_or(text.len());
+    let sentence = text[..end].trim_end();
+    if sentence.is_empty() {
+        return "No reason given.".to_owned();
     }
-    let cut: String = line.chars().take(DETAIL_LIMIT).collect();
-    format!("{}…", cut.trim_end())
+    if sentence.chars().count() > DETAIL_LIMIT {
+        let cut: String = sentence.chars().take(DETAIL_LIMIT + 1).collect();
+        let head = match cut.rsplit_once(' ') {
+            Some((head, _)) => head.to_owned(),
+            None => sentence.chars().take(DETAIL_LIMIT).collect(),
+        };
+        return format!("{}…", head.trim_end_matches([' ', ',', ';', ':', '.']));
+    }
+    if sentence.ends_with(['.', '!', '?']) {
+        sentence.to_owned()
+    } else {
+        format!("{sentence}.")
+    }
 }
 
 fn string(payload: &Value, key: &str) -> Option<String> {

@@ -32,7 +32,7 @@ pub(crate) struct Row {
 pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     let mut children = vec![section_title(
         "Accounts",
-        "Sign in to the Claude and ChatGPT accounts your sessions use.",
+        "Sign in to Claude and ChatGPT, or add API keys for other providers.",
     )];
     if !view.accounts.is_empty() {
         let rows: Vec<Row> = view.accounts.iter().map(|a| account_row(view, a)).collect();

@@ -68,15 +68,19 @@ pub(super) fn page(view: &ProvidersView) -> UiNode {
 
 fn header() -> UiNode {
     let back = Action::new("api-providers-back", SERVICE, ACTION_CLOSE)
-        .icon("chevron-left")
+        .icon("arrow-left")
+        .label("Accounts")
         .tooltip("Back to Accounts")
-        .variant(ButtonVariant::Icon)
+        .variant(ButtonVariant::Ghost)
         .build();
-    nodes::justify_row(
-        10,
-        Justify::Start,
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(10),
+            ..NodeStyle::default()
+        },
         vec![
-            back,
+            nodes::justify_row(0, Justify::Start, vec![back]),
             section_title(
                 "API providers",
                 "Connect model providers with an API key or a local endpoint.",
