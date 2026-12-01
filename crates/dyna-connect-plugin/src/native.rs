@@ -22,6 +22,8 @@ use crate::sessions::SessionManager;
 use crate::store;
 use crate::tunnel::{CloudflaredRunner, TunnelContext, TunnelRunner, TunnelSupervisor};
 
+type MountedParts = (Arc<dyn Host>, Arc<LinkOperations>, Arc<SessionManager>);
+
 struct MountedState {
     host: Arc<dyn Host>,
     ops: Arc<LinkOperations>,
@@ -135,9 +137,7 @@ impl DynaConnectNativePlugin {
             .ok_or_else(|| ConnectError::InvalidState("dyna.connect is not mounted".to_owned()))
     }
 
-    fn all_handles(
-        &self,
-    ) -> Result<(Arc<dyn Host>, Arc<LinkOperations>, Arc<SessionManager>), KernelError> {
+    fn all_handles(&self) -> Result<MountedParts, KernelError> {
         self.mounted
             .lock()
             .unwrap_or_else(|err| err.into_inner())

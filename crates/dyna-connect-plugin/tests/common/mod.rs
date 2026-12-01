@@ -174,8 +174,8 @@ impl TestBrowserKey {
         let signing = P256SigningKey::from_slice(&seed).unwrap();
         let vk = P256Vk::from(&signing);
         let point = vk.to_encoded_point(false);
-        let x = b64url_encode(point.x().unwrap().as_slice());
-        let y = b64url_encode(point.y().unwrap().as_slice());
+        let x = b64url_encode(&point.x().unwrap()[..]);
+        let y = b64url_encode(&point.y().unwrap()[..]);
         let canonical = format!(r#"{{"crv":"P-256","kty":"EC","x":"{x}","y":"{y}"}}"#);
         let jkt = sha256_b64url(canonical.as_bytes());
         Self { signing, x, y, jkt }
