@@ -12,12 +12,12 @@ use crate::manifest::{
 };
 use crate::scripts::{
     MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, REMOTE_HEALTH_SCRIPT, local_mkdir_command,
-    server_active_command, share_script, share_server_command,
+    server_active_command, share_script, share_server_command, stop_server_command, unmount_script,
 };
 use crate::store;
 use crate::types::{
     AssignReq, AssignRes, HeartbeatHostReq, HeartbeatHostRes, HostMountStatus, PathForReq,
-    PathForRes, PodmanMountState, SharedFsConfig, StatusRes,
+    PathForRes, PodmanMountState, SharedFsConfig, StatusRes, UninstallRes,
 };
 
 const LOCAL_TIMEOUT_MS: u64 = 15_000;
@@ -40,6 +40,7 @@ pub(crate) async fn dispatch<H: Host>(
         "customize_box" => customize_box(host, decode(input)?).await,
         "heartbeat_host" => heartbeat_host(host, decode(input)?).await,
         "status" => status(host).await,
+        "uninstall" => uninstall(host).await,
         _ => Err(unknown(SERVICE, method)),
     }
 }
@@ -149,6 +150,116 @@ async fn status<H: Host>(host: &H) -> Result<Value, HostError> {
         server_socket: cfg.server_socket,
         hosts,
     })
+}
+
+async fn uninstall<H: Host>(host: &H) -> Result<Value, HostError> {
+    let cfg = load_config(host).await?;
+    let id = cfg.instance_id();
+    let hosts: Vec<HostMountStatus> = store::list_prefix(host, NAMESPACE, HOST_PREFIX).await?;
+    let mut hosts_torn_down = Vec::new();
+    let mut errors = Vec::new();
+
+    for entry in hosts {
+        if entry.host_id == LOCAL_HOST_ID {
+            continue;
+        }
+        if teardown_remote_host(host, &cfg, &id, &entry.host_id, &mut errors).await {
+            hosts_torn_down.push(entry.host_id);
+        }
+    }
+
+    let server_stopped = match stop_share_server(host, &id, &cfg.server_socket).await {
+        Ok(()) => true,
+        Err(err) => {
+            errors.push(format!("server: {}", err.message));
+            false
+        }
+    };
+
+    encode(&UninstallRes {
+        instance_id: id,
+        server_stopped,
+        hosts_torn_down,
+        errors,
+    })
+}
+
+async fn teardown_remote_host<H: Host>(
+    host: &H,
+    cfg: &SharedFsConfig,
+    instance_id: &str,
+    host_id: &str,
+    errors: &mut Vec<String>,
+) -> bool {
+    let mut host_errors = Vec::new();
+    if let Err(err) = stop_remote_mount(host, cfg, instance_id, host_id).await {
+        host_errors.push(format!("mount: {}", err.message));
+    }
+    if let Err(err) = forward::stop(host, instance_id, host_id).await {
+        host_errors.push(format!("forward: {}", err.message));
+    }
+    let last_error = if host_errors.is_empty() {
+        None
+    } else {
+        let joined = host_errors.join("; ");
+        errors.push(format!("{host_id}: {joined}"));
+        Some(joined)
+    };
+    let state = HostMountStatus {
+        host_id: host_id.to_owned(),
+        forward_active: false,
+        mount_active: false,
+        podman_state: PodmanMountState::Unverified,
+        last_error,
+    };
+    let _ = save_host_status(host, &state).await;
+    host_errors.is_empty()
+}
+
+async fn stop_remote_mount<H: Host>(
+    host: &H,
+    cfg: &SharedFsConfig,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<(), HostError> {
+    let res = run_remote(
+        host,
+        host_id,
+        vec![
+            "bash".to_owned(),
+            "-c".to_owned(),
+            unmount_script(instance_id),
+            "dynacho-sharefs-unmount".to_owned(),
+            cfg.remote_mount_dir.clone(),
+            cfg.remote_socket.clone(),
+        ],
+    )
+    .await?;
+    if res.exit_code != 0 {
+        return Err(HostError::new(
+            "unmount_failed",
+            err_text(&res.stdout, &res.stderr),
+        ));
+    }
+    Ok(())
+}
+
+async fn stop_share_server<H: Host>(
+    host: &H,
+    instance_id: &str,
+    socket: &str,
+) -> Result<(), HostError> {
+    let res = run_local(host, stop_server_command(instance_id, socket)).await?;
+    if res.exit_code != 0 {
+        return Err(HostError::new(
+            "share_server_stop_failed",
+            format!(
+                "failed to stop share server: {}",
+                err_text(&res.stdout, &res.stderr)
+            ),
+        ));
+    }
+    Ok(())
 }
 
 async fn ensure_local_folder<H: Host>(

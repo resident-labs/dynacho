@@ -78,6 +78,26 @@ pub(crate) fn server_active_command(instance_id: &str) -> String {
     format!("systemctl --user -q is-active {}", server_unit(instance_id))
 }
 
+pub(crate) fn stop_server_command(instance_id: &str, socket: &str) -> String {
+    let unit = server_unit(instance_id);
+    format!(
+        "systemctl --user stop {unit} 2>/dev/null || true; \
+         systemctl --user reset-failed {unit} 2>/dev/null || true; \
+         rm -f -- {} 2>/dev/null || true",
+        shell_quote(socket),
+    )
+}
+
+pub(crate) fn unmount_script(instance_id: &str) -> String {
+    let unit = mount_unit(instance_id);
+    format!(
+        "systemctl --user stop {unit} 2>/dev/null || true\n\
+         systemctl --user reset-failed {unit} 2>/dev/null || true\n\
+         fusermount3 -uz -- \"$1\" 2>/dev/null || true\n\
+         rm -f -- \"$2\" 2>/dev/null || true\n"
+    )
+}
+
 pub(crate) fn share_server_command(
     instance_id: &str,
     binary: &str,
