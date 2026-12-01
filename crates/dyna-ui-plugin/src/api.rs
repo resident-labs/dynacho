@@ -57,7 +57,11 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.select_home" => handle_select_home(host).await,
         "ui.select_session" => handle_select_session(host, &req.payload).await,
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
+        home::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
+        settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
+        settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
+        settings::rooms::ACTION_APPROVAL => settings::rooms::set_approval(host, &req.payload).await,
         action_id => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
 }
@@ -77,6 +81,7 @@ async fn handle_select_room<H: Host + ?Sized>(
         sel.active_session_id = None;
     })
     .await?;
+    store::set_notice(host, "").await?;
     shell::set_view(host, VIEW_ROOMS).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
@@ -87,14 +92,19 @@ async fn handle_select_room<H: Host + ?Sized>(
 }
 
 async fn handle_select_home<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    let updated = store::update_selection(host, |sel| sel.active_session_id = None).await?;
-    shell::set_view(host, VIEW_HOME).await?;
-    emit_selection_updated(host).await;
+    let updated = select_home(host).await?;
     Ok(UiActionRes {
         ok: true,
         message: None,
         data: encode(&updated)?,
     })
+}
+
+pub(crate) async fn select_home<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
+    let updated = store::update_selection(host, |sel| sel.active_session_id = None).await?;
+    shell::set_view(host, VIEW_HOME).await?;
+    emit_selection_updated(host).await;
+    Ok(updated)
 }
 
 async fn handle_select_session<H: Host + ?Sized>(
@@ -117,12 +127,23 @@ async fn handle_select_session<H: Host + ?Sized>(
         sel.active_session_id = Some(session_id.clone());
     })
     .await?;
+    store::set_notice(host, "").await?;
     shell::set_view(host, VIEW_SESSION).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,
         message: None,
         data: encode(&updated)?,
+    })
+}
+
+async fn handle_dismiss_notice<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    store::set_notice(host, "").await?;
+    emit_selection_updated(host).await;
+    Ok(UiActionRes {
+        ok: true,
+        message: None,
+        data: Value::Null,
     })
 }
 
@@ -186,7 +207,12 @@ pub(crate) async fn resolve_selection<H: Host + ?Sized>(
     if current.active_room_id.is_some() {
         return Ok(current);
     }
-    let Some(first) = list_room_ids(host).await?.into_iter().next() else {
+    let rooms = rooms::list_rooms(host).await?;
+    let Some(first) = rooms
+        .into_iter()
+        .find(|room| !room.paused)
+        .map(|room| room.id)
+    else {
         return Ok(current);
     };
     store::update_selection(host, |sel| {
@@ -208,7 +234,7 @@ async fn reject_unknown_room<H: Host + ?Sized>(host: &H, room_id: &str) -> Optio
     }
 }
 
-fn required_str(payload: &Value, key: &str) -> Option<String> {
+pub(crate) fn required_str(payload: &Value, key: &str) -> Option<String> {
     payload
         .get(key)
         .and_then(Value::as_str)
@@ -217,7 +243,7 @@ fn required_str(payload: &Value, key: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn invalid_action(message: &str) -> UiActionRes {
+pub(crate) fn invalid_action(message: &str) -> UiActionRes {
     UiActionRes {
         ok: false,
         message: Some(message.to_owned()),
@@ -225,7 +251,7 @@ fn invalid_action(message: &str) -> UiActionRes {
     }
 }
 
-async fn emit_selection_updated<H: Host + ?Sized>(host: &H) {
+pub(crate) async fn emit_selection_updated<H: Host + ?Sized>(host: &H) {
     let _ = host
         .emit(
             topics::UI_UPDATED,

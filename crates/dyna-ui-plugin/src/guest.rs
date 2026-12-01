@@ -3,7 +3,8 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, VERSION};
+use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOM_PAUSED, VERSION};
+use crate::paused;
 use crate::shell;
 
 #[derive(Clone, Copy)]
@@ -53,6 +54,7 @@ impl NachoPlugin for DynaUiPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.subscribe(TOPIC_ROOM_PAUSED)?;
         block_on(shell::mount(&WasmHost { ctx }));
         Ok(())
     }
@@ -77,6 +79,11 @@ impl NachoPlugin for DynaUiPlugin {
         };
         let output = block_on(api::dispatch(&host, meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
+    }
+
+    fn on_event(&self, ctx: PluginCtx, topic: &str, data: Payload) -> Result<(), PluginError> {
+        let value = request_json(&data)?;
+        block_on(paused::on_event(&WasmHost { ctx }, topic, value)).map_err(plugin_error)
     }
 }
 

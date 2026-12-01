@@ -6,7 +6,6 @@ use nacho_contracts::ui::{
 use serde_json::json;
 
 use super::nodes::{self, Action};
-use crate::manifest::SERVICE;
 use crate::ops::{RoomSummary, SessionSummary};
 use crate::panel::toggle;
 use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
@@ -59,25 +58,8 @@ pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary, panel_open: 
 }
 
 pub(crate) fn room_header(room: &RoomSummary) -> UiNode {
-    let (label, tone, toggle) = if room.paused {
-        ("Paused", UiTone::Warning, "Resume")
-    } else {
-        ("Active", UiTone::Success, "Pause")
-    };
-    let pause = Action::new(
-        &format!("dyna.rooms.toggle_pause.{}", room.id),
-        SERVICE,
-        "rooms.set_paused",
-    )
-    .label(toggle)
-    .payload(json!({ "room_id": room.id, "paused": !room.paused }))
-    .build();
-    let left = vec![
-        nodes::bold(clean_title(&room.name, 40), TextSize::Sm, UiTone::Default),
-        nodes::badge(label, tone),
-    ];
-    let bar_children = vec![nodes::row(10, left), nodes::row(8, vec![pause])];
-    nodes::boxed(header_style(), bar_children)
+    let name = nodes::bold(clean_title(&room.name, 40), TextSize::Sm, UiTone::Default);
+    nodes::boxed(header_style(), vec![name])
 }
 
 fn header_style() -> NodeStyle {

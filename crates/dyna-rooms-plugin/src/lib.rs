@@ -17,6 +17,7 @@ mod panel;
 mod pre_model;
 mod profile;
 mod resp;
+mod room_settings;
 mod sidebar;
 mod stopped;
 mod store;

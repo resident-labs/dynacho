@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{ButtonVariant, UiNode, UiSurface, WindowRegion};
 
-fn render(host: &FakeHost, slot: &str) -> UiSurface {
+pub(super) fn render(host: &FakeHost, slot: &str) -> UiSurface {
     let meta = CallMeta {
         service: SERVICE,
         method: "render_ui",
@@ -10,7 +10,7 @@ fn render(host: &FakeHost, slot: &str) -> UiSurface {
     decode(block_on(api::dispatch(host, meta, json!({ "slot": slot }))).unwrap()).unwrap()
 }
 
-fn act(host: &FakeHost, action_id: &str, payload: Value) {
+pub(super) fn act(host: &FakeHost, action_id: &str, payload: Value) {
     let meta = CallMeta {
         service: SERVICE,
         method: "ui_action",
@@ -21,7 +21,7 @@ fn act(host: &FakeHost, action_id: &str, payload: Value) {
     assert!(res.ok, "{:?}", res.message);
 }
 
-fn last_view(host: &FakeHost) -> String {
+pub(super) fn last_view(host: &FakeHost) -> String {
     let calls = host.shell_calls.lock().unwrap();
     let (method, input) = calls.last().unwrap();
     assert_eq!(method, "ui_action");
@@ -70,12 +70,12 @@ fn selecting_a_room_and_home_update_the_selection_and_the_view() {
 }
 
 #[test]
-fn home_lists_rooms_with_open_session_counts_and_paused_badges() {
+fn home_lists_rooms_with_open_session_counts() {
     let host = FakeHost::default();
     let rendered = serde_json::to_string(&render(&host, "dyna_home_main")).unwrap();
     assert_eq!(rendered.matches("ui.select_room").count(), 2);
     assert_eq!(rendered.matches("2 sessions").count(), 2);
-    assert_eq!(rendered.matches("Paused").count(), 1);
+    assert_eq!(rendered.matches("Paused").count(), 0);
 }
 
 #[test]
@@ -135,7 +135,7 @@ fn unmount_removes_the_shell_records() {
     assert_eq!(calls[0].1["plugin_id"], "dyna.ui");
 }
 
-fn seed_studio(host: &FakeHost, studio: Value) {
+pub(super) fn seed_studio(host: &FakeHost, studio: Value) {
     *host.studio.lock().unwrap() = studio;
 }
 
@@ -157,7 +157,7 @@ fn find_variant(nodes: &[UiNode], button_id: &str) -> Option<ButtonVariant> {
     })
 }
 
-fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
+pub(super) fn variant_of(surface: &UiSurface, button_id: &str) -> ButtonVariant {
     find_variant(rail_children(surface), button_id).unwrap()
 }
 

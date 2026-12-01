@@ -80,7 +80,7 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
         home_variant,
         own_target("ui.select_home", Value::Null),
     )];
-    body.extend(rooms.iter().map(|room| {
+    body.extend(rooms.iter().filter(|room| !room.paused).map(|room| {
         let active = (studio.active_view == VIEW_ROOMS || studio.active_view == VIEW_SESSION)
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)

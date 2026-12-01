@@ -1259,6 +1259,7 @@ mod ui_view;
 mod room_composer;
 mod feed_tail;
 mod room_feed;
+mod room_settings;
 mod sessions_sidebar;
 mod session_chat;
 mod session_post;
