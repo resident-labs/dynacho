@@ -8,7 +8,6 @@ use crate::menu_slide_down;
 pub struct Dropdown {
     id: String,
     label: String,
-    variant: ButtonVariant,
     items: Vec<DropdownItem>,
 }
 
@@ -17,15 +16,8 @@ impl Dropdown {
         Self {
             id: id.to_owned(),
             label: label.to_owned(),
-            variant: ButtonVariant::Ghost,
             items: Vec::new(),
         }
-    }
-
-    #[must_use]
-    pub fn variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
-        self
     }
 
     #[must_use]
@@ -42,7 +34,7 @@ impl Dropdown {
             icon: None,
             avatar: None,
             status_tone: None,
-            variant: self.variant,
+            variant: ButtonVariant::Secondary,
             trigger_style: DropdownTriggerStyle::Default,
             placement: MenuPlacement::Bottom,
             menu_animation: Some(menu_slide_down()),
@@ -62,23 +54,21 @@ pub struct MenuItem {
 }
 
 impl MenuItem {
-    pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
+    pub fn new(
+        id: impl Into<String>,
+        label: impl Into<String>,
+        plugin_id: &str,
+        service: &str,
+        action_id: &str,
+    ) -> Self {
         Self {
             id: id.into(),
             label: label.into(),
-            plugin_id: String::new(),
-            service: String::new(),
-            action_id: String::new(),
+            plugin_id: plugin_id.to_owned(),
+            service: service.to_owned(),
+            action_id: action_id.to_owned(),
             payload: Value::Null,
         }
-    }
-
-    #[must_use]
-    pub fn target(mut self, plugin_id: &str, service: &str, action_id: &str) -> Self {
-        self.plugin_id = plugin_id.to_owned();
-        self.service = service.to_owned();
-        self.action_id = action_id.to_owned();
-        self
     }
 
     #[must_use]

@@ -77,8 +77,7 @@ fn a_field_group_shows_its_error_last() {
 
 #[test]
 fn a_menu_item_targets_the_action_it_names() {
-    let item = MenuItem::new("pick-a", "A")
-        .target("dyna.test", "service.test", "test.pick")
+    let item = MenuItem::new("pick-a", "A", "dyna.test", "service.test", "test.pick")
         .payload(json!({ "pick": "a" }))
         .build();
     assert_eq!(item.id, "pick-a");
@@ -91,18 +90,9 @@ fn a_menu_item_targets_the_action_it_names() {
 }
 
 #[test]
-fn a_dropdown_is_ghost_unless_told_otherwise() {
-    let item = MenuItem::new("a", "A").build();
-    let plain = Dropdown::new("pick", "Pick").build();
-    let secondary = Dropdown::new("pick", "Pick")
-        .variant(ButtonVariant::Secondary)
-        .items(vec![item])
-        .build();
-    let UiNode::Dropdown { variant, items, .. } = plain else {
-        panic!("not a dropdown");
-    };
-    assert_eq!(variant, ButtonVariant::Ghost);
-    assert!(items.is_empty());
+fn a_dropdown_is_a_secondary_button_with_its_items() {
+    let item = MenuItem::new("a", "A", "p", "s", "x").build();
+    let secondary = Dropdown::new("pick", "Pick").items(vec![item]).build();
     let UiNode::Dropdown {
         variant,
         items,

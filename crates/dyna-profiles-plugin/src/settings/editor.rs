@@ -139,7 +139,6 @@ fn provider_field(editor: &Editor, presets: &[ProviderPreset], error: Option<&st
         None => ("Choose a provider".to_owned(), String::new()),
     };
     let picker = Dropdown::new(&format!("profile-provider-{g}"), &label)
-        .variant(ButtonVariant::Secondary)
         .items(items)
         .build();
     nodes::field_group(
@@ -158,8 +157,10 @@ fn choice_item(g: u64, editor: &Editor, choice: Choice, label: &str, group: &str
     let mut item = MenuItem::new(
         format!("profile-provider-{g}-{route}-{}", choice.provider),
         label,
+        ID,
+        SERVICE,
+        ACTION_PROVIDER,
     )
-    .target(ID, SERVICE, ACTION_PROVIDER)
     .payload(json!({ "generation": g, "route": route, "provider": &choice.provider }))
     .build();
     item.group = Some(group.to_owned());
@@ -185,10 +186,15 @@ fn thinking_field(editor: &Editor) -> UiNode {
     let items = THINKING
         .iter()
         .map(|(level, label)| {
-            let mut item = MenuItem::new(format!("profile-thinking-{g}-{label}"), *label)
-                .target(ID, SERVICE, ACTION_THINKING)
-                .payload(json!({ "generation": g, "thinking": level }))
-                .build();
+            let mut item = MenuItem::new(
+                format!("profile-thinking-{g}-{label}"),
+                *label,
+                ID,
+                SERVICE,
+                ACTION_THINKING,
+            )
+            .payload(json!({ "generation": g, "thinking": level }))
+            .build();
             item.active = editor.thinking == *level;
             item
         })
@@ -204,7 +210,6 @@ fn thinking_field(editor: &Editor) -> UiNode {
             0,
             vec![
                 Dropdown::new(&format!("profile-thinking-{g}"), label)
-                    .variant(ButtonVariant::Secondary)
                     .items(items)
                     .build(),
             ],

@@ -273,25 +273,32 @@ fn picker(spec: Picker<'_>, profiles: &[Profile]) -> UiNode {
         Some(room_id) => json!({ "room_id": room_id, "profile": profile }),
         None => json!({ "profile": profile }),
     };
-    let mut none = MenuItem::new(format!("{}-none", spec.id), spec.none_label)
-        .target(ID, SERVICE, action)
-        .payload(payload(None))
-        .build();
+    let mut none = MenuItem::new(
+        format!("{}-none", spec.id),
+        spec.none_label,
+        ID,
+        SERVICE,
+        action,
+    )
+    .payload(payload(None))
+    .build();
     none.active = spec.current.is_none();
     let mut items = vec![none];
     for profile in profiles {
-        let mut item = MenuItem::new(format!("{}-{}", spec.id, profile.name), &profile.name)
-            .target(ID, SERVICE, action)
-            .payload(payload(Some(&profile.name)))
-            .build();
+        let mut item = MenuItem::new(
+            format!("{}-{}", spec.id, profile.name),
+            &profile.name,
+            ID,
+            SERVICE,
+            action,
+        )
+        .payload(payload(Some(&profile.name)))
+        .build();
         item.subtitle = Some(profile.model.clone());
         item.active = spec.current == Some(profile.name.as_str());
         items.push(item);
     }
-    Dropdown::new(&spec.id, spec.shown)
-        .variant(ButtonVariant::Secondary)
-        .items(items)
-        .build()
+    Dropdown::new(&spec.id, spec.shown).items(items).build()
 }
 
 fn host_row(data: &Data, profiles: &[Profile]) -> Row {
