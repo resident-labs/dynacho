@@ -78,6 +78,16 @@ impl Host for ContextHost {
     fn log(&self, level: &str, message: &str) {
         eprintln!("[{ID}][{level}] {message}");
     }
+
+    fn spawn_box_stats(&self, record: api::BoxRecord, key: String) -> bool {
+        let host = ContextHost {
+            ctx: self.ctx.clone(),
+        };
+        tokio::spawn(async move {
+            crate::stats::refresh_background(&host, &record, key).await;
+        });
+        true
+    }
 }
 
 impl PluginInstance for RuntimePodmanNativePlugin {

@@ -155,6 +155,37 @@ async fn an_unreadable_box_says_unavailable_without_meters() {
 }
 
 #[tokio::test]
+async fn a_pending_box_shows_loading_and_requests_cached_only() {
+    let seen_cached_only = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&seen_cached_only);
+    let host = FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            if service == "service.runtime.podman" && method == "box_stats" {
+                *seen.lock().unwrap() = input.get("cached_only").and_then(Value::as_bool);
+                return Some(Ok(json!({
+                    "session_id": input["session_id"],
+                    "reading": null,
+                    "pending": true,
+                })));
+            }
+            None
+        })),
+        ..FakeHost::default()
+    };
+    selected_lead(&host).await;
+    open_panel(&host);
+    let rendered = page(&host).await;
+    assert_eq!(*seen_cached_only.lock().unwrap(), Some(true));
+    assert_eq!(
+        find_text(&rendered, "Box · Loading…").unwrap()["tone"],
+        "muted"
+    );
+    assert!(find_text(&rendered, "Reserved").is_none());
+    assert!(find(&rendered, "type", "progress").is_none());
+    assert!(find_text(&rendered, "Box not running").is_none());
+}
+
+#[tokio::test]
 async fn the_panel_renders_without_dyna_ui_available() {
     let host = FakeHost::default();
     selected_lead(&host).await;

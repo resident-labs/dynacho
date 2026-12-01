@@ -53,6 +53,15 @@ pub(crate) async fn join2<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Ou
     .await
 }
 
+pub(crate) async fn join3<A: Future, B: Future, C: Future>(
+    a: A,
+    b: B,
+    c: C,
+) -> (A::Output, B::Output, C::Output) {
+    let ((a, b), c) = join2(join2(a, b), c).await;
+    (a, b, c)
+}
+
 pub(crate) trait CallBytes {
     fn call_bytes<'a>(
         &'a self,

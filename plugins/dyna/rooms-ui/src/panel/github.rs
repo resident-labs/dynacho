@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
+use crate::chat::host::join3;
 use crate::host::{Host, call_json};
 use crate::manifest::OPS_SERVICE;
 
@@ -55,13 +56,11 @@ pub(crate) struct Held {
 
 pub(crate) async fn load<H: Host + ?Sized>(host: &H, room_id: &str, session_id: &str) -> Held {
     let req = json!({ "room_id": room_id, "session_id": session_id, "all": false });
-    let prs: Result<PrList, _> = call_json(host, GITHUB_SERVICE, "pr_list", &req).await;
-    let issues: Result<IssueList, _> = call_json(host, GITHUB_SERVICE, "issue_list", &req).await;
-    let questions = call_json::<_, _, QuestionList>(
-        host,
-        OPS_SERVICE,
-        "question_list",
-        &json!({ "room_id": room_id }),
+    let q_req = json!({ "room_id": room_id });
+    let (prs, issues, questions) = join3(
+        call_json::<_, _, PrList>(host, GITHUB_SERVICE, "pr_list", &req),
+        call_json::<_, _, IssueList>(host, GITHUB_SERVICE, "issue_list", &req),
+        call_json::<_, _, QuestionList>(host, OPS_SERVICE, "question_list", &q_req),
     )
     .await;
     Held {

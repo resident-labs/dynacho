@@ -11,6 +11,8 @@ const MIB: u64 = 1024 * 1024;
 #[derive(Deserialize)]
 struct BoxStatsRes {
     reading: Option<BoxReading>,
+    #[serde(default)]
+    pending: bool,
 }
 
 #[derive(Deserialize)]
@@ -24,17 +26,26 @@ pub(crate) struct BoxReading {
 
 pub(crate) enum Usage {
     Absent,
+    Loading,
     Unavailable,
     Reading(BoxReading),
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(host: &H, session_id: &str) -> Usage {
-    let req = json!({ "session_id": session_id });
+    let req = json!({ "session_id": session_id, "cached_only": true });
     match call_json::<_, _, BoxStatsRes>(host, PODMAN_SERVICE, "box_stats", &req).await {
         Ok(BoxStatsRes {
             reading: Some(reading),
+            ..
         }) => Usage::Reading(reading),
-        Ok(BoxStatsRes { reading: None }) => Usage::Absent,
+        Ok(BoxStatsRes {
+            reading: None,
+            pending: true,
+        }) => Usage::Loading,
+        Ok(BoxStatsRes {
+            reading: None,
+            pending: false,
+        }) => Usage::Absent,
         Err(error) if error.code == "host_unavailable" || error.code == "box_stats_failed" => {
             Usage::Unavailable
         }
@@ -45,6 +56,7 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H, session_id: &str) -> Usage 
 pub(crate) fn section(usage: &Usage) -> UiNode {
     let items = match usage {
         Usage::Absent => vec![state_line("Box not running", UiTone::Muted)],
+        Usage::Loading => vec![state_line("Box · Loading…", UiTone::Muted)],
         Usage::Unavailable => vec![state_line("Box · Unavailable", UiTone::Muted)],
         Usage::Reading(reading) => {
             let mut items = vec![
