@@ -72,7 +72,12 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     let updates = events.iter().filter(|(t, _)| t == nacho_contracts::topics::UI_UPDATED).count();
     assert!(updates >= 2);
 
-    let _ = call(&host, "op_decide", json!({"id": op.operation.id, "approve": false})).unwrap();
+    let _ = call(
+        &host,
+        "op_decide",
+        json!({"id": op.operation.id, "decision": "deny"}),
+    )
+    .unwrap();
     let after = render(&host, "status_bar").unwrap();
     assert!(serde_json::to_string(&after).unwrap().contains("Needs you: 1 pending (0 approvals, 1 question)"));
 }
@@ -155,7 +160,7 @@ fn ui_action_decides_drops_actor_session_and_answers_from_fields() {
     let denied = ui_action(
         &host,
         "ops.decide",
-        json!({"id": op, "approve": false, "actor_session": "worker"}),
+        json!({"id": op, "decision": "deny", "actor_session": "worker"}),
     )
     .unwrap();
     assert!(denied.ok, "{:?}", denied.message);

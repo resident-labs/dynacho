@@ -298,7 +298,7 @@ fn op_decide_button(op: &Operation, approve: bool) -> UiNode {
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: "ops.decide".to_owned(),
-        payload: json!({ "id": op.id, "approve": approve }),
+        payload: json!({ "id": op.id, "decision": if approve { "allow" } else { "deny" } }),
         field_ids: Vec::new(),
         disabled: false,
     }
@@ -379,7 +379,7 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
 ) -> UiActionRes {
     let outcome = match req.action_id.as_str() {
         "ops.decide" => match decode(strip_actor_session(req.payload)) {
-            Ok(decide) => api::handle_op_decide(host, gate, decide)
+            Ok(decide) => crate::decide::handle_op_decide(host, gate, decide)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),

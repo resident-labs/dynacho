@@ -8,6 +8,7 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
     TOPIC_TRANSFERRED, VERSION,
 };
+use crate::tools;
 use crate::ui;
 
 #[derive(Clone, Copy)]
@@ -73,6 +74,7 @@ impl NachoPlugin for DynaOpsPlugin {
         let _ = block_on(api::reconcile_indexes(&host));
         let _ = block_on(api::recover_interrupted(&host, &Gate));
         block_on(register_link_allowlist(&host));
+        block_on(tools::register_tools(&host));
         block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));
         Ok(())
@@ -81,6 +83,7 @@ impl NachoPlugin for DynaOpsPlugin {
     fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
         let host = WasmHost { ctx };
         block_on(ui::unregister_providers(&host));
+        block_on(tools::unregister_tools(&host));
         Ok(())
     }
 

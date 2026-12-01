@@ -12,7 +12,7 @@ use crate::host::{Gate, Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::{RESP_SERVICE, ROOMS_SERVICE, SERVICE, TOPIC_SESSION_CLOSED};
 use crate::models::{
     OpBucket, OpDecideRes, OpExpireRes, OpGetRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
-    QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
+    Operation, QuestionAnswerRes, QuestionAskRes, QuestionListRes, QuestionState,
 };
 use crate::store::{NS_OP_INDEX, NS_ROOM_OPS, op_index_key};
 
@@ -79,6 +79,16 @@ impl FakeHost {
             (ROOMS_SERVICE, "post_notice") => {
                 self.notices.lock().unwrap_or_else(|e| e.into_inner()).push(input);
                 Ok(json!({}))
+            }
+            (ROOMS_SERVICE, "get_session_room") => {
+                let id = input["session_id"].as_str().unwrap_or_default();
+                let known = self
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|s| s["session"]["id"].as_str() == Some(id));
+                Ok(json!({ "room_id": known.then_some("r1") }))
             }
             (RESP_SERVICE, "hold") => {
                 self.holds.lock().unwrap_or_else(|e| e.into_inner()).push(input);
@@ -221,7 +231,7 @@ fn owner_runs_every_class_and_auto_class_runs_immediately() {
 }
 
 #[test]
-fn only_owner_decides_session_request_and_delegated_decider_rules() {
+fn only_the_owner_decides_an_owner_class_request() {
     let host = FakeHost::default();
     let owner_req: OpSubmitRes = decode(
         call(&host, "op_submit", json!({
@@ -234,24 +244,74 @@ fn only_owner_decides_session_request_and_delegated_decider_rules() {
     )
     .unwrap();
     let id = &owner_req.operation.id;
-    assert_eq!(call(&host, "op_decide", json!({"id": id, "approve": true, "actor_session": "lead"})).unwrap_err().code, "forbidden");
-    assert_eq!(call(&host, "op_decide", json!({"id": id, "approve": true, "actor_session": "sibling"})).unwrap_err().code, "forbidden");
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": id, "decision": "allow", "actor_session": "lead"})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": id, "decision": "allow", "actor_session": "sibling"})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+}
 
+#[test]
+fn delegated_request_is_decided_by_root_not_by_its_requester_or_lead() {
+    let host = FakeHost::default();
     let delegated: OpSubmitRes = decode(
-        call(&host, "op_submit", json!({
-            "plugin_id": "dyna.rooms",
-            "kind": "session.start", "room_id": "r1",
-            "actor": {"kind": "session", "session": "worker"},
-            "args": {"name": "delegated-child"},
-            "class": "delegated", "root_approves": true, "execute_service": "service.dyna_rooms"
-        }))
+        call(
+            &host,
+            "op_submit",
+            json!({
+                "plugin_id": "dyna.rooms",
+                "kind": "session.start", "room_id": "r1",
+                "actor": {"kind": "session", "session": "worker"},
+                "args": {"name": "delegated-child"},
+                "class": "delegated", "execute_service": "service.dyna_rooms"
+            }),
+        )
         .unwrap(),
     )
     .unwrap();
     let did = &delegated.operation.id;
-    assert_eq!(call(&host, "op_decide", json!({"id": did, "approve": true, "actor_session": "worker"})).unwrap_err().code, "forbidden");
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": did, "decision": "allow", "actor_session": "worker"})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": did, "decision": "allow", "actor_session": "lead"})
+        )
+        .unwrap_err()
+        .code,
+        "forbidden"
+    );
     let decided: OpDecideRes = decode(
-        call(&host, "op_decide", json!({"id": did, "approve": true, "actor_session": "lead"})).unwrap(),
+        call(
+            &host,
+            "op_decide",
+            json!({"id": did, "decision": "allow", "actor_session": "root"}),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(decided.operation.state, OpState::Done);
@@ -287,7 +347,7 @@ fn owner_class_waits_pending_until_decided() {
         call(
             &host,
             "op_decide",
-            json!({"id": &sub.operation.id, "approve": false, "reason": "not now"}),
+            json!({"id": &sub.operation.id, "decision": "deny", "reason": "not now"}),
         )
         .unwrap(),
     )
@@ -321,7 +381,7 @@ fn stale_check_prevents_execution_and_marks_failed() {
         call(
             &host,
             "op_decide",
-            json!({"id": &sub.operation.id, "approve": true}),
+            json!({"id": &sub.operation.id, "decision": "allow"}),
         )
         .unwrap(),
     )
@@ -354,7 +414,17 @@ fn expiry_and_pending_dedup() {
     assert!(dup.deduplicated && dup.operation.id == first.operation.id);
 
     host.set_now(1_000_600);
-    assert_eq!(call(&host, "op_decide", json!({"id": &first.operation.id, "approve": true})).unwrap_err().code, "conflict");
+    assert_eq!(
+        call(
+            &host,
+            "op_decide",
+            json!({"id": &first.operation.id, "decision": "allow"})
+        )
+        .unwrap_err()
+        .code,
+        "conflict"
+    );
+    let _ = call(&host, "op_expire", json!({})).unwrap();
     let got: OpGetRes = decode(call(&host, "op_get", json!({"id": &first.operation.id})).unwrap()).unwrap();
     assert_eq!(got.operation.state, OpState::Expired);
 
@@ -745,4 +815,7 @@ fn listing_skips_an_undecodable_bucket_and_keeps_room_ids_that_start_with_room()
     assert!(logs[0].contains("room:bad"));
 }
 
+mod authority;
+mod climb;
+mod tools;
 mod ui;

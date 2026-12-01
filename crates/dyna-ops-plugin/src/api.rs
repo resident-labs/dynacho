@@ -3,12 +3,16 @@ use std::collections::BTreeSet;
 use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
+use crate::authority::{self, load_room_view};
+use crate::decide::{
+    handle_op_decide, notify_decider_changes, notify_new_request, notify_op_outcome,
+};
 use crate::domain::{
-    DedupKey, RoomTreeSnapshot, request_scope, can_decide, can_view_op, can_withdraw,
-    canonical_json_sha256, compute_expires_at, expire_pending_in_bucket, find_live_pending_dedup,
-    is_expired, op_targets_closed_session, recover_interrupted_in_bucket, resolve_action_actor,
-    resolve_decider, resolve_submit_actor, should_run_immediately, sort_questions_for_list,
-    truncate_label, validate_client_id, validate_question_text,
+    DedupKey, can_view_op, can_withdraw, canonical_json_sha256, compute_expires_at,
+    expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
+    recover_interrupted_in_bucket, request_scope, resolve_action_actor, resolve_submit_actor,
+    should_run_immediately, sort_questions_for_list, truncate_label, validate_client_id,
+    validate_question_text,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
@@ -21,16 +25,17 @@ use crate::manifest::{
 };
 use crate::models::{
     AskOwnerGrantReq, AskOwnerGrantRes, ExecuteApprovedReq, HOLD_LABEL_LIMIT, LinkEnvelope,
-    OpDecideReq, OpDecideRes, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq, OpListRes, OpResult, OpState, OpSubmitReq, OpSubmitRes, OpWithdrawReq,
-    OpWithdrawRes, Operation, QuestionAnswerReq, QuestionAnswerRes, QuestionAskReq,
-    QuestionAskRes, QuestionListReq, QuestionListRes, QuestionRecord,
-    QuestionState, RoomGrants, SessionClosedEvent, TransferredEvent,
+    OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes, OpListReq, OpListRes, OpResult, OpState,
+    OpSubmitReq, OpSubmitRes, OpWithdrawReq, OpWithdrawRes, Operation, QuestionAnswerReq,
+    QuestionAnswerRes, QuestionAskReq, QuestionAskRes, QuestionListReq, QuestionListRes,
+    QuestionRecord, QuestionState, RoomGrants, SessionClosedEvent, TransferredEvent,
 };
 use crate::store::{
     get_grants, get_op_bucket, get_op_index, get_question_index, get_room_questions,
     list_op_buckets, list_room_questions, put_grants, put_op_bucket, put_op_index,
     put_question_index, put_room_questions, replay_key,
 };
+use crate::tools;
 use crate::ui;
 
 pub(crate) struct CallMeta<'a> {
@@ -75,13 +80,14 @@ async fn dispatch_method<H: Host + ?Sized>(
         "question_ask" => encode(&handle_question_ask(host, gate, decode(input)?).await?),
         "question_answer" => encode(&handle_question_answer(host, gate, decode(input)?).await?),
         "question_list" => encode(&handle_question_list(host, decode(input)?).await?),
-        "grant_ask_owner" => {
-            encode(&handle_grant_ask_owner(host, gate, decode(input)?, true).await?)
-        }
-        "revoke_ask_owner" => {
-            encode(&handle_grant_ask_owner(host, gate, decode(input)?, false).await?)
-        }
+        "grant_ask_owner" | "revoke_ask_owner" => encode(
+            &handle_grant_ask_owner(host, gate, decode(input)?, method == "grant_ask_owner")
+                .await?,
+        ),
         "link_op" => handle_link_op(host, gate, decode(input)?).await,
+        "invoke_tool" | "link_tool" | "link_tool_defs" => {
+            tools::dispatch(host, gate, method, input).await
+        }
         "link_question" => handle_link_question(host, gate, decode(input)?).await,
         _ => Err(HostError::new(
             "unknown_method",
@@ -119,7 +125,7 @@ fn stamp_link_payload(env: LinkEnvelope) -> Result<(String, Value), HostError> {
     Ok((action, Value::Object(obj)))
 }
 
-async fn handle_link_op<H: Host + ?Sized>(
+pub(crate) async fn handle_link_op<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     env: LinkEnvelope,
@@ -132,6 +138,9 @@ async fn handle_link_op<H: Host + ?Sized>(
         }
         "list" => encode(&handle_op_list(host, decode(stamped)?).await?),
         "get" => encode(&handle_op_get(host, decode(stamped)?).await?),
+        "grant" => encode(&authority::handle_grant(host, gate, decode(stamped)?).await?),
+        "revoke" => encode(&authority::handle_revoke(host, gate, decode(stamped)?).await?),
+        "authority" => encode(&authority::handle_authority(host, decode(stamped)?).await?),
         other => Err(HostError::new(
             "unknown_method",
             format!("unsupported op action '{other}'"),
@@ -179,6 +188,7 @@ struct PreparedSubmit {
     args_sha256: String,
     replay_key: Option<String>,
     immediate: bool,
+    by_authority: bool,
 }
 
 fn prepare_submit(req: &OpSubmitReq) -> Result<PreparedSubmit, HostError> {
@@ -212,6 +222,7 @@ fn prepare_submit(req: &OpSubmitReq) -> Result<PreparedSubmit, HostError> {
         requested_by: plugin_id.to_owned(),
         args_sha256: canonical_json_sha256(&req.args),
         replay_key,
+        by_authority: false,
     })
 }
 
@@ -245,12 +256,16 @@ fn build_new_operation(
         } else {
             None
         },
-        decision_reason: String::new(),
+        decision_reason: if prep.by_authority {
+            "authority".to_owned()
+        } else {
+            String::new()
+        },
         result: None,
         created_at_ms: now_ms,
         updated_at_ms: now_ms,
         expires_at_ms,
-        root_approves: req.root_approves,
+        chain: Vec::new(),
         replay_key: prep.replay_key.clone(),
     }
 }
@@ -260,7 +275,12 @@ async fn handle_op_submit<H: Host + ?Sized>(
     gate: &Gate,
     req: OpSubmitReq,
 ) -> Result<OpSubmitRes, HostError> {
-    let prep = prepare_submit(&req)?;
+    let mut prep = prepare_submit(&req)?;
+    if !prep.immediate && req.class == Some(OpClass::Delegated) {
+        let view = load_room_view(host, &prep.room_id).await?;
+        prep.by_authority = view.requester_runs(OpClass::Delegated, &prep.actor, &prep.kind);
+        prep.immediate = prep.by_authority;
+    }
     let now = host.now_ms();
     let expires_at_ms = compute_expires_at(now, req.expires_in_ms)?;
     let (operation, deduplicated) = {
@@ -293,7 +313,6 @@ async fn submit_locked<H: Host + ?Sized>(
         put_op_index(host, &existing.id, &prep.room_id).await?;
         return Ok((existing.clone(), true));
     }
-    let expired_any = !expire_pending_in_bucket(&mut bucket, now).is_empty();
     if !prep.immediate {
         let dkey = DedupKey {
             room_id: &prep.room_id,
@@ -303,11 +322,7 @@ async fn submit_locked<H: Host + ?Sized>(
             args_sha256: &prep.args_sha256,
         };
         if let Some(idx) = find_live_pending_dedup(&bucket.ops, &dkey, now) {
-            let dup = bucket.ops[idx].clone();
-            if expired_any {
-                let _ = put_op_bucket(host, &prep.room_id, &bucket).await;
-            }
-            return Ok((dup, true));
+            return Ok((bucket.ops[idx].clone(), true));
         }
     }
     bucket.next_num += 1;
@@ -326,6 +341,7 @@ async fn finish_submit<H: Host + ?Sized>(
     immediate: bool,
 ) -> Result<OpSubmitRes, HostError> {
     if !immediate {
+        notify_new_request(host, &created).await;
         ui::emit_ui_updated(host, "op_submitted").await;
         return Ok(OpSubmitRes {
             operation: created,
@@ -340,102 +356,7 @@ async fn finish_submit<H: Host + ?Sized>(
     })
 }
 
-pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    req: OpDecideReq,
-) -> Result<OpDecideRes, HostError> {
-    let actor = resolve_action_actor(req.actor_session.as_deref());
-    let idx = get_op_index(host, &req.id)
-        .await?
-        .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
-    let tree = load_room_tree(host, &idx.room_id).await?;
-    let decision = Decision {
-        room_id: &idx.room_id,
-        req: &req,
-        actor: &actor,
-        tree: tree.as_ref(),
-    };
-    let decided = decide_op(host, gate, decision).await?;
-    emit_event(
-        host,
-        TOPIC_OP_DECIDED,
-        json!({
-            "op_id": &decided.id,
-            "room_id": &decided.room_id,
-            "state": decided.state,
-            "approve": req.approve,
-            "decided_by": &actor,
-            "reason": &decided.decision_reason
-        }),
-    )
-    .await;
-    if req.approve {
-        let ran = run_approved_op(host, gate, &idx.room_id, &req.id).await?;
-        notify_op_outcome(host, &ran).await;
-        ui::emit_ui_updated(host, "op_decided").await;
-        return Ok(OpDecideRes { operation: ran });
-    }
-    notify_op_outcome(host, &decided).await;
-    ui::emit_ui_updated(host, "op_decided").await;
-    Ok(OpDecideRes { operation: decided })
-}
-
-struct Decision<'a> {
-    room_id: &'a str,
-    req: &'a OpDecideReq,
-    actor: &'a Principal,
-    tree: Option<&'a RoomTreeSnapshot>,
-}
-
-async fn decide_op<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    decision: Decision<'_>,
-) -> Result<Operation, HostError> {
-    let Decision {
-        room_id,
-        req,
-        actor,
-        tree,
-    } = decision;
-    let _hold = gate.hold().await;
-    let mut bucket = get_op_bucket(host, room_id).await?;
-    let Some(op) = bucket.ops.iter_mut().find(|o| o.id == req.id) else {
-        return Err(HostError::new(
-            "not_found",
-            format!("operation '{}' not found", req.id),
-        ));
-    };
-    if !can_decide(op, actor, tree) {
-        return Err(HostError::new("forbidden", "actor cannot decide this operation"));
-    }
-    if op.state != OpState::Pending {
-        return Err(HostError::new("conflict", "operation is not pending"));
-    }
-    let now = host.now_ms();
-    let expired = is_expired(op, now);
-    op.updated_at_ms = now;
-    if expired {
-        op.state = OpState::Expired;
-    } else {
-        op.state = if req.approve {
-            OpState::Approved
-        } else {
-            OpState::Denied
-        };
-        op.decided_by = Some(actor.clone());
-        op.decision_reason = req.reason.clone();
-    }
-    let snapshot = op.clone();
-    put_op_bucket(host, room_id, &bucket).await?;
-    if expired {
-        return Err(HostError::new("conflict", "operation has expired"));
-    }
-    Ok(snapshot)
-}
-
-async fn run_approved_op<H: Host + ?Sized>(
+pub(crate) async fn run_approved_op<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     room_id: &str,
@@ -522,27 +443,6 @@ async fn transition_op<H: Host + ?Sized>(
     Ok(snapshot)
 }
 
-async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
-    let Some(target) = op.actor.session_id() else {
-        return;
-    };
-    let text = match op.state {
-        OpState::Done => format!("Operation {} ({}) approved and completed.", op.id, op.kind),
-        OpState::Failed => {
-            let reason = op
-                .result
-                .as_ref()
-                .map(|r| r.summary.as_str())
-                .unwrap_or("execution failed");
-            format!("Operation {} ({}) approved but failed: {reason}", op.id, op.kind)
-        }
-        OpState::Denied => format!("Operation {} ({}) denied.", op.id, op.kind),
-        OpState::Withdrawn => format!("Operation {} ({}) withdrawn.", op.id, op.kind),
-        _ => return,
-    };
-    post_notice(host, &op.room_id, Some(target), &text).await;
-}
-
 pub(crate) async fn handle_op_withdraw<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -595,20 +495,15 @@ async fn withdraw_op<H: Host + ?Sized>(
         return Err(HostError::new("conflict", "operation is not pending"));
     }
     let now = host.now_ms();
-    let expired = is_expired(op, now);
-    op.updated_at_ms = now;
-    if expired {
-        op.state = OpState::Expired;
-    } else {
-        op.state = OpState::Withdrawn;
-        op.decided_by = Some(actor.clone());
-        op.decision_reason = req.reason.clone();
-    }
-    let snapshot = op.clone();
-    put_op_bucket(host, room_id, &bucket).await?;
-    if expired {
+    if is_expired(op, now) {
         return Err(HostError::new("conflict", "operation has expired"));
     }
+    op.updated_at_ms = now;
+    op.state = OpState::Withdrawn;
+    op.decided_by = Some(actor.clone());
+    op.decision_reason = req.reason.clone();
+    let snapshot = op.clone();
+    put_op_bucket(host, room_id, &bucket).await?;
     Ok(snapshot)
 }
 
@@ -624,14 +519,14 @@ async fn handle_op_list<H: Host + ?Sized>(
         }
     }
     let bucket = get_op_bucket(host, room_id).await?;
-    let tree = load_room_tree(host, room_id).await?;
+    let view = load_room_view(host, room_id).await?;
     let now = host.now_ms();
     let operations = bucket
         .ops
         .into_iter()
         .filter(|op| req.all || (op.state == OpState::Pending && !is_expired(op, now)))
         .map(|mut op| {
-            op.decider = Some(resolve_decider(&op, tree.as_ref()));
+            op.decider = Some(view.derive_decider(&op));
             op
         })
         .collect();
@@ -655,8 +550,8 @@ async fn handle_op_get<H: Host + ?Sized>(
     if !can_view_op(&op, &actor, req.room_id.as_deref()) {
         return Err(HostError::new("forbidden", "actor cannot view this operation"));
     }
-    let tree = load_room_tree(host, &idx.room_id).await?;
-    op.decider = Some(resolve_decider(&op, tree.as_ref()));
+    let view = load_room_view(host, &idx.room_id).await?;
+    op.decider = Some(view.derive_decider(&op));
     Ok(OpGetRes { operation: op })
 }
 
@@ -673,6 +568,9 @@ pub(crate) async fn handle_op_expire<H: Host + ?Sized>(
         let mut ids = expire_pending_in_bucket(&mut bucket, now);
         if !ids.is_empty() {
             put_op_bucket(host, &room_id, &bucket).await?;
+            for op in bucket.ops.iter().filter(|op| ids.contains(&op.id)) {
+                notify_op_outcome(host, op).await;
+            }
             expired.append(&mut ids);
         }
     }
@@ -1023,8 +921,7 @@ async fn handle_session_closed<H: Host + ?Sized>(
         )
         .await;
     }
-    let withdrawn_ops =
-        withdraw_hostexec_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
+    let withdrawn_ops = withdraw_ops_for_sessions(host, gate, &event.room_id, &closed).await?;
     let had_changes = had_changes || !withdrawn_ops.is_empty();
     for op_id in withdrawn_ops {
         emit_event(
@@ -1039,6 +936,7 @@ async fn handle_session_closed<H: Host + ?Sized>(
         )
         .await;
     }
+    notify_decider_changes(host, &event.room_id, &closed).await;
     if had_changes {
         ui::emit_ui_updated(host, "session_closed").await;
     }
@@ -1068,7 +966,7 @@ async fn withdraw_questions_for_sessions<H: Host + ?Sized>(
     Ok(withdrawn)
 }
 
-async fn withdraw_hostexec_ops_for_sessions<H: Host + ?Sized>(
+async fn withdraw_ops_for_sessions<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
     room_id: &str,

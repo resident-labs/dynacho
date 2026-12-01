@@ -15,11 +15,19 @@ use crate::models::{
 pub(crate) struct RoomTreeSnapshot {
     pub tree: Tree,
     pub inactive: BTreeSet<String>,
+    pub names: BTreeMap<String, String>,
 }
 
 impl RoomTreeSnapshot {
     pub(crate) fn is_root(&self, session_id: &str) -> bool {
         self.tree.root() == Some(session_id)
+    }
+
+    pub(crate) fn label(&self, session_id: &str) -> String {
+        self.names
+            .get(session_id)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| session_id.to_owned(), Clone::clone)
     }
 
     pub(crate) fn is_open(&self, session_id: &str) -> bool {
@@ -115,65 +123,6 @@ pub(crate) fn is_expired(op: &Operation, now_ms: i64) -> bool {
 
 pub(crate) fn should_run_immediately(actor: &Principal, class: OpClass) -> bool {
     matches!(actor, Principal::Owner) || class == OpClass::Auto
-}
-
-pub(crate) fn resolve_decider(op: &Operation, tree: Option<&RoomTreeSnapshot>) -> Principal {
-    if op.room_id.is_empty() || op.class != OpClass::Delegated {
-        return Principal::Owner;
-    }
-    let Some(requester) = op.actor.session_id() else {
-        return Principal::Owner;
-    };
-    let Some(snap) = tree else {
-        return Principal::Owner;
-    };
-    let mut cur = requester;
-    while let Some(parent) = snap.tree.parent(cur) {
-        if snap.is_open(parent) {
-            if snap.is_root(parent) {
-                return if op.root_approves {
-                    Principal::session(parent)
-                } else {
-                    Principal::Owner
-                };
-            }
-            return Principal::session(parent);
-        }
-        cur = parent;
-    }
-    Principal::Owner
-}
-
-pub(crate) fn can_decide(
-    op: &Operation,
-    actor: &Principal,
-    tree: Option<&RoomTreeSnapshot>,
-) -> bool {
-    match actor {
-        Principal::Owner => true,
-        Principal::Session { session } => {
-            if op.room_id.is_empty() || op.actor.session_id() == Some(session.as_str()) {
-                return false;
-            }
-            if resolve_decider(op, tree) == *actor {
-                return true;
-            }
-            if op.class != OpClass::Delegated {
-                return false;
-            }
-            let Some(requester) = op.actor.session_id() else {
-                return false;
-            };
-            let Some(snap) = tree else {
-                return false;
-            };
-            if !snap.is_open(session) || !snap.tree.above(session, requester) {
-                return false;
-            }
-            !snap.is_root(session) || op.root_approves
-        }
-        _ => false,
-    }
 }
 
 pub(crate) fn can_withdraw(op: &Operation, actor: &Principal) -> bool {
@@ -316,7 +265,7 @@ pub(crate) fn sort_questions_for_list(questions: &[QuestionRecord]) -> Vec<Quest
 }
 
 pub(crate) fn op_targets_closed_session(op: &Operation, closed: &BTreeSet<String>) -> bool {
-    if op.kind != "hostexec.grant" || op.state != OpState::Pending {
+    if op.state != OpState::Pending {
         return false;
     }
     if let Some(sid) = op.actor.session_id()

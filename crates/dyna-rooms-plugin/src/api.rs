@@ -318,6 +318,7 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
         "actor": actor,
         "args": args,
         "summary": format!("{action} in {room_id}"),
+        "class": "delegated",
         "execute_service": SERVICE
     });
     let Ok(value) = host.call(OPS_SERVICE, "op_submit", payload).await else {

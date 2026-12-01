@@ -21,6 +21,23 @@ pub enum OpClass {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+pub enum Decision {
+    Allow,
+    Deny,
+    Forward,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChainEntry {
+    pub session: String,
+    pub action: Decision,
+    pub at_ms: i64,
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OpState {
     Pending,
     Approved,
@@ -91,8 +108,8 @@ pub struct Operation {
     pub created_at_ms: i64,
     pub updated_at_ms: i64,
     pub expires_at_ms: i64,
-    #[serde(default)]
-    pub root_approves: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<ChainEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_key: Option<String>,
 }
@@ -150,6 +167,18 @@ pub(crate) struct RoomGrants {
     pub ask_owner: BTreeSet<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantEntry {
+    pub pattern: String,
+    pub granter: Principal,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(crate) struct AuthorityRecord {
+    #[serde(default)]
+    pub entries: Vec<GrantEntry>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpSubmitReq {
     pub kind: String,
@@ -175,8 +204,6 @@ pub struct OpSubmitReq {
     pub expires_in_ms: Option<i64>,
     #[serde(default)]
     pub card: Option<OpCard>,
-    #[serde(default)]
-    pub root_approves: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -189,7 +216,7 @@ pub struct OpSubmitRes {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpDecideReq {
     pub id: String,
-    pub approve: bool,
+    pub decision: Decision,
     #[serde(default)]
     pub reason: String,
     #[serde(default)]
@@ -358,6 +385,8 @@ pub(crate) struct SessionInfo {
     pub parent: Option<String>,
     #[serde(default)]
     pub state: String,
+    #[serde(default)]
+    pub name: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]

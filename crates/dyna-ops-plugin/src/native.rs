@@ -10,6 +10,7 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
     TOPIC_TRANSFERRED, VERSION,
 };
+use crate::tools;
 use crate::ui;
 
 pub struct DynaOpsNativePlugin {
@@ -106,6 +107,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             let _ = api::reconcile_indexes(&host).await;
             let _ = api::recover_interrupted(&host, &self.gate).await;
             register_link_allowlist(&host).await;
+            tools::register_tools(&host).await;
             ui::register_providers(&host).await;
             schedule_tick(&host).await;
             Ok(())
@@ -118,6 +120,7 @@ impl PluginInstance for DynaOpsNativePlugin {
             if let Some(ctx) = prev {
                 let host = ContextHost { ctx };
                 ui::unregister_providers(&host).await;
+                tools::unregister_tools(&host).await;
                 cancel_tick(&host).await;
             }
             Ok(())
