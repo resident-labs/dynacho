@@ -101,7 +101,6 @@ fn read_legacy_file(path: &Path) -> Result<ImportBatch, ReadError> {
             updated_at: row.get(10)?,
         });
     }
-    drop(stmt);
     let mut preferences = Vec::new();
     let mut stmt =
         db.prepare("SELECT vendor, preferred_account_id FROM preferences ORDER BY vendor")?;

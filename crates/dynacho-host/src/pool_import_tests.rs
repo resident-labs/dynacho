@@ -11,8 +11,6 @@ use crate::boot::DynachoHost;
 use crate::config::PluginsConfig;
 use crate::pool_import::imported_path;
 
-const EXPIRES_2100: i64 = 4_102_444_800;
-
 struct TempDirs {
     nacho_db: PathBuf,
     legacy: PathBuf,

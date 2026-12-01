@@ -105,7 +105,9 @@ impl RawEntries {
         sweep(self.states.keys(), &resident, state_key, &mut self.orphans);
         sweep(self.metas.keys(), &resident, meta_key, &mut self.orphans);
         for (key, value) in self.pending {
-            if !attach_pending(&mut loaded.state, &key, value, &resident) {
+            if attach_pending(&mut loaded.state, &key, &value, &known, &self.unreadable)
+                == Attach::Orphan
+            {
                 self.orphans.push(key);
             }
         }
@@ -183,39 +185,85 @@ pub(super) fn load_record(
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum Attach {
+    Attached,
+    Kept,
+    Orphan,
+}
+
+enum Pending {
+    Preferred {
+        vendor: Vendor,
+        account_id: String,
+    },
+    Affinity {
+        session_id: String,
+        vendor: Vendor,
+        pinned: StoredAffinity,
+    },
+}
+
+impl Pending {
+    fn parse(key: &str, value: &Value) -> Option<Self> {
+        if let Some(raw) = key.strip_prefix("preferred:")
+            && let Ok(vendor) = Vendor::parse(raw)
+            && let Some(account_id) = value.as_str()
+        {
+            return Some(Self::Preferred {
+                vendor,
+                account_id: account_id.to_owned(),
+            });
+        }
+        let rest = key.strip_prefix("affinity:")?;
+        let (session_id, raw) = rest.rsplit_once(':')?;
+        let vendor = Vendor::parse(raw).ok()?;
+        let pinned = serde_json::from_value(value).ok()?;
+        Some(Self::Affinity {
+            session_id: session_id.to_owned(),
+            vendor,
+            pinned,
+        })
+    }
+
+    fn target(&self) -> &str {
+        match self {
+            Self::Preferred { account_id, .. } => account_id,
+            Self::Affinity { pinned, .. } => &pinned.account_id,
+        }
+    }
+}
+
 pub(super) fn attach_pending(
     state: &mut StoreState,
     key: &str,
-    value: Value,
+    value: &Value,
     known: &HashSet<String>,
-) -> bool {
-    if let Some(account_id) = value.as_str()
-        && let Some(vendor) = key.strip_prefix("preferred:")
-        && let Ok(vendor) = Vendor::parse(vendor)
-        && known.contains(account_id)
-    {
-        state.preferred.insert(vendor, account_id.to_owned());
-        return true;
+    unreadable: &HashSet<String>,
+) -> Attach {
+    let Some(pending) = Pending::parse(key, value) else {
+        return Attach::Orphan;
+    };
+    if !known.contains(pending.target()) {
+        return if unreadable.contains(pending.target()) {
+            Attach::Kept
+        } else {
+            Attach::Orphan
+        };
     }
-    let Some(rest) = key.strip_prefix("affinity:") else {
-        return false;
-    };
-    let Some((session_id, vendor)) = rest.rsplit_once(':') else {
-        return false;
-    };
-    let Ok(vendor) = Vendor::parse(vendor) else {
-        return false;
-    };
-    let Ok(pinned) = serde_json::from_value::<StoredAffinity>(value) else {
-        return false;
-    };
-    if !known.contains(&pinned.account_id) {
-        return false;
+    match pending {
+        Pending::Preferred { vendor, account_id } => {
+            state.preferred.insert(vendor, account_id);
+        }
+        Pending::Affinity {
+            session_id,
+            vendor,
+            pinned,
+        } => {
+            state.affinity.insert((session_id, vendor), pinned);
+        }
     }
-    state
-        .affinity
-        .insert((session_id.to_owned(), vendor), pinned);
-    true
+    Attach::Attached
 }
 
 pub(super) fn cascade_keys(state: &StoreState, account_id: &str) -> Vec<String> {
