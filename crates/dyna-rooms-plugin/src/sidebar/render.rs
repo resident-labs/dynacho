@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use dyna_room::types::SessionState;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, DropdownItem, Justify, MenuDivider, NodeStyle,
     TextSize, UiNode, UiTone, WindowRegion,
@@ -165,10 +164,8 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
     let session = &summary.session;
     let selected = meta.selected_session_id == Some(session.id.as_str());
     let group_id = format!("dyna.rooms.session-row.{}", session.id);
-    let children = vec![
-        thread_card_top(meta, session, &group_id, selected),
-        thread_card_bottom(meta, session),
-    ];
+    let mut children = vec![thread_card_top(meta, session, &group_id, selected)];
+    children.extend(thread_card_bottom(meta, session));
     UiNode::Clickable {
         id: format!("dyna.rooms.select_session.{}", session.id),
         style: NodeStyle {
@@ -268,39 +265,31 @@ fn copy_trigger(session: &SessionRecord, group_id: &str) -> UiNode {
     )
 }
 
-fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> UiNode {
-    let state = if meta.running_ids.contains(&session.id) {
-        "busy"
-    } else if session.state == SessionState::Closing {
-        "closing"
-    } else {
-        "idle"
-    };
-    let mut right_items = Vec::new();
+fn thread_card_bottom(meta: &ThreadMeta<'_>, session: &SessionRecord) -> Option<UiNode> {
     let child_count = meta.child_counts.get(&session.id).copied().unwrap_or(0);
-    if child_count > 0 {
-        right_items.push(nodes::icon("bot", 12, UiTone::Warning));
-        right_items.push(nodes::label(
+    if child_count == 0 {
+        return None;
+    }
+    let right_items = vec![
+        nodes::icon("bot", 12, UiTone::Warning),
+        nodes::label(
             format!("+{child_count}"),
             TextSize::Xs,
             UiTone::Warning,
             true,
-        ));
-    }
-    nodes::boxed(
+        ),
+    ];
+    Some(nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
             height: Some(18),
             align: Some(Align::Center),
-            justify: Some(Justify::Between),
+            justify: Some(Justify::End),
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![
-            nodes::label(state, TextSize::Xs, UiTone::Muted, false),
-            nodes::row(5, right_items),
-        ],
-    )
+        vec![nodes::row(5, right_items)],
+    ))
 }
 
 fn truncate_label(text: &str, max_chars: usize) -> String {
