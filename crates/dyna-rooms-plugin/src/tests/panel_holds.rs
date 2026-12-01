@@ -193,3 +193,30 @@ async fn a_blocked_question_marks_each_line_until_it_is_answered() {
     world.lock().unwrap().questions[0]["state"] = json!("answered");
     assert_eq!(blocked(page(&state, &host).await.to_string()), 0);
 }
+
+#[tokio::test]
+async fn closing_the_panel_closes_its_hold_modal() {
+    let world = Arc::new(Mutex::new(World::default()));
+    let host = github_host(&world);
+    let state = RoomsState::new(RoomsConfig::default());
+    let lead = lead_with_children(&state, &host, 0).await;
+    world.lock().unwrap().prs = vec![item(&lead, 1, "open")];
+    let _ = act(
+        &state,
+        &host,
+        "rooms.open_hold_modal",
+        json!({ "kind": "prs" }),
+    )
+    .await;
+    assert!(
+        page(&state, &host)
+            .await
+            .to_string()
+            .contains("dyna.rooms.hold-modal")
+    );
+    let res = act(&state, &host, "rooms.toggle_panel", Value::Null).await;
+    assert!(res.ok, "{:?}", res.message);
+    let text = page(&state, &host).await.to_string();
+    assert!(!text.contains("dyna.rooms.hold-modal"));
+    assert!(!text.contains("dyna.rooms.panel-scroll"));
+}

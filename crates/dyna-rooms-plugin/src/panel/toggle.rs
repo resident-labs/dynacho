@@ -20,6 +20,9 @@ pub(crate) async fn is_open<H: Host + ?Sized>(host: &H) -> bool {
 pub(crate) async fn toggle<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     let open = is_open(host).await;
     store::put_kv(host, NS_META, OPEN_KEY, &!open).await?;
+    if open {
+        super::holds::close(host).await?;
+    }
     ui::emit_ui_updated(host, "panel_toggled").await;
     Ok(Value::Null)
 }
