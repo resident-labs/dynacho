@@ -2,7 +2,7 @@ use super::*;
 
 use nacho_contracts::ui::{UiActionRes, UiSurface};
 
-async fn page(state: &RoomsState, host: &FakeHost) -> Value {
+pub(super) async fn page(state: &RoomsState, host: &FakeHost) -> Value {
     let value = owner_call(
         state,
         host,
@@ -23,7 +23,7 @@ async fn selected_lead(state: &RoomsState, host: &FakeHost) -> String {
     lead.session.id
 }
 
-async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
+pub(super) async fn act(state: &RoomsState, host: &FakeHost, action_id: &str, payload: Value) -> UiActionRes {
     let req = json!({
         "surface_id": "dyna.rooms.session-view",
         "plugin_id": "dyna.rooms",
@@ -42,14 +42,14 @@ fn stored(host: &FakeHost, key: &str) -> Option<Value> {
         .cloned()
 }
 
-fn open_panel(host: &FakeHost) {
+pub(super) fn open_panel(host: &FakeHost) {
     host.kv.lock().unwrap().insert(
         ("dyna_rooms_meta".to_owned(), "ui_panel_open".to_owned()),
         json!(true),
     );
 }
 
-fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
+pub(super) fn find<'a>(node: &'a Value, key: &str, value: &str) -> Option<&'a Value> {
     if node[key] == value {
         return Some(node);
     }
@@ -272,7 +272,7 @@ fn holds_count(page: &Value) -> Value {
     let row = find(page, "id", "dyna.rooms.holds.child-sessions").unwrap();
     assert_eq!(row["type"], "clickable");
     assert_eq!(row["action_id"], "rooms.open_hold_modal");
-    row["children"][1]["children"][0]["value"].clone()
+    row["children"][0]["children"][2]["value"].clone()
 }
 
 fn overlay(page: &Value) -> Option<&Value> {
@@ -408,7 +408,7 @@ async fn an_unknown_hold_kind_opens_nothing() {
         &state,
         &host,
         "rooms.open_hold_modal",
-        json!({ "kind": "prs" }),
+        json!({ "kind": "terminals" }),
     )
     .await;
     assert!(!res.ok);
