@@ -1,3 +1,4 @@
+use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{
@@ -19,43 +20,9 @@ const TILE: u16 = 40;
 const NAME_CHARS: usize = 36;
 const NAME_MAX_WIDTH: u16 = 320;
 const LINE_HEIGHT: u16 = 18;
-const DAY_MS: i64 = 86_400_000;
-const MONTHS: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-];
-
-#[derive(Clone, Copy)]
-pub(crate) struct Clock {
-    pub(crate) now_ms: i64,
-    pub(crate) offset_minutes: i32,
-}
-
-impl Clock {
-    fn local(self, at_ms: i64) -> i64 {
-        at_ms + i64::from(self.offset_minutes) * 60_000
-    }
-
-    fn time(self, at_ms: i64) -> String {
-        let minutes = self.local(at_ms).rem_euclid(DAY_MS) / 60_000;
-        let (hour, minute) = (minutes / 60, minutes % 60);
-        let half = if hour < 12 { "AM" } else { "PM" };
-        format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
-    }
-
-    pub(crate) fn stamp(self, at_ms: i64) -> String {
-        let day = self.local(at_ms).div_euclid(DAY_MS);
-        if day == self.local(self.now_ms).div_euclid(DAY_MS) {
-            return self.time(at_ms);
-        }
-        let doe = (day + 719_468).rem_euclid(146_097);
-        let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let date = doy - (153 * mp + 2) / 5 + 1;
-        let month = MONTHS[((mp + 2) % 12) as usize];
-        format!("{month} {date}, {}", self.time(at_ms))
-    }
-}
+const LINE_GAP: u16 = 8;
+const TEXT_COLUMN_AT_920: u16 = 508;
+const CHAR_TENTHS_PX: u16 = 66;
 
 enum Face {
     Owner,
@@ -194,8 +161,11 @@ impl Feed<'_> {
             Face::Owner => (UiTone::Accent, None),
             Face::Root | Face::Hue => (UiTone::Default, Some(color(&author.name))),
         };
+        let title = clean_title(&author.name, NAME_CHARS);
+        let stamp = self.clock.stamp(entry.created_at_ms);
+        let used = title.chars().count() + stamp.chars().count();
         let name = UiNode::RichText {
-            value: clean_title(&author.name, NAME_CHARS),
+            value: title,
             size: TextSize::Sm,
             tone,
             bold: true,
@@ -204,11 +174,7 @@ impl Feed<'_> {
             size_px: None,
             weight: None,
         };
-        let time = nodes::text(
-            self.clock.stamp(entry.created_at_ms),
-            TextSize::Xs,
-            UiTone::Muted,
-        );
+        let time = nodes::text(stamp, TextSize::Xs, UiTone::Muted);
         let mut children = vec![
             line_box(
                 NodeStyle {
@@ -227,11 +193,12 @@ impl Feed<'_> {
         ];
         if !entry.post.mentions.is_empty() {
             let names: Vec<String> = entry.post.mentions.iter().map(|p| self.label(p)).collect();
-            let to = nodes::text(
-                format!("→ {}", names.join(", ")),
-                TextSize::Xs,
-                UiTone::Muted,
+            let room = usize::from((TEXT_COLUMN_AT_920 - 2 * LINE_GAP) * 10 / CHAR_TENTHS_PX);
+            let to = clean_title(
+                &format!("→ {}", names.join(", ")),
+                room.saturating_sub(used).max(8),
             );
+            let to = nodes::text(to, TextSize::Xs, UiTone::Muted);
             let rest = NodeStyle {
                 flex_grow: Some(1),
                 padding_y: Some(1),
@@ -243,7 +210,7 @@ impl Feed<'_> {
             NodeStyle {
                 axis: Axis::Horizontal,
                 height: Some(LINE_HEIGHT),
-                gap: Some(8),
+                gap: Some(LINE_GAP),
                 align: Some(Align::Center),
                 ..NodeStyle::default()
             },

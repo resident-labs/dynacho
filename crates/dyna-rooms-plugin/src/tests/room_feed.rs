@@ -1,9 +1,9 @@
 use super::*;
 
+use dyna_room::time::Clock;
 use nacho_contracts::ui::{SurfaceBg, UiNode, UiTone};
 
 use super::feed_tail::feed_rows;
-use crate::ui_feed::Clock;
 use crate::ui_identity::{hue, initials};
 
 const NOW_MS: i64 = 1_700_000_000_000;
@@ -72,7 +72,7 @@ async fn consecutive_root_posts_are_one_run_with_one_name_line() {
         1
     );
     assert_eq!(run.matches("\"name\":\"box\"").count(), 1);
-    assert_eq!(run.matches("Copy response").count(), 1);
+    assert_eq!(run.matches("\"tooltip\":\"Copy\"").count(), 1);
 
     let (_, other) = row_with(&rows, "from the lead");
     assert!(other.contains("\"value\":\"planner-two\""));
@@ -91,6 +91,27 @@ async fn a_post_with_mentions_names_its_recipients() {
     let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
     let (_, json) = row_with(&feed_rows(&state, &host).await, "both of you");
     assert!(json.contains("→ lead, root"));
+}
+
+#[tokio::test]
+async fn a_long_recipient_list_ends_with_an_ellipsis() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let mut names = Vec::new();
+    for idx in 0..6 {
+        let name = format!("reviewer-with-a-long-name-{idx}");
+        let _ = start_child(&state, &host, room_id, &name, &created.root_session.id).await;
+        names.push(name);
+    }
+    host.set_selection(Some(room_id.as_str()), None);
+    let body = json!({"room_id": room_id, "text": "all of you", "mentions": names});
+    let _ = owner_call(&state, &host, "owner_post", body).await.unwrap();
+    let (_, json) = row_with(&feed_rows(&state, &host).await, "all of you");
+    assert!(json.contains("\"→ reviewer-with-a-long-name-0, "));
+    assert!(json.contains("…\""));
+    assert!(!json.contains("reviewer-with-a-long-name-5"));
 }
 
 #[tokio::test]

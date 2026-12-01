@@ -451,7 +451,7 @@ fn user_hover_actions(event: &SessionEvent, text: &str, group_id: &str) -> UiNod
 fn assistant_hover_actions(seq: u64, text: &str, group_id: &str) -> UiNode {
     let copy = Action::new(&format!("msg-copy-{seq}"), "client.clipboard", "copy")
         .icon("copy")
-        .tooltip("Copy response")
+        .tooltip("Copy")
         .variant(ButtonVariant::CompactIcon)
         .payload(json!({ "text": text }))
         .build();

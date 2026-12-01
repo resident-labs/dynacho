@@ -143,7 +143,10 @@ fn empty_toml_has_no_hardcoded_provider_or_model() {
 fn full_toml_parses_all_plugin_sections() {
     let cfg = HostFileConfig::from_toml_str(sample_full_toml()).unwrap();
     assert_eq!(cfg.host.bind.as_deref(), Some("127.0.0.1:7421"));
-    assert_eq!(cfg.plugins.link.bind_addr.as_deref(), Some("127.0.0.1:0"));
+    assert_eq!(
+        cfg.plugins.link.bind_addr.as_deref(),
+        Some("127.0.0.1:0")
+    );
     let model = cfg.plugins.rooms.model_config.as_ref().unwrap();
     assert_eq!(model.provider, "configured-provider");
     assert_eq!(model.model, "configured-model");
@@ -319,13 +322,7 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     ] {
         assert!(!names.contains(gone), "{gone} is still offered");
     }
-    let ids: BTreeSet<String> = host
-        .kernel
-        .status()
-        .plugins
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
+    let ids: BTreeSet<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     assert!(!ids.contains("nacho.plugin-devtools"));
@@ -495,8 +492,9 @@ base_url = "https://example.invalid/v1"
 api_key_env = "E2E_PROVIDER_KEY"
 "#;
     let file = HostFileConfig::from_toml_str(valid).unwrap();
-    let missing =
-        ResolvedConfig::resolve_with_env(&ServeArgs::default(), file.clone(), None, |_| None);
+    let missing = ResolvedConfig::resolve_with_env(&ServeArgs::default(), file.clone(), None, |_| {
+        None
+    });
     assert!(matches!(
         missing,
         Err(ConfigError::MissingApiKeyEnv(ref name)) if name == "E2E_PROVIDER_KEY"
@@ -528,10 +526,7 @@ fn plugins_dir_defaults_under_the_data_dir_and_can_be_set() {
         ..ServeArgs::default()
     };
     let default = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
-    assert_eq!(
-        default.plugins_dir,
-        std::path::PathBuf::from("/var/lib/dynacho/plugins")
-    );
+    assert_eq!(default.plugins_dir, std::path::PathBuf::from("/var/lib/dynacho/plugins"));
 
     let file = HostFileConfig::from_toml_str("[host]\nplugins_dir = \"/srv/wasm\"\n").unwrap();
     let set = ResolvedConfig::resolve(&args, file, None).unwrap();
@@ -546,13 +541,7 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
         .await
         .unwrap();
-    let ids: Vec<String> = host
-        .kernel
-        .status()
-        .plugins
-        .into_iter()
-        .map(|p| p.id)
-        .collect();
+    let ids: Vec<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.iter().any(|id| id == "dyna.ui"));
     host.shutdown().await;
 }

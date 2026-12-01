@@ -1,3 +1,4 @@
+use dyna_room::time::Clock;
 use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface};
 
 use crate::chat::{header, stage};
@@ -22,7 +23,7 @@ pub(crate) async fn render<H: Host + ?Sized>(
     };
     let sessions = ops::list_sessions(host, &active.id).await?.sessions;
     let entries = ui_feed::window(host, &active.id).await?;
-    let clock = ui_feed::Clock {
+    let clock = Clock {
         now_ms: host.now_ms(),
         offset_minutes,
     };

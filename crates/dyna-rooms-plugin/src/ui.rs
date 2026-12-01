@@ -63,13 +63,7 @@ pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
 }
 
 pub(crate) async fn unregister_providers<H: Host + ?Sized>(host: &H) {
-    let _ = call_void(
-        host,
-        UI_SHELL,
-        "unregister_plugin",
-        &json!({ "plugin_id": ID }),
-    )
-    .await;
+    let _ = call_void(host, UI_SHELL, "unregister_plugin", &json!({ "plugin_id": ID })).await;
 }
 
 pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, kind: &str) {

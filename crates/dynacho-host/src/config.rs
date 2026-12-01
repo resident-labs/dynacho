@@ -36,9 +36,7 @@ pub enum ConfigError {
     InlineApiKeyNotAllowed,
     #[error("invalid rooms.model_config.api_key_env: environment variable name must be non-empty")]
     InvalidApiKeyEnv,
-    #[error(
-        "environment variable '{0}' referenced by rooms.model_config.api_key_env is unset or empty"
-    )]
+    #[error("environment variable '{0}' referenced by rooms.model_config.api_key_env is unset or empty")]
     MissingApiKeyEnv(String),
 }
 
