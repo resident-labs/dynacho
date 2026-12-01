@@ -10,7 +10,7 @@ use serde_json::Value;
 use crate::chat::nodes::{self, Action};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::SERVICE;
-use crate::store::{self, NS_META};
+use crate::store::{self, NS_STATE};
 use crate::ui;
 
 const BANNER_KEY: &str = "ui_room_banner";
@@ -29,11 +29,11 @@ pub(crate) async fn from_composer<H: Host + ?Sized>(
     sessions: &[SessionSummary],
     text: String,
 ) -> Result<Option<String>, HostError> {
-    if store::get_kv::<_, Banner>(host, NS_META, BANNER_KEY)
+    if store::get_kv::<_, Banner>(host, NS_STATE, BANNER_KEY)
         .await?
         .is_some()
     {
-        store::del_kv(host, NS_META, BANNER_KEY).await?;
+        store::del_kv(host, NS_STATE, BANNER_KEY).await?;
     }
     let Some(command) = text.trim().strip_prefix('/') else {
         return Ok(Some(text));
@@ -78,19 +78,19 @@ pub(crate) async fn from_composer<H: Host + ?Sized>(
             text,
             error,
         };
-        store::put_kv(host, NS_META, BANNER_KEY, &banner).await?;
+        store::put_kv(host, NS_STATE, BANNER_KEY, &banner).await?;
     }
     Ok(None)
 }
 
 pub(crate) async fn dismiss<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
-    store::del_kv(host, NS_META, BANNER_KEY).await?;
+    store::del_kv(host, NS_STATE, BANNER_KEY).await?;
     ui::emit_ui_updated(host, "room_banner").await;
     Ok(Value::Null)
 }
 
 pub(crate) async fn banner<H: Host + ?Sized>(host: &H, room_id: &str) -> Option<UiNode> {
-    let stored: Banner = store::get_kv(host, NS_META, BANNER_KEY).await.ok()??;
+    let stored: Banner = store::get_kv(host, NS_STATE, BANNER_KEY).await.ok()??;
     if stored.room_id != room_id {
         return None;
     }

@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, encode};
 
-pub(crate) const NS_META: &str = "dyna_rooms_meta";
+pub(crate) const NS_STATE: &str = "dyna_rooms_ui_state";
 
 pub(crate) async fn get_kv<H: Host + ?Sized, T: DeserializeOwned>(
     host: &H,

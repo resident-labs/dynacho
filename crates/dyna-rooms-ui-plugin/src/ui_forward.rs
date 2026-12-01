@@ -10,7 +10,7 @@ use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::host::{Host, HostError, decode};
 use crate::manifest::SERVICE;
 use crate::rooms;
-use crate::store::{self, NS_META};
+use crate::store::{self, NS_STATE};
 use crate::ui;
 use crate::ui_feed::OWNER_LABEL;
 
@@ -23,7 +23,7 @@ pub(crate) struct Quote {
 }
 
 async fn quotes<H: Host + ?Sized>(host: &H) -> BTreeMap<String, Quote> {
-    store::get_kv(host, NS_META, QUOTES_KEY)
+    store::get_kv(host, NS_STATE, QUOTES_KEY)
         .await
         .ok()
         .flatten()
@@ -89,7 +89,7 @@ pub(crate) async fn clear<H: Host + ?Sized>(host: &H, room_id: &str) -> Result<(
 }
 
 async fn save<H: Host + ?Sized>(host: &H, all: &BTreeMap<String, Quote>) -> Result<(), HostError> {
-    store::put_kv(host, NS_META, QUOTES_KEY, all).await?;
+    store::put_kv(host, NS_STATE, QUOTES_KEY, all).await?;
     ui::emit_ui_updated(host, "forward").await;
     Ok(())
 }

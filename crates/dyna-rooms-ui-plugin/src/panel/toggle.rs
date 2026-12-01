@@ -4,13 +4,13 @@ use serde_json::Value;
 use crate::chat::nodes::Action;
 use crate::host::{Host, HostError};
 use crate::manifest::SERVICE;
-use crate::store::{self, NS_META};
+use crate::store::{self, NS_STATE};
 use crate::ui;
 
 const OPEN_KEY: &str = "ui_panel_open";
 
 pub(crate) async fn is_open<H: Host + ?Sized>(host: &H) -> bool {
-    store::get_kv::<_, bool>(host, NS_META, OPEN_KEY)
+    store::get_kv::<_, bool>(host, NS_STATE, OPEN_KEY)
         .await
         .ok()
         .flatten()
@@ -19,7 +19,7 @@ pub(crate) async fn is_open<H: Host + ?Sized>(host: &H) -> bool {
 
 pub(crate) async fn toggle<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     let open = is_open(host).await;
-    store::put_kv(host, NS_META, OPEN_KEY, &!open).await?;
+    store::put_kv(host, NS_STATE, OPEN_KEY, &!open).await?;
     if open {
         super::holds::close(host).await?;
     }

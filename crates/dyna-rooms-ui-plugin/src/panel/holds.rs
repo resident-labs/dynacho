@@ -12,7 +12,7 @@ use crate::chat::nodes::Action;
 use crate::host::{Host, HostError, decode};
 use crate::manifest::{ID, SERVICE};
 use crate::sidebar::render::session_cards;
-use crate::store::{self, NS_META};
+use crate::store::{self, NS_STATE};
 use crate::ui;
 
 const MODAL_KEY: &str = "ui_hold_modal";
@@ -196,19 +196,19 @@ pub(crate) async fn open<H: Host + ?Sized>(host: &H, payload: Value) -> Result<V
         return Err(HostError::new("no_session", "no session is selected"));
     };
     let modal = HoldModal { kind, session_id };
-    store::put_kv(host, NS_META, MODAL_KEY, &modal).await?;
+    store::put_kv(host, NS_STATE, MODAL_KEY, &modal).await?;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
 }
 
 pub(crate) async fn close<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
-    store::del_kv(host, NS_META, MODAL_KEY).await?;
+    store::del_kv(host, NS_STATE, MODAL_KEY).await?;
     ui::emit_ui_updated(host, "hold_modal").await;
     Ok(Value::Null)
 }
 
 pub(crate) async fn shown<H: Host + ?Sized>(host: &H) -> bool {
-    let Ok(Some(stored)) = store::get_kv::<_, HoldModal>(host, NS_META, MODAL_KEY).await else {
+    let Ok(Some(stored)) = store::get_kv::<_, HoldModal>(host, NS_STATE, MODAL_KEY).await else {
         return false;
     };
     ui::fetch_selection(host).await.active_session_id == Some(stored.session_id)
@@ -221,12 +221,12 @@ pub(crate) async fn modal<H: Host + ?Sized>(
     sessions: &[SessionSummary],
     held: &Held,
 ) -> Option<UiNode> {
-    let stored: HoldModal = store::get_kv(host, NS_META, MODAL_KEY)
+    let stored: HoldModal = store::get_kv(host, NS_STATE, MODAL_KEY)
         .await
         .ok()
         .flatten()?;
     if stored.session_id != session_id {
-        let _ = store::del_kv(host, NS_META, MODAL_KEY).await;
+        let _ = store::del_kv(host, NS_STATE, MODAL_KEY).await;
         return None;
     }
     let kind = stored.kind;
