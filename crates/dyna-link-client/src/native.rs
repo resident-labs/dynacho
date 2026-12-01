@@ -206,9 +206,16 @@ impl PluginInstance for DynaLinkClientPlugin {
                 }
                 _ => {
                     let payload = data.parse_json::<SystemPromptPayload>()?;
-                    let merged = api::on_system_prompt(&host, &cfg, payload)
-                        .await
-                        .map_err(kernel_error)?;
+                    let merged = match api::on_system_prompt(&host, &cfg, payload).await {
+                        Ok(merged) => merged,
+                        Err(err) => {
+                            eprintln!(
+                                "[{ID}][warn] the host's prompt did not arrive: {}: {}",
+                                err.code, err.message
+                            );
+                            return Err(kernel_error(err));
+                        }
+                    };
                     InterceptOutcome::Pass(Payload::json(&merged)?)
                 }
             };

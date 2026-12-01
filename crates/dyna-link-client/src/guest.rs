@@ -162,11 +162,18 @@ impl NachoPlugin for DynaLinkClientGuest {
             }
             topics::AGENT_SYSTEM_PROMPT => {
                 let payload = data.parse_json::<SystemPromptPayload>()?;
-                let merged = self
-                    .with_state(|state| {
-                        block_on(api::on_system_prompt(&host, &state.config, payload))
-                    })
-                    .map_err(plugin_error)?;
+                let merged = match self.with_state(|state| {
+                    block_on(api::on_system_prompt(&host, &state.config, payload))
+                }) {
+                    Ok(merged) => merged,
+                    Err(err) => {
+                        eprintln!(
+                            "[{ID}][warn] the host's prompt did not arrive: {}: {}",
+                            err.code, err.message
+                        );
+                        return Err(plugin_error(err));
+                    }
+                };
                 InterceptOutcome::Pass(Payload::json(&merged)?)
             }
             _ => InterceptOutcome::Pass(data),
