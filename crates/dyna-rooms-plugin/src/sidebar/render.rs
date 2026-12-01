@@ -244,7 +244,7 @@ fn thread_card_top(meta: &ThreadMeta<'_>, summary: &SessionSummary, selected: bo
 
 fn name_budget(depth: usize, running: bool) -> usize {
     let taken = 12 * depth + if running { 76 } else { 0 };
-    (258usize.saturating_sub(taken) / 7).max(8)
+    (202usize.saturating_sub(taken) / 8).max(8)
 }
 
 fn truncate_label(text: &str, max_chars: usize) -> String {
