@@ -6,9 +6,8 @@ use super::{FakeHost, call, seed};
 use crate::host::block_on;
 use crate::manifest::{ID, SERVICE};
 use crate::settings::{
-    self, ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_HOST_DEFAULT, ACTION_NEW,
-    ACTION_OPEN, ACTION_PROVIDER, ACTION_ROOM_DEFAULT, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING,
-    Ui, field_id,
+    self, ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER,
+    ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Ui, field_id,
 };
 
 fn act(host: &FakeHost, ui: &Ui, action_id: &str, payload: Value) -> bool {
@@ -81,6 +80,11 @@ fn opening_a_profile_fills_its_editor_and_opening_it_again_closes_it() {
         "High"
     );
     assert!(find(&root, "action_id", ACTION_DELETE_ASK).is_some());
+    let all = texts(&root);
+    let hint = "1 to 10, higher is better. Empty means not rated. Thrift: higher is cheaper.";
+    let ratings = all.iter().position(|t| t == "Ratings").unwrap();
+    assert_eq!(all[ratings + 1], hint);
+    assert!(all.iter().any(|t| t == "Thrift"));
     act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" }));
     assert!(ui.get().editor.is_none());
 }
@@ -181,7 +185,7 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
         ),
         (
             &[("name", "fresh"), ("model", "m"), ("cost", "0")],
-            "Cost is a whole number from 1 to 10, or empty.",
+            "Thrift is a whole number from 1 to 10, or empty.",
         ),
         (
             &[("name", "opus"), ("model", "m")],
@@ -244,28 +248,6 @@ fn delete_asks_first_and_then_removes_the_profile() {
 }
 
 #[test]
-fn a_default_profile_is_not_offered_for_deletion() {
-    let host = FakeHost::new();
-    seed(&host);
-    call(&host, "set_host_default", json!({ "profile": "opus" })).unwrap();
-    let pick = json!({ "room_id": "room_1", "profile": "opus" });
-    call(&host, "set_room_default", pick).unwrap();
-    let ui = Ui::default();
-    act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" }));
-    let root = render(&host, &ui);
-    assert!(find(&root, "action_id", ACTION_DELETE_ASK).is_none());
-    assert!(
-        texts(&root)
-            .iter()
-            .any(|t| t == "Default of the host, dyna, so it can't be deleted")
-    );
-    let g = generation(&ui);
-    assert!(!act(&host, &ui, ACTION_DELETE, json!({ "generation": g })));
-    assert!(call(&host, "get", json!({ "name": "opus" })).is_ok());
-    assert_eq!(error_text(&host, &ui).len(), 1);
-}
-
-#[test]
 fn an_action_from_a_closed_form_changes_nothing() {
     let host = FakeHost::new();
     seed(&host);
@@ -281,54 +263,6 @@ fn an_action_from_a_closed_form_changes_nothing() {
     ));
     assert!(call(&host, "get", json!({ "name": "router" })).is_ok());
     assert!(call(&host, "get", json!({ "name": "opus" })).is_ok());
-}
-
-#[test]
-fn picking_a_room_default_stores_it_and_none_clears_it() {
-    let host = FakeHost::new();
-    seed(&host);
-    let ui = Ui::default();
-    let pick = json!({ "room_id": "room_2", "profile": "router" });
-    assert!(act(&host, &ui, ACTION_ROOM_DEFAULT, pick));
-    let got = call(&host, "get_room_default", json!({ "room_id": "room_2" })).unwrap();
-    assert_eq!(got["profile"], "router");
-    let clear = json!({ "room_id": "room_2", "profile": null });
-    assert!(act(&host, &ui, ACTION_ROOM_DEFAULT, clear));
-    let got = call(&host, "get_room_default", json!({ "room_id": "room_2" })).unwrap();
-    assert!(got["profile"].is_null());
-}
-
-#[test]
-fn picking_the_host_default_stores_it() {
-    let host = FakeHost::new();
-    seed(&host);
-    let ui = Ui::default();
-    assert!(act(
-        &host,
-        &ui,
-        ACTION_HOST_DEFAULT,
-        json!({ "profile": "router" })
-    ));
-    let got = call(&host, "get_host_default", json!({})).unwrap();
-    assert_eq!(got["profile"], "router");
-    assert!(!act(
-        &host,
-        &ui,
-        ACTION_HOST_DEFAULT,
-        json!({ "profile": "ghost" })
-    ));
-    let errors = error_text(&host, &ui);
-    assert_eq!(errors.len(), 1);
-    assert!(errors[0].starts_with("The default didn't change: No profile named 'ghost'"));
-    assert!(act(
-        &host,
-        &ui,
-        ACTION_HOST_DEFAULT,
-        json!({ "profile": null })
-    ));
-    assert!(ui.get().room_error.is_none());
-    let got = call(&host, "get_host_default", json!({})).unwrap();
-    assert!(got["profile"].is_null());
 }
 
 #[test]
