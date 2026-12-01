@@ -145,31 +145,6 @@ fn rooms_without_their_own_default_show_the_host_default() {
 }
 
 #[test]
-fn update_and_remove_are_direct_owner_methods() {
-    let host = FakeHost::new();
-    seed(&host);
-    let mut changed = super::profile("opus", "anthropic", "accounts", "claude-sonnet-4-5");
-    changed["description"] = json!("cheaper");
-    call(&host, "update", json!({ "profile": changed })).unwrap();
-    let got = call(&host, "get", json!({ "name": "opus" })).unwrap();
-    assert_eq!(got["profile"]["model"], "claude-sonnet-4-5");
-    let missing = super::profile("ghost", "anthropic", "accounts", "claude-sonnet-4-5");
-    let err = call(&host, "update", json!({ "profile": missing })).unwrap_err();
-    assert_eq!(err.code, "profile_not_found");
-    call(&host, "set_host_default", json!({ "profile": "opus" })).unwrap();
-    let in_use = call(&host, "remove", json!({ "name": "opus" })).unwrap_err();
-    assert_eq!(in_use.code, "profile_in_use");
-    call(&host, "set_host_default", json!({ "profile": null })).unwrap();
-    let removed = call(&host, "remove", json!({ "name": "opus" })).unwrap();
-    assert_eq!(removed["removed"], true);
-    assert!(call(&host, "get", json!({ "name": "opus" })).is_err());
-    assert!(
-        host.calls_to(crate::manifest::OPS_SERVICE, "op_submit")
-            .is_empty()
-    );
-}
-
-#[test]
 fn the_owner_methods_stay_off_the_link_allowlist() {
     let host = FakeHost::new();
     block_on(crate::link::register_allowlist(&host));

@@ -171,13 +171,17 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
     seed(&host);
     let ui = Ui::default();
     act(&host, &ui, ACTION_NEW, json!({}));
-    let cases: [(&[(&str, &str)], &str); 5] = [
+    let cases: [(&[(&str, &str)], &str); 6] = [
         (&[("model", "m")], "Enter a name."),
         (&[("name", "bad name"), ("model", "m")], "A profile name is"),
         (&[("name", "fresh")], "Enter the model's ID."),
         (
             &[("name", "fresh"), ("model", "m"), ("taste", "11")],
             "Taste is a whole number from 1 to 10, or empty.",
+        ),
+        (
+            &[("name", "fresh"), ("model", "m"), ("cost", "0")],
+            "Thrift is a whole number from 1 to 10, or empty.",
         ),
         (
             &[("name", "opus"), ("model", "m")],

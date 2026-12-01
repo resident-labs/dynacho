@@ -297,7 +297,9 @@ fn rating(raw: &str) -> Option<u8> {
     if raw.is_empty() {
         return Some(0);
     }
-    raw.parse::<u8>().ok().filter(|n| *n <= MAX_RATING)
+    raw.parse::<u8>()
+        .ok()
+        .filter(|n| (1..=MAX_RATING).contains(n))
 }
 
 fn refusal(error: &HostError) -> (Field, String) {
