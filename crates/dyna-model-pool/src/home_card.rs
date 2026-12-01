@@ -6,12 +6,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::quota::now_unix_secs;
-use crate::signin::{self, SignInView};
+use crate::accounts::{self, AccountsView};
+use crate::signin;
 use crate::quota_status::{AccountQuota, WindowStatus};
 use crate::store::AccountState;
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
 
-const SHELL: &str = "service.ui.shell";
+pub(crate) const SHELL: &str = "service.ui.shell";
 const SLOT_HOME: &str = "dyna.home";
 const PROVIDER_ID: &str = "dyna.model-pool.home-card";
 const ACTION_REFRESH: &str = "model_pool.refresh_usage";
@@ -47,7 +48,7 @@ fn text(value: String, tone: UiTone, bold: bool) -> UiNode {
     UiNode::Text { value, tone, bold }
 }
 
-fn state_tone(state: AccountState) -> UiTone {
+pub(crate) fn state_tone(state: AccountState) -> UiTone {
     match state {
         AccountState::Active => UiTone::Success,
         AccountState::Staged => UiTone::Muted,
@@ -120,15 +121,33 @@ fn refresh_button() -> UiNode {
     }
 }
 
-pub(crate) fn surface(accounts: &[AccountQuota], view: &SignInView, now: i64) -> UiSurface {
-    let mut children = if accounts.is_empty() {
-        vec![text("No model accounts yet".to_owned(), UiTone::Muted, false)]
+fn add_account_link() -> UiNode {
+    UiNode::ActionButton {
+        id: "dyna.model-pool.add-account".to_owned(),
+        label: Some("Add an account".to_owned()),
+        icon: None,
+        tooltip: None,
+        variant: ButtonVariant::Ghost,
+        service: "service.ui.conversation".to_owned(),
+        plugin_id: "nacho.ui.conversation".to_owned(),
+        action_id: "set_settings_tab".to_owned(),
+        payload: json!({ "tab": "accounts" }),
+        field_ids: Vec::new(),
+        disabled: false,
+    }
+}
+
+pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
+    let children = if accounts.is_empty() {
+        vec![
+            text("No model accounts yet".to_owned(), UiTone::Muted, false),
+            add_account_link(),
+        ]
     } else {
         let mut nodes: Vec<UiNode> = accounts.iter().map(|a| account_node(a, now)).collect();
         nodes.push(refresh_button());
         nodes
     };
-    children.extend(signin::nodes(view));
     UiSurface {
         id: PROVIDER_ID.to_owned(),
         plugin_id: PLUGIN_ID.to_owned(),
@@ -148,6 +167,16 @@ pub(crate) fn surface(accounts: &[AccountQuota], view: &SignInView, now: i64) ->
 impl DynaModelPoolPlugin {
     pub(crate) async fn handle_render_ui(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: RenderSlotReq = input.parse_json()?;
+        if req.slot == accounts::SLOT {
+            let summaries = self
+                .store
+                .list_summaries(None)
+                .map_err(crate::store_to_kernel_err)?;
+            return Payload::json(&accounts::surface(&AccountsView {
+                accounts: summaries,
+                signin: self.signin_view(),
+            }));
+        }
         if req.slot != SLOT_HOME {
             return Err(KernelError::plugin(
                 "unknown_slot",
@@ -155,7 +184,7 @@ impl DynaModelPoolPlugin {
             ));
         }
         let accounts = self.quota_status(false).await?;
-        Payload::json(&surface(&accounts, &self.signin_view(), now_unix_secs()))
+        Payload::json(&surface(&accounts, now_unix_secs()))
     }
 
     pub(crate) async fn handle_ui_action(&self, input: Payload) -> Result<Payload, KernelError> {

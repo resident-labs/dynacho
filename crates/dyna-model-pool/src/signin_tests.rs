@@ -4,7 +4,7 @@ use nacho_contracts::ui::UiActionRes;
 use nacho_kernel::{Payload, PluginInstance};
 use serde_json::{Value, json};
 
-use crate::home_card;
+use crate::accounts::{self, AccountsView};
 use crate::oauth_tests::MockOAuthAdapter;
 use crate::store::Vendor;
 use crate::vendor::VendorAdapter;
@@ -40,7 +40,7 @@ async fn card(plugin: &DynaModelPoolPlugin) -> String {
         .invoke_service(
             SERVICE_NAME,
             "render_ui",
-            Payload::json(&json!({ "slot": "dyna.home" })).unwrap(),
+            Payload::json(&json!({ "slot": accounts::SLOT })).unwrap(),
         )
         .await
         .unwrap();
@@ -53,10 +53,12 @@ fn state_in(card: &str) -> String {
 }
 
 #[test]
-fn the_card_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
-    let card = serde_json::to_string(&home_card::surface(&[], &Default::default(), 1_000)).unwrap();
-    assert!(card.contains("Add Claude"));
-    assert!(card.contains("Add ChatGPT"));
+fn the_page_offers_both_vendors_and_no_paste_box_before_a_sign_in_starts() {
+    let view = AccountsView { accounts: Vec::new(), signin: Default::default() };
+    let card = serde_json::to_string(&accounts::surface(&view)).unwrap();
+    assert!(card.contains("connect-claude"));
+    assert!(card.contains("connect-codex"));
+    assert!(card.contains("ChatGPT"));
     assert!(card.contains("model_pool.signin_start"));
     assert!(!card.contains("dyna_pool_callback"));
 }
@@ -71,6 +73,7 @@ async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
     assert!(card.contains("dyna_pool_callback"));
     assert!(card.contains("model_pool.signin_finish"));
     assert!(card.contains("model_pool.signin_cancel"));
+    assert!(card.contains("\"Cancel\""));
 }
 
 #[tokio::test]
