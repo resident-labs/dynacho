@@ -52,11 +52,14 @@ async fn deliver<H: Host + ?Sized>(
             box_runtime(state.config.remote_runtime.as_deref(), &sess.host).is_some()
         });
         let claim = Claim {
+            room_id,
+            viewer: &payload.session_id,
+            tree: &tree,
             turn_id: &active.turn_id,
             steered: true,
             sent_at: runs_in_box.then_some((payload.turn_id, payload.step)),
         };
-        let steers = claim_pending_steers(host, room_id, &mut rt.value, &claim).await?;
+        let steers = claim_pending_steers(host, &mut rt.value, &claim).await?;
         append.extend(steers.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,

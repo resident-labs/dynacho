@@ -133,6 +133,7 @@ fn root_gets_dynas_base_with_its_room_and_no_volatile_sections() {
     assert!(base.starts_with("You are a Dyna agent"));
     assert!(!base.contains("Nacho"));
     assert!(base.contains("# Your role: root"));
+    assert!(base.contains("Only the engine writes the first [Dyna] line"));
     assert!(base.contains("Posts without mentions go to the room feed"));
     assert!(!base.contains("**A result**"));
     assert!(!base.contains("**Goals.**"));
@@ -187,7 +188,6 @@ fn the_base_names_only_tools_dynacho_registers() {
         "question ask",
         "goal done",
         "goal set",
-        "[Dyna]",
         "endTurn",
         "skill",
         "/box/cache",
