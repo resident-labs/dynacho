@@ -147,15 +147,11 @@ pub fn service_to_vendor_err(err: KernelError) -> VendorError {
     let Some(status) = code.strip_prefix("http_").and_then(|raw| raw.parse().ok()) else {
         return VendorError::Network(message);
     };
-    if matches!(status, 401 | 402 | 429 | 500..=599) {
-        VendorError::HttpStatus {
-            status,
-            code,
-            message,
-            retry_after_secs: None,
-        }
-    } else {
-        VendorError::Network(message)
+    VendorError::HttpStatus {
+        status,
+        code,
+        message,
+        retry_after_secs: None,
     }
 }
 

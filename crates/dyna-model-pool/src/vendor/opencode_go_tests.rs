@@ -208,7 +208,7 @@ async fn plugin_errors_classify_by_http_status_code() {
         ),
         ("http_503", ErrorClassification::Transient),
         ("kernel", ErrorClassification::Transient),
-        ("http_404", ErrorClassification::Transient),
+        ("http_404", ErrorClassification::Fatal),
     ];
     for (code, expected) in cases {
         let fake = FakeOpenCode::new(vec![Err(KernelError::plugin(code, "upstream said no"))]);
@@ -235,7 +235,12 @@ async fn a_429_keeps_its_status_and_code_and_a_transport_fault_is_a_network_erro
     );
     assert_eq!(
         service_to_vendor_err(KernelError::plugin("http_418", "teapot")),
-        VendorError::Network("teapot".to_owned())
+        VendorError::HttpStatus {
+            status: 418,
+            code: "http_418".to_owned(),
+            message: "teapot".to_owned(),
+            retry_after_secs: None,
+        }
     );
 }
 
