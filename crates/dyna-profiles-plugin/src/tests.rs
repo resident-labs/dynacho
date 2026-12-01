@@ -14,6 +14,8 @@ use crate::manifest::{ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, ROOMS_SERVICE
 mod calls;
 mod edits;
 mod host_default;
+mod settings;
+mod settings_actions;
 mod tools_and_prompt;
 
 struct FakeHost {
@@ -66,7 +68,12 @@ impl FakeHost {
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (services::LLM, "complete") => llm_complete(&input),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
-            (services::TOOLS, _) | (LINK_SERVICE, "allow") => Ok(Value::Null),
+            (services::PROVIDERS, "get_state") => Ok(provider_state()),
+            (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": [
+                { "id": "room_1", "name": "dyna", "paused": false },
+                { "id": "room_2", "name": "web", "paused": true },
+            ] })),
+            (services::TOOLS, _) | (LINK_SERVICE, "allow") | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),
@@ -157,6 +164,31 @@ fn llm_complete(input: &Value) -> Result<Value, HostError> {
         ));
     }
     Ok(completion("from llm"))
+}
+
+const SHELL: &str = "service.ui.shell";
+
+fn preset(id: &str, label: &str, key_source: &str) -> Value {
+    json!({
+        "id": id,
+        "label": label,
+        "protocol": "openai",
+        "default_base_url": "https://api.example.test/v1",
+        "models": ["some/model", "other/model"],
+        "key_source": key_source,
+    })
+}
+
+fn provider_state() -> Value {
+    json!({
+        "providers": [
+            preset("openrouter", "OpenRouter", "stored"),
+            preset("groq", "Groq", "missing"),
+        ],
+        "active_provider_id": "",
+        "active_model": "",
+        "ready": true,
+    })
 }
 
 fn completion(content: &str) -> Value {

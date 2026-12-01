@@ -5,7 +5,7 @@ use serde_json::Value;
 use crate::host::HostError;
 
 const MAX_NAME_LEN: usize = 64;
-const MAX_RATING: u8 = 10;
+pub(crate) const MAX_RATING: u8 = 10;
 const ACCOUNT_PROVIDERS: [&str; 2] = ["anthropic", "openai"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

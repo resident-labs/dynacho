@@ -63,6 +63,21 @@ async fn dispatch_calls<H: Host + ?Sized>(
             )
             .await
         }
+        "update" => {
+            let req: ProfileReq = decode(input)?;
+            apply_edit(
+                host,
+                "",
+                Edit::Update {
+                    profile: req.profile,
+                },
+            )
+            .await
+        }
+        "remove" => {
+            let req: NameReq = decode(input)?;
+            apply_edit(host, "", Edit::Remove { name: req.name }).await
+        }
         "set_room_default" => {
             let req: RoomDefaultReq = decode(input)?;
             encode(&set_room_default(host, &req.room_id, req.profile.as_deref()).await?)
