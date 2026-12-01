@@ -10,7 +10,6 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::manifest::SERVICE;
 use crate::chat::nodes::{self, Action};
 
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
@@ -41,7 +40,7 @@ pub(super) struct ToolResult {
     files_modified: Vec<String>,
 }
 
-pub(crate) fn build(events: &[SessionEvent], files: &BTreeMap<String, usize>) -> Vec<UiNode> {
+pub(crate) fn build(events: &[SessionEvent]) -> Vec<UiNode> {
     let results = collect_results(events);
     let mut seen_calls = std::collections::HashSet::<String>::new();
     let mut nodes: Vec<UiNode> = Vec::new();
@@ -79,9 +78,6 @@ pub(crate) fn build(events: &[SessionEvent], files: &BTreeMap<String, usize>) ->
     }
     flush_tool_run(&mut pending_tools, &results, &mut turn_items);
     flush_assistant_turn(&mut turn_items, &mut nodes);
-    if !files.is_empty() {
-        nodes.push(changed_files(files));
-    }
     nodes
 }
 
@@ -197,8 +193,8 @@ impl RwGroupStats {
                 self.dels = self.dels.saturating_add(item.deletions);
             }
         }
-        if let Some(path) = arg_str(event, "path")
-            .or_else(|| result.and_then(|item| item.file_path.as_deref()))
+        if let Some(path) =
+            arg_str(event, "path").or_else(|| result.and_then(|item| item.file_path.as_deref()))
         {
             let short = path.rsplit('/').next().unwrap_or(path).to_owned();
             if !self.names.contains(&short) {
@@ -249,8 +245,16 @@ fn file_rw_group_title(reads: usize, writes: usize) -> String {
         (r, 0) => format!("Read {r} files"),
         (0, w) => format!("Updated {w} files"),
         (r, w) => {
-            let w_label = if w == 1 { "1 write" } else { &format!("{w} writes") };
-            let r_label = if r == 1 { "1 read" } else { &format!("{r} reads") };
+            let w_label = if w == 1 {
+                "1 write"
+            } else {
+                &format!("{w} writes")
+            };
+            let r_label = if r == 1 {
+                "1 read"
+            } else {
+                &format!("{r} reads")
+            };
             format!("{w_label}, {r_label}")
         }
     }
@@ -420,19 +424,16 @@ fn assistant_message(event: &SessionEvent, show_actions: bool) -> UiNode {
 }
 
 fn user_hover_actions(event: &SessionEvent, text: &str, group_id: &str) -> UiNode {
-    let copy = Action::new(&format!("msg-copy-{}", event.seq), "client.clipboard", "copy")
-        .icon("copy")
-        .tooltip("Copy message")
-        .variant(ButtonVariant::CompactIcon)
-        .payload(json!({ "text": text }))
-        .build();
-    let reference = format!("nacho://session/{}#seq-{}", event.session_id, event.seq);
-    let link = Action::new(&format!("msg-link-{}", event.seq), "client.clipboard", "copy")
-        .icon("link")
-        .tooltip("Copy message link")
-        .variant(ButtonVariant::CompactIcon)
-        .payload(json!({ "text": reference }))
-        .build();
+    let copy = Action::new(
+        &format!("msg-copy-{}", event.seq),
+        "client.clipboard",
+        "copy",
+    )
+    .icon("copy")
+    .tooltip("Copy message")
+    .variant(ButtonVariant::CompactIcon)
+    .payload(json!({ "text": text }))
+    .build();
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -443,7 +444,7 @@ fn user_hover_actions(event: &SessionEvent, text: &str, group_id: &str) -> UiNod
             reveal_on_hover_group: Some(group_id.to_owned()),
             ..NodeStyle::default()
         },
-        vec![copy, link],
+        vec![copy],
     )
 }
 
@@ -454,12 +455,6 @@ fn assistant_hover_actions(seq: u64, text: &str, group_id: &str) -> UiNode {
         .variant(ButtonVariant::CompactIcon)
         .payload(json!({ "text": text }))
         .build();
-    let fork = Action::new(&format!("msg-fork-{seq}"), SERVICE, "fork_session")
-        .icon("git-fork")
-        .tooltip("Fork from this response")
-        .variant(ButtonVariant::CompactIcon)
-        .payload(json!({ "up_to_seq": seq }))
-        .build();
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -469,14 +464,13 @@ fn assistant_hover_actions(seq: u64, text: &str, group_id: &str) -> UiNode {
             reveal_on_hover_group: Some(group_id.to_owned()),
             ..NodeStyle::default()
         },
-        vec![copy, fork],
+        vec![copy],
     )
 }
 
 fn cancelled_note() -> UiNode {
     nodes::text("Stopped.", TextSize::Xs, UiTone::Muted)
 }
-
 
 fn error_note(event: &SessionEvent) -> UiNode {
     let message = content(&event.payload);
@@ -507,41 +501,4 @@ fn is_model_config_error(message: &str) -> bool {
         || lower.contains("401")
         || lower.contains("403")
         || lower.contains("429")
-}
-
-fn changed_files(files: &BTreeMap<String, usize>) -> UiNode {
-    let rows = files
-        .iter()
-        .map(|(path, len)| file_row(path, *len))
-        .collect();
-    UiNode::Collapsible {
-        id: "chat-changed-files".to_owned(),
-        title: "Workspace files".to_owned(),
-        subtitle: None,
-        trailing: Some(files.len().to_string()),
-        icon: Some("file-diff".to_owned()),
-        tone: UiTone::Muted,
-        default_open: false,
-        live: false,
-        children: rows,
-    }
-}
-
-fn file_row(path: &str, len: usize) -> UiNode {
-    let view = Action::new(&format!("view-{path}"), SERVICE, "open_file")
-        .icon("file-code")
-        .label("View diff")
-        .variant(ButtonVariant::Ghost)
-        .payload(json!({ "path": path }))
-        .build();
-    nodes::justify_row(
-        8,
-        Justify::Between,
-        vec![
-            nodes::icon("file-code", 14, UiTone::Muted),
-            nodes::text(path, TextSize::Sm, UiTone::Default),
-            nodes::text(format!("{len}B"), TextSize::Xs, UiTone::Muted),
-            view,
-        ],
-    )
 }

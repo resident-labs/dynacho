@@ -1,10 +1,10 @@
 use std::collections::BTreeMap;
 
 use nacho_contracts::session::SessionEvent;
-use nacho_contracts::ui::{Axis, ButtonVariant, NodeStyle, TextSize, UiNode, UiTone};
-use serde_json::{Value, json};
+use nacho_contracts::ui::{TextSize, UiNode, UiTone};
+use serde_json::Value;
 
-use crate::chat::nodes::{self, Action};
+use crate::chat::nodes;
 
 use super::ToolResult;
 
@@ -26,7 +26,7 @@ pub(super) fn tool_call(event: &SessionEvent, results: &BTreeMap<String, ToolRes
     if let Some(item) = result {
         children.extend(output(item));
     }
-    let collapsible = UiNode::Collapsible {
+    UiNode::Collapsible {
         id: format!("tool-{call_id}"),
         title: tool_title(event, &name, result),
         subtitle: tool_subtitle(event, &name, result),
@@ -36,82 +36,7 @@ pub(super) fn tool_call(event: &SessionEvent, results: &BTreeMap<String, ToolRes
         default_open: false,
         live: false,
         children,
-    };
-    let links = spawned_thread_links(&name, result, call_id);
-    if links.is_empty() {
-        return collapsible;
     }
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(3),
-            ..NodeStyle::default()
-        },
-        vec![
-            collapsible,
-            nodes::boxed(
-                NodeStyle {
-                    axis: Axis::Horizontal,
-                    padding_x: Some(22),
-                    gap: Some(6),
-                    ..NodeStyle::default()
-                },
-                links,
-            ),
-        ],
-    )
-}
-
-fn spawned_thread_links(name: &str, result: Option<&ToolResult>, call_id: &str) -> Vec<UiNode> {
-    if !matches!(name, "swarm_add" | "delegate_task" | "launch_thread") {
-        return Vec::new();
-    }
-    let Some(item) = result else {
-        return Vec::new();
-    };
-    let Ok(parsed) = serde_json::from_str::<Value>(&item.output) else {
-        return Vec::new();
-    };
-    let mut targets: Vec<(String, String)> = Vec::new();
-    if let Some(arr) = parsed.get("spawned").and_then(Value::as_array) {
-        for member in arr {
-            if let (Some(n), Some(sid)) = (
-                member.get("name").and_then(Value::as_str),
-                member.get("session_id").and_then(Value::as_str),
-            ) {
-                targets.push((format!("Watch @{n}"), sid.to_owned()));
-            }
-        }
-    }
-    if let Some(sid) = parsed.pointer("/task/child_session_id").and_then(Value::as_str) {
-        let label = parsed
-            .pointer("/task/title")
-            .and_then(Value::as_str)
-            .map_or_else(|| "Watch subagent".to_owned(), |t| format!("Watch {t}"));
-        targets.push((compact_snippet(&label, 30), sid.to_owned()));
-    }
-    if let Some(sid) = parsed.pointer("/session/id").and_then(Value::as_str) {
-        let label = parsed
-            .pointer("/session/title")
-            .and_then(Value::as_str)
-            .map_or_else(|| "Open thread".to_owned(), |t| format!("Open {t}"));
-        targets.push((compact_snippet(&label, 30), sid.to_owned()));
-    }
-    targets
-        .into_iter()
-        .map(|(label, sid)| {
-            Action::new(
-                &format!("watch-{call_id}-{sid}"),
-                "service.ui.shell",
-                "select_session",
-            )
-            .icon("arrow-up-right")
-            .label(&label)
-            .variant(ButtonVariant::Ghost)
-            .payload(json!({ "session_id": sid }))
-            .build()
-        })
-        .collect()
 }
 
 pub(super) fn is_ok(result: &ToolResult) -> bool {
@@ -207,52 +132,11 @@ fn tool_title(event: &SessionEvent, name: &str, result: Option<&ToolResult>) -> 
             .map_or_else(|| "List files".to_owned(), |path| format!("List {path}")),
         "search_files" => arg_str(event, "query")
             .map_or_else(|| "Search files".to_owned(), |q| format!("Search \"{q}\"")),
-        other => orchestration_tool_title(event, other),
+        other => other.to_owned(),
     }
 }
 
-fn orchestration_tool_title(event: &SessionEvent, name: &str) -> String {
-    match name {
-        "delegate_task" => arg_str(event, "title")
-            .or_else(|| arg_str(event, "task"))
-            .map_or_else(
-                || "Delegate subagent".to_owned(),
-                |text| format!("Delegate: {}", compact_snippet(text, 44)),
-            ),
-        "task_status" => arg_str(event, "task_id")
-            .map_or_else(|| "Check subagent".to_owned(), |id| format!("Status {id}")),
-        "task_cancel" => arg_str(event, "task_id")
-            .map_or_else(|| "Cancel subagent".to_owned(), |id| format!("Cancel {id}")),
-        "launch_thread" => arg_str(event, "title")
-            .map_or_else(|| "Launch thread".to_owned(), |t| format!("Launch \"{t}\"")),
-        "list_threads" => "List threads".to_owned(),
-        "read_thread" => arg_str(event, "thread_id")
-            .map_or_else(|| "Read thread".to_owned(), |id| format!("Read {id}")),
-        "send_to_thread" => arg_str(event, "thread_id")
-            .map_or_else(|| "Message thread".to_owned(), |id| format!("Send to {id}")),
-        "wait_thread" => arg_str(event, "thread_id")
-            .map_or_else(|| "Wait for thread".to_owned(), |id| format!("Wait {id}")),
-        "swarm_title" => arg_str(event, "title")
-            .map_or_else(|| "Name swarm".to_owned(), |t| format!("Swarm: {t}")),
-        "swarm_add" => arg_str(event, "name")
-            .map_or_else(|| "Spawn swarm worker".to_owned(), |n| format!("Spawn @{n}")),
-        "swarm_post" => arg_str(event, "body").map_or_else(
-            || "Post to swarm".to_owned(),
-            |body| format!("Board: {}", compact_snippet(body, 48)),
-        ),
-        "swarm_read" => "Read swarm board".to_owned(),
-        "swarm_status" => "Swarm status".to_owned(),
-        "swarm_kill" => arg_str(event, "name")
-            .map_or_else(|| "Stop worker".to_owned(), |n| format!("Kill @{n}")),
-        _ => name.to_owned(),
-    }
-}
-
-fn tool_subtitle(
-    event: &SessionEvent,
-    name: &str,
-    result: Option<&ToolResult>,
-) -> Option<String> {
+fn tool_subtitle(event: &SessionEvent, name: &str, result: Option<&ToolResult>) -> Option<String> {
     if name == "read_file" {
         return match (arg_u64(event, "start_line"), arg_u64(event, "end_line")) {
             (Some(start), Some(end)) => Some(format!("L{start}-{end}")),
@@ -380,4 +264,3 @@ fn output(result: &ToolResult) -> Vec<UiNode> {
     }
     children
 }
-
