@@ -246,7 +246,7 @@ fn tile_and_home_highlights_follow_the_active_view() {
     );
     assert_eq!(
         variant_of(&rooms_open, "dyna.ui.rail.room.r2"),
-        ButtonVariant::Secondary
+        ButtonVariant::Icon
     );
     assert_eq!(
         variant_of(&rooms_open, "dyna.ui.rail.home"),
@@ -264,10 +264,95 @@ fn tile_and_home_highlights_follow_the_active_view() {
     let home_open = render(&host, "left_rail");
     assert_eq!(
         variant_of(&home_open, "dyna.ui.rail.room.r1"),
-        ButtonVariant::Secondary
+        ButtonVariant::Icon
     );
     assert_eq!(
         variant_of(&home_open, "dyna.ui.rail.home"),
         ButtonVariant::Primary
     );
+}
+
+fn buttons<'a>(nodes: &'a [UiNode], out: &mut Vec<&'a UiNode>) {
+    for node in nodes {
+        match node {
+            UiNode::ActionButton { .. } => out.push(node),
+            UiNode::Box { children, .. } => buttons(children, out),
+            _ => {}
+        }
+    }
+}
+
+fn tile<'a>(nodes: &'a [UiNode], room_id: &str) -> Option<&'a UiNode> {
+    let wanted = format!("dyna.ui.rail.room.{room_id}");
+    nodes.iter().find_map(|node| {
+        let UiNode::Box { children, .. } = node else {
+            return None;
+        };
+        match children.first() {
+            Some(UiNode::ActionButton { id, .. }) if *id == wanted => Some(node),
+            _ => tile(children, room_id),
+        }
+    })
+}
+
+#[test]
+fn every_rail_button_is_one_icon_button_box_and_selection_changes_colour_only() {
+    let host = FakeHost::default();
+    let _ = selection(&host);
+    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    let surface = render(&host, "left_rail");
+    let mut all = Vec::new();
+    buttons(rail_children(&surface), &mut all);
+    assert_eq!(all.len(), 5);
+    for node in &all {
+        let UiNode::ActionButton {
+            label,
+            icon,
+            variant,
+            ..
+        } = node
+        else {
+            unreachable!();
+        };
+        assert_eq!(*label, None);
+        assert!(icon.is_some());
+        assert!(matches!(
+            variant,
+            ButtonVariant::Icon | ButtonVariant::Primary
+        ));
+    }
+    let selected = tile(rail_children(&surface), "r1").unwrap();
+    let other = tile(rail_children(&surface), "r2").unwrap();
+    let (
+        UiNode::Box {
+            style: selected_style,
+            children: selected_children,
+        },
+        UiNode::Box {
+            style: other_style,
+            children: other_children,
+        },
+    ) = (selected, other)
+    else {
+        unreachable!();
+    };
+    assert_eq!(selected_style, other_style);
+    assert_eq!(
+        (selected_style.width, selected_style.height),
+        (Some(28), Some(28))
+    );
+    let face = |children: &[UiNode]| {
+        let UiNode::Box { style, children } = &children[1] else {
+            panic!("the initials sit in a box over the button");
+        };
+        (style.clone(), serde_json::to_value(&children[0]).unwrap())
+    };
+    let (selected_box, selected_label) = face(selected_children);
+    let (other_box, other_label) = face(other_children);
+    assert_eq!(selected_box, other_box);
+    assert_eq!(selected_label["value"], "DY");
+    assert_eq!(selected_label["color"], "#FFFFFF");
+    assert_eq!(other_label["color"], Value::Null);
+    assert_eq!(selected_label["size"], other_label["size"]);
+    assert_eq!(selected_label["weight"], other_label["weight"]);
 }
