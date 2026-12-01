@@ -22,6 +22,7 @@ use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::{Value, json};
 
 mod cancel;
+mod image_drift;
 mod launch;
 mod replaced;
 mod stats;
@@ -33,6 +34,8 @@ use crate::manifest::{ID, SERVICE};
 use crate::native::RuntimePodmanNativePlugin;
 use crate::podman;
 use crate::tunnel;
+
+const SAME_IMAGE: &str = "sha256:img";
 
 #[derive(Default)]
 struct FakeHost {
@@ -69,6 +72,9 @@ struct FakeHost {
     fail_remote_write: Mutex<Option<String>>,
     git_ls_files: Mutex<String>,
     logs: Mutex<Vec<String>>,
+    container_stopped: Mutex<bool>,
+    container_image: Mutex<Option<String>>,
+    image_missing: Mutex<bool>,
     clock_ms: Mutex<Option<u64>>,
     stats_output: Mutex<String>,
     du_output: Mutex<String>,
@@ -200,29 +206,11 @@ impl FakeHost {
     }
 
     fn podman_exec(&self, argv: &[String]) -> HostExecRes {
+        if let Some(res) = self.configured_image_exec(argv) {
+            return res;
+        }
         match argv.get(1).map(String::as_str) {
-            Some("inspect") => {
-                if let Some(status) = self.inspect_override.lock().unwrap().take() {
-                    return HostExecRes {
-                        stdout: format!("{status}\n"),
-                        stderr: String::new(),
-                        exit_code: 0,
-                    };
-                }
-                if *self.container_running.lock().unwrap() {
-                    HostExecRes {
-                        stdout: "running\n".to_owned(),
-                        stderr: String::new(),
-                        exit_code: 0,
-                    }
-                } else {
-                    HostExecRes {
-                        stdout: String::new(),
-                        stderr: "no such container".to_owned(),
-                        exit_code: 125,
-                    }
-                }
-            }
+            Some("inspect") => self.container_inspect(argv),
             Some("port") => HostExecRes {
                 stdout: "127.0.0.1:41234\n".to_owned(),
                 stderr: String::new(),
@@ -230,6 +218,12 @@ impl FakeHost {
             },
             Some("stop") => {
                 *self.container_running.lock().unwrap() = false;
+                *self.container_stopped.lock().unwrap() = true;
+                HostExecRes::default()
+            }
+            Some("rm") => {
+                *self.container_running.lock().unwrap() = false;
+                *self.container_stopped.lock().unwrap() = false;
                 HostExecRes::default()
             }
             Some("stats") => HostExecRes {
@@ -246,6 +240,58 @@ impl FakeHost {
         }
     }
 
+    fn container_inspect(&self, argv: &[String]) -> HostExecRes {
+        let overridden = self.inspect_override.lock().unwrap().take();
+        let running = *self.container_running.lock().unwrap();
+        let stopped = *self.container_stopped.lock().unwrap();
+        let Some(status) = overridden.clone().or(match (running, stopped) {
+            (true, _) => Some("running".to_owned()),
+            (false, true) => Some("exited".to_owned()),
+            (false, false) => None,
+        }) else {
+            return HostExecRes {
+                stdout: String::new(),
+                stderr: "no such container".to_owned(),
+                exit_code: 125,
+            };
+        };
+        let image = self
+            .container_image
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| SAME_IMAGE.to_owned());
+        let stdout = if argv.iter().any(|arg| arg == "{{.State.Status}} {{.Image}}") {
+            format!("{status} {image}\n")
+        } else {
+            format!("{status}\n")
+        };
+        HostExecRes {
+            stdout,
+            stderr: String::new(),
+            exit_code: 0,
+        }
+    }
+
+    fn configured_image_exec(&self, argv: &[String]) -> Option<HostExecRes> {
+        if argv.get(1).map(String::as_str) != Some("image") {
+            return None;
+        }
+        Some(if *self.image_missing.lock().unwrap() {
+            HostExecRes {
+                stdout: String::new(),
+                stderr: "no such image".to_owned(),
+                exit_code: 125,
+            }
+        } else {
+            HostExecRes {
+                stdout: format!("{SAME_IMAGE}\n"),
+                stderr: String::new(),
+                exit_code: 0,
+            }
+        })
+    }
+
     fn sh_exec(&self) -> HostExecRes {
         let mut fail_once = self.fail_first_run_125.lock().unwrap();
         if *fail_once {
@@ -257,6 +303,7 @@ impl FakeHost {
             }
         } else {
             *self.container_running.lock().unwrap() = true;
+            *self.container_stopped.lock().unwrap() = false;
             HostExecRes {
                 stdout: "cid123\n".to_owned(),
                 stderr: String::new(),
