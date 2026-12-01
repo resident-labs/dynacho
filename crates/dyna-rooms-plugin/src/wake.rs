@@ -8,9 +8,7 @@ use dyna_room::types::{
     SessionId, SessionState, SessionWaiting, Surface, TurnCause, TurnOutcome,
 };
 use dyna_room::waiting::{HandlerRunState, WaitFact, session_waits};
-use nacho_contracts::agent::{
-    LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes,
-};
+use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, SteerReq, TurnRes};
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::providers::ResolveModelRes;
 use nacho_contracts::services;
@@ -586,6 +584,7 @@ fn filter_handler_targets(room_tree: &RoomTree, targets: &mut ReplyTargets) {
 }
 
 async fn emit_turn_settled<H: Host + ?Sized>(host: &H, req: &SettleRequest) {
+    crate::ui::emit_ui_updated(host, "turn_settled").await;
     if !matches!(req.outcome, TurnOutcome::Completed | TurnOutcome::Failed) {
         return;
     }

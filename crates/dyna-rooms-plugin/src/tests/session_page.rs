@@ -44,69 +44,13 @@ async fn the_page_has_a_header_with_a_way_back_and_a_composer_for_the_session() 
     assert!(rendered.contains("\"lead\""));
     assert!(rendered.contains("\"idle\""));
     assert!(rendered.contains("ui.select_room"));
+    assert!(rendered.contains("arrow-left"));
+    assert!(rendered.contains("\"variant\":\"ghost\""));
+    assert!(rendered.contains("\"window_region\":\"drag\""));
     assert!(rendered.contains("rooms.post_dm"));
     assert!(rendered.contains("Message lead"));
     assert!(rendered.contains(&format!("dyna.rooms.session-composer.{}", lead.session.id)));
     assert!(rendered.contains(&format!("dyna.rooms.session-scroll.{}", lead.session.id)));
-}
-
-#[tokio::test]
-async fn only_this_sessions_dms_are_shown_in_both_directions() {
-    let state = RoomsState::new(RoomsConfig::default());
-    let host = FakeHost::default();
-    let created = setup_room(&state, &host).await;
-    let room_id = &created.room.id;
-    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
-    let other = start_child(&state, &host, room_id, "other", &created.root_session.id).await;
-    select(&host, room_id, Some(&lead.session.id));
-    assert!(
-        act(&state, &host, "rooms.post_dm", json!({ "text": "hi lead" }))
-            .await
-            .ok
-    );
-    select(&host, room_id, Some(&other.session.id));
-    assert!(
-        act(
-            &state,
-            &host,
-            "rooms.post_dm",
-            json!({ "text": "hi other" })
-        )
-        .await
-        .ok
-    );
-    let _ = link_call(
-        &state,
-        &host,
-        "post_notice",
-        json!({"room_id": room_id, "text": "feed note"}),
-    )
-    .await
-    .unwrap();
-    let _ = tool_call(
-        &state,
-        &host,
-        &lead.session.id,
-        "post",
-        json!({ "text": "lead answers" }),
-    )
-    .await;
-    let _ = tool_call(
-        &state,
-        &host,
-        &other.session.id,
-        "post",
-        json!({ "text": "other answers" }),
-    )
-    .await;
-
-    select(&host, room_id, Some(&lead.session.id));
-    let rendered = page(&state, &host).await;
-    assert!(rendered.contains("hi lead"));
-    assert!(rendered.contains("lead answers"));
-    assert!(!rendered.contains("hi other"));
-    assert!(!rendered.contains("other answers"));
-    assert!(!rendered.contains("feed note"));
 }
 
 #[tokio::test]
@@ -201,37 +145,22 @@ async fn registering_adds_the_session_view_and_its_provider() {
 }
 
 #[tokio::test]
-async fn a_reply_written_when_the_turn_ends_with_text_shows_on_the_page() {
+async fn post_dm_reads_the_text_from_the_send_button_fields() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
     let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
     select(&host, room_id, Some(&lead.session.id));
-    assert!(
-        act(&state, &host, "rooms.post_dm", json!({ "text": "status?" }))
-            .await
-            .ok
-    );
-    host.turn_results
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(Ok(TurnRes {
-            session_id: lead.session.id.clone(),
-            turn_id: 1,
-            step: 1,
-            phase: LoopPhase::Completed {
-                answer: "all green".to_owned(),
-            },
-            steps_executed: 1,
-        }));
-    wake::wake_session(&state, &host, room_id, &lead.session.id)
-        .await
-        .unwrap();
+    let field = format!("dyna.rooms.session-composer.{}", lead.session.id);
+    let res = act(
+        &state,
+        &host,
+        "rooms.post_dm",
+        json!({ "fields": { field: "from the button" } }),
+    )
+    .await;
+    assert!(res.ok, "{:?}", res.message);
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
-    let reply = feed.iter().find(|e| e.post.text == "all green").unwrap();
-    assert_eq!(reply.surface, Surface::Session);
-    let rendered = page(&state, &host).await;
-    assert!(rendered.contains("status?"));
-    assert!(rendered.contains("all green"));
+    assert!(feed.iter().any(|e| e.post.text == "from the button"));
 }

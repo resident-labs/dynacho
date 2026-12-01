@@ -1,0 +1,176 @@
+use nacho_contracts::ui::{
+    AnimationEasing, AnimationKind, AnimationSpec, Axis, ButtonVariant, NodeStyle, SurfaceBg,
+    TextSize, UiNode, UiTone,
+};
+
+use crate::manifest::ID;
+
+pub(crate) fn boxed(style: NodeStyle, children: Vec<UiNode>) -> UiNode {
+    UiNode::Box { style, children }
+}
+
+pub(crate) fn row(gap: u16, children: Vec<UiNode>) -> UiNode {
+    UiNode::Row { gap, children }
+}
+
+pub(crate) fn stage(children: Vec<UiNode>) -> UiNode {
+    UiNode::Box {
+        style: NodeStyle {
+            axis: Axis::Vertical,
+            flex_grow: Some(1),
+            full_height: true,
+            bg: Some(SurfaceBg::Canvas),
+            ..NodeStyle::default()
+        },
+        children,
+    }
+}
+
+pub(crate) fn text(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {
+    UiNode::RichText {
+        value: value.into(),
+        size,
+        tone,
+        bold: false,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: None,
+    }
+}
+
+pub(crate) fn bold(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {
+    UiNode::RichText {
+        value: value.into(),
+        size,
+        tone,
+        bold: true,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: None,
+    }
+}
+
+pub(crate) fn badge(label: impl Into<String>, tone: UiTone) -> UiNode {
+    UiNode::Badge {
+        label: label.into(),
+        tone,
+    }
+}
+
+pub(crate) fn centered(max_width: u16, gap: u16, children: Vec<UiNode>) -> UiNode {
+    boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            max_width: Some(max_width),
+            center_x: true,
+            gap: Some(gap),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
+pub(crate) fn fade_in() -> AnimationSpec {
+    AnimationSpec {
+        kind: AnimationKind::FadeIn,
+        duration_ms: 150,
+        easing: AnimationEasing::EaseOut,
+        repeat: false,
+        live: false,
+    }
+}
+
+pub(crate) fn slide_up() -> AnimationSpec {
+    AnimationSpec {
+        kind: AnimationKind::SlideUp,
+        duration_ms: 160,
+        easing: AnimationEasing::EaseOut,
+        repeat: false,
+        live: false,
+    }
+}
+
+pub(crate) struct Action {
+    id: String,
+    service: String,
+    action_id: String,
+    variant: ButtonVariant,
+    icon: Option<String>,
+    label: Option<String>,
+    tooltip: Option<String>,
+    payload: serde_json::Value,
+    field_ids: Vec<String>,
+    plugin_id: String,
+    disabled: bool,
+}
+
+impl Action {
+    pub(crate) fn new(id: &str, service: &str, action_id: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            service: service.to_owned(),
+            action_id: action_id.to_owned(),
+            variant: ButtonVariant::Secondary,
+            icon: None,
+            label: None,
+            tooltip: None,
+            payload: serde_json::Value::Null,
+            field_ids: Vec::new(),
+            plugin_id: ID.to_owned(),
+            disabled: false,
+        }
+    }
+
+    pub(crate) fn icon(mut self, name: &str) -> Self {
+        self.icon = Some(name.to_owned());
+        self
+    }
+
+    pub(crate) fn label(mut self, text: &str) -> Self {
+        self.label = Some(text.to_owned());
+        self
+    }
+
+    pub(crate) fn tooltip(mut self, text: &str) -> Self {
+        self.tooltip = Some(text.to_owned());
+        self
+    }
+
+    pub(crate) fn variant(mut self, variant: ButtonVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub(crate) fn payload(mut self, payload: serde_json::Value) -> Self {
+        self.payload = payload;
+        self
+    }
+
+    pub(crate) fn fields(mut self, ids: &[&str]) -> Self {
+        self.field_ids = ids.iter().map(|id| (*id).to_owned()).collect();
+        self
+    }
+
+    pub(crate) fn plugin_id(mut self, plugin_id: &str) -> Self {
+        self.plugin_id = plugin_id.to_owned();
+        self
+    }
+
+    pub(crate) fn build(self) -> UiNode {
+        UiNode::ActionButton {
+            id: self.id,
+            label: self.label,
+            icon: self.icon,
+            tooltip: self.tooltip,
+            variant: self.variant,
+            service: self.service,
+            plugin_id: self.plugin_id,
+            action_id: self.action_id,
+            payload: self.payload,
+            field_ids: self.field_ids,
+            disabled: self.disabled,
+        }
+    }
+}

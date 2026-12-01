@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod api;
+mod chat;
 mod fold;
 mod host;
 mod link;

@@ -47,6 +47,10 @@ struct FakeHost {
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
     ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
+    session_events: Mutex<Vec<Value>>,
+    loop_running: Mutex<bool>,
+    runtimes_cancel: Mutex<bool>,
+    cancels: Mutex<Vec<(String, Value)>>,
 }
 
 impl FakeHost {
@@ -72,13 +76,7 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
-            ("service.ui.shell", _) => {
-                self.shell_calls
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((method.to_owned(), input));
-                Ok(Value::Null)
-            }
+            ("service.ui.shell", _) => self.shell_call(method, input),
             (services::PROVIDERS, "resolve_model") => Ok(json!({
                 "config": {"provider": "mock", "model": "default"},
                 "provider_label": "mock",
@@ -90,24 +88,22 @@ impl FakeHost {
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
-            (crate::resp::SERVICE, "release") => {
-                let sid = input["session_id"].as_str().unwrap_or_default();
-                let kind = input["kind"].as_str().unwrap_or_default();
-                let id = input["id"].as_str().unwrap_or_default();
-                self.clear_resp_hold(sid, kind, id);
-                Ok(json!({ "released": true }))
-            }
+            (crate::resp::SERVICE, "release") => self.release_hold(&input),
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
-            (services::LOOP, "steer") => {
-                self.loop_steers
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(input);
-                Ok(json!({ "queued": 1 }))
+            (services::SESSION, "get_events") => Ok(json!({
+                "events": *self.session_events.lock().unwrap_or_else(|e| e.into_inner())
+            })),
+            (services::LOOP, "turn_status") => Ok(self.loop_turn_status(&input)),
+            (svc @ (services::RUNTIMES | services::LOOP), "cancel_turn")
+                if svc == services::LOOP
+                    || *self.runtimes_cancel.lock().unwrap_or_else(|e| e.into_inner()) =>
+            {
+                self.record_cancel(svc, input)
             }
+            (services::LOOP, "steer") => self.record_steer(input),
             (svc, "deliver_post") => self.deliver_post(svc, input),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
@@ -116,6 +112,46 @@ impl FakeHost {
             },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
+    }
+
+    fn shell_call(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        self.shell_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((method.to_owned(), input));
+        Ok(Value::Null)
+    }
+
+    fn release_hold(&self, input: &Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let kind = input["kind"].as_str().unwrap_or_default();
+        let id = input["id"].as_str().unwrap_or_default();
+        self.clear_resp_hold(sid, kind, id);
+        Ok(json!({ "released": true }))
+    }
+
+    fn loop_turn_status(&self, input: &Value) -> Value {
+        json!({
+            "session_id": input["session_id"],
+            "running": *self.loop_running.lock().unwrap_or_else(|e| e.into_inner()),
+            "step": 0
+        })
+    }
+
+    fn record_cancel(&self, svc: &str, input: Value) -> Result<Value, HostError> {
+        self.cancels
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((svc.to_owned(), input));
+        Ok(Value::Null)
+    }
+
+    fn record_steer(&self, input: Value) -> Result<Value, HostError> {
+        self.loop_steers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(input);
+        Ok(json!({ "queued": 1 }))
     }
 
     fn kv_delete(&self, input: Value) -> Result<Value, HostError> {
@@ -1142,4 +1178,7 @@ mod ui_view;
 mod room_composer;
 mod feed_tail;
 mod sessions_sidebar;
+mod session_chat;
 mod session_page;
+mod session_stop;
+mod turn_redraw;
