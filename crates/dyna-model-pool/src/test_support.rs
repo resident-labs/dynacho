@@ -327,19 +327,6 @@ impl TestHost {
     }
 }
 
-pub(crate) async fn mount_kernel(log: &Arc<KernelLog>) -> Kernel {
-    TestHost::with_log(log).await.kernel
-}
-
-pub(crate) async fn capture_context(kernel: &Kernel) -> ContextCell {
-    let cell = ContextCell::new();
-    kernel
-        .register_plugin(Arc::new(CtxCapture(cell.clone())), Payload::empty())
-        .await
-        .unwrap();
-    cell
-}
-
 pub(crate) fn pool_with(adapters: Vec<Arc<dyn VendorAdapter>>) -> DynaModelPoolPlugin {
     let store = Arc::new(PoolStore::new(ContextCell::new()));
     let mut registry = VendorRegistry::new();

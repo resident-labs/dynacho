@@ -6,13 +6,13 @@ use serde_json::json;
 
 use crate::context_cell::ContextCell;
 use crate::stream_draft::{STREAM_NS, StreamDraft};
-use crate::test_support::{KernelLog, capture_context, mount_kernel, stream_puts, stream_updates};
+use crate::test_support::{TestHost, stream_puts, stream_updates};
 
 #[tokio::test]
 async fn draft_writes_the_first_delta_at_once_then_throttles_until_finish() {
-    let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let cell = capture_context(&kernel).await;
+    let host = TestHost::new().await;
+    let log = host.log.clone();
+    let cell = host.capture_context();
     let mut draft = StreamDraft::new(&cell, Some("sess-1")).with_interval(Duration::from_secs(600));
 
     draft.push("Hel");
@@ -53,9 +53,9 @@ async fn draft_writes_the_first_delta_at_once_then_throttles_until_finish() {
 
 #[tokio::test]
 async fn draft_without_interval_writes_every_non_empty_tick() {
-    let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let cell = capture_context(&kernel).await;
+    let host = TestHost::new().await;
+    let log = host.log.clone();
+    let cell = host.capture_context();
     let mut draft = StreamDraft::new(&cell, Some("sess-2")).with_interval(Duration::ZERO);
 
     draft.tick().await;
@@ -75,9 +75,9 @@ async fn draft_without_interval_writes_every_non_empty_tick() {
 
 #[tokio::test]
 async fn draft_without_session_or_mounted_context_writes_nothing() {
-    let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let cell = capture_context(&kernel).await;
+    let host = TestHost::new().await;
+    let log = host.log.clone();
+    let cell = host.capture_context();
 
     let mut anonymous = StreamDraft::new(&cell, Some("  ")).with_interval(Duration::ZERO);
     anonymous.push("x");

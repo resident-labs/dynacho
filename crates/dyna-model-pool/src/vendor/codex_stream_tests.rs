@@ -10,8 +10,7 @@ use crate::http_client::BodyStream;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::stream_draft::{STREAM_NS, StreamDraft};
 use crate::test_support::{
-    KernelLog, TestHost, capture_context, complete_req, mount_kernel, pool_with_account,
-    stream_puts, stream_updates,
+    KernelLog, TestHost, complete_req, pool_with_account, stream_puts, stream_updates,
 };
 use crate::vendor::VendorError;
 use crate::vendor::codex::{
@@ -237,9 +236,9 @@ fn error_and_failed_events_classify_like_http_errors_and_truncation_is_fatal() {
 
 #[tokio::test]
 async fn read_response_feeds_the_draft_and_finishes_it() {
-    let log = Arc::new(KernelLog::default());
-    let kernel = mount_kernel(&log).await;
-    let cell = capture_context(&kernel).await;
+    let host = TestHost::new().await;
+    let log = host.log.clone();
+    let cell = host.capture_context();
     let account = account();
     let emoji = TEXT_STREAM.find("🌍").unwrap();
     let bytes = TEXT_STREAM.as_bytes();

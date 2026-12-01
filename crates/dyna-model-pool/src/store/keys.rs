@@ -234,7 +234,7 @@ impl Pending {
     }
 }
 
-pub(super) fn attach_pending(
+fn attach_pending(
     state: &mut StoreState,
     key: &str,
     value: &Value,
