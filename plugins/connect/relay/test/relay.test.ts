@@ -2,6 +2,7 @@
 import { env, reset, runInDurableObject, SELF } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Directory } from "../src/directory";
+import { base32Decode, hotp } from "../src/totp";
 import { Passkey } from "./passkey";
 
 const RELAY = "https://connect.test";
@@ -583,5 +584,143 @@ describe("open and grants", () => {
     const j = (await (await SELF.fetch(RELAY + "/.well-known/jwks.json")).json()) as any;
     expect(j.keys).toEqual([{ kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo", kid: "test-1", alg: "EdDSA", use: "sig" }]);
     expect(j.keys[0].d).toBeUndefined();
+  });
+});
+
+describe("totp", () => {
+  it("enrols behind step-up, tolerates a bad code, writes audit, and refuses duplicate setup", async () => {
+    const admin = await owner();
+    // Age step-up so setup requires a fresh passkey.
+    await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName("directory")), (d: any) => {
+      d.sql.exec("update sessions set stepped_up_at = 0");
+    });
+    const unstepped = await admin.post("/v1/totp/setup");
+    expect(unstepped.status).toBe(401);
+    expect(unstepped.body.code).toBe("step-up");
+
+    await admin.stepUp();
+    const setup = await admin.ok("/v1/totp/setup");
+    expect(setup.id).toBeTruthy();
+    expect(setup.secret).toMatch(/^[A-Z2-7]{32}$/);
+    expect(setup.otpauth).toContain(`secret=${setup.secret}`);
+    expect(setup.qr).toMatch(/^data:image\/svg\+xml;base64,/);
+
+    // Bad confirmation code returns 400 without consuming the setup challenge.
+    const bad = await admin.post("/v1/totp/confirm", { id: setup.id, code: "000000" });
+    expect(bad.status).toBe(400);
+
+    const secretBytes = base32Decode(setup.secret);
+    const step = Math.floor(Date.now() / 30_000);
+    const code = await hotp(secretBytes, step);
+    expect(await admin.ok("/v1/totp/confirm", { id: setup.id, code })).toEqual({ ok: true });
+
+    const me = await admin.ok("/v1/me");
+    expect(me.totp).toMatchObject({ created: expect.any(Number), lastUsed: expect.any(Number) });
+    expect(me.audit.some((e: any) => e.action === "totp.enable" && e.detail === "authenticator app")).toBe(true);
+
+    // Duplicate setup is refused with 409.
+    const dup = await admin.post("/v1/totp/setup");
+    expect(dup.status).toBe(409);
+  });
+
+  it("signs in within +/-1 step, blocks replay/older steps, works for /v1/me and /v1/open, and requires passkey step-up for sensitive actions", async () => {
+    const admin = await owner();
+    const m = await link(admin);
+    await admin.stepUp();
+    const setup = await admin.ok("/v1/totp/setup");
+    const secretBytes = base32Decode(setup.secret);
+    const step = Math.floor(Date.now() / 30_000);
+    // Confirm using step - 1 so step and step + 1 are available for sign-in tests.
+    await admin.ok("/v1/totp/confirm", { id: setup.id, code: await hotp(secretBytes, step - 1) });
+
+    // Unknown user and wrong code both return 403 with the same error.
+    const unknown = await new Browser().post("/v1/auth/totp", { name: "nobody", code: "123456" });
+    expect(unknown.status).toBe(403);
+    expect(unknown.body.error).toBe("account name or code is not valid");
+
+    // Reusing step - 1 (already spent during confirm) fails.
+    const reusedConfirm = await new Browser().post("/v1/auth/totp", { name: "Owner", code: await hotp(secretBytes, step - 1) });
+    expect(reusedConfirm.status).toBe(403);
+
+    // Sign in with current step (case-insensitive name, formatted code with space).
+    const codeCurr = await hotp(secretBytes, step);
+    const totpBrowser = new Browser(admin.passkey);
+    const signIn = await totpBrowser.ok("/v1/auth/totp", { name: "owner", code: `${codeCurr.slice(0, 3)} ${codeCurr.slice(3)}` });
+    expect(signIn.user.name).toBe("Owner");
+
+    // Reusing the same step or an older step is rejected.
+    expect((await new Browser().post("/v1/auth/totp", { name: "Owner", code: codeCurr })).status).toBe(403);
+    expect((await new Browser().post("/v1/auth/totp", { name: "Owner", code: await hotp(secretBytes, step - 1) })).status).toBe(403);
+
+    // Next step (+1 window) works.
+    const nextBrowser = new Browser();
+    const signInNext = await nextBrowser.ok("/v1/auth/totp", { name: "Owner", code: await hotp(secretBytes, step + 1) });
+    expect(signInNext.user.name).toBe("Owner");
+
+    // TOTP session works for /v1/me and /v1/open and records totp.sign-in audit entry.
+    const me = await totpBrowser.ok("/v1/me");
+    expect(me.user.name).toBe("Owner");
+    expect(me.audit.some((e: any) => e.action === "totp.sign-in")).toBe(true);
+    const open = await totpBrowser.ok("/v1/open", { machine: m.id, origin: `https://m-${m.id}.machines.test`, jkt: "k".repeat(43), state: "st1" });
+    expect(open.redirect).toContain(`https://m-${m.id}.machines.test/connect#`);
+
+    // TOTP session CANNOT perform sensitive actions without a passkey step-up.
+    for (const [path, body] of [
+      ["/v1/passkeys/options", {}],
+      ["/v1/totp/setup", {}],
+      ["/v1/totp/remove", {}],
+      ["/v1/recovery-codes", {}],
+      ["/v1/devices/revoke", { id: me.devices[0].id }],
+      ["/v1/machines/unlink", { id: m.id }],
+    ] as const) {
+      const r = await totpBrowser.post(path, body);
+      expect(r.status, path).toBe(401);
+      expect(r.body.code, path).toBe("step-up");
+    }
+
+    // After passkey step-up, sensitive actions succeed.
+    await totpBrowser.stepUp();
+    expect((await totpBrowser.ok("/v1/recovery-codes")).recoveryCodes).toHaveLength(10);
+    expect((await totpBrowser.ok("/v1/passkeys/options")).id).toBeTruthy();
+  });
+
+  it("removes TOTP behind step-up, writes audit, and blocks subsequent TOTP sign-in", async () => {
+    const admin = await owner();
+    const setup = await admin.ok("/v1/totp/setup");
+    const secretBytes = base32Decode(setup.secret);
+    const step = Math.floor(Date.now() / 30_000);
+    await admin.ok("/v1/totp/confirm", { id: setup.id, code: await hotp(secretBytes, step - 1) });
+
+    // Remove requires step-up.
+    await runInDurableObject(env.DIRECTORY.get(env.DIRECTORY.idFromName("directory")), (d: any) => {
+      d.sql.exec("update sessions set stepped_up_at = 0");
+    });
+    const unstepped = await admin.post("/v1/totp/remove");
+    expect(unstepped.status).toBe(401);
+    expect(unstepped.body.code).toBe("step-up");
+
+    await admin.stepUp();
+    expect(await admin.ok("/v1/totp/remove")).toEqual({ ok: true });
+    const afterRemove = await admin.ok("/v1/me");
+    expect(afterRemove.totp).toBeNull();
+    expect(afterRemove.audit.some((e: any) => e.action === "totp.remove" && e.detail === "authenticator app")).toBe(true);
+    expect((await admin.post("/v1/totp/remove")).status).toBe(404);
+    expect((await new Browser().post("/v1/auth/totp", { name: "Owner", code: await hotp(secretBytes, step) })).status).toBe(403);
+  });
+
+  it("enforces per-user and per-IP rate limits on /v1/auth/totp", async () => {
+    await owner();
+    const b = new Browser();
+    // Per-user limit: 5 tries per 10 min.
+    for (let i = 0; i < 5; i++) {
+      expect((await b.post("/v1/auth/totp", { name: "Owner", code: "111111" }, { "CF-Connecting-IP": "1.2.3.4" })).status).toBe(403);
+    }
+    expect((await b.post("/v1/auth/totp", { name: "Owner", code: "111111" }, { "CF-Connecting-IP": "1.2.3.4" })).status).toBe(429);
+
+    // Per-IP limit: 20 tries per 10 min across different account names.
+    for (let i = 0; i < 20; i++) {
+      expect((await b.post("/v1/auth/totp", { name: `user${i}`, code: "111111" }, { "CF-Connecting-IP": "5.6.7.8" })).status).toBe(403);
+    }
+    expect((await b.post("/v1/auth/totp", { name: "user20", code: "111111" }, { "CF-Connecting-IP": "5.6.7.8" })).status).toBe(429);
   });
 });

@@ -11,8 +11,9 @@ import {
   type AuthenticationResponseJSON,
   type RegistrationResponseJSON,
 } from "@simplewebauthn/server";
-import { b64url, randomId, randomToken, sha256, unb64url } from "./crypto";
+import { b64url, decryptSecret, encryptSecret, randomId, randomToken, sha256, unb64url } from "./crypto";
 import { INVITE_LIFE, SESSION_LIFE, type Credential, type Role, type User } from "./directory";
+import { newTotpSecret, otpauthUri, qrDataUrl, verifyTotp } from "./totp";
 import {
   browserPost,
   cleanName,
@@ -73,10 +74,16 @@ async function verifyReg(env: Env, challenge: string, response: RegistrationResp
   };
 }
 
-async function newSession(env: Env, userId: string, deviceName: string): Promise<{ cookie: string; id: string }> {
+async function newSession(
+  env: Env,
+  userId: string,
+  deviceName: string,
+  steppedUp = true,
+  auditAction = "device.sign-in",
+): Promise<{ cookie: string; id: string }> {
   const tok = randomToken();
   const id = "dev_" + randomId(12);
-  await dir(env).createSession(await sha256(tok), id, userId, deviceName);
+  await dir(env).createSession(await sha256(tok), id, userId, deviceName, steppedUp, auditAction);
   return { cookie: sessionCookie(env, tok, SESSION_LIFE / 1000), id };
 }
 
@@ -266,6 +273,68 @@ export async function logout(req: Request, env: Env): Promise<Response> {
   return json({ ok: true }, 200, { "Set-Cookie": sessionCookie(env, "", 0) });
 }
 
+// --- TOTP authenticator app ---
+
+export async function totpSetup(req: Request, env: Env): Promise<Response> {
+  await browserPost(req, env);
+  const a = await requireSession(req, env);
+  requireStepUp(a);
+  const d = dir(env);
+  if (await d.totp(a.user.id)) throw new HttpError(409, "authenticator app is already set up; remove it first");
+  const { bytes, base32 } = newTotpSecret();
+  const { ciphertext, kid } = await encryptSecret(env.RELAY_SIGNING_KEYS, "totp:" + a.user.id, bytes);
+  const otpauth = otpauthUri(env.RP_NAME, a.user.name, base32);
+  const qr = qrDataUrl(otpauth);
+  const cid = randomToken(16);
+  await d.putChallenge(cid, "totp-enroll", "", a.user.id, JSON.stringify({ secretEnc: ciphertext, kid }));
+  return json({ id: cid, secret: base32, otpauth, qr });
+}
+
+export async function totpConfirm(req: Request, env: Env): Promise<Response> {
+  const body = await browserPost(req, env);
+  const a = await requireSession(req, env);
+  requireStepUp(a);
+  await limit(env, `totp-enroll:${a.user.id}`, 10, 600_000);
+  const id = str(body.id, "id");
+  const code = str(body.code, "code", 20);
+  const d = dir(env);
+  const ch = await d.peekChallenge(id, "totp-enroll");
+  if (!ch || ch.userId !== a.user.id) throw new HttpError(400, "the setup step expired; start again");
+  const { secretEnc, kid } = JSON.parse(ch.data) as { secretEnc: string; kid: string };
+  const secretBytes = await decryptSecret(env.RELAY_SIGNING_KEYS, kid, "totp:" + a.user.id, secretEnc);
+  const res = await verifyTotp(secretBytes, code, -1);
+  if (!res.ok) throw new HttpError(400, "that code did not match; check the 6 digits and try again");
+  if (!(await d.setTotp(a.user.id, secretEnc, kid, res.step))) throw new HttpError(409, "authenticator app is already set up; remove it first");
+  await d.deleteChallenge(id);
+  return json({ ok: true });
+}
+
+export async function totpRemove(req: Request, env: Env): Promise<Response> {
+  await browserPost(req, env);
+  const a = await requireSession(req, env);
+  requireStepUp(a);
+  if (!(await dir(env).removeTotp(a.user.id, a.session.id))) throw new HttpError(404, "no authenticator app is set up");
+  return json({ ok: true });
+}
+
+export async function authTotp(req: Request, env: Env): Promise<Response> {
+  const body = await browserPost(req, env);
+  await limit(env, "totp:ip:" + clientIp(req), 20, 600_000);
+  const name = cleanName(body.name, "account name");
+  const code = str(body.code, "code", 20);
+  await limit(env, "totp:user:" + name.toLowerCase(), 5, 600_000);
+  const d = dir(env);
+  const user = await d.userByName(name);
+  const t = user ? await d.totp(user.id) : null;
+  if (!user || !t) throw new HttpError(403, "account name or code is not valid");
+  const secretBytes = await decryptSecret(env.RELAY_SIGNING_KEYS, t.kid, "totp:" + user.id, t.secretEnc);
+  const res = await verifyTotp(secretBytes, code, t.lastStep);
+  if (!res.ok) throw new HttpError(403, "account name or code is not valid");
+  if (!(await d.acceptTotpStep(user.id, res.step))) throw new HttpError(403, "account name or code is not valid");
+  const s = await newSession(env, user.id, deviceName(req, body), false, "totp.sign-in");
+  return json({ user }, 200, { "Set-Cookie": s.cookie });
+}
+
 // --- account page data and actions ---
 
 export async function me(req: Request, env: Env): Promise<Response> {
@@ -282,12 +351,14 @@ export async function me(req: Request, env: Env): Promise<Response> {
   }));
   const devices = (await d.sessions(a.user.id)).map((s) => ({ ...s, current: s.id === a.session.id }));
   const passkeys = (await d.credentials(a.user.id)).map((c) => ({ id: c.id.slice(0, 12), name: c.name, created: c.created, lastUsed: c.lastUsed }));
+  const t = await d.totp(a.user.id);
   const out: Record<string, unknown> = {
     user: a.user,
     device: a.session.id,
     machines,
     devices,
     passkeys,
+    totp: t ? { created: t.created, lastUsed: t.lastUsed } : null,
     recoveryCodesLeft: await d.recoveryCodesLeft(a.user.id),
     audit: await d.auditFor(a.user.id, 40),
   };
