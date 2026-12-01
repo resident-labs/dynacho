@@ -63,9 +63,7 @@ pub(crate) async fn turn_model<H: Host + ?Sized>(
 fn no_profile(session_id: &str) -> HostError {
     HostError::new(
         "no_profile",
-        format!(
-            "session {session_id} has no profile; pick one in its About panel, or with the session tool's set_profile"
-        ),
+        format!("session {session_id} has no profile; set one with the session tool's set_profile"),
     )
 }
 

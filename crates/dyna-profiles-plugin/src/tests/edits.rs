@@ -94,7 +94,7 @@ fn remove_is_refused_while_an_open_session_uses_the_profile_and_allowed_once_it_
     assert!(
         refused
             .message
-            .contains("open sessions: dyna/ses_lead; move them to another profile in their About panel or with the session tool's set_profile, or close them, first"),
+            .contains("open sessions: dyna/ses_lead; move them to another profile with the session tool's set_profile, or close them, first"),
         "{}",
         refused.message
     );

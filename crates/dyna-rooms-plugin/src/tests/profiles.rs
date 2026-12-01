@@ -107,9 +107,7 @@ async fn a_turn_for_a_session_with_an_empty_profile_fails_without_a_model_call()
     assert_eq!(settled["outcome"], "failed");
     let error = settled["error"].as_str().unwrap();
     assert!(
-        error.contains(
-            "has no profile; pick one in its About panel, or with the session tool's set_profile"
-        ),
+        error.contains("has no profile; set one with the session tool's set_profile"),
         "{error}"
     );
     assert!(host.turn_reqs.lock().unwrap().is_empty());

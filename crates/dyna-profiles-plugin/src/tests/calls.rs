@@ -91,8 +91,9 @@ fn a_call_with_no_profile_to_run_on_fails_with_where_to_pick_one() {
     let none = call(&host, "complete", complete_req(Some("ses_none"))).unwrap_err();
     assert_eq!(none.code, "no_profile");
     assert!(
-        none.message
-            .contains("session ses_none has no profile; pick one in its About panel, or with the session tool's set_profile"),
+        none.message.contains(
+            "session ses_none has no profile; set one with the session tool's set_profile"
+        ),
         "{}",
         none.message
     );

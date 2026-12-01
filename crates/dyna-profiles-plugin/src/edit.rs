@@ -42,7 +42,7 @@ async fn remove<H: Host + ?Sized>(host: &H, name: &str) -> Result<RemovedRes, Ho
         return Err(HostError::new(
             "profile_in_use",
             format!(
-                "profile '{name}' is used by open sessions: {}; move them to another profile in their About panel or with the session tool's set_profile, or close them, first",
+                "profile '{name}' is used by open sessions: {}; move them to another profile with the session tool's set_profile, or close them, first",
                 open.join(", ")
             ),
         ));

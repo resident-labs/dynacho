@@ -137,7 +137,7 @@ async fn session_profile<H: Host + ?Sized>(
         return Err(HostError::new(
             "no_profile",
             format!(
-                "session {session_id} has no profile; pick one in its About panel, or with the session tool's set_profile"
+                "session {session_id} has no profile; set one with the session tool's set_profile"
             ),
         ));
     }
@@ -145,7 +145,7 @@ async fn session_profile<H: Host + ?Sized>(
         HostError::new(
             "profile_not_found",
             format!(
-                "session {session_id} runs on profile '{name}', which does not exist; pick another in the session's About panel"
+                "session {session_id} runs on profile '{name}', which does not exist; set another with the session tool's set_profile"
             ),
         )
     })

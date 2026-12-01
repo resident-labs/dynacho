@@ -333,7 +333,7 @@ async fn delete<H: Host + ?Sized>(
             Ok(())
         }
         Err(error) => {
-            let message = format!("{name} wasn't deleted: {}", sentence(&error.message));
+            let message = format!("Not deleted: {}", error.message);
             editor.confirming = false;
             editor.error = Some((Field::Form, message.clone()));
             Err(message)
