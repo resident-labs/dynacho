@@ -66,8 +66,6 @@ pub struct SessionTreeNode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<String>,
     #[serde(default)]
     pub ancestors: Vec<String>,

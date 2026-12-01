@@ -138,9 +138,10 @@ async fn get_node_builds_lineage_and_errors_on_missing() {
     )
     .unwrap();
     assert_eq!(worker.scope_id, DEFAULT_SCOPE);
+    assert_eq!(worker.name.as_deref(), Some("Worker"));
     assert_eq!(worker.parent_id.as_deref(), Some("s_lead"));
     assert_eq!(worker.ancestors, vec!["s_lead", "s_root"]);
-    assert!(worker.children.is_empty());
+    assert!(worker.children.is_empty() && !worker.has_children);
 
     let root: SessionTreeNode = decode(
         api::dispatch(&host, SESSION_TREE, METHOD_GET_NODE, json!({ "session_id": "s_root" }))
@@ -149,7 +150,9 @@ async fn get_node_builds_lineage_and_errors_on_missing() {
     )
     .unwrap();
     assert!(root.parent_id.is_none() && root.ancestors.is_empty());
+    assert_eq!(root.name.as_deref(), Some("Root"));
     assert_eq!(root.children, vec!["s_lead"]);
+    assert!(root.has_children);
 
     let missing = api::dispatch(&host, SESSION_TREE, METHOD_GET_NODE, json!({ "session_id": "missing" }))
         .await

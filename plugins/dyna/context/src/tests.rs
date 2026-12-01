@@ -93,7 +93,6 @@ fn node(
         scope_id: "room_1".to_owned(),
         name: Some(name.to_owned()),
         scope_name: scope_name.map(str::to_owned),
-        profile: Some("opus".to_owned()),
         parent_id: ancestors.first().map(|s| (*s).to_owned()),
         ancestors: ancestors.iter().map(|s| (*s).to_owned()).collect(),
         children: Vec::new(),

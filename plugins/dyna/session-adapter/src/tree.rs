@@ -110,7 +110,6 @@ fn build_node(
         scope_id: DEFAULT_SCOPE.to_owned(),
         name,
         scope_name: None,
-        profile: None,
         parent_id,
         ancestors,
         children,

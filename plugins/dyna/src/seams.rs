@@ -303,13 +303,11 @@ fn build_node(
         .values()
         .any(|s| s.parent.as_deref() == Some(session_id));
     let name = (!session.name.is_empty()).then(|| session.name.clone());
-    let profile = (!session.profile.trim().is_empty()).then(|| session.profile.clone());
     Some(SessionTreeNode {
         session_id: session_id.to_owned(),
         scope_id: room_id.to_owned(),
         name,
         scope_name: scope_name.map(str::to_owned),
-        profile,
         parent_id,
         ancestors,
         children,
