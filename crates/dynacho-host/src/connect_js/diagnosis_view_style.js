@@ -107,6 +107,17 @@ export const DIAGNOSIS_VIEW_CSS = `
   font: 13px/1.45 var(--diag-font);
 }
 
+.diag-panel [hidden] {
+  display: none !important;
+}
+
+:not(.diag-sheet-content) > .diag-panel {
+  position: absolute;
+  inset: 0;
+  padding-top: env(safe-area-inset-top);
+  background: var(--diag-panel);
+}
+
 .diag-icon {
   display: inline-flex;
   flex-shrink: 0;
@@ -121,6 +132,7 @@ export const DIAGNOSIS_VIEW_CSS = `
   flex-shrink: 0;
   align-items: center;
   gap: 8px;
+  min-height: 56px;
   padding: 4px 4px 4px 16px;
 }
 
@@ -646,7 +658,20 @@ export const DIAGNOSIS_VIEW_CSS = `
   }
 
   .diag-head {
+    min-height: 52px;
     padding: 14px 14px 6px 20px;
+  }
+
+  :not(.diag-sheet-content) > .diag-panel {
+    width: min(640px, calc(100% - 48px));
+    height: fit-content;
+    max-height: calc(100% - 48px);
+    margin: auto;
+    padding-top: 0;
+    border: 1px solid var(--diag-border);
+    border-radius: 14px;
+    box-shadow: var(--diag-shadow);
+    animation: diag-rise 0.22s var(--diag-ease) both;
   }
 
   .diag-close {

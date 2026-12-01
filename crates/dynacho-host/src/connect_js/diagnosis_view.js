@@ -1,23 +1,10 @@
 /**
- * @typedef {"ok" | "degraded" | "failed" | "unknown"} HopStatus
- * @typedef {{ id: "device" | "relay" | "tunnel" | "server", label: string, status: HopStatus, detail?: string }} DiagnosisHop
- * @typedef {"active" | "ready" | "silent" | "cooldown" | "blocked" | "unusable"} RouteState
- * @typedef {{ id: string, label: string, kind: string, origin: string, active: boolean, status: RouteState, detail?: string }} DiagnosisRoute
- * @typedef {"connecting" | "connected" | "backoff" | "offline" | "blocked"} DiagnosisPhase
- * @typedef {{
- *   routeId: string,
- *   routeLabel: string,
- *   routeKind: "loopback" | "lan" | "tailnet" | "vpn" | "public" | "relay",
- *   origin: string,
- *   phase: DiagnosisPhase,
- *   headline: string,
- *   summary: string,
- *   hops: DiagnosisHop[],
- *   steps: string[],
- *   routes: DiagnosisRoute[],
- *   copyText: string,
- *   updatedAt: number
- * }} Diagnosis
+ * @typedef {import("./diagnosis.js").Diagnosis} Diagnosis
+ * @typedef {import("./diagnosis.js").DiagnosisHop} DiagnosisHop
+ * @typedef {import("./diagnosis.js").DiagnosisRouteEntry} DiagnosisRoute
+ * @typedef {import("./diagnosis.js").HopStatus} HopStatus
+ * @typedef {import("./diagnosis.js").RouteHealthStatus} RouteState
+ * @typedef {import("./diagnosis.js").ConnectionPhase} DiagnosisPhase
  *
  * @typedef {{
  *   onRetry?: () => void,
@@ -378,7 +365,7 @@ function routeItem(doc, route) {
   origin.title = route.origin;
   text.append(el(doc, "span", "diag-route-name", route.label), origin);
   if (route.detail) text.append(el(doc, "span", "diag-route-detail", route.detail));
-  const state = route.active ? "active" : route.status;
+  const state = route.active && route.status === "ready" ? "active" : route.status;
   item.append(
     icon(doc, KIND_ICON[route.kind] ?? "globe", 16),
     text,
@@ -478,6 +465,7 @@ export function renderDiagnosisPanel(container, diagnosis, actions = {}) {
     container.replaceChildren(refs.root);
   }
   refs.actions = actions;
+  refs.close.hidden = !actions.onClose;
   refs.diagnosis = diagnosis;
   updatePanel(doc, refs, diagnosis);
   return refs.root;

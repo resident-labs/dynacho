@@ -5,6 +5,7 @@ import {
   saveRouteCatalog,
 } from "./connect_js/routes.js";
 import { EnvironmentSupervisor } from "./connect_js/supervisor.js";
+import { createDiagnosisModal, renderDiagnosisPanel } from "./connect_js/diagnosis_view.js";
 
 /**
  * @typedef {import("./connect_js/diagnosis.js").Diagnosis} Diagnosis
@@ -319,6 +320,9 @@ export class ConnectTransport {
   #onStatus = null;
   /** @type {Set<(diagnosis: Diagnosis) => void>} */
   #diagnosisListeners = new Set();
+  /** @type {import("./connect_js/diagnosis_view.js").DiagnosisModal | null} */
+  #diagnosisModal = null;
+  #blockedViewFollowsDiagnosis = false;
   /** @type {EnvironmentSupervisor} */
   #supervisor;
   #active = false;
@@ -802,6 +806,17 @@ export class ConnectTransport {
     this.#supervisor.reorderRoutes(ids);
   }
 
+  openDiagnosis() {
+    if (!this.#document) return;
+    this.#diagnosisModal ??= createDiagnosisModal({
+      documentImpl: /** @type {Document} */ (/** @type {unknown} */ (this.#document)),
+      getDiagnosis: () => this.getDiagnosis(),
+      onDiagnosis: (cb) => this.onDiagnosis(cb),
+      onRetry: () => this.retryNow(),
+    });
+    this.#diagnosisModal.open();
+  }
+
   /**
    * @param {string} path
    * @returns {string}
@@ -817,9 +832,17 @@ export class ConnectTransport {
 
   /**
    * @param {HTMLElement} container
-   * @param {AuthState} _state
+   * @param {AuthState} state
    */
-  renderAuthView(container, _state) {
+  renderAuthView(container, state) {
+    if (state === "blocked") {
+      const render = (/** @type {Diagnosis} */ diagnosis) =>
+        renderDiagnosisPanel(container, diagnosis, { onRetry: () => this.retryNow() });
+      render(this.getDiagnosis());
+      if (!this.#blockedViewFollowsDiagnosis) this.onDiagnosis(render);
+      this.#blockedViewFollowsDiagnosis = true;
+      return;
+    }
     this.#redirectToConnect();
     const doc = container.ownerDocument ?? this.#document;
     if (!doc) return;

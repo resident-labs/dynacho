@@ -9,6 +9,7 @@ import {
   renderDiagnosisPanel,
 } from "../src/connect_js/diagnosis_view.js";
 import { DIAGNOSIS_STYLE_ID } from "../src/connect_js/diagnosis_view_style.js";
+import { ConnectTransport } from "../src/connect_transport.js";
 import { DIAGNOSES } from "./fixtures/connect_diagnoses.mjs";
 import { FakeDocument } from "./fixtures/fake_dom.mjs";
 
@@ -82,6 +83,11 @@ test("routes list shows each route in order with its badge and origin host", () 
 
   renderDiagnosisPanel(container, DIAGNOSES["failed-tunnel-down"]);
   assert.deepEqual(texts(container, "diag-badge"), ["Cooling down", "Silent"]);
+
+  const blocked = DIAGNOSES["connected-relay"].routes.map((route) => ({ ...route, status: route.active ? "blocked" : "ready" }));
+  renderDiagnosisPanel(container, { ...DIAGNOSES["connected-relay"], routes: blocked });
+  assert.deepEqual(texts(container, "diag-badge"), ["Ready", "Blocked"]);
+  assert.equal(container.findAll("diag-route-row")[1].className, "diag-route-row is-active");
 });
 
 test("every route status has a label", () => {
@@ -306,4 +312,75 @@ test("originHost and checkedLabel", () => {
   assert.equal(originHost("http://192.168.1.40:7430"), "192.168.1.40:7430");
   assert.equal(originHost("not a url"), "not a url");
   assert.match(checkedLabel(Date.UTC(2026, 11, 1, 9, 41)), /^Checked \S/);
+});
+
+/**
+ * @param {FakeDocument} doc
+ * @param {string[]} redirects
+ */
+function transportFor(doc, redirects) {
+  const memory = new Map();
+  const storage = {
+    getItem: (/** @type {string} */ key) => memory.get(key) ?? null,
+    setItem: (/** @type {string} */ key, /** @type {string} */ value) => void memory.set(key, value),
+    removeItem: (/** @type {string} */ key) => void memory.delete(key),
+  };
+  return new ConnectTransport({
+    location: {
+      origin: "https://m-7qx2hermeslab.residentlabs.dev",
+      pathname: "/rooms/dyna",
+      search: "",
+      href: "https://m-7qx2hermeslab.residentlabs.dev/rooms/dyna",
+      replace: (url) => void redirects.push(url),
+    },
+    storage,
+    routeStorage: storage,
+    documentImpl: /** @type {any} */ (doc),
+  });
+}
+
+test("ConnectTransport renders the diagnosis panel for a blocked auth view instead of redirecting", () => {
+  const doc = new FakeDocument();
+  /** @type {string[]} */
+  const redirects = [];
+  const transport = transportFor(doc, redirects);
+  const container = mount(doc);
+  transport.renderAuthView(/** @type {any} */ (container), "blocked");
+  assert.equal(container.find("diag-headline").textContent, transport.getDiagnosis().headline);
+  assert.equal(container.find("diag-retry").disabled, transport.getDiagnosis().phase === "connecting");
+  let retries = 0;
+  transport.retryNow = () => void (retries += 1);
+  transport.getDiagnosis = () => DIAGNOSES["failed-tunnel-down"];
+  transport.renderAuthView(/** @type {any} */ (container), "blocked");
+  transport.renderAuthView(/** @type {any} */ (container), "blocked");
+  assert.deepEqual(redirects, []);
+  assert.equal(container.findAll("diag-panel").length, 1);
+  assert.equal(container.find("diag-headline").textContent, "Cannot reach hermeslab through Connect");
+  assert.equal(container.find("diag-close").hidden, true);
+  container.find("diag-retry").click();
+  assert.equal(retries, 1);
+
+  const other = mount(doc);
+  transport.renderAuthView(/** @type {any} */ (other), "unauthenticated");
+  assert.deepEqual(redirects, ["/connect?return=%2Frooms%2Fdyna"]);
+  assert.equal(other.find("diag-panel"), null);
+});
+
+test("ConnectTransport.openDiagnosis opens one modal fed by the supervisor's diagnosis", () => {
+  const doc = new FakeDocument();
+  const transport = transportFor(doc, []);
+  let retries = 0;
+  transport.retryNow = () => void (retries += 1);
+  transport.getDiagnosis = () => DIAGNOSES["backoff-reconnecting"];
+  transport.openDiagnosis();
+  transport.openDiagnosis();
+  assert.equal(doc.body.findAll("diag-layer").length, 1);
+  assert.equal(doc.body.find("diag-headline").textContent, "Reconnecting…");
+  assert.equal(doc.body.find("diag-close").hidden, false);
+  doc.body.find("diag-retry").click();
+  assert.equal(retries, 1);
+  doc.key("Escape");
+  assert.equal(doc.body.find("diag-layer"), null);
+  transport.openDiagnosis();
+  assert.equal(doc.body.findAll("diag-layer").length, 1);
 });

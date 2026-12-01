@@ -14,6 +14,8 @@ const ROUTES_JS: &str = include_str!("connect_js/routes.js");
 const DRIVER_JS: &str = include_str!("connect_js/driver.js");
 const SUPERVISOR_JS: &str = include_str!("connect_js/supervisor.js");
 const DIAGNOSIS_JS: &str = include_str!("connect_js/diagnosis.js");
+const DIAGNOSIS_VIEW_JS: &str = include_str!("connect_js/diagnosis_view.js");
+const DIAGNOSIS_VIEW_STYLE_JS: &str = include_str!("connect_js/diagnosis_view_style.js");
 
 pub(crate) fn router<S: Clone + Send + Sync + 'static>() -> Router<S> {
     Router::new()
@@ -55,6 +57,8 @@ async fn connect_js_file(Path(file): Path<String>) -> Response {
         "driver.js" => DRIVER_JS,
         "supervisor.js" => SUPERVISOR_JS,
         "diagnosis.js" => DIAGNOSIS_JS,
+        "diagnosis_view.js" => DIAGNOSIS_VIEW_JS,
+        "diagnosis_view_style.js" => DIAGNOSIS_VIEW_STYLE_JS,
         _ => return StatusCode::NOT_FOUND.into_response(),
     };
     js_response(body)
