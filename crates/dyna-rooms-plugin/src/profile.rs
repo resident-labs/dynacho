@@ -8,8 +8,8 @@ use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::ID;
 use crate::models::{RoomTree, SessionRecord};
 use crate::ops::{ExecuteApprovedReq, StartSessionReq, resolve_session_id};
+use crate::redraw;
 use crate::store::{self, NS_TREE, put_kv, room_key};
-use crate::ui;
 
 pub(crate) const PROFILES_SERVICE: &str = "service.dyna_profiles";
 pub(crate) const SET_PROFILE_KIND: &str = "session.set_profile";
@@ -110,7 +110,7 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
     }
     call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
     write_profile(state, host, &req.room_id, &target, &profile).await?;
-    ui::emit_ui_updated(host, "session_profile_changed").await;
+    redraw::emit_ui_updated(host, "session_profile_changed").await;
     Ok(SetProfileRes {
         session_id: target,
         profile,

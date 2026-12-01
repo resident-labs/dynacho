@@ -234,3 +234,15 @@ fn a_thread_outside_any_room_keeps_nachos_base() {
     let unknown = FakeHost::rooms(tree());
     assert_eq!(base_for(&unknown, "ses_elsewhere"), NACHO_BASE);
 }
+
+#[test]
+fn owner_clock_reports_the_configured_offset() {
+    let host = FakeHost::default();
+    let config = ContextConfig {
+        owner_utc_offset_minutes: -300,
+        max_depth: 0,
+    };
+    block_on(api::dispatch(&host, SERVICE, "set_config", encode(&config).unwrap())).unwrap();
+    let clock = block_on(api::dispatch(&host, SERVICE, "owner_clock", Value::Null)).unwrap();
+    assert_eq!(clock, json!({ "owner_utc_offset_minutes": -300 }));
+}

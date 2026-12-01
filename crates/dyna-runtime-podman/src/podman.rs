@@ -130,6 +130,82 @@ pub(crate) async fn start_container<H: Host>(
     }
 }
 
+pub(crate) struct ContainerInfo {
+    pub status: String,
+    pub image: Option<String>,
+}
+
+pub(crate) async fn inspect_container<H: Host>(
+    host: &H,
+    host_id: &str,
+    name: &str,
+) -> Option<ContainerInfo> {
+    let argv = vec![
+        "podman".to_owned(),
+        "inspect".to_owned(),
+        "--format".to_owned(),
+        "{{.State.Status}} {{.Image}}".to_owned(),
+        name.to_owned(),
+    ];
+    let res = host_exec(host, host_id, argv, None).await.ok()?;
+    if res.exit_code != 0 {
+        return None;
+    }
+    let (status, image) = res.stdout.trim().split_once(' ')?;
+    Some(ContainerInfo {
+        status: status.to_owned(),
+        image: (!image.is_empty()).then(|| image.to_owned()),
+    })
+}
+
+pub(crate) async fn configured_image_id<H: Host>(
+    host: &H,
+    host_id: &str,
+    image: &str,
+) -> Result<String, HostError> {
+    let argv = vec![
+        "podman".to_owned(),
+        "image".to_owned(),
+        "inspect".to_owned(),
+        "--format".to_owned(),
+        "{{.Id}}".to_owned(),
+        image.to_owned(),
+    ];
+    let res = host_exec(host, host_id, argv, None).await?;
+    let id = res.stdout.trim();
+    if res.exit_code != 0 || id.is_empty() {
+        return Err(HostError::new(
+            "box_image_missing",
+            format!(
+                "box image {image} is not on host {host_id}: {}",
+                res.stderr.trim()
+            ),
+        ));
+    }
+    Ok(id.to_owned())
+}
+
+pub(crate) async fn recreate_on_image<H: Host>(
+    host: &H,
+    params: &RunContainerParams<'_>,
+    running: bool,
+    was: &str,
+) -> Result<(), HostError> {
+    if running {
+        stop_container(host, params.host_id, params.container_name).await?;
+    }
+    force_remove(host, params.host_id, params.container_name).await?;
+    run_container(host, params).await?;
+    host.log(
+        "info",
+        &format!(
+            "recreated box {} on {} (was {was}), volume kept",
+            params.container_name, params.image
+        ),
+    );
+    Ok(())
+}
+
 pub(crate) async fn run_container<H: Host>(
     host: &H,
     params: &RunContainerParams<'_>,

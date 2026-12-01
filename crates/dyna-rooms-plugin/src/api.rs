@@ -18,17 +18,16 @@ use crate::ops::{
     self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
     StartSessionReq,
 };
+use crate::pending;
 use crate::pre_model;
 use crate::profile;
 use crate::room_settings;
 use crate::store;
 use crate::tools::{self, ToolTarget};
-use crate::ui;
 
 pub(crate) struct RoomsState {
     pub config: RoomsConfig,
     gates: Mutex<HashMap<String, Gate>>,
-    escape: Mutex<Option<bool>>,
 }
 
 impl RoomsState {
@@ -36,13 +35,7 @@ impl RoomsState {
         Self {
             config,
             gates: Mutex::new(HashMap::new()),
-            escape: Mutex::new(None),
         }
-    }
-
-    pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
-        let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
-        bound.replace(wanted) != Some(wanted)
     }
 
     pub(crate) fn gate(&self, key: &str) -> Gate {
@@ -97,6 +90,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_close_session"
         | "owner_move_session"
         | "owner_dm"
+        | "owner_pending"
         | "owner_set_paused"
         | "update_room"
         | "read_feed"
@@ -116,8 +110,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         }
         "customize_box" => encode(&ops::customize_box(host, decode(input)?).await?),
         "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
-        "ui_action" => encode(&ui::handle_action(state, host, decode(input)?).await),
-        "render_ui" => encode(&ui::render_ui(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {}.{}", meta.service, meta.method),
@@ -209,6 +201,7 @@ async fn dispatch_owner<H: Host + ?Sized>(
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
         "read_feed" => {
             let req: ReadFeedReq = decode(input)?;
             encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)

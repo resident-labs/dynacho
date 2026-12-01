@@ -1,0 +1,72 @@
+use dyna_room::api::{
+    FeedEntry, ListRoomsRes, ListSessionsRes, OwnerDmReq, OwnerPendingReq, OwnerPostReq, PostRes,
+    ReadFeedReq, SetPausedReq,
+};
+use serde_json::{Value, json};
+
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::ROOMS_SERVICE;
+
+pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRes, HostError> {
+    call_json(host, ROOMS_SERVICE, "list_rooms", &json!({})).await
+}
+
+pub(crate) async fn list_sessions<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<ListSessionsRes, HostError> {
+    call_json(
+        host,
+        ROOMS_SERVICE,
+        "list_sessions",
+        &json!({ "room_id": room_id }),
+    )
+    .await
+}
+
+pub(crate) async fn read_feed<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    after_seq: u64,
+    limit: Option<usize>,
+) -> Result<Vec<FeedEntry>, HostError> {
+    let req = ReadFeedReq {
+        room_id: room_id.to_owned(),
+        after_seq,
+        limit,
+    };
+    call_json(host, ROOMS_SERVICE, "read_feed", &req).await
+}
+
+pub(crate) async fn owner_pending<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<Vec<FeedEntry>, HostError> {
+    let req = OwnerPendingReq {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+    };
+    call_json(host, ROOMS_SERVICE, "owner_pending", &req).await
+}
+
+pub(crate) async fn owner_post<H: Host + ?Sized>(
+    host: &H,
+    req: &OwnerPostReq,
+) -> Result<PostRes, HostError> {
+    call_json(host, ROOMS_SERVICE, "owner_post", req).await
+}
+
+pub(crate) async fn owner_dm<H: Host + ?Sized>(
+    host: &H,
+    req: &OwnerDmReq,
+) -> Result<PostRes, HostError> {
+    call_json(host, ROOMS_SERVICE, "owner_dm", req).await
+}
+
+pub(crate) async fn owner_set_paused<H: Host + ?Sized>(
+    host: &H,
+    req: &SetPausedReq,
+) -> Result<Value, HostError> {
+    call_json(host, ROOMS_SERVICE, "owner_set_paused", req).await
+}

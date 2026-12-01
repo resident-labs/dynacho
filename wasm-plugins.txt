@@ -1,2 +1,3 @@
 dyna-ui-plugin
 dyna-link-client
+dyna-rooms-ui-plugin
