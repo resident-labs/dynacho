@@ -1,8 +1,11 @@
 pub mod claude;
+mod claude_token;
 pub mod codex;
 
 #[cfg(test)]
 mod claude_tests;
+#[cfg(test)]
+mod claude_token_tests;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -59,6 +62,7 @@ pub struct ExchangeOAuthReq {
     pub code: SecretString,
     pub redirect_uri: String,
     pub pkce_verifier: SecretString,
+    pub state: String,
 }
 
 impl fmt::Debug for ExchangeOAuthReq {
@@ -67,6 +71,7 @@ impl fmt::Debug for ExchangeOAuthReq {
             .field("code", &"[REDACTED]")
             .field("redirect_uri", &self.redirect_uri)
             .field("pkce_verifier", &"[REDACTED]")
+            .field("state", &"[REDACTED]")
             .finish()
     }
 }

@@ -99,8 +99,11 @@ impl VendorAdapter for MockOAuthAdapter {
 
     fn exchange_oauth<'a>(
         &'a self,
-        _req: ExchangeOAuthReq,
+        req: ExchangeOAuthReq,
     ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>> {
+        if req.state.is_empty() {
+            return Box::pin(async { Err(VendorError::Other("missing state".to_owned())) });
+        }
         let identity = self.identity.clone();
         let access = self.access_token.clone();
         let refresh = self.refresh_token.clone();

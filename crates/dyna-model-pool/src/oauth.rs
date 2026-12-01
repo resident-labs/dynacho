@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+use crate::PLUGIN_ID;
 use crate::store::{NewAccount, PoolStore, ReconnectRequest, SecretString, StoreError, Vendor};
 use crate::vendor::{ExchangeOAuthReq, StartOAuthReq, VendorAdapter};
 
@@ -231,9 +232,16 @@ impl OAuthManager {
                 code: SecretString::new(code),
                 redirect_uri: snapshot.redirect_uri.clone(),
                 pkce_verifier: snapshot.pkce_verifier.clone(),
+                state: snapshot.state.clone(),
             })
             .await
-            .map_err(|e| self.reopen_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string())))?;
+            .map_err(|e| {
+                eprintln!(
+                    "[{PLUGIN_ID}][warn] {} sign-in code exchange failed: {e}",
+                    snapshot.vendor.as_str()
+                );
+                self.reopen_attempt(&req.attempt_id, e.to_string(), OAuthError::Vendor(e.to_string()))
+            })?;
         self.finalize_exchange(&req.attempt_id, snapshot, exchanged, now)
     }
 
@@ -337,6 +345,7 @@ impl OAuthManager {
             label: attempt.label.clone(),
             redirect_uri: attempt.redirect_uri.clone(),
             pkce_verifier: attempt.pkce_verifier.clone(),
+            state: attempt.state.clone(),
             reconnect_account_id: attempt.reconnect_account_id.clone(),
             generation: attempt.generation,
         })
@@ -440,6 +449,7 @@ struct ExchangeSnapshot {
     label: String,
     redirect_uri: String,
     pkce_verifier: SecretString,
+    state: String,
     reconnect_account_id: Option<String>,
     generation: u64,
 }
