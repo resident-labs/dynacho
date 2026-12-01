@@ -12,16 +12,17 @@ use crate::models::{Edit, LinkEnvelope, Profile, SessionRoomRes};
 use crate::store;
 
 const TOOL_NAME: &str = "profile";
-const ACTIONS: [&str; 6] = [
+const ACTIONS: [&str; 7] = [
     "list",
     "get",
     "create",
     "update",
     "remove",
     "set_room_default",
+    "set_host_default",
 ];
 
-const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (a models.dev id such as anthropic, openai or openrouter), route (accounts runs on the Claude or ChatGPT accounts signed in under Settings > Accounts and takes provider anthropic or openai; api_key runs on that provider's API key from Settings > Accounts > API providers), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, and max_concurrent. list and get read them. create and update take a whole profile; remove takes name; set_room_default makes name your own room's default profile, used by sessions the owner starts without one, and clears it when name is omitted. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
+const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (a models.dev id such as anthropic, openai or openrouter), route (accounts runs on the Claude or ChatGPT accounts signed in under Settings > Accounts and takes provider anthropic or openai; api_key runs on that provider's API key from Settings > Accounts > API providers), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, and max_concurrent. list and get read them. create and update take a whole profile; remove takes name, and refuses a profile that is the host's or a room's default; set_room_default makes name your own room's default profile, used by sessions the owner starts without one, and clears it when name is omitted; set_host_default makes name the host's default, which every room without its own default uses, and clears it when name is omitted. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
 
 #[derive(Deserialize)]
 struct ToolArgs {
@@ -47,7 +48,7 @@ pub(crate) fn tool_def() -> ToolDef {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ACTIONS },
-                "name": { "type": "string", "description": "get, remove and set_room_default: the profile's name" },
+                "name": { "type": "string", "description": "get, remove, set_room_default and set_host_default: the profile's name" },
                 "profile": {
                     "type": "object",
                     "description": "create and update: the whole profile",
@@ -196,6 +197,9 @@ async fn run_action<H: Host + ?Sized>(
         }
         "set_room_default" => {
             submit_edit(host, caller, &Edit::SetRoomDefault { profile: args.name }).await?
+        }
+        "set_host_default" => {
+            submit_edit(host, caller, &Edit::SetHostDefault { profile: args.name }).await?
         }
         other => {
             return Err(HostError::new(

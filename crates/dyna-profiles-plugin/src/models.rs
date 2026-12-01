@@ -110,6 +110,10 @@ pub(crate) enum Edit {
         #[serde(default)]
         profile: Option<String>,
     },
+    SetHostDefault {
+        #[serde(default)]
+        profile: Option<String>,
+    },
 }
 
 #[derive(Debug, Deserialize)]
@@ -126,6 +130,17 @@ pub(crate) struct ProfileReq {
 pub(crate) struct RoomDefaultReq {
     pub room_id: String,
     #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(crate) struct HostDefaultReq {
+    #[serde(default)]
+    pub profile: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(crate) struct HostDefaultRes {
     pub profile: Option<String>,
 }
 
