@@ -144,6 +144,8 @@ pub(crate) async fn owner_post<H: Host + ?Sized>(
             end_turn: false,
             forward: None,
             client_id: req.client_id,
+            paths: Vec::new(),
+            attachments: req.attachments,
         },
     };
     ops::post_message(state, host, post_input).await
@@ -154,8 +156,8 @@ pub(crate) async fn owner_dm<H: Host + ?Sized>(
     host: &H,
     req: OwnerDmReq,
 ) -> Result<ops::PostRes, HostError> {
-    if req.text.trim().is_empty() {
-        return Err(HostError::new("invalid_input", "a message needs text"));
+    if req.text.trim().is_empty() && req.attachments.is_empty() {
+        return Err(HostError::new("invalid_input", "a message needs text or attachments"));
     }
     let room_tree = ops::load_tree(host, &req.room_id).await?;
     let target = room_tree
@@ -170,6 +172,7 @@ pub(crate) async fn owner_dm<H: Host + ?Sized>(
         reply_to: String::new(),
         forward: None,
         client_id: None,
+        attachments: req.attachments,
     };
     owner_post(state, host, Surface::Dm, post).await
 }

@@ -5,10 +5,11 @@ use dyna_room::deliver::{final_replies, posts_for_replies};
 use dyna_room::render::render_turn_ended;
 use dyna_room::settle::{NoticeKind, SettleInput, SettleOutput, settle_turn};
 use dyna_room::types::{
-    Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal, ReplyChannel,
-    SessionId, SessionState, Surface, TurnCause, TurnOutcome,
+    AttachmentRef, Conversation, Delivery, DeliveryState, PostCreated, PostEvent, Principal,
+    ReplyChannel, SessionId, SessionState, Surface, TurnCause, TurnOutcome,
 };
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
@@ -49,6 +50,8 @@ enum WakeAction {
     Start {
         turn_id: String,
         prompt: String,
+        images: Vec<ImageAttachment>,
+        attachments: Vec<AttachmentRef>,
         step_budget: Option<u32>,
     },
     Resume {
@@ -100,14 +103,24 @@ async fn run_initial_slice<H: Host + ?Sized>(
         WakeAction::Start {
             turn_id,
             prompt,
+            mut images,
+            attachments,
             step_budget,
         } => {
             let res = match profile::turn_model(host, session_id).await {
                 Ok(model) => {
+                    let (suffix, prepared_images) = crate::attachments::prepare_turn(
+                        host,
+                        session_id,
+                        &attachments,
+                        model.supports_vision,
+                    )
+                    .await;
+                    images.extend(prepared_images);
                     let req = RunTurnReq {
                         session_id: session_id.to_owned(),
-                        prompt,
-                        images: Vec::new(),
+                        prompt: crate::attachments::append_prompt_suffix(prompt, &suffix),
+                        images,
                         model_config: model.model_config,
                         max_steps: 12,
                         step_budget,
@@ -341,14 +354,19 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         steps_completed: 0,
     });
     rt.save(host).await?;
-    let prompt = items
-        .into_iter()
-        .map(|i| i.prompt)
-        .collect::<Vec<_>>()
-        .join("\n\n");
+    let mut prompts = Vec::with_capacity(items.len());
+    let mut images = Vec::new();
+    let mut attachments = Vec::new();
+    for item in items {
+        prompts.push(item.prompt);
+        images.extend(item.images);
+        attachments.extend(item.attachments);
+    }
     Ok(Some(WakeAction::Start {
         turn_id: turn_id.to_owned(),
-        prompt,
+        prompt: prompts.join("\n\n"),
+        images,
+        attachments,
         step_budget,
     }))
 }
@@ -843,6 +861,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
             spoken: false,
             source: None,
             hook: String::new(),
+            attachments: Vec::new(),
         },
         created_at_ms: host.now_ms(),
         deliveries: vec![EntryDelivery::batched_wake(
@@ -852,6 +871,7 @@ async fn append_restart_notice<H: Host + ?Sized>(
         )],
         end_turn: false,
         notice_kind: Some(NoticeKind::EngineRestarted),
+        attachments: Vec::new(),
     };
     store::append_post(host, orphan.room_id, &entry).await?;
     Ok(())

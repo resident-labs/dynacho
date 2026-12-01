@@ -220,11 +220,13 @@ async fn deliver_waiting_notice<H: Host + ?Sized>(
                 spoken: false,
                 source: None,
                 hook: String::new(),
+                attachments: Vec::new(),
             },
             created_at_ms: host.now_ms(),
             deliveries,
             end_turn: false,
             notice_kind: None,
+            attachments: Vec::new(),
         };
         store::append_post(host, batch.room_id, &entry).await?;
     }
@@ -270,11 +272,13 @@ async fn deliver_final_replies<H: Host + ?Sized>(
                 spoken: false,
                 source: None,
                 hook: String::new(),
+                attachments: Vec::new(),
             },
             created_at_ms: host.now_ms(),
             deliveries,
             end_turn: false,
             notice_kind: None,
+            attachments: Vec::new(),
         };
         if !written.contains(&entry.id) {
             store::append_post(host, batch.room_id, &entry).await?;

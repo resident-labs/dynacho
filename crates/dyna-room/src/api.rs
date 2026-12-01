@@ -7,8 +7,8 @@ use crate::route::Endpoint;
 use crate::settle::NoticeKind;
 use crate::tree::{Node, Tree};
 use crate::types::{
-    BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal, ReplyChannel, RoomId,
-    SessionId, SessionState, Surface, default_true,
+    AttachmentRef, BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal,
+    ReplyChannel, RoomId, SessionId, SessionState, Surface, default_true,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -149,6 +149,8 @@ pub struct FeedEntry {
     pub end_turn: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice_kind: Option<NoticeKind>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -282,6 +284,7 @@ pub struct ForwardRef {
 #[derive(Serialize, Deserialize)]
 pub struct OwnerPostReq {
     pub room_id: String,
+    #[serde(default)]
     pub text: String,
     #[serde(default)]
     pub mentions: Vec<String>,
@@ -291,13 +294,18 @@ pub struct OwnerPostReq {
     pub forward: Option<ForwardRef>,
     #[serde(default)]
     pub client_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct OwnerDmReq {
     pub room_id: String,
     pub session_id: String,
+    #[serde(default)]
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Serialize, Deserialize)]

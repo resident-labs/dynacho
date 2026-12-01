@@ -22,6 +22,7 @@ async fn post_notice(
             notice_kind: Some(notice_kind),
             client_id: None,
             immediate: false,
+            attachments: Vec::new(),
         },
     )
     .await

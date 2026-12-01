@@ -102,7 +102,7 @@ fn parity_turn_continued_past_post_and_no_reply_posts_ignores_posts() {
     h_in.no_reply_posts = true;
     h_in.turn_posts = vec![PostEvent {
         id: "p1".to_owned(), seq: 2, from: Principal::session("child"),
-        post: PostCreated { text: "worker".to_owned(), home: Conversation::Feed, mentions: vec![parent], context: String::new(), spoken: false, source: None, hook: String::new() },
+        post: PostCreated { text: "worker".to_owned(), home: Conversation::Feed, mentions: vec![parent], context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() },
     }];
     let h_out = settle_turn(&mut h_ds, &h_in);
     assert_eq!(h_out.replies[0].posted, "");

@@ -93,6 +93,8 @@ async fn post_from_session(
             end_turn: false,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     ops::post_message(state, host, input).await.unwrap();
@@ -116,6 +118,7 @@ async fn send_notice(
             notice_kind: None,
             client_id: None,
             immediate,
+            attachments: Vec::new(),
         },
     )
     .await

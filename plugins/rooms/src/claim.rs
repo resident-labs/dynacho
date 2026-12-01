@@ -62,6 +62,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
             items.push(SteerItem {
                 prompt: render_input(&frame, &entry.post),
                 images: Vec::new(),
+                attachments: crate::attachments::entry_attachments(entry).to_vec(),
             });
         }
     }

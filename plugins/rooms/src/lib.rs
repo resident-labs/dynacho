@@ -2,6 +2,7 @@
 
 mod account_switch;
 mod api;
+mod attachments;
 mod claim;
 mod commands;
 mod fold;

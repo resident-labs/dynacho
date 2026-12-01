@@ -157,6 +157,8 @@ async fn end_post_escalates_past_closed_parent() {
             end_turn: true,
             forward: None,
             client_id: None,
+            paths: Vec::new(),
+            attachments: Vec::new(),
         },
     };
     let end_res = ops::post_message(&state, &host, end_in).await.unwrap();

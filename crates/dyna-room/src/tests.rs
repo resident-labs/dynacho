@@ -256,13 +256,13 @@ fn posts_for_replies_and_final_replies() {
             id: "to-parent".to_owned(),
             seq: 2,
             from: Principal::session("child"),
-            post: PostCreated { text: "done".to_owned(), home: feed.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new() },
+            post: PostCreated { text: "done".to_owned(), home: feed.clone(), mentions: vec![parent.clone()], context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() },
         },
         PostEvent {
             id: "to-owner".to_owned(),
             seq: 3,
             from: Principal::session("child"),
-            post: PostCreated { text: "summary".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new() },
+            post: PostCreated { text: "summary".to_owned(), home: feed.clone(), mentions: Vec::new(), context: String::new(), spoken: false, source: None, hook: String::new(), attachments: Vec::new() },
         },
     ];
     let matched = posts_for_replies(&inputs, &events, "child");
@@ -459,6 +459,7 @@ fn render_box_update_outside_sanitization_and_posts() {
     let hook_post = PostCreated {
         text: "ci failed".to_owned(), home: Conversation::Feed, mentions: Vec::new(),
         context: String::new(), spoken: false, source: None, hook: "ci".to_owned(),
+        attachments: Vec::new(),
     };
     assert!(render_post(&hook_post).contains("<outside source=\"subscription ci\">"));
 }

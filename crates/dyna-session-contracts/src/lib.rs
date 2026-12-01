@@ -12,6 +12,8 @@ pub const METHOD_LINK_INTERRUPT: &str = "link_interrupt";
 pub const METHOD_GET_NODE: &str = "get_node";
 pub const METHOD_LIST_NODES: &str = "list_nodes";
 
+pub use nacho_contracts::file_store::AttachmentRef;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliverReq {
     pub session_id: String,
@@ -22,6 +24,8 @@ pub struct DeliverReq {
     pub immediate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<AttachmentRef>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

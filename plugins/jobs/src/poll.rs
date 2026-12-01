@@ -98,6 +98,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         wake: true,
         immediate: true,
         dedupe_key: Some(fresh.id),
+        attachments: Vec::new(),
     };
     let posted = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
         .await
