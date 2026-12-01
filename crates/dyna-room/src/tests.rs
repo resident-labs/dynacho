@@ -303,6 +303,12 @@ fn route_escalation_refusal_and_atomicity() {
     assert!(route_post(&tree, &endpoints, &Principal::session("worker"), &mut batch).is_err());
     assert_eq!(batch[0].to, Principal::session("lead"));
     assert!(batch[0].meant_for.is_none());
+
+    let open_only = Tree::new([node("root", None), node("worker", Some("lead"))]);
+    let mut closed_eps = endpoints.clone();
+    closed_eps.get_mut("lead").unwrap().state = SessionState::Closed;
+    let closed_esc = receiver(&open_only, &closed_eps, &Principal::session("worker"), "lead").unwrap();
+    assert_eq!((closed_esc.to.as_str(), closed_esc.why.as_str()), ("root", "closed"));
 }
 
 #[test]

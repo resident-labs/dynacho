@@ -67,6 +67,19 @@ pub fn cant_receive(ep: &Endpoint) -> &'static str {
     }
 }
 
+fn parent_of<'a>(
+    tree: &'a Tree,
+    endpoints: &'a HashMap<SessionId, Endpoint>,
+    id: &str,
+) -> Option<&'a str> {
+    tree.parent(id).or_else(|| {
+        endpoints
+            .get(id)
+            .and_then(|ep| ep.parent.as_deref())
+            .filter(|p| !p.is_empty())
+    })
+}
+
 pub fn receiver(
     tree: &Tree,
     endpoints: &HashMap<SessionId, Endpoint>,
@@ -82,7 +95,7 @@ pub fn receiver(
     let Some(from_ep) = endpoints.get(from_id) else {
         return Err(chain_refusal(endpoints, from_id));
     };
-    let parent = tree.parent(from_id);
+    let parent = parent_of(tree, endpoints, from_id);
     if parent.is_none() || parent != Some(to) {
         let top = parent.unwrap_or(from_id.as_str());
         if !from_ep.parent_only_messaging && tree.above(top, to) {
@@ -108,7 +121,7 @@ fn escalate_up(
         if why.is_empty() && !stop.is_empty() {
             why = stop.to_owned();
         }
-        let next = tree.parent(cur);
+        let next = parent_of(tree, endpoints, cur);
         if stop.is_empty() || next.is_none() {
             return Ok(RouteResult {
                 to: cur.to_owned(),
