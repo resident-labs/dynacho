@@ -1,5 +1,5 @@
 [package]
-name = "dyna-subscriptions-plugin"
+name = "dyna-subscriptions"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

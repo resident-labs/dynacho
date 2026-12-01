@@ -4,11 +4,11 @@ use std::collections::HashSet;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dyna_connect_plugin::direct_endpoints::{
+use dyna_connect::direct_endpoints::{
     CloudMetadataProbe, InterfaceProvider, NetInterface, discover_direct_endpoints,
     is_isolated_linux_bridge, parse_ip_json,
 };
-use dyna_connect_plugin::{HostFuture, ReportedEndpoint};
+use dyna_connect::{HostFuture, ReportedEndpoint};
 use tempfile::TempDir;
 
 struct MockInterfaces {

@@ -1,5 +1,5 @@
 [package]
-name = "dyna-rooms-plugin"
+name = "dyna-rooms"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,13 +15,13 @@ serde_json = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
-dyna-checkins-plugin = { path = "../checkins", features = ["native"] }
-dyna-goals-plugin = { path = "../goals", features = ["native"] }
-dyna-link-plugin = { path = "../link" }
-dyna-ops-plugin = { path = "ops", features = ["native"] }
-dyna-responsibilities-plugin = { path = "../responsibilities", features = ["native"] }
+dyna-checkins = { path = "../checkins", features = ["native"] }
+dyna-goals = { path = "../goals", features = ["native"] }
+dyna-link = { path = "../link" }
+dyna-ops = { path = "ops", features = ["native"] }
+dyna-responsibilities = { path = "../responsibilities", features = ["native"] }
 dyna-link-client = { path = "../link-client", features = ["native"] }
-dyna-subscriptions-plugin = { path = "../subscriptions", features = ["native"] }
+dyna-subscriptions = { path = "../subscriptions", features = ["native"] }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "fbf2b6d", features = ["native"] }
 nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "fbf2b6d", features = ["native"] }
 session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "fbf2b6d", features = ["native"] }

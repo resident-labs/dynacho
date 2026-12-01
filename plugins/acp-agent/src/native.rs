@@ -62,7 +62,7 @@ impl DynaAgentCliNativePlugin {
             .as_ref()
             .map(|m| (m.ctx.clone(), Arc::clone(&m.state)))
             .ok_or_else(|| {
-                KernelError::plugin("not_mounted", "dyna.agent-cli plugin is not mounted")
+                KernelError::plugin("not_mounted", "dyna.acp-agent plugin is not mounted")
             })
     }
 }
@@ -187,7 +187,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             if service != SERVICE {
                 return Err(KernelError::plugin(
                     "unknown_service",
-                    format!("dyna.agent-cli does not provide {service}"),
+                    format!("dyna.acp-agent does not provide {service}"),
                 ));
             }
             let (ctx, state) = self.mounted_pair()?;

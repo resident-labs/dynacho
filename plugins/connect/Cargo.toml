@@ -1,5 +1,5 @@
 [package]
-name = "dyna-connect-plugin"
+name = "dyna-connect"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

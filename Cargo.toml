@@ -7,7 +7,7 @@ members = [
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
-    "plugins/agent-cli",
+    "plugins/acp-agent",
     "plugins/agents-md",
     "plugins/attachments",
     "plugins/checkins",

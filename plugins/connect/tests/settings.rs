@@ -9,16 +9,16 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use common::{FakeHost, FakeRelay, FakeTunnelRunner, TEST_ORIGIN, TestBrowserKey};
-use dyna_connect_plugin::crypto::device_verification_code;
-use dyna_connect_plugin::files::ConnectFiles;
-use dyna_connect_plugin::operations::{LinkOperations, PollOutcome, poll_once};
-use dyna_connect_plugin::sessions::SessionManager;
-use dyna_connect_plugin::settings::{
+use dyna_connect::crypto::device_verification_code;
+use dyna_connect::files::ConnectFiles;
+use dyna_connect::operations::{LinkOperations, PollOutcome, poll_once};
+use dyna_connect::sessions::SessionManager;
+use dyna_connect::settings::{
     self, ACTION_APPROVE, ACTION_CANCEL, ACTION_DENY, ACTION_KEEP, ACTION_REQUIRE_APPROVAL,
     ACTION_REVOKE_DEVICE, ACTION_REVOKE_DEVICE_ASK, ACTION_REVOKE_SESSION,
     ACTION_REVOKE_SESSION_ASK, ACTION_START, ACTION_UNLINK, ACTION_UNLINK_ASK, Parts, Ui,
 };
-use dyna_connect_plugin::{
+use dyna_connect::{
     ConnectSession, Host, LinkAttemptState, PendingApproval, ReportedEndpoint, TunnelContext,
     TunnelSupervisor, store,
 };
@@ -80,8 +80,8 @@ impl Pane {
     async fn act(&self, action_id: &str, payload: Value) -> bool {
         let req = UiActionReq {
             surface_id: "test".to_owned(),
-            plugin_id: dyna_connect_plugin::ID.to_owned(),
-            service: dyna_connect_plugin::SERVICE.to_owned(),
+            plugin_id: dyna_connect::ID.to_owned(),
+            service: dyna_connect::SERVICE.to_owned(),
             action_id: action_id.to_owned(),
             payload,
         };
@@ -90,8 +90,8 @@ impl Pane {
 
     async fn render(&self) -> Value {
         let surface = settings::render(&self.parts, &self.ui).await;
-        assert_eq!(surface.plugin_id, dyna_connect_plugin::ID);
-        assert_eq!(surface.service, dyna_connect_plugin::SERVICE);
+        assert_eq!(surface.plugin_id, dyna_connect::ID);
+        assert_eq!(surface.service, dyna_connect::SERVICE);
         serde_json::to_value(surface.root).unwrap()
     }
 
@@ -189,7 +189,7 @@ async fn an_unlinked_machine_offers_to_turn_on_connect_and_lists_its_ways_in() {
     let root = pane.render().await;
     let start = find(&root, "id", "connect-start").expect("a Turn on Connect button");
     assert_eq!(start["action_id"], ACTION_START);
-    assert_eq!(start["service"], dyna_connect_plugin::SERVICE);
+    assert_eq!(start["service"], dyna_connect::SERVICE);
     let all = texts(&root);
     assert!(all.contains("Sharing & access"), "{all}");
     assert!(all.contains("Local address"), "{all}");

@@ -9,7 +9,7 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dyna_connect_plugin::{
+use dyna_connect::{
     AuthCredentials, AuthOutcome, ConnectError, ConnectSession, DynaConnectNativePlugin,
     ExchangeOutcome, ExchangeReq, HandoffReq, RenewReq,
 };
@@ -108,7 +108,7 @@ impl ConnectAuthLayerState {
 }
 
 pub(crate) fn generate_ephemeral_token() -> String {
-    if let Ok(token) = dyna_connect_plugin::crypto::random_b64url(32) {
+    if let Ok(token) = dyna_connect::crypto::random_b64url(32) {
         return token;
     }
     fallback_ephemeral_token()
@@ -121,7 +121,7 @@ fn fallback_ephemeral_token() -> String {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
     let seed = format!("{}:{nanos}:{seq}", std::process::id());
-    dyna_connect_plugin::crypto::sha256_b64url(seed.as_bytes())
+    dyna_connect::crypto::sha256_b64url(seed.as_bytes())
 }
 
 pub(crate) async fn connect_auth_middleware(
@@ -328,7 +328,7 @@ async fn handle_exchange(
     {
         let ua = header_str(&headers, header::USER_AGENT.as_str()).unwrap_or_default();
         req.device_label =
-            Some(dyna_connect_plugin::user_agent::device_name_from_user_agent(ua));
+            Some(dyna_connect::user_agent::device_name_from_user_agent(ua));
     }
     match auth.connect.exchange(&origin, req).await {
         Ok(ExchangeOutcome::Issued(res)) => {

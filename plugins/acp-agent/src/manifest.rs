@@ -1,8 +1,8 @@
 use nacho_contracts::services;
 
-pub const ID: &str = "dyna.agent-cli";
+pub const ID: &str = "dyna.acp-agent";
 pub const VERSION: &str = "0.1.0";
-pub const SERVICE: &str = "service.dyna_agent_cli";
+pub const SERVICE: &str = "service.dyna_acp_agent";
 pub const RUNTIME_ID: &str = "agent-cli";
 pub const NS: &str = "dyna_agent_cli";
 

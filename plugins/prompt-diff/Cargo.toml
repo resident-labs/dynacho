@@ -1,5 +1,5 @@
 [package]
-name = "dyna-prompt-diff-plugin"
+name = "dyna-prompt-diff"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

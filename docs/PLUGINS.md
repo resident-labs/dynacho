@@ -4,7 +4,7 @@ Complete catalog of the 30 plugins under `plugins/<name>/`, read from each plugi
 
 | Directory | Plugin ID | Mode | Provided Service(s) | Service Methods | Topics (sub / emit / intercept) |
 |---|---|---|---|---|---|
-| `plugins/agent-cli` | `dyna.agent-cli` | native | `service.dyna_agent_cli` | `run_turn`, `resume`, `steer`, `cancel_turn`, `turn_status`, `clear`, `compute_status`, `sleep_compute`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `accounts_snapshot`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `signin_start`, `signin_finish`, `signin_cancel` | `dyna.model_pool.account_switch`, `ui.updated` |
+| `plugins/acp-agent` | `dyna.acp-agent` | native | `service.dyna_acp_agent` | `run_turn`, `resume`, `steer`, `cancel_turn`, `turn_status`, `clear`, `compute_status`, `sleep_compute`, `pull_changes`, `remote_git_status`, `remote_git_diff`, `accounts_snapshot`, `account_remove`, `account_set_preferred`, `account_clear_limit`, `list_models`, `signin_start`, `signin_finish`, `signin_cancel` | `dyna.model_pool.account_switch`, `ui.updated` |
 | `plugins/agents-md` | `dyna.agents-md` | wasm + native | — | — | `agent.system_prompt` |
 | `plugins/attachments` | `dyna.attachments` | wasm + native | `service.attachments` | `attach_from_session`, `prepare_turn` | — |
 | `plugins/checkins` | `dyna.checkins` | wasm + native | `service.dyna_checkins` | `tick`, `status` | `dyna.checkins.tick` |

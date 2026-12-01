@@ -1,5 +1,5 @@
 [package]
-name = "dyna-images-plugin"
+name = "dyna-images"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

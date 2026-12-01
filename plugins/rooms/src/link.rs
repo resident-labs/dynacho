@@ -9,7 +9,7 @@ use crate::store;
 pub(crate) const SERVICE: &str = "service.dyna_link";
 pub(crate) const TOPIC_READY: &str = "dyna.link.ready";
 const LINK_CLIENT_HOST_FILE: &str = "dyna_link_client.wasm";
-const JOBS_PLUGIN_HOST_FILE: &str = "dyna_jobs_plugin.wasm";
+const JOBS_PLUGIN_HOST_FILE: &str = "dyna_jobs.wasm";
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomizeBoxReq {

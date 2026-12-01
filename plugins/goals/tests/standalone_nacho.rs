@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use dyna_goals_plugin::{DynaGoalsNativePlugin, SERVICE as SERVICE_GOALS};
+use dyna_goals::{DynaGoalsNativePlugin, SERVICE as SERVICE_GOALS};
 use dyna_session_inbox::SessionInboxNativePlugin;
 use dyna_session_tree::SessionTreeNativePlugin;
 use nacho_contracts::services;

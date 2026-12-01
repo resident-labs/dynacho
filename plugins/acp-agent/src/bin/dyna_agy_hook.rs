@@ -1,6 +1,6 @@
 use std::io::{self, Read};
 
-use dyna_agent_cli_plugin::agy::hook::evaluate_hook_input;
+use dyna_acp_agent::agy::hook::evaluate_hook_input;
 
 fn main() {
     let mut input = String::new();

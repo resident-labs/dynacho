@@ -1,4 +1,4 @@
-use dyna_ui_plugin::DynaUiNativePlugin;
+use dyna_ui::DynaUiNativePlugin;
 use nacho_contracts::ui::UiActionRes;
 
 use super::*;

@@ -1,5 +1,5 @@
 [package]
-name = "dyna-ops-plugin"
+name = "dyna-ops"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

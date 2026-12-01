@@ -2,9 +2,9 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
-use dyna_goals_plugin::SERVICE as SERVICE_GOALS;
-use dyna_ops_plugin::SERVICE as SERVICE_OPS;
-use dyna_subscriptions_plugin::SERVICE as SERVICE_SUBS;
+use dyna_goals::SERVICE as SERVICE_GOALS;
+use dyna_ops::SERVICE as SERVICE_OPS;
+use dyna_subscriptions::SERVICE as SERVICE_SUBS;
 use nacho_contracts::exec::CodeModeRunRes;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig, ToolCall, ToolDef};
 use nacho_contracts::services;

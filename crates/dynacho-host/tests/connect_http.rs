@@ -8,11 +8,11 @@ use axum::extract::State;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use dyna_connect_plugin::crypto::{
+use dyna_connect::crypto::{
     KeySet, OkpJwk, RelayClaims, b64url_decode, b64url_encode, fingerprint, public_key_b64url,
     sha256_b64url, sign_ed25519_b64url,
 };
-use dyna_connect_plugin::{LinkAttemptState, MachineInfo, Owner, ReportedEndpoint};
+use dyna_connect::{LinkAttemptState, MachineInfo, Owner, ReportedEndpoint};
 use dynacho_host::{
     DynachoHost, HostFileConfig, PluginsConfig, ResolvedConfig, ServeArgs, build_connect_router,
     build_router,

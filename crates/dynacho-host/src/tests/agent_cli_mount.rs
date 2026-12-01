@@ -16,8 +16,8 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
         .status()
         .plugins
         .into_iter()
-        .any(|p| p.id == dyna_agent_cli_plugin::ID && p.state == PluginState::Active);
-    assert!(active, "dyna.agent-cli should be active after boot");
+        .any(|p| p.id == dyna_acp_agent::ID && p.state == PluginState::Active);
+    assert!(active, "dyna.acp-agent should be active after boot");
 
     let runtimes: ListRuntimesRes = host
         .kernel
@@ -29,14 +29,14 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
     let target = runtimes
         .runtimes
         .iter()
-        .find(|r| r.id == dyna_agent_cli_plugin::RUNTIME_ID)
+        .find(|r| r.id == dyna_acp_agent::RUNTIME_ID)
         .expect("agent-cli runtime registered");
-    assert_eq!(target.service, dyna_agent_cli_plugin::SERVICE);
+    assert_eq!(target.service, dyna_acp_agent::SERVICE);
 
     let providers: ListAccountProvidersRes = host
         .kernel
         .call_service(
-            dyna_agent_cli_plugin::manifest::POOL_SERVICE,
+            dyna_acp_agent::manifest::POOL_SERVICE,
             LIST_ACCOUNT_PROVIDERS,
             Payload::empty(),
         )
@@ -52,7 +52,7 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
             .unwrap_or_else(|| panic!("missing account provider {id}"));
         assert_eq!(
             provider.runtime_id.as_deref(),
-            Some(dyna_agent_cli_plugin::RUNTIME_ID)
+            Some(dyna_acp_agent::RUNTIME_ID)
         );
     }
 

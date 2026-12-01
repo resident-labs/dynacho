@@ -1,5 +1,5 @@
 [package]
-name = "dyna-checkins-plugin"
+name = "dyna-checkins"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -17,7 +17,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
-dyna-responsibilities-plugin = { path = "../responsibilities", features = ["native"] }
+dyna-responsibilities = { path = "../responsibilities", features = ["native"] }
 dyna-session-inbox = { path = "../session-inbox" }
 dyna-session-tree = { path = "../session-tree", features = ["native"] }
 nacho-kernel = { workspace = true }
