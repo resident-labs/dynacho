@@ -442,8 +442,8 @@ async fn a_refusal_reading_keeps_its_other_windows_and_a_vendor_reset_becomes_th
     assert!(matches!(
         held,
         Err(QuotaError::AllSpent {
-            retry_after: Some(Duration::from_secs(50))
-        })
+            retry_after: Some(retry_after),
+        }) if retry_after == Duration::from_secs(50)
     ));
     let view = router
         .routing_snapshot(Vendor::Claude, "claude-sonnet-4", 1_850)
