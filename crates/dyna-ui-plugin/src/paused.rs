@@ -33,6 +33,7 @@ pub(crate) async fn on_event<H: Host + ?Sized>(
     if event.plugin_id != ROOMS_PLUGIN_ID || event.kind != "room_paused" {
         return Ok(());
     }
+    store::set_notice(host, "").await?;
     leave_paused_room(host).await
 }
 

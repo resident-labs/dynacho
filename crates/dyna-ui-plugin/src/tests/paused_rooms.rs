@@ -94,6 +94,17 @@ fn other_updates_and_a_paused_room_elsewhere_leave_the_view_alone() {
 }
 
 #[test]
+fn resuming_the_room_clears_its_notice() {
+    let host = FakeHost::default();
+    on_a_session_of_a_paused_room(&host);
+    room_paused(&host);
+    set_rooms(&host, false, false);
+    room_paused(&host);
+    assert_eq!(notice(&host), "");
+    assert!(!drawn(&host, "dyna_home_main").contains("Paused work"));
+}
+
+#[test]
 fn dismissing_or_opening_a_room_clears_the_notice() {
     let host = FakeHost::default();
     on_a_session_of_a_paused_room(&host);
