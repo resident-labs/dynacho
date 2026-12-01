@@ -1,4 +1,6 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{Request, State};
@@ -11,8 +13,6 @@ use dyna_connect_plugin::{
     AuthCredentials, AuthOutcome, ConnectError, ConnectSession, DynaConnectNativePlugin,
     ExchangeOutcome, ExchangeReq, HandoffReq, RenewReq,
 };
-use nacho_host_local::{AuthDecision, RequestAuthorizer};
-use nacho_kernel::BoxFuture;
 use serde_json::{Value, json};
 
 const FUNNEL_HEADER: &str = "tailscale-funnel-request";
@@ -72,22 +72,89 @@ impl ConnectAuthorizer {
             },
         }
     }
+    pub(crate) async fn authorize(
+        &self,
+        method: &Method,
+        headers: &HeaderMap,
+        uri: &Uri,
+    ) -> ConnectAuthDecision {
+        match self.authorize_detailed(method, headers, uri).await {
+            DetailedAuth::Session(_) | DetailedAuth::StaticToken => ConnectAuthDecision::Allow,
+            DetailedAuth::Deny { status, body } => ConnectAuthDecision::Deny { status, body },
+        }
+    }
 }
 
-impl RequestAuthorizer for ConnectAuthorizer {
-    fn authorize<'a>(
-        &'a self,
-        method: &'a Method,
-        headers: &'a HeaderMap,
-        uri: &'a Uri,
-    ) -> BoxFuture<'a, AuthDecision> {
-        Box::pin(async move {
-            match self.authorize_detailed(method, headers, uri).await {
-                DetailedAuth::Session(_) | DetailedAuth::StaticToken => AuthDecision::Allow,
-                DetailedAuth::Deny { status, body } => AuthDecision::Deny { status, body },
-            }
-        })
+pub(crate) enum ConnectAuthDecision {
+    Allow,
+    Deny { status: StatusCode, body: Value },
+}
+
+#[derive(Clone)]
+pub(crate) struct ConnectAuthLayerState {
+    authorizer: Arc<ConnectAuthorizer>,
+    bearer_header: HeaderValue,
+}
+
+impl ConnectAuthLayerState {
+    pub(crate) fn new(authorizer: Arc<ConnectAuthorizer>, ephemeral_token: &str) -> Self {
+        let bearer_header = HeaderValue::from_str(&format!("Bearer {ephemeral_token}"))
+            .unwrap_or_else(|_| HeaderValue::from_static("Bearer invalid"));
+        Self {
+            authorizer,
+            bearer_header,
+        }
     }
+}
+
+pub(crate) fn generate_ephemeral_token() -> String {
+    if let Ok(token) = dyna_connect_plugin::crypto::random_b64url(32) {
+        return token;
+    }
+    fallback_ephemeral_token()
+}
+
+fn fallback_ephemeral_token() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seed = format!("{}:{nanos}:{seq}", std::process::id());
+    dyna_connect_plugin::crypto::sha256_b64url(seed.as_bytes())
+}
+
+pub(crate) async fn connect_auth_middleware(
+    State(state): State<ConnectAuthLayerState>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    if matches!(*request.method(), Method::GET | Method::HEAD)
+        && request.uri().path().starts_with("/web/")
+    {
+        return next.run(request).await;
+    }
+    if request.uri().path() == "/ws" && has_non_empty_ticket(request.uri()) {
+        request.headers_mut().remove(header::AUTHORIZATION);
+        return next.run(request).await;
+    }
+    match state
+        .authorizer
+        .authorize(request.method(), request.headers(), request.uri())
+        .await
+    {
+        ConnectAuthDecision::Allow => {
+            request
+                .headers_mut()
+                .insert(header::AUTHORIZATION, state.bearer_header.clone());
+            next.run(request).await
+        }
+        ConnectAuthDecision::Deny { status, body } => (status, Json(body)).into_response(),
+    }
+}
+
+fn has_non_empty_ticket(uri: &Uri) -> bool {
+    extract_query_param(uri, "ticket").is_some()
 }
 
 pub fn routes(authorizer: Arc<ConnectAuthorizer>) -> Router {
