@@ -248,7 +248,7 @@ async fn steer_one_delivery<H: Host + ?Sized>(
     } else {
         let supports_vision = crate::profile::turn_model(host, &sess.id)
             .await
-            .is_ok_and(|m| m.supports_vision);
+            .is_ok_and(|m| m.supports_vision.unwrap_or(false));
         let (suffix, images) =
             crate::attachments::prepare_turn(host, &sess.id, attachments, supports_vision).await;
         (

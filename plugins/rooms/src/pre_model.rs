@@ -149,7 +149,7 @@ async fn prepare_steer_messages<H: Host + ?Sized>(
     let supports_vision = if has_att {
         crate::profile::turn_model(host, session_id)
             .await
-            .is_ok_and(|m| m.supports_vision)
+            .is_ok_and(|m| m.supports_vision.unwrap_or(false))
     } else {
         false
     };

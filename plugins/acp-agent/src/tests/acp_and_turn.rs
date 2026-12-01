@@ -287,7 +287,13 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
 
     let mut turn_input = run_turn_input("ses_img", "neon", "look at this");
     turn_input["images"] = json!([
-        { "mime_type": "image/png", "data_base64": "iVBORw0KGgo=" }
+        {
+            "id": "att_1",
+            "name": "shot.png",
+            "mime_type": "image/png",
+            "size_bytes": 8,
+            "data_base64": "iVBORw0KGgo="
+        }
     ]);
     let _ = api::dispatch(&state, &host, "run_turn", turn_input)
         .await
@@ -302,7 +308,13 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
             json!({
                 "session_id": "ses_img",
                 "content": "and this one",
-                "images": [{ "mime_type": "image/jpeg", "data_base64": "/9j/4AAQ" }]
+                "images": [{
+                    "id": "att_2",
+                    "name": "photo.jpg",
+                    "mime_type": "image/jpeg",
+                    "size_bytes": 6,
+                    "data_base64": "/9j/4AAQ"
+                }]
             }),
         )
         .await
