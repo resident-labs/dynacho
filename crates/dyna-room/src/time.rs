@@ -21,9 +21,13 @@ impl Clock {
         format!("{}:{minute:02} {half}", (hour + 11) % 12 + 1)
     }
 
+    pub fn day(self, at_ms: i64) -> i64 {
+        self.local(at_ms).div_euclid(DAY_MS)
+    }
+
     pub fn stamp(self, at_ms: i64) -> String {
-        let day = self.local(at_ms).div_euclid(DAY_MS);
-        if day == self.local(self.now_ms).div_euclid(DAY_MS) {
+        let day = self.day(at_ms);
+        if day == self.day(self.now_ms) {
             return self.time(at_ms);
         }
         let (_, month, date) = civil_from_days(day);

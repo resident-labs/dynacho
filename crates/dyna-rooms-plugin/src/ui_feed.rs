@@ -1,14 +1,13 @@
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
-use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, Justify, NodeColors, NodeStyle, OverflowMode, PositionSpec, SurfaceBg,
-    TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeColors, NodeStyle, OverflowMode,
+    PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
 use crate::chat::header::clean_title;
-use crate::chat::{events, nodes};
+use crate::chat::nodes::{self, Action};
 use crate::host::{Host, HostError};
 use crate::models::FeedEntry;
 use crate::ops::SessionSummary;
@@ -60,7 +59,10 @@ pub(crate) fn build(
     let feed = Feed { sessions, clock };
     entries
         .chunk_by(|a, b| {
-            a.from == b.from && matches!(a.from, Principal::Owner | Principal::Session { .. })
+            a.from == b.from
+                && matches!(a.from, Principal::Owner | Principal::Session { .. })
+                && a.post.mentions == b.post.mentions
+                && clock.day(a.created_at_ms) == clock.day(b.created_at_ms)
         })
         .filter_map(|run| feed.run(run))
         .collect()
@@ -77,21 +79,20 @@ impl Feed<'_> {
                 return Some(nodes::text(line, TextSize::Xs, UiTone::Muted));
             }
             Principal::Owner => Author {
-                name: "owner".to_owned(),
+                name: "you".to_owned(),
                 face: Face::Owner,
             },
             Principal::Session { session } => self.author(session),
         };
-        let last = run.len() - 1;
         let rows = run
             .iter()
             .enumerate()
-            .map(|(idx, entry)| self.post(entry, &author, idx == 0, idx == last))
+            .map(|(idx, entry)| self.post(entry, &author, idx == 0))
             .collect();
         Some(nodes::boxed(
             NodeStyle {
                 axis: Axis::Vertical,
-                gap: Some(6),
+                gap: Some(2),
                 ..NodeStyle::default()
             },
             rows,
@@ -111,25 +112,23 @@ impl Feed<'_> {
 
     fn label(&self, principal: &Principal) -> String {
         match principal {
-            Principal::Owner => "owner".to_owned(),
+            Principal::Owner => "you".to_owned(),
             Principal::Engine => "engine".to_owned(),
             Principal::Service { name } => name.clone(),
             Principal::Session { session } => self.author(session).name,
         }
     }
 
-    fn post(&self, entry: &FeedEntry, author: &Author, first: bool, last: bool) -> UiNode {
-        let event = SessionEvent {
-            seq: entry.seq,
-            session_id: String::new(),
-            kind: "assistant_message".to_owned(),
-            payload: json!({ "content": entry.post.text }),
-        };
+    fn post(&self, entry: &FeedEntry, author: &Author, first: bool) -> UiNode {
         let mut column = Vec::new();
         if first {
             column.push(self.name_line(entry, author));
         }
-        column.push(events::assistant_message(&event, last));
+        column.push(UiNode::Markdown {
+            id: format!("post-body-{}", entry.seq),
+            content: entry.post.text.clone(),
+            stream_smooth: false,
+        });
         let group = format!("post-{}", entry.seq);
         let gutter = if first {
             tile(author)
@@ -145,14 +144,17 @@ impl Feed<'_> {
             },
             column,
         );
+        let copy = copy_bar(entry, &group);
         nodes::boxed(
             NodeStyle {
                 axis: Axis::Horizontal,
                 gap: Some(16),
+                position: Some(PositionSpec::Relative),
                 hover_group: Some(group),
+                animation: Some(nodes::slide_up()),
                 ..NodeStyle::default()
             },
-            vec![gutter, body],
+            vec![gutter, body, copy],
         )
     }
 
@@ -240,6 +242,38 @@ impl Feed<'_> {
             vec![clock],
         )
     }
+}
+
+fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
+    let copy = Action::new(
+        &format!("msg-copy-{}", entry.seq),
+        "client.clipboard",
+        "copy",
+    )
+    .icon("copy")
+    .tooltip("Copy")
+    .variant(ButtonVariant::CompactIcon)
+    .payload(json!({ "text": entry.post.text }))
+    .build();
+    nodes::boxed(
+        NodeStyle {
+            position: Some(PositionSpec::Absolute {
+                top: Some(-6),
+                right: Some(0),
+                bottom: None,
+                left: None,
+            }),
+            padding_x: Some(2),
+            padding_y: Some(2),
+            radius: Some(8),
+            bg: Some(SurfaceBg::Card),
+            border: Some(BorderSide::All),
+            shadow: Some(ShadowSize::Sm),
+            reveal_on_hover_group: Some(group.to_owned()),
+            ..NodeStyle::default()
+        },
+        vec![copy],
+    )
 }
 
 fn line_box(style: NodeStyle, child: UiNode) -> UiNode {

@@ -1,9 +1,12 @@
 use super::*;
 
 use dyna_room::time::Clock;
+use dyna_room::types::{Conversation, PostCreated};
 use nacho_contracts::ui::{SurfaceBg, UiNode, UiTone};
 
 use super::feed_tail::feed_rows;
+use crate::models::FeedEntry;
+use crate::ui_feed;
 use crate::ui_identity::{hue, initials};
 
 const NOW_MS: i64 = 1_700_000_000_000;
@@ -23,6 +26,27 @@ async fn session_post(state: &RoomsState, host: &FakeHost, room_id: &str, from: 
     ops::post_message(state, host, input).await.unwrap();
 }
 
+fn owner_entry(seq: u64, at_ms: i64, mentions: Vec<Principal>) -> FeedEntry {
+    FeedEntry {
+        id: format!("entry-{seq}"),
+        seq,
+        from: Principal::Owner,
+        surface: Surface::Feed,
+        post: PostCreated {
+            text: format!("post {seq}"),
+            home: Conversation::Feed,
+            mentions,
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+        },
+        created_at_ms: at_ms,
+        deliveries: Vec::new(),
+        end_turn: false,
+    }
+}
+
 fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
     rows.iter()
         .map(|row| (row.clone(), serde_json::to_string(row).unwrap()))
@@ -31,7 +55,7 @@ fn row_with(rows: &[UiNode], text: &str) -> (UiNode, String) {
 }
 
 #[tokio::test]
-async fn an_owner_post_is_a_row_named_owner_with_the_accent_tile() {
+async fn an_owner_post_is_a_row_named_you_with_the_accent_tile() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -42,7 +66,7 @@ async fn an_owner_post_is_a_row_named_owner_with_the_accent_tile() {
     let (_, json) = row_with(&feed_rows(&state, &host).await, "hi from aria");
     let accent = serde_json::to_string(&SurfaceBg::Accent).unwrap();
     let bubble = serde_json::to_string(&SurfaceBg::UserBubble).unwrap();
-    assert!(json.contains("\"value\":\"owner\""));
+    assert!(json.contains("\"value\":\"you\""));
     assert!(json.contains(&format!("\"bg\":{accent}")));
     assert!(json.contains("\"name\":\"user\""));
     assert!(!json.contains(&bubble));
@@ -72,7 +96,7 @@ async fn consecutive_root_posts_are_one_run_with_one_name_line() {
         1
     );
     assert_eq!(run.matches("\"name\":\"box\"").count(), 1);
-    assert_eq!(run.matches("\"tooltip\":\"Copy\"").count(), 1);
+    assert_eq!(run.matches("\"tooltip\":\"Copy\"").count(), 2);
 
     let (_, other) = row_with(&rows, "from the lead");
     assert!(other.contains("\"value\":\"planner-two\""));
@@ -112,6 +136,35 @@ async fn a_long_recipient_list_ends_with_an_ellipsis() {
     assert!(json.contains("\"→ reviewer-with-a-long-name-0, "));
     assert!(json.contains("…\""));
     assert!(!json.contains("reviewer-with-a-long-name-5"));
+}
+
+#[test]
+fn a_run_breaks_on_new_recipients_or_a_new_local_day() {
+    let clock = Clock {
+        now_ms: NOW_MS,
+        offset_minutes: -360,
+    };
+    let lead = vec![Principal::session("lead")];
+    let ci = vec![Principal::session("ci")];
+    let same = [
+        owner_entry(1, NOW_MS, lead.clone()),
+        owner_entry(2, NOW_MS + 3_600_000, lead.clone()),
+    ];
+    assert_eq!(ui_feed::build(&same, &[], clock).len(), 1);
+    let retargeted = [
+        owner_entry(1, NOW_MS, lead.clone()),
+        owner_entry(2, NOW_MS, ci),
+    ];
+    let rows = ui_feed::build(&retargeted, &[], clock);
+    assert_eq!(rows.len(), 2);
+    let second = serde_json::to_string(&rows[1]).unwrap();
+    assert!(second.contains("post 2") && second.contains("\"value\":\"you\""));
+    let midnight = 1_700_028_000_000;
+    let night = [
+        owner_entry(1, midnight - 60_000, lead.clone()),
+        owner_entry(2, midnight + 60_000, lead),
+    ];
+    assert_eq!(ui_feed::build(&night, &[], clock).len(), 2);
 }
 
 #[tokio::test]
