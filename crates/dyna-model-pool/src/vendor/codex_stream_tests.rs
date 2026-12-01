@@ -282,7 +282,7 @@ async fn adapter_streams_the_draft_through_the_pool_and_collects_error_bodies() 
         .call_service(
             SERVICE_NAME,
             "complete",
-            Payload::json(&complete_req("gpt-5.4-codex", "sess-codex")).unwrap(),
+            Payload::json(&complete_req("openai", "gpt-5.4-codex", "sess-codex")).unwrap(),
         )
         .await
         .unwrap()
@@ -326,7 +326,10 @@ async fn adapter_collects_non_2xx_bodies_and_classifies_them() {
     });
     let adapter = CodexAdapter::new(Arc::clone(&unauthorized) as Arc<dyn CodexTransport>);
     let err = adapter
-        .complete(&account(), complete_req("gpt-5.4-codex", "sess-codex"))
+        .complete(
+            &account(),
+            complete_req("openai", "gpt-5.4-codex", "sess-codex"),
+        )
         .await
         .unwrap_err();
     assert_eq!(

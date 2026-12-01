@@ -6,11 +6,10 @@ use serde_json::Value;
 
 use crate::http_client::HttpStreamResponse;
 use crate::stream_draft::StreamDraft;
-use crate::vendor::VendorError;
 use crate::vendor::claude::{
-    http_to_vendor_err, parse_claude_http_error, parse_claude_json_response, parse_token_usage,
-    unalias_tool_name,
+    parse_claude_http_error, parse_claude_json_response, parse_token_usage, unalias_tool_name,
 };
+use crate::vendor::{VendorError, http_to_vendor_err};
 
 pub(crate) async fn read_response(
     resp: HttpStreamResponse,

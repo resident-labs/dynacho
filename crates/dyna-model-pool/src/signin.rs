@@ -49,6 +49,7 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "Claude",
         Vendor::Codex => "ChatGPT",
+        Vendor::OpenCodeGo => "OpenCode Go",
     }
 }
 

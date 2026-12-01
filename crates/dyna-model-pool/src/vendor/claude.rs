@@ -20,7 +20,7 @@ use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, stream_draft::StreamDraft};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
-    StartOAuthRes, VendorAdapter, VendorError, claude_stream, claude_token,
+    StartOAuthRes, VendorAdapter, VendorError, claude_stream, claude_token, http_to_vendor_err,
 };
 
 pub const CLAUDE_API_BASE: &str = "https://api.anthropic.com";
@@ -1659,10 +1659,6 @@ pub(crate) fn parse_token_usage(val: Option<&Value>) -> Option<TokenUsage> {
         completion_tokens: u32::try_from(completion).unwrap_or(u32::MAX),
         ..TokenUsage::default()
     })
-}
-
-pub(crate) fn http_to_vendor_err(err: HttpClientError) -> VendorError {
-    VendorError::Network(err.to_string())
 }
 
 pub fn is_valid_device_id(value: &str) -> bool {

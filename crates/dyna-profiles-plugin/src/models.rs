@@ -6,7 +6,7 @@ use crate::host::HostError;
 
 const MAX_NAME_LEN: usize = 64;
 pub(crate) const MAX_RATING: u8 = 10;
-const ACCOUNT_PROVIDERS: [&str; 2] = ["anthropic", "openai"];
+const ACCOUNT_PROVIDERS: [&str; 3] = ["anthropic", "openai", "opencode-go"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -50,7 +50,7 @@ impl Profile {
         let model = required("model", &self.model)?;
         if self.route == Route::Accounts && !ACCOUNT_PROVIDERS.contains(&provider.as_str()) {
             return Err(invalid(format!(
-                "route accounts runs only on the Claude or ChatGPT accounts in Settings > Accounts, so its provider is anthropic or openai, not '{provider}'"
+                "route accounts runs on the accounts in Settings > Accounts, so its provider is anthropic, openai or opencode-go, not '{provider}'"
             )));
         }
         let r = self.ratings;

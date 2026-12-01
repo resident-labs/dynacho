@@ -8,13 +8,13 @@ use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
+use crate::DynaModelPoolPlugin;
 use crate::context_cell::ContextCell;
 use crate::quota::{AdmissionConfig, QuotaRouter};
 use crate::refresh::{RefreshConfig, RefreshManager};
 use crate::store::{NAMESPACE, NewAccount, PoolStore, SecretString, TokenGrant, Vendor};
 use crate::stream_draft::STREAM_NS;
 use crate::vendor::{VendorAdapter, VendorRegistry};
-use crate::{DynaModelPoolPlugin, SERVICE_NAME};
 
 #[derive(Default)]
 pub(crate) struct StorageLog {
@@ -414,10 +414,10 @@ pub(crate) async fn pool_with_account(
     plugin
 }
 
-pub(crate) fn complete_req(model: &str, session_id: &str) -> CompleteReq {
+pub(crate) fn complete_req(provider: &str, model: &str, session_id: &str) -> CompleteReq {
     CompleteReq {
         config: ModelConfig {
-            provider: SERVICE_NAME.to_owned(),
+            provider: provider.to_owned(),
             model: model.to_owned(),
             base_url: None,
             api_key: None,

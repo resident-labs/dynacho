@@ -4,6 +4,11 @@ mod claude_token;
 pub mod codex;
 mod codex_error;
 mod codex_stream;
+pub mod opencode_go;
+mod usage_json;
+
+#[cfg(test)]
+mod opencode_go_tests;
 
 #[cfg(test)]
 mod claude_stream_tests;
@@ -23,6 +28,7 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 
+use crate::http_client::HttpClientError;
 use crate::quota::QuotaReading;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 
@@ -175,6 +181,10 @@ pub trait VendorAdapter: Send + Sync {
     fn classify_error(&self, err: &VendorError) -> ErrorClassification {
         default_classify_error(err)
     }
+}
+
+pub(crate) fn http_to_vendor_err(err: HttpClientError) -> VendorError {
+    VendorError::Network(err.to_string())
 }
 
 pub fn default_classify_error(err: &VendorError) -> ErrorClassification {

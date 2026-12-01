@@ -187,7 +187,7 @@ async fn complete_via(
     model: &str,
     session: &str,
 ) -> Result<CompleteRes, KernelError> {
-    let req = complete_req(model, session);
+    let req = complete_req("anthropic", model, session);
     let out = plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
         .await?;

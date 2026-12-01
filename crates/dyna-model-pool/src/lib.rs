@@ -1,4 +1,5 @@
 mod accounts;
+mod add_key;
 mod api_keys;
 pub mod context_cell;
 mod home_card;
@@ -17,6 +18,8 @@ pub mod vendor;
 
 #[cfg(test)]
 mod accounts_tests;
+#[cfg(test)]
+mod add_key_tests;
 #[cfg(test)]
 mod api_keys_tests;
 #[cfg(test)]
@@ -234,6 +237,7 @@ impl DynaModelPoolPlugin {
             "clear_soft_pin" => self.handle_clear_soft_pin(input),
             "routing_snapshot" => self.handle_routing_snapshot(input),
             "quota_status" => self.handle_quota_status(input).await,
+            "add_key" => self.handle_add_key(input).await,
             "render_ui" => self.handle_render_ui(input).await,
             "ui_action" => self.handle_ui_action(input).await,
             other => Err(KernelError::plugin(
@@ -680,31 +684,19 @@ impl PluginInstance for DynaModelPoolPlugin {
 }
 
 fn resolve_vendor(req: &CompleteReq) -> Result<Vendor, KernelError> {
-    let provider = req.config.provider.to_ascii_lowercase();
-    if provider.contains("claude") || provider.contains("anthropic") {
-        return Ok(Vendor::Claude);
+    let provider = req.config.provider.trim();
+    match provider {
+        "anthropic" => Ok(Vendor::Claude),
+        "openai" => Ok(Vendor::Codex),
+        "opencode-go" => Ok(Vendor::OpenCodeGo),
+        _ => Err(KernelError::plugin(
+            "unknown_vendor",
+            format!(
+                "cannot resolve vendor for provider '{provider}' model '{}'",
+                req.config.model
+            ),
+        )),
     }
-    if provider.contains("codex") || provider.contains("openai") {
-        return Ok(Vendor::Codex);
-    }
-    let model = req.config.model.to_ascii_lowercase();
-    if model.contains("claude") {
-        return Ok(Vendor::Claude);
-    }
-    if model.contains("codex")
-        || model.starts_with("gpt-")
-        || model.starts_with("o3")
-        || model.starts_with("o4")
-    {
-        return Ok(Vendor::Codex);
-    }
-    Err(KernelError::plugin(
-        "unknown_vendor",
-        format!(
-            "cannot resolve vendor for provider '{}' model '{}'",
-            req.config.provider, req.config.model
-        ),
-    ))
 }
 
 fn store_to_kernel_err(err: StoreError) -> KernelError {

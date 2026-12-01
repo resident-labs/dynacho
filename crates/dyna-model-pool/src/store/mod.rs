@@ -13,7 +13,7 @@ use thiserror::Error;
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::context_cell::ContextCell;
-use keys::{StoredAffinity, parse_entries};
+use keys::{StoredAffinity, normal_meta, parse_entries};
 
 pub const NAMESPACE: &str = "dyna_model_pool";
 pub(super) const IMPORTED_KEY: &str = "meta:imported";
@@ -46,6 +46,8 @@ impl fmt::Debug for SecretString {
 pub enum Vendor {
     Claude,
     Codex,
+    #[serde(rename = "opencode-go")]
+    OpenCodeGo,
 }
 
 impl Vendor {
@@ -53,6 +55,7 @@ impl Vendor {
         match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::OpenCodeGo => "opencode-go",
         }
     }
 
@@ -60,6 +63,7 @@ impl Vendor {
         match raw.trim().to_ascii_lowercase().as_str() {
             "claude" => Ok(Self::Claude),
             "codex" => Ok(Self::Codex),
+            "opencode-go" => Ok(Self::OpenCodeGo),
             other => Err(StoreError::InvalidVendor(other.to_owned())),
         }
     }
@@ -177,6 +181,23 @@ pub struct NewAccount {
     pub identity: String,
     pub grant: TokenGrant,
     pub vendor_meta_json: String,
+}
+
+impl NewAccount {
+    pub fn staged(self, now: i64) -> AccountRecord {
+        AccountRecord {
+            id: self.id,
+            vendor: self.vendor,
+            label: self.label,
+            identity: self.identity,
+            created_at: now,
+            state: AccountState::Staged,
+            grant: self.grant,
+            vendor_meta_json: normal_meta(self.vendor_meta_json),
+            quarantine_reason: None,
+            updated_at: now,
+        }
+    }
 }
 
 impl fmt::Debug for NewAccount {
