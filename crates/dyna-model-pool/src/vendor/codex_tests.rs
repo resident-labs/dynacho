@@ -376,6 +376,7 @@ async fn oauth_start_and_exchange_extract_jwt_claims() {
             code: SecretString::new("auth-code-1"),
             redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
             pkce_verifier: started.pkce_verifier,
+            state: "state-1".to_owned(),
         })
         .await
         .unwrap();
@@ -621,6 +622,7 @@ async fn oauth_string_invalid_grant_without_description_triggers_quarantine() {
             code: SecretString::new("code-1"),
             redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
             pkce_verifier: SecretString::new("verifier-1"),
+            state: "state-1".to_owned(),
         })
         .await
         .unwrap_err();
@@ -668,6 +670,7 @@ async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
             code: SecretString::new("c1"),
             redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
             pkce_verifier: SecretString::new("v1"),
+            state: "state-1".to_owned(),
         })
         .await
         .unwrap_err();
@@ -678,6 +681,7 @@ async fn exchange_oauth_rejects_empty_refresh_token_or_identity() {
             code: SecretString::new("c2"),
             redirect_uri: "http://localhost:1455/auth/callback".to_owned(),
             pkce_verifier: SecretString::new("v2"),
+            state: "state-1".to_owned(),
         })
         .await
         .unwrap_err();

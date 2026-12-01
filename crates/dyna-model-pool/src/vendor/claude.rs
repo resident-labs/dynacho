@@ -19,7 +19,7 @@ use crate::quota::{BalanceState, QuotaReading, QuotaWindow, now_unix_secs};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
-    StartOAuthRes, VendorAdapter, VendorError,
+    StartOAuthRes, VendorAdapter, VendorError, claude_token,
 };
 
 pub const CLAUDE_API_BASE: &str = "https://api.anthropic.com";
@@ -175,21 +175,13 @@ impl ClaudeAdapter {
         &self,
         access_token: &SecretString,
     ) -> Result<ClaudeVendorMeta, VendorError> {
-        let mut headers = OrderedHeaders::new();
-        headers.push("Accept", "application/json, text/plain, */*");
-        headers.push("Authorization", format!("Bearer {}", access_token.expose()));
-        headers.push("User-Agent", "axios/1.15.2");
-        headers.push("anthropic-beta", CLAUDE_USAGE_BETA);
         let resp = self
             .transport
-            .send(HttpRequest {
-                method: HttpMethod::Get,
-                url: self.profile_url.clone(),
-                headers,
-                body: Vec::new(),
-                redirect: RedirectMode::None,
-                max_body_bytes: USAGE_MAX_BODY_BYTES,
-            })
+            .send(claude_token::control_plane_get(
+                self.profile_url.clone(),
+                access_token,
+                None,
+            ))
             .await
             .map_err(http_to_vendor_err)?;
         if resp.status != 200 {
@@ -287,24 +279,13 @@ impl ClaudeAdapter {
         &self,
         account: &AccountRecord,
     ) -> Result<QuotaReading, VendorError> {
-        let mut headers = OrderedHeaders::new();
-        headers.push("Accept", "application/json, text/plain, */*");
-        headers.push(
-            "Authorization",
-            format!("Bearer {}", account.grant.access_token.expose()),
-        );
-        headers.push("User-Agent", "axios/1.15.2");
-        headers.push("anthropic-beta", CLAUDE_USAGE_BETA);
         let resp = self
             .transport
-            .send(HttpRequest {
-                method: HttpMethod::Get,
-                url: self.usage_url.clone(),
-                headers,
-                body: Vec::new(),
-                redirect: RedirectMode::None,
-                max_body_bytes: USAGE_MAX_BODY_BYTES,
-            })
+            .send(claude_token::control_plane_get(
+                self.usage_url.clone(),
+                &account.grant.access_token,
+                Some(CLAUDE_USAGE_BETA),
+            ))
             .await
             .map_err(http_to_vendor_err)?;
         if resp.status != 200 {
@@ -322,14 +303,7 @@ impl ClaudeAdapter {
         &self,
         req: ExchangeOAuthReq,
     ) -> Result<ExchangeOAuthRes, VendorError> {
-        let body = serde_json::to_vec(&json!({
-            "grant_type": "authorization_code",
-            "code": req.code.expose(),
-            "redirect_uri": req.redirect_uri,
-            "client_id": CLAUDE_OAUTH_CLIENT_ID,
-            "code_verifier": req.pkce_verifier.expose(),
-        }))
-        .map_err(|e| VendorError::Other(e.to_string()))?;
+        let body = claude_token::exchange_body(&req)?;
         let resp = self.send_token_request(body).await?;
         if resp.status != 200 {
             return Err(parse_oauth_token_error(&resp));
@@ -339,6 +313,15 @@ impl ClaudeAdapter {
             .fetch_profile(&outcome.grant.access_token)
             .await
             .unwrap_or_default();
+        let roles_url = format!("{}/api/oauth/claude_cli/roles", self.api_base);
+        let _ = self
+            .transport
+            .send(claude_token::control_plane_get(
+                roles_url,
+                &outcome.grant.access_token,
+                None,
+            ))
+            .await;
         let identity = if !meta.email.is_empty() {
             meta.email.clone()
         } else {
@@ -355,15 +338,11 @@ impl ClaudeAdapter {
     }
 
     async fn send_token_request(&self, body: Vec<u8>) -> Result<HttpResponse, VendorError> {
-        let mut headers = OrderedHeaders::new();
-        headers.push("Accept", "application/json, text/plain, */*");
-        headers.push("Content-Type", "application/json");
-        headers.push("User-Agent", "axios/1.15.2");
         self.transport
             .send(HttpRequest {
                 method: HttpMethod::Post,
                 url: self.token_url.clone(),
-                headers,
+                headers: claude_token::axios_headers(),
                 body,
                 redirect: RedirectMode::None,
                 max_body_bytes: USAGE_MAX_BODY_BYTES,
