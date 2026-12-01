@@ -23,7 +23,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
 ) -> Result<Vec<SteerItem>, HostError> {
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
     let resendable = |d: &Delivery| {
-        d.state == DeliveryState::Pending
+        (d.state == DeliveryState::Pending && (!claim.steered || d.wake))
             || (claim.sent_at.is_some() && matches!(d.state, DeliveryState::Sent { .. }))
     };
     let min_seq = rt

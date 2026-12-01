@@ -11,6 +11,7 @@ pub(crate) async fn pending_entries<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
+    wake_only: bool,
 ) -> Result<Vec<FeedEntry>, HostError> {
     let rt = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id))
         .await?
@@ -18,7 +19,7 @@ pub(crate) async fn pending_entries<H: Host + ?Sized>(
     let pending: HashSet<u64> = rt
         .open_deliveries
         .iter()
-        .filter(|d| d.state == DeliveryState::Pending)
+        .filter(|d| d.state == DeliveryState::Pending && (!wake_only || d.wake))
         .map(|d| d.seq)
         .collect();
     let after = pending
@@ -33,7 +34,7 @@ pub(crate) async fn pending_entries<H: Host + ?Sized>(
                 || (e.seq > rt.watermark
                     && e.deliveries
                         .iter()
-                        .any(|d| d.to.session_id() == Some(session_id)))
+                        .any(|d| d.to.session_id() == Some(session_id) && (!wake_only || d.wake)))
         })
         .collect())
 }
@@ -42,7 +43,7 @@ pub(crate) async fn owner_pending<H: Host + ?Sized>(
     host: &H,
     req: OwnerPendingReq,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let mut entries = pending_entries(host, &req.room_id, &req.session_id).await?;
+    let mut entries = pending_entries(host, &req.room_id, &req.session_id, false).await?;
     entries.retain(|e| e.from == Principal::Owner);
     Ok(entries)
 }
