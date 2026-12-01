@@ -2,8 +2,8 @@ use dyna_room::api::{FeedEntry, RoomSummary, SessionSummary};
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, NodeStyle, OverflowMode, PositionSpec,
-    ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeStyle, OverflowMode,
+    PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
@@ -20,8 +20,12 @@ const NAME_CHARS: usize = 36;
 const NAME_MAX_WIDTH: u16 = 320;
 const LINE_HEIGHT: u16 = 18;
 const LINE_GAP: u16 = 8;
+const EVENT_ICON: u16 = 14;
+const EVENT_GAP: u16 = 10;
 pub(crate) const COLUMN_AT_920: u16 = 564;
-const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16;
+const BAR_WIDTH: u16 = 52;
+const BAR_TOP: i16 = -14;
+const TEXT_COLUMN_AT_920: u16 = COLUMN_AT_920 - TILE - 16 - BAR_WIDTH;
 pub(crate) const OWNER_LABEL: &str = "you";
 pub(crate) const CHAR_TENTHS_PX: u16 = 66;
 
@@ -68,10 +72,15 @@ impl Feed<'_> {
         let (first, _) = run.split_first()?;
         let text = &first.post.text;
         let author = match &first.from {
-            Principal::Engine => return Some(nodes::text(text, TextSize::Xs, UiTone::Muted)),
+            Principal::Engine => {
+                let mentions = &first.post.mentions;
+                let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
+                let to = named.then(|| format!("→ {}", self.recipients(mentions)));
+                return Some(event_row("info", to, text));
+            }
             Principal::Service { name } => {
-                let line = format!("{name}: {text}");
-                return Some(nodes::text(line, TextSize::Xs, UiTone::Muted));
+                let icon = if name == "github" { "github" } else { "info" };
+                return Some(event_row(icon, Some(name.clone()), text));
             }
             Principal::Owner => Author {
                 name: OWNER_LABEL.to_owned(),
@@ -81,8 +90,7 @@ impl Feed<'_> {
         };
         let rows = run
             .iter()
-            .enumerate()
-            .map(|(idx, entry)| self.post(entry, &author, idx == 0))
+            .map(|entry| self.post(entry, &author, first))
             .collect();
         Some(nodes::boxed(
             NodeStyle {
@@ -114,7 +122,13 @@ impl Feed<'_> {
         }
     }
 
-    fn post(&self, entry: &FeedEntry, author: &Author, first: bool) -> UiNode {
+    fn recipients(&self, mentions: &[Principal]) -> String {
+        let names: Vec<String> = mentions.iter().map(|p| self.label(p)).collect();
+        names.join(", ")
+    }
+
+    fn post(&self, entry: &FeedEntry, author: &Author, head: &FeedEntry) -> UiNode {
+        let first = entry.seq == head.seq;
         let mut column = Vec::new();
         if first {
             column.push(self.name_line(entry, author));
@@ -127,7 +141,7 @@ impl Feed<'_> {
         let gutter = if first {
             tile(&author.name, author.face, TILE)
         } else {
-            self.follow_time(entry, &group)
+            self.follow_time(entry, head, &group)
         };
         let body = nodes::boxed(
             NodeStyle {
@@ -139,6 +153,13 @@ impl Feed<'_> {
             column,
         );
         let copy = copy_bar(entry, &group);
+        let reserved = nodes::boxed(
+            NodeStyle {
+                width: Some(BAR_WIDTH - 16),
+                ..NodeStyle::default()
+            },
+            Vec::new(),
+        );
         nodes::boxed(
             NodeStyle {
                 axis: Axis::Horizontal,
@@ -148,7 +169,7 @@ impl Feed<'_> {
                 animation: Some(nodes::slide_up()),
                 ..NodeStyle::default()
             },
-            vec![gutter, body, copy],
+            vec![gutter, body, reserved, copy],
         )
     }
 
@@ -188,9 +209,9 @@ impl Feed<'_> {
             ),
         ];
         if !entry.post.mentions.is_empty() {
-            let names: Vec<String> = entry.post.mentions.iter().map(|p| self.label(p)).collect();
+            let names = self.recipients(&entry.post.mentions);
             let room = usize::from((TEXT_COLUMN_AT_920 - 2 * LINE_GAP) * 10 / CHAR_TENTHS_PX);
-            let to = target_line(&names.join(", "), room.saturating_sub(used).max(8));
+            let to = target_line(&names, room.saturating_sub(used).max(8));
             let rest = NodeStyle {
                 flex_grow: Some(1),
                 padding_y: Some(1),
@@ -210,17 +231,21 @@ impl Feed<'_> {
         )
     }
 
-    fn follow_time(&self, entry: &FeedEntry, group: &str) -> UiNode {
-        let clock = UiNode::RichText {
-            value: self.clock.time(entry.created_at_ms),
-            size: TextSize::Xs,
-            tone: UiTone::Muted,
-            bold: false,
-            mono: false,
-            color: None,
-            size_px: Some(11),
-            weight: None,
-        };
+    fn follow_time(&self, entry: &FeedEntry, head: &FeedEntry, group: &str) -> UiNode {
+        let mut clock = Vec::new();
+        if entry.created_at_ms.div_euclid(60_000) != head.created_at_ms.div_euclid(60_000) {
+            let time = self.clock.time(entry.created_at_ms);
+            clock.push(UiNode::RichText {
+                value: time.split(' ').next().unwrap_or_default().to_owned(),
+                size: TextSize::Xs,
+                tone: UiTone::Muted,
+                bold: false,
+                mono: false,
+                color: None,
+                size_px: Some(11),
+                weight: None,
+            });
+        }
         nodes::boxed(
             NodeStyle {
                 width: Some(TILE),
@@ -229,9 +254,73 @@ impl Feed<'_> {
                 reveal_on_hover_group: Some(group.to_owned()),
                 ..NodeStyle::default()
             },
-            vec![clock],
+            clock,
         )
     }
+}
+
+fn event_row(icon: &str, name: Option<String>, text: &str) -> UiNode {
+    let mut line = Vec::new();
+    let mut said = text.to_owned();
+    if let Some(name) = name {
+        line.push(UiNode::RichText {
+            value: clean_title(&name, NAME_CHARS),
+            size: TextSize::Sm,
+            tone: UiTone::Default,
+            bold: false,
+            mono: false,
+            color: None,
+            size_px: None,
+            weight: Some(FontWeightSpec::Medium),
+        });
+        said = format!("· {text}");
+    }
+    line.push(nodes::boxed(
+        NodeStyle {
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![nodes::text(said, TextSize::Sm, UiTone::Muted)],
+    ));
+    let gutter = event_gutter(icon);
+    let words = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            flex_grow: Some(1),
+            gap: Some(4),
+            ..NodeStyle::default()
+        },
+        line,
+    );
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            gap: Some(EVENT_GAP),
+            animation: Some(nodes::slide_up()),
+            ..NodeStyle::default()
+        },
+        vec![gutter, words],
+    )
+}
+
+fn event_gutter(icon: &str) -> UiNode {
+    let icon = UiNode::Icon {
+        name: icon.to_owned(),
+        size: Some(EVENT_ICON),
+        tone: UiTone::Muted,
+        color: None,
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            width: Some(TILE + 16 - EVENT_GAP),
+            height: Some(LINE_HEIGHT),
+            align: Some(Align::Center),
+            justify: Some(Justify::End),
+            ..NodeStyle::default()
+        },
+        vec![icon],
+    )
 }
 
 pub(crate) fn target_line(to: &str, max_chars: usize) -> UiNode {
@@ -270,7 +359,7 @@ fn copy_bar(entry: &FeedEntry, group: &str) -> UiNode {
             axis: Axis::Horizontal,
             gap: Some(2),
             position: Some(PositionSpec::Absolute {
-                top: Some(-6),
+                top: Some(BAR_TOP),
                 right: Some(0),
                 bottom: None,
                 left: None,
