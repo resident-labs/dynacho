@@ -187,7 +187,7 @@ async fn save<H: Host + ?Sized>(
             },
         }
     };
-    let name = match apply_edit(host, "", edit).await {
+    let name = match apply_edit(host, edit).await {
         Ok(value) => saved_name(&value),
         Err(error) => {
             let error = refusal(&error);
@@ -326,7 +326,7 @@ async fn delete<H: Host + ?Sized>(
     let Some(name) = editor.existing.clone() else {
         return Err("A new profile has nothing to delete.".to_owned());
     };
-    match apply_edit(host, "", Edit::Remove { name: name.clone() }).await {
+    match apply_edit(host, Edit::Remove { name: name.clone() }).await {
         Ok(_) => {
             state.editor = None;
             state.notice = Some(format!("Deleted {name}."));
