@@ -347,7 +347,7 @@ fn quota(label: &str, windows: Vec<crate::quota_status::WindowStatus>) -> Accoun
 #[test]
 fn the_card_with_no_accounts_says_so_and_has_no_button() {
     let card = serde_json::to_string(&home_card::surface(&[], 1_000)).unwrap();
-    assert!(card.contains("Model usage"));
+    assert!(card.contains("MODEL USAGE"));
     assert!(card.contains("No model accounts yet"));
     assert!(!card.contains("model_pool.refresh_usage"));
 }
@@ -363,8 +363,8 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
     };
     let accounts = [quota("Claude 3", vec![window]), quota("Claude 4", Vec::new())];
     let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
-    assert!(card.contains("weekly 57% · resets in 1d 1h"));
+    assert!(card.contains("Weekly 57% · resets in 1d 1h"));
     assert!(card.contains("Claude 3"));
-    assert!(card.contains("no reading"));
+    assert!(card.contains("No usage reading yet"));
     assert!(card.contains("model_pool.refresh_usage"));
 }

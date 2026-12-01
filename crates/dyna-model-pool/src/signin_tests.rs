@@ -70,6 +70,9 @@ async fn starting_a_sign_in_shows_the_link_and_a_paste_box() {
     assert!(res.ok);
     let card = card(&plugin).await;
     assert!(card.contains("auth.example.test/authorize"));
+    assert!(card.contains("\"service\":\"client.clipboard\""));
+    assert!(card.contains("Copy sign-in link"));
+    assert!(!card.contains("selectable_text"));
     assert!(card.contains("dyna_pool_callback"));
     assert!(card.contains("model_pool.signin_finish"));
     assert!(card.contains("model_pool.signin_cancel"));
@@ -115,7 +118,8 @@ async fn a_wrong_paste_keeps_the_sign_in_and_says_why() {
     .await;
     assert!(!res.ok);
     let after = card(&plugin).await;
-    assert!(after.contains("Sign-in failed"));
+    assert!(after.contains("doesn't match this sign-in"));
+    assert!(!after.contains("plugin error"));
     assert!(after.contains("dyna_pool_callback"));
     assert!(plugin.store().list_accounts(Some(Vendor::Claude)).unwrap().is_empty());
 }
@@ -150,7 +154,7 @@ async fn a_code_the_vendor_rejects_keeps_the_sign_in_open_with_the_error_in_the_
     .await;
     assert!(!res.ok);
     let after = card(&plugin).await;
-    assert!(after.contains("Sign-in failed"));
+    assert!(after.contains("Claude didn't accept that code"));
     assert!(after.contains("dyna_pool_callback"));
     let retry = act(
         &plugin,

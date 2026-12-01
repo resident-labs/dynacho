@@ -24,9 +24,10 @@ fn a_healthy_machine_shows_its_name_and_reserved_percentages_only() {
     register(&host, make_host("local", 4000, 8192, true));
     reserve(&host, "r1", "local");
     let rendered = render(&host, "dyna.home").unwrap();
-    assert!(rendered.contains("Machines"));
+    assert!(rendered.contains("MACHINES"));
     assert!(rendered.contains("CPU 25% · Mem 25% reserved"));
-    for absent in ["badge", "progress", "\"up\"", "agents on", "box", "1000", "8192"] {
+    assert!(rendered.contains("\"tone\":\"success\""));
+    for absent in ["badge", "progress", "\"up\"", "agents on", "1000", "8192"] {
         assert!(!rendered.contains(absent), "{absent}");
     }
 }
@@ -48,10 +49,10 @@ fn only_the_exception_gets_a_muted_word() {
     far.agents_enabled = false;
     register(&host, far);
     let rendered = render(&host, "dyna.home").unwrap();
-    assert!(rendered.contains("\"value\":\"down\",\"tone\":\"muted\""));
-    assert!(rendered.contains("\"value\":\"agents off\",\"tone\":\"muted\""));
-    assert_eq!(rendered.matches("down").count(), 1);
-    assert_eq!(rendered.matches("agents off").count(), 1);
+    assert!(rendered.contains("\"value\":\"Down · Agents off\""));
+    assert!(rendered.contains("\"tone\":\"danger\""));
+    assert_eq!(rendered.matches("Down").count(), 1);
+    assert_eq!(rendered.matches("Agents off").count(), 1);
     assert!(!rendered.contains("badge"));
     assert_eq!(rendered.matches("reserved").count(), 1);
 }
@@ -70,7 +71,7 @@ fn a_host_with_zero_totals_shows_only_its_name() {
 fn no_hosts_shows_a_muted_line_and_another_slot_is_an_error() {
     let host = FakeHost::default();
     let rendered = render(&host, "dyna.home").unwrap();
-    assert!(rendered.contains("Machines"));
+    assert!(rendered.contains("MACHINES"));
     assert!(rendered.contains("No machines registered"));
     register(&host, make_host("local", 4000, 8192, true));
     assert_eq!(

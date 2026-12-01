@@ -52,6 +52,22 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
     }
 }
 
+fn finish_error(vendor: Vendor, error: &KernelError) -> String {
+    let KernelError::Plugin { code, message } = error else {
+        return format!("Sign-in failed: {error}");
+    };
+    match code.as_str() {
+        "invalid" => "That address or code doesn't match this sign-in. Paste the whole address you land on after signing in from this link.".to_owned(),
+        "oauth_error" => format!(
+            "{} didn't accept that code. Codes work once, so sign in again from the link and paste the new address.",
+            vendor_name(vendor)
+        ),
+        "expired" => "This sign-in expired. Connect again to get a new link.".to_owned(),
+        "wrong_account" => "That's a different account from the one being reconnected. Reconnect and sign in with the same account.".to_owned(),
+        _ => format!("Sign-in failed: {message}"),
+    }
+}
+
 fn outcome(ok: bool, message: Option<String>) -> Payload {
     Payload::json(&UiActionRes {
         ok,
@@ -166,7 +182,7 @@ impl DynaModelPoolPlugin {
                 Ok(())
             }
             Err(error) => {
-                let message = format!("Sign-in failed: {error}");
+                let message = finish_error(pending.vendor, &error);
                 let retry = matches!(&error, KernelError::Plugin { code, .. } if code == "invalid" || code == "oauth_error");
                 self.set_signin(retry.then_some(pending), Some(message.clone()));
                 Err(message)

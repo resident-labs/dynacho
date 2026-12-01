@@ -1,13 +1,15 @@
 use nacho_contracts::ui::{
-    ButtonVariant, NodeStyle, UiActionReq, UiActionRes, UiNode, UiSurface, UiTone,
+    Align, Axis, ButtonVariant, Justify, NodeStyle, TextSize, UiActionReq, UiActionRes, UiNode,
+    UiSurface, UiTone,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::quota::now_unix_secs;
+use crate::accounts::nodes::{self, Action};
 use crate::accounts::{self, AccountsView};
-use crate::signin;
+use crate::signin::{self, vendor_name};
 use crate::quota_status::{AccountQuota, WindowStatus};
 use crate::store::AccountState;
 use crate::{DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME};
@@ -44,16 +46,21 @@ pub(crate) async fn unregister(ctx: &Context) {
     }
 }
 
-fn text(value: String, tone: UiTone, bold: bool) -> UiNode {
-    UiNode::Text { value, tone, bold }
-}
-
 pub(crate) fn state_tone(state: AccountState) -> UiTone {
     match state {
         AccountState::Active => UiTone::Success,
         AccountState::Staged => UiTone::Muted,
         AccountState::Quarantined => UiTone::Warning,
         AccountState::SignInExpired => UiTone::Danger,
+    }
+}
+
+pub(crate) fn state_label(state: AccountState) -> &'static str {
+    match state {
+        AccountState::Active => "Active",
+        AccountState::Staged => "Setting up",
+        AccountState::Quarantined => "Paused",
+        AccountState::SignInExpired => "Signed out",
     }
 }
 
@@ -73,98 +80,120 @@ fn reset_in(reset_at: Option<i64>, now: i64) -> String {
 
 fn window_node(window: &WindowStatus, now: i64) -> UiNode {
     let used = window.used_percent.clamp(0.0, 100.0);
+    let mut name = window.name.clone();
+    if let Some(first) = name.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
     UiNode::Progress {
         value: used.round() as u32,
         max: 100,
-        label: Some(format!(
-            "{} {used:.0}%{}",
-            window.name,
-            reset_in(window.reset_at, now)
-        )),
+        label: Some(format!("{name} {used:.0}%{}", reset_in(window.reset_at, now))),
+    }
+}
+
+fn row_style(align: Align) -> NodeStyle {
+    NodeStyle {
+        axis: Axis::Horizontal,
+        align: Some(align),
+        gap: Some(12),
+        padding_x: Some(16),
+        padding_y: Some(13),
+        ..NodeStyle::default()
     }
 }
 
 fn account_node(account: &AccountQuota, now: i64) -> UiNode {
-    let mut children = vec![UiNode::Row {
-        gap: 6,
-        children: vec![
-            text(account.label.clone(), UiTone::Default, true),
-            UiNode::Badge {
-                label: account.state.as_str().to_owned(),
-                tone: state_tone(account.state),
-            },
+    let title = nodes::row(
+        8,
+        vec![
+            nodes::bold(account.label.as_str(), TextSize::Sm, UiTone::Default),
+            nodes::badge(state_label(account.state), state_tone(account.state)),
         ],
-    }];
-    children.extend(account.windows.iter().map(|w| window_node(w, now)));
+    );
+    let mut info = vec![
+        title,
+        nodes::text(vendor_name(account.vendor), TextSize::Xs, UiTone::Muted),
+    ];
+    info.extend(account.windows.iter().map(|w| window_node(w, now)));
     if account.windows.is_empty() && account.state == AccountState::Active {
-        children.push(text("no reading".to_owned(), UiTone::Muted, false));
+        info.push(nodes::text("No usage reading yet", TextSize::Xs, UiTone::Muted));
     }
     if let Some(error) = &account.error {
-        children.push(text(format!("usage unavailable: {error}"), UiTone::Warning, false));
+        info.push(nodes::text(
+            format!("Usage unavailable: {error}"),
+            TextSize::Xs,
+            UiTone::Warning,
+        ));
     }
-    UiNode::Column { gap: 4, children }
+    nodes::boxed(
+        row_style(Align::Start),
+        vec![
+            accounts::provider_icon_tile(accounts::vendor_icon(account.vendor), true),
+            nodes::boxed(
+                NodeStyle {
+                    axis: Axis::Vertical,
+                    gap: Some(6),
+                    flex_grow: Some(1),
+                    ..NodeStyle::default()
+                },
+                info,
+            ),
+        ],
+    )
 }
 
-fn refresh_button() -> UiNode {
-    UiNode::ActionButton {
-        id: "dyna.model-pool.refresh-usage".to_owned(),
-        label: Some("Refresh usage".to_owned()),
-        icon: None,
-        tooltip: None,
-        variant: ButtonVariant::Secondary,
-        service: SERVICE_NAME.to_owned(),
-        plugin_id: PLUGIN_ID.to_owned(),
-        action_id: ACTION_REFRESH.to_owned(),
-        payload: json!({}),
-        field_ids: Vec::new(),
-        disabled: false,
-    }
-}
-
-fn add_account_link() -> UiNode {
-    UiNode::ActionButton {
-        id: "dyna.model-pool.add-account".to_owned(),
-        label: Some("Add an account".to_owned()),
-        icon: None,
-        tooltip: None,
-        variant: ButtonVariant::Ghost,
-        service: "service.ui.conversation".to_owned(),
-        plugin_id: "nacho.ui.conversation".to_owned(),
-        action_id: "set_settings_tab".to_owned(),
-        payload: json!({ "tab": "accounts" }),
-        field_ids: Vec::new(),
-        disabled: false,
-    }
+fn empty_node() -> UiNode {
+    let add = Action::new("dyna.model-pool.add-account", "service.ui.conversation", "set_settings_tab")
+        .icon("plus")
+        .label("Add account")
+        .variant(ButtonVariant::Secondary)
+        .payload(json!({ "tab": "accounts" }))
+        .plugin_id("nacho.ui.conversation")
+        .build();
+    let info = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::bold("No model accounts yet", TextSize::Sm, UiTone::Default),
+            nodes::text(
+                "Add a Claude or ChatGPT account to see its usage here.",
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+        ],
+    );
+    nodes::boxed(
+        row_style(Align::Center),
+        vec![accounts::provider_icon_tile("key-round", false), info, add],
+    )
 }
 
 pub(crate) fn surface(accounts: &[AccountQuota], now: i64) -> UiSurface {
-    let children = if accounts.is_empty() {
-        vec![UiNode::Row {
-            gap: 8,
-            children: vec![
-                text("No model accounts yet".to_owned(), UiTone::Muted, false),
-                UiNode::Spacer,
-                add_account_link(),
-            ],
-        }]
+    let label = nodes::bold("MODEL USAGE", TextSize::Xs, UiTone::Muted);
+    let root = if accounts.is_empty() {
+        accounts::group(label, vec![empty_node()])
     } else {
-        let mut nodes: Vec<UiNode> = accounts.iter().map(|a| account_node(a, now)).collect();
-        nodes.push(refresh_button());
-        nodes
+        let refresh = Action::new("dyna.model-pool.refresh-usage", SERVICE_NAME, ACTION_REFRESH)
+            .icon("refresh-cw")
+            .label("Refresh")
+            .variant(ButtonVariant::Ghost)
+            .payload(json!({}))
+            .build();
+        accounts::group(
+            nodes::justify_row(8, Justify::Between, vec![label, refresh]),
+            accounts.iter().map(|a| account_node(a, now)).collect(),
+        )
     };
     UiSurface {
         id: PROVIDER_ID.to_owned(),
         plugin_id: PLUGIN_ID.to_owned(),
         service: SERVICE_NAME.to_owned(),
         priority: PRIORITY,
-        root: UiNode::Card {
-            title: Some("Model usage".to_owned()),
-            tone: UiTone::Default,
-            children: vec![UiNode::Box {
-                style: NodeStyle::default(),
-                children,
-            }],
-        },
+        root,
     }
 }
 

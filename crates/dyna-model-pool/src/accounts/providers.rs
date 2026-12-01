@@ -6,7 +6,7 @@ use serde_json::json;
 
 use super::nodes::{self, Action};
 use super::{AccountsView, section_title, settings_group_style};
-use crate::home_card::state_tone;
+use crate::home_card::{state_label, state_tone};
 use crate::signin::{
     ACTION_CANCEL, ACTION_FINISH, ACTION_START, PendingSignIn, callback_field, vendor_name,
 };
@@ -57,7 +57,7 @@ pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     )
 }
 
-fn vendor_icon(vendor: Vendor) -> &'static str {
+pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "sparkles",
         Vendor::Codex => "message-circle",
@@ -82,18 +82,18 @@ fn account_row(view: &AccountsView, account: &AccountSummary) -> Row {
         ),
     });
     let subtitle = match account.state {
-        AccountState::SignInExpired => "Sign-in expired — reconnect".to_owned(),
+        AccountState::SignInExpired => "Sign-in expired".to_owned(),
         AccountState::Quarantined => account
             .quarantine_reason
-            .clone()
-            .unwrap_or_else(|| "Paused".to_owned()),
+            .as_ref()
+            .map_or_else(|| "Paused".to_owned(), |reason| format!("Paused: {reason}")),
         _ => format!("{} · {}", vendor_name(account.vendor), account.identity),
     };
     Row {
         id: format!("account-{}", account.id),
         icon: vendor_icon(account.vendor),
         title: account.label.clone(),
-        badge: Some((account.state.as_str().to_owned(), state_tone(account.state))),
+        badge: Some((state_label(account.state).to_owned(), state_tone(account.state))),
         subtitle,
         connected: true,
         expanded: pending.is_some(),
@@ -146,32 +146,39 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
             submit_action: Some(ACTION_FINISH.to_owned()),
         }],
     );
+    let copy = Action::new("signin-copy-link", "client.clipboard", "copy")
+        .icon("copy")
+        .label("Copy sign-in link")
+        .variant(ButtonVariant::Secondary)
+        .payload(json!({ "text": &pending.auth_url }))
+        .build();
     let finish = Action::new("signin-finish", SERVICE, ACTION_FINISH)
         .label("Finish")
         .variant(ButtonVariant::Primary)
         .payload(json!({}))
         .fields(&[&field])
         .build();
-    let mut children = vec![
+    let steps = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(10),
+            ..NodeStyle::default()
+        },
+        vec![
             nodes::text(
                 format!(
-                    "Open this link, sign in to {}, then paste the address you land on, or the code, below.",
+                    "Copy the sign-in link and open it in your browser. After you sign in to {}, paste the address you land on, or the code it shows, below.",
                     vendor_name(pending.vendor)
                 ),
                 TextSize::Xs,
                 UiTone::Muted,
             ),
-            UiNode::SelectableText {
-                id: "dyna.model-pool.signin-url".to_owned(),
-                value: pending.auth_url.clone(),
-                size: Default::default(),
-                tone: UiTone::Accent,
-            },
-            field_group(
-                "Address or code",
-                None,
-                nodes::row(8, vec![input, finish]),
-            ),
+            nodes::row(8, vec![copy]),
+        ],
+    );
+    let mut children = vec![
+        steps,
+        field_group("Address or code", None, nodes::row(8, vec![input, finish])),
     ];
     if let Some(error) = error {
         children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
@@ -180,20 +187,20 @@ fn connect_panel(pending: &PendingSignIn, error: Option<&str>) -> UiNode {
 }
 
 fn provider_group(heading: &str, items: Vec<Row>) -> UiNode {
+    group(
+        nodes::bold(heading, TextSize::Xs, UiTone::Muted),
+        items.into_iter().map(provider_row).collect(),
+    )
+}
+
+pub(crate) fn group(label: UiNode, items: Vec<UiNode>) -> UiNode {
     let mut rows = Vec::new();
     for (idx, row) in items.into_iter().enumerate() {
         if idx > 0 {
             rows.push(UiNode::Divider);
         }
-        rows.push(provider_row(row));
+        rows.push(row);
     }
-    let label = nodes::boxed(
-        NodeStyle {
-            padding_x: Some(4),
-            ..NodeStyle::default()
-        },
-        vec![nodes::bold(heading, TextSize::Xs, UiTone::Muted)],
-    );
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -217,7 +224,7 @@ fn provider_row(mut row: Row) -> UiNode {
     )
 }
 
-fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
+pub(crate) fn provider_icon_tile(icon: &str, connected: bool) -> UiNode {
     let icon_tone = if connected {
         UiTone::Default
     } else {
@@ -298,7 +305,7 @@ fn provider_row_header(row: Row) -> UiNode {
     UiNode::Clickable {
         id: row.id,
         style,
-        active: row.expanded,
+        active: false,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: action_id.to_owned(),
