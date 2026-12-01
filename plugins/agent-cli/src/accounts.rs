@@ -185,32 +185,38 @@ fn credentials_missing(data_dir: &Path, provider_id: &str, account_id: &str) -> 
     !path.is_file()
 }
 
-fn to_account_item(
-    acct: StoredAccount,
-    avoid_until: Option<i64>,
-    data_dir: &Path,
-) -> AccountItem {
+fn to_account_item(acct: StoredAccount, avoid_until: Option<i64>, data_dir: &Path) -> AccountItem {
+    let missing = credentials_missing(data_dir, &acct.provider_id, &acct.id);
+    let (state, detail) = if missing && acct.state == AccountState::Active {
+        (
+            AccountState::SignInExpired,
+            acct.state_detail
+                .or_else(|| Some("Sign-in missing".to_owned())),
+        )
+    } else {
+        (acct.state, acct.state_detail)
+    };
     let mut actions = vec![AccountAction::Remove];
     if matches!(
-        acct.state,
+        state,
         AccountState::SignInExpired | AccountState::Quarantined
-    ) || credentials_missing(data_dir, &acct.provider_id, &acct.id)
+    ) || missing
     {
         actions.push(AccountAction::Reconnect);
     }
-    let state_detail = match (acct.state, avoid_until) {
+    let state_detail = match (state, avoid_until) {
         (AccountState::Active, Some(until)) => {
             actions.push(AccountAction::ClearLimit);
             Some(format!("limit reached, resumes {}", format_hhmm(until)))
         }
-        _ => acct.state_detail,
+        _ => detail,
     };
     AccountItem {
         id: acct.id,
         provider_id: acct.provider_id,
         label: acct.label,
         identity: acct.identity,
-        state: acct.state,
+        state,
         state_detail,
         preferred: Some(acct.preferred),
         serves: None,

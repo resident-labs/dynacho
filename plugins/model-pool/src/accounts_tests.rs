@@ -224,6 +224,40 @@ fn rows_offer_prefer_try_again_and_remove_where_the_account_allows_them() {
 }
 
 #[test]
+fn unhealthy_accounts_hide_prefer_unless_already_preferred() {
+    let expired = item(
+        "exp",
+        "antigravity",
+        AccountState::SignInExpired,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    let quarantined = item(
+        "quar",
+        "antigravity",
+        AccountState::Quarantined,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    let mut expired_preferred = item(
+        "expp",
+        "antigravity",
+        AccountState::SignInExpired,
+        &[AccountAction::Reconnect, AccountAction::Remove],
+    );
+    expired_preferred.preferred = Some(true);
+    let active = item("ok", "antigravity", AccountState::Active, &[]);
+    let page = render(
+        vec![cli(vec![expired, quarantined, expired_preferred, active])],
+        AccountsUi::default(),
+    );
+    assert!(!page.contains("account-exp-prefer"));
+    assert!(!page.contains("account-quar-prefer"));
+    assert!(page.contains("\"id\":\"account-expp-prefer\""));
+    assert!(page.contains("\"Preferred\""));
+    assert!(page.contains("\"id\":\"account-ok-prefer\""));
+    assert!(page.contains("\"Prefer\""));
+}
+
+#[test]
 fn an_active_account_with_a_spent_window_reads_as_spent() {
     let mut spent = item("s", "opencode-go", AccountState::Active, &[]);
     spent.usage = Some(vec![dyna_accounts_contracts::WindowStatus {

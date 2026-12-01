@@ -1,5 +1,5 @@
 use dyna_accounts_contracts::{
-    AccountAction, AccountItem, AccountProvider, AccountsSnapshot, ProviderCapability,
+    AccountAction, AccountItem, AccountProvider, AccountState, AccountsSnapshot, ProviderCapability,
 };
 use dyna_ui_nodes::{self as nodes, Action, group, group_heading, icon_tile, section_title};
 use nacho_contracts::ui::{
@@ -233,6 +233,9 @@ fn preferred_control(
             .capabilities
             .contains(&ProviderCapability::Preferred)
     })?;
+    if item.state != AccountState::Active && !preferred {
+        return None;
+    }
     let mut payload = target.clone();
     payload["preferred"] = json!(!preferred);
     let button = account_button(item, "prefer", ACTION_SET_PREFERRED, payload);

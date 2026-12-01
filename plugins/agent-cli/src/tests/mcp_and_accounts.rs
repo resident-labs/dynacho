@@ -321,10 +321,20 @@ async fn reconnect_is_hidden_on_healthy_accounts_and_shown_when_unhealthy_or_mis
             let id = format!("{prefix}_{suffix}");
             snap.accounts.iter().find(|a| a.id == id).unwrap()
         };
-        assert!(!find("ok").actions.contains(&AccountAction::Reconnect));
-        assert!(find("ok").actions.contains(&AccountAction::Remove));
-        assert!(find("missing").actions.contains(&AccountAction::Reconnect));
+        let ok = find("ok");
+        assert_eq!(ok.state, AccountState::Active);
+        assert_eq!(ok.state_detail, None);
+        assert!(!ok.actions.contains(&AccountAction::Reconnect));
+        assert!(ok.actions.contains(&AccountAction::Remove));
+
+        let missing = find("missing");
+        assert_eq!(missing.state, AccountState::SignInExpired);
+        assert_eq!(missing.state_detail.as_deref(), Some("Sign-in missing"));
+        assert!(missing.actions.contains(&AccountAction::Reconnect));
+
+        assert_eq!(find("exp").state, AccountState::SignInExpired);
         assert!(find("exp").actions.contains(&AccountAction::Reconnect));
+        assert_eq!(find("quar").state, AccountState::Quarantined);
         assert!(find("quar").actions.contains(&AccountAction::Reconnect));
     }
 }
