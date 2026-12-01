@@ -20,7 +20,7 @@ const SHELL_PLUGIN_ID: &str = "nacho.ui.shell";
 const SETTINGS_VIEW_TITLE: &str = "Settings";
 const FALLBACK_SETTINGS_VIEW: &str = "settings";
 
-pub(crate) const SLOT_HOME: &str = "dyna.home";
+pub(crate) const SLOT_HOME: &str = "home_cards";
 const PROVIDER_ID: &str = "dyna.accounts.home-card";
 pub(crate) const ACTION_REFRESH: &str = "accounts.refresh_usage";
 pub(crate) const ACTION_OPEN_SETTINGS: &str = "accounts.open_settings";

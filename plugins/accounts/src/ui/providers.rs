@@ -34,7 +34,7 @@ pub(crate) struct Row {
 pub(super) fn accounts_section(view: &AccountsView) -> UiNode {
     let mut children = vec![section_title(
         "Accounts",
-        "Sign in to your accounts or add API keys.",
+        "Sign in to your accounts or add OpenCode Go keys.",
     )];
     let pending = view.pending.as_ref();
     let connected: Vec<Row> = view

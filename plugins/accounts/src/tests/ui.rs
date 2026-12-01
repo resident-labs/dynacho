@@ -163,7 +163,7 @@ async fn home_card_empty_state_and_open_settings_fallback() {
     }));
 
     *host.shell.views.lock().unwrap() = vec![
-        json!({ "id": "dyna.home", "title": "Home" }),
+        json!({ "id": "home", "title": "Home" }),
         json!({ "id": "dyna.settings", "title": "Settings" }),
     ];
     let open_registered: UiActionRes = host
