@@ -1,5 +1,4 @@
-use nacho_contracts::runtime::{ComputeState, ComputeStatus};
-use nacho_contracts::ui::{TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -29,11 +28,8 @@ pub(crate) enum Usage {
     Reading(BoxReading),
 }
 
-pub(crate) async fn load<H: Host + ?Sized>(host: &H, status: &ComputeStatus) -> Usage {
-    if status.state != ComputeState::Awake {
-        return Usage::Absent;
-    }
-    let req = json!({ "session_id": &status.session_id });
+pub(crate) async fn load<H: Host + ?Sized>(host: &H, session_id: &str) -> Usage {
+    let req = json!({ "session_id": session_id });
     match call_json::<_, _, BoxStatsRes>(host, PODMAN_SERVICE, "box_stats", &req).await {
         Ok(BoxStatsRes {
             reading: Some(reading),
@@ -46,12 +42,21 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H, status: &ComputeStatus) -> 
     }
 }
 
-pub(crate) fn rows(usage: &Usage) -> Vec<UiNode> {
-    match usage {
-        Usage::Absent => Vec::new(),
-        Usage::Unavailable => vec![nodes::text("Unavailable", TextSize::Xs, UiTone::Muted)],
+pub(crate) fn section(usage: &Usage) -> UiNode {
+    let items = match usage {
+        Usage::Absent => vec![state_line("No box", UiTone::Muted)],
+        Usage::Unavailable => vec![state_line("Box · Unavailable", UiTone::Muted)],
         Usage::Reading(reading) => {
-            let mut rows = vec![
+            let mut items = vec![
+                state_line("Box · Awake", UiTone::Success),
+                nodes::figure(
+                    "Reserved",
+                    &format!(
+                        "{}m CPU / {}MB",
+                        millicores(reading.cpu_limit),
+                        mebibytes(reading.mem_limit_bytes)
+                    ),
+                ),
                 meter(
                     "CPU (millicores)",
                     millicores(reading.cpu_used),
@@ -64,11 +69,31 @@ pub(crate) fn rows(usage: &Usage) -> Vec<UiNode> {
                 ),
             ];
             if let Some(bytes) = reading.disk_used_bytes {
-                rows.push(nodes::figure("Disk (box only)", &disk(bytes)));
+                items.push(nodes::figure("Disk (box only)", &disk(bytes)));
             }
-            rows
+            items
         }
-    }
+    };
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            padding_x: Some(8),
+            padding_y: Some(4),
+            gap: Some(6),
+            ..NodeStyle::default()
+        },
+        items,
+    )
+}
+
+fn state_line(label: &str, tone: UiTone) -> UiNode {
+    nodes::row(
+        6,
+        vec![
+            nodes::icon("cpu", 13, tone),
+            nodes::text(label, TextSize::Xs, tone),
+        ],
+    )
 }
 
 fn meter(label: &str, value: u32, max: u32) -> UiNode {

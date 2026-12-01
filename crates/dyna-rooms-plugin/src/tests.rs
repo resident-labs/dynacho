@@ -52,7 +52,6 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
-    compute: Mutex<Option<Value>>,
     box_stats: Mutex<Option<Result<Value, HostError>>>,
 }
 
@@ -105,12 +104,6 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::LOOP, "steer") => self.record_steer(input),
-            (services::RUNTIMES, "compute_status") => self
-                .compute
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .ok_or_else(|| HostError::new("service_not_found", format!("{service}.{method}"))),
             ("service.runtime.podman", "box_stats") => self
                 .box_stats
                 .lock()
