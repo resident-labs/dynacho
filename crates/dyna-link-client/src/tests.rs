@@ -11,7 +11,7 @@ use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, RegisterToolReq};
 use serde_json::{Value, json};
 
-use crate::api::{self, ClientConfig, LinkRoutes, LinkService};
+use crate::api::{self, ClientConfig, LinkForwardReq, LinkRoutes, LinkService};
 use crate::host::{Host, HostError, HostFuture};
 
 enum Reply {
@@ -472,5 +472,62 @@ fn nothing_is_sent_while_the_client_is_not_configured() {
     let host = FakeHost::answering(Vec::new());
     let err = block_on(api::fetch_routes(&host, &ClientConfig::default())).unwrap_err();
     assert_eq!(err.code, "not_configured");
+    assert!(host.sent().is_empty());
+}
+
+#[test]
+fn call_forwards_service_method_and_payload_and_returns_json() {
+    let host = FakeHost::answering(vec![Reply::Status(
+        200,
+        json!({ "ok": true, "result": { "from": { "kind": "owner", "name": "owner" } } }),
+    )]);
+    let req = LinkForwardReq {
+        service: " service.dyna_rooms ".to_owned(),
+        method: " link_interrupt ".to_owned(),
+        payload: json!({ "extra": 1 }),
+    };
+    let res = block_on(api::call(&host, &config(), req)).unwrap();
+    assert_eq!(res["from"]["kind"], "owner");
+    let sent = host.sent();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["service"], "service.dyna_rooms");
+    assert_eq!(sent[0]["method"], "link_interrupt");
+    assert_eq!(sent[0]["payload"], json!({ "extra": 1 }));
+}
+
+#[test]
+fn call_returns_link_error_code_and_message() {
+    let host = FakeHost::answering(vec![Reply::Status(
+        403,
+        json!({ "ok": false, "code": "forbidden", "message": "method not allowed" }),
+    )]);
+    let req = LinkForwardReq {
+        service: "service.dyna_rooms".to_owned(),
+        method: "link_wake".to_owned(),
+        payload: json!({}),
+    };
+    let err = block_on(api::call(&host, &config(), req)).unwrap_err();
+    assert_eq!(err.code, "forbidden");
+    assert_eq!(err.message, "method not allowed");
+}
+
+#[test]
+fn call_rejects_empty_service_or_method() {
+    let host = FakeHost::answering(Vec::new());
+    let empty_service = LinkForwardReq {
+        service: "   ".to_owned(),
+        method: "link_wake".to_owned(),
+        payload: Value::Null,
+    };
+    let err = block_on(api::call(&host, &config(), empty_service)).unwrap_err();
+    assert_eq!(err.code, "invalid_request");
+
+    let empty_method = LinkForwardReq {
+        service: "service.dyna_rooms".to_owned(),
+        method: String::new(),
+        payload: Value::Null,
+    };
+    let err = block_on(api::call(&host, &config(), empty_method)).unwrap_err();
+    assert_eq!(err.code, "invalid_request");
     assert!(host.sent().is_empty());
 }

@@ -28,6 +28,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.images",
     "dyna.ci",
     "dyna.rooms",
+    "dyna.jobs",
     "dyna.ops",
     "dyna.github",
     "dyna.subscriptions",
@@ -296,6 +297,37 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
     assert!(!ids.contains("nacho.orchestration") && !ids.contains("nacho.swarm"));
     assert!(!ids.contains("nacho.ui.sidebar") && !ids.contains("nacho.ui.workbench"));
     assert!(!ids.contains("nacho.plugin-devtools"));
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn sessions_get_dyna_jobs_run_command_once_and_job_tool() {
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+
+    let listed = host
+        .kernel
+        .call_service("service.tools", "list_defs", Payload::empty())
+        .await
+        .unwrap();
+    let defs: Value = listed.parse_json().unwrap();
+    let tools = defs["tools"].as_array().unwrap();
+    let run_commands: Vec<&Value> = tools
+        .iter()
+        .filter(|tool| tool["name"].as_str() == Some("run_command"))
+        .collect();
+    assert_eq!(run_commands.len(), 1, "run_command defs: {run_commands:?}");
+    let desc = run_commands[0]["description"].as_str().unwrap_or("");
+    assert!(
+        desc.contains("30 seconds") && desc.contains("job tool"),
+        "unexpected run_command description: {desc}"
+    );
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["name"].as_str() == Some("job"))
+    );
     host.shutdown().await;
 }
 

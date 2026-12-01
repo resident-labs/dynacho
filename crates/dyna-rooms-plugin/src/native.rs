@@ -15,7 +15,6 @@ use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_PRE_MODEL_APPLIED, TOPIC_ROOMS_TICK, VERSION,
 };
 use crate::models::RoomsConfig;
-use crate::ops;
 use crate::pre_model;
 use crate::tools;
 use crate::wake;
@@ -137,7 +136,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             });
             link::register_allowlist(&*host).await;
-            ops::register_box_customizer(&state, &*host).await;
+            link::register_box_customizer(&state, &*host).await;
             tools::register_tools(&*host).await;
             commands::register(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
@@ -158,7 +157,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
-                ops::unregister_box_customizer(&host.state, &host).await;
+                link::unregister_box_customizer(&host.state, &host).await;
                 tools::unregister_tools(&host).await;
                 commands::unregister(&host).await;
                 wake::cancel_tick(&host).await;

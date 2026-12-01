@@ -11,6 +11,7 @@ use dyna_context_plugin::DynaContextNativePlugin;
 use dyna_github_plugin::DynaGithubNativePlugin;
 use dyna_goals_plugin::DynaGoalsNativePlugin;
 use dyna_images_plugin::DynaImagesNativePlugin;
+use dyna_jobs_plugin::DynaJobsNativePlugin;
 use dyna_link_plugin::DynaLinkNativePlugin;
 use dyna_model_pool::DynaModelPoolPlugin;
 use dyna_model_pool::http_client::{HttpTransport, PoolHttpClient};
@@ -265,41 +266,17 @@ async fn mount_stage_4_coordination(
         mounted,
     )
     .await?;
-    register(
-        kernel,
+    let defaults: [Arc<dyn PluginInstance>; 6] = [
+        Arc::new(DynaJobsNativePlugin::new()),
         Arc::new(DynaOpsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(DynaGithubNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(DynaSubscriptionsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(DynaWorkflowsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(DynaGoalsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
+    ];
+    for plugin in defaults {
+        register(kernel, plugin, Payload::empty(), mounted).await?;
+    }
     register(
         kernel,
         Arc::new(DynaCheckinsNativePlugin::new()),

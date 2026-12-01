@@ -9,7 +9,7 @@ use nacho_kernel::{
 };
 use serde_json::Value;
 
-use crate::api::{self, ClientConfig, LinkRoutes};
+use crate::api::{self, ClientConfig, LinkForwardReq, LinkRoutes};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     ID, PRE_MODEL_PRIORITY, PROFILES_SERVICE, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY,
@@ -159,6 +159,14 @@ impl PluginInstance for DynaLinkClientPlugin {
                     let (ctx, cfg, routes) = self.mounted()?;
                     let req: InvokeToolReq = input.parse_json()?;
                     api::invoke_tool(&ContextHost { ctx }, &cfg, &routes, req)
+                        .await
+                        .map_err(kernel_error)
+                        .and_then(|res| Payload::json(&res))
+                }
+                (SERVICE, "call") => {
+                    let (ctx, cfg, _) = self.mounted()?;
+                    let req: LinkForwardReq = input.parse_json()?;
+                    api::call(&ContextHost { ctx }, &cfg, req)
                         .await
                         .map_err(kernel_error)
                         .and_then(|res| Payload::json(&res))

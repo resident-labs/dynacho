@@ -16,3 +16,9 @@ impl JobsState {
         format!("j{now_ms:x}{n:x}")
     }
 }
+
+impl Default for JobsState {
+    fn default() -> Self {
+        Self::new()
+    }
+}

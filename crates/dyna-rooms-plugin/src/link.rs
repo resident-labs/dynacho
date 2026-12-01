@@ -1,11 +1,22 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::api::RoomsState;
 use crate::host::{Host, HostError, decode};
 use crate::manifest::{ID, SERVICE as ROOMS_SERVICE};
+use crate::store;
 
 pub(crate) const SERVICE: &str = "service.dyna_link";
 pub(crate) const TOPIC_READY: &str = "dyna.link.ready";
+const LINK_CLIENT_HOST_FILE: &str = "dyna_link_client.wasm";
+const JOBS_PLUGIN_HOST_FILE: &str = "dyna_jobs_plugin.wasm";
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CustomizeBoxReq {
+    pub session_id: String,
+    #[serde(default)]
+    pub host_id: String,
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct LinkEnvelope {
@@ -35,9 +46,90 @@ pub(crate) async fn register_allowlist<H: Host + ?Sized>(host: &H) {
     let req = json!({
         "plugin_id": ID,
         "service": ROOMS_SERVICE,
-        "methods": ["link_tool", "link_tool_defs"]
+        "methods": ["link_tool", "link_tool_defs", "link_interrupt", "link_wake"]
     });
     let _ = host.call(SERVICE, "allow", req).await;
+}
+
+pub(crate) async fn register_box_customizer<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    let Some(runtime_id) = state
+        .config
+        .remote_runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    else {
+        return;
+    };
+    let service = format!("service.runtime.{runtime_id}");
+    let _ = host
+        .call(
+            &service,
+            "register_customizer",
+            json!({
+                "plugin_id": ID,
+                "service": ROOMS_SERVICE,
+                "method": "customize_box",
+            }),
+        )
+        .await;
+}
+
+pub(crate) async fn unregister_box_customizer<H: Host + ?Sized>(state: &RoomsState, host: &H) {
+    let Some(runtime_id) = state
+        .config
+        .remote_runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|r| !r.is_empty())
+    else {
+        return;
+    };
+    let service = format!("service.runtime.{runtime_id}");
+    let _ = host
+        .call(
+            &service,
+            "unregister_customizer",
+            json!({
+                "plugin_id": ID,
+                "service": ROOMS_SERVICE,
+                "method": "customize_box",
+            }),
+        )
+        .await;
+}
+
+pub(crate) async fn customize_box<H: Host + ?Sized>(
+    host: &H,
+    req: CustomizeBoxReq,
+) -> Result<Value, HostError> {
+    let _ = &req.host_id;
+    let Some(room_id) = store::get_session_room(host, &req.session_id).await? else {
+        return Ok(json!({}));
+    };
+    let minted = mint_token(host, &room_id, &req.session_id).await?;
+    Ok(json!({
+        "reverse_forwards": [{
+            "name": "dyna_link",
+            "local_addr": minted.url,
+        }],
+        "plugins": [
+            {
+                "host_path": LINK_CLIENT_HOST_FILE,
+                "configure_service": "service.dyna_link_client",
+                "configure_method": "configure",
+                "configure_payload": {
+                    "bridge_url": "{{forward:dyna_link}}",
+                    "token": minted.token,
+                    "room_id": room_id,
+                    "session_id": req.session_id,
+                }
+            },
+            {
+                "host_path": JOBS_PLUGIN_HOST_FILE
+            }
+        ]
+    }))
 }
 
 pub(crate) async fn mint_token<H: Host + ?Sized>(
