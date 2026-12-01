@@ -144,10 +144,7 @@ pub(crate) async fn dispatch<H: Host>(
     meta: CallMeta<'_>,
     input: Value,
 ) -> Result<Value, HostError> {
-    let CallMeta {
-        service,
-        method,
-    } = meta;
+    let CallMeta { service, method } = meta;
     if service != SERVICE {
         return Err(unknown(service, method));
     }
@@ -165,6 +162,7 @@ pub(crate) async fn dispatch<H: Host>(
         "pull_changes" => pull_changes(host, decode(input)?).await,
         "remote_git_status" => remote_git_status(host, decode(input)?).await,
         "remote_git_diff" => remote_git_diff(host, decode(input)?).await,
+        "box_stats" => crate::stats::box_stats(host, decode(input)?).await,
         _ => Err(unknown(SERVICE, method)),
     }
 }
@@ -930,7 +928,7 @@ async fn record_turn_error<H: Host>(
     emit_updated(host).await
 }
 
-async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError> {
+pub(crate) async fn load_config<H: Host>(host: &H) -> Result<PodmanRuntimeConfig, HostError> {
     Ok(store::get(host, NAMESPACE, CONFIG_KEY)
         .await?
         .unwrap_or_default())
