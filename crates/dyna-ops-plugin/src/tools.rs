@@ -10,8 +10,10 @@ use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::LinkEnvelope;
 
 const TOOL_NAME: &str = "op";
-const ACTIONS: [&str; 7] = [
+const ACTIONS: [&str; 9] = [
+    "ask",
     "decide",
+    "answer",
     "withdraw",
     "list",
     "get",
@@ -20,7 +22,7 @@ const ACTIONS: [&str; 7] = [
     "authority",
 ];
 
-const DESCRIPTION: &str = "Answer and manage requests that climb the session tree. A gated action you may not run yourself becomes a request to the first session above you with authority over its kind; that session allows it, denies it, or forwards it up, and the room's root forwards to the owner. decide answers a request waiting on you: id, decision (allow, deny or forward) and an optional reason; allow runs it. withdraw cancels a request you made. list shows the room's waiting requests, with all to include finished ones; get shows one by id. grant gives a session strictly under you authority over kinds (dot-separated patterns such as github.edit.*, where a trailing * covers every deeper kind), only patterns you hold yourself; revoke takes grants back. authority shows what a session may run without asking (default: you).";
+const DESCRIPTION: &str = "Answer and manage requests that climb the session tree. A gated action you may not run yourself becomes a request to the first session above you with authority over its kind; that session allows it, denies it, or forwards it up, and the room's root forwards to the owner. decide answers a request waiting on you: id, decision (allow, deny or forward) and an optional reason; allow runs it. ask puts a question to your parent (text, meanwhile: what you do while waiting, optional blocked and client_id); it climbs the tree, only what root forwards reaches the owner. The result says who it waits on. Each session above may answer a question with answer (id and text) or pass it up with decide and decision forward. withdraw cancels a request or question you made. list shows the requests and questions waiting on you, with all to include finished requests; get shows one by id. grant gives a session strictly under you authority over kinds (dot-separated patterns such as github.edit.*, where a trailing * covers every deeper kind), only patterns you hold yourself; revoke takes grants back. authority shows what a session may run without asking (default: you).";
 
 #[derive(Deserialize)]
 struct SessionRoom {
@@ -42,9 +44,13 @@ pub(crate) fn tool_defs() -> Vec<ToolDef> {
             "type": "object",
             "properties": {
                 "action": { "type": "string", "enum": ACTIONS },
-                "id": { "type": "string", "description": "operation id, for decide, withdraw and get" },
+                "id": { "type": "string", "description": "operation or question id (op_… or q_…), for decide, answer, withdraw and get" },
                 "decision": { "type": "string", "enum": ["allow", "deny", "forward"], "description": "decide: your answer" },
                 "reason": { "type": "string", "description": "decide and withdraw: why" },
+                "text": { "type": "string", "description": "ask: the question; answer: your answer to it" },
+                "meanwhile": { "type": "string", "description": "ask: what you do while waiting" },
+                "blocked": { "type": "boolean", "description": "ask: you cannot continue until it is answered" },
+                "client_id": { "type": "string", "description": "ask: a retry with the same client_id returns the same question" },
                 "session": { "type": "string", "description": "grant, revoke and authority: the session id" },
                 "kinds": { "type": "array", "items": { "type": "string" }, "description": "grant and revoke: kind patterns" },
                 "all": { "type": "boolean", "description": "list: include finished requests" }

@@ -1628,9 +1628,6 @@ async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
     let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "").await.unwrap();
-    let _: Value = owner_ops_call(&kernel, "grant_ask_owner", json!({"room_id": &room_id, "session_id": &worker_id}))
-        .await
-        .unwrap();
 
     let q1 = call_link_json(
         &kernel,

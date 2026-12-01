@@ -1,5 +1,3 @@
-use std::collections::BTreeSet;
-
 use dyna_room::types::Principal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -144,6 +142,10 @@ pub struct QuestionRecord {
     pub answered_at_ms: i64,
     #[serde(default)]
     pub withdrawn_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chain: Vec<ChainEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_by: Option<Principal>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replay_key: Option<String>,
 }
@@ -159,12 +161,6 @@ pub(crate) struct RoomQuestions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct QuestionIndexEntry {
     pub room_id: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub(crate) struct RoomGrants {
-    #[serde(default)]
-    pub ask_owner: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -255,6 +251,8 @@ pub struct OpListReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpListRes {
     pub operations: Vec<Operation>,
+    #[serde(default)]
+    pub questions: Vec<QuestionRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -308,17 +306,30 @@ pub struct QuestionAskReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionAskRes {
     pub question: QuestionRecord,
+    #[serde(default)]
+    pub waiting_on: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionAnswerReq {
     pub id: String,
     pub text: String,
+    #[serde(default)]
+    pub actor_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionAnswerRes {
     pub question: QuestionRecord,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestionForwardReq {
+    pub id: String,
+    #[serde(default)]
+    pub reason: String,
+    #[serde(default)]
+    pub actor_session: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -331,19 +342,6 @@ pub struct QuestionListReq {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionListRes {
     pub questions: Vec<QuestionRecord>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AskOwnerGrantReq {
-    pub room_id: String,
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AskOwnerGrantRes {
-    pub room_id: String,
-    pub session_id: String,
-    pub granted: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

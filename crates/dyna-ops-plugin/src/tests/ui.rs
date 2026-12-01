@@ -45,9 +45,8 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
         .unwrap(),
     )
     .unwrap();
-    let _ = call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     let asked: QuestionAskRes = decode(
-        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ship it?", "meanwhile": "testing"}))
+        call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "root", "text": "ship it?", "meanwhile": "testing"}))
             .unwrap(),
     )
     .unwrap();
@@ -87,7 +86,7 @@ fn composer_banner_shows_session_names_not_ids() {
     let host = FakeHost::default();
     *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some("r1".to_owned());
     *host.sessions.lock().unwrap_or_else(|e| e.into_inner()) = vec![
-        json!({"session": {"id": "worker", "name": "rooms-implementer", "parent": "lead", "state": "open"}}),
+        json!({"session": {"id": "worker", "name": "rooms-implementer", "parent": null, "state": "open"}}),
     ];
     call(&host, "op_submit", json!({
         "plugin_id": "dyna.rooms",
@@ -97,7 +96,6 @@ fn composer_banner_shows_session_names_not_ids() {
         "class": "owner", "execute_service": "service.dyna_rooms"
     }))
     .unwrap();
-    call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ship it?", "meanwhile": "testing"})).unwrap();
     let banner = render(&host, "composer_top").unwrap();
     let banner_json = serde_json::to_string(&banner).unwrap();
@@ -165,7 +163,6 @@ fn ui_action_decides_drops_actor_session_and_answers_from_fields() {
     .unwrap();
     assert!(denied.ok, "{:?}", denied.message);
 
-    call(&host, "grant_ask_owner", json!({"room_id": "r1", "session_id": "worker"})).unwrap();
     let asked: QuestionAskRes = decode(
         call(&host, "question_ask", json!({"room_id": "r1", "actor_session": "worker", "text": "ship it?", "meanwhile": "testing"})).unwrap(),
     )

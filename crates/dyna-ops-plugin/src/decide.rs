@@ -4,20 +4,21 @@ use dyna_room::types::Principal;
 use serde_json::json;
 
 use crate::api::run_approved_op;
-use crate::authority::{RoomView, load_room_view};
+use crate::authority::{Request, RoomView, load_room_view};
 use crate::domain::{RoomTreeSnapshot, is_expired, resolve_action_actor};
 use crate::host::{Gate, Host, HostError};
 use crate::integrations::{emit_event, load_room_tree, post_notice};
 use crate::manifest::TOPIC_OP_DECIDED;
 use crate::models::{ChainEntry, Decision, OpDecideReq, OpDecideRes, OpState, Operation};
+use crate::question_climb;
 use crate::store::{get_op_bucket, get_op_index, put_op_bucket};
 use crate::ui;
 
-fn name(snap: Option<&RoomTreeSnapshot>, id: &str) -> String {
+pub(crate) fn name(snap: Option<&RoomTreeSnapshot>, id: &str) -> String {
     snap.map_or_else(|| id.to_owned(), |snap| snap.label(id))
 }
 
-fn describe(snap: Option<&RoomTreeSnapshot>, principal: &Principal) -> String {
+pub(crate) fn describe(snap: Option<&RoomTreeSnapshot>, principal: &Principal) -> String {
     match principal {
         Principal::Session { session } => name(snap, session),
         Principal::Owner => "the owner".to_owned(),
@@ -53,14 +54,14 @@ fn asks(snap: Option<&RoomTreeSnapshot>, op: &Operation) -> String {
     )
 }
 
-async fn notify_decider<H: Host + ?Sized>(
+pub(crate) async fn notify_decider<H: Host + ?Sized>(
     host: &H,
     snap: Option<&RoomTreeSnapshot>,
-    op: &Operation,
+    (req, head): (&impl Request, String),
     decider: &Principal,
 ) {
-    let mut text = asks(snap, op);
-    if let Some(last) = op.chain.last() {
+    let mut text = head;
+    if let Some(last) = req.chain().last() {
         text.push_str(&format!("; forwarded by {}", name(snap, &last.session)));
         if !last.reason.is_empty() {
             text.push_str(&format!(": {}", last.reason));
@@ -68,12 +69,12 @@ async fn notify_decider<H: Host + ?Sized>(
     }
     match decider {
         Principal::Session { session } => {
-            post_notice(host, &op.room_id, Some(session), &text).await;
+            post_notice(host, req.room_id(), Some(session), &text).await;
         }
-        _ if !op.chain.is_empty() => {
+        _ if !req.chain().is_empty() => {
             post_notice(
                 host,
-                &op.room_id,
+                req.room_id(),
                 None,
                 &format!("{text}; it waits for the owner"),
             )
@@ -89,7 +90,8 @@ pub(crate) async fn notify_new_request<H: Host + ?Sized>(
 ) -> Option<Principal> {
     let view = load_room_view(host, &op.room_id).await.ok()?;
     let decider = view.derive_decider(op);
-    notify_decider(host, view.snap.as_ref(), op, &decider).await;
+    let snap = view.snap.as_ref();
+    notify_decider(host, snap, (op, asks(snap, op)), &decider).await;
     Some(decider)
 }
 
@@ -112,9 +114,11 @@ pub(crate) async fn notify_decider_changes<H: Host + ?Sized>(
     {
         let after = view.derive_decider(op);
         if view.derive_decider_before_close(op, closed) != after {
-            notify_decider(host, view.snap.as_ref(), op, &after).await;
+            let snap = view.snap.as_ref();
+            notify_decider(host, snap, (op, asks(snap, op)), &after).await;
         }
     }
+    question_climb::notify_decider_changes(host, room_id, &view, closed).await;
 }
 
 pub(crate) async fn notify_op_outcome<H: Host + ?Sized>(host: &H, op: &Operation) {
@@ -189,7 +193,8 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
         }
         Decision::Forward => {
             let next = view.derive_decider(&decided);
-            notify_decider(host, view.snap.as_ref(), &decided, &next).await;
+            let snap = view.snap.as_ref();
+            notify_decider(host, snap, (&decided, asks(snap, &decided)), &next).await;
             decided
         }
     };
@@ -197,11 +202,15 @@ pub(crate) async fn handle_op_decide<H: Host + ?Sized>(
     Ok(OpDecideRes { operation })
 }
 
-fn check_forward(op: &Operation, actor: &Principal, view: &RoomView) -> Result<(), HostError> {
-    if matches!(actor, Principal::Owner) || view.derive_decider(op) == Principal::Owner {
+pub(crate) fn check_forward(
+    req: &impl Request,
+    actor: &Principal,
+    view: &RoomView,
+) -> Result<(), HostError> {
+    if matches!(actor, Principal::Owner) || view.derive_decider(req) == Principal::Owner {
         return Err(HostError::new(
             "forbidden",
-            "the owner decides this operation; it cannot be forwarded",
+            "the owner decides this; it cannot be forwarded",
         ));
     }
     Ok(())

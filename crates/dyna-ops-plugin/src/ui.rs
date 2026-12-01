@@ -8,11 +8,13 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::domain::is_expired;
 use crate::api;
+use crate::authority::load_room_view;
+use crate::domain::is_expired;
 use crate::host::{Gate, Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
+use crate::question_climb;
 use crate::store::{get_op_bucket, get_room_questions};
 
 const UI_SERVICE: &str = "service.dyna_ui";
@@ -132,12 +134,11 @@ async fn collect_pending<H: Host + ?Sized>(host: &H) -> Result<Pending, HostErro
             }
         }
         if !room_id.is_empty() {
+            let view = load_room_view(host, room_id).await?;
             let rq = get_room_questions(host, room_id).await?;
-            for q in rq.questions {
-                if q.state == QuestionState::Pending {
-                    questions.push(q);
-                }
-            }
+            questions.extend(rq.questions.into_iter().filter(|q| {
+                q.state == QuestionState::Pending && view.derive_decider(q) == Principal::Owner
+            }));
         }
     }
     ops.sort_by(|a, b| {
@@ -390,8 +391,10 @@ pub(crate) async fn handle_action<H: Host + ?Sized>(
                 .map(|res| encode(&res)),
             Err(err) => Err(err),
         },
-        "ops.question_answer" => match decode(normalize_question_answer_payload(req.payload)) {
-            Ok(answer) => api::handle_question_answer(host, gate, answer)
+        "ops.question_answer" => match decode(normalize_question_answer_payload(
+            strip_actor_session(req.payload),
+        )) {
+            Ok(answer) => question_climb::handle_question_answer(host, gate, answer)
                 .await
                 .map(|res| encode(&res)),
             Err(err) => Err(err),
