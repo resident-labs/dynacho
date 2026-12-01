@@ -106,3 +106,51 @@ async fn the_page_renders_without_dyna_ui_available() {
     assert_eq!(err.code, "service_not_found");
     assert!(page(&host).await.contains("Message lead"));
 }
+
+#[test]
+fn user_display_text_strips_dyna_envelopes_and_preserves_images() {
+    use crate::chat::events::format_user_display_text;
+
+    assert_eq!(
+        format_user_display_text(
+            "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nhello"
+        ),
+        "hello"
+    );
+    assert_eq!(
+        format_user_display_text(
+            "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nhi"
+        ),
+        "hi"
+    );
+    assert_eq!(
+        format_user_display_text(
+            "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nfirst\n\n[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nsecond"
+        ),
+        "first\n\nsecond"
+    );
+    assert_eq!(
+        format_user_display_text(
+            "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nsee [Image: shot.png; ref=img_1]"
+        ),
+        "see [shot.png]"
+    );
+    assert_eq!(format_user_display_text("plain message"), "plain message");
+}
+
+#[tokio::test]
+async fn user_bubble_strips_dyna_envelope_from_rendered_text_and_copy() {
+    let rendered = selected_page(|sid| {
+        vec![event(
+            1,
+            sid,
+            "user_message",
+            json!({
+                "content": "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\ncheck the logs"
+            }),
+        )]
+    })
+    .await;
+    assert!(rendered.contains("check the logs"));
+    assert!(!rendered.contains("[Dyna] From the owner"));
+}

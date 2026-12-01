@@ -1,7 +1,7 @@
 use crate::api::{FeedEntry, RoomTree};
 use crate::types::{
-    Delivery, GoalId, PostCreated, Principal, Responsibility, ResponsibilityKind, Surface,
-    TurnOutcome,
+    Conversation, Delivery, GoalId, PostCreated, Principal, ReplyChannel, ReplyKind,
+    Responsibility, ResponsibilityKind, Surface, TurnOutcome,
 };
 
 pub fn responsibility_name(item: &Responsibility) -> String {
@@ -153,6 +153,7 @@ pub struct InputFrame {
     pub sender: String,
     pub surface: String,
     pub reroute: Option<String>,
+    pub reply: String,
 }
 
 pub fn frame_field(text: &str) -> String {
@@ -199,6 +200,25 @@ pub fn frame_principal(tree: &RoomTree, viewer: &str, principal: &Principal) -> 
     }
 }
 
+fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> String {
+    match reply.kind {
+        ReplyKind::Final => {
+            let target_label = reply
+                .target
+                .as_ref()
+                .map(|p| frame_principal(tree, viewer, p))
+                .unwrap_or_else(|| "the owner".to_owned());
+            let place = match &reply.home {
+                Conversation::Feed => "in the feed",
+                Conversation::Dm { .. } => "in your DM",
+                Conversation::Discord { .. } => "in Discord",
+            };
+            format!("Your final response goes to {target_label} {place}.")
+        }
+        ReplyKind::None | ReplyKind::Post => "No reply is delivered.".to_owned(),
+    }
+}
+
 pub fn input_frame_for_delivery(
     tree: &RoomTree,
     viewer: &str,
@@ -233,10 +253,12 @@ pub fn input_frame_for_delivery(
                 frame_field(&delivery.why)
             )
         });
+    let reply = frame_reply(tree, viewer, &delivery.reply);
     InputFrame {
         sender,
         surface: surface_label(delivery.surface).to_owned(),
         reroute,
+        reply,
     }
 }
 
@@ -249,6 +271,10 @@ pub fn render_input(frame: &InputFrame, post: &PostCreated) -> String {
     if let Some(reroute) = frame.reroute.as_deref().filter(|s| !s.is_empty()) {
         header.push(' ');
         header.push_str(&frame_field(reroute));
+    }
+    if !frame.reply.is_empty() {
+        header.push(' ');
+        header.push_str(&frame_field(&frame.reply));
     }
     let body = render_post(post);
     if body.is_empty() {

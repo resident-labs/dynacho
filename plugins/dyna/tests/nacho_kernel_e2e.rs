@@ -518,9 +518,8 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
         .unwrap();
     let reqs = llm.recorded();
     assert_eq!(reqs.len(), 2);
-    assert!(reqs[1].messages.iter().any(|m| {
-        m.role == "user" && m.content == "[Dyna] From the owner, in the room feed.\n\nmid-turn steer"
-    }));
+    let steer = "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nmid-turn steer";
+    assert!(reqs[1].messages.iter().any(|m| m.role == "user" && m.content == steer));
     assert!(reqs[1].messages.iter().all(|m| m.role != "system"));
 
     let _: Value = call_json(

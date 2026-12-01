@@ -82,7 +82,7 @@ fn wakes_of(host: &FakeHost, sid: &str) -> usize {
     wakes.iter().filter(|(_, s)| s == sid).count()
 }
 
-const FRAMED_STEER: &str = "[Dyna] From the owner, in the room feed.\n\nchange direction";
+const FRAMED_STEER: &str = "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\nchange direction";
 
 #[tokio::test]
 async fn a_steer_whose_answer_was_lost_is_sent_again_until_applied() {
@@ -121,7 +121,10 @@ async fn an_unacknowledged_steer_of_a_finished_turn_goes_out_at_the_next_turns_f
     assert_eq!(left.state, DeliveryState::Sent { turn_id: 1, step: 3 });
     assert_eq!(wakes_of(&host, &sid), 0);
     set_active_turn(&state, &host, &room_id, &sid, "turn_2").await;
-    assert_eq!(step(&state, &host, &sid, (2, 1)).await, [FRAMED_STEER]);
+    assert_eq!(
+        step(&state, &host, &sid, (2, 1)).await,
+        ["[Dyna] From the owner, in the room feed. No reply is delivered.\n\nchange direction"]
+    );
     applied(&state, &host, &sid, (2, 1)).await;
     let taken = delivery(&state, &host, (&room_id, &sid)).await;
     assert_eq!(taken.state, DeliveryState::Taken);

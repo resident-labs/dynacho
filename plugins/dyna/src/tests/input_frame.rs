@@ -54,7 +54,7 @@ async fn wake_prompt_frames_parent_brief_and_child_result() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[0].prompt,
-        "[Dyna] From your parent \"root\", as a session brief or result.\n\nsay hi"
+        "[Dyna] From your parent \"root\", as a session brief or result. Your final response goes to your parent \"root\" in the feed.\n\nsay hi"
     );
 
     queue_ok(&host, &root_id, 2, "got it");
@@ -63,7 +63,7 @@ async fn wake_prompt_frames_parent_brief_and_child_result() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[1].prompt,
-        "[Dyna] From your child \"chat-buddy\", as a session brief or result.\n\nhi back"
+        "[Dyna] From your child \"chat-buddy\", as a session brief or result. No reply is delivered.\n\nhi back"
     );
 }
 
@@ -103,7 +103,7 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[0].prompt,
-        "[Dyna] From your child \"chat-buddy\", in the room feed.\n\nfeed note"
+        "[Dyna] From your child \"chat-buddy\", in the room feed. No reply is delivered.\n\nfeed note"
     );
 
     owner_call(
@@ -120,6 +120,6 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
         .unwrap();
     assert_eq!(
         host.turn_reqs.lock().unwrap()[1].prompt,
-        "[Dyna] From the owner, in your DM.\n\nprivate note"
+        "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nprivate note"
     );
 }
