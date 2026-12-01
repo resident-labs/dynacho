@@ -41,6 +41,9 @@ impl PluginInstance for ShellStub {
         Box::pin(async move {
             let req: Value = input.parse_json().unwrap_or(Value::Null);
             self.calls.lock().unwrap().push((method.to_owned(), req));
+            if method == "ui_action" {
+                return Payload::json(&json!({ "ok": true, "message": null, "data": null }));
+            }
             Ok(Payload::empty())
         })
     }
@@ -64,8 +67,7 @@ fn action(service: &str, action_id: &str, payload: Value) -> Value {
     })
 }
 
-#[tokio::test]
-async fn the_screens_register_at_mount_and_follow_the_selection_dyna_ui_keeps() {
+async fn mounted() -> (Kernel, Arc<ShellStub>) {
     let kernel = Kernel::new();
     let shell = Arc::new(ShellStub::default());
     let plugins: [Arc<dyn PluginInstance>; 6] = [
@@ -82,7 +84,12 @@ async fn the_screens_register_at_mount_and_follow_the_selection_dyna_ui_keeps() 
             .await
             .unwrap();
     }
+    (kernel, shell)
+}
 
+#[tokio::test]
+async fn the_screens_register_their_view_and_slots_at_mount() {
+    let (_kernel, shell) = mounted().await;
     let calls = shell.calls.lock().unwrap().clone();
     for (slot, id) in [
         ("dyna_rooms_main", "dyna.rooms.main-view"),
@@ -101,7 +108,11 @@ async fn the_screens_register_at_mount_and_follow_the_selection_dyna_ui_keeps() 
     assert!(calls.iter().any(|(method, req)| method == "register_view"
         && req["id"] == "dyna.rooms"
         && req["plugin_id"] == ID));
+}
 
+#[tokio::test]
+async fn the_screens_follow_the_selection_dyna_ui_keeps_and_route_a_pause_to_rooms() {
+    let (kernel, _shell) = mounted().await;
     let created: CreateRoomRes = decode(
         call(
             &kernel,
