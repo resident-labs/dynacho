@@ -17,6 +17,24 @@ use crate::store::{
 
 pub(crate) const HOST: &str = "host";
 
+pub(crate) fn head(text: &str) -> String {
+    text.trim().chars().take(80).collect()
+}
+
+fn prompt_shape(payload: &SystemPromptPayload) -> String {
+    let sections: Vec<&str> = payload
+        .sections
+        .iter()
+        .map(|section| section.id.as_str())
+        .collect();
+    format!(
+        "session {} base {:?} sections {:?}",
+        payload.session_id,
+        head(&payload.base),
+        sections
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LinkToolDefs {
     pub service: String,
@@ -93,8 +111,20 @@ async fn system_prompt<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     let mut payload: SystemPromptPayload = decode(payload)?;
     payload.session_id = token.session_id.clone();
-    host.emit(topics::AGENT_SYSTEM_PROMPT, encode(&payload)?)
-        .await
+    eprintln!(
+        "[{ID}][debug] system_prompt from the box: {}",
+        prompt_shape(&payload)
+    );
+    let resolved = host
+        .emit(topics::AGENT_SYSTEM_PROMPT, encode(&payload)?)
+        .await?;
+    if let Ok(resolved) = decode::<SystemPromptPayload>(resolved.clone()) {
+        eprintln!(
+            "[{ID}][debug] system_prompt to the box: {}",
+            prompt_shape(&resolved)
+        );
+    }
+    Ok(resolved)
 }
 
 pub(crate) struct LinkState {
