@@ -20,8 +20,6 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     owner_calls: Mutex<Vec<(String, Value)>>,
     shell_calls: Mutex<Vec<(String, Value)>>,
-    home_notices: Mutex<Vec<String>>,
-    home_missing: Mutex<bool>,
     sessions_slot: Mutex<Option<Vec<Value>>>,
     settings_slot: Mutex<Option<Vec<Value>>>,
     settings_sections: Mutex<Vec<Value>>,
@@ -157,20 +155,6 @@ impl FakeHost {
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
-            (crate::manifest::HOME_SERVICE, "set_notice") => {
-                if *self.home_missing.lock().unwrap_or_else(|e| e.into_inner()) {
-                    return Err(HostError::new(
-                        "service_not_found",
-                        format!("{service}.{method}"),
-                    ));
-                }
-                let text = input["text"].as_str().unwrap_or_default().to_owned();
-                self.home_notices
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(text);
-                Ok(json!({ "ok": true }))
-            }
             (crate::shell::UI_SHELL, m) => self.shell(m, input),
             (ROOMS_SERVICE, m) => {
                 self.owner_calls

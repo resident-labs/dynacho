@@ -27,15 +27,6 @@ impl Host for WasmHost {
             response_json(&response)
         })
     }
-
-    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
-        let ctx = self.ctx;
-        Box::pin(async move {
-            let payload = Payload::json(&data).map_err(host_error)?;
-            let _ = ctx.emit(topic, payload).map_err(host_error)?;
-            Ok(())
-        })
-    }
 }
 
 #[derive(Default)]

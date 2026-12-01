@@ -13,8 +13,6 @@ mod native;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod shell;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod store;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod view;
 #[cfg(test)]
 mod tests;

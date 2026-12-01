@@ -55,15 +55,6 @@ impl Host for ContextHost {
             response_json(&response)
         })
     }
-
-    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
-        let ctx = self.ctx.clone();
-        Box::pin(async move {
-            let payload = Payload::json(&data).map_err(host_error)?;
-            let _ = ctx.emit(topic, payload).await.map_err(host_error)?;
-            Ok(())
-        })
-    }
 }
 
 impl PluginInstance for DynaHomeNativePlugin {

@@ -92,13 +92,15 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
             "register_view",
             "register_slot_provider",
             "register_slot_provider",
+            "register_slot_provider",
             "ui_action"
         ]
     );
     assert_eq!(calls[0].1["id"], "dyna.settings");
     assert_eq!(calls[1].1["slot"], "left_rail");
     assert_eq!(calls[2].1["slot"], "dyna_settings_main");
-    assert_eq!(calls[3].1["payload"]["view"], "dyna.home");
+    assert_eq!(calls[3].1["slot"], "dyna.home.notices");
+    assert_eq!(calls[4].1["payload"]["view"], "dyna.home");
 }
 
 #[test]

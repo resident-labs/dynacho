@@ -33,12 +33,7 @@ fn room_paused(host: &FakeHost) {
 }
 
 fn last_notice(host: &FakeHost) -> String {
-    host.home_notices
-        .lock()
-        .unwrap()
-        .last()
-        .cloned()
-        .unwrap_or_default()
+    block_on(store::notice(host)).unwrap()
 }
 
 fn on_a_session_of_a_paused_room(host: &FakeHost) {
@@ -62,14 +57,28 @@ fn pausing_the_room_on_screen_selects_home_with_a_notice() {
 }
 
 #[test]
-fn pausing_or_selecting_a_room_degrades_cleanly_without_home_service() {
+fn notice_slot_renders_when_present_and_dismiss_clears_it() {
     let host = FakeHost::default();
-    *host.home_missing.lock().unwrap() = true;
+    let meta = CallMeta {
+        service: SERVICE,
+        method: "render_ui",
+    };
+    let empty = block_on(api::dispatch(
+        &host,
+        meta,
+        json!({ "slot": "dyna.home.notices" }),
+    ))
+    .unwrap_err();
+    assert_eq!(empty.code, "empty");
+
     on_a_session_of_a_paused_room(&host);
     room_paused(&host);
-    assert_eq!(last_view(&host), "dyna.home");
-    act(&host, "ui.select_room", json!({ "room_id": "r1" }));
-    assert_eq!(last_view(&host), "dyna.rooms");
+    let rendered = drawn(&host, "dyna.home.notices");
+    assert!(rendered.contains("Paused work. It's in Settings > Rooms."));
+    assert!(rendered.contains("ui.dismiss_notice"));
+
+    act(&host, "ui.dismiss_notice", Value::Null);
+    assert_eq!(last_notice(&host), "");
 }
 
 #[test]

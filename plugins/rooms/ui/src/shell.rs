@@ -3,11 +3,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{HOME_SERVICE, ID, SERVICE};
+use crate::manifest::{ID, SERVICE};
 
 pub(crate) const UI_SHELL: &str = "service.ui.shell";
 pub(crate) const SHELL_ID: &str = "nacho.ui.shell";
 pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
+pub(crate) const SLOT_HOME_NOTICES: &str = "dyna.home.notices";
 pub(crate) const SLOT_SESSIONS: &str = "dyna.sessions";
 pub(crate) const VIEW_HOME: &str = "dyna.home";
 pub(crate) const VIEW_ROOMS: &str = "dyna.rooms";
@@ -16,6 +17,7 @@ pub(crate) const VIEW_SETTINGS: &str = "dyna.settings";
 pub(crate) const SLOT_SETTINGS: &str = "dyna_settings_main";
 pub(crate) const RAIL_PROVIDER_ID: &str = "dyna.ui.rail";
 pub(crate) const SETTINGS_PROVIDER_ID: &str = "dyna.ui.settings-view";
+pub(crate) const NOTICE_PROVIDER_ID: &str = "dyna.ui.home-notice";
 
 pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
     let settings = json!({
@@ -30,6 +32,7 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
     for (id, slot) in [
         (RAIL_PROVIDER_ID, SLOT_LEFT_RAIL),
         (SETTINGS_PROVIDER_ID, SLOT_SETTINGS),
+        (NOTICE_PROVIDER_ID, SLOT_HOME_NOTICES),
     ] {
         let provider = json!({
             "id": id,
@@ -43,20 +46,6 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
             .await;
     }
     let _ = set_view(host, VIEW_HOME).await;
-}
-
-pub(crate) async fn set_home_notice<H: Host + ?Sized>(
-    host: &H,
-    text: &str,
-) -> Result<(), HostError> {
-    match host
-        .call(HOME_SERVICE, "set_notice", json!({ "text": text }))
-        .await
-    {
-        Ok(_) => Ok(()),
-        Err(err) if err.code == "service_not_found" => Ok(()),
-        Err(err) => Err(err),
-    }
 }
 
 #[derive(Deserialize)]

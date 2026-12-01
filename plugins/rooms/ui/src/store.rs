@@ -13,6 +13,7 @@ pub(crate) const SELECTION_KEY: &str = "selection";
 pub(crate) const DEPTH_FILTER_KEY: &str = "feed_depth_filter";
 pub(crate) const SETTINGS_TAB_KEY: &str = "settings_tab";
 pub(crate) const SETTINGS_ROOM_KEY: &str = "settings_room";
+pub(crate) const NOTICE_KEY: &str = "notice";
 
 pub(crate) async fn get_selection<H: Host + ?Sized>(host: &H) -> Result<UiSelection, HostError> {
     let req = KvGetReq {
@@ -71,6 +72,14 @@ pub(crate) async fn set_settings_room<H: Host + ?Sized>(
     room_id: &str,
 ) -> Result<(), HostError> {
     put(host, SETTINGS_ROOM_KEY, room_id).await
+}
+
+pub(crate) async fn notice<H: Host + ?Sized>(host: &H) -> Result<String, HostError> {
+    get_text(host, NOTICE_KEY).await
+}
+
+pub(crate) async fn set_notice<H: Host + ?Sized>(host: &H, text: &str) -> Result<(), HostError> {
+    put(host, NOTICE_KEY, text).await
 }
 
 async fn get_text<H: Host + ?Sized>(host: &H, key: &str) -> Result<String, HostError> {
