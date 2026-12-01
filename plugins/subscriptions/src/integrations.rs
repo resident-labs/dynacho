@@ -1,31 +1,19 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use dyna_room::tree::{Node, Tree};
+use dyna_session_contracts::{
+    DeliverReq, ListNodesReq, ListNodesRes, METHOD_DELIVER, METHOD_LIST_NODES, SESSION_INBOX,
+    SESSION_TREE,
+};
 use nacho_contracts::services;
 #[cfg(feature = "native")]
 use nacho_contracts::timer::CancelOwnerTimersReq;
 use nacho_contracts::timer::{CancelTimerReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
-use crate::domain::RoomTreeSnapshot;
+use crate::domain::TreeSnapshot;
 use crate::host::{Host, HostError, call_json, encode};
-use crate::manifest::{
-    ID, LINK_SERVICE, ROOMS_SERVICE, SERVICE, TIMER_ID, TOPIC_FIRED, TOPIC_TICK,
-};
-use crate::models::{ListSessionsRes, RoomMetaRes, SubscriptionRecord};
-
-pub(crate) fn is_service_not_found(err: &HostError) -> bool {
-    err.code == "service_not_found"
-}
-
-pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
-    let req = json!({
-        "plugin_id": ID,
-        "service": SERVICE,
-        "methods": ["link_subscription"]
-    });
-    let _ = host.call(LINK_SERVICE, "allow", req).await;
-}
+use crate::manifest::{ID, TIMER_ID, TOPIC_FIRED, TOPIC_TICK};
+use crate::models::SubscriptionRecord;
 
 pub(crate) async fn schedule_next_timer<H: Host + ?Sized>(host: &H, delay_ms: u64) {
     let req = ScheduleTimerReq {
@@ -63,70 +51,41 @@ pub(crate) async fn cancel_owner_timers<H: Host + ?Sized>(host: &H) {
         .await;
 }
 
-pub(crate) async fn is_room_paused<H: Host + ?Sized>(
+pub(crate) async fn load_tree<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-) -> Result<bool, HostError> {
-    if room_id.is_empty() {
-        return Ok(false);
-    }
-    let req = json!({ "room_id": room_id });
-    match call_json::<_, _, RoomMetaRes>(host, ROOMS_SERVICE, "get_room", &req).await {
-        Ok(meta) => Ok(meta.paused),
-        Err(err) if is_service_not_found(&err) => Ok(false),
-        Err(err) => Err(err),
-    }
-}
-
-pub(crate) async fn load_room_tree<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-) -> Result<Option<RoomTreeSnapshot>, HostError> {
-    if room_id.is_empty() {
-        return Ok(None);
-    }
-    let req = json!({ "room_id": room_id });
-    let res = match call_json::<_, _, ListSessionsRes>(host, ROOMS_SERVICE, "list_sessions", &req)
-        .await
-    {
-        Ok(r) => r,
-        Err(err) if is_service_not_found(&err) => return Ok(None),
-        Err(err) => return Err(err),
+    scope_id: &str,
+) -> Result<TreeSnapshot, HostError> {
+    let req = ListNodesReq {
+        scope_id: (!scope_id.is_empty()).then(|| scope_id.to_owned()),
     };
-    let mut nodes = Vec::with_capacity(res.sessions.len());
-    let mut inactive = BTreeSet::new();
-    for entry in res.sessions {
-        if entry.session.state != "open" {
-            inactive.insert(entry.session.id.clone());
-        }
-        nodes.push(Node {
-            id: entry.session.id,
-            parent: entry.session.parent,
-            host: String::new(),
-        });
+    let res: ListNodesRes = call_json(host, SESSION_TREE, METHOD_LIST_NODES, &req).await?;
+    let mut nodes = BTreeMap::new();
+    for node in res.nodes {
+        nodes.insert(node.session_id.clone(), node);
     }
-    Ok(Some(RoomTreeSnapshot {
-        tree: Tree::new(nodes),
-        inactive,
-    }))
+    Ok(TreeSnapshot { nodes })
 }
 
-pub(crate) async fn post_notice<H: Host + ?Sized>(
+pub(crate) async fn deliver_notice<H: Host + ?Sized>(
     host: &H,
-    room_id: &str,
-    target_session_id: Option<&str>,
+    session_id: &str,
     text: &str,
+    immediate: bool,
 ) {
-    if room_id.is_empty() {
+    if session_id.trim().is_empty() {
         return;
     }
-    let req = json!({
-        "room_id": room_id,
-        "target_session_id": target_session_id,
-        "text": text,
-        "immediate": true
-    });
-    let _ = host.call(ROOMS_SERVICE, "post_notice", req).await;
+    let req = DeliverReq {
+        session_id: session_id.to_owned(),
+        text: text.to_owned(),
+        kind: "subscription".to_owned(),
+        wake: true,
+        immediate,
+        dedupe_key: None,
+    };
+    if let Ok(payload) = encode(&req) {
+        let _ = host.call(SESSION_INBOX, METHOD_DELIVER, payload).await;
+    }
 }
 
 pub(crate) async fn emit_fired<H: Host + ?Sized>(host: &H, payload: Value) {

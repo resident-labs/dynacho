@@ -1,28 +1,24 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
-use dyna_room::types::Principal;
 use serde_json::{Value, json};
 
 use crate::domain::{
-    check_delivery_target, check_scope_authority, compute_coalesced_delay_ms,
+    Caller, TreeSnapshot, check_delivery_target, check_scope_authority, compute_coalesced_delay_ms,
     compute_missed_catchup, format_digest_notice, format_due_notice, format_event_notice,
     format_manual_fire_notice, prune_and_check_rate, validate_feed_input, validate_fire_payload,
     validate_state_value, validate_subscription_shape,
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    call_deliver_event, call_deliver_lifecycle, cancel_next_timer, emit_fired, is_room_paused,
-    load_room_tree, post_notice, register_link_allowlist, schedule_next_timer,
+    call_deliver_event, call_deliver_lifecycle, cancel_next_timer, deliver_notice, emit_fired,
+    load_tree, schedule_next_timer,
 };
-use crate::manifest::{
-    PAUSED_BACKOFF_MS, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
-};
+use crate::manifest::{SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK};
 use crate::models::{
     AddReq, AddRes, DeliverEventReq, DeliverEventRes, DigestBuffer, DigestEntry, EventFields,
-    FeedDedupRecord, FireReq, FireRes, IngestFeedReq, IngestFeedRes, LinkEnvelope, ListReq,
-    ListRes, RemoveReq, RemoveRes, SessionClosedEvent, SetEnabledReq, SetEnabledRes, StateReq,
-    StateRes, SubStatus, SubscriptionRecord, SubscriptionScope, TickReq, TickRes, UpdateReq,
-    UpdateRes,
+    FeedDedupRecord, FireReq, FireRes, IngestFeedReq, IngestFeedRes, ListReq, ListRes, RemoveReq,
+    RemoveRes, SessionClosedEvent, SetEnabledReq, SetEnabledRes, StateReq, StateRes, SubStatus,
+    SubscriptionRecord, SubscriptionScope, TickReq, TickRes, UpdateReq, UpdateRes,
 };
 use crate::store::{
     self, DIGEST_PREFIX, NS_DIGEST, NS_STATE, NS_SUBS, STATE_PREFIX, SUB_PREFIX,
@@ -34,10 +30,10 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
-fn resolve_principal(actor_session: Option<&str>) -> Principal {
+fn resolve_caller(actor_session: Option<&str>) -> Caller {
     match actor_session.filter(|s| !s.is_empty()) {
-        Some(session) => Principal::session(session.to_owned()),
-        None => Principal::Owner,
+        Some(session) => Caller::Session(session.to_owned()),
+        None => Caller::Owner,
     }
 }
 
@@ -52,9 +48,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             "unknown_service",
             format!("unsupported service {}.{}", meta.service, meta.method),
         ));
-    }
-    if meta.method == "link_subscription" {
-        return handle_link(host, gate, decode(input)?).await;
     }
     dispatch_method(host, gate, meta.method, input).await
 }
@@ -91,49 +84,6 @@ async fn dispatch_method<H: Host + ?Sized>(
     }
 }
 
-async fn handle_link<H: Host + ?Sized>(
-    host: &H,
-    gate: &Gate,
-    env: LinkEnvelope,
-) -> Result<Value, HostError> {
-    let mut obj = match env.payload {
-        Value::Object(map) => map,
-        _ => {
-            return Err(HostError::new(
-                "invalid_argument",
-                "link_subscription payload must be a JSON object",
-            ));
-        }
-    };
-    let action = obj
-        .get("action")
-        .and_then(Value::as_str)
-        .ok_or_else(|| HostError::new("invalid_argument", "missing 'action' in link payload"))?
-        .to_owned();
-    if obj
-        .get("deliver_service")
-        .and_then(Value::as_str)
-        .is_some_and(|s| !s.trim().is_empty())
-    {
-        return Err(HostError::new(
-            "forbidden",
-            "deliver_service is not allowed via link_subscription",
-        ));
-    }
-    obj.insert("room_id".to_owned(), Value::String(env.room_id));
-    obj.insert("actor_session".to_owned(), Value::String(env.session_id));
-    let payload = Value::Object(obj);
-    match action.as_str() {
-        "add" | "update" | "fire" | "set_enabled" | "state" | "list" | "remove" => {
-            dispatch_method(host, gate, &action, payload).await
-        }
-        other => Err(HostError::new(
-            "invalid_argument",
-            format!("unsupported link_subscription action '{other}'"),
-        )),
-    }
-}
-
 async fn handle_add<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
@@ -147,8 +97,8 @@ async fn handle_add<H: Host + ?Sized>(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     let every_ms = validate_subscription_shape(&req.on, &req.every, &req.where_clauses)?;
-    let snapshot = load_room_tree(host, &req.room_id).await?;
-    authorize_add(&mut req, snapshot.as_ref())?;
+    let snapshot = load_tree(host, &req.room_id).await?;
+    authorize_add(&mut req, &snapshot)?;
     let deliver_owner = if req.deliver_service.is_some() {
         req.deliver_owner.clone()
     } else {
@@ -164,16 +114,13 @@ async fn handle_add<H: Host + ?Sized>(
     })
 }
 
-fn authorize_add(
-    req: &mut AddReq,
-    snapshot: Option<&crate::domain::RoomTreeSnapshot>,
-) -> Result<(), HostError> {
-    let principal = resolve_principal(req.actor_session.as_deref());
-    if !matches!(principal, Principal::Owner) {
+fn authorize_add(req: &mut AddReq, snapshot: &TreeSnapshot) -> Result<(), HostError> {
+    let caller = resolve_caller(req.actor_session.as_deref());
+    if !matches!(caller, Caller::Owner) {
         req.is_default = false;
     }
-    check_scope_authority(&principal, req.scope, &req.room_id, &req.session_id, snapshot)?;
-    check_delivery_target(&principal, &req.wake, req.deliver_service.as_deref(), snapshot)
+    check_scope_authority(&caller, req.scope, &req.room_id, &req.session_id, snapshot)?;
+    check_delivery_target(&caller, &req.wake, req.deliver_service.as_deref(), snapshot)
 }
 
 async fn commit_new_sub<H: Host + ?Sized>(
@@ -240,20 +187,14 @@ async fn load_authorized_sub<H: Host + ?Sized>(
     host: &H,
     actor_session: Option<&str>,
     id: &str,
-) -> Result<(SubscriptionRecord, Principal), HostError> {
+) -> Result<(SubscriptionRecord, Caller, TreeSnapshot), HostError> {
     let sub = store::get_sub(host, id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("subscription '{id}' not found")))?;
-    let principal = resolve_principal(actor_session);
-    let snapshot = load_room_tree(host, &sub.room_id).await?;
-    check_scope_authority(
-        &principal,
-        sub.scope,
-        &sub.room_id,
-        &sub.session_id,
-        snapshot.as_ref(),
-    )?;
-    Ok((sub, principal))
+    let caller = resolve_caller(actor_session);
+    let snapshot = load_tree(host, &sub.room_id).await?;
+    check_scope_authority(&caller, sub.scope, &sub.room_id, &sub.session_id, &snapshot)?;
+    Ok((sub, caller, snapshot))
 }
 
 async fn handle_update<H: Host + ?Sized>(
@@ -262,20 +203,15 @@ async fn handle_update<H: Host + ?Sized>(
     req: UpdateReq,
 ) -> Result<UpdateRes, HostError> {
     let now = host.now_ms();
-    let (current, principal) =
+    let (_current, caller, snapshot) =
         load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
-    let snapshot = if req.wake.is_some() || req.deliver_service.is_some() {
-        load_room_tree(host, &current.room_id).await?
-    } else {
-        None
-    };
     let (prev_sub, sub, every_changed) = {
         let _hold = gate.hold().await;
         let mut sub = store::get_sub(host, &req.id).await?.ok_or_else(|| {
             HostError::new("not_found", format!("subscription '{}' not found", req.id))
         })?;
         let prev_sub = sub.clone();
-        let every_changed = apply_update_fields(&mut sub, &req, &principal, snapshot.as_ref())?;
+        let every_changed = apply_update_fields(&mut sub, &req, &caller, &snapshot)?;
         if every_changed {
             sub.due_at_ms = if sub.every_ms > 0 && sub.is_enabled() {
                 now.saturating_add(sub.every_ms)
@@ -303,8 +239,8 @@ async fn handle_update<H: Host + ?Sized>(
 fn apply_update_fields(
     sub: &mut SubscriptionRecord,
     req: &UpdateReq,
-    principal: &Principal,
-    snapshot: Option<&crate::domain::RoomTreeSnapshot>,
+    caller: &Caller,
+    snapshot: &TreeSnapshot,
 ) -> Result<bool, HostError> {
     if let Some(on) = &req.on {
         sub.on = on.clone();
@@ -326,7 +262,7 @@ fn apply_update_fields(
         apply_deliver_service_update(sub, svc, req.deliver_owner.as_deref());
     }
     if req.wake.is_some() || req.deliver_service.is_some() {
-        check_delivery_target(principal, &sub.wake, sub.deliver_service.as_deref(), snapshot)?;
+        check_delivery_target(caller, &sub.wake, sub.deliver_service.as_deref(), snapshot)?;
     }
     if let Some(key) = &req.key {
         sub.key = key.clone();
@@ -394,7 +330,7 @@ async fn handle_fire<H: Host + ?Sized>(
     req: FireReq,
 ) -> Result<FireRes, HostError> {
     let (kind, payload) = validate_fire_payload(req.event.as_ref(), req.data.as_ref())?;
-    let (sub, _) =
+    let (sub, _, _) =
         load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     let now = host.now_ms();
     let _ = bump_last_fired(host, gate, &req.id, now).await;
@@ -403,7 +339,7 @@ async fn handle_fire<H: Host + ?Sized>(
         call_deliver_event(host, &sub, &sub.room_id, ev).await;
     } else {
         let notice = format_manual_fire_notice(&sub.id, kind, payload.as_ref());
-        post_notice(host, &sub.room_id, Some(&sub.wake), &notice).await;
+        deliver_notice(host, &sub.wake, &notice, true).await;
     }
     emit_fired(
         host,
@@ -490,8 +426,8 @@ async fn handle_list<H: Host + ?Sized>(
     req: ListReq,
 ) -> Result<ListRes, HostError> {
     if req.room_id.is_empty() {
-        let principal = resolve_principal(req.actor_session.as_deref());
-        if !matches!(principal, Principal::Owner) {
+        let caller = resolve_caller(req.actor_session.as_deref());
+        if !matches!(caller, Caller::Owner) {
             return Err(HostError::new(
                 "forbidden",
                 "listing machine subscriptions requires owner",
@@ -539,7 +475,7 @@ async fn handle_remove<H: Host + ?Sized>(
     gate: &Gate,
     req: RemoveReq,
 ) -> Result<RemoveRes, HostError> {
-    let (sub, _) =
+    let (sub, _, _) =
         load_authorized_sub(host, req.actor_session.as_deref(), &req.id).await?;
     if sub.is_default {
         return Err(HostError::new(
@@ -726,7 +662,8 @@ async fn deliver_immediate_event<H: Host + ?Sized>(
         call_deliver_event(host, sub, target_room, ev).await;
     } else {
         let notice = format_event_notice(&sub.id, &req.event_type, &req.summary);
-        post_notice(host, target_room, Some(&sub.wake), &notice).await;
+        let immediate = req.event_type != "service.message";
+        deliver_notice(host, &sub.wake, &notice, immediate).await;
     }
     emit_fired(
         host,
@@ -763,9 +700,7 @@ pub(crate) async fn reconcile_due<H: Host + ?Sized>(
     gate: &Gate,
     now_ms: i64,
 ) -> Result<TickRes, HostError> {
-    let mut paused_cache: BTreeMap<String, bool> = BTreeMap::new();
     let mut fired = 0usize;
-    let mut deferred = 0usize;
     let mut earliest: Option<i64> = None;
     for sub in store::list_subs(host).await? {
         if !sub.is_enabled() || sub.every_ms <= 0 || sub.due_at_ms <= 0 {
@@ -773,11 +708,6 @@ pub(crate) async fn reconcile_due<H: Host + ?Sized>(
         }
         if sub.due_at_ms > now_ms {
             earliest = min_opt(earliest, sub.due_at_ms);
-            continue;
-        }
-        if cached_room_paused(host, &sub.room_id, &mut paused_cache).await? {
-            deferred += 1;
-            earliest = min_opt(earliest, now_ms.saturating_add(PAUSED_BACKOFF_MS));
             continue;
         }
         if let Some((did_fire, next_due)) =
@@ -792,7 +722,7 @@ pub(crate) async fn reconcile_due<H: Host + ?Sized>(
     let next_delay_ms = arm_or_cancel_timer(host, earliest, now_ms).await;
     Ok(TickRes {
         fired,
-        deferred,
+        deferred: 0,
         next_delay_ms,
     })
 }
@@ -909,7 +839,7 @@ async fn notify_due_fire<H: Host + ?Sized>(
         } else {
             format_due_notice(&sub.id, &sub.every, late_by_ms, missed_slots)
         };
-        post_notice(host, &sub.room_id, Some(&sub.wake), &text).await;
+        deliver_notice(host, &sub.wake, &text, false).await;
     }
     emit_fired(
         host,
@@ -930,22 +860,12 @@ async fn rearm_timer<H: Host + ?Sized>(host: &H, now_ms: i64) {
     let Ok(subs) = store::list_subs(host).await else {
         return;
     };
-    let mut paused_cache: BTreeMap<String, bool> = BTreeMap::new();
     let mut earliest: Option<i64> = None;
     for sub in subs {
         if !sub.is_enabled() || sub.every_ms <= 0 || sub.due_at_ms <= 0 {
             continue;
         }
-        let wake_at = if sub.due_at_ms <= now_ms
-            && cached_room_paused(host, &sub.room_id, &mut paused_cache)
-                .await
-                .unwrap_or(false)
-        {
-            now_ms.saturating_add(PAUSED_BACKOFF_MS)
-        } else {
-            sub.due_at_ms
-        };
-        earliest = min_opt(earliest, wake_at);
+        earliest = min_opt(earliest, sub.due_at_ms);
     }
     let _ = arm_or_cancel_timer(host, earliest, now_ms).await;
 }
@@ -968,22 +888,6 @@ async fn arm_or_cancel_timer<H: Host + ?Sized>(
     }
 }
 
-async fn cached_room_paused<H: Host + ?Sized>(
-    host: &H,
-    room_id: &str,
-    cache: &mut BTreeMap<String, bool>,
-) -> Result<bool, HostError> {
-    if room_id.is_empty() {
-        return Ok(false);
-    }
-    if let Some(val) = cache.get(room_id) {
-        return Ok(*val);
-    }
-    let paused = is_room_paused(host, room_id).await?;
-    cache.insert(room_id.to_owned(), paused);
-    Ok(paused)
-}
-
 fn min_opt(cur: Option<i64>, val: i64) -> Option<i64> {
     Some(match cur {
         Some(existing) => existing.min(val),
@@ -993,7 +897,6 @@ fn min_opt(cur: Option<i64>, val: i64) -> Option<i64> {
 
 pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &str, data: Value) {
     match topic {
-        TOPIC_LINK_READY => register_link_allowlist(host).await,
         TOPIC_TICK => {
             let _ = reconcile_due(host, gate, host.now_ms()).await;
         }

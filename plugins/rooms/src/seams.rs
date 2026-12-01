@@ -23,6 +23,8 @@ struct LinkDeliverPayload {
     #[serde(default = "default_true")]
     wake: bool,
     #[serde(default)]
+    immediate: bool,
+    #[serde(default)]
     dedupe_key: Option<String>,
 }
 
@@ -115,7 +117,7 @@ async fn deliver<H: Host + ?Sized>(
             text: req.text,
             notice_kind: None,
             client_id: None,
-            immediate: false,
+            immediate: req.immediate,
         },
     )
     .await;
@@ -150,6 +152,7 @@ async fn link_deliver<H: Host + ?Sized>(
             text: payload.text,
             kind: payload.kind,
             wake: payload.wake,
+            immediate: payload.immediate,
             dedupe_key: payload.dedupe_key,
         },
     )

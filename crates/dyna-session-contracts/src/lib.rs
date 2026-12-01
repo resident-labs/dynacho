@@ -18,6 +18,8 @@ pub struct DeliverReq {
     pub text: String,
     pub kind: String,
     pub wake: bool,
+    #[serde(default)]
+    pub immediate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
 }

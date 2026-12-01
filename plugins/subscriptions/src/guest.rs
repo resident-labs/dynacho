@@ -3,9 +3,8 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::integrations::register_link_allowlist;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, VERSION,
 };
 
 #[derive(Clone, Copy)]
@@ -63,11 +62,9 @@ impl NachoPlugin for DynaSubscriptionsPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
-        let _ = ctx.subscribe(TOPIC_LINK_READY)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
-        block_on(register_link_allowlist(&host));
         let _ = block_on(api::reconcile_storage(&host, &Gate));
         let _ = block_on(api::reconcile_due(&host, &Gate, host.now_ms()));
         Ok(())

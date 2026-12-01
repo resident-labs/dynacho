@@ -179,3 +179,35 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
     .unwrap();
     assert_eq!(scoped.nodes.len(), 3);
 }
+
+#[tokio::test]
+async fn rooms_session_inbox_forwards_immediate_flag() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+
+    let _ = inbox_call(
+        &state,
+        &host,
+        METHOD_DELIVER,
+        json!({ "session_id": lead.session.id, "text": "batched notice", "kind": "subscription", "wake": true }),
+    )
+    .await
+    .unwrap();
+    let _ = inbox_call(
+        &state,
+        &host,
+        METHOD_DELIVER,
+        json!({ "session_id": lead.session.id, "text": "urgent hook", "kind": "subscription", "wake": true, "immediate": true }),
+    )
+    .await
+    .unwrap();
+
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let batched = feed.iter().find(|e| e.post.text == "batched notice").unwrap();
+    let urgent = feed.iter().find(|e| e.post.text == "urgent hook").unwrap();
+    assert!(batched.deliveries.iter().all(|d| !d.immediate));
+    assert!(urgent.deliveries.iter().any(|d| d.immediate));
+}

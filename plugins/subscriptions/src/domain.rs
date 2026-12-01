@@ -1,7 +1,6 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
-use dyna_room::tree::Tree;
-use dyna_room::types::Principal;
+use dyna_session_contracts::SessionTreeNode;
 use serde_json::Value;
 
 use crate::host::HostError;
@@ -13,18 +12,41 @@ use crate::manifest::{
 use crate::models::{DigestEntry, IngestFeedReq, SubscriptionScope};
 use crate::where_filter::parse_clauses;
 
-pub(crate) struct RoomTreeSnapshot {
-    pub tree: Tree,
-    pub inactive: BTreeSet<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Caller {
+    Owner,
+    Session(String),
 }
 
-impl RoomTreeSnapshot {
+pub(crate) struct TreeSnapshot {
+    pub nodes: BTreeMap<String, SessionTreeNode>,
+}
+
+impl TreeSnapshot {
     pub(crate) fn is_open(&self, session_id: &str) -> bool {
-        self.tree.contains(session_id) && !self.inactive.contains(session_id)
+        self.nodes.contains_key(session_id)
     }
 
     pub(crate) fn is_root(&self, session_id: &str) -> bool {
-        self.tree.root() == Some(session_id)
+        self.nodes
+            .get(session_id)
+            .is_some_and(|node| node.parent_id.is_none())
+    }
+
+    pub(crate) fn parent(&self, session_id: &str) -> Option<&str> {
+        self.nodes
+            .get(session_id)
+            .and_then(|node| node.parent_id.as_deref())
+    }
+
+    pub(crate) fn can_manage(&self, caller: &Caller, target: &str) -> bool {
+        match caller {
+            Caller::Owner => self.nodes.contains_key(target),
+            Caller::Session(session) => self
+                .nodes
+                .get(target)
+                .is_some_and(|node| node.ancestors.iter().any(|ancestor| ancestor == session)),
+        }
     }
 }
 
@@ -113,25 +135,25 @@ pub(crate) fn validate_subscription_shape(
 }
 
 pub(crate) fn check_scope_authority(
-    principal: &Principal,
+    caller: &Caller,
     scope: SubscriptionScope,
     room_id: &str,
     session_id: &str,
-    snapshot: Option<&RoomTreeSnapshot>,
+    snapshot: &TreeSnapshot,
 ) -> Result<(), HostError> {
     match scope {
-        SubscriptionScope::Machine => check_machine_scope(principal, room_id, session_id),
-        SubscriptionScope::Room => check_room_scope(principal, room_id, session_id, snapshot),
-        SubscriptionScope::Session => check_session_scope(principal, room_id, session_id, snapshot),
+        SubscriptionScope::Machine => check_machine_scope(caller, room_id, session_id),
+        SubscriptionScope::Room => check_room_scope(caller, room_id, session_id, snapshot),
+        SubscriptionScope::Session => check_session_scope(caller, room_id, session_id, snapshot),
     }
 }
 
 fn check_machine_scope(
-    principal: &Principal,
+    caller: &Caller,
     room_id: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
-    if !matches!(principal, Principal::Owner) {
+    if !matches!(caller, Caller::Owner) {
         return Err(HostError::new("forbidden", "machine scope is owner-only"));
     }
     if !room_id.is_empty() || !session_id.is_empty() {
@@ -144,10 +166,10 @@ fn check_machine_scope(
 }
 
 fn check_room_scope(
-    principal: &Principal,
+    caller: &Caller,
     room_id: &str,
     session_id: &str,
-    snapshot: Option<&RoomTreeSnapshot>,
+    snapshot: &TreeSnapshot,
 ) -> Result<(), HostError> {
     if room_id.is_empty() || !session_id.is_empty() {
         return Err(HostError::new(
@@ -155,10 +177,10 @@ fn check_room_scope(
             "room scope requires non-empty room_id and empty session_id",
         ));
     }
-    match principal {
-        Principal::Owner => Ok(()),
-        Principal::Session { session } => {
-            if snapshot.is_some_and(|snap| snap.is_root(session)) {
+    match caller {
+        Caller::Owner => Ok(()),
+        Caller::Session(session) => {
+            if snapshot.is_root(session) {
                 Ok(())
             } else {
                 Err(HostError::new(
@@ -167,15 +189,14 @@ fn check_room_scope(
                 ))
             }
         }
-        _ => Err(HostError::new("forbidden", "unsupported principal")),
     }
 }
 
 fn check_session_scope(
-    principal: &Principal,
+    caller: &Caller,
     room_id: &str,
     session_id: &str,
-    snapshot: Option<&RoomTreeSnapshot>,
+    snapshot: &TreeSnapshot,
 ) -> Result<(), HostError> {
     if room_id.is_empty() || session_id.is_empty() {
         return Err(HostError::new(
@@ -183,13 +204,10 @@ fn check_session_scope(
             "session scope requires non-empty room_id and session_id",
         ));
     }
-    match principal {
-        Principal::Owner => Ok(()),
-        Principal::Session { session } => {
-            if session == session_id {
-                return Ok(());
-            }
-            if snapshot.is_some_and(|snap| snap.tree.can_manage(principal, session_id)) {
+    match caller {
+        Caller::Owner => Ok(()),
+        Caller::Session(session) => {
+            if session == session_id || snapshot.can_manage(caller, session_id) {
                 Ok(())
             } else {
                 Err(HostError::new(
@@ -198,15 +216,14 @@ fn check_session_scope(
                 ))
             }
         }
-        _ => Err(HostError::new("forbidden", "unsupported principal")),
     }
 }
 
 pub(crate) fn check_delivery_target(
-    principal: &Principal,
+    caller: &Caller,
     wake: &str,
     deliver_service: Option<&str>,
-    snapshot: Option<&RoomTreeSnapshot>,
+    snapshot: &TreeSnapshot,
 ) -> Result<(), HostError> {
     let has_wake = !wake.trim().is_empty();
     let has_service = deliver_service.is_some_and(|s| !s.trim().is_empty());
@@ -217,36 +234,33 @@ pub(crate) fn check_delivery_target(
         ));
     }
     if has_wake {
-        check_wake_target(principal, wake, snapshot)
+        check_wake_target(caller, wake, snapshot)
     } else {
         Ok(())
     }
 }
 
 pub(crate) fn check_wake_target(
-    principal: &Principal,
+    caller: &Caller,
     wake: &str,
-    snapshot: Option<&RoomTreeSnapshot>,
+    snapshot: &TreeSnapshot,
 ) -> Result<(), HostError> {
     if wake.trim().is_empty() {
         return Err(HostError::new("invalid_argument", "wake target is required"));
     }
-    let Some(snap) = snapshot else {
-        return Ok(());
-    };
-    if !snap.is_open(wake) {
+    if !snapshot.is_open(wake) {
         return Err(HostError::new(
             "invalid_argument",
-            format!("wake target '{wake}' is not an open session in room"),
+            format!("wake target '{wake}' is not an open session in scope"),
         ));
     }
-    match principal {
-        Principal::Owner => Ok(()),
-        Principal::Session { session } => {
+    match caller {
+        Caller::Owner => Ok(()),
+        Caller::Session(session) => {
             let allowed = wake == session
-                || snap.is_root(session)
-                || snap.tree.parent(session) == Some(wake)
-                || snap.tree.can_manage(principal, wake);
+                || snapshot.is_root(session)
+                || snapshot.parent(session) == Some(wake)
+                || snapshot.can_manage(caller, wake);
             if allowed {
                 Ok(())
             } else {
@@ -256,7 +270,6 @@ pub(crate) fn check_wake_target(
                 ))
             }
         }
-        _ => Err(HostError::new("forbidden", "unsupported principal")),
     }
 }
 
