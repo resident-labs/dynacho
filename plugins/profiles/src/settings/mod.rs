@@ -7,17 +7,14 @@ use std::sync::Mutex;
 
 use dyna_accounts_contracts::AccountProvider;
 use nacho_contracts::llm::ReasoningEffort;
-use nacho_contracts::providers::{ProviderPreset, ProviderStateRes};
-use nacho_contracts::services;
 use nacho_contracts::ui::{UiActionRes, UiSurface};
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 pub(crate) use actions::handle_action;
 
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError};
 use crate::manifest::{ID, SERVICE};
-use crate::models::{Profile, Route};
+use crate::models::Profile;
 use crate::route;
 use crate::store;
 
@@ -38,12 +35,6 @@ pub(crate) const ACTION_DELETE_ASK: &str = "profiles.delete_ask";
 pub(crate) const ACTION_DELETE_KEEP: &str = "profiles.delete_keep";
 pub(crate) const ACTION_DELETE: &str = "profiles.delete";
 
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub(crate) struct Choice {
-    pub route: Route,
-    pub provider: String,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Field {
     Name,
@@ -56,7 +47,7 @@ pub(crate) enum Field {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Editor {
     pub existing: Option<String>,
-    pub choice: Option<Choice>,
+    pub provider: Option<String>,
     pub thinking: Option<ReasoningEffort>,
     pub generation: u64,
     pub error: Option<(Field, String)>,
@@ -83,16 +74,9 @@ impl UiState {
         let generation = self.fresh();
         self.editor = Some(Editor {
             existing: profile.map(|p| p.name.clone()),
-            choice: Some(profile.map_or_else(
-                || Choice {
-                    route: Route::Accounts,
-                    provider: "anthropic".to_owned(),
-                },
-                |p| Choice {
-                    route: p.route,
-                    provider: p.provider.clone(),
-                },
-            )),
+            provider: Some(
+                profile.map_or_else(|| "anthropic".to_owned(), |p| p.provider.clone()),
+            ),
             thinking: profile.and_then(|p| p.thinking),
             generation,
             error: None,
@@ -122,7 +106,6 @@ pub(crate) fn field_id(kind: &str, generation: u64) -> String {
 pub(crate) struct Data {
     pub profiles: Result<Vec<Profile>, String>,
     pub account_providers: Vec<AccountProvider>,
-    pub presets: Vec<ProviderPreset>,
 }
 
 pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
@@ -132,15 +115,9 @@ pub(crate) async fn load<H: Host + ?Sized>(host: &H) -> Data {
     let account_providers = route::list_account_providers(host)
         .await
         .unwrap_or_default();
-    let presets =
-        call_json::<_, _, ProviderStateRes>(host, services::PROVIDERS, "get_state", &Value::Null)
-            .await
-            .map(|state| state.providers)
-            .unwrap_or_default();
     Data {
         profiles,
         account_providers,
-        presets,
     }
 }
 

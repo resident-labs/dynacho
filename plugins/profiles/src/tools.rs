@@ -14,7 +14,7 @@ use crate::store;
 const TOOL_NAME: &str = "profile";
 const ACTIONS: [&str; 5] = ["list", "get", "create", "update", "remove"];
 
-const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (a models.dev id such as anthropic, openai or openrouter), route (accounts runs on the Claude, ChatGPT or OpenCode Go accounts in Settings > Accounts and takes provider anthropic, openai or opencode-go; api_key runs on that provider's API key from Settings > Accounts > API providers), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, and max_concurrent. list and get read them. create and update take a whole profile; remove takes name, and refuses while an open session runs on that profile, naming them. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
+const DESCRIPTION: &str = "Read and edit the agent profiles. Profiles are shared by every room: a change applies to all of them. A profile is a name that decides which model a session runs on and how: provider (an account provider from Settings > Accounts such as anthropic, openai or opencode-go), model, thinking (off, low, medium, high or extra), a description, ratings from 0 to 10 for taste, diagnostics, intelligence and cost, and max_concurrent. list and get read them. create and update take a whole profile; remove takes name, and refuses while an open session runs on that profile, naming them. Edits are requests of kind profiles.edit: the room's root runs them at once, and other sessions' climb the session tree for approval.";
 
 #[derive(Deserialize)]
 struct ToolArgs {
@@ -47,7 +47,6 @@ pub(crate) fn tool_def() -> ToolDef {
                     "properties": {
                         "name": { "type": "string" },
                         "provider": { "type": "string" },
-                        "route": { "type": "string", "enum": ["accounts", "api_key"] },
                         "model": { "type": "string" },
                         "thinking": { "type": "string", "enum": ["off", "low", "medium", "high", "extra"] },
                         "description": { "type": "string" },
@@ -62,7 +61,7 @@ pub(crate) fn tool_def() -> ToolDef {
                         },
                         "max_concurrent": { "type": "integer" }
                     },
-                    "required": ["name", "provider", "route", "model"]
+                    "required": ["name", "provider", "model"]
                 }
             },
             "required": ["action"]

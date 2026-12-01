@@ -71,17 +71,17 @@ fn with_no_profiles_it_explains_them_and_offers_new_profile() {
 }
 
 #[test]
-fn each_profile_is_a_row_with_provider_model_and_route() {
+fn each_profile_is_a_row_with_provider_and_model() {
     let host = FakeHost::new();
     seed(&host);
     let root = render(&host, &Ui::default());
     let all = texts(&root);
     let opus = all.iter().position(|t| t == "opus").unwrap();
-    let router = all.iter().position(|t| t == "router").unwrap();
-    assert!(opus < router);
+    let sol = all.iter().position(|t| t == "sol").unwrap();
+    assert!(opus < sol);
     assert!(has(&root, "PROFILES · 2"));
-    assert!(has(&root, "Claude · claude-opus-4-5 · account"));
-    assert!(has(&root, "OpenRouter · some/model · API key"));
+    assert!(has(&root, "Claude · claude-opus-4-5"));
+    assert!(has(&root, "ChatGPT · gpt-5-codex"));
     assert!(has(&root, "for tests"));
     assert!(find(&root, "field_id", "profiles_search_0").is_some());
     assert!(!has(&root, "ROOM DEFAULTS"));

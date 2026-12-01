@@ -3,14 +3,13 @@ use dyna_accounts_contracts::{
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
-use nacho_contracts::providers::ResolveModelRes;
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode};
 use crate::manifest::{POOL_SERVICE, ROOMS_SERVICE, SERVICE};
-use crate::models::{LinkEnvelope, Profile, ResolveRes, RoomsSession, Route};
+use crate::models::{LinkEnvelope, Profile, ResolveRes, RoomsSession};
 use crate::store;
 
 pub(crate) async fn list_account_providers<H: Host + ?Sized>(
@@ -66,17 +65,8 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
     name: &str,
 ) -> Result<ResolveRes, HostError> {
     let profile = require(host, name.trim()).await?;
-    let (supports_vision, context_window, runtime_id) = match profile.route {
-        Route::Accounts => {
-            let runtime_id = account_runtime_id(host, &profile.provider).await?;
-            let (vision, window) = catalog_caps(host, &profile).await;
-            (vision, window, runtime_id)
-        }
-        Route::ApiKey => {
-            let resolved = provider_config(host, &profile).await?;
-            (Some(resolved.supports_vision), resolved.context_window, None)
-        }
-    };
+    let runtime_id = account_runtime_id(host, &profile.provider).await?;
+    let (supports_vision, context_window) = catalog_caps(host, &profile).await;
     Ok(ResolveRes {
         model_config: ModelConfig {
             provider: SERVICE.to_owned(),
@@ -109,29 +99,6 @@ async fn catalog_caps<H: Host + ?Sized>(
         Some(caps) => (caps.vision, caps.context_window),
         None => (None, None),
     }
-}
-
-async fn provider_config<H: Host + ?Sized>(
-    host: &H,
-    profile: &Profile,
-) -> Result<ResolveModelRes, HostError> {
-    let req = json!({
-        "provider_id": profile.provider,
-        "model": profile.model,
-        "reasoning_effort": profile.thinking,
-    });
-    let resolved: ResolveModelRes =
-        call_json(host, services::PROVIDERS, "resolve_model", &req).await?;
-    if !resolved.ready {
-        return Err(HostError::new(
-            "provider_not_ready",
-            format!(
-                "profile '{}' runs on the {} API, which has no key yet; add one in Settings > Accounts > API providers",
-                profile.name, profile.provider
-            ),
-        ));
-    }
-    Ok(resolved)
 }
 
 pub(crate) async fn complete<H: Host + ?Sized>(
@@ -213,9 +180,6 @@ async fn dispatch<H: Host + ?Sized>(
     req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
     let max_tokens = req.config.max_tokens;
-    if profile.route == Route::ApiKey {
-        return complete_with_key(host, profile, req).await;
-    }
     if let Some(runtime_id) = account_runtime_id(host, &profile.provider).await? {
         return Err(HostError::new(
             "runtime_profile",
@@ -235,31 +199,4 @@ async fn dispatch<H: Host + ?Sized>(
     };
     let forwarded = CompleteReq { config, ..req };
     call_json(host, POOL_SERVICE, "complete", &forwarded).await
-}
-
-async fn complete_with_key<H: Host + ?Sized>(
-    host: &H,
-    profile: &Profile,
-    req: CompleteReq,
-) -> Result<CompleteRes, HostError> {
-    let resolved = provider_config(host, profile).await?;
-    let key = resolved
-        .config
-        .api_key
-        .clone()
-        .filter(|key| !key.is_empty());
-    let config = ModelConfig {
-        max_tokens: req.config.max_tokens,
-        ..resolved.config
-    };
-    let forwarded = CompleteReq { config, ..req };
-    call_json(host, services::LLM, "complete", &forwarded)
-        .await
-        .map_err(|err| match key.as_deref() {
-            Some(key) => HostError::new(
-                err.code.replace(key, "***"),
-                err.message.replace(key, "***"),
-            ),
-            None => err,
-        })
 }

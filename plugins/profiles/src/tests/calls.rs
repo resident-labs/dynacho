@@ -30,28 +30,6 @@ fn resolve_names_the_profile_service_and_takes_the_window_from_the_catalog() {
 }
 
 #[test]
-fn resolve_takes_an_api_key_profiles_window_from_providers_without_its_key() {
-    let host = FakeHost::new();
-    seed(&host);
-    let res = call(&host, "resolve", json!({ "name": "router" })).unwrap();
-    assert_eq!(res["context_window"], 64_000);
-    assert_eq!(res["supports_vision"], false);
-    assert!(res["model_config"]["api_key"].is_null());
-    assert_eq!(res["model_config"]["provider"], SERVICE);
-}
-
-#[test]
-fn an_api_key_profile_without_a_key_is_not_ready() {
-    let host = FakeHost {
-        provider_ready: false,
-        ..FakeHost::new()
-    };
-    seed(&host);
-    let err = call(&host, "resolve", json!({ "name": "router" })).unwrap_err();
-    assert_eq!(err.code, "provider_not_ready");
-}
-
-#[test]
 fn an_accounts_profile_runs_on_the_pool_with_its_own_provider_and_model() {
     let host = FakeHost::new();
     seed(&host);
@@ -70,28 +48,13 @@ fn an_accounts_profile_runs_on_the_pool_with_its_own_provider_and_model() {
 #[test]
 fn an_opencode_go_accounts_profile_runs_on_the_pool_as_opencode_go() {
     let host = FakeHost::new();
-    create(&host, profile("go", "opencode-go", "accounts", "glm-5.3"));
+    create(&host, profile("go", "opencode-go", "glm-5.3"));
     host.add_session("ses_2", "room_1", "go");
     let res = call(&host, "complete", complete_req(Some("ses_2"))).unwrap();
     assert_eq!(res["content"], "from pool");
     let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
     assert_eq!(sent["config"]["provider"], "opencode-go");
     assert_eq!(sent["config"]["model"], "glm-5.3");
-}
-
-#[test]
-fn an_api_key_profile_runs_on_the_host_llm_with_the_key_added_there() {
-    let host = FakeHost::new();
-    seed(&host);
-    host.add_session("ses_1", "room_1", "router");
-    let res = call(&host, "complete", complete_req(Some("ses_1"))).unwrap();
-    assert_eq!(res["content"], "from llm");
-    let sent = host.calls_to(services::LLM, "complete").remove(0);
-    assert_eq!(sent["config"]["provider"], "anthropic");
-    assert_eq!(sent["config"]["model"], "some/model");
-    assert_eq!(sent["config"]["api_key"], "fake-key-for-tests");
-    assert_eq!(sent["config"]["max_tokens"], 512);
-    assert_eq!(sent["stream_session_id"], "ses_1");
 }
 
 #[test]
@@ -125,7 +88,7 @@ fn a_box_call_runs_on_the_link_sessions_own_profile() {
     seed(&host);
     host.add_session("ses_box", "room_1", "opus");
     let mut payload = complete_req(Some("ses_other"));
-    payload["config"]["model"] = json!("router");
+    payload["config"]["model"] = json!("sol");
     let env = json!({ "session_id": "ses_box", "room_id": "room_1", "payload": payload });
     let res = call(&host, "link_complete", env).unwrap();
     assert_eq!(res["content"], "from pool");
@@ -143,16 +106,4 @@ fn a_box_call_from_another_room_is_refused() {
     let err = call(&host, "link_complete", env).unwrap_err();
     assert_eq!(err.code, "unauthorized");
     assert!(host.calls_to(POOL_SERVICE, "complete").is_empty());
-}
-
-#[test]
-fn an_api_key_never_reaches_the_caller_through_an_error() {
-    let host = FakeHost::new();
-    create(&host, profile("leaky", "gemini", "api_key", "leaky-model"));
-    host.add_session("ses_box", "room_1", "leaky");
-    let env =
-        json!({ "session_id": "ses_box", "room_id": "room_1", "payload": complete_req(None) });
-    let err = call(&host, "link_complete", env).unwrap_err();
-    assert!(!err.message.contains("fake-key-for-tests"));
-    assert!(err.message.contains("key=***"));
 }
