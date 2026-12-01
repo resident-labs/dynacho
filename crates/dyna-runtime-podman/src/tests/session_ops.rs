@@ -7,13 +7,13 @@ fn clear_forwards_to_box_loop() {
     let host = FakeHost::default();
     call(&host, "run_turn", turn_input("s-clear", None)).expect("wake");
     host.http_calls.lock().unwrap().clear();
-    host.box_http_replies.lock().unwrap().push((
+    host.box_http_replies.lock().unwrap().insert(
         "/service/service.loop/clear".to_owned(),
         (
             200,
             json!({ "session_id": "s-clear", "cleared": true }).to_string(),
         ),
-    ));
+    );
 
     let res = call(&host, "clear", json!({ "session_id": "s-clear" })).expect("clear");
     assert_eq!(res["session_id"], "s-clear");
