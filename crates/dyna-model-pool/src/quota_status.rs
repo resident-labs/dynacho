@@ -1,3 +1,4 @@
+pub use dyna_accounts_contracts::WindowStatus;
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 
@@ -12,15 +13,6 @@ const WEEK_SECS: i64 = 604_800;
 pub(crate) struct QuotaStatusReq {
     #[serde(default)]
     pub force: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct WindowStatus {
-    pub name: String,
-    pub model: Option<String>,
-    pub used_percent: f64,
-    pub elapsed_percent: Option<f64>,
-    pub reset_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -63,6 +55,18 @@ fn window_status(window: &QuotaWindow, now: i64) -> WindowStatus {
     }
 }
 
+pub(crate) fn reading_windows(reading: Option<&QuotaReading>, now: i64) -> Vec<WindowStatus> {
+    reading
+        .map(|r| {
+            r.windows
+                .iter()
+                .filter(|w| r.window_counts(w, now))
+                .map(|w| window_status(w, now))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn account_quota(
     account: &AccountSummary,
     reading: Option<&QuotaReading>,
@@ -74,15 +78,7 @@ pub(crate) fn account_quota(
         label: account.label.clone(),
         vendor: account.vendor,
         state: account.state,
-        windows: reading
-            .map(|r| {
-                r.windows
-                    .iter()
-                    .filter(|w| r.window_counts(w, now))
-                    .map(|w| window_status(w, now))
-                    .collect()
-            })
-            .unwrap_or_default(),
+        windows: reading_windows(reading, now),
         balance: reading.map(|r| r.balance),
         observed_at: reading.map_or(0, |r| r.observed_at),
         error,

@@ -1,3 +1,4 @@
+mod account_sources;
 mod accounts;
 mod add_key;
 mod api_keys;
@@ -16,6 +17,8 @@ pub mod stream_draft;
 mod usage_fetch;
 pub mod vendor;
 
+#[cfg(test)]
+mod account_sources_tests;
 #[cfg(test)]
 mod accounts_tests;
 #[cfg(test)]
@@ -135,6 +138,8 @@ pub struct DynaModelPoolPlugin {
     ctx: ContextCell,
     signin: Mutex<signin::SignInView>,
     api_keys: Mutex<api_keys::ApiKeysView>,
+    account_sources: RwLock<Vec<String>>,
+    pending_key_signin: Mutex<Option<account_sources::PendingKeySignIn>>,
 }
 
 impl Default for DynaModelPoolPlugin {
@@ -176,6 +181,8 @@ impl DynaModelPoolPlugin {
             vendors: RwLock::new(vendors),
             signin: Mutex::new(signin::SignInView::default()),
             api_keys: Mutex::new(api_keys::ApiKeysView::default()),
+            account_sources: RwLock::new(Vec::new()),
+            pending_key_signin: Mutex::new(None),
         }
     }
 
@@ -240,10 +247,7 @@ impl DynaModelPoolPlugin {
             "add_key" => self.handle_add_key(input).await,
             "render_ui" => self.handle_render_ui(input).await,
             "ui_action" => self.handle_ui_action(input).await,
-            other => Err(KernelError::plugin(
-                "unknown_method",
-                format!("unsupported method {SERVICE_NAME}.{other}"),
-            )),
+            other => self.dispatch_account_source(other, input).await,
         }
     }
 

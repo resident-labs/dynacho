@@ -1,0 +1,204 @@
+#[cfg(test)]
+mod tests;
+
+use serde::{Deserialize, Serialize};
+
+pub const REGISTER_ACCOUNT_SOURCE: &str = "register_account_source";
+pub const UNREGISTER_ACCOUNT_SOURCE: &str = "unregister_account_source";
+pub const LIST_ACCOUNT_PROVIDERS: &str = "list_account_providers";
+
+pub const ACCOUNTS_SNAPSHOT: &str = "accounts_snapshot";
+pub const SIGNIN_START: &str = "signin_start";
+pub const SIGNIN_FINISH: &str = "signin_finish";
+pub const SIGNIN_CANCEL: &str = "signin_cancel";
+pub const ACCOUNT_REMOVE: &str = "account_remove";
+pub const ACCOUNT_SET_PREFERRED: &str = "account_set_preferred";
+pub const ACCOUNT_SET_SERVES: &str = "account_set_serves";
+pub const ACCOUNT_CLEAR_LIMIT: &str = "account_clear_limit";
+pub const LIST_MODELS: &str = "list_models";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountState {
+    Active,
+    SignInExpired,
+    Quarantined,
+    Staged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderCapability {
+    Usage,
+    Preferred,
+    Serves,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountAction {
+    Remove,
+    Reconnect,
+    ClearLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowStatus {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed_percent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountProvider {
+    pub id: String,
+    pub name: String,
+    pub icon: String,
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_id: Option<String>,
+    #[serde(default)]
+    pub capabilities: Vec<ProviderCapability>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AccountItem {
+    pub id: String,
+    pub provider_id: String,
+    pub label: String,
+    pub identity: String,
+    pub state: AccountState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state_detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preferred: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serves: Option<Vec<String>>,
+    #[serde(default)]
+    pub actions: Vec<AccountAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Vec<WindowStatus>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SignInStep {
+    #[serde(rename = "oauth_link")]
+    OAuthLink {
+        auth_url: String,
+        instructions: String,
+        placeholder: String,
+    },
+    ApiKey {
+        instructions: String,
+        placeholder: String,
+        label_placeholder: String,
+    },
+    BrowserPoll {
+        auth_url: String,
+        instructions: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingSignIn {
+    pub attempt_id: String,
+    pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_account_id: Option<String>,
+    pub step: SignInStep,
+}
+
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct AccountsSnapshot {
+    #[serde(default)]
+    pub providers: Vec<AccountProvider>,
+    #[serde(default)]
+    pub accounts: Vec<AccountItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_signin: Option<PendingSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelOption {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegisterAccountSourceReq {
+    pub service: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnregisterAccountSourceReq {
+    pub service: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListAccountProvidersRes {
+    #[serde(default)]
+    pub providers: Vec<AccountProvider>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInStartReq {
+    pub provider_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconnect_account_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInFinishReq {
+    pub attempt_id: String,
+    pub input: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInFinishRes {
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignInCancelReq {
+    pub attempt_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountIdReq {
+    pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSetPreferredReq {
+    pub account_id: String,
+    pub preferred: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSetServesReq {
+    pub account_id: String,
+    #[serde(default)]
+    pub serves: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListModelsReq {
+    pub provider_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ListModelsRes {
+    #[serde(default)]
+    pub models: Vec<ModelOption>,
+}
