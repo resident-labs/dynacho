@@ -1,0 +1,94 @@
+# Dynacho Architecture & Layout
+
+Dynacho rebuilds [Dyna](https://github.com/resident-labs/dyna) as plugins for [Nacho](https://github.com/OlaHulleberg/nacho), following Nacho's core-vs-plugins separation.
+
+## Workspace Layout
+
+```text
+dynacho/
+├── Cargo.toml                  # Workspace root (all 36 Rust crates in [workspace] members)
+├── clippy.toml                 # Nacho-strict clippy limits, enforced by guardrails
+├── wasm-plugins.txt            # Crates built by scripts/build-wasm-plugins.sh
+├── docs/
+│   ├── ARCHITECTURE.md         # This document
+│   └── PLUGINS.md              # Plugin catalog: services, methods, topics
+├── scripts/
+│   └── build-wasm-plugins.sh   # Builds wasm32-wasip2 components listed in wasm-plugins.txt
+├── crates/                     # Host binary + shared cross-plugin libraries/contracts ONLY
+│   ├── dynacho-host/           # Native host binary mounting Nacho + Dyna plugins
+│   ├── dyna-accounts-contracts/
+│   ├── dyna-compute-hosts-contracts/
+│   ├── dyna-room/
+│   └── dyna-ui-nodes/
+└── plugins/                    # One directory per plugin, matching dyna.<name> IDs
+    ├── agent-cli/
+    ├── agents-md/
+    ├── checkins/
+    ├── ci/
+    │   ├── core/               # Pure CI logic (single-owner sub-crate)
+    │   ├── egress/             # Per-host HTTPS egress proxy binary
+    │   └── scaleset/           # Go scale-set helper binary (dyna-ci-scaleset)
+    ├── compute-host-ssh/
+    ├── compute-hosts/
+    ├── connect/
+    │   └── relay/              # Connect relay (TypeScript Cloudflare Worker + DO)
+    ├── context/
+    ├── github/
+    │   └── core/               # Pure GitHub logic (single-owner sub-crate)
+    ├── goals/
+    ├── images/
+    │   └── core/               # Pure image build logic (single-owner sub-crate)
+    ├── jobs/
+    ├── link/
+    ├── link-client/            # Dual-target wasm plugin shipped into boxes
+    ├── model-pool/
+    ├── ops/
+    ├── profiles/
+    ├── prompt-diff/
+    ├── responsibilities/
+    ├── rooms/
+    ├── rooms-ui/
+    ├── runtime-podman/
+    ├── sharedfs/
+    │   └── sharefs/            # Go FUSE/rclone helper binary (dynacho-sharefs)
+    ├── subscriptions/
+    ├── ui/
+    └── workflows/
+        └── core/               # Pure workflow replay logic (single-owner sub-crate)
+```
+
+### Layout Rules
+- **`crates/`** holds only `dynacho-host` and shared libraries/contracts imported by multiple plugins. Never add feature or plugin crates under `crates/`.
+- **`plugins/<name>/`** holds one directory per plugin, named for what it does without `dyna-` or `-plugin` prefixes/suffixes (matching its `dyna.<name>` plugin ID).
+- **Single-owner helpers** (`core/` logic crates, per-host daemons, Go helpers, Cloudflare Workers) nest inside the plugin directory that owns them, matching Nacho's `plugins/runtime-cloudflare/worker/` and `plugins/plugin-repos/publisher/`.
+- **Workspace membership:** All Rust crates stay in root `[workspace] members` so `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, shared `Cargo.lock`, and `[lints] workspace = true` run in one pass.
+
+## Host Boot & Plugin Loading
+
+`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins and 21 `dyna.*` plugins natively in topological order (`compute-hosts`, `compute-host-ssh`, `model-pool`, `responsibilities`, `link`, `profiles`, `sharedfs`, `runtime-podman`, `images`, `ci`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `checkins`, `agents-md`, `context`, `prompt-diff`), unmounting in reverse order on `SIGTERM`/`SIGINT`. (`agent-cli` and `connect` are compiled in the workspace and mounted once their adapters/wiring land.)
+
+`dyna.ui` and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
+
+After boot, `dynacho-host` unloads Nacho's `orchestration`, `swarm`, and `plugin-devtools` plugins, as well as Nacho's `ui-sidebar` and `ui-workbench`. Agents coordinate through rooms' `session` tool instead.
+
+```bash
+dynacho-host serve \
+  --host 127.0.0.1 \
+  --port 7420 \
+  --data-dir /var/lib/dynacho \
+  --config /etc/dynacho/host.toml \
+  --token "$NACHO_API_TOKEN" \
+  [--safe-mode]
+```
+
+`dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
+
+### Box Plugin Shipping
+Each session box runs stock `nacho-host-local`. On wake, `dyna.runtime-podman` disables `orchestration`, `swarm`, and `plugin-devtools` in the box and ships `dyna_link_client.wasm` and `dyna_jobs_plugin.wasm` from beside the native `dynacho-host` binary into `/box/state/plugins/` whenever the box is fresh or the file's SHA-256 changed.
+
+### Guardrails
+`crates/dynacho-host/tests/guardrails.rs` enforces Nacho's hygiene rules across both `crates/` and `plugins/` on every `cargo test --workspace`:
+- Every Rust crate inherits `[lints] workspace = true` and `clippy.toml` limits.
+- Zero comments (`//` or `/*`) in `.rs` files.
+- Source files capped at 1,000 lines (with shrinking baseline in `crates/dynacho-host/tests/baselines/file_size.txt`).
+- No inline `#[cfg(test)] mod { ... }` blocks and no `allow(clippy::...)` outside tests.

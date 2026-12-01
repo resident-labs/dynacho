@@ -109,14 +109,14 @@ jobs:
         run: |
           mkdir ../site
           plugins/plugin-repos/publisher/target/release/nacho-plugin-publisher build-index \
-            --plugins-dir ../dynacho/crates \
+            --plugins-dir ../dynacho/plugins \
             --artifacts-dir ../wasm \
             --release-base-url "https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}" \
             --repo-url "https://resident-labs.github.io/dynacho" \
             --repo-name "Dynacho" \
             --repo-owner "Resident Labs" \
             --repo-description "Dyna rebuilt as Nacho plugins: rooms of agents, pooled model accounts, shared folders across hosts." \
-            --source-base-url "https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}/crates" \
+            --source-base-url "https://github.com/${GITHUB_REPOSITORY}/tree/${TAG}/plugins" \
             --out ../site/index.json
       - name: Verify index.json
         working-directory: nacho
