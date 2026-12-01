@@ -3,6 +3,8 @@ use nacho_contracts::ui::{Axis, NodeStyle, UiNode, UiSurface};
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::chat::composer::ComposerData;
+use crate::chat::suggest::command_suggestions;
 use crate::chat::{header, stage};
 use crate::commands;
 use crate::host::{Host, HostError, call_json};
@@ -37,11 +39,17 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         offset_minutes: owner.map_or(0, |owner| owner.owner_utc_offset_minutes),
     };
     let quote = ui_forward::load(host, &active.id).await;
+    let composer = ComposerData {
+        field_id: format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
+        name: active.name.clone(),
+        action_id: "rooms.post_text",
+        running: false,
+        suggest: command_suggestions(host).await,
+    };
     let stage = stage::feed_stage(
         format!("{SCROLL_ID_PREFIX}{}", active.id),
         ui_feed::build(&entries, &sessions, clock),
-        format!("{COMPOSER_FIELD_PREFIX}{}", active.id),
-        &active.name,
+        composer,
         quote.as_ref().map(ui_forward::label),
     );
     let style = NodeStyle {

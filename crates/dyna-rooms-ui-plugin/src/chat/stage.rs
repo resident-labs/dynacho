@@ -103,6 +103,13 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let session = &selected.session;
     let queued = pending::owner_pending(host, &session.room_id, session_id, selected.busy).await;
     transcript.extend(queued);
+    let composer = ComposerData {
+        field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
+        name: session.name.clone(),
+        action_id: "rooms.post_dm",
+        running,
+        suggest: Vec::new(),
+    };
     let main = vec![
         stream(
             format!("{SCROLL_ID_PREFIX}{session_id}"),
@@ -111,13 +118,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
             stream_draft.as_deref(),
             exec_draft.as_ref(),
         ),
-        dock(
-            format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
-            &session.name,
-            "rooms.post_dm",
-            running,
-            None,
-        ),
+        dock(composer, None),
     ];
     Ok(stage_body(main, panel))
 }
@@ -139,13 +140,12 @@ fn stage_body(main: Vec<UiNode>, panel: Option<UiNode>) -> UiNode {
 pub(crate) fn feed_stage(
     scroll_id: String,
     children: Vec<UiNode>,
-    field_id: String,
-    room_name: &str,
+    composer: ComposerData,
     quote: Option<UiNode>,
 ) -> UiNode {
     nodes::stage(vec![
         stream(scroll_id, children, false, None, None),
-        dock(field_id, room_name, "rooms.post_text", false, quote),
+        dock(composer, quote),
     ])
 }
 
@@ -379,19 +379,8 @@ fn running_row(streaming: bool, exec_streaming: bool) -> UiNode {
     crate::ui::busy_marker(Some(label))
 }
 
-fn dock(
-    field_id: String,
-    name: &str,
-    action_id: &'static str,
-    running: bool,
-    above: Option<UiNode>,
-) -> UiNode {
-    let surface = composer_surface(ComposerData {
-        field_id,
-        name: name.to_owned(),
-        action_id,
-        running,
-    });
+fn dock(composer: ComposerData, above: Option<UiNode>) -> UiNode {
+    let surface = composer_surface(composer);
     let mut rows: Vec<UiNode> = above.into_iter().collect();
     rows.push(surface);
     let inner = nodes::centered(736, 8, rows);

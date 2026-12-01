@@ -1,13 +1,14 @@
-use nacho_contracts::ui::{ButtonVariant, UiNode};
+use nacho_contracts::ui::{ButtonVariant, SuggestGroup, UiNode};
 
 use super::nodes::Action;
 use crate::manifest::{ID, SERVICE};
 
-pub(super) struct ComposerData {
-    pub(super) field_id: String,
-    pub(super) name: String,
-    pub(super) action_id: &'static str,
-    pub(super) running: bool,
+pub(crate) struct ComposerData {
+    pub(crate) field_id: String,
+    pub(crate) name: String,
+    pub(crate) action_id: &'static str,
+    pub(crate) running: bool,
+    pub(crate) suggest: Vec<SuggestGroup>,
 }
 
 pub(super) fn composer_surface(data: ComposerData) -> UiNode {
@@ -27,7 +28,7 @@ pub(super) fn composer_surface(data: ComposerData) -> UiNode {
         attachment_hint: None,
         bottom_left: Vec::new(),
         bottom_right,
-        suggest: Vec::new(),
+        suggest: data.suggest,
     }
 }
 
