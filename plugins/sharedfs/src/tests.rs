@@ -18,11 +18,11 @@ use crate::manifest::{CONTAINER_SHARED_PATH, ID, SERVICE, SHARE_DOWN_EXIT, SHARE
 use crate::native::{DynaSharedFsNativePlugin, apply_mount_config, invoke};
 use crate::scripts::{
     MOUNT_FOLDER_SCRIPT, PODMAN_SEES_SCRIPT, SHARE_NEEDS, mount_unit, server_unit, share_script,
-    share_server_script,
+    share_server_script, stop_server_command, unmount_script,
 };
 use crate::types::{
     AssignRes, HeartbeatHostRes, PathForRes, PodmanMountState, SharedFsConfig, StatusRes,
-    instance_id,
+    UninstallRes, instance_id,
 };
 
 #[derive(Default)]
@@ -38,6 +38,7 @@ struct FakeHost {
     podman_sees: Mutex<BTreeMap<String, bool>>,
     share_script_exit: Mutex<i32>,
     mount_folder_exit: Mutex<i32>,
+    unmount_exit: Mutex<i32>,
 }
 
 impl FakeHost {
@@ -109,6 +110,10 @@ impl FakeHost {
             *self.server_active.lock().unwrap() = true;
             return ok_shell("");
         }
+        if cmd.starts_with("systemctl --user stop dynacho-share-server-") {
+            *self.server_active.lock().unwrap() = false;
+            return ok_shell("");
+        }
         if cmd.starts_with("systemctl --user -q is-active dynacho-share-server-") {
             let active = *self.server_active.lock().unwrap();
             return shell_exit(if active { 0 } else { 3 }, "");
@@ -129,6 +134,17 @@ impl FakeHost {
                 .lock()
                 .unwrap()
                 .insert(host_id.to_owned(), true);
+            return ok_shell("");
+        }
+        if cmd.starts_with("systemctl --user stop ") {
+            self.forward_active
+                .lock()
+                .unwrap()
+                .insert(host_id.to_owned(), false);
+            self.remote_socket_present
+                .lock()
+                .unwrap()
+                .insert(host_id.to_owned(), false);
             return ok_shell("");
         }
         let active = self
@@ -164,6 +180,17 @@ impl FakeHost {
         if script == WAIT_SOCKET_SCRIPT {
             let present = self.flag(&self.remote_socket_present, &req.host_id);
             return remote_exit(if present { 0 } else { 1 }, "");
+        }
+        if tag == "dynacho-sharefs-unmount" {
+            let code = *self.unmount_exit.lock().unwrap();
+            if code == 0 {
+                self.mount_up.lock().unwrap().insert(req.host_id.clone(), false);
+                self.podman_sees
+                    .lock()
+                    .unwrap()
+                    .insert(req.host_id.clone(), false);
+            }
+            return remote_exit(code, if code == 0 { "" } else { "remote unreachable" });
         }
         if tag == "dynacho-sharefs-check" {
             return self.handle_remote_check(&req.host_id);
@@ -692,4 +719,87 @@ async fn different_server_roots_produce_disjoint_box_mounts() {
         format!("{}/room-1/shared", cfg_b.remote_mount_dir)
     );
     assert_ne!(mount_a["mounts"][0]["host_path"], mount_b["mounts"][0]["host_path"]);
+}
+
+#[tokio::test]
+async fn uninstall_stops_remote_mount_forward_and_server_for_instance() {
+    let host = FakeHost::with_remote("ovh-rise5", "aria@ovh-rise5");
+    let cfg: SharedFsConfig = decode(
+        api::dispatch(
+            &host,
+            "configure",
+            json!({ "server_root": "/tmp/dynacho-e2e-shared/sharedfs" }),
+        )
+        .await
+        .unwrap(),
+    );
+    let id = cfg.instance_id();
+    let _ = api::dispatch(
+        &host,
+        "path_for",
+        json!({ "session_id": "s1", "host_id": "ovh-rise5" }),
+    )
+    .await
+    .unwrap();
+    host.local_calls.lock().unwrap().clear();
+    host.remote_calls.lock().unwrap().clear();
+
+    let res: UninstallRes = decode(call_checked(&host, "uninstall", json!({})).await.unwrap());
+    assert_eq!(res.instance_id, id);
+    assert!(res.server_stopped);
+    assert_eq!(res.hosts_torn_down, vec!["ovh-rise5".to_owned()]);
+    assert!(res.errors.is_empty());
+
+    {
+        let remote = host.remote_calls.lock().unwrap();
+        assert_eq!(remote.len(), 1);
+        assert_eq!(remote[0].argv[2], unmount_script(&id));
+        assert_eq!(remote[0].argv[4], cfg.remote_mount_dir);
+        assert_eq!(remote[0].argv[5], cfg.remote_socket);
+
+        let local = host.local_calls.lock().unwrap();
+        assert!(local.iter().any(|c| c.command == forward::stop_command(&id, "ovh-rise5")));
+        assert!(local.iter().any(|c| c.command == stop_server_command(&id, &cfg.server_socket)));
+    }
+
+    let status: StatusRes = decode(api::dispatch(&host, "status", json!({})).await.unwrap());
+    assert!(!status.server_active);
+    assert!(!status.hosts[0].forward_active);
+    assert!(!status.hosts[0].mount_active);
+}
+
+#[tokio::test]
+async fn uninstall_continues_local_teardown_on_remote_error_and_stays_instance_scoped() {
+    let other_id = instance_id("/var/lib/dynacho/sharedfs");
+    let host = FakeHost::with_remote("ovh-rise5", "aria@ovh-rise5");
+    let cfg: SharedFsConfig = decode(
+        api::dispatch(
+            &host,
+            "configure",
+            json!({ "server_root": "/tmp/dynacho-e2e-task/sharedfs" }),
+        )
+        .await
+        .unwrap(),
+    );
+    let id = cfg.instance_id();
+    let _ = api::dispatch(
+        &host,
+        "path_for",
+        json!({ "session_id": "s1", "host_id": "ovh-rise5" }),
+    )
+    .await
+    .unwrap();
+    host.local_calls.lock().unwrap().clear();
+    *host.unmount_exit.lock().unwrap() = 255;
+
+    let res: UninstallRes = decode(api::dispatch(&host, "uninstall", json!({})).await.unwrap());
+    assert!(res.server_stopped);
+    assert!(res.hosts_torn_down.is_empty());
+    assert_eq!(res.errors.len(), 1);
+    assert!(res.errors[0].contains("ovh-rise5"));
+
+    let local = host.local_calls.lock().unwrap();
+    assert!(local.iter().any(|c| c.command == forward::stop_command(&id, "ovh-rise5")));
+    assert!(local.iter().any(|c| c.command == stop_server_command(&id, &cfg.server_socket)));
+    assert!(!local.iter().any(|c| c.command.contains(&other_id)));
 }

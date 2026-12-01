@@ -51,6 +51,36 @@ pub(crate) fn restart_command(spec: &ForwardSpec<'_>) -> String {
     )
 }
 
+pub(crate) fn stop_command(instance_id: &str, host_id: &str) -> String {
+    let unit = unit_name(instance_id, host_id);
+    format!(
+        "systemctl --user stop {unit} 2>/dev/null || true; \
+         systemctl --user reset-failed {unit} 2>/dev/null || true"
+    )
+}
+
+pub(crate) async fn stop<H: Host>(
+    host: &H,
+    instance_id: &str,
+    host_id: &str,
+) -> Result<(), HostError> {
+    let req = ShellRunReq {
+        cwd: "/tmp".to_owned(),
+        command: stop_command(instance_id, host_id),
+        timeout_ms: Some(LOCAL_TIMEOUT_MS),
+        session_id: None,
+        stdin: None,
+    };
+    let res: ShellRunRes = call_json(host, services::SHELL_LOCAL, "run", &req).await?;
+    if res.exit_code != 0 {
+        return Err(HostError::new(
+            "forward_stop_failed",
+            format!("failed to stop SSH forward for {host_id}: {}", res.stderr.trim()),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn is_active<H: Host>(
     host: &H,
     instance_id: &str,

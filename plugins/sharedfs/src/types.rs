@@ -183,3 +183,12 @@ pub struct StatusRes {
     pub server_socket: String,
     pub hosts: Vec<HostMountStatus>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UninstallRes {
+    pub instance_id: String,
+    pub server_stopped: bool,
+    pub hosts_torn_down: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub errors: Vec<String>,
+}
