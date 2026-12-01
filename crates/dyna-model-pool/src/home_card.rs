@@ -102,6 +102,30 @@ fn row_style(align: Align) -> NodeStyle {
     }
 }
 
+fn account_subtitle(account: &AccountQuota) -> String {
+    let name = vendor_name(account.vendor);
+    match account.state {
+        AccountState::Quarantined => format!("{name} refused it · Reconnect in Settings"),
+        AccountState::SignInExpired => "Sign-in expired · Reconnect in Settings".to_owned(),
+        AccountState::Active if account.windows.is_empty() && account.error.is_none() => {
+            format!("{name} · No usage reading yet")
+        }
+        _ => name.to_owned(),
+    }
+}
+
+fn vertical(gap: u16, children: Vec<UiNode>) -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(gap),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        children,
+    )
+}
+
 fn account_node(account: &AccountQuota, now: i64) -> UiNode {
     let title = nodes::row(
         8,
@@ -110,34 +134,36 @@ fn account_node(account: &AccountQuota, now: i64) -> UiNode {
             nodes::badge(state_label(account.state), state_tone(account.state)),
         ],
     );
-    let mut info = vec![
-        title,
-        nodes::text(vendor_name(account.vendor), TextSize::Xs, UiTone::Muted),
-    ];
-    info.extend(account.windows.iter().map(|w| window_node(w, now)));
-    if account.windows.is_empty() && account.state == AccountState::Active {
-        info.push(nodes::text("No usage reading yet", TextSize::Xs, UiTone::Muted));
-    }
+    let header = vertical(
+        2,
+        vec![
+            title,
+            nodes::text(account_subtitle(account), TextSize::Xs, UiTone::Muted),
+        ],
+    );
+    let mut details: Vec<UiNode> = account.windows.iter().map(|w| window_node(w, now)).collect();
     if let Some(error) = &account.error {
-        info.push(nodes::text(
+        details.push(nodes::text(
             usage_error(account.vendor, error),
             TextSize::Xs,
             UiTone::Warning,
         ));
     }
+    let info = if details.is_empty() {
+        header
+    } else {
+        vertical(12, vec![header, vertical(8, details)])
+    };
+    let align = if account.windows.is_empty() && account.error.is_none() {
+        Align::Center
+    } else {
+        Align::Start
+    };
     nodes::boxed(
-        row_style(Align::Start),
+        row_style(align),
         vec![
             accounts::provider_icon_tile(accounts::vendor_icon(account.vendor), true),
-            nodes::boxed(
-                NodeStyle {
-                    axis: Axis::Vertical,
-                    gap: Some(6),
-                    flex_grow: Some(1),
-                    ..NodeStyle::default()
-                },
-                info,
-            ),
+            info,
         ],
     )
 }

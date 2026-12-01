@@ -365,7 +365,7 @@ fn the_card_shows_a_bar_per_window_and_a_refresh_button() {
     let card = serde_json::to_string(&home_card::surface(&accounts, 1_000)).unwrap();
     assert!(card.contains("Weekly 57% · resets in 1d 1h"));
     assert!(card.contains("Claude 3"));
-    assert!(card.contains("No usage reading yet"));
+    assert!(card.contains("Claude · No usage reading yet"));
     assert!(card.contains("model_pool.refresh_usage"));
     assert!(card.contains("compact_icon"));
 }
@@ -377,4 +377,13 @@ fn a_usage_error_reads_as_plain_words() {
     let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
     assert!(card.contains("Couldn't reach Claude for usage."));
     assert!(!card.contains("network_error"));
+}
+
+#[test]
+fn a_paused_account_on_home_says_why_on_its_subtitle_line() {
+    let mut account = quota("Spare Claude", Vec::new());
+    account.state = crate::store::AccountState::Quarantined;
+    let card = serde_json::to_string(&home_card::surface(&[account], 1_000)).unwrap();
+    assert!(card.contains("Claude refused it · Reconnect in Settings"));
+    assert!(!card.contains("No usage reading yet"));
 }
