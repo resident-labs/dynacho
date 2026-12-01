@@ -158,7 +158,7 @@ async fn a_long_name_ends_with_an_ellipsis_inside_its_width() {
     let cards = render_sidebar(&state, &host).await;
     let idle_top = serde_json::to_string(&card_rows_nth(&cards, 1)[0]).unwrap();
     assert!(
-        idle_top.contains("a-session-with-a-very-long-name-of…"),
+        idle_top.contains("a-session-with-a-very-long-name-…"),
         "{idle_top}"
     );
     let nested_top = serde_json::to_string(&card_rows_nth(&cards, 2)[0]).unwrap();
