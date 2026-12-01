@@ -15,6 +15,7 @@ use crate::ops::{self, PluginState, Principal};
 use crate::ops_api;
 use crate::ops_open::ExecuteApprovedReq;
 use crate::tools;
+use crate::typed;
 
 #[derive(Debug, Clone, Deserialize)]
 struct LinkEnvelope {
@@ -89,10 +90,7 @@ pub(crate) async fn dispatch_method(
             encode(&ops::issue_list(state, host.as_ref(), principal, decode(input)?).await?)
         }
         "poll_status" => encode(&ops::poll_status(host.as_ref()).await?),
-        other => Err(HostError::new(
-            "unknown_method",
-            format!("unknown method '{other}'"),
-        )),
+        other => typed::run(state, host, principal, (other, input)).await,
     }
 }
 

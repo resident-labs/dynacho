@@ -160,7 +160,7 @@ async fn unknown_tools_and_actions_are_errors() {
         &host,
         "worker",
         "issue",
-        json!({ "action": "open" }),
+        json!({ "action": "bogus" }),
     )
     .await
     .unwrap_err();

@@ -27,6 +27,17 @@ pub(crate) struct GithubApiReq {
     body: Value,
 }
 
+impl GithubApiReq {
+    pub(crate) fn new(method: &str, path: String, body: Value) -> Self {
+        Self {
+            method: method.to_owned(),
+            path,
+            query: Value::Null,
+            body,
+        }
+    }
+}
+
 pub(crate) struct Request<'a> {
     pub ids: (&'a str, &'a str),
     pub norm: &'a Normalised,

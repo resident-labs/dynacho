@@ -11,16 +11,37 @@ use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
 use crate::ops::{PluginState, Principal};
 
-const PR_ACTIONS: [&str; 5] = ["open", "track", "untrack", "status", "list"];
-const ISSUE_ACTIONS: [&str; 4] = ["track", "untrack", "status", "list"];
+const PR_ACTIONS: [&str; 12] = [
+    "open", "track", "untrack", "status", "list", "read", "comment", "review", "edit", "merge",
+    "close", "reopen",
+];
+const ISSUE_ACTIONS: [&str; 10] = [
+    "track", "untrack", "status", "list", "open", "read", "comment", "edit", "close", "reopen",
+];
 const GITHUB_ACTIONS: [&str; 1] = ["api"];
-const FORWARDED_ARGS: [&str; 11] = [
-    "repo", "number", "title", "body", "base", "head", "draft", "all", "method", "path", "query",
+const FORWARDED_ARGS: [&str; 17] = [
+    "repo",
+    "number",
+    "title",
+    "body",
+    "base",
+    "head",
+    "draft",
+    "all",
+    "method",
+    "path",
+    "query",
+    "event",
+    "labels",
+    "assignees",
+    "commit_title",
+    "commit_message",
+    "reason",
 ];
 
-const PR_DESCRIPTION: &str = "Open and track pull requests. open creates a PR from your branch and tracks it for you, so you are woken on CI, review and merge changes; it returns the number and url. head must be your session name or start with your session name and a dash, and the repository must be one of your room's; head defaults to your session name. title, base and body are what GitHub shows; set draft to open a draft. track follows a PR you did not open with pr open, such as one on an upstream repository; its base or head repository must be in your room. untrack stops tracking one. status shows one tracked PR as of the last poll. list shows the room's tracked open PRs with their review, CI and merge state; set all to add merged and closed ones. Omit repo only when your session has a repository. Merging is not a tool: the root session or the owner merges.";
+const PR_DESCRIPTION: &str = "Open and track pull requests. open creates a PR from your branch and tracks it for you, so you are woken on CI, review and merge changes; it returns the number and url. head must be your session name or start with your session name and a dash, and the repository must be one of your room's; head defaults to your session name. title, base and body are what GitHub shows; set draft to open a draft. track follows a PR you did not open with pr open, such as one on an upstream repository; its base or head repository must be in your room. untrack stops tracking one. status shows one tracked PR as of the last poll. list shows the room's tracked open PRs with their review, CI and merge state; set all to add merged and closed ones. Omit repo only when your session has a repository; for read, comment, review, edit, merge, close and reopen, omitting it uses the room's repository when the room has exactly one. read shows any PR of a repository you can read (the PR itself, not its reviews or checks; status has those for tracked ones), wrapped as outside text. comment adds a comment (body). review takes event comment, approve or request_changes and a body (required for comment and request_changes); sessions act as the owner's GitHub account and GitHub refuses to approve a PR by its own author (422 \"Can not approve your own pull request\"), so approve only works on PRs written by someone else; do not retry it. edit changes title, body, labels or assignees (a draft cannot be toggled through the REST API). merge takes method merge, squash or rebase and commit_title and commit_message; it runs at once only when you have authority for github.merge (the room's root always), otherwise it waits for the first session above you with authority. close and reopen change the state. Every write runs at once when you have authority for its kind, otherwise it waits and you are woken when it is decided; a write on a PR you do not own is a .foreign kind. list and status cover tracked PRs of the room; read covers any readable one.";
 
-const ISSUE_DESCRIPTION: &str = "Track GitHub issues so you are woken on their changes. track follows an issue by repo and number; untrack stops; status shows one tracked issue as of the last poll; list shows the room's tracked open issues, and all adds closed ones. Omit repo only when your session has a repository.";
+const ISSUE_DESCRIPTION: &str = "Track GitHub issues so you are woken on their changes. track follows an issue by repo and number; untrack stops; status shows one tracked issue as of the last poll; list shows the room's tracked open issues, and all adds closed ones. Omit repo only when your session has a repository; for open, read, comment, edit, close and reopen, omitting it uses the room's repository when the room has exactly one. open creates an issue (title, body, labels, assignees). read shows any issue you can read as outside text. comment, edit (title, body, labels, assignees), close (reason completed or not_planned) and reopen change one; they run at once when you have authority for the kind (the room's root always), otherwise they wait for the first session above you with authority. list and status cover tracked issues; read covers any readable one.";
 
 const GITHUB_DESCRIPTION: &str = "Call GitHub's REST API as the owner's account. action api takes method (GET, POST, PUT, PATCH or DELETE), path, query (an object) and body (an object). The path starts with / and names an api.github.com endpoint such as /repos/<owner>/<repo>/issues; it has no host, query string or fragment (use query), no empty, . or .. segments, and no percent escapes except inside contents/<path>. Reads of your room's repositories and of public repositories run at once; the answer is wrapped as outside text, cut at 100 KB, and next holds the URL of the next page, which you ask for yourself. /search, /user, /gists, /notifications and /graphql are for the room's root only. Writes only reach repositories registered to your room, and are grouped by what they do: comment, review-changes, approve, edit, close, merge, contents, branch, delete, release, actions, projects, other. A write runs at once when you have authority for its kind (the room's root always); otherwise it waits for the first session above you with authority, and you are woken when it is decided. A write naming an issue or PR you do not own has its own .foreign kind. To open a PR use the pr tool with action open, not this one. GitHub refuses to approve a PR by its own author, and every PR sessions open is authored by the owner's account, so approve works only on PRs written by someone else. Files are pushed with PUT /repos/<owner>/<repo>/contents/<path>.";
 
@@ -48,9 +69,15 @@ fn pr_parameters() -> Value {
         "properties": {
             "action": { "type": "string", "enum": PR_ACTIONS },
             "repo": { "type": "string", "description": "owner/name" },
-            "number": { "type": "integer", "description": "PR number, for track, untrack and status" },
-            "title": { "type": "string", "description": "open: the PR title" },
-            "body": { "type": "string", "description": "open: the PR description" },
+            "number": { "type": "integer", "description": "PR number, for every action but open and list" },
+            "event": { "type": "string", "enum": ["comment", "approve", "request_changes"], "description": "review: what the review does" },
+            "method": { "type": "string", "enum": ["merge", "squash", "rebase"], "description": "merge: how to merge" },
+            "commit_title": { "type": "string", "description": "merge: the merge commit title" },
+            "commit_message": { "type": "string", "description": "merge: the merge commit message" },
+            "labels": { "type": "array", "items": { "type": "string" }, "description": "edit: replaces the labels" },
+            "assignees": { "type": "array", "items": { "type": "string" }, "description": "edit: replaces the assignees" },
+            "title": { "type": "string", "description": "open and edit: the PR title" },
+            "body": { "type": "string", "description": "open, edit, comment and review: the text" },
             "base": { "type": "string", "description": "open: the branch to merge into, such as main" },
             "head": { "type": "string", "description": "open: your branch; your session name, or a name starting with it and a dash" },
             "draft": { "type": "boolean", "description": "open: open as a draft" },
@@ -66,7 +93,12 @@ fn issue_parameters() -> Value {
         "properties": {
             "action": { "type": "string", "enum": ISSUE_ACTIONS },
             "repo": { "type": "string", "description": "owner/name" },
-            "number": { "type": "integer", "description": "issue number, for track, untrack and status" },
+            "number": { "type": "integer", "description": "issue number, for every action but open and list" },
+            "title": { "type": "string", "description": "open and edit: the issue title" },
+            "body": { "type": "string", "description": "open, edit and comment: the text" },
+            "labels": { "type": "array", "items": { "type": "string" }, "description": "open and edit: the labels" },
+            "assignees": { "type": "array", "items": { "type": "string" }, "description": "open and edit: the assignees" },
+            "reason": { "type": "string", "enum": ["completed", "not_planned"], "description": "close: why" },
             "all": { "type": "boolean", "description": "list: include closed issues" }
         },
         "required": ["action"]

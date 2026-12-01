@@ -17,7 +17,13 @@ pub(crate) async fn unit_method(
         "issue_untrack" => ops::issue_untrack(host.as_ref(), principal, decode(input)?).await?,
         "register_repo" => ops::register_repo(host.as_ref(), decode(input)?).await?,
         "unregister_repo" => ops::unregister_repo(host.as_ref(), decode(input)?).await?,
-        _ => ops::poll(state, host).await?,
+        "poll" => ops::poll(state, host).await?,
+        other => {
+            return Err(HostError::new(
+                "unknown_method",
+                format!("unknown method '{other}'"),
+            ));
+        }
     }
     Ok(json!({ "ok": true }))
 }

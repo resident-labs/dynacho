@@ -36,6 +36,8 @@ mod store;
 mod tools;
 #[cfg(any(feature = "native", test))]
 mod transport;
+#[cfg(any(feature = "native", test))]
+mod typed;
 
 #[cfg(test)]
 mod tests;
