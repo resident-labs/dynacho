@@ -10,10 +10,16 @@ dyna-accounts-contracts = { workspace = true }
 getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
+rusqlite = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sha2 = { workspace = true }
 tokio = { workspace = true }
 wreq = { workspace = true }
+
+[[bin]]
+name = "dyna-agy-hook"
+path = "src/bin/dyna_agy_hook.rs"
 
 [lints]
 workspace = true

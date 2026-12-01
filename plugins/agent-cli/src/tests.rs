@@ -22,6 +22,7 @@ use crate::turn::{AgentCliState, ClientFactory};
 use crate::vendor::{AcpVendor, TurnErrorKind, VendorLaunchSpec};
 
 mod acp_and_turn;
+mod agy;
 mod mcp_and_accounts;
 
 struct FakeHost {

@@ -2,6 +2,7 @@
 
 pub mod accounts;
 pub mod acp;
+pub mod agy;
 pub mod api;
 mod events;
 pub mod host;
@@ -15,6 +16,7 @@ pub mod vendor;
 #[cfg(test)]
 mod tests;
 
+pub use agy::AgyVendor;
 pub use manifest::{ID, RUNTIME_ID, SERVICE};
 pub use native::DynaAgentCliNativePlugin;
-pub use vendor::{AcpVendor, TurnErrorKind, VendorLaunchSpec};
+pub use vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
