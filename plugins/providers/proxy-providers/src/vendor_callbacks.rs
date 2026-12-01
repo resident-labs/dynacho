@@ -1,22 +1,25 @@
 use std::collections::HashMap;
 
 use dyna_accounts_contracts::{
-    self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AuthKind, LIST_ACCOUNTS,
-    ListAccountsReq, ListAccountsRes, ListModelsReq, ListModelsRes, ModelOption, PendingSignIn,
-    ProviderCapability, REGISTER_PROVIDER, RefreshUsageReq, RefreshUsageRes, RegisterProviderReq,
-    SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes, SignInStartReq,
-    SignInStep, UNREGISTER_PLUGIN, UnregisterPluginReq,
+    self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AccountState, AuthKind,
+    LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, ListModelsReq, ListModelsRes, ModelOption,
+    PendingSignIn, ProviderCapability, REGISTER_PROVIDER, RefreshUsageReq, RefreshUsageRes,
+    RegisterProviderReq, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
+    SignInStartReq, SignInStep, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::oauth::{SignInStatusRes, StartSignInRes, generate_opaque_id};
+use crate::refresh::RefreshMode;
 use crate::signin::{PendingSignIn as OAuthPendingSignIn, vendor_icon, vendor_name};
-use crate::store::Vendor;
+use crate::store::{AccountRecord, Vendor};
+use crate::vendor::models::derive_model_label;
 use crate::vendor::opencode_go::OPENCODE_GO_SERVICE;
 use crate::{
-    DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME, oauth_to_kernel_err, store_to_kernel_err,
+    DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME, now_unix_secs, oauth_to_kernel_err,
+    store_to_kernel_err,
 };
 
 #[derive(Debug, Clone)]
@@ -293,12 +296,54 @@ impl DynaModelPoolPlugin {
     async fn handle_list_models(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: ListModelsReq = input.parse_json()?;
         let vendor = provider_id_to_vendor(&req.provider_id)?;
-        let models = if vendor == Vendor::OpenCodeGo {
-            self.opencode_go_models().await
-        } else {
-            Vec::new()
+        let models = match vendor {
+            Vendor::OpenCodeGo => self.opencode_go_models().await,
+            Vendor::Claude | Vendor::Codex => self.vendor_models(vendor).await?,
         };
         Payload::json(&ListModelsRes { models })
+    }
+
+    async fn vendor_models(&self, vendor: Vendor) -> Result<Vec<ModelOption>, KernelError> {
+        let adapter = self.adapter_for(vendor)?;
+        let Some(account) = self.active_account_for(vendor).await else {
+            return Ok(adapter.static_models());
+        };
+        let now = now_unix_secs();
+        let active =
+            if account.grant.expires_at <= now.saturating_add(self.refresh.fresh_margin_secs()) {
+                self.refresh
+                    .refresh_account(&account.id, adapter.as_ref(), RefreshMode::OnDemand, now)
+                    .await
+                    .unwrap_or(account)
+            } else {
+                account
+            };
+        match adapter.list_models(&active).await {
+            Ok(models) if !models.is_empty() => Ok(models),
+            _ => Ok(adapter.static_models()),
+        }
+    }
+
+    async fn active_account_for(&self, vendor: Vendor) -> Option<AccountRecord> {
+        let ctx = self.ctx.get()?;
+        let req = ListAccountsReq {
+            provider_id: Some(vendor.provider_id().to_owned()),
+        };
+        let payload = Payload::json(&req).ok()?;
+        let out = ctx
+            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
+            .await
+            .ok()?;
+        let res: ListAccountsRes = out.parse_json().ok()?;
+        for account in res.accounts {
+            if account.state != AccountState::Active {
+                continue;
+            }
+            if let Ok(Some(record)) = self.store.get_account(&account.id) {
+                return Some(record);
+            }
+        }
+        None
     }
 
     async fn count_provider_accounts(&self, provider_id: &str) -> usize {
@@ -398,7 +443,10 @@ impl DynaModelPoolPlugin {
         };
         res.models
             .into_iter()
-            .map(|id| ModelOption { id, label: None })
+            .map(|id| {
+                let label = derive_model_label(&id);
+                ModelOption { id, label }
+            })
             .collect()
     }
 }

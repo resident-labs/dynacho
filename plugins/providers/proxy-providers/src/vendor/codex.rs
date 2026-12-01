@@ -13,13 +13,13 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::http_client::BodyStream;
-use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
+use dyna_accounts_contracts::{BalanceState, ModelOption, QuotaReading, QuotaWindow};
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, now_unix_secs, stream_draft::StreamDraft};
 use crate::vendor::usage_json::{is_reset_possible, parse_percent, parse_timestamp_secs};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
-    StartOAuthRes, VendorAdapter, VendorError, codex_stream,
+    StartOAuthRes, VendorAdapter, VendorError, codex_stream, models,
 };
 
 pub const CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
@@ -267,12 +267,7 @@ struct PreparedCodexBody<'a> {
 
 impl CodexAdapter {
     pub fn new(transport: Arc<dyn CodexTransport>) -> Self {
-        Self {
-            transport,
-            compressor: None,
-            config: CodexConfig::default(),
-            stream_ctx: ContextCell::new(),
-        }
+        Self::with_config(transport, CodexConfig::default())
     }
 
     pub fn with_config(transport: Arc<dyn CodexTransport>, config: CodexConfig) -> Self {
@@ -440,19 +435,7 @@ impl CodexAdapter {
             ("refresh_token", account.grant.refresh_token.expose()),
             ("scope", "openid profile email"),
         ]);
-        let req = CodexHttpRequest {
-            method: CodexHttpMethod::Post,
-            url: self.config.token_url.clone(),
-            headers: vec![
-                (
-                    "Content-Type".to_owned(),
-                    "application/x-www-form-urlencoded".to_owned(),
-                ),
-                ("Accept".to_owned(), "application/json".to_owned()),
-            ],
-            body: form.into_bytes(),
-            allow_redirects: false,
-        };
+        let req = self.token_post_request(form.into_bytes());
         let resp = self.transport.execute(req).await?;
         if resp.status != 200 {
             return Err(classify_codex_refresh_error(
@@ -509,19 +492,7 @@ impl CodexAdapter {
             ("redirect_uri", redirect_uri),
             ("code_verifier", req.pkce_verifier.expose()),
         ]);
-        let http_req = CodexHttpRequest {
-            method: CodexHttpMethod::Post,
-            url: self.config.token_url.clone(),
-            headers: vec![
-                (
-                    "Content-Type".to_owned(),
-                    "application/x-www-form-urlencoded".to_owned(),
-                ),
-                ("Accept".to_owned(), "application/json".to_owned()),
-            ],
-            body: form.into_bytes(),
-            allow_redirects: false,
-        };
+        let http_req = self.token_post_request(form.into_bytes());
         let resp = self.transport.execute(http_req).await?;
         let secrets = [req.code.expose(), req.pkce_verifier.expose()];
         if resp.status != 200 {
@@ -532,6 +503,22 @@ impl CodexAdapter {
             ));
         }
         parse_exchange_response(&resp.body, now_unix_secs())
+    }
+
+    fn token_post_request(&self, body: Vec<u8>) -> CodexHttpRequest {
+        CodexHttpRequest {
+            method: CodexHttpMethod::Post,
+            url: self.config.token_url.clone(),
+            headers: vec![
+                (
+                    "Content-Type".to_owned(),
+                    "application/x-www-form-urlencoded".to_owned(),
+                ),
+                ("Accept".to_owned(), "application/json".to_owned()),
+            ],
+            body,
+            allow_redirects: false,
+        }
     }
 }
 
@@ -589,6 +576,17 @@ impl VendorAdapter for CodexAdapter {
         req: ExchangeOAuthReq,
     ) -> BoxFuture<'a, Result<ExchangeOAuthRes, VendorError>> {
         Box::pin(async move { self.execute_exchange_oauth(req).await })
+    }
+
+    fn list_models<'a>(
+        &'a self,
+        account: &'a AccountRecord,
+    ) -> BoxFuture<'a, Result<Vec<ModelOption>, VendorError>> {
+        Box::pin(models::fetch_codex_models(self.transport.as_ref(), &self.config, account))
+    }
+
+    fn static_models(&self) -> Vec<ModelOption> {
+        models::codex_static_models()
     }
 
     fn classify_error(&self, err: &VendorError) -> ErrorClassification {
