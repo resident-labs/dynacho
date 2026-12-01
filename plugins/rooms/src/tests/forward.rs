@@ -57,6 +57,7 @@ async fn a_post_from_the_same_room_is_quoted_with_its_session_name() {
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, input).await.unwrap();

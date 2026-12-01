@@ -128,6 +128,7 @@ async fn waiting_notice_skips_parent_already_posted_to_in_turn() {
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, mid).await.unwrap();
@@ -193,6 +194,7 @@ async fn waiting_notice_skips_owner_and_keeps_replies_owed_until_non_waiting_tur
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, done_in).await.unwrap();
@@ -234,6 +236,7 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, mid).await.unwrap();
@@ -259,6 +262,7 @@ async fn mid_turn_post_still_delivers_non_empty_final_text_and_end_post_delivers
             reply_to: String::new(),
             end_turn: true,
             forward: None,
+            client_id: None,
         },
     };
     let end_res = ops::post_message(&state, &host, end_post).await.unwrap();

@@ -111,6 +111,8 @@ pub(crate) struct PostReq {
     pub end_turn: bool,
     #[serde(default)]
     pub forward: Option<String>,
+    #[serde(default)]
+    pub client_id: Option<String>,
 }
 
 pub(crate) struct PostInput {
@@ -128,4 +130,44 @@ pub(crate) struct PostNoticeReq {
     pub text: String,
     #[serde(default)]
     pub notice_kind: Option<NoticeKind>,
+    #[serde(default)]
+    pub client_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SteerSessionReq {
+    pub room_id: String,
+    pub session_id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SteerSessionRes {
+    pub session_id: SessionId,
+    pub queued: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SetSessionPausedReq {
+    pub room_id: String,
+    pub session_id: String,
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct SetSessionPausedRes {
+    pub session_id: SessionId,
+    pub paused: bool,
+    pub resumed: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct MintTokenReq {
+    pub room_id: String,
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct RevokeTokenReq {
+    pub session_id: String,
 }

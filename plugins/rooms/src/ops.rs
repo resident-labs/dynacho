@@ -28,8 +28,8 @@ use crate::redraw;
 use crate::resp;
 use crate::runtime_route;
 use crate::store::{
-    self, NS_INDEX, NS_META, NS_SESS, NS_TREE, generate_id, get_meta, get_room_ids, get_tree, put_kv,
-    room_key, sess_key, sess_room_key,
+    self, NS_CLIENT_POST, NS_INDEX, NS_META, NS_SESS, NS_TREE, client_post_key, generate_id,
+    get_kv, get_meta, get_room_ids, get_tree, put_kv, room_key, sess_key, sess_room_key,
 };
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,45 +69,10 @@ pub(crate) struct MoveSessionRes {
     pub depth: usize,
 }
 
-pub(crate) use crate::models::{PostInput, PostNoticeReq, PostReq};
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SteerSessionReq {
-    pub room_id: String,
-    pub session_id: String,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SteerSessionRes {
-    pub session_id: SessionId,
-    pub queued: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct SetSessionPausedReq {
-    pub room_id: String,
-    pub session_id: String,
-    pub paused: bool,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct SetSessionPausedRes {
-    pub session_id: SessionId,
-    pub paused: bool,
-    pub resumed: bool,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct MintTokenReq {
-    pub room_id: String,
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RevokeTokenReq {
-    pub session_id: String,
-}
+pub(crate) use crate::models::{
+    MintTokenReq, PostInput, PostNoticeReq, PostReq, RevokeTokenReq, SetSessionPausedReq,
+    SetSessionPausedRes, SteerSessionReq, SteerSessionRes,
+};
 
 pub(crate) async fn create_room<H: Host + ?Sized>(
     state: &RoomsState,
@@ -797,6 +762,37 @@ async fn post_message_with_notice<H: Host + ?Sized>(
     input: PostInput,
     notice_kind: Option<NoticeKind>,
 ) -> Result<PostRes, HostError> {
+    let dedup_key = input
+        .req
+        .client_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(|id| client_post_key(&input.room_id, &input.from, id));
+    let Some(key) = dedup_key else {
+        return post_message_inner(state, host, input, notice_kind).await;
+    };
+    let held = state.gate(&key).hold_owned().await;
+    if let Some(prior) = get_kv::<H, PostRes>(host, NS_CLIENT_POST, &key).await? {
+        drop(held);
+        state.drop_gate(&key);
+        return Ok(prior);
+    }
+    let res = post_message_inner(state, host, input, notice_kind).await;
+    if let Ok(ref ok) = res {
+        put_kv(host, NS_CLIENT_POST, &key, ok).await?;
+    }
+    drop(held);
+    state.drop_gate(&key);
+    res
+}
+
+async fn post_message_inner<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    input: PostInput,
+    notice_kind: Option<NoticeKind>,
+) -> Result<PostRes, HostError> {
     let event_id = generate_id("evt")?;
     let meta = load_meta(host, &input.room_id).await?;
     let room_tree = load_tree(host, &input.room_id).await?;
@@ -1080,6 +1076,7 @@ pub(crate) async fn post_notice<H: Host + ?Sized>(
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: req.client_id,
         },
     };
     post_message_with_notice(state, host, input, req.notice_kind).await

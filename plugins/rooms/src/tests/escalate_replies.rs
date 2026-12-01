@@ -156,6 +156,7 @@ async fn end_post_escalates_past_closed_parent() {
             reply_to: String::new(),
             end_turn: true,
             forward: None,
+            client_id: None,
         },
     };
     let end_res = ops::post_message(&state, &host, end_in).await.unwrap();

@@ -228,6 +228,7 @@ async fn settle_appends_the_reply_when_the_turn_posted_elsewhere() {
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();

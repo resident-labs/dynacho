@@ -1285,6 +1285,7 @@ async fn reconcile_startup_posted_orphan_marks_read_and_does_not_rewake() {
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
@@ -1326,6 +1327,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
             reply_to: String::new(),
             end_turn: false,
             forward: None,
+            client_id: None,
         },
     };
     ops::post_message(&state, &host, post_in).await.unwrap();
@@ -1345,6 +1347,7 @@ async fn reconcile_startup_posted_orphan_with_unsatisfied_reply_rewakes_without_
 }
 
 mod account_switch;
+mod client_id;
 mod commands;
 mod dm_home;
 mod escalate_replies;
