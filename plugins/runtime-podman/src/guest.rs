@@ -1,3 +1,4 @@
+use nacho_contracts::topics;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
@@ -61,6 +62,7 @@ impl NachoPlugin for RuntimePodmanPlugin {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.subscribe(TOPIC_SWEEP)?;
         let _ = ctx.intercept(TOPIC_STAGE_FROM_SESSION, 0)?;
+        let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 50)?;
         let host = WasmHost { ctx };
         block_on(api::mount(&host, &Gate)).map_err(plugin_error)
     }
@@ -99,13 +101,19 @@ impl NachoPlugin for RuntimePodmanPlugin {
         topic: &str,
         data: Payload,
     ) -> Result<InterceptOutcome, PluginError> {
-        if topic != TOPIC_STAGE_FROM_SESSION {
-            return Ok(InterceptOutcome::Pass(data));
-        }
         let host = WasmHost { ctx };
-        let value = request_json(&data)?;
-        let out = block_on(attachments::intercept_stage_from_session(&host, &Gate, value))
-            .map_err(plugin_error)?;
+        let out = match topic {
+            TOPIC_STAGE_FROM_SESSION => {
+                let value = request_json(&data)?;
+                block_on(attachments::intercept_stage_from_session(&host, &Gate, value))
+                    .map_err(plugin_error)?
+            }
+            topics::AGENT_PRE_MODEL => {
+                let value = request_json(&data)?;
+                block_on(attachments::intercept_pre_model(&host, value)).map_err(plugin_error)?
+            }
+            _ => return Ok(InterceptOutcome::Pass(data)),
+        };
         Ok(InterceptOutcome::Pass(Payload::json(&out)?))
     }
 }

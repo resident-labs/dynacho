@@ -1,7 +1,9 @@
-use nacho_contracts::agent::RunTurnReq;
+use nacho_contracts::agent::{PreModelPayload, RunTurnReq};
 use nacho_contracts::file_store::{
-    MAX_FILE_BYTES, ReadBytesReq, ReadBytesRes, ResolveForSessionReq, ResolveForSessionRes,
+    AttachmentRef, MAX_FILE_BYTES, ReadBytesReq, ReadBytesRes, ResolveForSessionReq,
+    ResolveForSessionRes,
 };
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::projects::{ShellRunReq, ShellRunRes};
 use nacho_contracts::services;
 use nacho_durable_loop::attachments::{
@@ -12,9 +14,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::box_bridge::{BoxCallServiceReq, box_call_service};
-use crate::host::{Gate, Host, HostError, call_json, decode};
+use crate::host::{Gate, Host, HostError, call_json, decode, encode};
+use crate::manifest::NAMESPACE;
+use crate::store;
 
 const BOX_COPY_TIMEOUT_MS: u64 = 30_000;
+const VISION_KEY_PREFIX: &str = "vision:";
 
 #[derive(Debug, Deserialize)]
 struct StageFromSessionReq {
@@ -100,16 +105,77 @@ fn shell_quote(value: &str) -> String {
 }
 
 pub(crate) async fn resolve_run_turn<H: Host>(host: &H, request: &mut RunTurnReq) {
+    if let Some(supports_vision) = request.supports_vision {
+        let key = format!("{VISION_KEY_PREFIX}{}", request.session_id);
+        let _ = store::put(host, NAMESPACE, &key, &supports_vision).await;
+    }
     let attachments = std::mem::take(&mut request.attachments);
     if attachments.is_empty() {
         return;
     }
     let supports_vision = request.supports_vision.unwrap_or(false);
-    let existing_images = request.images.len();
+    let (suffix, images) = resolve_items(
+        host,
+        &request.session_id,
+        attachments,
+        supports_vision,
+        request.images.len(),
+    )
+    .await;
+    request.prompt = append_attachment_suffix(&request.prompt, &suffix);
+    request.images.extend(images);
+}
+
+pub(crate) async fn intercept_pre_model<H: Host>(
+    host: &H,
+    data: Value,
+) -> Result<Value, HostError> {
+    let mut payload: PreModelPayload = decode(data.clone())?;
+    if !payload.messages.iter().any(|msg| !msg.attachments.is_empty()) {
+        return Ok(data);
+    }
+    if crate::api::load_box(host, &payload.session_id)
+        .await?
+        .is_none()
+    {
+        return Ok(data);
+    }
+    let key = format!("{VISION_KEY_PREFIX}{}", payload.session_id);
+    let supports_vision = store::get::<H, bool>(host, NAMESPACE, &key)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or(true);
+    for msg in &mut payload.messages {
+        let attachments = std::mem::take(&mut msg.attachments);
+        if attachments.is_empty() {
+            continue;
+        }
+        let (suffix, images) = resolve_items(
+            host,
+            &payload.session_id,
+            attachments,
+            supports_vision,
+            msg.images.len(),
+        )
+        .await;
+        msg.content = append_attachment_suffix(&msg.content, &suffix);
+        msg.images.extend(images);
+    }
+    encode(&payload)
+}
+
+async fn resolve_items<H: Host>(
+    host: &H,
+    session_id: &str,
+    attachments: Vec<AttachmentRef>,
+    supports_vision: bool,
+    existing_images: usize,
+) -> (String, Vec<ImageAttachment>) {
     let mut items = Vec::with_capacity(attachments.len());
     let mut planned_images = existing_images;
     for attachment in attachments {
-        let resolved = resolve_one(host, &request.session_id, &attachment.id).await;
+        let resolved = resolve_one(host, session_id, &attachment.id).await;
         let bytes = match &resolved {
             Some(res) if needs_inline_image_bytes(res, supports_vision, planned_images) => {
                 let loaded = read_one(host, &attachment.id).await;
@@ -130,9 +196,7 @@ pub(crate) async fn resolve_run_turn<H: Host>(host: &H, request: &mut RunTurnReq
             bytes,
         });
     }
-    let (suffix, images) = resolve_turn_attachments(&items, supports_vision, existing_images);
-    request.prompt = append_attachment_suffix(&request.prompt, &suffix);
-    request.images.extend(images);
+    resolve_turn_attachments(&items, supports_vision, existing_images)
 }
 
 async fn resolve_one<H: Host>(

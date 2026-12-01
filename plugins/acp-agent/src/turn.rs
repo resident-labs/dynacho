@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -144,11 +144,15 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
 ) -> Result<TurnRes, HostError> {
     let ctx = prepare_turn_context(state, host, &req).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
+    let supports_vision = req.supports_vision.unwrap_or(false);
+    ctx.managed
+        .supports_vision
+        .store(supports_vision, Ordering::SeqCst);
     let (suffix, extra_images) = crate::attachments::resolve_attachments(
         host,
         &req.session_id,
         std::mem::take(&mut req.attachments),
-        req.supports_vision.unwrap_or(false),
+        supports_vision,
         req.images.len(),
     )
     .await;
@@ -200,7 +204,7 @@ pub(crate) async fn steer<H: Host + ?Sized>(
         host,
         &req.session_id,
         std::mem::take(&mut req.attachments),
-        true,
+        managed.supports_vision.load(Ordering::SeqCst),
         req.images.len(),
     )
     .await;
@@ -376,6 +380,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         in_flight_mcp,
         last_activity: Arc::new(Mutex::new(Instant::now())),
         running_step: Arc::new(AtomicU32::new(0)),
+        supports_vision: Arc::new(AtomicBool::new(false)),
     };
     sync_model(&managed, launch.model).await;
     if let Some(old) = state
