@@ -19,7 +19,9 @@ async fn failed_turn_wakes_for_a_steer_the_model_may_not_have_seen_but_not_for_i
     let _ = owner_call(&state, &host, "owner_post", json!({"room_id": room_id, "text": "late"}))
         .await
         .unwrap();
-    wake::steer_local_session(&state, &host, room_id, root_id).await.unwrap();
+    pre_model::on_pre_model_local(&state, &host, pre_model_payload(root_id.clone(), 1, 1, Vec::new()))
+        .await
+        .unwrap();
     host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clear();
 
     wake::settle_active_turn(

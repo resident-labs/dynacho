@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::api::{self, RoomsState};
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
+use crate::mentions::parse_mentions;
 use crate::ops::{self, RoomSummary, SessionSummary};
 use crate::panel;
 use crate::store;
@@ -168,10 +169,12 @@ async fn post_text<H: Host + ?Sized>(
     let Some(active) = select_active_room(&rooms, selection.active_room_id.as_deref()) else {
         return Err(HostError::new("no_room", "no room is selected"));
     };
+    let tree = store::get_tree(host, &active.id).await?.unwrap_or_default();
+    let parsed = parse_mentions(&text, tree.sessions.values());
     let req = api::OwnerPostReq {
         room_id: active.id.clone(),
-        text,
-        mentions: Vec::new(),
+        text: parsed.text,
+        mentions: parsed.mentions,
         reply_to: String::new(),
     };
     encode(&api::owner_post(state, host, Surface::Feed, req).await?)

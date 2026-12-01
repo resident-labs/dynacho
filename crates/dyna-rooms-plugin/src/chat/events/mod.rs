@@ -364,21 +364,30 @@ fn mention_display_name(token: &str) -> Option<&str> {
 }
 
 pub(crate) fn user_message(event: &SessionEvent) -> UiNode {
-    let group_id = format!("msg-{}", event.seq);
-    let raw_text = content(&event.payload);
-    let display_text = format_user_display_text(&raw_text);
+    let key = event.seq.to_string();
     let images = user_images(&event.payload);
+    user_bubble(&key, &content(&event.payload), images, None)
+}
+
+pub(crate) fn user_bubble(
+    key: &str,
+    raw_text: &str,
+    images: Vec<ImageAttachment>,
+    note: Option<UiNode>,
+) -> UiNode {
+    let group_id = format!("msg-{key}");
+    let display_text = format_user_display_text(raw_text);
     let mut bubble_children = Vec::new();
     if !images.is_empty() {
         bubble_children.push(UiNode::ImageGallery {
-            id: format!("user-imgs-{}", event.seq),
+            id: format!("user-imgs-{key}"),
             images,
             thumb_size: Some(72),
         });
     }
     if !display_text.trim().is_empty() {
         bubble_children.push(UiNode::SelectableText {
-            id: format!("user-{}", event.seq),
+            id: format!("user-{key}"),
             value: display_text.clone(),
             size: TextSize::Sm,
             tone: UiTone::Default,
@@ -397,15 +406,10 @@ pub(crate) fn user_message(event: &SessionEvent) -> UiNode {
         },
         bubble_children,
     );
-    let row = nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            justify: Some(Justify::End),
-            ..NodeStyle::default()
-        },
-        vec![bubble],
-    );
-    let actions = user_hover_actions(event, &display_text, &group_id);
+    let actions = user_hover_actions(key, &display_text, &group_id);
+    let mut children = vec![end_aligned(vec![bubble])];
+    children.extend(note.map(|note| end_aligned(vec![note])));
+    children.push(actions);
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -414,7 +418,18 @@ pub(crate) fn user_message(event: &SessionEvent) -> UiNode {
             animation: Some(nodes::slide_up()),
             ..NodeStyle::default()
         },
-        vec![row, actions],
+        children,
+    )
+}
+
+fn end_aligned(children: Vec<UiNode>) -> UiNode {
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            justify: Some(Justify::End),
+            ..NodeStyle::default()
+        },
+        children,
     )
 }
 
@@ -442,17 +457,13 @@ pub(crate) fn assistant_message(event: &SessionEvent, show_actions: bool) -> UiN
     )
 }
 
-fn user_hover_actions(event: &SessionEvent, text: &str, group_id: &str) -> UiNode {
-    let copy = Action::new(
-        &format!("msg-copy-{}", event.seq),
-        "client.clipboard",
-        "copy",
-    )
-    .icon("copy")
-    .tooltip("Copy message")
-    .variant(ButtonVariant::CompactIcon)
-    .payload(json!({ "text": text }))
-    .build();
+fn user_hover_actions(key: &str, text: &str, group_id: &str) -> UiNode {
+    let copy = Action::new(&format!("msg-copy-{key}"), "client.clipboard", "copy")
+        .icon("copy")
+        .tooltip("Copy message")
+        .variant(ButtonVariant::CompactIcon)
+        .payload(json!({ "text": text }))
+        .build();
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,

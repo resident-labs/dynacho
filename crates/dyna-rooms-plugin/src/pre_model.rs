@@ -16,7 +16,7 @@ pub(crate) async fn on_pre_model_local<H: Host + ?Sized>(
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(payload);
     };
-    let append = deliver(state, host, &room_id, &payload, false).await?;
+    let append = deliver(state, host, &room_id, &payload).await?;
     payload.messages.extend(append);
     Ok(payload)
 }
@@ -29,7 +29,7 @@ pub(crate) async fn on_pre_model_bridge<H: Host + ?Sized>(
     let Some(room_id) = get_session_room(host, &payload.session_id).await? else {
         return Ok(BridgePreModelRes { append: Vec::new() });
     };
-    let append = deliver(state, host, &room_id, &payload, true).await?;
+    let append = deliver(state, host, &room_id, &payload).await?;
     Ok(BridgePreModelRes { append })
 }
 
@@ -38,7 +38,6 @@ async fn deliver<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     payload: &PreModelPayload,
-    claim_steers: bool,
 ) -> Result<Vec<PreModelMessage>, HostError> {
     let Some(tree) = get_tree(host, room_id).await? else {
         return Ok(Vec::new());
@@ -57,8 +56,9 @@ async fn deliver<H: Host + ?Sized>(
     {
         append.push(msg);
     }
-    if claim_steers && let Some(active) = rt.value.active_turn.clone() {
-        let steers = claim_pending_steers(host, room_id, &mut rt.value, &active.turn_id, false).await?;
+    if let Some(active) = rt.value.active_turn.clone() {
+        let steers =
+            claim_pending_steers(host, room_id, &mut rt.value, &active.turn_id, true).await?;
         append.extend(steers.into_iter().map(|item| PreModelMessage {
             content: item.prompt,
             images: item.images,

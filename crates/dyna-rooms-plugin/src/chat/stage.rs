@@ -11,6 +11,7 @@ use super::composer::{ComposerData, composer_surface};
 use super::events;
 use super::host::{CallBytes, join2, unavailable};
 use super::nodes;
+use super::pending;
 use crate::host::{Host, HostError, call_json};
 
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
@@ -97,10 +98,14 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     .await;
     let loaded_events = loaded_events?;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
+    let mut transcript = loaded_events.into_nodes(place);
+    if let Some(session) = place.tree.sessions.get(session_id) {
+        transcript.extend(pending::owner_pending(host, &session.room_id, session_id).await);
+    }
     let main = vec![
         stream(
             format!("{SCROLL_ID_PREFIX}{session_id}"),
-            loaded_events.into_nodes(place),
+            transcript,
             running,
             stream_draft.as_deref(),
             exec_draft.as_ref(),

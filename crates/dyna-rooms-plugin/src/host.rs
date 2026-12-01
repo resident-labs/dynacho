@@ -54,13 +54,7 @@ pub(crate) trait Host: Send + Sync {
             .unwrap_or(0)
     }
 
-    fn spawn_wake(&self, _room_id: String, _session_id: String) -> bool {
-        false
-    }
-
-    fn spawn_steer(&self, _room_id: String, _session_id: String) -> bool {
-        false
-    }
+    fn spawn_wake(&self, _room_id: String, _session_id: String) {}
 
     fn log(&self, _level: &str, _message: &str) {}
 }

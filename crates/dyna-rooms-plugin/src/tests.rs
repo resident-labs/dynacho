@@ -42,7 +42,6 @@ struct FakeHost {
     resume_reqs: Mutex<Vec<ResumeReq>>,
     loop_steers: Mutex<Vec<Value>>,
     wakes: Mutex<Vec<(String, String)>>,
-    steers: Mutex<Vec<(String, String)>>,
     events: Mutex<Vec<(String, Value)>>,
     handler_calls: Mutex<Vec<(String, Value)>>,
     handler_results: Mutex<VecDeque<Result<Value, HostError>>>,
@@ -379,20 +378,11 @@ impl Host for FakeHost {
         1_700_000_000_000
     }
 
-    fn spawn_wake(&self, room_id: String, session_id: String) -> bool {
+    fn spawn_wake(&self, room_id: String, session_id: String) {
         self.wakes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((room_id, session_id));
-        true
-    }
-
-    fn spawn_steer(&self, room_id: String, session_id: String) -> bool {
-        self.steers
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((room_id, session_id));
-        true
     }
 }
 
@@ -1082,8 +1072,11 @@ async fn step_budget_pause_resume_steer_and_session_events() {
     )
     .unwrap();
     assert!(steered.queued);
-    wake::steer_local_session(&state, &host, room_id, &sid).await.unwrap();
-    assert_eq!(host.loop_steers.lock().unwrap()[0]["content"], "focus");
+    let stepped = pre_model::on_pre_model_local(&state, &host, pre_model_payload(sid.clone(), 9, 1, Vec::new()))
+        .await
+        .unwrap();
+    assert!(stepped.messages.iter().any(|m| m.content == "focus" && m.visible));
+    assert!(host.loop_steers.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1264,3 +1257,5 @@ mod session_page;
 mod session_panel;
 mod session_stop;
 mod turn_redraw;
+mod mentions;
+mod steer_during_tool_call;
