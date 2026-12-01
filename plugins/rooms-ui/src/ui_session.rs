@@ -141,6 +141,30 @@ pub(crate) async fn post_dm<H: Host + ?Sized>(
     encode(&rooms::owner_dm(host, &req).await?)
 }
 
+#[derive(Deserialize)]
+struct SetProfilePayload {
+    room_id: String,
+    session_id: String,
+    profile: String,
+}
+
+pub(crate) async fn set_profile<H: Host + ?Sized>(
+    host: &H,
+    payload: Value,
+) -> Result<Value, HostError> {
+    let req: SetProfilePayload = decode(payload)?;
+    let room_id = req.room_id.trim();
+    let session_id = req.session_id.trim();
+    let profile = req.profile.trim();
+    if room_id.is_empty() || session_id.is_empty() || profile.is_empty() {
+        return Err(HostError::new(
+            "invalid_args",
+            "room_id, session_id, and profile are required",
+        ));
+    }
+    rooms::owner_set_profile(host, room_id, session_id, profile).await
+}
+
 pub(crate) async fn stop_turn<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {
     let selection = ui::fetch_selection(host).await;
     let Some(session_id) = selection.active_session_id else {

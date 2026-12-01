@@ -1,19 +1,22 @@
 use std::sync::{Mutex, OnceLock};
 
 use dyna_room::api::SessionSummary;
+use dyna_room::types::SessionState;
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
 use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
-use serde_json::Value;
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use super::composer::{ComposerData, composer_surface};
+use super::composer::{ComposerData, ProfileOption, composer_surface, profile_picker};
 use super::events;
 use super::host::{CallBytes, join2, unavailable};
 use super::nodes;
 use super::pending;
 use crate::host::{Host, HostError, call_json};
+use crate::manifest::PROFILES_SERVICE;
 
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.session-composer.";
@@ -103,11 +106,18 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let session = &selected.session;
     let queued = pending::owner_pending(host, &session.room_id, session_id, selected.busy).await;
     transcript.extend(queued);
+    let bottom_left = if session.state == SessionState::Closed {
+        Vec::new()
+    } else {
+        let profiles = load_profiles(host).await;
+        vec![profile_picker(session, &profiles)]
+    };
     let composer = ComposerData {
         field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
         name: session.name.clone(),
         action_id: "rooms.post_dm",
         running,
+        bottom_left,
         suggest: Vec::new(),
     };
     let main = vec![
@@ -241,6 +251,18 @@ async fn load_exec_stream<H: Host + ?Sized>(
         .and_then(Value::as_str)
         .map(str::to_owned);
     Some(ExecStreamDraft { text, backend })
+}
+
+#[derive(Deserialize)]
+struct ProfilesRes {
+    #[serde(default)]
+    profiles: Vec<ProfileOption>,
+}
+
+async fn load_profiles<H: Host + ?Sized>(host: &H) -> Vec<ProfileOption> {
+    call_json::<_, _, ProfilesRes>(host, PROFILES_SERVICE, "list", &json!({}))
+        .await
+        .map_or_else(|_| Vec::new(), |res| res.profiles)
 }
 
 pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> bool {

@@ -70,3 +70,18 @@ pub(crate) async fn owner_set_paused<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     call_json(host, ROOMS_SERVICE, "owner_set_paused", req).await
 }
+
+pub(crate) async fn owner_set_profile<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    profile: &str,
+) -> Result<Value, HostError> {
+    call_json(
+        host,
+        ROOMS_SERVICE,
+        "owner_set_profile",
+        &json!({ "room_id": room_id, "session_id": session_id, "profile": profile }),
+    )
+    .await
+}
