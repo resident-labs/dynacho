@@ -423,7 +423,7 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
 
 #[tokio::test]
 async fn refresh_emits_refresh_requested_before_poll_and_force_on_401() {
-    let host = FakeHost::default();
+    let host = MockHost::new(1_700_000_000);
     let state = AppState::default();
     api::dispatch(
         &host,
