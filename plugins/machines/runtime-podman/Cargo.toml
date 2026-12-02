@@ -16,6 +16,7 @@ nacho-contracts = { workspace = true }
 nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
 nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
+sandbox-contracts = { workspace = true }
 tokio = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

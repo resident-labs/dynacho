@@ -27,7 +27,7 @@ use dyna_profiles::DynaProfilesNativePlugin;
 use dyna_prompt_diff::DynaPromptDiffNativePlugin;
 use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
-use dyna_runtime_podman::{REPLACED_NACHO_PLUGINS, RuntimePodmanNativePlugin};
+use dyna_runtime_podman::RuntimePodmanNativePlugin;
 use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
@@ -44,6 +44,13 @@ use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
 const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
+const REPLACED_NACHO_PLUGINS: [&str; 5] = [
+    "nacho.orchestration",
+    "nacho.swarm",
+    "nacho.ui.sidebar",
+    "nacho.ui.workbench",
+    "nacho.plugin-devtools",
+];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]

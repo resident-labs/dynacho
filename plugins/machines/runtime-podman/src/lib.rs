@@ -29,6 +29,8 @@ mod stats;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod replaced;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod sandbox;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod session_ops;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod ship;
@@ -43,7 +45,5 @@ mod tunnel;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 
-#[cfg(any(target_arch = "wasm32", feature = "native"))]
-pub use manifest::REPLACED_NACHO_PLUGINS;
 #[cfg(feature = "native")]
 pub use native::RuntimePodmanNativePlugin;

@@ -61,7 +61,7 @@ pub(crate) async fn box_call_service<H: Host>(
     result
 }
 
-fn validate_segment(field: &str, value: &str) -> Result<(), HostError> {
+pub(crate) fn validate_segment(field: &str, value: &str) -> Result<(), HostError> {
     if value.is_empty()
         || matches!(value, "." | "..")
         || value

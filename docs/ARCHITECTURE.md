@@ -20,7 +20,8 @@ dynacho/
 │   ├── dyna-compute-hosts-contracts/
 │   ├── dyna-room/
 │   ├── dyna-session-contracts/
-│   └── dyna-ui-nodes/
+│   ├── dyna-ui-nodes/
+│   └── sandbox-contracts/
 └── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
     ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
     │   ├── context/

@@ -3,10 +3,13 @@ use serde_json::{Value, json};
 use crate::api::BoxRecord;
 use crate::client;
 use crate::host::{Host, HostError};
-use crate::manifest::REPLACED_NACHO_PLUGINS;
 
-pub(crate) async fn disable_in_box<H: Host>(host: &H, record: &BoxRecord) -> Result<(), HostError> {
-    for plugin_id in REPLACED_NACHO_PLUGINS {
+pub(crate) async fn disable_in_box<H: Host>(
+    host: &H,
+    record: &BoxRecord,
+    disabled_plugins: &[String],
+) -> Result<(), HostError> {
+    for plugin_id in disabled_plugins {
         let url = client::box_endpoint(
             record.local_port,
             &record.session_id,

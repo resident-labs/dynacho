@@ -13,6 +13,7 @@ pub(crate) async fn ship_plugin_files<H: Host>(
     host: &H,
     record: &mut BoxRecord,
     plugins: &[BoxPluginSpec],
+    plugins_dir: Option<&str>,
     started_by_us: bool,
 ) -> Result<bool, HostError> {
     let mut changed = false;
@@ -20,7 +21,7 @@ pub(crate) async fn ship_plugin_files<H: Host>(
         let Some(name) = plugin.host_path.as_deref() else {
             continue;
         };
-        let bytes = read_source(name)?;
+        let bytes = read_source(name, plugins_dir)?;
         let sha = sha256_hex(&bytes);
         if !started_by_us && record.shipped.get(name) == Some(&sha) {
             continue;
@@ -43,12 +44,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-fn read_source(name: &str) -> Result<Vec<u8>, HostError> {
-    let source = source_path(name)?;
+fn read_source(name: &str, plugins_dir: Option<&str>) -> Result<Vec<u8>, HostError> {
+    let source = source_path(name, plugins_dir)?;
     std::fs::read(&source).map_err(|err| {
         HostError::new(
             "plugin_file_missing",
-            format!("{name} is not beside the dynacho-host binary: {err}"),
+            format!("{name} is not beside the host binary or in plugins_dir: {err}"),
         )
     })
 }
@@ -86,18 +87,21 @@ async fn ship_one<H: Host>(
     Ok(())
 }
 
-pub(crate) fn source_path(name: &str) -> Result<PathBuf, HostError> {
+pub(crate) fn source_path(name: &str, plugins_dir: Option<&str>) -> Result<PathBuf, HostError> {
     if name.is_empty() || name.contains('/') || name == "." || name == ".." {
         return Err(HostError::new(
             "invalid_customization",
-            "a plugin's host_path is a file name beside the dynacho-host binary",
+            "a plugin's host_path is a file name beside the host binary or in plugins_dir",
         ));
+    }
+    if let Some(dir) = plugins_dir.map(str::trim).filter(|dir| !dir.is_empty()) {
+        return Ok(PathBuf::from(dir).join(name));
     }
     let exe =
         std::env::current_exe().map_err(|err| HostError::new("current_exe", err.to_string()))?;
     let dir = exe
         .parent()
-        .ok_or_else(|| HostError::new("current_exe", "the dynacho-host binary has no directory"))?;
+        .ok_or_else(|| HostError::new("current_exe", "the host binary has no directory"))?;
     Ok(dir.join(name))
 }
 
