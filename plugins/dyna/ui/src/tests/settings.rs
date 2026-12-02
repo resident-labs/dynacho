@@ -191,3 +191,49 @@ fn set_default_runtime_action_forwards_to_service_runtimes() {
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, topics::UI_UPDATED);
 }
+
+#[test]
+fn runtimes_tab_renders_auth_prompt_panel_and_badge() {
+    let host = FakeHost::default();
+    *host.runtimes.lock().unwrap() = Some(json!({
+        "default_runtime_id": "local",
+        "runtimes": [{
+            "id": "cloudflare", "plugin_id": "nacho.runtime.cloudflare",
+            "service": "service.runtime.cloudflare", "label": "Cloudflare",
+            "icon": "cloud", "description": "Serverless sandbox",
+            "priority": 100, "readiness": "needs_auth",
+            "status_detail": "Waiting for Cloudflare sign-in",
+            "auth_prompt": {
+                "title": "Sign in to Cloudflare",
+                "instructions": "Open the link, sign in, then paste the redirect URL.",
+                "auth_url": "https://dash.cloudflare.com/oauth2/auth?client_id=test",
+                "callback_placeholder": "Paste http://localhost:8976/oauth/callback?...",
+                "submit_action": "complete_sign_in",
+                "submit_label": "Complete sign-in",
+                "cancel_action": "cancel_sign_in",
+                "error": "Paste the full redirect URL"
+            }
+        }]
+    }));
+    let _: UiActionRes = decode(
+        block_on(api::dispatch(
+            &host,
+            CallMeta {
+                service: SERVICE,
+                method: "ui_action",
+            },
+            action_req("ui.set_settings_tab", json!({ "tab": "runtimes" })),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let rendered = render_settings(&host);
+    assert!(rendered.contains("Waiting for sign-in"));
+    assert!(rendered.contains("Sign in to Cloudflare"));
+    assert!(rendered.contains("[Open sign-in page](<https://dash.cloudflare.com/oauth2/auth?client_id=test>)"));
+    assert!(rendered.contains("runtime-auth-copy-cloudflare"));
+    assert!(rendered.contains("runtime-auth-callback-cloudflare"));
+    assert!(rendered.contains("runtime-auth-submit-cloudflare"));
+    assert!(rendered.contains("runtime-auth-cancel-cloudflare"));
+    assert!(rendered.contains("Paste the full redirect URL"));
+}
