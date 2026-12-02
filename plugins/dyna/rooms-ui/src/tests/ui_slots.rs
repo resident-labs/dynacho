@@ -101,7 +101,6 @@ async fn the_screens_register_their_view_and_slots_at_mount() {
         ("dyna_rooms_main", "dyna.rooms.main-view", 10),
         ("dyna.sessions", "dyna.rooms.sessions-panel", 10),
         ("dyna_rooms_session", "dyna.rooms.session-view", 10),
-        ("home_cards", "dyna.rooms-ui.home-card", 0),
     ] {
         let provider = calls
             .iter()
@@ -113,6 +112,11 @@ async fn the_screens_register_their_view_and_slots_at_mount() {
         assert_eq!(provider["service"], SERVICE);
         assert_eq!(provider["priority"], priority);
     }
+    assert!(
+        !calls
+            .iter()
+            .any(|(method, req)| method == "register_slot_provider" && req["slot"] == "home_cards")
+    );
     assert!(calls.iter().any(|(method, req)| method == "register_view"
         && req["id"] == "dyna.rooms"
         && req["plugin_id"] == ID));

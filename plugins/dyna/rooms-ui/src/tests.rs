@@ -24,7 +24,6 @@ mod composer_suggest;
 mod event_rows;
 mod feed_tail;
 mod forward;
-mod home_card;
 mod mentions;
 mod panel_holds;
 mod post_body;
