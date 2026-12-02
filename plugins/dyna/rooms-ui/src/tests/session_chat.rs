@@ -154,3 +154,94 @@ async fn user_bubble_strips_dyna_envelope_from_rendered_text_and_copy() {
     assert!(rendered.contains("check the logs"));
     assert!(!rendered.contains("[Dyna] From the owner"));
 }
+
+async fn append_dm_turn_failure(host: &FakeHost, room_id: &str, session_id: &str, error: &str) {
+    let entry = dyna_room::api::FeedEntry {
+        id: "evt_fail_1".to_owned(),
+        seq: 0,
+        from: Principal::session(session_id),
+        surface: Surface::Session,
+        post: dyna_room::types::PostCreated {
+            text: format!("turn failed: {error}"),
+            home: dyna_room::types::Conversation::Dm {
+                session: session_id.to_owned(),
+            },
+            mentions: vec![Principal::Owner],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: host.now_ms(),
+        deliveries: Vec::new(),
+        end_turn: false,
+        notice_kind: None,
+        attachments: Vec::new(),
+    };
+    let req = json!({
+        "stream": format!("dyna.room.{room_id}.feed"),
+        "data": serde_json::to_value(&entry).unwrap(),
+    });
+    let _ = host
+        .kernel_call(services::STORAGE, "log_append", req)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn failed_dm_turn_shows_error_card_and_clears_queued_badge() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    let sid = &lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+
+    let dm = json!({"room_id": room_id, "session_id": sid, "text": "hello vibe"});
+    let _ = owner_call(&host, "owner_dm", dm).await.unwrap();
+    let before = page(&host).await;
+    assert!(before.contains("hello vibe"));
+    assert!(before.contains("Queued"));
+
+    let reason = "plugin error [no_account]: no eligible accounts for provider 'mistral-vibe'";
+    append_dm_turn_failure(&host, room_id, sid, reason).await;
+    let after = page(&host).await;
+    assert!(after.contains("hello vibe"));
+    assert!(after.contains("Not delivered"));
+    assert!(!after.contains("Queued"));
+    assert!(after.contains("Request failed"));
+    assert!(after.contains(reason));
+    assert!(!after.contains("turn failed:"));
+
+    let retry = json!({"room_id": room_id, "session_id": sid, "text": "try again"});
+    let _ = owner_call(&host, "owner_dm", retry).await.unwrap();
+    let next = page(&host).await;
+    assert!(next.find("hello vibe").unwrap() < next.find("Request failed").unwrap());
+    assert!(next.find("Request failed").unwrap() < next.find("try again").unwrap());
+    assert!(next.contains("Queued"));
+}
+
+#[tokio::test]
+async fn failed_dm_turn_dedupes_error_already_in_session_transcript() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    let sid = &lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+
+    let reason = "provider timed out";
+    *host.session_events.lock().unwrap() = vec![
+        event(1, sid, "user_message", json!({ "content": "hi" })),
+        event(2, sid, "error", json!({ "content": reason })),
+    ];
+    let dm = json!({"room_id": room_id, "session_id": sid, "text": "hi"});
+    let _ = owner_call(&host, "owner_dm", dm).await.unwrap();
+    append_dm_turn_failure(&host, room_id, sid, reason).await;
+
+    let rendered = page(&host).await;
+    assert_eq!(rendered.matches("Request failed").count(), 1);
+    assert!(rendered.contains("Not delivered"));
+    assert!(!rendered.contains("Queued"));
+}

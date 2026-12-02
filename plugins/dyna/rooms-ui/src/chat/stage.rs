@@ -25,12 +25,14 @@ struct CachedEventUi {
     session_id: String,
     fingerprint: (usize, u64),
     nodes: Vec<UiNode>,
+    last_error: Option<String>,
 }
 
 enum LoadedEvents {
     Empty,
     Cached {
         nodes: Vec<UiNode>,
+        last_error: Option<String>,
     },
     Fresh {
         session_id: String,
@@ -40,22 +42,24 @@ enum LoadedEvents {
 }
 
 impl LoadedEvents {
-    fn into_nodes(self, place: &events::PostPlace<'_>) -> Vec<UiNode> {
+    fn into_nodes(self, place: &events::PostPlace<'_>) -> (Vec<UiNode>, Option<String>) {
         match self {
-            Self::Empty => Vec::new(),
-            Self::Cached { nodes } => nodes,
+            Self::Empty => (Vec::new(), None),
+            Self::Cached { nodes, last_error } => (nodes, last_error),
             Self::Fresh {
                 session_id,
                 fingerprint,
                 events,
             } => {
                 let built = events::build(&events, place);
+                let last_error = events::last_error_message(&events);
                 store_events_cache(CachedEventUi {
                     session_id,
                     fingerprint,
                     nodes: built.clone(),
+                    last_error: last_error.clone(),
                 });
-                built
+                (built, last_error)
             }
         }
     }
@@ -102,9 +106,16 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     .await;
     let loaded_events = loaded_events?;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
-    let mut transcript = loaded_events.into_nodes(place);
+    let (mut transcript, last_error) = loaded_events.into_nodes(place);
     let session = &selected.session;
-    let queued = pending::owner_pending(host, &session.room_id, session_id, selected.busy).await;
+    let queued = pending::owner_pending(
+        host,
+        &session.room_id,
+        session_id,
+        selected.busy,
+        last_error.as_deref(),
+    )
+    .await;
     transcript.extend(queued);
     let bottom_left = if session.state == SessionState::Closed {
         Vec::new()
@@ -199,6 +210,7 @@ async fn load_events<H: Host + ?Sized>(
         {
             return Ok(LoadedEvents::Cached {
                 nodes: cached.nodes.clone(),
+                last_error: cached.last_error.clone(),
             });
         }
     }
