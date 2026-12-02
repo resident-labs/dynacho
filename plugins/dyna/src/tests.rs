@@ -59,6 +59,7 @@ struct FakeHost {
     box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
+    profile_providers: Mutex<BTreeMap<String, String>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
@@ -225,8 +226,15 @@ impl FakeHost {
                     .unwrap_or_else(|e| e.into_inner())
                     .get(name)
                     .cloned();
+                let provider = self
+                    .profile_providers
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(name)
+                    .cloned()
+                    .unwrap_or_else(|| "mock".to_owned());
                 let mut res = json!({
-                    "model_config": {"provider": "mock", "model": "default"},
+                    "model_config": {"provider": provider, "model": "default"},
                     "supports_vision": false,
                     "context_window": 200000
                 });

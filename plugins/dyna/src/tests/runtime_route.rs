@@ -382,3 +382,86 @@ async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
         Some(&(child.session.id.clone(), "sandbox-router".to_owned()))
     );
 }
+
+#[tokio::test]
+async fn service_backed_profile_binds_local_loop_even_with_remote_runtime() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "haiku");
+    host.profile_providers
+        .lock()
+        .unwrap()
+        .insert("astra".to_owned(), crate::manifest::PROFILES_SERVICE.to_owned());
+
+    let create_in = json!({ "name": "demo", "root_profile": "haiku", "runtime": "sandbox-router" });
+    let created: CreateRoomRes =
+        decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    assert_eq!(host.thread_runtimes.lock().unwrap().last(), Some(&(root_id.clone(), "agent-cli".to_owned())));
+
+    host.thread_runtimes.lock().unwrap().clear();
+    let set_astra = json!({ "room_id": room_id, "session_id": root_id, "profile": "astra" });
+    owner_call(&state, &host, "owner_set_profile", set_astra).await.unwrap();
+    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
+
+    host.thread_runtimes.lock().unwrap().clear();
+    let set_cf = json!({ "room_id": room_id, "session_id": root_id, "runtime": "cloudflare" });
+    let updated: crate::models::SessionRecord =
+        decode(owner_call(&state, &host, "owner_set_session_runtime", set_cf).await.unwrap()).unwrap();
+    assert_eq!(updated.runtime.as_deref(), Some("cloudflare"));
+    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
+
+    host.thread_runtimes.lock().unwrap().clear();
+    let set_haiku = json!({ "room_id": room_id, "session_id": root_id, "profile": "haiku" });
+    owner_call(&state, &host, "owner_set_profile", set_haiku).await.unwrap();
+    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "agent-cli".to_owned())]);
+}
+
+#[tokio::test]
+async fn wake_rebinds_service_backed_profile_to_local_loop_before_run_turn() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    host.profile_providers
+        .lock()
+        .unwrap()
+        .insert("astra".to_owned(), crate::manifest::PROFILES_SERVICE.to_owned());
+
+    let create_in = json!({
+        "name": "demo",
+        "root_profile": "astra",
+        "runtime": "sandbox-router",
+    });
+    let created: CreateRoomRes =
+        decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    host.thread_runtimes.lock().unwrap().clear();
+    owner_call(
+        &state,
+        &host,
+        "owner_post",
+        json!({ "room_id": room_id, "text": "hello astra" }),
+    )
+    .await
+    .unwrap();
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: root_id.clone(),
+        turn_id: 1,
+        step: 1,
+        phase: LoopPhase::Completed {
+            answer: "ok".to_owned(),
+        },
+        steps_executed: 1,
+    }));
+    wake::wake_session(&state, &host, room_id, root_id)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        host.thread_runtimes.lock().unwrap().as_slice(),
+        &[(root_id.clone(), "local".to_owned())]
+    );
+    let turns = host.turn_reqs.lock().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].model_config.provider, crate::manifest::PROFILES_SERVICE);
+}
