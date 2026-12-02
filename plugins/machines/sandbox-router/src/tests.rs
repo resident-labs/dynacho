@@ -530,7 +530,8 @@ fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy()
 #[test]
 fn unconfigured_policy_seeds_default_tiers() {
     let host = FakeHost::default();
-    let policy: RouterPolicy = decode(call(&host, "get_policy", Value::Null).unwrap()).unwrap();
+    let policy: crate::policy::RouterPolicy =
+        decode(call(&host, "get_policy", Value::Null).unwrap()).unwrap();
     assert!(policy.isolate_first);
     let summary: Vec<(&str, i32, bool)> = policy
         .tiers
