@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
@@ -37,6 +37,22 @@ pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
     names
 }
 
+const LOCAL_WORKSPACE_BUILTINS: [&str; 7] = [
+    "read_file",
+    "write_file",
+    "edit_file",
+    "list_files",
+    "search_files",
+    "run_command",
+    "code_exec",
+];
+
+#[derive(Clone, Debug)]
+pub(crate) enum ToolRoutes {
+    HostOnly,
+    Split { host_tools: HashSet<String> },
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
     pub bearer: String,
@@ -44,6 +60,7 @@ pub(crate) struct SessionMcpAuth {
     pub vendor: Arc<dyn AcpVendor>,
     pub in_flight: Arc<AtomicUsize>,
     pub excluded_tools: Vec<String>,
+    pub routes: Arc<RwLock<Option<ToolRoutes>>>,
 }
 
 pub(crate) async fn discover_extra_mcp_tools(mcp_servers: &[Value]) -> Vec<String> {
@@ -283,7 +300,18 @@ fn authorize(registry: &McpRegistry, sid: &str, headers: &HeaderMap) -> Option<S
         .and_then(|v| v.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
         .map(str::trim)?;
-    (raw == auth.bearer).then_some(auth)
+    constant_time_eq(raw.as_bytes(), auth.bearer.as_bytes()).then_some(auth)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
 }
 
 async fn dispatch_rpc<H: Host + ?Sized>(
@@ -299,7 +327,7 @@ async fn dispatch_rpc<H: Host + ?Sized>(
             "capabilities": { "tools": {} },
             "serverInfo": { "name": "nacho-sandbox", "version": "0.1.0" },
         })),
-        "notifications/initialized" => Ok(json!({})),
+        "notifications/initialized" | "ping" => Ok(json!({})),
         "tools/list" => sandbox_tools_list(host, sid, auth).await,
         "tools/call" => sandbox_tools_call(host, sid, auth, params).await,
         _ => Err(HostError::new(
@@ -314,26 +342,8 @@ async fn sandbox_tools_list<H: Host + ?Sized>(
     sid: &str,
     auth: &SessionMcpAuth,
 ) -> Result<Value, HostError> {
-    let listed: ListToolsRes = match auth.sandbox_service.as_deref() {
-        Some(service) => {
-            call_json(
-                host,
-                service,
-                METHOD_SANDBOX_LIST_TOOLS,
-                &SandboxListToolsReq {
-                    session_id: sid.to_owned(),
-                },
-            )
-            .await?
-        }
-        None => call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?,
-    };
-    let tools: Vec<Value> = listed
-        .tools
-        .into_iter()
-        .filter(|def| !tool_is_excluded(&def.name, &auth.excluded_tools))
-        .map(mcp_tool_json)
-        .collect();
+    let defs = list_and_cache_tools(host, sid, auth).await?;
+    let tools: Vec<Value> = defs.into_iter().map(mcp_tool_json).collect();
     Ok(json!({ "tools": tools }))
 }
 
@@ -346,19 +356,153 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     let name = params
         .get("name")
         .and_then(Value::as_str)
+        .map(str::trim)
         .unwrap_or_default()
         .to_owned();
+    if name.is_empty() {
+        return Err(HostError::new("invalid_params", "tool name is required"));
+    }
+    if tool_is_excluded(&name, &auth.excluded_tools) {
+        return Err(HostError::new(
+            "tool_excluded",
+            format!("tool '{name}' is excluded for this session"),
+        ));
+    }
     let raw_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let req = InvokeToolReq {
         session_id: sid.to_owned(),
-        tool_name: name,
+        tool_name: name.clone(),
         arguments: auth.vendor.strip_tool_args(raw_args),
     };
-    let res: InvokeToolRes = match auth.sandbox_service.as_deref() {
-        Some(service) => call_json(host, service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?,
+    let target = resolve_call_target(host, sid, auth, &name).await?;
+    let res: InvokeToolRes = match target {
+        Some(service) => call_json(host, &service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?,
         None => call_json(host, TOOLS_SERVICE, "invoke", &req).await?,
     };
     Ok(mcp_tool_result(&res))
+}
+
+async fn list_and_cache_tools<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    auth: &SessionMcpAuth,
+) -> Result<Vec<ToolDef>, HostError> {
+    let Some(service) = auth.sandbox_service.as_deref() else {
+        let listed: ListToolsRes =
+            call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?;
+        set_routes(auth, ToolRoutes::HostOnly);
+        return Ok(filter_excluded(listed.tools, &auth.excluded_tools));
+    };
+    match call_json::<_, _, ListToolsRes>(
+        host,
+        service,
+        METHOD_SANDBOX_LIST_TOOLS,
+        &SandboxListToolsReq {
+            session_id: sid.to_owned(),
+        },
+    )
+    .await
+    {
+        Ok(sandbox_listed) => {
+            let host_listed = fetch_host_tools(host).await?;
+            let (merged, host_names) = merge_sandbox_and_host_tools(
+                sandbox_listed.tools,
+                host_listed.tools,
+                &auth.excluded_tools,
+            );
+            set_routes(auth, ToolRoutes::Split { host_tools: host_names });
+            Ok(merged)
+        }
+        Err(err) if is_unsupported_sandbox(&err) => {
+            let listed: ListToolsRes =
+                call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?;
+            set_routes(auth, ToolRoutes::HostOnly);
+            Ok(filter_excluded(listed.tools, &auth.excluded_tools))
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn fetch_host_tools<H: Host + ?Sized>(host: &H) -> Result<ListToolsRes, HostError> {
+    match call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await {
+        Ok(listed) => Ok(listed),
+        Err(err) if err.code == "service_not_found" => Ok(ListToolsRes::default()),
+        Err(err) => Err(err),
+    }
+}
+
+async fn resolve_call_target<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+    auth: &SessionMcpAuth,
+    tool_name: &str,
+) -> Result<Option<String>, HostError> {
+    let Some(service) = auth.sandbox_service.as_deref() else {
+        return Ok(None);
+    };
+    let routes = match get_routes(auth) {
+        Some(existing) => existing,
+        None => {
+            let _ = list_and_cache_tools(host, sid, auth).await?;
+            get_routes(auth).unwrap_or(ToolRoutes::HostOnly)
+        }
+    };
+    match routes {
+        ToolRoutes::HostOnly => Ok(None),
+        ToolRoutes::Split { host_tools } if host_tools.contains(tool_name) => Ok(None),
+        ToolRoutes::Split { .. } => Ok(Some(service.to_owned())),
+    }
+}
+
+fn merge_sandbox_and_host_tools(
+    sandbox_tools: Vec<ToolDef>,
+    host_tools: Vec<ToolDef>,
+    excluded: &[String],
+) -> (Vec<ToolDef>, HashSet<String>) {
+    let mut merged = Vec::new();
+    let mut seen = HashSet::new();
+    for def in sandbox_tools {
+        if !tool_is_excluded(&def.name, excluded) && seen.insert(def.name.clone()) {
+            merged.push(def);
+        }
+    }
+    let mut host_names = HashSet::new();
+    for def in host_tools {
+        if !tool_is_excluded(&def.name, excluded)
+            && !is_local_workspace_builtin(&def.name)
+            && seen.insert(def.name.clone())
+        {
+            host_names.insert(def.name.clone());
+            merged.push(def);
+        }
+    }
+    (merged, host_names)
+}
+
+fn filter_excluded(tools: Vec<ToolDef>, excluded: &[String]) -> Vec<ToolDef> {
+    tools
+        .into_iter()
+        .filter(|def| !tool_is_excluded(&def.name, excluded))
+        .collect()
+}
+
+fn is_local_workspace_builtin(name: &str) -> bool {
+    LOCAL_WORKSPACE_BUILTINS.contains(&name)
+}
+
+fn is_unsupported_sandbox(err: &HostError) -> bool {
+    matches!(err.code.as_str(), "unknown_method" | "service_not_found")
+}
+
+fn get_routes(auth: &SessionMcpAuth) -> Option<ToolRoutes> {
+    auth.routes
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+fn set_routes(auth: &SessionMcpAuth, routes: ToolRoutes) {
+    *auth.routes.write().unwrap_or_else(|e| e.into_inner()) = Some(routes);
 }
 
 fn mcp_tool_json(def: ToolDef) -> Value {
