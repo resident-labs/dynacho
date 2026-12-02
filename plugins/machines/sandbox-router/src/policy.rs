@@ -1,6 +1,10 @@
+use sandbox_contracts::SandboxTier;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::manifest::{PIN_PREFIX, USAGE_PREFIX};
+
+const DEFAULT_VM_TOOLS: [&str; 4] = ["run_command", "shell", "bash", "exec_command"];
 
 fn default_true() -> bool {
     true
@@ -37,18 +41,72 @@ pub(crate) struct TierConfig {
     pub priority: i32,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub tier: SandboxTier,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u32>,
     #[serde(default)]
     pub monthly_budget: MonthlyBudget,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RouterPolicy {
     #[serde(default)]
     pub tiers: Vec<TierConfig>,
     #[serde(default)]
     pub fallback_local: bool,
+    #[serde(default = "default_true")]
+    pub isolate_first: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolate_runtime_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vm_tools: Option<Vec<String>>,
+}
+
+impl Default for RouterPolicy {
+    fn default() -> Self {
+        Self {
+            tiers: Vec::new(),
+            fallback_local: false,
+            isolate_first: true,
+            isolate_runtime_id: None,
+            vm_tools: None,
+        }
+    }
+}
+
+pub(crate) fn tool_requires_vm(policy: &RouterPolicy, tool_name: &str, arguments: &Value) -> bool {
+    if let Some(backend) = arguments.get("backend").and_then(Value::as_str)
+        && matches!(
+            backend.trim().to_ascii_lowercase().as_str(),
+            "container" | "vm"
+        )
+    {
+        return true;
+    }
+    let name = tool_name.trim();
+    if let Some(custom) = &policy.vm_tools {
+        return custom.iter().any(|entry| entry.eq_ignore_ascii_case(name));
+    }
+    if DEFAULT_VM_TOOLS
+        .iter()
+        .any(|entry| entry.eq_ignore_ascii_case(name))
+    {
+        return true;
+    }
+    if name.eq_ignore_ascii_case("code_exec") {
+        let lang = arguments
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        return !matches!(
+            lang.as_str(),
+            "" | "js" | "javascript" | "ts" | "typescript" | "nacho-script"
+        );
+    }
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

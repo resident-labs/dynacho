@@ -8,7 +8,7 @@ use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use sandbox_contracts::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    ERR_NEEDS_VM, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
     METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureReq, SandboxListToolsReq,
 };
 use serde::Deserialize;
@@ -18,7 +18,7 @@ use crate::host::{Host, HostError, SessionLocks, call_void, decode, encode};
 use crate::manifest::{
     ID, LOCAL_RUNTIME_ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX,
 };
-use crate::policy::{MonthlyUsage, RouterPolicy, pin_key};
+use crate::policy::{MonthlyUsage, PinRecord, RouterPolicy, pin_key, tool_requires_vm};
 use crate::router;
 use crate::store;
 
@@ -105,11 +105,30 @@ async fn list_tools<H: Host>(
     locks: &SessionLocks,
     req: SandboxListToolsReq,
 ) -> Result<Value, HostError> {
-    let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+    if router::load_pin(host, &req.session_id).await?.is_some() {
+        let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+        return list_tools_on_pin(host, &pin, &req).await;
+    }
+    let policy = router::load_policy(host).await?;
+    if !policy.isolate_first {
+        let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+        return list_tools_on_pin(host, &pin, &req).await;
+    }
+    match router::resolve_isolate_service(host, &policy).await {
+        Some(service) => host.call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?).await,
+        None => host.call(services::TOOLS, "list_defs", Value::Null).await,
+    }
+}
+
+async fn list_tools_on_pin<H: Host>(
+    host: &H,
+    pin: &PinRecord,
+    req: &SandboxListToolsReq,
+) -> Result<Value, HostError> {
     if pin.runtime_id == LOCAL_RUNTIME_ID {
         host.call(services::TOOLS, "list_defs", Value::Null).await
     } else {
-        host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
+        host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(req)?)
             .await
     }
 }
@@ -120,13 +139,69 @@ async fn invoke_tool<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let sid = session_id_of(&input)?;
-    let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
+    if router::load_pin(host, &sid).await?.is_some() {
+        let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
+        return invoke_on_pin(host, &pin, input).await;
+    }
+    let policy = router::load_policy(host).await?;
+    let tool_name = input
+        .get("tool_name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let arguments = input.get("arguments").unwrap_or(&Value::Null);
+    if !policy.isolate_first || tool_requires_vm(&policy, tool_name, arguments) {
+        let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
+        return invoke_on_pin(host, &pin, input).await;
+    }
+    invoke_isolate_or_promote(host, locks, &policy, &sid, input).await
+}
+
+async fn invoke_isolate_or_promote<H: Host>(
+    host: &H,
+    locks: &SessionLocks,
+    policy: &RouterPolicy,
+    sid: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    let isolate_service = router::resolve_isolate_service(host, policy).await;
+    let first = match isolate_service.as_deref() {
+        Some(service) => {
+            host.call(service, METHOD_SANDBOX_INVOKE_TOOL, input.clone())
+                .await
+        }
+        None => host.call(services::TOOLS, "invoke", input.clone()).await,
+    };
+    match first {
+        Ok(val) => Ok(val),
+        Err(err) if is_promotion_error(&err) => {
+            let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
+            if pin.runtime_id == LOCAL_RUNTIME_ID && isolate_service.is_none() {
+                return Err(err);
+            }
+            invoke_on_pin(host, &pin, input).await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+async fn invoke_on_pin<H: Host>(
+    host: &H,
+    pin: &PinRecord,
+    input: Value,
+) -> Result<Value, HostError> {
     if pin.runtime_id == LOCAL_RUNTIME_ID {
         host.call(services::TOOLS, "invoke", input).await
     } else {
         host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
             .await
     }
+}
+
+fn is_promotion_error(err: &HostError) -> bool {
+    matches!(
+        err.code.as_str(),
+        ERR_NEEDS_VM | "unknown_tool" | "tool_not_found"
+    )
 }
 
 async fn ui_action<H: Host>(host: &H, req: UiActionReq) -> Result<Value, HostError> {
@@ -254,12 +329,16 @@ async fn forward_pinned<H: Host>(
         return host.call(&pin.service, method, input).await;
     }
     match method {
-        "compute_status" => encode(&ComputeStatus {
-            session_id: sid,
-            runtime_id: RUNTIME_ID.to_owned(),
-            state: ComputeState::None,
-            ..ComputeStatus::default()
-        }),
+        "compute_status" => {
+            let policy = router::load_policy(host).await.unwrap_or_default();
+            encode(&ComputeStatus {
+                session_id: sid,
+                runtime_id: RUNTIME_ID.to_owned(),
+                state: ComputeState::None,
+                tier: policy.isolate_first.then(|| "isolate".to_owned()),
+                ..ComputeStatus::default()
+            })
+        }
         "pull_changes" => encode(&PullChangesRes::default()),
         "remote_git_status" => encode(&GitStatusRes::default()),
         "remote_git_diff" => encode(&GitDiffRes::default()),

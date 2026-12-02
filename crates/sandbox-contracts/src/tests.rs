@@ -1,9 +1,9 @@
 use serde_json::json;
 
 use crate::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    ERR_NEEDS_VM, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
     METHOD_SANDBOX_LIST_TOOLS, SANDBOX_ROUTER_SERVICE, SandboxCapacityRes, SandboxEnsureReq,
-    SandboxEnsureRes, SandboxListToolsReq,
+    SandboxEnsureRes, SandboxListToolsReq, SandboxTier,
 };
 
 #[test]
@@ -74,4 +74,14 @@ fn contract_constants_match_service_and_method_names() {
     assert_eq!(METHOD_SANDBOX_LIST_TOOLS, "sandbox_list_tools");
     assert_eq!(METHOD_SANDBOX_INVOKE_TOOL, "sandbox_invoke_tool");
     assert_eq!(METHOD_SANDBOX_CAPACITY, "sandbox_capacity");
+    assert_eq!(ERR_NEEDS_VM, "needs_vm");
+    assert_eq!(SandboxTier::default(), SandboxTier::Vm);
+    assert_eq!(
+        serde_json::to_value(SandboxTier::Isolate).unwrap(),
+        json!("isolate")
+    );
+    assert_eq!(
+        serde_json::from_value::<SandboxTier>(json!("vm")).unwrap(),
+        SandboxTier::Vm
+    );
 }

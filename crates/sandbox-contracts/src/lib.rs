@@ -6,6 +6,15 @@ pub const METHOD_SANDBOX_LIST_TOOLS: &str = "sandbox_list_tools";
 pub const METHOD_SANDBOX_INVOKE_TOOL: &str = "sandbox_invoke_tool";
 pub const METHOD_SANDBOX_CAPACITY: &str = "sandbox_capacity";
 pub const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
+pub const ERR_NEEDS_VM: &str = "needs_vm";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxTier {
+    Isolate,
+    #[default]
+    Vm,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxEnsureReq {
