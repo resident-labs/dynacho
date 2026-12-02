@@ -7,7 +7,7 @@ use crate::model::{
     UsageAccountSnapshot, UsageProviderKind, UsageSourceConfig, UsageSourceSnapshot,
     UsageUnavailable, UsageUnavailableReason, UsageWindow, UsageWindowKind,
 };
-use crate::providers::{send_http, trimmed_secret};
+use crate::providers::{send_http, single_error, trimmed_secret};
 use crate::time_parse::{clamp_percent, parse_number, parse_timestamp_secs};
 
 pub const OPENCODE_GO_USAGE_URL: &str = "https://opencode.ai/zen/go/v1/usage";
@@ -426,30 +426,4 @@ fn percent_encode(input: &str) -> String {
         }
     }
     out
-}
-
-fn single_error(
-    source: &UsageSourceConfig,
-    now_secs: i64,
-    reason: UsageUnavailableReason,
-    message: &str,
-) -> UsageSourceSnapshot {
-    UsageSourceSnapshot {
-        source_id: source.id.clone(),
-        label: source.label.clone(),
-        kind: source.kind,
-        checked_at: now_secs,
-        accounts: vec![UsageAccountSnapshot::unavailable(
-            source.id.clone(),
-            source.label.clone(),
-            source.kind,
-            now_secs,
-            UsageUnavailable {
-                reason,
-                message: Some(message.to_owned()),
-            },
-        )],
-        unread_providers: Vec::new(),
-        error: Some(message.to_owned()),
-    }
 }

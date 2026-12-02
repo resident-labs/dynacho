@@ -7,7 +7,7 @@ use crate::model::{
     UsageAccountSnapshot, UsageProviderKind, UsageSourceConfig, UsageSourceSnapshot,
     UsageUnavailable, UsageUnavailableReason, UsageWindow, UsageWindowKind,
 };
-use crate::providers::{send_http, trimmed_secret};
+use crate::providers::{send_http, single_error, trimmed_secret};
 use crate::time_parse::{clamp_percent, parse_number, parse_timestamp_secs};
 
 pub const DEFAULT_CURSOR_API_ENDPOINT: &str = "https://api2.cursor.sh";
@@ -189,30 +189,4 @@ pub(crate) fn parse_cursor_usage(
         zero_spend_cap: false,
         unavailable: None,
     })
-}
-
-fn single_error(
-    source: &UsageSourceConfig,
-    now_secs: i64,
-    reason: UsageUnavailableReason,
-    message: &str,
-) -> UsageSourceSnapshot {
-    UsageSourceSnapshot {
-        source_id: source.id.clone(),
-        label: source.label.clone(),
-        kind: UsageProviderKind::Cursor,
-        checked_at: now_secs,
-        accounts: vec![UsageAccountSnapshot::unavailable(
-            source.id.clone(),
-            source.label.clone(),
-            UsageProviderKind::Cursor,
-            now_secs,
-            UsageUnavailable {
-                reason,
-                message: Some(message.to_owned()),
-            },
-        )],
-        unread_providers: Vec::new(),
-        error: Some(message.to_owned()),
-    }
 }

@@ -305,7 +305,7 @@ fn pending_node() -> UiNode {
         vec![
             nodes::bold("Waiting for first usage check", TextSize::Sm, UiTone::Default),
             nodes::text(
-                "Configured sources poll every 5 minutes, or use Refresh to check now.",
+                "Configured sources poll on schedule, or use Refresh to check now.",
                 TextSize::Xs,
                 UiTone::Muted,
             ),

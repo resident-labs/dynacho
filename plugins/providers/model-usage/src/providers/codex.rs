@@ -5,9 +5,9 @@ use serde_json::Value;
 use crate::host::Host;
 use crate::model::{
     UsageAccountSnapshot, UsageProviderKind, UsageSourceConfig, UsageSourceSnapshot,
-    UsageUnavailable, UsageUnavailableReason, UsageWindow, UsageWindowKind,
+    UsageUnavailableReason, UsageWindow, UsageWindowKind,
 };
-use crate::providers::{send_http, trimmed_secret};
+use crate::providers::{send_http, single_error, trimmed_secret};
 use crate::time_parse::{clamp_percent, parse_number, parse_timestamp_secs};
 
 pub const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
@@ -223,31 +223,5 @@ pub(crate) fn codex_plan_label(plan: &str) -> String {
         "free" => "ChatGPT Free".to_owned(),
         "go" => "ChatGPT Go".to_owned(),
         other => format!("ChatGPT {other}"),
-    }
-}
-
-fn single_error(
-    source: &UsageSourceConfig,
-    now_secs: i64,
-    reason: UsageUnavailableReason,
-    message: &str,
-) -> UsageSourceSnapshot {
-    UsageSourceSnapshot {
-        source_id: source.id.clone(),
-        label: source.label.clone(),
-        kind: UsageProviderKind::Codex,
-        checked_at: now_secs,
-        accounts: vec![UsageAccountSnapshot::unavailable(
-            source.id.clone(),
-            source.label.clone(),
-            UsageProviderKind::Codex,
-            now_secs,
-            UsageUnavailable {
-                reason,
-                message: Some(message.to_owned()),
-            },
-        )],
-        unread_providers: Vec::new(),
-        error: Some(message.to_owned()),
     }
 }

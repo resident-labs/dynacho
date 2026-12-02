@@ -153,10 +153,7 @@ pub(crate) fn merge_with_previous(
             continue;
         }
         if let Some(last) = prev.accounts.iter().find(|c| {
-            c.id == account.id
-                && c.provider == account.provider
-                && !c.windows.is_empty()
-                && c.unavailable.is_none()
+            c.id == account.id && c.provider == account.provider && !c.windows.is_empty()
         }) {
             let failure = account.unavailable.clone();
             account.windows = last.windows.clone();

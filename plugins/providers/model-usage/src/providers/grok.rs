@@ -5,9 +5,9 @@ use serde_json::Value;
 use crate::host::Host;
 use crate::model::{
     UsageAccountSnapshot, UsageProviderKind, UsageSourceConfig, UsageSourceSnapshot,
-    UsageUnavailable, UsageUnavailableReason, UsageWindow, UsageWindowKind,
+    UsageUnavailableReason, UsageWindow, UsageWindowKind,
 };
-use crate::providers::{send_http, trimmed_secret};
+use crate::providers::{send_http, single_error, trimmed_secret};
 use crate::time_parse::{clamp_percent, parse_number, parse_rfc3339_secs};
 
 pub const GROK_USAGE_URL: &str = "https://cli-chat-proxy.grok.com/v1/billing?format=credits";
@@ -147,30 +147,4 @@ pub(crate) fn parse_grok_usage(
         zero_spend_cap: false,
         unavailable: None,
     })
-}
-
-fn single_error(
-    source: &UsageSourceConfig,
-    now_secs: i64,
-    reason: UsageUnavailableReason,
-    message: &str,
-) -> UsageSourceSnapshot {
-    UsageSourceSnapshot {
-        source_id: source.id.clone(),
-        label: source.label.clone(),
-        kind: UsageProviderKind::Grok,
-        checked_at: now_secs,
-        accounts: vec![UsageAccountSnapshot::unavailable(
-            source.id.clone(),
-            source.label.clone(),
-            UsageProviderKind::Grok,
-            now_secs,
-            UsageUnavailable {
-                reason,
-                message: Some(message.to_owned()),
-            },
-        )],
-        unread_providers: Vec::new(),
-        error: Some(message.to_owned()),
-    }
 }

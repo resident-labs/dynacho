@@ -5,9 +5,9 @@ use serde_json::Value;
 use crate::host::Host;
 use crate::model::{
     UsageAccountSnapshot, UsageProviderKind, UsageSourceConfig, UsageSourceSnapshot,
-    UsageUnavailable, UsageUnavailableReason, UsageWindow, UsageWindowKind,
+    UsageUnavailableReason, UsageWindow, UsageWindowKind,
 };
-use crate::providers::{send_http, trimmed_secret};
+use crate::providers::{send_http, single_error, trimmed_secret};
 use crate::time_parse::{clamp_percent, parse_number, parse_timestamp_secs};
 
 pub const CLAUDE_USAGE_URL: &str = "https://api.anthropic.com/api/oauth/usage";
@@ -268,30 +268,4 @@ fn read_spend_budget(spend: Option<&Value>) -> Option<f64> {
         return None;
     }
     Some(clamp_percent((used_minor / limit_minor) * 100.0))
-}
-
-fn single_error(
-    source: &UsageSourceConfig,
-    now_secs: i64,
-    reason: UsageUnavailableReason,
-    message: &str,
-) -> UsageSourceSnapshot {
-    UsageSourceSnapshot {
-        source_id: source.id.clone(),
-        label: source.label.clone(),
-        kind: UsageProviderKind::Claude,
-        checked_at: now_secs,
-        accounts: vec![UsageAccountSnapshot::unavailable(
-            source.id.clone(),
-            source.label.clone(),
-            UsageProviderKind::Claude,
-            now_secs,
-            UsageUnavailable {
-                reason,
-                message: Some(message.to_owned()),
-            },
-        )],
-        unread_providers: Vec::new(),
-        error: Some(message.to_owned()),
-    }
 }

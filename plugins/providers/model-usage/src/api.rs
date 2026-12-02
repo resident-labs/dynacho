@@ -103,6 +103,9 @@ async fn upsert_source<H: Host>(
     {
         let _guard = gate.hold().await;
         store::put(host, NAMESPACE, &poller::source_key(&source.id), &source).await?;
+        if !source.enabled {
+            store::delete(host, NAMESPACE, &poller::snapshot_key(&source.id)).await?;
+        }
     }
     let summary = UsageSourceSummary::from(&source);
     poller::emit_ui_updated(host).await;

@@ -276,6 +276,11 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     let last_timer = host.timer_schedules.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last_timer["delay_ms"], FAILED_RECHECK_DELAY_SECS * 1000);
 
+    host.push_http_err("still down");
+    poller::on_event(&host, &gate, TOPIC_POLL).await;
+    let last_timer = host.timer_schedules.lock().unwrap().last().cloned().unwrap();
+    assert_eq!(last_timer["delay_ms"], FAILED_RECHECK_DELAY_SECS * 1000);
+
     let snap = api::dispatch(&host, &gate, SERVICE, "get_snapshot", Value::Null)
         .await
         .unwrap();
@@ -288,6 +293,22 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
         snap["sources"][0]["accounts"][0]["unavailable"]["reason"],
         "probe_failed"
     );
+
+    let mut disabled = source.clone();
+    disabled.enabled = false;
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        "update_source",
+        serde_json::to_value(&disabled).unwrap(),
+    )
+    .await
+    .unwrap();
+    let after_disable = api::dispatch(&host, &gate, SERVICE, "get_snapshot", Value::Null)
+        .await
+        .unwrap();
+    assert!(after_disable["sources"].as_array().unwrap().is_empty());
 }
 
 #[tokio::test]
