@@ -119,16 +119,28 @@ fn render_places_notice_slot_above_cards_and_hides_empty_state() {
         json!({ "type": "text", "value": "Paused work notice", "tone": "default", "bold": false }),
     ]);
     *host.home_slot.lock().unwrap() = Some(vec![
-        json!({ "type": "text", "value": "Rooms card", "tone": "default", "bold": false }),
+        json!({ "type": "text", "value": "Usage card", "tone": "default", "bold": false }),
         json!({ "type": "text", "value": "Machines card", "tone": "default", "bold": false }),
     ]);
     let rendered = render_home(&host);
     let notice = rendered.find("Paused work notice").unwrap();
-    let rooms = rendered.find("Rooms card").unwrap();
+    let usage = rendered.find("Usage card").unwrap();
     let machines = rendered.find("Machines card").unwrap();
-    assert!(notice < rooms);
-    assert!(rooms < machines);
+    assert!(notice < usage);
+    assert!(usage < machines);
     assert!(!rendered.contains("Nothing on Home yet"));
+}
+
+#[test]
+fn render_keeps_notice_above_empty_state_when_no_home_cards_exist() {
+    let host = FakeHost::default();
+    *host.notices_slot.lock().unwrap() = Some(vec![
+        json!({ "type": "text", "value": "Paused work notice", "tone": "default", "bold": false }),
+    ]);
+    let rendered = render_home(&host);
+    let notice = rendered.find("Paused work notice").unwrap();
+    let empty = rendered.find("Nothing on Home yet").unwrap();
+    assert!(notice < empty);
 }
 
 #[test]
