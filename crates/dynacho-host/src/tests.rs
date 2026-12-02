@@ -25,6 +25,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.profiles",
     "dyna.runtime-podman",
     "dyna.runtime-boat",
+    "dyna.runtime-incus",
     "dyna.sandbox-router",
     "nacho.file-store-local",
     "nacho.media-viewer",
@@ -646,7 +647,7 @@ async fn boot_registers_all_expected_runtimes() {
         .iter()
         .filter_map(|rt| rt["id"].as_str().map(str::to_owned))
         .collect();
-    for expected in ["local", "cloudflare", "podman", "boat", "sandbox-router"] {
+    for expected in ["local", "cloudflare", "podman", "boat", "incus", "sandbox-router"] {
         assert!(ids.contains(expected), "missing runtime {expected} in {ids:?}");
     }
     host.shutdown().await;

@@ -1,0 +1,629 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use nacho_contracts::http::{HttpRequest, HttpResponse};
+use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
+use nacho_contracts::runtime::{ComputeState, ComputeStatus, RegisterRuntimeReq, RuntimeReadiness};
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
+use nacho_contracts::tools::{InvokeToolRes, ListToolsRes};
+use sandbox_contracts::{
+    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
+};
+use serde_json::{Value, json};
+
+use crate::api;
+use crate::client::instance_name_for_session;
+use crate::host::{Gate, Host, HostError, HostFuture, decode};
+use crate::manifest::{SERVICE, TOPIC_SWEEP};
+use crate::sweep;
+
+#[derive(Default)]
+struct FakeHost {
+    store: Mutex<BTreeMap<(String, String), Value>>,
+    http_calls: Mutex<Vec<HttpRequest>>,
+    http_replies: Mutex<Vec<(String, String, HttpResponse)>>,
+    registered: Mutex<Vec<RegisterRuntimeReq>>,
+    now_ms: Mutex<u64>,
+}
+
+impl FakeHost {
+    fn set_http_json(&self, method: &str, url_contains: &str, status: u16, body: Value) {
+        self.set_http_text(method, url_contains, status, &body.to_string());
+    }
+
+    fn set_http_text(&self, method: &str, url_contains: &str, status: u16, body: &str) {
+        let mut replies = self.http_replies.lock().unwrap();
+        replies.retain(|(m, pat, _)| !(m == method && pat == url_contains));
+        replies.push((
+            method.to_owned(),
+            url_contains.to_owned(),
+            HttpResponse {
+                status,
+                headers: BTreeMap::new(),
+                body: body.to_owned(),
+            },
+        ));
+    }
+
+    fn handle_http(&self, input: Value) -> Result<Value, HostError> {
+        let req: HttpRequest = decode(input)?;
+        self.http_calls.lock().unwrap().push(req.clone());
+        let replies = self.http_replies.lock().unwrap();
+        let resp = replies
+            .iter()
+            .rev()
+            .find(|(m, pat, _)| m == &req.method && req.url.contains(pat.as_str()))
+            .map(|(_, _, resp)| resp.clone())
+            .unwrap_or(HttpResponse {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: json!({ "type": "sync", "status_code": 200, "metadata": {} }).to_string(),
+            });
+        Ok(serde_json::to_value(resp).unwrap())
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let ns = input.get("namespace").and_then(Value::as_str).unwrap_or("");
+        let prefix = input.get("prefix").and_then(Value::as_str).unwrap_or("");
+        let entries: Vec<Value> = self
+            .store
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
+            .map(|((_, k), v)| json!({ "key": k, "value": v }))
+            .collect();
+        Ok(json!({ "entries": entries }))
+    }
+}
+
+impl Host for FakeHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let res = match (service, method) {
+            (services::STORAGE, "kv_get") => {
+                let req: KvGetReq = decode(input).unwrap();
+                let val = self.store.lock().unwrap().get(&(req.namespace, req.key)).cloned();
+                Ok(json!({ "value": val }))
+            }
+            (services::STORAGE, "kv_put") => {
+                let req: KvPutReq = decode(input).unwrap();
+                self.store.lock().unwrap().insert((req.namespace, req.key), req.value);
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_delete") => {
+                let req: KvDeleteReq = decode(input).unwrap();
+                self.store.lock().unwrap().remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_list") => self.kv_list(input),
+            (services::RUNTIMES, "register") => {
+                self.registered.lock().unwrap().push(decode(input).unwrap());
+                Ok(Value::Null)
+            }
+            (services::RUNTIMES, "unregister") | (services::TIMER, "schedule" | "cancel") => {
+                Ok(Value::Null)
+            }
+            (services::HTTP, "request") => self.handle_http(input),
+            _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn log(&self, _level: &str, _message: &str) {}
+
+    fn now_ms(&self) -> u64 {
+        *self.now_ms.lock().unwrap()
+    }
+}
+
+fn configure_payload() -> Value {
+    json!({
+        "endpoint": "https://incus.example.test:8443",
+        "auth_token": "incus-secret-token",
+        "image": "ubuntu:24.04",
+        "image_server": "https://docker.io",
+        "max_concurrent": 4,
+        "idle_stop_secs": 300
+    })
+}
+
+#[test]
+fn instance_name_sanitizes_and_stays_within_incus_limits() {
+    let simple = instance_name_for_session("ses_01ABC");
+    assert!(simple.starts_with("nacho-ses-01abc-"));
+    assert!(simple.len() <= 63);
+    assert!(simple.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'));
+
+    let long = instance_name_for_session(&"X".repeat(120));
+    assert!(long.len() <= 63);
+    assert!(!long.ends_with('-'));
+
+    assert_ne!(
+        instance_name_for_session("ses/a"),
+        instance_name_for_session("ses_a")
+    );
+}
+
+#[tokio::test]
+async fn mount_unconfigured_registers_needs_auth_and_unhealthy_capacity() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    api::mount(&host).await.unwrap();
+
+    {
+        let reg = host.registered.lock().unwrap();
+        assert_eq!(reg.len(), 1);
+        assert_eq!(reg[0].target.id, "incus");
+        assert_eq!(reg[0].target.readiness, RuntimeReadiness::NeedsAuth);
+        assert!(reg[0].target.inventory.is_none());
+    }
+
+    let cap: SandboxCapacityRes = decode(
+        api::dispatch(&host, &gate, SERVICE, METHOD_SANDBOX_CAPACITY, Value::Null)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!cap.healthy);
+    assert_eq!(cap.available_slots, None);
+}
+
+#[tokio::test]
+async fn configure_with_trust_token_registers_cert_and_clears_token() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    host.set_http_json(
+        "POST",
+        "/1.0/certificates",
+        201,
+        json!({ "type": "sync", "status_code": 200, "metadata": {} }),
+    );
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        "configure",
+        json!({
+            "endpoint": "https://incus.example.test:8443",
+            "client_cert_pem": "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
+            "client_key_pem": "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
+            "trust_token": "one-time-trust-token"
+        }),
+    )
+    .await
+    .unwrap();
+
+    {
+        let calls = host.http_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert!(calls[0].url.ends_with("/1.0/certificates"));
+        let body: Value = serde_json::from_str(calls[0].body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["trust_token"], "one-time-trust-token");
+        assert_eq!(body["type"], "client");
+    }
+
+    let stored = api::load_config(&host).await.unwrap();
+    assert!(stored.trust_token.is_empty());
+    assert!(stored.is_configured());
+    assert_eq!(stored.auth_mode_label(), "mTLS client cert");
+
+    let reg = host.registered.lock().unwrap();
+    assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::Ready);
+}
+
+#[tokio::test]
+async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = instance_name_for_session("ses-oci");
+
+    api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
+        .await
+        .unwrap();
+    host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+    host.set_http_json(
+        "POST",
+        "/1.0/instances",
+        202,
+        json!({ "type": "async", "operation": "/1.0/operations/op-create" }),
+    );
+    host.set_http_json(
+        "GET",
+        "/1.0/operations/op-create/wait",
+        200,
+        json!({ "type": "sync", "metadata": { "id": "op-create", "err": "" } }),
+    );
+
+    let ensured: SandboxEnsureRes = decode(
+        api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            METHOD_SANDBOX_ENSURE,
+            json!({ "session_id": "ses-oci" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(ensured.ready);
+    assert_eq!(ensured.runtime_id, "incus");
+    assert!(ensured.detail.unwrap().contains(&name));
+
+    let calls = host.http_calls.lock().unwrap();
+    let create = calls
+        .iter()
+        .find(|c| c.method == "POST" && c.url.ends_with("/1.0/instances"))
+        .unwrap();
+    assert_eq!(
+        create.headers.get("authorization").map(String::as_str),
+        Some("Bearer incus-secret-token")
+    );
+    let body: Value = serde_json::from_str(create.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["name"], name);
+    assert_eq!(body["type"], "container");
+    assert_eq!(body["source"]["type"], "image");
+    assert_eq!(body["source"]["protocol"], "oci");
+    assert_eq!(body["source"]["alias"], "ubuntu:24.04");
+}
+
+#[tokio::test]
+async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = instance_name_for_session("ses-vm");
+
+    api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        "configure",
+        json!({
+            "endpoint": "http://127.0.0.1:8443",
+            "vm": true,
+            "base_snapshot": "golden-box/v1",
+            "image": ""
+        }),
+    )
+    .await
+    .unwrap();
+    host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+    host.set_http_json(
+        "POST",
+        "/1.0/instances",
+        202,
+        json!({ "type": "async", "operation": "/1.0/operations/op-clone" }),
+    );
+    host.set_http_json(
+        "GET",
+        "/1.0/operations/op-clone/wait",
+        200,
+        json!({ "type": "sync", "metadata": { "id": "op-clone", "err": "" } }),
+    );
+
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": "ses-vm" }),
+    )
+    .await
+    .unwrap();
+
+    let calls = host.http_calls.lock().unwrap();
+    let create = calls
+        .iter()
+        .find(|c| c.method == "POST" && c.url.ends_with("/1.0/instances"))
+        .unwrap();
+    let body: Value = serde_json::from_str(create.body.as_deref().unwrap()).unwrap();
+    assert_eq!(body["type"], "virtual-machine");
+    assert_eq!(body["source"]["type"], "copy");
+    assert_eq!(body["source"]["source"], "golden-box/v1");
+}
+
+async fn setup_running_instance(host: &FakeHost, gate: &Gate, session_id: &str) -> String {
+    let name = instance_name_for_session(session_id);
+    api::dispatch(host, gate, SERVICE, "configure", configure_payload())
+        .await
+        .unwrap();
+    host.set_http_json(
+        "GET",
+        &format!("/1.0/instances/{name}"),
+        200,
+        json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container" } }),
+    );
+    name
+}
+
+async fn dispatch_ok(host: &FakeHost, gate: &Gate, method: &str, input: Value) -> Value {
+    api::dispatch(host, gate, SERVICE, method, input).await.unwrap()
+}
+
+#[tokio::test]
+async fn sandbox_tools_list_and_exec_roundtrip() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-exec").await;
+    host.set_http_json(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        202,
+        json!({ "type": "async", "operation": "/1.0/operations/op-exec" }),
+    );
+    host.set_http_json(
+        "GET",
+        "/1.0/operations/op-exec/wait",
+        200,
+        json!({
+            "type": "sync",
+            "metadata": {
+                "id": "op-exec",
+                "err": "",
+                "metadata": {
+                    "return": 0,
+                    "output": {
+                        "1": format!("/1.0/instances/{name}/logs/exec_1.stdout"),
+                        "2": format!("/1.0/instances/{name}/logs/exec_1.stderr")
+                    }
+                }
+            }
+        }),
+    );
+    host.set_http_text("GET", "exec_1.stdout", 200, "hello incus\n");
+    host.set_http_text("GET", "exec_1.stderr", 200, "");
+
+    let defs: ListToolsRes = decode(
+        dispatch_ok(&host, &gate, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "ses-exec" })).await,
+    )
+    .unwrap();
+    assert_eq!(defs.tools.len(), 5);
+
+    let cmd_res: InvokeToolRes = decode(
+        dispatch_ok(
+            &host,
+            &gate,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": "ses-exec",
+                "tool_name": "run_command",
+                "arguments": { "command": "echo hello incus" }
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(cmd_res.ok);
+    assert_eq!(cmd_res.output, "hello incus\n");
+    assert_eq!(cmd_res.backend_used.as_deref(), Some("incus"));
+}
+
+#[tokio::test]
+async fn sandbox_tools_read_and_write_files_roundtrip() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let _ = setup_running_instance(&host, &gate, "ses-files").await;
+    host.set_http_text("GET", "/files?path=/workspace/src/main.rs", 200, "fn main() {}");
+    host.set_http_text("POST", "/files?path=/workspace/out.txt", 200, "");
+
+    let read_res: InvokeToolRes = decode(
+        api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": "ses-files",
+                "tool_name": "read_file",
+                "arguments": { "path": "src/main.rs" }
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(read_res.ok);
+    assert_eq!(read_res.output, "fn main() {}");
+
+    let write_res: InvokeToolRes = decode(
+        api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": "ses-files",
+                "tool_name": "write_file",
+                "arguments": { "path": "out.txt", "content": "saved" }
+            }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(write_res.ok);
+
+    let calls = host.http_calls.lock().unwrap();
+    let write_call = calls
+        .iter()
+        .find(|c| c.method == "POST" && c.url.contains("/files?path=/workspace/out.txt"))
+        .unwrap();
+    assert_eq!(
+        write_call.headers.get("x-incus-type").map(String::as_str),
+        Some("file")
+    );
+    assert_eq!(
+        write_call.headers.get("x-incus-write").map(String::as_str),
+        Some("overwrite")
+    );
+    assert_eq!(write_call.body.as_deref(), Some("saved"));
+}
+
+#[tokio::test]
+async fn idle_sweep_stops_stale_instances_and_ensure_starts_stopped() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = instance_name_for_session("ses-idle");
+
+    *host.now_ms.lock().unwrap() = 1_000;
+    api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
+        .await
+        .unwrap();
+    host.set_http_json(
+        "GET",
+        &format!("/1.0/instances/{name}"),
+        200,
+        json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container" } }),
+    );
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": "ses-idle" }),
+    )
+    .await
+    .unwrap();
+
+    *host.now_ms.lock().unwrap() = 400_000;
+    sweep::on_event(&host, &gate, TOPIC_SWEEP).await;
+
+    let cap: SandboxCapacityRes = decode(
+        api::dispatch(&host, &gate, SERVICE, METHOD_SANDBOX_CAPACITY, Value::Null)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(cap.healthy);
+    assert_eq!(cap.active_sessions, 0);
+    assert_eq!(cap.available_slots, Some(4));
+
+    host.set_http_json(
+        "GET",
+        &format!("/1.0/instances/{name}"),
+        200,
+        json!({ "type": "sync", "metadata": { "name": name, "status": "Stopped", "type": "container" } }),
+    );
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": "ses-idle" }),
+    )
+    .await
+    .unwrap();
+
+    let calls = host.http_calls.lock().unwrap();
+    let state_actions: Vec<String> = calls
+        .iter()
+        .filter(|c| c.method == "PUT" && c.url.ends_with("/state"))
+        .filter_map(|c| {
+            serde_json::from_str::<Value>(c.body.as_deref()?)
+                .ok()
+                .and_then(|v| v["action"].as_str().map(str::to_owned))
+        })
+        .collect();
+    assert_eq!(state_actions, vec!["stop", "start"]);
+}
+
+#[tokio::test]
+async fn compute_status_and_snapshot_work_end_to_end() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-ops").await;
+    let _ = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": "ses-ops" }),
+    )
+    .await
+    .unwrap();
+
+    let st: ComputeStatus = decode(
+        api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            "compute_status",
+            json!({ "session_id": "ses-ops" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(st.state, ComputeState::Awake);
+    assert!(st.can_sleep);
+
+    let snap = api::dispatch(
+        &host,
+        &gate,
+        SERVICE,
+        "create_snapshot",
+        json!({ "session_id": "ses-ops", "snapshot_name": "v1" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(snap["ok"], true);
+    assert_eq!(snap["data"]["source"], format!("{name}/v1"));
+}
+
+#[tokio::test]
+async fn remote_git_and_clear_work_end_to_end() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-git").await;
+    let _ = dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": "ses-git" })).await;
+
+    host.set_http_json(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        200,
+        json!({ "type": "sync", "metadata": { "return": 0, "stdout": "## main\n M src/lib.rs\n" } }),
+    );
+    let git: GitStatusRes = decode(
+        dispatch_ok(&host, &gate, "remote_git_status", json!({ "session_id": "ses-git" })).await,
+    )
+    .unwrap();
+    assert!(git.is_repo);
+    assert_eq!(git.branch.as_deref(), Some("main"));
+    assert_eq!(git.files.len(), 1);
+
+    host.set_http_json(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        200,
+        json!({ "type": "sync", "metadata": { "return": 0, "stdout": "+added\n-removed\n" } }),
+    );
+    let diff: GitDiffRes = decode(
+        dispatch_ok(
+            &host,
+            &gate,
+            "remote_git_diff",
+            json!({ "session_id": "ses-git", "path": "src/lib.rs" }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert_eq!(diff.additions, 1);
+    assert_eq!(diff.deletions, 1);
+
+    let _ = dispatch_ok(&host, &gate, "clear", json!({ "session_id": "ses-git" })).await;
+    assert!(api::load_instance(&host, "ses-git").await.unwrap().is_none());
+}
