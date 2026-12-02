@@ -1,0 +1,240 @@
+use nacho_contracts::agent::{ClearReq, ClearRes};
+use nacho_contracts::projects::{GitChangedFile, GitDiffRes, GitStatusRes};
+use nacho_contracts::runtime::{
+    ComputeSessionReq, ComputeState, ComputeStatus, PullChangesRes, RemoteGitDiffReq,
+};
+use nacho_contracts::ui::{DiffLine, DiffLineKind};
+use serde_json::Value;
+
+use crate::api::{
+    BoatRuntimeConfig, VmRecord, emit_updated, load_config, load_vm, save_vm, vm_key,
+};
+use crate::client;
+use crate::host::{Gate, Host, HostError, encode};
+use crate::manifest::{NAMESPACE, RUNTIME_ID, VM_KEY_PREFIX};
+use crate::store;
+use crate::tools::shell_quote;
+
+pub(crate) fn map_boat_status(status: &str) -> ComputeState {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "provisioning" | "starting" | "resuming" => ComputeState::Waking,
+        "ready" | "running" | "idle" => ComputeState::Awake,
+        "stopped" | "archived" | "stopping" => ComputeState::Sleeping,
+        _ => ComputeState::None,
+    }
+}
+
+pub(crate) async fn status<H: Host>(
+    host: &H,
+    req: ComputeSessionReq,
+) -> Result<Value, HostError> {
+    let config = load_config(host).await?;
+    let Some(record) = load_vm(host, &req.session_id).await? else {
+        return encode(&empty_status(&req.session_id, &config));
+    };
+    let remote = client::get_sandbox(host, &config, &record.sandbox_id).await?;
+    let state = remote
+        .as_ref()
+        .map_or(ComputeState::None, |sb| map_boat_status(&sb.status));
+    encode(&ComputeStatus {
+        session_id: req.session_id,
+        runtime_id: RUNTIME_ID.to_owned(),
+        state,
+        tier: Some("vm".to_owned()),
+        instance_size: Some(record.instance_type.clone()),
+        detail: Some(format!("boat VM {}", record.sandbox_id)),
+        can_sleep: state == ComputeState::Awake,
+        can_pull_changes: false,
+    })
+}
+
+pub(crate) async fn sleep<H: Host>(
+    host: &H,
+    gate: &Gate,
+    req: ComputeSessionReq,
+) -> Result<Value, HostError> {
+    let config = load_config(host).await?;
+    if let Some(mut record) = load_vm(host, &req.session_id).await? {
+        let _ = client::stop_sandbox(host, &config, &record.sandbox_id).await;
+        record.awake = false;
+        save_vm(host, gate, &record).await?;
+    }
+    emit_updated(host).await?;
+    encode(&ComputeStatus {
+        session_id: req.session_id,
+        runtime_id: RUNTIME_ID.to_owned(),
+        state: ComputeState::Sleeping,
+        tier: Some("vm".to_owned()),
+        instance_size: Some(config.instance_type),
+        detail: Some("boat VM stopped".to_owned()),
+        can_sleep: false,
+        can_pull_changes: false,
+    })
+}
+
+pub(crate) async fn sleep_all<H: Host>(host: &H, gate: &Gate) -> Result<u32, HostError> {
+    let config = load_config(host).await?;
+    let records: Vec<(String, VmRecord)> = store::list(host, NAMESPACE, VM_KEY_PREFIX).await?;
+    let mut stopped = 0u32;
+    for (_, mut record) in records {
+        if !record.awake {
+            continue;
+        }
+        if client::stop_sandbox(host, &config, &record.sandbox_id)
+            .await
+            .is_ok()
+        {
+            record.awake = false;
+            let _ = save_vm(host, gate, &record).await;
+            stopped = stopped.saturating_add(1);
+        }
+    }
+    emit_updated(host).await?;
+    Ok(stopped)
+}
+
+pub(crate) async fn clear<H: Host>(
+    host: &H,
+    gate: &Gate,
+    req: ClearReq,
+) -> Result<Value, HostError> {
+    if let Some(record) = load_vm(host, &req.session_id).await? {
+        if let Ok(config) = load_config(host).await
+            && !config.api_key.trim().is_empty()
+        {
+            let _ = client::delete_sandbox(host, &config, &record.sandbox_id).await;
+        }
+        let _hold = gate.hold().await;
+        let _ = store::delete(host, NAMESPACE, &vm_key(&req.session_id)).await;
+    }
+    emit_updated(host).await?;
+    encode(&ClearRes {
+        session_id: req.session_id,
+        cleared: true,
+    })
+}
+
+pub(crate) async fn pull_changes<H: Host>(
+    _host: &H,
+    _req: ComputeSessionReq,
+) -> Result<Value, HostError> {
+    encode(&PullChangesRes {
+        applied_files: Vec::new(),
+        deleted_files: Vec::new(),
+        message: Some(
+            "Direct pull_changes is not enabled for boat VMs yet; use git push/pull from the VM"
+                .to_owned(),
+        ),
+    })
+}
+
+pub(crate) async fn remote_git_status<H: Host>(
+    host: &H,
+    req: ComputeSessionReq,
+) -> Result<Value, HostError> {
+    let config = load_config(host).await?;
+    let Some(record) = load_vm(host, &req.session_id).await? else {
+        return encode(&GitStatusRes::default());
+    };
+    let cmd = format!(
+        "cd {} && git status --porcelain=v1 -b 2>/dev/null || true",
+        shell_quote(&config.workspace_dir)
+    );
+    let res = client::exec_command(host, &config, &record.sandbox_id, &cmd).await?;
+    encode(&parse_git_status(&res.stdout))
+}
+
+pub(crate) async fn remote_git_diff<H: Host>(
+    host: &H,
+    req: RemoteGitDiffReq,
+) -> Result<Value, HostError> {
+    let config = load_config(host).await?;
+    let Some(record) = load_vm(host, &req.session_id).await? else {
+        return encode(&GitDiffRes::default());
+    };
+    let path_arg = req
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|p| format!(" -- {}", shell_quote(p)))
+        .unwrap_or_default();
+    let cmd = format!(
+        "cd {} && git diff{path_arg} 2>/dev/null || true",
+        shell_quote(&config.workspace_dir)
+    );
+    let res = client::exec_command(host, &config, &record.sandbox_id, &cmd).await?;
+    encode(&parse_git_diff(req.path.unwrap_or_default(), &res.stdout))
+}
+
+fn empty_status(session_id: &str, config: &BoatRuntimeConfig) -> ComputeStatus {
+    ComputeStatus {
+        session_id: session_id.to_owned(),
+        runtime_id: RUNTIME_ID.to_owned(),
+        state: ComputeState::None,
+        tier: Some("vm".to_owned()),
+        instance_size: Some(config.instance_type.clone()),
+        detail: None,
+        can_sleep: false,
+        can_pull_changes: false,
+    }
+}
+
+fn parse_git_status(stdout: &str) -> GitStatusRes {
+    let mut res = GitStatusRes::default();
+    for line in stdout.lines() {
+        if let Some(branch) = line.strip_prefix("## ") {
+            res.branch = Some(
+                branch
+                    .split("...")
+                    .next()
+                    .unwrap_or(branch)
+                    .trim()
+                    .to_owned(),
+            );
+            res.is_repo = true;
+            continue;
+        }
+        if line.len() < 4 {
+            continue;
+        }
+        res.is_repo = true;
+        let code = line[..2].trim();
+        let path = line[3..].trim().to_owned();
+        res.files.push(GitChangedFile {
+            path,
+            status: code.to_owned(),
+            additions: 0,
+            deletions: 0,
+        });
+    }
+    res
+}
+
+fn parse_git_diff(path: String, stdout: &str) -> GitDiffRes {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    let mut lines = Vec::new();
+    for line in stdout.lines() {
+        let kind = if line.starts_with('+') && !line.starts_with("+++") {
+            additions = additions.saturating_add(1);
+            DiffLineKind::Add
+        } else if line.starts_with('-') && !line.starts_with("---") {
+            deletions = deletions.saturating_add(1);
+            DiffLineKind::Remove
+        } else {
+            DiffLineKind::Context
+        };
+        lines.push(DiffLine {
+            kind,
+            line_no: None,
+            text: line.to_owned(),
+        });
+    }
+    GitDiffRes {
+        path,
+        additions,
+        deletions,
+        lines,
+    }
+}
