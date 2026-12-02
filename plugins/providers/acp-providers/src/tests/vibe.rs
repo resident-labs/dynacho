@@ -271,7 +271,15 @@ fn vibe_vendor_properties_and_model_catalog_cache_with_fallback() {
 
     let fallback = vendor.list_models(Some(&dir));
     let fallback_ids: Vec<&str> = fallback.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(fallback_ids, ["mistral-large-4-0", "mistral-medium-3.5"]);
+    assert_eq!(
+        fallback_ids,
+        [
+            "mistral-large-4-0",
+            "mistral-medium-3.5",
+            "deepseek-v4-1-flash-1017",
+        ]
+    );
+    assert_eq!(fallback[2].label.as_deref(), Some("DeepSeek V4.1 Flash 1017"));
 
     let acct_dir = dir.join("vibe_acct_1");
     fs::create_dir_all(&acct_dir).unwrap();

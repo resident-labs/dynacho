@@ -113,6 +113,10 @@ impl FakeHost {
                 "runtime_id": "fake-sandbox",
                 "state": "awake",
             })),
+            (FAKE_SANDBOX_SERVICE, "clear") => Ok(json!({
+                "session_id": input["session_id"],
+                "cleared": true,
+            })),
             (TOOLS_SERVICE, "list_defs") => Ok(host_tool_defs()),
             (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
             (RUNTIMES_SERVICE, "list") => Ok(json!({

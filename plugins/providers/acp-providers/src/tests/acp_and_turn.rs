@@ -66,47 +66,40 @@ async fn run_turn_projects_acp_updates_into_session_events_and_returns_turn_res(
 }
 
 #[tokio::test]
-async fn request_permission_allows_box_and_dyna_mcp_and_rejects_builtins() {
-    let allow_sandbox = crate::acp::permission_decision(&json!({
-        "toolCall": { "name": "mcp_sandbox_read_file" },
-        "options": [
-            { "optionId": "allow_once", "kind": "allow_once" },
-            { "optionId": "reject_once", "kind": "reject_once" }
-        ]
-    }));
-    assert_eq!(allow_sandbox["outcome"]["optionId"], "allow_once");
+async fn request_permission_allows_configured_mcp_and_rejects_builtins() {
+    let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
+    let decide = |tool_call: Value| {
+        crate::acp::permission_decision(
+            &json!({
+                "toolCall": tool_call,
+                "options": [
+                    { "optionId": "allow_once", "kind": "allow_once" },
+                    { "optionId": "reject_once", "kind": "reject_once" }
+                ]
+            }),
+            &allowed,
+        )["outcome"]["optionId"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
 
-    let allow_dyna = crate::acp::permission_decision(&json!({
-        "toolCall": { "name": "call_mcp_tool", "rawInput": { "ServerName": "dyna" } },
-        "options": [
-            { "optionId": "allow_once", "kind": "allow_once" },
-            { "optionId": "reject_once", "kind": "reject_once" }
-        ]
-    }));
-    assert_eq!(allow_dyna["outcome"]["optionId"], "allow_once");
-
-    let deny_builtin = crate::acp::permission_decision(&json!({
-        "toolCall": { "name": "run_command" },
-        "options": [
-            { "optionId": "allow_once", "kind": "allow_once" },
-            { "optionId": "reject_once", "kind": "reject_once" }
-        ]
-    }));
-    assert_eq!(deny_builtin["outcome"]["optionId"], "reject_once");
-
-    for spoofed in [
-        json!({ "name": "run_command", "title": "mcp_box_read_file" }),
-        json!({ "name": "read_file", "title": "box/read_file" }),
-        json!({ "name": "run_command", "rawInput": { "server": "box" } }),
+    for ok in [
+        json!({ "name": "mcp_sandbox_read_file" }),
+        json!({ "name": "github/list_issues" }),
+        json!({ "name": "call_mcp_tool", "rawInput": { "ServerName": "github" } }),
     ] {
-        let decision = crate::acp::permission_decision(&json!({
-            "toolCall": spoofed,
-            "options": [
-                { "optionId": "allow_once", "kind": "allow_once" },
-                { "optionId": "reject_once", "kind": "reject_once" }
-            ]
-        }));
-        assert_eq!(decision["outcome"]["optionId"], "reject_once");
+        assert_eq!(decide(ok), "allow_once");
+    }
+
+    for denied in [
+        json!({ "name": "mcp_dyna_post" }),
+        json!({ "name": "run_command" }),
+        json!({ "name": "run_command", "title": "mcp_sandbox_read_file" }),
+        json!({ "name": "read_file", "title": "sandbox/read_file" }),
+        json!({ "name": "run_command", "rawInput": { "server": "sandbox" } }),
+    ] {
+        assert_eq!(decide(denied), "reject_once");
     }
 }
 

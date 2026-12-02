@@ -15,7 +15,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_void, decode, encode};
-use crate::manifest::{ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX};
+use crate::manifest::{
+    ID, LOCAL_RUNTIME_ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX,
+};
 use crate::policy::{MonthlyUsage, RouterPolicy, pin_key};
 use crate::router;
 use crate::store;
@@ -81,18 +83,8 @@ async fn dispatch_routed<H: Host>(
             let (_, reply) = router::ensure_pinned(host, locks, &req.session_id).await?;
             Ok(reply)
         }
-        METHOD_SANDBOX_LIST_TOOLS => {
-            let req: SandboxListToolsReq = decode(input)?;
-            let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
-            host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
-                .await
-        }
-        METHOD_SANDBOX_INVOKE_TOOL => {
-            let sid = session_id_of(&input)?;
-            let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
-            host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
-                .await
-        }
+        METHOD_SANDBOX_LIST_TOOLS => list_tools(host, locks, decode(input)?).await,
+        METHOD_SANDBOX_INVOKE_TOOL => invoke_tool(host, locks, input).await,
         METHOD_SANDBOX_CAPACITY => capacity(host).await,
         "run_turn" | "resume" | "cancel_turn" => {
             let sid = session_id_of(&input)?;
@@ -105,6 +97,35 @@ async fn dispatch_routed<H: Host>(
             forward_pinned(host, method, input).await
         }
         _ => Err(unknown(SERVICE, method)),
+    }
+}
+
+async fn list_tools<H: Host>(
+    host: &H,
+    locks: &SessionLocks,
+    req: SandboxListToolsReq,
+) -> Result<Value, HostError> {
+    let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+    if pin.runtime_id == LOCAL_RUNTIME_ID {
+        host.call(services::TOOLS, "list_defs", Value::Null).await
+    } else {
+        host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
+            .await
+    }
+}
+
+async fn invoke_tool<H: Host>(
+    host: &H,
+    locks: &SessionLocks,
+    input: Value,
+) -> Result<Value, HostError> {
+    let sid = session_id_of(&input)?;
+    let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
+    if pin.runtime_id == LOCAL_RUNTIME_ID {
+        host.call(services::TOOLS, "invoke", input).await
+    } else {
+        host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
+            .await
     }
 }
 
@@ -147,18 +168,23 @@ async fn unpin_session<H: Host>(
     locks: &SessionLocks,
     req: SessionIdReq,
 ) -> Result<Value, HostError> {
-    let _guard = locks.lock_session(&req.session_id).await;
-    if let Some(mut pin) = router::load_pin(host, &req.session_id).await? {
-        let _ = router::settle_active_usage(host, &mut pin, false).await;
-        let _ = host
-            .call(
-                &pin.service,
-                "sleep_compute",
-                json!({ "session_id": req.session_id }),
-            )
-            .await;
-        store::delete(host, NAMESPACE, &pin_key(&req.session_id)).await?;
+    {
+        let _guard = locks.lock_session(&req.session_id).await;
+        if let Some(mut pin) = router::load_pin(host, &req.session_id).await? {
+            let _ = router::settle_active_usage(host, &mut pin, false).await;
+            if pin.runtime_id != LOCAL_RUNTIME_ID {
+                let _ = host
+                    .call(
+                        &pin.service,
+                        "sleep_compute",
+                        json!({ "session_id": req.session_id }),
+                    )
+                    .await;
+            }
+            store::delete(host, NAMESPACE, &pin_key(&req.session_id)).await?;
+        }
     }
+    locks.evict(&req.session_id);
     emit_updated(host).await?;
     Ok(json!({ "unpinned": true, "session_id": req.session_id }))
 }
@@ -178,6 +204,14 @@ async fn sleep_compute<H: Host>(
             ..ComputeStatus::default()
         });
     };
+    if pin.runtime_id == LOCAL_RUNTIME_ID {
+        return encode(&ComputeStatus {
+            session_id: sid,
+            runtime_id: LOCAL_RUNTIME_ID.to_owned(),
+            state: ComputeState::None,
+            ..ComputeStatus::default()
+        });
+    }
     let reply = host.call(&pin.service, "sleep_compute", input).await?;
     let _ = router::settle_active_usage(host, &mut pin, false).await;
     store::put(host, NAMESPACE, &pin_key(&sid), &pin).await?;
@@ -190,12 +224,17 @@ async fn clear_session<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let sid = session_id_of(&input)?;
-    let _guard = locks.lock_session(&sid).await;
-    if let Some(mut pin) = router::load_pin(host, &sid).await? {
-        let _ = router::settle_active_usage(host, &mut pin, false).await;
-        let _ = host.call(&pin.service, "clear", input).await;
-        store::delete(host, NAMESPACE, &pin_key(&sid)).await?;
+    {
+        let _guard = locks.lock_session(&sid).await;
+        if let Some(mut pin) = router::load_pin(host, &sid).await? {
+            let _ = router::settle_active_usage(host, &mut pin, false).await;
+            if pin.runtime_id != LOCAL_RUNTIME_ID {
+                let _ = host.call(&pin.service, "clear", input).await;
+            }
+            store::delete(host, NAMESPACE, &pin_key(&sid)).await?;
+        }
     }
+    locks.evict(&sid);
     emit_updated(host).await?;
     encode(&ClearRes {
         session_id: sid,
@@ -209,7 +248,9 @@ async fn forward_pinned<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let sid = session_id_of(&input)?;
-    if let Some(pin) = router::load_pin(host, &sid).await? {
+    if let Some(pin) = router::load_pin(host, &sid).await?
+        && pin.runtime_id != LOCAL_RUNTIME_ID
+    {
         return host.call(&pin.service, method, input).await;
     }
     match method {
@@ -234,10 +275,11 @@ async fn capacity<H: Host>(host: &H) -> Result<Value, HostError> {
         pins.iter().filter(|p| p.active_since_ms.is_some()).count(),
     )
     .unwrap_or(u32::MAX);
-    let healthy = policy
-        .tiers
-        .iter()
-        .any(|t| t.enabled && ready.iter().any(|rt| rt.id == t.runtime_id));
+    let healthy = policy.fallback_local
+        || policy
+            .tiers
+            .iter()
+            .any(|t| t.enabled && ready.iter().any(|rt| rt.id == t.runtime_id));
     encode(&SandboxCapacityRes {
         available_slots: None,
         active_sessions,

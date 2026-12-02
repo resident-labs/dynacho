@@ -440,27 +440,44 @@ async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_fil
 
 #[tokio::test]
 async fn claude_can_use_tool_gate_and_unknown_control_reply() {
-    let allow_sandbox = can_use_tool_decision(&json!({
-        "subtype": "can_use_tool",
-        "tool_name": "mcp__sandbox__read_file",
-        "input": { "path": "a.rs" }
-    }));
+    let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
+    let allow_sandbox = can_use_tool_decision(
+        &json!({
+            "subtype": "can_use_tool",
+            "tool_name": "mcp__sandbox__read_file",
+            "input": { "path": "a.rs" }
+        }),
+        &allowed,
+    );
     assert_eq!(allow_sandbox["behavior"], "allow");
     assert_eq!(allow_sandbox["updatedInput"]["path"], "a.rs");
 
-    let allow_dyna = can_use_tool_decision(&json!({
-        "subtype": "can_use_tool",
-        "tool_name": "mcp__dyna__post",
-        "input": {}
-    }));
-    assert_eq!(allow_dyna["behavior"], "allow");
-
-    for denied in ["Bash", "Read", "Edit", "Agent", "mcp__other__tool"] {
-        let decision = can_use_tool_decision(&json!({
+    let allow_github = can_use_tool_decision(
+        &json!({
             "subtype": "can_use_tool",
-            "tool_name": denied,
+            "tool_name": "mcp__github__list_issues",
             "input": {}
-        }));
+        }),
+        &allowed,
+    );
+    assert_eq!(allow_github["behavior"], "allow");
+
+    for denied in [
+        "Bash",
+        "Read",
+        "Edit",
+        "Agent",
+        "mcp__dyna__post",
+        "mcp__other__tool",
+    ] {
+        let decision = can_use_tool_decision(
+            &json!({
+                "subtype": "can_use_tool",
+                "tool_name": denied,
+                "input": {}
+            }),
+            &allowed,
+        );
         assert_eq!(decision["behavior"], "deny", "expected deny for {denied}");
     }
 

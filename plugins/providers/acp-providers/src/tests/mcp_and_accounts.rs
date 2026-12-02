@@ -183,6 +183,16 @@ async fn sandbox_routing_respects_per_session_binding_and_invokes_sandbox_ensure
     .await
     .unwrap();
     assert_eq!(local_status["state"], "none");
+
+    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_remote" }))
+        .await
+        .unwrap();
+    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_local" }))
+        .await
+        .unwrap();
+    let clears = host.calls_to(FAKE_SANDBOX_SERVICE, "clear");
+    assert_eq!(clears.len(), 1);
+    assert_eq!(clears[0]["session_id"], "s_remote");
 }
 
 #[tokio::test]

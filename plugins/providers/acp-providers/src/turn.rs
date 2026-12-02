@@ -93,11 +93,12 @@ impl AgentCliState {
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
+        allowed_mcp_servers: Vec<String>,
     ) -> Result<SessionClient, HostError> {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
         }
-        SessionClient::spawn_from_spec(transport, spec, cwd)
+        SessionClient::spawn_from_spec(transport, spec, cwd, allowed_mcp_servers)
     }
 
     fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {
@@ -225,6 +226,9 @@ pub(crate) async fn clear<H: Host + ?Sized>(
 ) -> Result<ClearRes, HostError> {
     state.mcp_registry.remove(&req.session_id);
     cleanup_session_files(&state.data_dir.join("sessions").join(&req.session_id));
+    if let Some(service) = sandbox::resolve_sandbox_service(host, &req.session_id).await {
+        sandbox::clear_sandbox(host, &service, &req.session_id).await;
+    }
     state.supervisor.clear(host, &req.session_id).await
 }
 
@@ -404,7 +408,8 @@ async fn spawn_acp_session<H: Host + ?Sized>(
         resume_session_id: None,
     };
     let spec = vendor.prepare_launch(&ctx)?;
-    let client = Arc::new(state.spawn_client(VendorTransport::Acp, &spec, cwd)?);
+    let allowed = crate::mcp::allowed_mcp_server_names(&mcp_servers);
+    let client = Arc::new(state.spawn_client(VendorTransport::Acp, &spec, cwd, allowed)?);
     client.initialize().await?;
     let (sid, is_new) = match &*client {
         SessionClient::Acp(acp) => {
@@ -429,6 +434,7 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
     paths: (&Path, &Path, &[Value]),
 ) -> Result<(Arc<SessionClient>, String, bool), HostError> {
     let (acct_dir, cwd, mcp_servers) = paths;
+    let allowed = crate::mcp::allowed_mcp_server_names(mcp_servers);
     let persisted = persisted_acp_session(host, launch.session_id)
         .await?
         .filter(|existing| existing.account_id == launch.account_id);
@@ -443,7 +449,12 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
             resume_session_id: Some(&existing.acp_session_id),
         };
         let spec = vendor.prepare_launch(&ctx)?;
-        let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd)?);
+        let client = Arc::new(state.spawn_client(
+            VendorTransport::ClaudeStream,
+            &spec,
+            cwd,
+            allowed.clone(),
+        )?);
         if client.initialize().await.is_ok() {
             return Ok((client, existing.acp_session_id, false));
         }
@@ -462,7 +473,7 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
     let spec = vendor.prepare_launch(&ctx)?;
     let fresh_sid = extract_session_id_from_args(&spec.args)
         .unwrap_or_else(|| format!("claude_{}", launch.session_id));
-    let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd)?);
+    let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)?);
     client.initialize().await?;
     save_acp_session(host, launch.session_id, launch.account_id, &fresh_sid).await?;
     Ok((client, fresh_sid, true))

@@ -5,13 +5,14 @@ use nacho_contracts::runtime::{
 use nacho_contracts::services;
 use sandbox_contracts::{
     METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxCapacityRes, SandboxEnsureReq,
+    SandboxEnsureRes,
 };
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_json, encode};
 use crate::manifest::{
-    ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID,
-    TOPIC_TICK,
+    ID, LOCAL_RUNTIME_ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE, TICK_INTERVAL_MS,
+    TICK_TIMER_ID, TOPIC_TICK,
 };
 use crate::policy::{
     MonthlyUsage, PinRecord, RouterPolicy, TierConfig, accrue_usage, elapsed_billable_secs,
@@ -71,6 +72,9 @@ async fn wake_existing_pin<H: Host>(
     ready: &[RuntimeTarget],
     pin: &mut PinRecord,
 ) -> Result<(PinRecord, Value), HostError> {
+    if pin.runtime_id == LOCAL_RUNTIME_ID {
+        return Ok((pin.clone(), local_ensure_reply(&pin.session_id)?));
+    }
     if !ready.iter().any(|rt| rt.id == pin.runtime_id) {
         return Err(HostError::new(
             "pinned_backend_unavailable",
@@ -133,10 +137,44 @@ async fn place_new_session<H: Host>(
         store::put(host, NAMESPACE, &pin_key(session_id), &pin).await?;
         return Ok((pin, reply));
     }
+    if policy.fallback_local {
+        return pin_local_fallback(host, ready, session_id, now_ms).await;
+    }
     Err(HostError::new(
         "no_sandbox_capacity",
         "no configured sandbox backend has available capacity or remaining budget",
     ))
+}
+
+async fn pin_local_fallback<H: Host>(
+    host: &H,
+    ready: &[RuntimeTarget],
+    session_id: &str,
+    now_ms: u64,
+) -> Result<(PinRecord, Value), HostError> {
+    let local_service = ready
+        .iter()
+        .find(|rt| rt.id == LOCAL_RUNTIME_ID)
+        .map(|rt| rt.service.clone())
+        .unwrap_or_else(|| "service.runtime.local".to_owned());
+    let pin = PinRecord {
+        session_id: session_id.to_owned(),
+        runtime_id: LOCAL_RUNTIME_ID.to_owned(),
+        service: local_service,
+        pinned_at_ms: now_ms,
+        active_since_ms: None,
+    };
+    store::put(host, NAMESPACE, &pin_key(session_id), &pin).await?;
+    Ok((pin, local_ensure_reply(session_id)?))
+}
+
+fn local_ensure_reply(session_id: &str) -> Result<Value, HostError> {
+    encode(&SandboxEnsureRes {
+        session_id: session_id.to_owned(),
+        runtime_id: LOCAL_RUNTIME_ID.to_owned(),
+        ready: true,
+        detail: Some("fallback_local".to_owned()),
+    })
 }
 
 async fn tier_has_capacity<H: Host>(

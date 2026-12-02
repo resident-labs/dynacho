@@ -9,7 +9,7 @@ pub const APP_DATA_DIR: &str = "antigravity-acp";
 pub const BROWSER_NOOP: &str = "'/bin/sh' '-c' 'exit 0' '--' '%s'";
 pub const SSH_CONNECTION_FALLBACK: &str = "127.0.0.1 0 127.0.0.1 0";
 
-const DROPPED_ENV: [&str; 24] = [
+const DROPPED_ENV: [&str; 25] = [
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
     "GOOGLE_APPLICATION_CREDENTIALS",
@@ -24,6 +24,7 @@ const DROPPED_ENV: [&str; 24] = [
     "GEMINI_HOME",
     "AGY_ACP_FORCE_FILE_STORAGE",
     "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "DYNA_ALLOWED_MCP_SERVERS",
     "BROWSER",
     "PYTHONUNBUFFERED",
     "ELECTRON_RUN_AS_NODE",
@@ -46,7 +47,11 @@ pub fn acp_args(account_dir: &Path, extra: &[&str]) -> Vec<String> {
     args
 }
 
-pub fn write_account_config(account_dir: &Path, hook_binary: &str) -> Result<(), HostError> {
+pub fn write_account_config(
+    account_dir: &Path,
+    hook_binary: &str,
+    allowed_mcp_servers: &[String],
+) -> Result<(), HostError> {
     let config_dir = account_dir.join("config");
     let app_dir = account_dir.join(APP_DATA_DIR);
     ensure_dir(&config_dir)?;
@@ -66,6 +71,15 @@ pub fn write_account_config(account_dir: &Path, hook_binary: &str) -> Result<(),
             ]
         }
     });
+    let mut allow: Vec<String> = allowed_mcp_servers
+        .iter()
+        .map(|name| name.trim())
+        .filter(|name| !name.is_empty())
+        .map(|name| format!("mcp({name}/*)"))
+        .collect();
+    if allow.is_empty() {
+        allow.push("mcp(sandbox/*)".to_owned());
+    }
     let settings = json!({
         "agentMode": "",
         "toolPermission": "strict",
@@ -80,10 +94,7 @@ pub fn write_account_config(account_dir: &Path, hook_binary: &str) -> Result<(),
                 "execute_url(*)",
                 "download_url(*)"
             ],
-            "allow": [
-                "mcp(sandbox/*)",
-                "mcp(dyna/*)"
-            ]
+            "allow": allow
         }
     });
     write_json(&config_dir.join("hooks.json"), &hooks)?;

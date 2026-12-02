@@ -85,6 +85,12 @@ pub(crate) async fn ensure_sandbox<H: Host + ?Sized>(
     Ok(())
 }
 
+pub(crate) async fn clear_sandbox<H: Host + ?Sized>(host: &H, service: &str, session_id: &str) {
+    let _ = host
+        .call(service, "clear", json!({ "session_id": session_id }))
+        .await;
+}
+
 pub(crate) async fn forward_compute<H: Host + ?Sized>(
     host: &H,
     method: &str,
