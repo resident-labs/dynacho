@@ -36,17 +36,21 @@ impl FakeHost {
     }
 
     fn set_http_text(&self, method: &str, url_contains: &str, status: u16, body: &str) {
-        let mut replies = self.http_replies.lock().unwrap();
-        replies.retain(|(m, pat, _)| !(m == method && pat == url_contains));
-        replies.push((
-            method.to_owned(),
-            url_contains.to_owned(),
+        self.set_http_resp(
+            method,
+            url_contains,
             HttpResponse {
                 status,
                 headers: BTreeMap::new(),
                 body: body.to_owned(),
             },
-        ));
+        );
+    }
+
+    fn set_http_resp(&self, method: &str, url_contains: &str, resp: HttpResponse) {
+        let mut replies = self.http_replies.lock().unwrap();
+        replies.retain(|(m, pat, _)| !(m == method && pat == url_contains));
+        replies.push((method.to_owned(), url_contains.to_owned(), resp));
     }
 
     fn handle_http(&self, input: Value) -> Result<Value, HostError> {
@@ -622,4 +626,69 @@ async fn remote_git_and_clear_work_end_to_end() {
 
     let _ = dispatch_ok(&host, &gate, "clear", json!({ "session_id": "ses-git" })).await;
     assert!(api::load_instance(&host, "ses-git").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn decodes_base64_octet_stream_for_exec_logs_and_read_file() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-b64").await;
+    let headers = BTreeMap::from([(
+        "content-type".to_owned(),
+        "application/octet-stream".to_owned(),
+    )]);
+    host.set_http_json(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        202,
+        json!({ "type": "async", "operation": "/1.0/operations/op-b64" }),
+    );
+    host.set_http_json(
+        "GET",
+        "/1.0/operations/op-b64/wait",
+        200,
+        json!({
+            "type": "sync",
+            "metadata": {
+                "id": "op-b64",
+                "err": "",
+                "metadata": { "return": 0, "output": { "1": format!("/1.0/instances/{name}/logs/exec_b64.stdout") } }
+            }
+        }),
+    );
+    host.set_http_resp(
+        "GET",
+        "exec_b64.stdout",
+        HttpResponse {
+            status: 200,
+            headers: headers.clone(),
+            body: "TkFNRT0iQWxwaW5lIExpbnV4IgpJRD1hbHBpbmUK".to_owned(),
+        },
+    );
+    host.set_http_resp(
+        "GET",
+        "/files?path=/workspace/etc/os-release",
+        HttpResponse {
+            status: 200,
+            headers,
+            body: "aGVsbG8gZmlsZQo=".to_owned(),
+        },
+    );
+    let exec_req = json!({
+        "session_id": "ses-b64",
+        "tool_name": "run_command",
+        "arguments": { "command": "cat /etc/os-release" }
+    });
+    let exec_res: InvokeToolRes = decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, exec_req).await).unwrap();
+    assert!(exec_res.ok);
+    assert_eq!(exec_res.output, "NAME=\"Alpine Linux\"\nID=alpine\n");
+
+    let file_req = json!({
+        "session_id": "ses-b64",
+        "tool_name": "read_file",
+        "arguments": { "path": "etc/os-release" }
+    });
+    let file_res: InvokeToolRes = decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, file_req).await).unwrap();
+    assert!(file_res.ok);
+    assert_eq!(file_res.output, "hello file\n");
 }

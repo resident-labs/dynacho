@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use base64::Engine as _;
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::services;
 use serde::{Deserialize, Serialize};
@@ -237,7 +238,7 @@ pub(crate) async fn read_file<H: Host>(
     )
     .await?;
     ensure_ok(&path, &resp)?;
-    Ok(resp.body)
+    Ok(decode_http_body(&resp))
 }
 
 pub(crate) async fn write_file<H: Host>(
@@ -373,7 +374,7 @@ async fn fetch_log<H: Host>(
         },
     )
     .await;
-    Ok(resp.body)
+    Ok(decode_http_body(&resp))
 }
 
 async fn send_incus_json<H: Host>(
@@ -504,6 +505,22 @@ async fn send_raw<H: Host>(
 
 fn parse_envelope(body: &str) -> Result<IncusEnvelope, HostError> {
     serde_json::from_str(body).map_err(|err| HostError::new("incus_decode", err.to_string()))
+}
+
+fn decode_http_body(resp: &HttpResponse) -> String {
+    let is_binary = resp
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.to_ascii_lowercase())
+        .is_some_and(|ct| ct.contains("octet-stream") || ct.contains("wasm"));
+    if !is_binary {
+        return resp.body.clone();
+    }
+    base64::engine::general_purpose::STANDARD
+        .decode(resp.body.trim())
+        .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+        .unwrap_or_else(|_| resp.body.clone())
 }
 
 fn ensure_ok(path: &str, resp: &HttpResponse) -> Result<(), HostError> {
