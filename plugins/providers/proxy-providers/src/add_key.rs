@@ -79,6 +79,9 @@ impl DynaModelPoolPlugin {
             reason: None,
         })
         .await?;
+        if let Some(ctx) = self.ctx.get() {
+            crate::usage_sync::sync_account_by_id(&ctx, &self.store, &account_id).await;
+        }
         Ok(AddKeyRes { account_id })
     }
 

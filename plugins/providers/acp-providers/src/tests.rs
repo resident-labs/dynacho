@@ -39,6 +39,7 @@ mod claude;
 mod external_turn;
 mod installer;
 mod mcp_and_accounts;
+mod usage_sync;
 mod vibe;
 
 struct FakeHost {

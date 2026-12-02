@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
 mod providers;
+mod vibe_and_tools;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
@@ -18,7 +19,9 @@ use crate::manifest::{
     FAILED_RECHECK_DELAY_SECS, PRESET_BALANCED_SECS, PRESET_BATTERY_SAVER_SECS,
     PRESET_PERFORMANCE_SECS, SERVICE, TOPIC_POLL, UI_SHELL,
 };
-use crate::model::{PollingPreset, UsageProviderKind, UsageSettings, UsageSourceConfig};
+use crate::model::{
+    PollingPreset, UsageProviderKind, UsageSettings, UsageSourceConfig, UsageSourceMode,
+};
 use crate::poller;
 
 pub(crate) struct MockHost {
@@ -28,6 +31,7 @@ pub(crate) struct MockHost {
     pub http_responses: Mutex<VecDeque<Result<HttpResponse, HostError>>>,
     pub timer_schedules: Mutex<Vec<Value>>,
     pub shell_calls: Mutex<Vec<(String, Value)>>,
+    pub tool_calls: Mutex<Vec<(String, Value)>>,
     pub events: Mutex<Vec<(String, Value)>>,
 }
 
@@ -40,6 +44,7 @@ impl MockHost {
             http_responses: Mutex::new(VecDeque::new()),
             timer_schedules: Mutex::new(Vec::new()),
             shell_calls: Mutex::new(Vec::new()),
+            tool_calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
         }
     }
@@ -125,6 +130,13 @@ impl Host for MockHost {
                     if method == "schedule" {
                         self.timer_schedules.lock().unwrap().push(input);
                     }
+                    Ok(Value::Null)
+                }
+                services::TOOLS => {
+                    self.tool_calls
+                        .lock()
+                        .unwrap()
+                        .push((method.to_owned(), input));
                     Ok(Value::Null)
                 }
                 UI_SHELL => {
@@ -234,6 +246,7 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
         label: "OpenCode Go 1".to_owned(),
         kind: UsageProviderKind::OpenCodeGo,
         enabled: true,
+        mode: UsageSourceMode::Poll,
         endpoint: None,
         token: None,
         api_key: Some("secret-go-key".to_owned()),
@@ -341,6 +354,7 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
             label: "Claude 1".to_owned(),
             kind: UsageProviderKind::Claude,
             enabled: true,
+            mode: UsageSourceMode::Poll,
             endpoint: None,
             token: Some("tok-claude".to_owned()),
             api_key: None,

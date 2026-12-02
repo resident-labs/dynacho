@@ -12,6 +12,7 @@ use crate::model::{
 };
 use crate::poller;
 use crate::store;
+use crate::tools;
 
 #[derive(Debug, Deserialize)]
 struct SourceIdReq {
@@ -42,6 +43,7 @@ struct SnapshotRes {
 
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
     home_card::register(host).await;
+    tools::register(host).await;
     let recheck: bool = store::get(host, NAMESPACE, META_RECHECK_KEY)
         .await
         .ok()
@@ -53,6 +55,7 @@ pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
 
 pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     poller::cancel_timer(host).await;
+    tools::unregister(host).await;
     home_card::unregister(host).await;
     Ok(())
 }
@@ -71,13 +74,16 @@ pub(crate) async fn dispatch<H: Host>(
         ));
     }
     match method {
-        "add_source" | "update_source" => upsert_source(host, gate, decode(input)?).await,
+        "add_source" => upsert_source(host, gate, decode(input)?, false).await,
+        "update_source" => upsert_source(host, gate, decode(input)?, true).await,
         "remove_source" => remove_source(host, gate, decode(input)?).await,
         "list_sources" => list_sources(host).await,
         "get_snapshot" => get_snapshot(host).await,
+        "report_snapshot" => report_snapshot(host, gate, decode(input)?).await,
         "refresh" => refresh(host, gate, input).await,
         "get_settings" => encode(&poller::load_settings(host).await?),
         "set_settings" => set_settings(host, gate, decode(input)?).await,
+        "invoke_tool" => encode(&tools::invoke(host, gate, decode(input)?).await?),
         "render_ui" => render_ui(host, decode(input)?).await,
         "ui_action" => ui_action(host, gate, decode(input)?).await,
         _ => Err(HostError::new(
@@ -87,10 +93,11 @@ pub(crate) async fn dispatch<H: Host>(
     }
 }
 
-async fn upsert_source<H: Host>(
+pub(crate) async fn upsert_source<H: Host>(
     host: &H,
     gate: &Gate,
     mut source: UsageSourceConfig,
+    preserve_secrets: bool,
 ) -> Result<Value, HostError> {
     source.id = source.id.trim().to_owned();
     source.label = source.label.trim().to_owned();
@@ -102,7 +109,19 @@ async fn upsert_source<H: Host>(
     }
     {
         let _guard = gate.hold().await;
-        store::put(host, NAMESPACE, &poller::source_key(&source.id), &source).await?;
+        let key = poller::source_key(&source.id);
+        if preserve_secrets
+            && (source.token.is_none() || source.api_key.is_none())
+            && let Some(existing) = store::get::<H, UsageSourceConfig>(host, NAMESPACE, &key).await?
+        {
+            if source.token.is_none() {
+                source.token = existing.token;
+            }
+            if source.api_key.is_none() {
+                source.api_key = existing.api_key;
+            }
+        }
+        store::put(host, NAMESPACE, &key, &source).await?;
         if !source.enabled {
             store::delete(host, NAMESPACE, &poller::snapshot_key(&source.id)).await?;
         }
@@ -117,7 +136,15 @@ async fn remove_source<H: Host>(
     gate: &Gate,
     req: SourceIdReq,
 ) -> Result<Value, HostError> {
-    let id = req.id.trim();
+    remove_source_by_id(host, gate, &req.id).await
+}
+
+pub(crate) async fn remove_source_by_id<H: Host>(
+    host: &H,
+    gate: &Gate,
+    raw_id: &str,
+) -> Result<Value, HostError> {
+    let id = raw_id.trim();
     if id.is_empty() {
         return Err(HostError::new("invalid_source", "source id is required"));
     }
@@ -130,7 +157,7 @@ async fn remove_source<H: Host>(
     Ok(json!({ "ok": true }))
 }
 
-async fn list_sources<H: Host>(host: &H) -> Result<Value, HostError> {
+pub(crate) async fn list_sources<H: Host>(host: &H) -> Result<Value, HostError> {
     let mut rows: Vec<UsageSourceSummary> =
         store::list::<H, UsageSourceConfig>(host, NAMESPACE, SOURCE_KEY_PREFIX)
             .await?
@@ -141,13 +168,26 @@ async fn list_sources<H: Host>(host: &H) -> Result<Value, HostError> {
     encode(&ListSourcesRes { sources: rows })
 }
 
-async fn get_snapshot<H: Host>(host: &H) -> Result<Value, HostError> {
+pub(crate) async fn get_snapshot<H: Host>(host: &H) -> Result<Value, HostError> {
     let sources = load_sorted_snapshots(host).await?;
     let settings = poller::load_settings(host).await?;
     encode(&SnapshotRes { sources, settings })
 }
 
-async fn refresh<H: Host>(host: &H, gate: &Gate, input: Value) -> Result<Value, HostError> {
+async fn report_snapshot<H: Host>(
+    host: &H,
+    gate: &Gate,
+    snapshot: UsageSourceSnapshot,
+) -> Result<Value, HostError> {
+    poller::record_snapshot(host, gate, snapshot).await?;
+    Ok(json!({ "ok": true }))
+}
+
+pub(crate) async fn refresh<H: Host>(
+    host: &H,
+    gate: &Gate,
+    input: Value,
+) -> Result<Value, HostError> {
     let req: RefreshReq = if input.is_null() {
         RefreshReq::default()
     } else {
@@ -158,7 +198,7 @@ async fn refresh<H: Host>(host: &H, gate: &Gate, input: Value) -> Result<Value, 
     get_snapshot(host).await
 }
 
-async fn set_settings<H: Host>(
+pub(crate) async fn set_settings<H: Host>(
     host: &H,
     gate: &Gate,
     mut settings: UsageSettings,

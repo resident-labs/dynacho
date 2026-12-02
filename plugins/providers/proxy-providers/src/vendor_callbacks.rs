@@ -265,6 +265,9 @@ impl DynaModelPoolPlugin {
             .await
             .map_err(store_to_kernel_err)?;
         let _ = self.refresh.evict_account(&req.account_id);
+        if let Some(ctx) = self.ctx.get() {
+            crate::usage_sync::remove_account(&ctx, &req.account_id).await;
+        }
         Ok(Payload::empty())
     }
 
