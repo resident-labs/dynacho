@@ -215,6 +215,32 @@ async fn dispatch_owner<H: Host + ?Sized>(
             let req: MoveSessionReq = decode(input)?;
             encode(&ops::move_session(state, host, Principal::Owner, req).await?)
         }
+        "owner_set_paused"
+        | "owner_set_profile"
+        | "owner_set_session_runtime"
+        | "set_room_runtime"
+        | "update_room" => dispatch_owner_settings(state, host, method, input).await,
+        "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
+        "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
+        "read_feed" => {
+            let req: ReadFeedReq = decode(input)?;
+            encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
+        }
+        "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
+        "revoke_bridge_token" => {
+            encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
+        }
+        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+    }
+}
+
+async fn dispatch_owner_settings<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    method: &str,
+    input: Value,
+) -> Result<Value, HostError> {
+    match method {
         "owner_set_paused" => {
             encode(&room_settings::set_paused(state, host, decode(input)?).await?)
         }
@@ -229,16 +255,6 @@ async fn dispatch_owner<H: Host + ?Sized>(
             encode(&room_settings::set_room_runtime(state, host, decode(input)?).await?)
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
-        "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),
-        "owner_pending" => encode(&pending::owner_pending(host, decode(input)?).await?),
-        "read_feed" => {
-            let req: ReadFeedReq = decode(input)?;
-            encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
-        }
-        "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
-        "revoke_bridge_token" => {
-            encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
-        }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }
