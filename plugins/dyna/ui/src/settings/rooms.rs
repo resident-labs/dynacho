@@ -144,7 +144,7 @@ fn detail(
             if let Some(runtimes) = runtimes {
                 children.push(field_group(
                     "Runtime",
-                    Some("Default execution runtime for new sessions in this room."),
+                    Some("Default for new sessions"),
                     super::runtimes::picker_dropdown(
                         &format!("dyna.ui.settings.room-runtime.{}", room.id),
                         detail.runtime.as_deref(),
