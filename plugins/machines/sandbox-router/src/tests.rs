@@ -31,6 +31,16 @@ struct FakeHost {
 
 impl FakeHost {
     fn add_runtime(&self, id: &str, service: &str, readiness: RuntimeReadiness) {
+        self.add_runtime_with_priority(id, service, readiness, 50);
+    }
+
+    fn add_runtime_with_priority(
+        &self,
+        id: &str,
+        service: &str,
+        readiness: RuntimeReadiness,
+        priority: i32,
+    ) {
         self.runtimes.lock().unwrap().push(RuntimeTarget {
             id: id.to_owned(),
             plugin_id: format!("test.{id}"),
@@ -38,7 +48,7 @@ impl FakeHost {
             label: id.to_owned(),
             icon: "box".to_owned(),
             description: String::new(),
-            priority: 50,
+            priority,
             readiness,
             status_detail: None,
             connect_action: None,
@@ -528,18 +538,39 @@ fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy()
 }
 
 #[test]
-fn unconfigured_policy_seeds_default_tiers() {
+fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
     let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
     let policy: crate::policy::RouterPolicy =
         decode(call(&host, "get_policy", Value::Null).unwrap()).unwrap();
     assert!(policy.isolate_first);
-    let summary: Vec<(&str, i32, bool)> = policy
-        .tiers
-        .iter()
-        .map(|t| (t.runtime_id.as_str(), t.priority, t.enabled))
-        .collect();
-    assert_eq!(
-        summary,
-        vec![("podman", 10, true), ("cloudflare", 20, true), ("boat", 30, true)]
+    assert!(policy.tiers.is_empty());
+
+    host.add_runtime_with_priority("local", "service.runtime.local", RuntimeReadiness::Ready, 50);
+    host.add_runtime_with_priority(
+        "cloudflare",
+        "service.runtime.cloudflare",
+        RuntimeReadiness::NeedsAuth,
+        100,
     );
+    let cap_empty: SandboxCapacityRes =
+        decode(call(&host, METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
+    assert!(!cap_empty.healthy);
+    let err = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s0" })).unwrap_err();
+    assert_eq!(err.code, "no_sandbox_capacity");
+
+    host.add_runtime_with_priority("boat", "service.runtime.boat", RuntimeReadiness::Ready, 60);
+    host.add_runtime_with_priority("incus", "service.runtime.incus", RuntimeReadiness::Ready, 70);
+    let cap_ready: SandboxCapacityRes =
+        decode(call(&host, METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
+    assert!(cap_ready.healthy);
+
+    let first: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s1" })).unwrap()).unwrap();
+    assert_eq!(first.runtime_id, "incus");
+
+    host.set_capacity("service.runtime.incus", Some(0), true);
+    let second: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s2" })).unwrap()).unwrap();
+    assert_eq!(second.runtime_id, "boat");
 }
