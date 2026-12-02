@@ -377,6 +377,38 @@ async fn fetch_log<H: Host>(
     Ok(decode_http_body(&resp))
 }
 
+pub(crate) async fn get_json<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    path: &str,
+) -> Result<Value, HostError> {
+    send_incus_json(host, config, "GET", path, None).await
+}
+
+pub(crate) async fn get_json_optional<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    path: &str,
+) -> Result<Option<Value>, HostError> {
+    let resp = send_raw(
+        host,
+        config,
+        RawReq {
+            method: "GET",
+            path,
+            headers: BTreeMap::new(),
+            body: None,
+        },
+    )
+    .await?;
+    if resp.status == 404 {
+        return Ok(None);
+    }
+    ensure_ok(path, &resp)?;
+    let env = parse_envelope(&resp.body)?;
+    Ok(Some(finish_envelope(host, config, env).await?))
+}
+
 async fn send_incus_json<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,

@@ -15,7 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::client::{self, IncusInstance, instance_name_for_session};
+use crate::cluster;
 use crate::compute;
+use crate::home;
 use crate::host::{Gate, Host, HostError, call_void, decode, encode};
 use crate::manifest::{
     CONFIG_KEY, DEFAULT_IDLE_STOP_SECS, DEFAULT_IMAGE, DEFAULT_IMAGE_SERVER,
@@ -138,12 +140,14 @@ struct CreateSnapshotReq {
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
     let config = load_config(host).await?;
     register_target(host, &config, None).await?;
+    home::register(host).await;
     sweep::schedule_sweep(host).await;
     Ok(())
 }
 
 pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     sweep::cancel_sweep(host).await;
+    home::unregister(host).await;
     let req = UnregisterRuntimeReq {
         id: RUNTIME_ID.to_owned(),
     };
@@ -166,7 +170,9 @@ pub(crate) async fn dispatch<H: Host>(
         "disconnect" => disconnect(host).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
+        "refresh_cluster" => home::refresh_cluster_action(host).await,
         "create_snapshot" => create_snapshot_action(host, decode(input)?).await,
+        "render_ui" => home::render_ui(host, decode(input)?).await,
         "ui_action" => ui_action(host, gate, decode(input)?).await,
         "run_turn" | "resume" | "cancel_turn" => Err(HostError::new(
             "unsupported_direct_turn",
@@ -214,6 +220,7 @@ async fn ui_action<H: Host>(
         "disconnect" => disconnect(host).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
+        home::ACTION_REFRESH_CLUSTER => home::refresh_cluster_action(host).await,
         "create_snapshot" => create_snapshot_action(host, decode(req.payload)?).await,
         other => encode(&UiActionRes {
             ok: false,
@@ -241,6 +248,7 @@ async fn configure<H: Host>(
         ));
     }
     store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
+    cluster::clear_snapshot(host).await;
     register_target(host, &config, None).await?;
     emit_updated(host).await?;
     encode(&UiActionRes {
@@ -260,6 +268,7 @@ async fn configure<H: Host>(
 
 async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
     let _ = store::delete(host, NAMESPACE, CONFIG_KEY).await;
+    cluster::clear_snapshot(host).await;
     let defaults = IncusRuntimeConfig::default();
     register_target(host, &defaults, None).await?;
     emit_updated(host).await?;
