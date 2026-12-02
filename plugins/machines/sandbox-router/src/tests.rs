@@ -1,0 +1,306 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::sync::Mutex;
+
+use nacho_contracts::runtime::{ComputeState, ComputeStatus, RuntimeReadiness, RuntimeTarget};
+use nacho_contracts::services;
+use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
+use sandbox_contracts::{
+    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
+};
+use serde_json::{Value, json};
+
+use crate::api;
+use crate::host::{Host, HostError, HostFuture, SessionLocks, decode};
+use crate::manifest::{SERVICE, TOPIC_TICK};
+use crate::policy::{MonthlyUsage, PinRecord, year_month_utc};
+
+#[derive(Default)]
+struct FakeHost {
+    store: Mutex<BTreeMap<(String, String), Value>>,
+    runtimes: Mutex<Vec<RuntimeTarget>>,
+    capacities: Mutex<BTreeMap<String, SandboxCapacityRes>>,
+    ensure_failures: Mutex<BTreeMap<String, String>>,
+    compute_states: Mutex<BTreeMap<String, ComputeState>>,
+    calls: Mutex<Vec<(String, String, Value)>>,
+    now_ms: Mutex<u64>,
+}
+
+impl FakeHost {
+    fn add_runtime(&self, id: &str, service: &str, readiness: RuntimeReadiness) {
+        self.runtimes.lock().unwrap().push(RuntimeTarget {
+            id: id.to_owned(),
+            plugin_id: format!("test.{id}"),
+            service: service.to_owned(),
+            label: id.to_owned(),
+            icon: "box".to_owned(),
+            description: String::new(),
+            priority: 50,
+            readiness,
+            status_detail: None,
+            connect_action: None,
+            connect_label: None,
+            disconnect_action: None,
+            deploy_plan: None,
+            inventory: None,
+        });
+    }
+
+    fn set_capacity(&self, service: &str, available_slots: Option<u32>, healthy: bool) {
+        self.capacities.lock().unwrap().insert(
+            service.to_owned(),
+            SandboxCapacityRes {
+                available_slots,
+                active_sessions: 0,
+                healthy,
+            },
+        );
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let ns = input.get("namespace").and_then(Value::as_str).unwrap_or("");
+        let prefix = input.get("prefix").and_then(Value::as_str).unwrap_or("");
+        let entries: Vec<Value> = self
+            .store
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
+            .map(|((_, k), v)| json!({ "key": k, "value": v }))
+            .collect();
+        Ok(json!({ "entries": entries }))
+    }
+
+    fn handle_backend(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            METHOD_SANDBOX_CAPACITY => self
+                .capacities
+                .lock()
+                .unwrap()
+                .get(service)
+                .cloned()
+                .map(|c| serde_json::to_value(c).unwrap())
+                .ok_or_else(|| HostError::new("unknown_method", "no capacity")),
+            METHOD_SANDBOX_ENSURE => {
+                if let Some(code) = self.ensure_failures.lock().unwrap().get(service) {
+                    return Err(HostError::new(code.clone(), "capacity exhausted"));
+                }
+                let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+                let runtime_id = self
+                    .runtimes
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find(|rt| rt.service == service)
+                    .map(|rt| rt.id.clone())
+                    .unwrap_or_else(|| service.to_owned());
+                Ok(serde_json::to_value(SandboxEnsureRes {
+                    session_id: sid,
+                    runtime_id,
+                    ready: true,
+                    detail: None,
+                })
+                .unwrap())
+            }
+            METHOD_SANDBOX_LIST_TOOLS => Ok(json!({ "tools": [{ "name": "run_command" }] })),
+            METHOD_SANDBOX_INVOKE_TOOL => Ok(json!({ "ok": true, "summary": service, "output": "ok" })),
+            "compute_status" => {
+                let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+                let state = self
+                    .compute_states
+                    .lock()
+                    .unwrap()
+                    .get(&sid)
+                    .copied()
+                    .unwrap_or(ComputeState::Awake);
+                Ok(serde_json::to_value(ComputeStatus {
+                    session_id: sid,
+                    runtime_id: service.to_owned(),
+                    state,
+                    ..ComputeStatus::default()
+                })
+                .unwrap())
+            }
+            "sleep_compute" | "clear" => Ok(json!({ "ok": true })),
+            _ => Err(HostError::new("unknown_method", format!("{service}.{method}"))),
+        }
+    }
+}
+
+impl Host for FakeHost {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push((service.to_owned(), method.to_owned(), input.clone()));
+        let res = match (service, method) {
+            (services::STORAGE, "kv_get") => {
+                let req: KvGetReq = decode(input).unwrap();
+                let val = self.store.lock().unwrap().get(&(req.namespace, req.key)).cloned();
+                Ok(json!({ "value": val }))
+            }
+            (services::STORAGE, "kv_put") => {
+                let req: KvPutReq = decode(input).unwrap();
+                self.store.lock().unwrap().insert((req.namespace, req.key), req.value);
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_delete") => {
+                let req: KvDeleteReq = decode(input).unwrap();
+                self.store.lock().unwrap().remove(&(req.namespace, req.key));
+                Ok(Value::Null)
+            }
+            (services::STORAGE, "kv_list") => self.kv_list(input),
+            (services::RUNTIMES, "list") => Ok(json!({
+                "runtimes": self.runtimes.lock().unwrap().clone(),
+                "default_runtime_id": "local",
+            })),
+            (services::RUNTIMES, "register" | "unregister")
+            | (services::TIMER, "schedule" | "cancel") => Ok(Value::Null),
+            _ => self.handle_backend(service, method, input),
+        };
+        Box::pin(async move { res })
+    }
+
+    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn now_ms(&self) -> u64 {
+        *self.now_ms.lock().unwrap()
+    }
+}
+
+fn run<F: std::future::Future>(fut: F) -> F::Output {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(fut)
+}
+
+fn call(host: &FakeHost, method: &str, input: Value) -> Result<Value, HostError> {
+    let locks = SessionLocks::default();
+    run(api::dispatch(host, &locks, SERVICE, method, input))
+}
+
+fn configure_three_tiers(host: &FakeHost) {
+    call(
+        host,
+        "configure",
+        json!({
+            "tiers": [
+                {
+                    "runtime_id": "podman",
+                    "priority": 10,
+                    "enabled": true,
+                    "monthly_budget": { "kind": "unlimited" }
+                },
+                {
+                    "runtime_id": "cloudflare",
+                    "priority": 20,
+                    "enabled": true,
+                    "max_concurrent": 2,
+                    "monthly_budget": { "kind": "gib_hours", "limit_gib_hours": 1, "memory_gib": 1, "hard_cap": true }
+                },
+                {
+                    "runtime_id": "boat",
+                    "priority": 30,
+                    "enabled": true,
+                    "max_concurrent": 5,
+                    "monthly_budget": { "kind": "usd_cents", "limit_cents": 2000, "rate_cents_per_hour": 30, "hard_cap": true }
+                }
+            ]
+        }),
+    )
+    .expect("configure");
+}
+
+#[test]
+fn routes_by_priority_spills_on_capacity_and_pins_sessions() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    host.add_runtime("cloudflare", "service.runtime.cloudflare", RuntimeReadiness::Ready);
+    host.add_runtime("boat", "service.runtime.boat", RuntimeReadiness::Ready);
+    host.set_capacity("service.runtime.podman", Some(1), true);
+    configure_three_tiers(&host);
+
+    let first: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s1" })).unwrap()).unwrap();
+    assert_eq!(first.runtime_id, "podman");
+
+    host.set_capacity("service.runtime.podman", Some(0), true);
+    let second: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s2" })).unwrap()).unwrap();
+    assert_eq!(second.runtime_id, "cloudflare");
+
+    host.set_capacity("service.runtime.podman", Some(4), true);
+    let still_cf: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s2" })).unwrap()).unwrap();
+    assert_eq!(still_cf.runtime_id, "cloudflare");
+
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert_eq!(pins.len(), 2);
+}
+
+#[test]
+fn spills_over_monthly_budget_and_accrues_short_burst_on_sleep() {
+    let host = FakeHost::default();
+    let base_ms = 1_764_633_600_000u64;
+    *host.now_ms.lock().unwrap() = base_ms;
+    host.add_runtime("cloudflare", "service.runtime.cloudflare", RuntimeReadiness::Ready);
+    host.add_runtime("boat", "service.runtime.boat", RuntimeReadiness::Ready);
+    configure_three_tiers(&host);
+
+    let _ = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-burst" })).unwrap();
+    *host.now_ms.lock().unwrap() = base_ms + 15_000;
+    let _ = call(&host, "sleep_compute", json!({ "session_id": "s-burst" })).unwrap();
+
+    let usage: BTreeMap<String, MonthlyUsage> =
+        decode(call(&host, "get_usage", Value::Null).unwrap()).unwrap();
+    let cf_key = format!("{}:cloudflare", year_month_utc(base_ms));
+    assert_eq!(usage[&cf_key].active_secs, 15);
+    assert_eq!(usage[&cf_key].gib_secs, 15);
+
+    *host.now_ms.lock().unwrap() = base_ms + 20_000;
+    let _ = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-burst" })).unwrap();
+    *host.now_ms.lock().unwrap() = base_ms + 20_000 + 3_600_000;
+    let locks = SessionLocks::default();
+    run(api::on_event(&host, &locks, TOPIC_TICK));
+
+    let next: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-new" })).unwrap())
+            .unwrap();
+    assert_eq!(next.runtime_id, "boat");
+}
+
+#[test]
+fn unavailable_pinned_backend_errors_until_unpinned() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    host.add_runtime("boat", "service.runtime.boat", RuntimeReadiness::Ready);
+    configure_three_tiers(&host);
+
+    let _ = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-pin" })).unwrap();
+    host.runtimes
+        .lock()
+        .unwrap()
+        .retain(|rt| rt.id != "podman");
+
+    let err = call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-pin" })).unwrap_err();
+    assert_eq!(err.code, "pinned_backend_unavailable");
+
+    let _ = call(&host, "unpin_session", json!({ "session_id": "s-pin" })).unwrap();
+    let moved: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-pin" })).unwrap())
+            .unwrap();
+    assert_eq!(moved.runtime_id, "boat");
+}

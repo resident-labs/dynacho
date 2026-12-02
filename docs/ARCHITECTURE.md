@@ -52,7 +52,8 @@ dynacho/
     │   ├── images/
     │   │   └── core/           # Pure image build logic (single-owner sub-crate)
     │   ├── runtime-boat/
-    │   └── runtime-podman/
+    │   ├── runtime-podman/
+    │   └── sandbox-router/
     ├── prompts/
     │   ├── agents-md/
     │   └── prompt-diff/
