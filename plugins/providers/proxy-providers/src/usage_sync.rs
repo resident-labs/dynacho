@@ -87,7 +87,7 @@ pub(crate) async fn sync_account(
         Vendor::OpenCodeGo => json!({
             "id": source_id(vendor, &acct.id),
             "label": acct.label,
-            "kind": "opencode_go",
+            "kind": "open_code_go",
             "enabled": enabled,
             "api_key": secret,
         }),

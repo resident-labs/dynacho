@@ -7,7 +7,9 @@ use crate::manifest::{PRESET_BALANCED_SECS, PRESET_BATTERY_SAVER_SECS, PRESET_PE
 pub enum UsageProviderKind {
     Codex,
     Claude,
+    #[serde(alias = "opencode_go")]
     OpenCodeGo,
+    #[serde(alias = "opencode_workspace")]
     OpenCodeWorkspace,
     Grok,
     Cursor,
