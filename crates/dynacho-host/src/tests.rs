@@ -24,6 +24,8 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.link",
     "dyna.profiles",
     "dyna.runtime-podman",
+    "dyna.runtime-boat",
+    "dyna.sandbox-router",
     "nacho.file-store-local",
     "nacho.media-viewer",
     "dyna.office-preview",
@@ -625,6 +627,29 @@ async fn the_wasm_home_in_the_plugins_dir_is_active_after_boot() {
     assert_eq!(nodes, 1, "{rendered}");
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_registers_all_expected_runtimes() {
+    let mut plugins = PluginsConfig::default();
+    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+    let listed = host
+        .kernel
+        .call_service("service.runtimes", "list", Payload::empty())
+        .await
+        .unwrap();
+    let listed: Value = listed.parse_json().unwrap();
+    let ids: BTreeSet<String> = listed["runtimes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|rt| rt["id"].as_str().map(str::to_owned))
+        .collect();
+    for expected in ["local", "cloudflare", "podman", "boat", "sandbox-router"] {
+        assert!(ids.contains(expected), "missing runtime {expected} in {ids:?}");
+    }
+    host.shutdown().await;
 }
 
 mod agent_cli_mount;

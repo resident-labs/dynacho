@@ -35,7 +35,9 @@ dyna-profiles = { path = "../../plugins/dyna/profiles" }
 dyna-prompt-diff = { path = "../../plugins/prompts/prompt-diff", features = ["native"] }
 dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features = ["native"] }
 dyna-rooms = { path = "../../plugins/dyna" }
+dyna-runtime-boat = { path = "../../plugins/machines/runtime-boat", features = ["native"] }
 dyna-runtime-podman = { path = "../../plugins/machines/runtime-podman", features = ["native"] }
+dyna-sandbox-router = { path = "../../plugins/machines/sandbox-router", features = ["native"] }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }

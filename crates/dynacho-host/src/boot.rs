@@ -25,7 +25,9 @@ use dyna_profiles::DynaProfilesNativePlugin;
 use dyna_prompt_diff::DynaPromptDiffNativePlugin;
 use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
+use dyna_runtime_boat::RuntimeBoatNativePlugin;
 use dyna_runtime_podman::RuntimePodmanNativePlugin;
+use dyna_sandbox_router::SandboxRouterNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
 use nacho_file_store_local::FileStoreLocalNativePlugin;
@@ -264,19 +266,7 @@ async fn mount_stage_3_infra(
     nacho_db: Option<&Path>,
     mounted: &mut Vec<String>,
 ) -> Result<Option<PathBuf>, BootError> {
-    register(
-        kernel,
-        Arc::new(RuntimePodmanNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    if let Some(podman_cfg) = plugins.runtime_podman.as_ref() {
-        let payload = json_payload(podman_cfg)?;
-        let _ = kernel
-            .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
-            .await?;
-    }
+    mount_runtimes(kernel, plugins, mounted).await?;
     let ephemeral_files_dir = mount_attachments_stack(kernel, nacho_db, mounted).await?;
     register(
         kernel,
@@ -302,6 +292,41 @@ async fn mount_stage_3_infra(
     )
     .await?;
     Ok(ephemeral_files_dir)
+}
+
+async fn mount_runtimes(
+    kernel: &Kernel,
+    plugins: &PluginsConfig,
+    mounted: &mut Vec<String>,
+) -> Result<(), BootError> {
+    register(
+        kernel,
+        Arc::new(RuntimePodmanNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    if let Some(podman_cfg) = plugins.runtime_podman.as_ref() {
+        let payload = json_payload(podman_cfg)?;
+        let _ = kernel
+            .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
+            .await?;
+    }
+    register(
+        kernel,
+        Arc::new(RuntimeBoatNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(SandboxRouterNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    Ok(())
 }
 
 async fn mount_attachments_stack(

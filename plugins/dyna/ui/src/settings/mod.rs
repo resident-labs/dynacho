@@ -1,4 +1,5 @@
 use dyna_ui_nodes::{self as nodes, Action, section_title};
+use nacho_contracts::runtime::ListRuntimesRes;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode,
     UiSurface, UiTone, WindowRegion,
@@ -13,12 +14,14 @@ use crate::shell::{self, SETTINGS_PROVIDER_ID};
 use crate::store::{self, StudioView};
 
 pub(crate) mod rooms;
+pub(crate) mod runtimes;
 
 pub(crate) const ACTION_SET_TAB: &str = "ui.set_settings_tab";
 const DEFAULT_TAB: &str = "accounts";
 
-const SECTIONS: [(&str, &str, &str); 2] = [
+const SECTIONS: [(&str, &str, &str); 3] = [
     ("appearance", "Appearance", "monitor"),
+    ("runtimes", "Runtimes", "cpu"),
     ("rooms", "Rooms", "users"),
 ];
 
@@ -56,13 +59,25 @@ async fn page<H: Host + ?Sized>(host: &H, studio: &StudioView, stored: &str) -> 
     let tab = active_tab(stored, &extras);
     let label = tab_label(&tab, &extras);
     let rooms = crate::rooms::list_rooms(host).await;
+    let runtimes = runtimes::list(host).await;
     let nav = settings_nav(NavView {
         current: &tab,
         studio,
         extras: &extras,
+        runtimes: &runtimes,
         room_count: rooms.as_ref().ok().map(Vec::len),
     });
-    let pane_children = pane_content(host, &tab, studio, &extras, rooms.as_deref()).await;
+    let pane_children = pane_content(
+        host,
+        &PaneView {
+            current: &tab,
+            studio,
+            extras: &extras,
+            runtimes: &runtimes,
+            rooms: rooms.as_deref(),
+        },
+    )
+    .await;
     let pane = UiNode::Scroll {
         id: "settings-scroll".to_owned(),
         style: NodeStyle {
@@ -89,15 +104,17 @@ async fn page<H: Host + ?Sized>(host: &H, studio: &StudioView, stored: &str) -> 
     nodes::stage(vec![top_bar(&label), split])
 }
 
-async fn pane_content<H: Host + ?Sized>(
-    host: &H,
-    current: &str,
-    studio: &StudioView,
-    extras: &[ExtraSection],
-    rooms: Result<&[RoomView], &HostError>,
-) -> Vec<UiNode> {
+struct PaneView<'a> {
+    current: &'a str,
+    studio: &'a StudioView,
+    extras: &'a [ExtraSection],
+    runtimes: &'a ListRuntimesRes,
+    rooms: Result<&'a [RoomView], &'a HostError>,
+}
+
+async fn pane_content<H: Host + ?Sized>(host: &H, view: &PaneView<'_>) -> Vec<UiNode> {
     let mut children = Vec::new();
-    if let Some(extra) = extras.iter().find(|s| s.id == current) {
+    if let Some(extra) = view.extras.iter().find(|s| s.id == view.current) {
         let extra_nodes = shell::slot_nodes(host, &extra.slot).await;
         if extra_nodes.is_empty() {
             children.push(section_title(&extra.label, "No content rendered."));
@@ -106,11 +123,15 @@ async fn pane_content<H: Host + ?Sized>(
         }
         return children;
     }
-    if current == "rooms" {
-        children.push(rooms::section(host, rooms).await);
+    if view.current == "runtimes" {
+        children.push(runtimes::section(view.runtimes));
         return children;
     }
-    children.push(appearance_section(studio));
+    if view.current == "rooms" {
+        children.push(rooms::section(host, view.rooms).await);
+        return children;
+    }
+    children.push(appearance_section(view.studio));
     children
 }
 
@@ -169,6 +190,7 @@ struct NavView<'a> {
     current: &'a str,
     studio: &'a StudioView,
     extras: &'a [ExtraSection],
+    runtimes: &'a ListRuntimesRes,
     room_count: Option<usize>,
 }
 
@@ -181,7 +203,7 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
         },
         vec![nodes::text("Configuration", TextSize::Xs, UiTone::Muted)],
     )];
-    let [appearance, rooms] = SECTIONS;
+    let [appearance, runtimes, rooms] = SECTIONS;
     items.push(built_in_item(&view, appearance));
     for extra in view.extras {
         items.push(settings_nav_item(
@@ -192,6 +214,7 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
             view.current == extra.id,
         ));
     }
+    items.push(built_in_item(&view, runtimes));
     items.push(built_in_item(&view, rooms));
     nodes::boxed(
         NodeStyle {
@@ -212,6 +235,11 @@ fn settings_nav(view: NavView<'_>) -> UiNode {
 fn built_in_item(view: &NavView<'_>, (id, label, icon): (&str, &str, &str)) -> UiNode {
     let badge = match id {
         "rooms" => view.room_count.map(|count| count.to_string()),
+        "runtimes" => Some(if view.runtimes.default_runtime_id == "local" {
+            "Local".to_owned()
+        } else {
+            "Remote".to_owned()
+        }),
         _ if view.studio.theme_mode == "light" => Some("Light".to_owned()),
         _ => Some("Dark".to_owned()),
     };
@@ -240,7 +268,7 @@ fn settings_nav_item(
     }
 }
 
-fn settings_group_style() -> NodeStyle {
+pub(super) fn settings_group_style() -> NodeStyle {
     NodeStyle {
         axis: Axis::Vertical,
         radius: Some(12),

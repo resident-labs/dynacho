@@ -60,6 +60,9 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
         paused::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
+        settings::runtimes::ACTION_SET_DEFAULT => {
+            settings::runtimes::set_default(host, &req.payload).await
+        }
         settings::rooms::ACTION_OPEN_ROOM => settings::rooms::open(host, &req.payload).await,
         settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
         settings::rooms::ACTION_APPROVAL => settings::rooms::set_approval(host, &req.payload).await,

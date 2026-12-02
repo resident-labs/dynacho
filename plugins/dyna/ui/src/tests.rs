@@ -27,6 +27,7 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     rooms: Mutex<Option<Value>>,
     profiles: Mutex<Option<Value>>,
+    runtimes: Mutex<Option<Value>>,
     failing: Mutex<BTreeMap<String, String>>,
 }
 
@@ -148,6 +149,16 @@ impl FakeHost {
             }
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::RUNTIMES, "list") => {
+                let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
+                Ok(runtimes
+                    .clone()
+                    .unwrap_or_else(|| json!({ "runtimes": [], "default_runtime_id": "local" })))
+            }
+            (services::RUNTIMES, "set_default") => {
+                self.record(service, method, input)?;
+                Ok(json!({ "ok": true }))
+            }
             (ROOMS_SERVICE, "list_rooms") => Ok(json!({ "rooms": self.room_list() })),
             (ROOMS_SERVICE, "get_room") => self.room(&input["room_id"]),
             (ROOMS_SERVICE, "list_sessions") => Ok(json!({ "sessions": [
