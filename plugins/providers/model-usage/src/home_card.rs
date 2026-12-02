@@ -287,7 +287,7 @@ fn empty_node() -> UiNode {
         vec![
             nodes::bold("No usage sources configured", TextSize::Sm, UiTone::Default),
             nodes::text(
-                "Add a Codex, Claude, OpenCode Go, Grok, Cursor, CLIProxyAPI, or HTTP quota source to track subscription windows here.",
+                "Connect accounts in Settings > Accounts to track Codex, Claude, OpenCode Go, and Mistral Vibe automatically, or add standalone sources in Settings > Usage.",
                 TextSize::Xs,
                 UiTone::Muted,
             ),

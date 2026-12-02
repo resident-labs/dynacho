@@ -1,8 +1,7 @@
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use serde_json::json;
 
-use crate::api;
-use crate::host::Gate;
+use crate::api::{self, AppState};
 use crate::manifest::SERVICE;
 use crate::model::{
     PollingPreset, UsageProviderKind, UsageSettings, UsageSourceConfig, UsageSourceMode,
@@ -96,10 +95,10 @@ async fn mistral_vibe_403_surfaces_clean_unavailable_without_hard_error() {
 #[tokio::test]
 async fn push_source_is_skipped_by_poller_and_updated_via_report_snapshot() {
     let host = MockHost::new(NOW);
-    let gate = Gate::new();
+    let state = AppState::default();
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "add_source",
         json!({
@@ -114,7 +113,7 @@ async fn push_source_is_skipped_by_poller_and_updated_via_report_snapshot() {
     .unwrap();
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "report_snapshot",
         json!({
@@ -138,7 +137,7 @@ async fn push_source_is_skipped_by_poller_and_updated_via_report_snapshot() {
     )
     .await
     .unwrap();
-    let refreshed = api::dispatch(&host, &gate, SERVICE, "refresh", json!({}))
+    let refreshed = api::dispatch(&host, &state, SERVICE, "refresh", json!({}))
         .await
         .unwrap();
     assert!(host.http_requests.lock().unwrap().is_empty());
@@ -152,7 +151,7 @@ async fn push_source_is_skipped_by_poller_and_updated_via_report_snapshot() {
 #[tokio::test]
 async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
     let host = MockHost::new(NOW);
-    let gate = Gate::new();
+    let state = AppState::default();
     api::mount(&host).await.unwrap();
     assert!(
         host.tool_calls
@@ -164,7 +163,7 @@ async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
 
     let add_res = invoke_tool(
         &host,
-        &gate,
+        &state,
         json!({
             "action": "add_source",
             "source": {
@@ -180,7 +179,7 @@ async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
 
     let update_res = invoke_tool(
         &host,
-        &gate,
+        &state,
         json!({
             "action": "update_source",
             "source": {
@@ -198,7 +197,7 @@ async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
 
     let set_res = invoke_tool(
         &host,
-        &gate,
+        &state,
         json!({
             "action": "set_settings",
             "preset": "manual"
@@ -212,7 +211,7 @@ async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
 
     let remove_res = invoke_tool(
         &host,
-        &gate,
+        &state,
         json!({
             "action": "remove_source",
             "id": "vibe-key"
@@ -221,13 +220,17 @@ async fn model_usage_tool_manages_sources_settings_and_preserves_secrets() {
     .await;
     assert!(remove_res.ok);
 
-    let list_res = invoke_tool(&host, &gate, json!({ "action": "list_sources" })).await;
+    let list_res = invoke_tool(&host, &state, json!({ "action": "list_sources" })).await;
     assert!(list_res.ok);
     let listed: serde_json::Value = serde_json::from_str(&list_res.output).unwrap();
     assert!(listed["sources"].as_array().unwrap().is_empty());
 }
 
-async fn invoke_tool(host: &MockHost, gate: &Gate, arguments: serde_json::Value) -> InvokeToolRes {
+async fn invoke_tool(
+    host: &MockHost,
+    state: &AppState,
+    arguments: serde_json::Value,
+) -> InvokeToolRes {
     let req = InvokeToolReq {
         session_id: "ses_test".to_owned(),
         tool_name: TOOL_NAME.to_owned(),
@@ -235,7 +238,7 @@ async fn invoke_tool(host: &MockHost, gate: &Gate, arguments: serde_json::Value)
     };
     let out = api::dispatch(
         host,
-        gate,
+        state,
         SERVICE,
         "invoke_tool",
         serde_json::to_value(req).unwrap(),

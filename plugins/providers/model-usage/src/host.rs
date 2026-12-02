@@ -54,10 +54,6 @@ pub(crate) struct Gate {
 
 #[cfg(feature = "native")]
 impl Gate {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.lock.lock().await
     }
@@ -69,10 +65,6 @@ pub(crate) struct Gate;
 
 #[cfg(not(feature = "native"))]
 impl Gate {
-    pub(crate) fn new() -> Self {
-        Self
-    }
-
     pub(crate) async fn hold(&self) {}
 }
 

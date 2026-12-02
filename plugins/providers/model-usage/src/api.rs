@@ -11,6 +11,7 @@ use crate::model::{
     PollingPreset, UsageSettings, UsageSourceConfig, UsageSourceSnapshot, UsageSourceSummary,
 };
 use crate::poller;
+use crate::settings::{self, SettingsUi};
 use crate::store;
 use crate::tools;
 
@@ -43,6 +44,7 @@ struct SnapshotRes {
 
 pub(crate) async fn mount<H: Host>(host: &H) -> Result<(), HostError> {
     home_card::register(host).await;
+    settings::register(host).await;
     tools::register(host).await;
     let recheck: bool = store::get(host, NAMESPACE, META_RECHECK_KEY)
         .await
@@ -60,13 +62,21 @@ pub(crate) async fn unmount<H: Host>(host: &H) -> Result<(), HostError> {
     Ok(())
 }
 
+#[derive(Default)]
+pub(crate) struct AppState {
+    pub gate: Gate,
+    pub ui: SettingsUi,
+}
+
 pub(crate) async fn dispatch<H: Host>(
     host: &H,
-    gate: &Gate,
+    state: &AppState,
     service: &str,
     method: &str,
     input: Value,
 ) -> Result<Value, HostError> {
+    let gate = &state.gate;
+    let ui = &state.ui;
     if service != SERVICE {
         return Err(HostError::new(
             "unknown_service",
@@ -84,8 +94,8 @@ pub(crate) async fn dispatch<H: Host>(
         "get_settings" => encode(&poller::load_settings(host).await?),
         "set_settings" => set_settings(host, gate, decode(input)?).await,
         "invoke_tool" => encode(&tools::invoke(host, gate, decode(input)?).await?),
-        "render_ui" => render_ui(host, decode(input)?).await,
-        "ui_action" => ui_action(host, gate, decode(input)?).await,
+        "render_ui" => render_ui(host, ui, decode(input)?).await,
+        "ui_action" => ui_action(host, gate, ui, decode(input)?).await,
         _ => Err(HostError::new(
             "unknown_method",
             format!("unsupported call {SERVICE}.{method}"),
@@ -214,7 +224,14 @@ pub(crate) async fn set_settings<H: Host>(
     encode(&settings)
 }
 
-async fn render_ui<H: Host>(host: &H, req: RenderSlotReq) -> Result<Value, HostError> {
+async fn render_ui<H: Host>(
+    host: &H,
+    ui: &SettingsUi,
+    req: RenderSlotReq,
+) -> Result<Value, HostError> {
+    if req.slot == settings::SLOT_SETTINGS {
+        return encode(&settings::render_surface(host, ui).await?);
+    }
     if req.slot != home_card::SLOT_HOME {
         return Err(HostError::new(
             "unknown_slot",
@@ -234,7 +251,15 @@ async fn render_ui<H: Host>(host: &H, req: RenderSlotReq) -> Result<Value, HostE
     ))
 }
 
-async fn ui_action<H: Host>(host: &H, gate: &Gate, req: UiActionReq) -> Result<Value, HostError> {
+async fn ui_action<H: Host>(
+    host: &H,
+    gate: &Gate,
+    ui: &SettingsUi,
+    req: UiActionReq,
+) -> Result<Value, HostError> {
+    if settings::handles(&req.action_id) {
+        return encode(&settings::handle_action(host, gate, ui, req).await);
+    }
     match req.action_id.as_str() {
         home_card::ACTION_REFRESH => {
             let recheck = poller::poll_all(host, gate, None).await?;
@@ -248,7 +273,9 @@ async fn ui_action<H: Host>(host: &H, gate: &Gate, req: UiActionReq) -> Result<V
     }
 }
 
-async fn load_sorted_snapshots<H: Host>(host: &H) -> Result<Vec<UsageSourceSnapshot>, HostError> {
+pub(crate) async fn load_sorted_snapshots<H: Host>(
+    host: &H,
+) -> Result<Vec<UsageSourceSnapshot>, HostError> {
     let mut snapshots: Vec<UsageSourceSnapshot> =
         store::list::<H, UsageSourceSnapshot>(host, NAMESPACE, SNAPSHOT_KEY_PREFIX)
             .await?
