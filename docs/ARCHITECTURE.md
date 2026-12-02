@@ -6,7 +6,7 @@ Dynacho rebuilds [Dyna](https://github.com/resident-labs/dyna) as plugins for [N
 
 ```text
 dynacho/
-├── Cargo.toml                  # Workspace root (all 40 Rust crates in [workspace] members)
+├── Cargo.toml                  # Workspace root (all 38 Rust crates in [workspace] members)
 ├── clippy.toml                 # Nacho-strict clippy limits, enforced by guardrails
 ├── wasm-plugins.txt            # Crates built by scripts/build-wasm-plugins.sh
 ├── docs/
@@ -45,11 +45,10 @@ dynacho/
     │   │   ├── core/           # Pure CI logic (single-owner sub-crate)
     │   │   ├── egress/         # Per-host HTTPS egress proxy binary
     │   │   └── scaleset/       # Go scale-set helper binary (dyna-ci-scaleset)
-    │   ├── hosts/
     │   ├── images/
     │   │   └── core/           # Pure image build logic (single-owner sub-crate)
     │   ├── runtime-boat/
-    │   ├── runtime-podman/
+    │   ├── runtime-incus/
     │   └── sandbox-router/
     ├── prompts/
     │   ├── agents-md/
@@ -59,10 +58,8 @@ dynacho/
     │   ├── acp-providers/      # Package dyna-acp-providers (plugin ID dyna.acp-agent)
     │   └── proxy-providers/    # Package dyna-proxy-providers (plugin ID dyna.model-pool)
     ├── remote/
-    │   ├── connect/
-    │   │   └── relay/          # Connect relay (TypeScript Cloudflare Worker + DO)
-    │   ├── link/
-    │   └── link-client/        # Dual-target wasm plugin shipped into boxes
+    │   └── connect/
+    │       └── relay/          # Connect relay (TypeScript Cloudflare Worker + DO)
     └── ui/
         └── home/
 ```
@@ -75,7 +72,7 @@ dynacho/
 
 ## Host Boot & Plugin Loading
 
-`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and 22 `dyna.*` plugins natively in topological order (`hosts`, `accounts`, `proxy-providers`, `responsibilities`, `link`, `profiles`, `runtime-podman`, `office-preview`, `acp-providers`, `images`, `ci`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `agents-md`, `context`, `prompt-diff`) plus the internal owner bridge, unmounting in reverse order on `SIGTERM`/`SIGINT`. (`session-adapter` is a stock-Nacho adapter compiled in the workspace; `dyna.rooms` provides `service.session_tree` and `service.session_inbox` natively in `dynacho-host`.)
+`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and 20 `dyna.*` plugins natively in topological order (`accounts`, `proxy-providers`, `responsibilities`, `profiles`, `runtime-boat`, `runtime-incus`, `sandbox-router`, `office-preview`, `acp-providers`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `agents-md`, `context`, `prompt-diff`) plus the internal owner bridge, unmounting in reverse order on `SIGTERM`/`SIGINT`. (`session-adapter` is a stock-Nacho adapter compiled in the workspace; `dyna.rooms` provides `service.session_tree` and `service.session_inbox` natively in `dynacho-host`.)
 
 `dyna.home`, `dyna.ui`, and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 
@@ -92,9 +89,6 @@ dynacho-host serve \
 ```
 
 `dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
-
-### Box Plugin Shipping
-Each session box runs stock `nacho-host-local`. On wake, `dyna.runtime-podman` disables `orchestration`, `swarm`, and `plugin-devtools` in the box and ships `dyna_link_client.wasm` and `dyna_jobs.wasm` from beside the native `dynacho-host` binary into `/box/state/plugins/` whenever the box is fresh or the file's SHA-256 changed.
 
 ### Guardrails
 `crates/dynacho-host/tests/guardrails.rs` enforces Nacho's hygiene rules across both `crates/` and `plugins/` on every `cargo test --workspace`:
