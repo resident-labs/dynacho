@@ -242,10 +242,14 @@ pub(crate) fn parse_claude_get_usage(payload: &Value) -> Result<ClaudeAccountUsa
         ));
     };
     let mut windows = Vec::new();
-    push_named_window(&mut windows, limits.get("five_hour"), "five_hour", "session", "Session", SESSION_MINS);
-    push_named_window(&mut windows, limits.get("seven_day"), "seven_day", "weekly", "Weekly", WEEK_MINS);
-    push_named_window(&mut windows, limits.get("seven_day_opus"), "seven_day_opus", "weekly", "Weekly \u{00b7} Opus", WEEK_MINS);
-    push_named_window(&mut windows, limits.get("seven_day_sonnet"), "seven_day_sonnet", "weekly", "Weekly \u{00b7} Sonnet", WEEK_MINS);
+    for spec in [
+        WindowSpec { id: "five_hour", kind: "session", label: "Session", duration_mins: SESSION_MINS },
+        WindowSpec { id: "seven_day", kind: "weekly", label: "Weekly", duration_mins: WEEK_MINS },
+        WindowSpec { id: "seven_day_opus", kind: "weekly", label: "Weekly \u{00b7} Opus", duration_mins: WEEK_MINS },
+        WindowSpec { id: "seven_day_sonnet", kind: "weekly", label: "Weekly \u{00b7} Sonnet", duration_mins: WEEK_MINS },
+    ] {
+        push_named_window(&mut windows, limits.get(spec.id), spec);
+    }
     push_model_scoped(&mut windows, limits.get("model_scoped"));
     if let Some(spend_percent) = read_spend_percent(limits) {
         windows.push(ClaudeUsageWindow {
@@ -269,13 +273,17 @@ pub(crate) fn parse_claude_get_usage(payload: &Value) -> Result<ClaudeAccountUsa
     })
 }
 
+struct WindowSpec {
+    id: &'static str,
+    kind: &'static str,
+    label: &'static str,
+    duration_mins: u64,
+}
+
 fn push_named_window(
     windows: &mut Vec<ClaudeUsageWindow>,
     entry: Option<&Value>,
-    id: &str,
-    kind: &'static str,
-    label: &str,
-    duration_mins: u64,
+    spec: WindowSpec,
 ) {
     let Some(obj) = entry.and_then(Value::as_object) else {
         return;
@@ -288,12 +296,12 @@ fn push_named_window(
         .and_then(Value::as_str)
         .and_then(parse_rfc3339_secs);
     windows.push(ClaudeUsageWindow {
-        id: id.to_owned(),
-        kind,
-        label: label.to_owned(),
+        id: spec.id.to_owned(),
+        kind: spec.kind,
+        label: spec.label.to_owned(),
         used_percent: used,
         resets_at,
-        window_duration_mins: Some(duration_mins),
+        window_duration_mins: Some(spec.duration_mins),
     });
 }
 
