@@ -68,9 +68,11 @@ impl AcpVendor for VibeVendor {
         &self,
         account_dir: &Path,
         session_cwd: &Path,
-        _session_id: &str,
+        session_id: &str,
+        system_prompt: &str,
     ) -> Result<VendorLaunchSpec, HostError> {
         config::write_account_config(account_dir)?;
+        let _ = config::write_session_agent(account_dir, session_id, system_prompt)?;
         let tmp_dir = session_cwd.parent().unwrap_or(session_cwd).join("tmp");
         config::ensure_private_dir(&tmp_dir)?;
         let base_env: Vec<(String, String)> = std::env::vars().collect();
@@ -108,6 +110,10 @@ impl AcpVendor for VibeVendor {
 
     fn system_prompt_meta(&self, _system_prompt: &str) -> Option<Value> {
         None
+    }
+
+    fn session_agent(&self, session_id: &str) -> Option<String> {
+        Some(config::session_agent_name(session_id))
     }
 
     fn strip_tool_args(&self, args: Value) -> Value {

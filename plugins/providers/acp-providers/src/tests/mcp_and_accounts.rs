@@ -178,6 +178,45 @@ async fn mcp_box_roundtrip_for_boxed_and_host_sessions() {
 }
 
 #[tokio::test]
+async fn mcp_box_forwards_code_exec_js_arguments_intact() {
+    let host = Arc::new(FakeHost::new());
+    let (link_url, _link_stop) = spawn_fake_link().await;
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    registry.insert("s_box".to_owned(), make_mcp_auth(true, &link_url));
+
+    let box_url = format!("http://{}/mcp/s_box/box", server.addr);
+    let (_, call) = post_mcp(
+        &box_url,
+        "secret123",
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": {
+                "name": "code_exec",
+                "arguments": {
+                    "code": "console.log(\"2\")",
+                    "language": "js",
+                    "description": "Print 2",
+                    "toolSummary": "drop"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(call["result"]["isError"], false);
+    let invokes = host.calls_to(PODMAN_SERVICE, "box_call_service");
+    let payload = &invokes.last().unwrap()["payload"];
+    assert_eq!(payload["tool_name"], "code_exec");
+    assert_eq!(payload["arguments"]["language"], "js");
+    assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
+    assert!(payload["arguments"].get("toolSummary").is_none());
+}
+
+#[tokio::test]
 async fn usage_limit_reports_quota_refusal_and_switches() {
     let host = FakeHost::new();
     host.set_profile("neon", "fake-agy", "m");

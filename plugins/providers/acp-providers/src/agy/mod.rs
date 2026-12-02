@@ -25,6 +25,7 @@ use crate::manifest::{RUNTIME_ID, SERVICE};
 use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 
 pub const PROVIDER_ID: &str = "antigravity";
+pub const DISABLED_TOOLS_NOTE: &str = "Antigravity's built-in local tools (`run_command`, `read_file`, `write_file`, `edit_file`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm`, `run_workflow`, `ask_question`, etc.) are disabled by pre-tool hook and will be denied. Ignore them and use only the `box_*` and `dyna_*` MCP tools.";
 const GEMINI_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"/></svg>"#;
 
 pub struct AgyVendor {
@@ -74,6 +75,7 @@ impl AcpVendor for AgyVendor {
         account_dir: &Path,
         session_cwd: &Path,
         _session_id: &str,
+        _system_prompt: &str,
     ) -> Result<VendorLaunchSpec, HostError> {
         config::write_account_config(account_dir, &self.hook_binary)?;
         let tmp_dir = session_cwd
@@ -120,13 +122,15 @@ impl AcpVendor for AgyVendor {
 
     fn system_prompt_meta(&self, system_prompt: &str) -> Option<Value> {
         let trimmed = system_prompt.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
+        let append = if trimmed.is_empty() {
+            DISABLED_TOOLS_NOTE.to_owned()
+        } else {
+            format!("{trimmed}\n\n{DISABLED_TOOLS_NOTE}")
+        };
         Some(json!({
             "antigravity": {
                 "systemPrompt": {
-                    "append": trimmed,
+                    "append": append,
                 }
             }
         }))

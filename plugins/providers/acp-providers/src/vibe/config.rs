@@ -71,8 +71,36 @@ pub fn render_config_toml() -> String {
     )
 }
 
+pub fn session_agent_name(session_id: &str) -> String {
+    let suffix: String = session_id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if suffix.is_empty() {
+        DYNA_AGENT_NAME.to_owned()
+    } else {
+        format!("{DYNA_AGENT_NAME}-{suffix}")
+    }
+}
+
 pub fn render_agent_toml() -> String {
-    format!("instructions = \"{DYNA_AGENT_INSTRUCTIONS}\"\n")
+    format!("instructions = {}\n", toml_basic_string(DYNA_AGENT_INSTRUCTIONS))
+}
+
+pub fn render_session_agent_toml(system_prompt: &str) -> String {
+    let trimmed = system_prompt.trim();
+    let instructions = if trimmed.is_empty() {
+        DYNA_AGENT_INSTRUCTIONS.to_owned()
+    } else {
+        format!("{trimmed}\n\n{DYNA_AGENT_INSTRUCTIONS}")
+    };
+    format!("instructions = {}\n", toml_basic_string(&instructions))
 }
 
 pub fn write_account_config(account_dir: &Path) -> Result<(), HostError> {
@@ -84,6 +112,42 @@ pub fn write_account_config(account_dir: &Path) -> Result<(), HostError> {
         &agents_dir.join(format!("{DYNA_AGENT_NAME}.toml")),
         &render_agent_toml(),
     )
+}
+
+pub fn write_session_agent(
+    account_dir: &Path,
+    session_id: &str,
+    system_prompt: &str,
+) -> Result<String, HostError> {
+    let agents_dir = account_dir.join("agents");
+    ensure_private_dir(account_dir)?;
+    ensure_private_dir(&agents_dir)?;
+    let agent_name = session_agent_name(session_id);
+    write_atomic(
+        &agents_dir.join(format!("{agent_name}.toml")),
+        &render_session_agent_toml(system_prompt),
+    )?;
+    Ok(agent_name)
+}
+
+fn toml_basic_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            '\u{08}' => out.push_str("\\b"),
+            '\u{0C}' => out.push_str("\\f"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 fn write_atomic(path: &Path, content: &str) -> Result<(), HostError> {

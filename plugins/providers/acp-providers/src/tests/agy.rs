@@ -21,7 +21,7 @@ use crate::agy::login::{
     LoginManager, TOKEN_FILE, read_token_email, validate_auth_url, validate_paste,
 };
 use crate::agy::session_db::read_last_error_step;
-use crate::agy::AgyVendor;
+use crate::agy::{AgyVendor, DISABLED_TOOLS_NOTE};
 use crate::api;
 use crate::vendor::TurnErrorKind;
 
@@ -356,4 +356,29 @@ fn antigravity_uses_the_gemini_icon() {
     let icon = vendor.provider().icon;
     assert!(icon.starts_with("<svg"), "{icon}");
     assert!(icon.contains("M12 2c.7 5.2 4.8 9.3 10 10"));
+}
+
+#[test]
+fn system_prompt_meta_always_includes_disabled_tools_note() {
+    let vendor = AgyVendor::new(PathBuf::from("agy"), "dyna-agy-hook");
+
+    for empty in ["", "   \n\t  "] {
+        let meta = vendor.system_prompt_meta(empty).expect("note must be returned");
+        let append = meta["antigravity"]["systemPrompt"]["append"]
+            .as_str()
+            .unwrap();
+        assert_eq!(append, DISABLED_TOOLS_NOTE);
+        assert!(append.contains("run_command"));
+        assert!(append.contains("box_*"));
+        assert!(append.contains("dyna_*"));
+    }
+
+    let meta = vendor
+        .system_prompt_meta("  You are a Dyna agent.  ")
+        .expect("meta");
+    let append = meta["antigravity"]["systemPrompt"]["append"]
+        .as_str()
+        .unwrap();
+    assert!(append.starts_with("You are a Dyna agent.\n\n"), "{append}");
+    assert!(append.ends_with(DISABLED_TOOLS_NOTE), "{append}");
 }

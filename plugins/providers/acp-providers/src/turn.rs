@@ -254,6 +254,7 @@ struct LaunchInputs<'a> {
     provider_id: &'a str,
     account_id: &'a str,
     model: &'a str,
+    system_prompt: &'a str,
     prompt_meta: Option<Value>,
 }
 
@@ -284,6 +285,7 @@ async fn prepare_turn_context<H: Host + ?Sized>(
         provider_id: &provider_id,
         account_id: &account_id,
         model: &model,
+        system_prompt: &system_prompt,
         prompt_meta: prompt_meta.clone(),
     };
     let (managed, is_new) = ensure_live_session(
@@ -294,11 +296,13 @@ async fn prepare_turn_context<H: Host + ?Sized>(
         (boxed, link_url, link_token, mcp_bearer),
     )
     .await?;
-    let effective_prompt = if is_new && prompt_meta.is_none() && !system_prompt.is_empty() {
-        format!("{system_prompt}\n\n{}", req.prompt)
-    } else {
-        req.prompt.clone()
-    };
+    let has_session_agent = vendor.session_agent(&req.session_id).is_some();
+    let effective_prompt =
+        if is_new && prompt_meta.is_none() && !has_session_agent && !system_prompt.is_empty() {
+            format!("{system_prompt}\n\n{}", req.prompt)
+        } else {
+            req.prompt.clone()
+        };
     Ok(TurnContext {
         provider_id,
         model,
@@ -364,12 +368,17 @@ async fn ensure_live_session<H: Host + ?Sized>(
         vendor,
         (boxed, link_url, link_token, mcp_bearer.clone()),
     );
-    let spec = vendor.prepare_launch(&acct_dir, &cwd, launch.session_id)?;
+    let spec = vendor.prepare_launch(&acct_dir, &cwd, launch.session_id, launch.system_prompt)?;
     let client = Arc::new(state.spawn_client(&spec, &cwd)?);
     client.initialize().await?;
     let mcp_servers = mcp_server_specs(state, launch.session_id, &mcp_bearer);
     let (acp_session_id, is_new) =
         open_or_resume_acp(host, &client, launch, &cwd, mcp_servers).await?;
+    if let Some(agent) = vendor.session_agent(launch.session_id) {
+        let _ = client
+            .session_set_config_option(&acp_session_id, "agent", json!(agent))
+            .await;
+    }
     let managed = ManagedSession {
         client,
         acp_session_id,
