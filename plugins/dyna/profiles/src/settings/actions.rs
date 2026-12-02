@@ -70,7 +70,11 @@ async fn apply<H: Host + ?Sized>(
             Ok(())
         }
         ACTION_NEW => {
-            state.open(None);
+            let default_provider = crate::route::list_account_providers(host)
+                .await
+                .ok()
+                .and_then(|providers| providers.into_iter().next().map(|p| p.id));
+            state.open(None, default_provider);
             Ok(())
         }
         ACTION_OPEN => open(host, state, parse(payload)?).await,
@@ -138,7 +142,7 @@ async fn open<H: Host + ?Sized>(host: &H, state: &mut UiState, req: Open) -> Res
     }
     match store::get_profile(host, &req.name).await {
         Ok(Some(profile)) => {
-            state.open(Some(&profile));
+            state.open(Some(&profile), None);
             Ok(())
         }
         Ok(None) => {
@@ -225,7 +229,7 @@ async fn save<H: Host + ?Sized>(
     };
     if creating {
         if let Ok(Some(profile)) = store::get_profile(host, &name).await {
-            state.open(Some(&profile));
+            state.open(Some(&profile), None);
         }
         state.notice = Some(format!("Created {name}."));
     } else {

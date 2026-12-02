@@ -82,7 +82,7 @@ impl VendorAdapter for MockAdapter {
         Box::pin(async {
             Ok(ExchangeOAuthRes {
                 identity: "user@test".to_owned(),
-                label: "Claude 1".to_owned(),
+                label: "ChatGPT 1".to_owned(),
                 grant: TokenGrant {
                     access_token: SecretString::new("tok-new"),
                     refresh_token: SecretString::new("ref-new"),
@@ -99,25 +99,25 @@ async fn mount_registers_providers_and_complete_routes_via_dyna_accounts() {
     let host = TestHost::new().await;
     let plugin = host
         .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Claude,
+            vendor: Vendor::Codex,
         })])
         .await;
 
     let providers = host.accounts.providers.lock().unwrap().clone();
-    assert_eq!(providers.len(), 3);
-    assert!(providers.iter().any(|p| p.id == "anthropic" && p.auth_kind == AuthKind::SignIn));
+    assert_eq!(providers.len(), 2);
+    assert!(!providers.iter().any(|p| p.id == "anthropic"));
     assert!(providers.iter().any(|p| p.id == "openai" && p.auth_kind == AuthKind::SignIn));
     assert!(providers.iter().any(|p| p.id == "opencode-go" && p.auth_kind == AuthKind::ApiKey));
 
-    seed_account(&host, plugin.store(), "c1", Vendor::Claude, "a@test").await;
-    let req = complete_req("anthropic", "claude-sonnet-4", "ses-1");
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let req = complete_req("openai", "gpt-5.3-codex", "ses-1");
     let res: CompleteRes = plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
         .await
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(res.content, "ok:c1");
+    assert_eq!(res.content, "ok:x1");
     assert_eq!(host.accounts.outcomes.lock().unwrap().len(), 1);
 }
 
@@ -126,7 +126,7 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
     let host = TestHost::new().await;
     let plugin = host
         .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Claude,
+            vendor: Vendor::Codex,
         })])
         .await;
 
@@ -134,7 +134,7 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
         .invoke_service(
             SERVICE_NAME,
             SIGNIN_START,
-            Payload::json(&json!({ "provider_id": "anthropic" })).unwrap(),
+            Payload::json(&json!({ "provider_id": "openai" })).unwrap(),
         )
         .await
         .unwrap()
@@ -192,7 +192,7 @@ async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
     let host = TestHost::new().await;
     let plugin = host
         .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Claude,
+            vendor: Vendor::Codex,
         })])
         .await;
 
@@ -200,7 +200,7 @@ async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
         .invoke_service(
             SERVICE_NAME,
             LIST_MODELS,
-            Payload::json(&json!({ "provider_id": "anthropic" })).unwrap(),
+            Payload::json(&json!({ "provider_id": "openai" })).unwrap(),
         )
         .await
         .unwrap()
@@ -212,7 +212,7 @@ async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
         .invoke_service(
             SERVICE_NAME,
             SIGNIN_START,
-            Payload::json(&json!({ "provider_id": "anthropic" })).unwrap(),
+            Payload::json(&json!({ "provider_id": "openai" })).unwrap(),
         )
         .await
         .unwrap()

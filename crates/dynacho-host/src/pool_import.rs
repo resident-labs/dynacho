@@ -116,7 +116,11 @@ fn read_legacy_file(path: &Path) -> Result<LegacyPoolData, ReadError> {
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let id: String = row.get(0)?;
-        let vendor = Vendor::parse(&row.get::<_, String>(1)?)?;
+        let raw_vendor = row.get::<_, String>(1)?;
+        if is_removed_legacy_vendor(&raw_vendor) {
+            continue;
+        }
+        let vendor = Vendor::parse(&raw_vendor)?;
         let state = parse_account_state(&row.get::<_, String>(4)?)?;
         let updated_at: i64 = row.get(10)?;
         grants.push(ImportGrant {
@@ -155,11 +159,22 @@ fn read_legacy_preferences(db: &Connection) -> Result<Vec<ImportPreferenceEntry>
         db.prepare("SELECT vendor, preferred_account_id FROM preferences ORDER BY vendor")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let vendor = Vendor::parse(&row.get::<_, String>(0)?)?;
+        let raw_vendor = row.get::<_, String>(0)?;
+        if is_removed_legacy_vendor(&raw_vendor) {
+            continue;
+        }
+        let vendor = Vendor::parse(&raw_vendor)?;
         preferences.push(ImportPreferenceEntry {
             provider_id: vendor.provider_id().to_owned(),
             account_id: row.get(1)?,
         });
     }
     Ok(preferences)
+}
+
+fn is_removed_legacy_vendor(raw: &str) -> bool {
+    matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "claude" | "anthropic"
+    )
 }

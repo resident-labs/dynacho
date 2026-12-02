@@ -35,7 +35,7 @@ struct ProviderModelsRes {
 }
 
 pub(crate) async fn register_providers(ctx: &Context) {
-    for vendor in [Vendor::Claude, Vendor::Codex, Vendor::OpenCodeGo] {
+    for vendor in [Vendor::Codex, Vendor::OpenCodeGo] {
         let req = RegisterProviderReq {
             plugin_id: PLUGIN_ID.to_owned(),
             provider: pool_provider(vendor),
@@ -77,7 +77,6 @@ fn pool_provider(vendor: Vendor) -> AccountProvider {
 
 fn provider_id_to_vendor(id: &str) -> Result<Vendor, KernelError> {
     match id.trim() {
-        "anthropic" => Ok(Vendor::Claude),
         "openai" => Ok(Vendor::Codex),
         "opencode-go" => Ok(Vendor::OpenCodeGo),
         other => Err(KernelError::plugin(
@@ -298,7 +297,7 @@ impl DynaModelPoolPlugin {
         let vendor = provider_id_to_vendor(&req.provider_id)?;
         let models = match vendor {
             Vendor::OpenCodeGo => self.opencode_go_models().await,
-            Vendor::Claude | Vendor::Codex => self.vendor_models(vendor).await?,
+            Vendor::Codex => self.vendor_models(vendor).await?,
         };
         Payload::json(&ListModelsRes { models })
     }

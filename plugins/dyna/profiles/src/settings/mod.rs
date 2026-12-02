@@ -72,11 +72,11 @@ impl UiState {
         self.next_generation
     }
 
-    fn open(&mut self, profile: Option<&Profile>) {
+    fn open(&mut self, profile: Option<&Profile>, default_provider: Option<String>) {
         let generation = self.fresh();
         self.editor = Some(Editor {
             existing: profile.map(|p| p.name.clone()),
-            provider: Some(profile.map_or_else(|| "anthropic".to_owned(), |p| p.provider.clone())),
+            provider: profile.map(|p| p.provider.clone()).or(default_provider),
             model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
             generation,

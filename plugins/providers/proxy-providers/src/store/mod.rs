@@ -45,7 +45,6 @@ impl fmt::Debug for SecretString {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Vendor {
-    Claude,
     Codex,
     #[serde(rename = "opencode-go")]
     OpenCodeGo,
@@ -54,7 +53,6 @@ pub enum Vendor {
 impl Vendor {
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Claude => "claude",
             Self::Codex => "codex",
             Self::OpenCodeGo => "opencode-go",
         }
@@ -62,7 +60,6 @@ impl Vendor {
 
     pub fn provider_id(self) -> &'static str {
         match self {
-            Self::Claude => "anthropic",
             Self::Codex => "openai",
             Self::OpenCodeGo => "opencode-go",
         }
@@ -70,7 +67,6 @@ impl Vendor {
 
     pub fn parse(raw: &str) -> Result<Self, StoreError> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "claude" | "anthropic" => Ok(Self::Claude),
             "codex" | "openai" => Ok(Self::Codex),
             "opencode-go" => Ok(Self::OpenCodeGo),
             other => Err(StoreError::InvalidVendor(other.to_owned())),
@@ -260,7 +256,7 @@ fn record_from_creds(
 ) -> AccountRecord {
     AccountRecord {
         id: id.to_owned(),
-        vendor: Vendor::Claude,
+        vendor: Vendor::Codex,
         label: String::new(),
         identity: String::new(),
         created_at: 0,

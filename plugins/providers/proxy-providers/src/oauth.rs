@@ -24,7 +24,6 @@ use crate::vendor::{ExchangeOAuthReq, StartOAuthReq, VendorAdapter};
 
 pub const DEFAULT_OAUTH_EXPIRY_SECS: i64 = 3_600;
 const MAX_ATTEMPTS: usize = 128;
-const DEFAULT_CLAUDE_REDIRECT_URI: &str = "http://localhost:54545/callback";
 const DEFAULT_CODEX_REDIRECT_URI: &str = "http://localhost:1455/auth/callback";
 
 static ATTEMPT_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -622,9 +621,7 @@ pub async fn cancel_loopback_via_ctx(
 
 fn default_redirect_uri(vendor: Vendor) -> &'static str {
     match vendor {
-        Vendor::Claude => DEFAULT_CLAUDE_REDIRECT_URI,
-        Vendor::Codex => DEFAULT_CODEX_REDIRECT_URI,
-        Vendor::OpenCodeGo => DEFAULT_CODEX_REDIRECT_URI,
+        Vendor::Codex | Vendor::OpenCodeGo => DEFAULT_CODEX_REDIRECT_URI,
     }
 }
 

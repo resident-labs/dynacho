@@ -69,7 +69,9 @@ fn write_legacy_file(path: &Path) {
              'sk-ant-access-1', 'refresh-1', 4102444800, '{\"organization\":\"org-1\"}', NULL, 1700),
             ('legacy-2', 'codex', 'Codex', 'aria@example.com', 'quarantined', 1,
              'access-2', 'refresh-2', 4102444800, '{}', 'invalid_grant', 1650);
-        INSERT INTO preferences VALUES ('claude', 'legacy-1', 1700);",
+        INSERT INTO preferences VALUES
+            ('claude', 'legacy-1', 1700),
+            ('codex', 'legacy-2', 1650);",
     )
     .unwrap();
 }
@@ -150,18 +152,18 @@ async fn a_legacy_file_is_imported_once_and_renamed() {
 
     let host = boot(&dirs).await;
     let list = accounts(&host).await;
-    assert_eq!(list.len(), 2);
-    let claude = list.iter().find(|a| a.id == "legacy-1").unwrap();
-    assert_eq!(claude.provider_id, "anthropic");
-    assert_eq!(claude.identity, "aria@example.com");
+    assert_eq!(list.len(), 1);
+    assert!(list.iter().all(|a| a.id != "legacy-1"));
     let codex = list.iter().find(|a| a.id == "legacy-2").unwrap();
     assert_eq!(codex.provider_id, "openai");
     assert_eq!(codex.reason.as_deref(), Some("invalid_grant"));
-    assert_eq!(kv_get(&host.kernel, ACCOUNTS_NS, "preferred:anthropic").await, json!("legacy-1"));
+    assert_eq!(kv_get(&host.kernel, ACCOUNTS_NS, "preferred:anthropic").await, Value::Null);
+    assert_eq!(kv_get(&host.kernel, ACCOUNTS_NS, "preferred:openai").await, json!("legacy-2"));
     assert!(!dirs.legacy.exists());
     assert!(imported_path(&dirs.legacy).exists());
-    let grant = kv_get(&host.kernel, POOL_NS, "grant:legacy-1").await;
-    assert_eq!(grant["access_token"], "sk-ant-access-1");
+    assert_eq!(kv_get(&host.kernel, POOL_NS, "grant:legacy-1").await, Value::Null);
+    let grant = kv_get(&host.kernel, POOL_NS, "grant:legacy-2").await;
+    assert_eq!(grant["access_token"], "access-2");
     host.shutdown().await;
 }
 
@@ -174,7 +176,7 @@ async fn a_legacy_file_left_in_place_after_an_import_counts_as_done() {
 
     write_legacy_file(&dirs.legacy);
     let second = boot(&dirs).await;
-    assert_eq!(accounts(&second).await.len(), 2);
+    assert_eq!(accounts(&second).await.len(), 1);
     assert!(!dirs.legacy.exists());
     assert!(imported_path(&dirs.legacy).exists());
     second.shutdown().await;
@@ -261,7 +263,7 @@ async fn e2e_demo_migration_moves_accounts_deletes_old_keys_and_is_idempotent() 
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(providers.providers.len(), 6);
+    assert_eq!(providers.providers.len(), 5);
 
     let pool_keys = kv_keys(&host.kernel, POOL_NS).await;
     assert_eq!(pool_keys, vec!["grant:c1", "grant:g1", "grant:o1"]);

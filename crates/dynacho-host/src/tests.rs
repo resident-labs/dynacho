@@ -495,7 +495,7 @@ async fn create_smoke_profile(router: &axum::Router) {
         "create",
         json!({ "profile": {
             "name": "smoke",
-            "provider": "anthropic",
+            "provider": "openai",
             "model": "mock"
         } }),
     )
