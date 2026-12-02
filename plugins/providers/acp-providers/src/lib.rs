@@ -8,6 +8,7 @@ mod attachments;
 pub mod claude;
 pub mod client;
 mod events;
+mod external_turn;
 pub mod host;
 pub mod installer;
 pub mod manifest;

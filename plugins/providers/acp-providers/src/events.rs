@@ -63,13 +63,11 @@ pub(crate) async fn project_update<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn finish_turn<H: Host + ?Sized>(
+pub(crate) async fn flush_partial_assistant<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    turn_id: u64,
-    state: TurnProjection,
-) -> Result<TurnRes, HostError> {
-    clear_stream(host, session_id).await;
+    state: &TurnProjection,
+) -> Result<(), HostError> {
     if !state.segment_text.trim().is_empty() {
         append_event(
             host,
@@ -79,6 +77,17 @@ pub(crate) async fn finish_turn<H: Host + ?Sized>(
         )
         .await?;
     }
+    Ok(())
+}
+
+pub(crate) async fn finish_turn<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    turn_id: u64,
+    state: TurnProjection,
+) -> Result<TurnRes, HostError> {
+    clear_stream(host, session_id).await;
+    flush_partial_assistant(host, session_id, &state).await?;
     let done_payload = json!({
         "session_id": session_id,
         "turn_id": turn_id,
@@ -108,15 +117,7 @@ pub(crate) async fn finish_cancelled<H: Host + ?Sized>(
     state: TurnProjection,
 ) -> Result<TurnRes, HostError> {
     clear_stream(host, session_id).await;
-    if !state.segment_text.trim().is_empty() {
-        append_event(
-            host,
-            session_id,
-            "assistant_message",
-            json!({ "role": "assistant", "content": &state.segment_text }),
-        )
-        .await?;
-    }
+    flush_partial_assistant(host, session_id, &state).await?;
     let payload = json!({
         "session_id": session_id,
         "turn_id": turn_id,
