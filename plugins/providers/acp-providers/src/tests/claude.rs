@@ -561,7 +561,7 @@ async fn claude_errors_and_rate_limit_trigger_account_switch() {
     let err = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_rl", "sonnet", "hi"))
         .await
         .unwrap_err();
-    assert_eq!(err.code, "account_switch");
+    assert_eq!(err.code, "rate_limited");
 }
 
 #[tokio::test]

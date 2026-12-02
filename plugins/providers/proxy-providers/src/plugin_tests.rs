@@ -5,7 +5,8 @@ use dyna_accounts_contracts::{
     SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_kernel::{BoxFuture, Payload, PluginInstance};
+use nacho_contracts::providers::ProviderErrorKind;
+use nacho_kernel::{BoxFuture, KernelError, Payload, PluginInstance};
 use serde_json::json;
 
 use crate::SERVICE_NAME;
@@ -18,6 +19,23 @@ use crate::vendor::{
 
 struct MockAdapter {
     vendor: Vendor,
+    fail_with: Option<VendorError>,
+}
+
+impl MockAdapter {
+    fn ok(vendor: Vendor) -> Self {
+        Self {
+            vendor,
+            fail_with: None,
+        }
+    }
+
+    fn failing(vendor: Vendor, err: VendorError) -> Self {
+        Self {
+            vendor,
+            fail_with: Some(err),
+        }
+    }
 }
 
 impl VendorAdapter for MockAdapter {
@@ -30,8 +48,12 @@ impl VendorAdapter for MockAdapter {
         account: &'a AccountRecord,
         _req: CompleteReq,
     ) -> BoxFuture<'a, Result<CompleteRes, VendorError>> {
+        let fail = self.fail_with.clone();
         let content = format!("ok:{}", account.id);
         Box::pin(async move {
+            if let Some(err) = fail {
+                return Err(err);
+            }
             Ok(CompleteRes {
                 content,
                 tool_calls: Vec::new(),
@@ -81,13 +103,9 @@ impl VendorAdapter for MockAdapter {
 }
 
 #[tokio::test]
-async fn mount_registers_providers_and_complete_routes_via_dyna_accounts() {
+async fn mount_registers_providers_and_complete_uses_single_account() {
     let host = TestHost::new().await;
-    let plugin = host
-        .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Codex,
-        })])
-        .await;
+    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
 
     let providers = host.accounts.providers.lock().unwrap().clone();
     assert_eq!(providers.len(), 2);
@@ -96,25 +114,76 @@ async fn mount_registers_providers_and_complete_routes_via_dyna_accounts() {
     assert!(providers.iter().any(|p| p.id == "opencode-go" && p.auth_kind == AuthKind::ApiKey));
 
     seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
-    let req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    seed_account(&host, plugin.store(), "x2", Vendor::Codex, "b@test").await;
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x2".to_owned());
     let res: CompleteRes = plugin
         .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
         .await
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(res.content, "ok:x1");
-    assert_eq!(host.accounts.outcomes.lock().unwrap().len(), 1);
+    assert_eq!(res.content, "ok:x2");
+    assert!(host.accounts.outcomes.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn complete_maps_rate_limit_and_auth_errors_to_structured_codes() {
+    let host = TestHost::new().await;
+    let plugin = host
+        .plugin(vec![Arc::new(MockAdapter::failing(
+            Vendor::Codex,
+            VendorError::HttpStatus {
+                status: 429,
+                code: "rate_limit".to_owned(),
+                message: "quota hit".to_owned(),
+                retry_after_secs: Some(90),
+            },
+        ))])
+        .await;
+    seed_account(&host, plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let mut req = complete_req("openai", "gpt-5.3-codex", "ses-1");
+    req.config.account_id = Some("x1".to_owned());
+    let err = plugin
+        .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+        .await
+        .unwrap_err();
+    match err {
+        KernelError::Plugin { code, message } => {
+            assert_eq!(code, ProviderErrorKind::RateLimited.code());
+            assert!(message.contains("retry_after_secs=90"));
+        }
+        other => panic!("expected plugin error, got {other:?}"),
+    }
+
+    let auth_host = TestHost::new().await;
+    let auth_plugin = auth_host
+        .plugin(vec![Arc::new(MockAdapter::failing(
+            Vendor::Codex,
+            VendorError::InvalidGrant {
+                permanent: false,
+                message: "revoked".to_owned(),
+            },
+        ))])
+        .await;
+    seed_account(&auth_host, auth_plugin.store(), "x1", Vendor::Codex, "a@test").await;
+    let auth_err = auth_plugin
+        .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
+        .await
+        .unwrap_err();
+    match auth_err {
+        KernelError::Plugin { code, .. } => {
+            assert_eq!(code, ProviderErrorKind::AuthExpired.code());
+        }
+        other => panic!("expected plugin error, got {other:?}"),
+    }
+    assert!(auth_host.accounts.outcomes.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn vendor_callbacks_handle_signin_refresh_and_delete() {
     let host = TestHost::new().await;
-    let plugin = host
-        .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Codex,
-        })])
-        .await;
+    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
 
     let started: dyna_accounts_contracts::PendingSignIn = plugin
         .invoke_service(
@@ -164,11 +233,7 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
 #[tokio::test]
 async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
     let host = TestHost::new().await;
-    let plugin = host
-        .plugin(vec![Arc::new(MockAdapter {
-            vendor: Vendor::Codex,
-        })])
-        .await;
+    let plugin = host.plugin(vec![Arc::new(MockAdapter::ok(Vendor::Codex))]).await;
 
     let models: ListModelsRes = plugin
         .invoke_service(

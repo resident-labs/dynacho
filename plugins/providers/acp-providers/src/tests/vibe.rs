@@ -384,7 +384,11 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
             "session_id": "ses_v1",
             "prompt": "say hi",
             "images": [],
-            "model_config": { "provider": "mistral-vibe", "model": "devstral-2" },
+            "model_config": {
+                "provider": "mistral-vibe",
+                "model": "devstral-2",
+                "account_id": "vibe_acct_1"
+            },
             "max_steps": 12,
         }),
     )

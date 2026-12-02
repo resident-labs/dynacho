@@ -299,7 +299,7 @@ impl DynaModelPoolPlugin {
         }
     }
 
-    async fn active_account_for(&self, vendor: Vendor) -> Option<AccountRecord> {
+    pub(crate) async fn active_account_for(&self, vendor: Vendor) -> Option<AccountRecord> {
         let ctx = self.ctx.get()?;
         let req = ListAccountsReq {
             provider_id: Some(vendor.provider_id().to_owned()),

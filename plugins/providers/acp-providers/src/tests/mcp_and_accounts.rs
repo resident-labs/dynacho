@@ -413,10 +413,8 @@ async fn sandbox_routing_respects_per_session_binding_without_eager_ensure() {
 }
 
 #[tokio::test]
-async fn usage_limit_reports_quota_refusal_and_switches() {
+async fn usage_limit_returns_structured_rate_limited_without_reporting() {
     let host = FakeHost::new();
-    seed_account(&host, "acct_1", "fake-agy", true).await;
-    seed_account(&host, "acct_2", "fake-agy", false).await;
     let log = Arc::new(FakeAcpLog::default());
     log.prompt_outcomes
         .lock()
@@ -427,18 +425,14 @@ async fn usage_limit_reports_quota_refusal_and_switches() {
     let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_sw", "fake-agy", "m"))
         .await
         .unwrap_err();
-    assert_eq!(err.code, "account_switch");
-    let reports = host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME);
-    assert!(reports.iter().any(|r| {
-        r["account_id"] == "acct_1" && r["outcome"]["kind"] == "quota_refusal"
-    }));
+    assert_eq!(err.code, "rate_limited");
+    assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
+    assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
 }
 
 #[tokio::test]
-async fn restricted_error_quarantines_without_switching() {
+async fn restricted_error_returns_structured_auth_expired_without_reporting() {
     let host = FakeHost::new();
-    seed_account(&host, "acct_1", "fake-agy", true).await;
-    seed_account(&host, "acct_2", "fake-agy", false).await;
     let log = Arc::new(FakeAcpLog::default());
     log.prompt_outcomes
         .lock()
@@ -449,17 +443,8 @@ async fn restricted_error_quarantines_without_switching() {
     let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "fake-agy", "m"))
         .await
         .unwrap_err();
-    assert_eq!(err.code, "account_restricted");
-    let reports = host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME);
-    assert!(reports.iter().any(|r| {
-        r["account_id"] == "acct_1"
-            && r["outcome"]["kind"] == "quarantine"
-            && r["outcome"]["allow_switch"] == false
-    }));
-    assert_eq!(
-        host.accounts.lock().unwrap().get("acct_1").unwrap().state,
-        AccountState::Quarantined
-    );
+    assert_eq!(err.code, "auth_expired");
+    assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 
 fn seed_with_state(host: &FakeHost, id: &str, provider: &str, state: AccountState) {

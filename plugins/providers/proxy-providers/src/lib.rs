@@ -24,7 +24,7 @@ mod stream_draft_tests;
 pub(crate) mod test_support;
 
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::ACCOUNTS_SERVICE;
 use nacho_contracts::llm::CompleteReq;
@@ -32,7 +32,6 @@ use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::Deserialize;
 
-use crate::complete::{DEFAULT_TRANSIENT_BACKOFFS, MAX_ADMISSION_COOLDOWN, MAX_ADMISSION_JITTER};
 use crate::context_cell::ContextCell;
 use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
 use crate::refresh::{DEFAULT_SHUTDOWN_DRAIN_TIMEOUT, RefreshConfig, RefreshManager};
@@ -56,9 +55,6 @@ pub struct DynaModelPoolPlugin {
     ctx: ContextCell,
     signin: Mutex<Option<signin::PendingSignIn>>,
     pending_key_signin: Mutex<Option<vendor_callbacks::PendingKeySignIn>>,
-    transient_backoffs: [Duration; 2],
-    max_cooldown: Duration,
-    max_jitter: Duration,
 }
 
 impl Default for DynaModelPoolPlugin {
@@ -92,9 +88,6 @@ impl DynaModelPoolPlugin {
             vendors: RwLock::new(vendors),
             signin: Mutex::new(None),
             pending_key_signin: Mutex::new(None),
-            transient_backoffs: DEFAULT_TRANSIENT_BACKOFFS,
-            max_cooldown: MAX_ADMISSION_COOLDOWN,
-            max_jitter: MAX_ADMISSION_JITTER,
         }
     }
 

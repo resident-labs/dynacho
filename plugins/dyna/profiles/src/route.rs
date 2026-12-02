@@ -219,7 +219,7 @@ async fn dispatch<H: Host + ?Sized>(
         model: profile.model.clone(),
         base_url: None,
         api_key: None,
-        account_id: None,
+        account_id: req.config.account_id.clone(),
         max_tokens,
         reasoning_effort: profile.thinking,
     };
