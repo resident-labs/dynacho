@@ -384,6 +384,7 @@ impl AcpVendor for FakeVendor {
         _account_dir: &Path,
         _session_cwd: &Path,
         _session_id: &str,
+        _system_prompt: &str,
     ) -> Result<VendorLaunchSpec, HostError> {
         Ok(VendorLaunchSpec {
             program: "fake-acp".to_owned(),

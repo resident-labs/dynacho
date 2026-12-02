@@ -54,6 +54,7 @@ pub trait AcpVendor: Send + Sync {
         account_dir: &Path,
         session_cwd: &Path,
         session_id: &str,
+        system_prompt: &str,
     ) -> Result<VendorLaunchSpec, HostError>;
 
     fn classify_error(
@@ -66,6 +67,10 @@ pub trait AcpVendor: Send + Sync {
     fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption>;
 
     fn system_prompt_meta(&self, system_prompt: &str) -> Option<Value>;
+
+    fn session_agent(&self, _session_id: &str) -> Option<String> {
+        None
+    }
 
     fn strip_tool_args(&self, args: Value) -> Value;
 

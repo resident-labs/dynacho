@@ -17,7 +17,8 @@ use crate::vibe::binary::{
     VIBE_VERSION, release_url, validate_release_url, verify_archive_file, verify_sha256,
 };
 use crate::vibe::config::{
-    DISABLED_TOOLS, DYNA_AGENT_INSTRUCTIONS, build_clean_env, write_account_config,
+    DISABLED_TOOLS, DYNA_AGENT_INSTRUCTIONS, build_clean_env, session_agent_name,
+    write_account_config,
 };
 use crate::vibe::errors::{classify_error, parse_account_budget};
 use crate::vibe::login::{read_whoami_email, validate_reconnect_id, validate_signin_url};
@@ -292,4 +293,51 @@ fn vibe_vendor_properties_and_model_catalog_cache_with_fallback() {
     assert_eq!(cached.len(), 1);
     assert_eq!(cached[0].id, "devstral-2");
     assert_eq!(cached[0].label.as_deref(), Some("Devstral 2"));
+}
+
+#[tokio::test]
+async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend() {
+    assert_eq!(session_agent_name("ses_123"), "dyna-ses_123");
+    assert_eq!(session_agent_name("../bad/id"), "dyna-___bad_id");
+    assert_eq!(session_agent_name(""), "dyna");
+
+    let host = FakeHost::new();
+    host.set_system_prompt("Line 1 \"quoted\" \\ path\nLine 2");
+    host.set_profile("vibe-fast", "mistral-vibe", "devstral-2");
+    seed_account(&host, "vibe_acct_1", "mistral-vibe", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(PathBuf::from("vibe-acp")));
+    let state = test_state("vibe-sysprompt", vec![vendor], Arc::clone(&log));
+
+    let _ = api::dispatch(
+        &state,
+        &host,
+        "run_turn",
+        json!({
+            "session_id": "ses_v1",
+            "prompt": "say hi",
+            "images": [],
+            "model_config": { "provider": PROFILES_SERVICE, "model": "vibe-fast" },
+            "max_steps": 12,
+        }),
+    )
+    .await
+    .unwrap();
+
+    let agent_path = state
+        .data_dir
+        .join("mistral-vibe/accounts/vibe_acct_1/agents/dyna-ses_v1.toml");
+    let agent_toml = fs::read_to_string(&agent_path).unwrap();
+    assert!(agent_toml.contains(r#"Line 1 \"quoted\" \\ path\nLine 2\n\n"#), "{agent_toml}");
+    assert!(agent_toml.contains(DYNA_AGENT_INSTRUCTIONS), "{agent_toml}");
+
+    let cfg_calls = log.params_for("session/set_config_option");
+    assert_eq!(cfg_calls.len(), 2);
+    assert_eq!(cfg_calls[0]["configId"], "agent");
+    assert_eq!(cfg_calls[0]["value"], "dyna-ses_v1");
+    assert_eq!(cfg_calls[1]["configId"], "model");
+    assert_eq!(cfg_calls[1]["value"], "devstral-2");
+
+    let prompt_calls = log.params_for("session/prompt");
+    assert_eq!(prompt_calls[0]["prompt"][0]["text"], "say hi");
 }
