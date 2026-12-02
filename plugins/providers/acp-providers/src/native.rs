@@ -240,18 +240,8 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .get("source_id")
                 .and_then(Value::as_str)
                 .map(str::to_owned);
-            let force = payload
-                .get("force")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
             let host = ContextHost { ctx };
-            crate::usage_sync::handle_refresh_requested(
-                &state,
-                &host,
-                source_id.as_deref(),
-                force,
-            )
-            .await;
+            crate::usage_sync::handle_refresh_requested(&state, &host, source_id.as_deref()).await;
             Ok(())
         })
     }

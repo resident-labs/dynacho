@@ -1,8 +1,8 @@
 pub mod config;
 pub mod errors;
 pub mod login;
-pub mod oauth_refresh;
 pub mod stream;
+pub mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -75,6 +75,10 @@ impl AcpVendor for ClaudeVendor {
 
     fn default_label_prefix(&self) -> &str {
         "Claude Code"
+    }
+
+    fn binary_path(&self) -> Option<&Path> {
+        Some(self.binary_path.as_path())
     }
 
     fn credentials_missing(&self, account_dir: &Path) -> bool {

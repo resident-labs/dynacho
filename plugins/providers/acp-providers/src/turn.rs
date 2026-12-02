@@ -18,7 +18,6 @@ use tokio::sync::mpsc;
 
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
-use crate::claude::oauth_refresh::ClaudeRefreshTracker;
 use crate::client::SessionClient;
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, decode, encode, kv_delete, random_hex};
@@ -47,7 +46,6 @@ pub struct AgentCliState {
     pub retry_delays: [Duration; 2],
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
-    pub(crate) claude_refresh: Arc<ClaudeRefreshTracker>,
     ui_notifier: Mutex<Option<UiNotifier>>,
     turn_counter: AtomicU32,
 }
@@ -67,10 +65,15 @@ impl AgentCliState {
             retry_delays: [Duration::from_secs(1), Duration::from_secs(4)],
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
-            claude_refresh: Arc::new(ClaudeRefreshTracker::default()),
             ui_notifier: Mutex::new(None),
             turn_counter: AtomicU32::new(1),
         }
+    }
+
+    pub(crate) fn claude_binary_path(&self) -> Option<&Path> {
+        self.vendors
+            .get(crate::claude::PROVIDER_ID)
+            .and_then(|v| v.binary_path())
     }
 
     pub(crate) fn vibe_binary_path(&self) -> Option<&Path> {

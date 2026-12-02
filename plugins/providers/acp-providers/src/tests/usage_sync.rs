@@ -1,21 +1,15 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use axum::extract::State as AxumState;
-use axum::http::StatusCode;
-use axum::routing::post;
-use axum::{Json, Router};
 use dyna_accounts_contracts::{
     AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
 };
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
-use crate::claude::config::CREDENTIALS_FILE;
-use crate::claude::oauth_refresh::ClaudeRefreshTracker;
+use crate::claude::ClaudeVendor;
+use crate::claude::usage::{fetch_claude_usage, parse_claude_get_usage};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::ACCOUNTS_SERVICE;
 use crate::tests::temp_data_dir;
@@ -109,45 +103,6 @@ fn write_executable_script(path: &Path, body: &str) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, body).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-struct MockTokenServer {
-    hits: Arc<AtomicUsize>,
-    status: StatusCode,
-    response: Value,
-    seen_bodies: Arc<Mutex<Vec<Value>>>,
-}
-
-async fn spawn_mock_token_server(
-    status: StatusCode,
-    response: Value,
-) -> (String, Arc<AtomicUsize>, Arc<Mutex<Vec<Value>>>) {
-    let hits = Arc::new(AtomicUsize::new(0));
-    let seen_bodies = Arc::new(Mutex::new(Vec::new()));
-    let state = Arc::new(MockTokenServer {
-        hits: Arc::clone(&hits),
-        status,
-        response,
-        seen_bodies: Arc::clone(&seen_bodies),
-    });
-    let app = Router::new()
-        .route(
-            "/v1/oauth/token",
-            post(
-                |AxumState(st): AxumState<Arc<MockTokenServer>>, Json(body): Json<Value>| async move {
-                    st.hits.fetch_add(1, Ordering::SeqCst);
-                    st.seen_bodies.lock().unwrap().push(body);
-                    (st.status, Json(st.response.clone()))
-                },
-            ),
-        )
-        .with_state(state);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
-    });
-    (format!("http://{addr}/v1/oauth/token"), hits, seen_bodies)
 }
 
 #[tokio::test]
@@ -268,170 +223,131 @@ async fn vibe_app_server_times_out_cleanly() {
     assert!(err.message().contains("Timed out"));
 }
 
+#[cfg(unix)]
 #[tokio::test]
-async fn claude_oauth_refreshes_expired_token_atomically_and_backs_off_on_failure() {
-    let data_dir = temp_data_dir("claude-oauth-refresh");
-    let acct_dir = data_dir.join("claude-code").join("accounts").join("claude_acct_1");
-    fs::create_dir_all(&acct_dir).unwrap();
-    let creds_path = acct_dir.join(CREDENTIALS_FILE);
-    fs::write(
-        &creds_path,
-        json!({
-            "otherKey": "keep-me",
-            "claudeAiOauth": {
-                "accessToken": "old-access",
-                "refreshToken": "old-refresh",
-                "expiresAt": 1_700_000_000_000_i64,
-                "subscriptionType": "max",
-                "scopes": ["user:profile"]
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
+async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
+    let data_dir = temp_data_dir("claude-stdio-usage");
+    let bin_dir = data_dir.join("bin");
+    fs::create_dir_all(&bin_dir).unwrap();
+    let claude_bin = bin_dir.join("claude");
+    let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}}\n'
+      ;;
+    *'"subtype":"get_usage"'*)
+      if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$DISABLE_AUTOUPDATER" != "1" ] || [ "$DISABLE_TELEMETRY" != "1" ]; then
+        printf '{"type":"control_response","response":{"subtype":"error","request_id":"req_usage","error":"bad env"}}\n'
+      else
+        printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":22,"resets_at":"2026-12-07T15:00:00Z"},"seven_day":{"utilization":40,"utilization_precise":40.5,"resets_at":"2026-12-07T21:59:59.814979+00:00"},"seven_day_opus":{"utilization":15,"resets_at":"2026-12-07T21:59:59Z"},"seven_day_sonnet":null,"extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":2500,"utilization":25}}}}}\n'
+      fi
+      ;;
+  esac
+done
+"#;
+    write_executable_script(&claude_bin, script);
 
-    let (url, hits, bodies) = spawn_mock_token_server(
-        StatusCode::OK,
-        json!({
-            "access_token": "new-access",
-            "refresh_token": "new-refresh",
-            "expires_in": 3600
-        }),
+    let host = SyncMockHost {
+        accounts: vec![sample_claude_account()],
+        usage_mounted: true,
+        usage_calls: Mutex::new(Vec::new()),
+    };
+    sync_claude_summary(
+        &host,
+        &data_dir,
+        Some(claude_bin.as_path()),
+        Duration::from_secs(5),
+        &sample_claude_account(),
     )
     .await;
-    let tracker = ClaudeRefreshTracker::new(url);
-    let now_ms = 1_700_000_100_000_i64;
-    let info = tracker
-        .ensure_fresh("claude_acct_1", &creds_path, false, now_ms)
-        .await
-        .unwrap();
-    assert_eq!(info.access_token, "new-access");
-    assert_eq!(info.plan.as_deref(), Some("Claude Max"));
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert_eq!(bodies.lock().unwrap()[0]["grant_type"], "refresh_token");
-    assert_eq!(bodies.lock().unwrap()[0]["refresh_token"], "old-refresh");
+    let calls = host.usage_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "update_source");
+    assert_eq!(calls[0].1["id"], claude_source_id("claude_acct_1"));
+    assert_eq!(calls[0].1["kind"], "claude");
+    assert_eq!(calls[0].1["mode"], "push");
+    assert!(calls[0].1.get("token").is_none());
 
-    let saved: Value = serde_json::from_slice(&fs::read(&creds_path).unwrap()).unwrap();
-    assert_eq!(saved["otherKey"], "keep-me");
-    assert_eq!(saved["claudeAiOauth"]["accessToken"], "new-access");
-    assert_eq!(saved["claudeAiOauth"]["refreshToken"], "new-refresh");
-    assert_eq!(saved["claudeAiOauth"]["subscriptionType"], "max");
-    assert_eq!(saved["claudeAiOauth"]["scopes"][0], "user:profile");
-    assert_eq!(saved["claudeAiOauth"]["expiresAt"], now_ms + 3_600_000);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = fs::metadata(&creds_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600);
-    }
+    assert_eq!(calls[1].0, "report_snapshot");
+    let acct = &calls[1].1["accounts"][0];
+    assert_eq!(acct["plan"], "Claude Max");
+    assert!(acct["unavailable"].is_null());
+    let windows = acct["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 4);
+    assert_eq!(windows[0]["id"], "five_hour");
+    assert_eq!(windows[0]["label"], "Session");
+    assert_eq!(windows[1]["id"], "seven_day");
+    assert_eq!(windows[1]["used_percent"], 40.5);
+    assert_eq!(windows[2]["id"], "seven_day_opus");
+    assert_eq!(windows[2]["label"], "Weekly \u{00b7} Opus");
+    assert_eq!(windows[3]["id"], "monthly_spend");
+    assert_eq!(windows[3]["used_percent"], 25.0);
+}
 
-    let fresh = tracker
-        .ensure_fresh("claude_acct_1", &creds_path, false, now_ms + 60_000)
+#[cfg(unix)]
+#[tokio::test]
+async fn claude_stdio_probe_times_out_and_handles_unavailable_rate_limits() {
+    let data_dir = temp_data_dir("claude-timeout");
+    let claude_bin = data_dir.join("claude");
+    write_executable_script(&claude_bin, "#!/bin/sh\nsleep 10\n");
+    let err = fetch_claude_usage(&claude_bin, &data_dir, Duration::from_millis(120))
         .await
-        .unwrap();
-    assert_eq!(fresh.access_token, "new-access");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
+        .unwrap_err();
+    assert_eq!(err.reason(), "probe_failed");
+    assert!(err.message().contains("Timed out"));
+
+    let unavail = parse_claude_get_usage(&json!({
+        "subscription_type": "pro",
+        "rate_limits_available": false,
+        "rate_limits": null
+    }))
+    .unwrap_err();
+    assert_eq!(unavail.reason(), "unsupported");
+
+    let zero_cap = parse_claude_get_usage(&json!({
+        "subscription_type": "max",
+        "rate_limits_available": true,
+        "rate_limits": {
+            "seven_day": { "utilization": 100, "resets_at": "2026-12-07T22:00:00Z" },
+            "extra_usage": { "is_enabled": true, "monthly_limit": 0, "used_credits": 0, "utilization": null }
+        }
+    }))
+    .unwrap();
+    assert!(zero_cap.zero_spend_cap);
 }
 
 #[tokio::test]
-async fn claude_oauth_failure_records_backoff_and_keeps_existing_token() {
-    let data_dir = temp_data_dir("claude-oauth-backoff");
-    let creds_path = data_dir.join(CREDENTIALS_FILE);
-    fs::write(
-        &creds_path,
-        json!({
-            "claudeAiOauth": {
-                "accessToken": "stale-access",
-                "refreshToken": "rt-1",
-                "expiresAt": 1_700_000_000_000_i64,
-                "subscriptionType": "pro"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-    let (url, hits, _) =
-        spawn_mock_token_server(StatusCode::INTERNAL_SERVER_ERROR, json!({ "error": "boom" }))
-            .await;
-    let tracker = ClaudeRefreshTracker::new(url);
-    let now_ms = 1_700_000_100_000_i64;
-    let first = tracker
-        .ensure_fresh("acct_b", &creds_path, false, now_ms)
-        .await
-        .unwrap();
-    assert_eq!(first.access_token, "stale-access");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-    assert!(tracker.backoff_until_secs("acct_b").unwrap() >= now_ms / 1000 + 30);
-
-    let second = tracker
-        .ensure_fresh("acct_b", &creds_path, false, now_ms + 5_000)
-        .await
-        .unwrap();
-    assert_eq!(second.access_token, "stale-access");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-
-    let forced = tracker
-        .ensure_fresh("acct_b", &creds_path, true, now_ms + 10_000)
-        .await
-        .unwrap();
-    assert_eq!(forced.access_token, "stale-access");
-    assert_eq!(hits.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn claude_code_usage_sync_and_refresh_requested_topic_routing() {
-    let data_dir = temp_data_dir("claude-usage-sync");
-    let acct_dir = data_dir
-        .join("claude-code")
-        .join("accounts")
-        .join("claude_acct_1");
-    fs::create_dir_all(&acct_dir).unwrap();
-    fs::write(
-        acct_dir.join(CREDENTIALS_FILE),
-        json!({
-            "claudeAiOauth": {
-                "accessToken": "sk-ant-oat01-test-token",
-                "subscriptionType": "max"
-            }
-        })
-        .to_string(),
-    )
-    .unwrap();
-
+async fn claude_missing_binary_and_refresh_requested_topic_routing() {
+    let data_dir = temp_data_dir("claude-missing-bin");
     let host = SyncMockHost {
         accounts: vec![sample_claude_account(), sample_vibe_account()],
         usage_mounted: true,
         usage_calls: Mutex::new(Vec::new()),
     };
     let state = AgentCliState::new(
-        data_dir.clone(),
-        vec![Arc::new(VibeVendor::new(PathBuf::from(
-            "/nonexistent/vibe-bin/vibe-acp",
-        )))],
+        data_dir,
+        vec![
+            Arc::new(ClaudeVendor::new(PathBuf::from(
+                "/nonexistent/claude-bin/claude",
+            ))),
+            Arc::new(VibeVendor::new(PathBuf::from(
+                "/nonexistent/vibe-bin/vibe-acp",
+            ))),
+        ],
     );
-    sync_claude_summary(
-        &host,
-        &data_dir,
-        &state.claude_refresh,
-        &sample_claude_account(),
-        false,
-    )
-    .await;
-    let calls = host.usage_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].0, "update_source");
-    assert_eq!(calls[0].1["id"], claude_source_id("claude_acct_1"));
-    assert_eq!(calls[0].1["token"], "sk-ant-oat01-test-token");
-    assert_eq!(calls[0].1["plan"], "Claude Max");
-
-    host.usage_calls.lock().unwrap().clear();
-    handle_refresh_requested(&state, &host, Some(&claude_source_id("claude_acct_1")), false).await;
+    handle_refresh_requested(&state, &host, Some(&claude_source_id("claude_acct_1"))).await;
     let targeted = host.usage_calls.lock().unwrap().clone();
-    assert_eq!(targeted.len(), 1);
+    assert_eq!(targeted.len(), 2);
     assert_eq!(targeted[0].1["id"], claude_source_id("claude_acct_1"));
+    assert_eq!(targeted[0].1["mode"], "push");
+    assert_eq!(
+        targeted[1].1["accounts"][0]["unavailable"]["reason"],
+        "unsupported"
+    );
 
     host.usage_calls.lock().unwrap().clear();
-    handle_refresh_requested(&state, &host, None, false).await;
+    handle_refresh_requested(&state, &host, None).await;
     let full = host.usage_calls.lock().unwrap().clone();
     assert!(full.iter().any(|(_, v)| v["id"] == claude_source_id("claude_acct_1")));
     assert!(full.iter().any(|(_, v)| v["id"] == vibe_source_id("vibe_acct_1")));
@@ -442,9 +358,14 @@ async fn usage_sync_silently_noops_when_model_usage_unmounted() {
     let data_dir = temp_data_dir("claude-usage-unmounted");
     let state = AgentCliState::new(
         data_dir,
-        vec![Arc::new(VibeVendor::new(PathBuf::from(
-            "/nonexistent/vibe-bin/vibe-acp",
-        )))],
+        vec![
+            Arc::new(ClaudeVendor::new(PathBuf::from(
+                "/nonexistent/claude-bin/claude",
+            ))),
+            Arc::new(VibeVendor::new(PathBuf::from(
+                "/nonexistent/vibe-bin/vibe-acp",
+            ))),
+        ],
     );
     let host = SyncMockHost {
         accounts: vec![sample_vibe_account(), sample_claude_account()],
