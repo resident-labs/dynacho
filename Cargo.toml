@@ -32,6 +32,7 @@ members = [
     "plugins/machines/hosts",
     "plugins/machines/images",
     "plugins/machines/images/core",
+    "plugins/machines/runtime-boat",
     "plugins/machines/runtime-podman",
     "plugins/prompts/agents-md",
     "plugins/prompts/prompt-diff",
