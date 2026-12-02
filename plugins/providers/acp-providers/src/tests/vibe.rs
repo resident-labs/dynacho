@@ -388,3 +388,13 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
     let prompt_calls = log.params_for("session/prompt");
     assert_eq!(prompt_calls[0]["prompt"][0]["text"], "say hi");
 }
+
+#[test]
+fn mistral_vibe_uses_the_mistral_svg_icon() {
+    let vendor = crate::vibe::VibeVendor::new(PathBuf::from("vibe-acp"));
+    let icon = vendor.provider().icon;
+    assert!(icon.starts_with("<svg "), "{icon}");
+    assert!(icon.contains(r#"viewBox="0 0 24 24""#), "{icon}");
+    assert!(icon.contains("currentColor"), "{icon}");
+    assert!(icon.contains(r#"<rect x="4.5" y="10.5" width="15" height="3"/>"#), "{icon}");
+}

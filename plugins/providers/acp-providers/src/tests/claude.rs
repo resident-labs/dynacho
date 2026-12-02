@@ -718,3 +718,13 @@ async fn claude_ignores_allowed_rate_limit_and_keeps_unstreamed_text_after_think
         .unwrap_err();
     assert_eq!(err.code, "acp_turn_failed");
 }
+
+#[test]
+fn claude_code_uses_the_anthropic_svg_icon() {
+    let vendor = crate::claude::ClaudeVendor::new(PathBuf::from("claude"));
+    let icon = vendor.provider().icon;
+    assert!(icon.starts_with("<svg "), "{icon}");
+    assert!(icon.contains(r#"viewBox="0 0 24 24""#), "{icon}");
+    assert!(icon.contains("currentColor"), "{icon}");
+    assert!(icon.contains("M14.2 4h2.5L22 20h-2.6L14.2 4Z"), "{icon}");
+}
