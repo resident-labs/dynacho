@@ -43,6 +43,7 @@ impl ClaudeStreamClient {
         spec: &VendorLaunchSpec,
         cwd: &Path,
         session_id: String,
+        allowed_mcp_servers: Vec<String>,
     ) -> Result<Self, HostError> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
@@ -68,7 +69,13 @@ impl ClaudeStreamClient {
             .stdout
             .take()
             .ok_or_else(|| HostError::new("claude_spawn", "missing child stdout"))?;
-        Ok(Self::from_io_with_child(stdout, stdin, session_id, Some(child)))
+        Ok(Self::from_io_with_child(
+            stdout,
+            stdin,
+            session_id,
+            Some(child),
+            allowed_mcp_servers,
+        ))
     }
 
     pub fn from_io<R, W>(reader: R, writer: W, session_id: String) -> Self
@@ -76,7 +83,13 @@ impl ClaudeStreamClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_child(reader, writer, session_id, None)
+        Self::from_io_with_child(
+            reader,
+            writer,
+            session_id,
+            None,
+            vec!["sandbox".to_owned()],
+        )
     }
 
     fn from_io_with_child<R, W>(
@@ -84,6 +97,7 @@ impl ClaudeStreamClient {
         writer: W,
         session_id: String,
         child: Option<Child>,
+        allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
@@ -97,6 +111,7 @@ impl ClaudeStreamClient {
             Arc::clone(&writer),
             Arc::clone(&pending_controls),
             Arc::clone(&active_turn),
+            Arc::new(allowed_mcp_servers),
         );
         Self {
             next_id: AtomicU64::new(1),
@@ -260,6 +275,7 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
+    allowed_mcp_servers: Arc<Vec<String>>,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -271,7 +287,14 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            handle_frame(&writer, &pending_controls, &active_turn, msg).await;
+            handle_frame(
+                &writer,
+                &pending_controls,
+                &active_turn,
+                &allowed_mcp_servers,
+                msg,
+            )
+            .await;
         }
         fail_all(&pending_controls, &active_turn);
     })
@@ -281,12 +304,13 @@ async fn handle_frame(
     writer: &WriterHandle,
     pending_controls: &PendingControls,
     active_turn: &ActiveTurnSlot,
+    allowed_mcp_servers: &[String],
     msg: Value,
 ) {
     let kind = msg.get("type").and_then(Value::as_str).unwrap_or_default();
     match kind {
         "control_response" => handle_control_response(pending_controls, &msg),
-        "control_request" => handle_inbound_control(writer, &msg).await,
+        "control_request" => handle_inbound_control(writer, allowed_mcp_servers, &msg).await,
         "stream_event" => handle_stream_event(active_turn, &msg),
         "assistant" => handle_assistant_message(active_turn, &msg),
         "user" => handle_user_message(active_turn, &msg),
@@ -323,7 +347,11 @@ fn handle_control_response(pending_controls: &PendingControls, msg: &Value) {
     let _ = tx.send(result);
 }
 
-async fn handle_inbound_control(writer: &WriterHandle, msg: &Value) {
+async fn handle_inbound_control(
+    writer: &WriterHandle,
+    allowed_mcp_servers: &[String],
+    msg: &Value,
+) {
     let Some(req_id) = msg.get("request_id").and_then(Value::as_str) else {
         return;
     };
@@ -338,7 +366,7 @@ async fn handle_inbound_control(writer: &WriterHandle, msg: &Value) {
             "response": {
                 "subtype": "success",
                 "request_id": req_id,
-                "response": can_use_tool_decision(request),
+                "response": can_use_tool_decision(request, allowed_mcp_servers),
             }
         })
     } else {
@@ -354,12 +382,12 @@ async fn handle_inbound_control(writer: &WriterHandle, msg: &Value) {
     let _ = write_frame(writer, &reply).await;
 }
 
-pub(crate) fn can_use_tool_decision(request: &Value) -> Value {
+pub(crate) fn can_use_tool_decision(request: &Value, allowed_servers: &[String]) -> Value {
     let tool_name = request
         .get("tool_name")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if is_allowed_claude_mcp_tool(tool_name) {
+    if is_allowed_claude_mcp_tool(tool_name, allowed_servers) {
         let input = request.get("input").cloned().unwrap_or_else(|| json!({}));
         json!({
             "behavior": "allow",
@@ -373,8 +401,14 @@ pub(crate) fn can_use_tool_decision(request: &Value) -> Value {
     }
 }
 
-pub(crate) fn is_allowed_claude_mcp_tool(name: &str) -> bool {
-    name.starts_with("mcp__sandbox__") || name.starts_with("mcp__dyna__")
+pub(crate) fn is_allowed_claude_mcp_tool(name: &str, allowed_servers: &[String]) -> bool {
+    allowed_servers.iter().any(|server| {
+        !server.is_empty()
+            && name
+                .strip_prefix("mcp__")
+                .and_then(|rest| rest.strip_prefix(server.as_str()))
+                .is_some_and(|rest| rest.starts_with("__"))
+    })
 }
 
 fn handle_stream_event(active_turn: &ActiveTurnSlot, msg: &Value) {

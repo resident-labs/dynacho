@@ -64,6 +64,20 @@ impl SessionLocks {
         };
         lock.lock_owned().await
     }
+
+    pub(crate) fn evict(&self, session_id: &str) {
+        let mut map = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(lock) = map.get(session_id)
+            && std::sync::Arc::strong_count(lock) == 1
+        {
+            map.remove(session_id);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.sessions.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
 }
 
 #[cfg(not(feature = "native"))]
@@ -78,6 +92,8 @@ impl SessionLocks {
     pub(crate) async fn lock_session(&self, _session_id: &str) -> Held {
         Held
     }
+
+    pub(crate) fn evict(&self, _session_id: &str) {}
 }
 
 pub(crate) fn decode<T: DeserializeOwned>(value: Value) -> Result<T, HostError> {

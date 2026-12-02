@@ -234,8 +234,7 @@ async fn run_start_handshake(
         "method": "authenticate",
         "params": {
             "methodId": AUTH_METHOD,
-            "action": "start",
-            "_meta": { AUTH_METHOD: { "action": "start" } },
+            "_meta": { "action": "start" },
         },
     });
     let res = rpc_exchange(stdin, lines, 2, &start_req, RPC_TIMEOUT).await?;
@@ -268,12 +267,40 @@ async fn run_complete_rpc(
         "method": "authenticate",
         "params": {
             "methodId": AUTH_METHOD,
-            "action": "complete",
-            "attemptId": attempt_id,
-            "_meta": { AUTH_METHOD: { "action": "complete", "attemptId": attempt_id } },
+            "_meta": { "action": "complete", "attemptId": attempt_id },
         },
     });
-    let _ = rpc_exchange(stdin, lines, 3, &complete_req, COMPLETE_TIMEOUT).await?;
+    let res = rpc_exchange(stdin, lines, 3, &complete_req, COMPLETE_TIMEOUT).await?;
+    validate_complete_response(&res)
+}
+
+pub(crate) fn validate_complete_response(res: &Value) -> Result<(), HostError> {
+    let Some(meta) = res.get("_meta").and_then(|m| m.get(AUTH_METHOD)) else {
+        return Err(HostError::new(
+            "signin_failed",
+            "vibe-acp complete response missing _meta.browser-auth-delegated",
+        ));
+    };
+    let status = meta
+        .get("status")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    if status != "completed" {
+        return Err(HostError::new(
+            "signin_failed",
+            format!("vibe-acp sign-in did not complete (status: {status})"),
+        ));
+    }
+    let persist = meta
+        .get("persistResult")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    if persist != "completed" {
+        return Err(HostError::new(
+            "signin_failed",
+            format!("vibe-acp sign-in did not persist credentials (persistResult: {persist})"),
+        ));
+    }
     Ok(())
 }
 

@@ -16,7 +16,9 @@ use super::*;
 use crate::agy::binary::{AGY_VERSION, manifest_url, validate_download_url, verify_binary_file, verify_sha512};
 use crate::agy::config::{APP_DATA_DIR, build_clean_env, write_account_config};
 use crate::agy::errors::{classify_text, safe_message};
-use crate::agy::hook::evaluate_hook_input;
+use crate::agy::hook::{
+    ALLOWED_MCP_SERVERS_ENV, evaluate_hook_input, parse_allowed_servers_env,
+};
 use crate::agy::login::{
     LoginManager, TOKEN_FILE, read_token_email, validate_auth_url, validate_paste,
 };
@@ -42,14 +44,22 @@ fn write_error_db(account_dir: &Path, acp_sid: &str, step_type: i64, payload: &s
 }
 
 #[test]
-fn hook_allows_only_box_and_dyna_mcp_and_denies_builtins_and_bad_json() {
+fn hook_allows_only_configured_mcp_and_denies_builtins_and_bad_json() {
+    assert_eq!(parse_allowed_servers_env(None), vec!["sandbox"]);
+    let servers = parse_allowed_servers_env(Some("sandbox, github, sandbox"));
+    assert_eq!(servers, vec!["sandbox", "github"]);
+
     for allowed in [
         r#"{"toolCall":{"name":"mcp_sandbox_read_file","args":{}}}"#,
-        r#"{"toolCall":{"name":"mcp_dyna_post","args":{}}}"#,
+        r#"{"toolCall":{"name":"mcp_github_get_issue","args":{}}}"#,
         r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"sandbox"}}}"#,
-        r#"{"toolCall":{"name":"call_mcp_tool","args":{"serverName":"dyna"}}}"#,
+        r#"{"toolCall":{"name":"call_mcp_tool","args":{"serverName":"github"}}}"#,
     ] {
-        assert_eq!(evaluate_hook_input(allowed)["decision"], "allow", "{allowed}");
+        assert_eq!(
+            evaluate_hook_input(allowed, &servers)["decision"],
+            "allow",
+            "{allowed}"
+        );
     }
     for denied in [
         "not json",
@@ -59,10 +69,15 @@ fn hook_allows_only_box_and_dyna_mcp_and_denies_builtins_and_bad_json() {
         r#"{"toolCall":{"name":"search_web"}}"#,
         r#"{"toolCall":{"name":"run_workflow"}}"#,
         r#"{"toolCall":{"name":"swarm"}}"#,
+        r#"{"toolCall":{"name":"mcp_dyna_post","args":{}}}"#,
         r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"other"}}}"#,
         r#"{"toolCall":{"name":"call_mcp_tool","args":{}}}"#,
     ] {
-        assert_eq!(evaluate_hook_input(denied)["decision"], "deny", "{denied}");
+        assert_eq!(
+            evaluate_hook_input(denied, &servers)["decision"],
+            "deny",
+            "{denied}"
+        );
     }
 }
 
@@ -70,7 +85,8 @@ fn hook_allows_only_box_and_dyna_mcp_and_denies_builtins_and_bad_json() {
 fn config_writes_hooks_and_settings_and_builds_clean_env() {
     let dir = temp_data_dir("agy-cfg");
     let tmp = dir.join("tmp");
-    write_account_config(&dir, "/usr/local/bin/dyna-agy-hook").unwrap();
+    let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
+    write_account_config(&dir, "/usr/local/bin/dyna-agy-hook", &allowed).unwrap();
 
     let hooks: Value =
         serde_json::from_slice(&fs::read(dir.join("config/hooks.json")).unwrap()).unwrap();
@@ -85,16 +101,23 @@ fn config_writes_hooks_and_settings_and_builds_clean_env() {
             .unwrap();
     assert_eq!(settings["toolPermission"], "strict");
     assert_eq!(settings["allowNonWorkspaceAccess"], false);
-    assert_eq!(settings["permissions"]["allow"], json!(["mcp(sandbox/*)", "mcp(dyna/*)"]));
+    assert_eq!(
+        settings["permissions"]["allow"],
+        json!(["mcp(sandbox/*)", "mcp(github/*)"])
+    );
 
     let base = vec![
         ("PATH".to_owned(), "/usr/bin".to_owned()),
         ("GEMINI_API_KEY".to_owned(), "secret".to_owned()),
         ("HTTPS_PROXY".to_owned(), "http://proxy:8080".to_owned()),
         ("DISPLAY".to_owned(), ":0".to_owned()),
+        (ALLOWED_MCP_SERVERS_ENV.to_owned(), "spoofed".to_owned()),
     ];
     let env = build_clean_env(&base, &dir, &tmp, true);
-    assert!(!env.iter().any(|(k, _)| matches!(k.as_str(), "GEMINI_API_KEY" | "HTTPS_PROXY" | "DISPLAY")));
+    assert!(!env.iter().any(|(k, _)| matches!(
+        k.as_str(),
+        "GEMINI_API_KEY" | "HTTPS_PROXY" | "DISPLAY" | "DYNA_ALLOWED_MCP_SERVERS"
+    )));
     assert!(env.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
     assert!(env.iter().any(|(k, _)| k == "SSH_CONNECTION"));
     assert!(env.iter().any(|(k, v)| k == "HOME" && v == &dir.to_string_lossy()));

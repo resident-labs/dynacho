@@ -20,6 +20,22 @@ use crate::host::{Host, HostError, call_json};
 use crate::manifest::TOOLS_SERVICE;
 use crate::vendor::AcpVendor;
 
+pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
+    let mut names = Vec::new();
+    for spec in mcp_servers {
+        if let Some(name) = spec.get("name").and_then(Value::as_str).map(str::trim)
+            && !name.is_empty()
+            && !names.iter().any(|existing| existing == name)
+        {
+            names.push(name.to_owned());
+        }
+    }
+    if names.is_empty() {
+        names.push("sandbox".to_owned());
+    }
+    names
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
     pub bearer: String,

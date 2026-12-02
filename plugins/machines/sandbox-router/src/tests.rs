@@ -163,6 +163,8 @@ impl Host for FakeHost {
             })),
             (services::RUNTIMES, "register" | "unregister")
             | (services::TIMER, "schedule" | "cancel") => Ok(Value::Null),
+            (services::TOOLS, "list_defs") => Ok(json!({ "tools": [{ "name": "local_read" }] })),
+            (services::TOOLS, "invoke") => Ok(json!({ "ok": true, "summary": "local", "output": "local_ok" })),
             _ => self.handle_backend(service, method, input),
         };
         Box::pin(async move { res })
@@ -303,4 +305,43 @@ fn unavailable_pinned_backend_errors_until_unpinned() {
         decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-pin" })).unwrap())
             .unwrap();
     assert_eq!(moved.runtime_id, "boat");
+}
+
+#[test]
+fn fallback_local_routes_when_tiers_exhausted_and_evicts_session_locks() {
+    let host = FakeHost::default();
+    let locks = SessionLocks::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    let dispatch = |method, input| run(api::dispatch(&host, &locks, SERVICE, method, input));
+    let policy = json!({
+        "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }],
+        "fallback_local": true
+    });
+    dispatch("configure", policy).unwrap();
+
+    let cap: SandboxCapacityRes = decode(dispatch(METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
+    assert!(cap.healthy);
+
+    let ensured: SandboxEnsureRes =
+        decode(dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-loc" })).unwrap()).unwrap();
+    assert_eq!(ensured.runtime_id, "local");
+    assert!(ensured.ready);
+    assert_eq!(locks.len(), 1);
+
+    let tools = dispatch(METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-loc" })).unwrap();
+    assert_eq!(tools["tools"][0]["name"], "local_read");
+    let invoked = dispatch(
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-loc", "tool_name": "local_read", "arguments": {} }),
+    )
+    .unwrap();
+    assert_eq!(invoked["output"], "local_ok");
+
+    dispatch("clear", json!({ "session_id": "s-loc" })).unwrap();
+    assert_eq!(locks.len(), 0);
+
+    dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-unpin" })).unwrap();
+    assert_eq!(locks.len(), 1);
+    dispatch("unpin_session", json!({ "session_id": "s-unpin" })).unwrap();
+    assert_eq!(locks.len(), 0);
 }

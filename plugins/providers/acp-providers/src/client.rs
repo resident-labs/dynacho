@@ -20,14 +20,22 @@ impl SessionClient {
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
+        allowed_mcp_servers: Vec<String>,
     ) -> Result<Self, HostError> {
         match transport {
-            VendorTransport::Acp => Ok(Self::Acp(AcpClient::spawn_from_spec(spec, cwd)?)),
+            VendorTransport::Acp => Ok(Self::Acp(AcpClient::spawn_from_spec(
+                spec,
+                cwd,
+                allowed_mcp_servers,
+            )?)),
             VendorTransport::ClaudeStream => {
                 let session_id = extract_session_id_from_args(&spec.args)
                     .unwrap_or_else(|| "claude_session".to_owned());
                 Ok(Self::Claude(ClaudeStreamClient::spawn_from_spec(
-                    spec, cwd, session_id,
+                    spec,
+                    cwd,
+                    session_id,
+                    allowed_mcp_servers,
                 )?))
             }
         }

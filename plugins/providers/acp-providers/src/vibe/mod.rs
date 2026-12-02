@@ -287,6 +287,7 @@ fn default_models() -> Vec<ModelOption> {
     [
         ("mistral-large-4-0", "Mistral Large 4"),
         ("mistral-medium-3.5", "Mistral Medium 3.5"),
+        ("deepseek-v4-1-flash-1017", "DeepSeek V4.1 Flash 1017"),
     ]
     .into_iter()
     .map(|(id, label)| ModelOption {

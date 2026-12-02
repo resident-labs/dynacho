@@ -82,7 +82,8 @@ impl AcpVendor for AgyVendor {
     }
 
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
-        config::write_account_config(ctx.account_dir, &self.hook_binary)?;
+        let allowed_servers = crate::mcp::allowed_mcp_server_names(ctx.mcp_servers);
+        config::write_account_config(ctx.account_dir, &self.hook_binary, &allowed_servers)?;
         let tmp_dir = ctx
             .session_cwd
             .parent()
@@ -91,7 +92,11 @@ impl AcpVendor for AgyVendor {
         std::fs::create_dir_all(&tmp_dir)
             .map_err(|err| HostError::new("agy_launch", err.to_string()))?;
         let base_env: Vec<(String, String)> = std::env::vars().collect();
-        let env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir, false);
+        let mut env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir, false);
+        env.push((
+            hook::ALLOWED_MCP_SERVERS_ENV.to_owned(),
+            allowed_servers.join(","),
+        ));
         Ok(VendorLaunchSpec {
             program: self.binary_path.to_string_lossy().into_owned(),
             args: config::acp_args(ctx.account_dir, &[]),

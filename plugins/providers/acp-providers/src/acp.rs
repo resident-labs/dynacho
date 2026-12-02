@@ -17,6 +17,7 @@ use crate::vendor::VendorLaunchSpec;
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type UpdateSink = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+type AllowedServers = Arc<Mutex<Vec<String>>>;
 
 pub struct PromptInput<'a> {
     pub text: &'a str,
@@ -28,12 +29,17 @@ pub struct AcpClient {
     writer: WriterHandle,
     pending: PendingMap,
     updates_tx: UpdateSink,
+    allowed_mcp_servers: AllowedServers,
     child: Arc<tokio::sync::Mutex<Option<Child>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AcpClient {
-    pub fn spawn_from_spec(spec: &VendorLaunchSpec, cwd: &Path) -> Result<Self, HostError> {
+    pub fn spawn_from_spec(
+        spec: &VendorLaunchSpec,
+        cwd: &Path,
+        allowed_mcp_servers: Vec<String>,
+    ) -> Result<Self, HostError> {
         let mut cmd = Command::new(&spec.program);
         cmd.args(&spec.args)
             .current_dir(cwd)
@@ -58,7 +64,12 @@ impl AcpClient {
             .stdout
             .take()
             .ok_or_else(|| HostError::new("acp_spawn", "missing child stdout"))?;
-        Ok(Self::from_io_with_child(stdout, stdin, Some(child)))
+        Ok(Self::from_io_with_child(
+            stdout,
+            stdin,
+            Some(child),
+            allowed_mcp_servers,
+        ))
     }
 
     pub fn from_io<R, W>(reader: R, writer: W) -> Self
@@ -66,10 +77,15 @@ impl AcpClient {
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_child(reader, writer, None)
+        Self::from_io_with_child(reader, writer, None, vec!["sandbox".to_owned()])
     }
 
-    fn from_io_with_child<R, W>(reader: R, writer: W, child: Option<Child>) -> Self
+    fn from_io_with_child<R, W>(
+        reader: R,
+        writer: W,
+        child: Option<Child>,
+        allowed_mcp_servers: Vec<String>,
+    ) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -77,20 +93,31 @@ impl AcpClient {
         let writer: WriterHandle = Arc::new(tokio::sync::Mutex::new(Box::new(writer)));
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let updates_tx: UpdateSink = Arc::new(Mutex::new(None));
+        let allowed_mcp_servers: AllowedServers = Arc::new(Mutex::new(allowed_mcp_servers));
         let reader_task = spawn_reader(
             reader,
             Arc::clone(&writer),
             Arc::clone(&pending),
             Arc::clone(&updates_tx),
+            Arc::clone(&allowed_mcp_servers),
         );
         Self {
             next_id: AtomicU64::new(1),
             writer,
             pending,
             updates_tx,
+            allowed_mcp_servers,
             child: Arc::new(tokio::sync::Mutex::new(child)),
             reader_task: Mutex::new(Some(reader_task)),
         }
+    }
+
+    fn set_allowed_mcp_servers(&self, mcp_servers: &[Value]) {
+        let names = crate::mcp::allowed_mcp_server_names(mcp_servers);
+        *self
+            .allowed_mcp_servers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = names;
     }
 
     pub async fn initialize(&self) -> Result<Value, HostError> {
@@ -116,6 +143,7 @@ impl AcpClient {
         mcp_servers: Vec<Value>,
         meta: Option<Value>,
     ) -> Result<String, HostError> {
+        self.set_allowed_mcp_servers(&mcp_servers);
         let mut params = json!({
             "cwd": cwd.to_string_lossy(),
             "mcpServers": mcp_servers,
@@ -137,6 +165,7 @@ impl AcpClient {
         mcp_servers: Vec<Value>,
         meta: Option<Value>,
     ) -> Result<Value, HostError> {
+        self.set_allowed_mcp_servers(&mcp_servers);
         let mut params = json!({
             "sessionId": session_id,
             "cwd": cwd.to_string_lossy(),
@@ -283,6 +312,7 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
     writer: WriterHandle,
     pending: PendingMap,
     updates_tx: UpdateSink,
+    allowed_mcp_servers: AllowedServers,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -294,7 +324,7 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            handle_incoming(&writer, &pending, &updates_tx, msg).await;
+            handle_incoming(&writer, &pending, &updates_tx, &allowed_mcp_servers, msg).await;
         }
         fail_pending(&pending);
     })
@@ -304,6 +334,7 @@ async fn handle_incoming(
     writer: &WriterHandle,
     pending: &PendingMap,
     updates_tx: &UpdateSink,
+    allowed_mcp_servers: &AllowedServers,
     msg: Value,
 ) {
     let has_id = msg.get("id").is_some_and(|id| !id.is_null());
@@ -311,10 +342,14 @@ async fn handle_incoming(
     match (has_id, method) {
         (true, Some("session/request_permission")) => {
             let params = msg.get("params").cloned().unwrap_or(Value::Null);
+            let allowed = allowed_mcp_servers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             let reply = json!({
                 "jsonrpc": "2.0",
                 "id": msg["id"],
-                "result": permission_decision(&params),
+                "result": permission_decision(&params, &allowed),
             });
             let _ = write_message(writer, &reply).await;
         }
@@ -366,8 +401,8 @@ fn fail_pending(pending: &PendingMap) {
     }
 }
 
-pub(crate) fn permission_decision(params: &Value) -> Value {
-    let allowed = is_allowed_mcp_call(params);
+pub(crate) fn permission_decision(params: &Value, allowed_servers: &[String]) -> Value {
+    let allowed = is_allowed_mcp_call(params, allowed_servers);
     let wanted_kind = if allowed { "allow_once" } else { "reject_once" };
     let option_id = params
         .get("options")
@@ -388,12 +423,12 @@ pub(crate) fn permission_decision(params: &Value) -> Value {
     })
 }
 
-fn is_allowed_mcp_call(params: &Value) -> bool {
+fn is_allowed_mcp_call(params: &Value, allowed_servers: &[String]) -> bool {
     let tool = params.get("toolCall").unwrap_or(params);
     let Some(name) = tool.get("name").and_then(Value::as_str) else {
         return false;
     };
-    if is_mcp_tool_name(name) {
+    if is_mcp_tool_name(name, allowed_servers) {
         return true;
     }
     if name != "call_mcp_tool" {
@@ -405,12 +440,18 @@ fn is_allowed_mcp_call(params: &Value) -> bool {
         .or_else(|| raw.get("serverName"))
         .or_else(|| raw.get("server"))
         .and_then(Value::as_str);
-    matches!(server, Some("sandbox" | "dyna"))
+    server.is_some_and(|s| allowed_servers.iter().any(|allowed| allowed == s))
 }
 
-fn is_mcp_tool_name(name: &str) -> bool {
-    name.starts_with("mcp_sandbox_")
-        || name.starts_with("mcp_dyna_")
-        || name.starts_with("sandbox/")
-        || name.starts_with("dyna/")
+fn is_mcp_tool_name(name: &str, allowed_servers: &[String]) -> bool {
+    allowed_servers.iter().any(|server| {
+        !server.is_empty()
+            && (name
+                .strip_prefix("mcp_")
+                .and_then(|rest| rest.strip_prefix(server.as_str()))
+                .is_some_and(|rest| rest.starts_with('_'))
+                || name
+                    .strip_prefix(server.as_str())
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
 }

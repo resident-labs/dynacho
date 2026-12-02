@@ -21,7 +21,9 @@ use crate::vibe::config::{
     write_account_config,
 };
 use crate::vibe::errors::{classify_error, parse_account_budget};
-use crate::vibe::login::{read_whoami_email, validate_reconnect_id, validate_signin_url};
+use crate::vibe::login::{
+    read_whoami_email, validate_complete_response, validate_reconnect_id, validate_signin_url,
+};
 
 #[test]
 fn vibe_config_writes_explicit_disabled_tools_agent_toml_and_isolated_env() {
@@ -115,10 +117,12 @@ fn write_fake_vibe_login_script(dir: &Path) -> PathBuf {
          read line1\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n\
          read line2\n\
+         printf '%s' \"$line2\" > \"$VIBE_HOME/req_start.json\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v1\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=1\"}}}}'\n\
          read line3\n\
+         printf '%s' \"$line3\" > \"$VIBE_HOME/req_complete.json\"\n\
          printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
-         echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"status\":\"completed\"}}'\n",
+         echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"status\":\"completed\",\"persistResult\":\"completed\"}}}}'\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -134,7 +138,7 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     let dir = temp_data_dir("vibe-login");
     let script = write_fake_vibe_login_script(&dir);
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(script));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor]);
     let host = FakeHost::new();
 
     let started: PendingSignIn = decode(
@@ -164,6 +168,18 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     )
     .unwrap();
     assert!(finished.account_id.starts_with("vibe_"));
+    let acct_dir = dir
+        .join("mistral-vibe/accounts")
+        .join(&finished.account_id);
+    let start_rpc: Value =
+        serde_json::from_slice(&fs::read(acct_dir.join("req_start.json")).unwrap()).unwrap();
+    let complete_rpc: Value =
+        serde_json::from_slice(&fs::read(acct_dir.join("req_complete.json")).unwrap()).unwrap();
+    assert_eq!(start_rpc["params"]["_meta"], json!({ "action": "start" }));
+    assert_eq!(
+        complete_rpc["params"]["_meta"],
+        json!({ "action": "complete", "attemptId": "att_v1" })
+    );
     let after_pending: SignInPendingRes = decode(
         api::dispatch(&state, &host, SIGNIN_PENDING, Value::Null).await.unwrap(),
     )
@@ -173,6 +189,30 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     assert_eq!(acct.state, AccountState::Active);
     assert_eq!(acct.label, "Pro");
     assert_eq!(acct.identity, "");
+}
+
+#[test]
+fn vibe_complete_response_requires_completed_status_and_persist_result() {
+    assert!(validate_complete_response(&json!({
+        "_meta": {
+            "browser-auth-delegated": {
+                "status": "completed",
+                "persistResult": "completed"
+            }
+        }
+    }))
+    .is_ok());
+
+    for bad in [
+        json!({}),
+        json!({ "status": "completed", "persistResult": "completed" }),
+        json!({ "_meta": { "browser-auth-delegated": { "status": "pending", "persistResult": "completed" } } }),
+        json!({ "_meta": { "browser-auth-delegated": { "status": "completed", "persistResult": "failed" } } }),
+        json!({ "_meta": { "browser-auth-delegated": { "status": "completed" } } }),
+    ] {
+        let err = validate_complete_response(&bad).expect_err("must reject incomplete auth");
+        assert_eq!(err.code, "signin_failed", "{bad}");
+    }
 }
 
 #[test]
@@ -211,7 +251,7 @@ async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hide
          read line3\n\
          printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
          printf '{\"account\":{\"email\":\"aria@mistral.example\"}}' > \"$VIBE_HOME/whoami_cache.json\"\n\
-         echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"status\":\"completed\"}}'\n",
+         echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"status\":\"completed\",\"persistResult\":\"completed\"}}}}'\n",
     )
     .unwrap();
     #[cfg(unix)]
@@ -271,7 +311,15 @@ fn vibe_vendor_properties_and_model_catalog_cache_with_fallback() {
 
     let fallback = vendor.list_models(Some(&dir));
     let fallback_ids: Vec<&str> = fallback.iter().map(|m| m.id.as_str()).collect();
-    assert_eq!(fallback_ids, ["mistral-large-4-0", "mistral-medium-3.5"]);
+    assert_eq!(
+        fallback_ids,
+        [
+            "mistral-large-4-0",
+            "mistral-medium-3.5",
+            "deepseek-v4-1-flash-1017",
+        ]
+    );
+    assert_eq!(fallback[2].label.as_deref(), Some("DeepSeek V4.1 Flash 1017"));
 
     let acct_dir = dir.join("vibe_acct_1");
     fs::create_dir_all(&acct_dir).unwrap();
