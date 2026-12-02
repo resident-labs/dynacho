@@ -87,7 +87,7 @@ impl ClaudeRefreshTracker {
             return Some(fallback);
         };
         let now_secs = now_ms / 1000;
-        if !force && self.is_backed_off(account_id, now_secs) {
+        if self.is_backed_off(account_id, now_secs) {
             return Some(fallback);
         }
         match request_token_refresh(&self.token_url, refresh_token).await {
@@ -226,12 +226,13 @@ async fn request_token_refresh(
         "client_id": CLAUDE_OAUTH_CLIENT_ID,
         "scope": CLAUDE_OAUTH_SCOPE,
     });
+    let encoded = serde_json::to_vec(&body).map_err(|err| err.to_string())?;
     let resp = client
         .post(token_url)
         .header("Accept", "application/json")
         .header("Content-Type", "application/json")
         .header("User-Agent", USER_AGENT)
-        .json(&body)
+        .body(encoded)
         .send()
         .await
         .map_err(|err| err.to_string())?;

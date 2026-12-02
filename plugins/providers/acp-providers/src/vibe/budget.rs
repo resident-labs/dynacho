@@ -40,6 +40,7 @@ impl VibeBudgetError {
 pub(crate) fn resolve_app_server_binary(vibe_acp_path: Option<&Path>) -> Option<PathBuf> {
     if let Some(acp_path) = vibe_acp_path
         && let Some(dir) = acp_path.parent()
+        && !dir.as_os_str().is_empty()
     {
         let sibling = dir.join(APP_SERVER_BINARY);
         if sibling.is_file() {
@@ -61,9 +62,13 @@ pub(crate) async fn fetch_vibe_budget(
     account_dir: &Path,
     timeout: Duration,
 ) -> Result<VibeAccountBudget, VibeBudgetError> {
+    let tmp_dir = account_dir.join("tmp");
+    let _ = crate::vibe::config::ensure_private_dir(&tmp_dir);
+    let base_env: Vec<(String, String)> = std::env::vars().collect();
+    let env = crate::vibe::config::build_clean_env(&base_env, account_dir, &tmp_dir);
     let mut child = Command::new(binary)
-        .env("VIBE_HOME", account_dir)
-        .env("HOME", account_dir)
+        .env_clear()
+        .envs(env)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -229,7 +234,7 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
 
 pub(crate) fn parse_rfc3339_secs(raw: &str) -> Option<i64> {
     let trimmed = raw.trim();
-    if trimmed.len() < 19 {
+    if !trimmed.is_ascii() || trimmed.len() < 19 {
         return None;
     }
     let bytes = trimmed.as_bytes();

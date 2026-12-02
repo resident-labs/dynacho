@@ -227,13 +227,13 @@ impl PluginInstance for DynaAgentCliNativePlugin {
         })
     }
 
-    fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, ()> {
+    fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             if topic != TOPIC_USAGE_REFRESH_REQUESTED {
-                return;
+                return Ok(());
             }
             let Ok((ctx, state)) = self.mounted_pair() else {
-                return;
+                return Ok(());
             };
             let payload = request_json(&data).unwrap_or(Value::Null);
             let source_id = payload
@@ -252,6 +252,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 force,
             )
             .await;
+            Ok(())
         })
     }
 }

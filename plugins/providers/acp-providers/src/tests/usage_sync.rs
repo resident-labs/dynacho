@@ -209,7 +209,7 @@ while IFS= read -r line; do
       printf '{"jsonrpc":"2.0","id":2,"result":{"state":{"session":{"id":"sid-42"}}}}\n'
       ;;
     *'"method":"account/read"'*)
-      if [ -z "$VIBE_HOME" ] || [ "$VIBE_HOME" != "$HOME" ]; then
+      if [ -z "$VIBE_HOME" ] || [ "$VIBE_HOME" != "$HOME" ] || [ "$VIBE_TEST_DISABLE_KEYRING" != "1" ]; then
         printf '{"jsonrpc":"2.0","id":3,"error":{"code":-1,"message":"bad env"}}\n'
       else
         printf '{"jsonrpc":"2.0","id":3,"result":{"account":{"status":"ready","plan":{"kind":"chat","name":"INDIVIDUAL","title":"Pro"},"budget":{"usagePercentage":0.004797,"resetAt":"2027-01-01T00:00:00Z","paygEnabled":false}}}}\n'
@@ -368,6 +368,13 @@ async fn claude_oauth_failure_records_backoff_and_keeps_existing_token() {
         .await
         .unwrap();
     assert_eq!(second.access_token, "stale-access");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let forced = tracker
+        .ensure_fresh("acct_b", &creds_path, true, now_ms + 10_000)
+        .await
+        .unwrap();
+    assert_eq!(forced.access_token, "stale-access");
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 }
 
