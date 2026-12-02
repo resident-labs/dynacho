@@ -1,0 +1,16 @@
+use nacho_contracts::services;
+use sandbox_contracts::SANDBOX_ROUTER_SERVICE;
+
+pub(crate) const ID: &str = "dyna.sandbox-router";
+pub(crate) const VERSION: &str = "0.1.0";
+pub(crate) const SERVICE: &str = SANDBOX_ROUTER_SERVICE;
+pub(crate) const RUNTIME_ID: &str = "sandbox-router";
+pub(crate) const PROVIDES: [&str; 1] = [SERVICE];
+pub(crate) const REQUIRES: [&str; 3] = [services::STORAGE, services::RUNTIMES, services::TIMER];
+pub(crate) const NAMESPACE: &str = "sandbox_router";
+pub(crate) const POLICY_KEY: &str = "policy";
+pub(crate) const PIN_PREFIX: &str = "pin:";
+pub(crate) const USAGE_PREFIX: &str = "usage:";
+pub(crate) const TOPIC_TICK: &str = "sandbox_router.tick";
+pub(crate) const TICK_TIMER_ID: &str = "sandbox_router.tick";
+pub(crate) const TICK_INTERVAL_MS: u64 = 60_000;
