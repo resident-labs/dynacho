@@ -1,6 +1,6 @@
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
 use nacho_contracts::runtime::{ComputeState, ComputeStatus, ListRuntimesRes, PullChangesRes};
-use sandbox_contracts::{METHOD_SANDBOX_ENSURE, SANDBOX_ROUTER_SERVICE, SandboxEnsureReq};
+use sandbox_contracts::SANDBOX_ROUTER_SERVICE;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -71,18 +71,6 @@ pub(crate) async fn resolve_sandbox_service<H: Host + ?Sized>(
         .into_iter()
         .find(|rt| rt.service == SANDBOX_ROUTER_SERVICE)
         .map(|rt| rt.service)
-}
-
-pub(crate) async fn ensure_sandbox<H: Host + ?Sized>(
-    host: &H,
-    service: &str,
-    session_id: &str,
-) -> Result<(), HostError> {
-    let req = SandboxEnsureReq {
-        session_id: session_id.to_owned(),
-    };
-    let _ = host.call(service, METHOD_SANDBOX_ENSURE, encode(&req)?).await?;
-    Ok(())
 }
 
 pub(crate) async fn clear_sandbox<H: Host + ?Sized>(host: &H, service: &str, session_id: &str) {

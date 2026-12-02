@@ -7,7 +7,7 @@ use nacho_contracts::runtime::{ComputeState, ComputeStatus, RuntimeReadiness, Ru
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvPutReq};
 use sandbox_contracts::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    ERR_NEEDS_VM, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
     METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureRes,
 };
 use serde_json::{Value, json};
@@ -23,6 +23,7 @@ struct FakeHost {
     runtimes: Mutex<Vec<RuntimeTarget>>,
     capacities: Mutex<BTreeMap<String, SandboxCapacityRes>>,
     ensure_failures: Mutex<BTreeMap<String, String>>,
+    invoke_failures: Mutex<BTreeMap<(String, String), String>>,
     compute_states: Mutex<BTreeMap<String, ComputeState>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     now_ms: Mutex<u64>,
@@ -83,29 +84,9 @@ impl FakeHost {
                 .cloned()
                 .map(|c| serde_json::to_value(c).unwrap())
                 .ok_or_else(|| HostError::new("unknown_method", "no capacity")),
-            METHOD_SANDBOX_ENSURE => {
-                if let Some(code) = self.ensure_failures.lock().unwrap().get(service) {
-                    return Err(HostError::new(code.clone(), "capacity exhausted"));
-                }
-                let sid = input["session_id"].as_str().unwrap_or("").to_owned();
-                let runtime_id = self
-                    .runtimes
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .find(|rt| rt.service == service)
-                    .map(|rt| rt.id.clone())
-                    .unwrap_or_else(|| service.to_owned());
-                Ok(serde_json::to_value(SandboxEnsureRes {
-                    session_id: sid,
-                    runtime_id,
-                    ready: true,
-                    detail: None,
-                })
-                .unwrap())
-            }
+            METHOD_SANDBOX_ENSURE => self.handle_ensure(service, &input),
             METHOD_SANDBOX_LIST_TOOLS => Ok(json!({ "tools": [{ "name": "run_command" }] })),
-            METHOD_SANDBOX_INVOKE_TOOL => Ok(json!({ "ok": true, "summary": service, "output": "ok" })),
+            METHOD_SANDBOX_INVOKE_TOOL => self.handle_invoke(service, &input),
             "compute_status" => {
                 let sid = input["session_id"].as_str().unwrap_or("").to_owned();
                 let state = self
@@ -126,6 +107,41 @@ impl FakeHost {
             "sleep_compute" | "clear" => Ok(json!({ "ok": true })),
             _ => Err(HostError::new("unknown_method", format!("{service}.{method}"))),
         }
+    }
+
+    fn handle_ensure(&self, service: &str, input: &Value) -> Result<Value, HostError> {
+        if let Some(code) = self.ensure_failures.lock().unwrap().get(service) {
+            return Err(HostError::new(code.clone(), "capacity exhausted"));
+        }
+        let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+        let runtime_id = self
+            .runtimes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|rt| rt.service == service)
+            .map(|rt| rt.id.clone())
+            .unwrap_or_else(|| service.to_owned());
+        Ok(serde_json::to_value(SandboxEnsureRes {
+            session_id: sid,
+            runtime_id,
+            ready: true,
+            detail: None,
+        })
+        .unwrap())
+    }
+
+    fn handle_invoke(&self, service: &str, input: &Value) -> Result<Value, HostError> {
+        let tool = input["tool_name"].as_str().unwrap_or("").to_owned();
+        if let Some(code) = self
+            .invoke_failures
+            .lock()
+            .unwrap()
+            .get(&(service.to_owned(), tool))
+        {
+            return Err(HostError::new(code.clone(), "requires vm"));
+        }
+        Ok(json!({ "ok": true, "summary": service, "output": "ok" }))
     }
 }
 
@@ -344,4 +360,168 @@ fn fallback_local_routes_when_tiers_exhausted_and_evicts_session_locks() {
     assert_eq!(locks.len(), 1);
     dispatch("unpin_session", json!({ "session_id": "s-unpin" })).unwrap();
     assert_eq!(locks.len(), 0);
+}
+
+#[test]
+fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "isolate_runtime_id": "local",
+            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
+        }),
+    )
+    .unwrap();
+
+    let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-iso" })).unwrap();
+    assert_eq!(tools["tools"][0]["name"], "local_read");
+    let status: ComputeStatus =
+        decode(call(&host, "compute_status", json!({ "session_id": "s-iso" })).unwrap()).unwrap();
+    assert_eq!(status.state, ComputeState::None);
+    assert_eq!(status.tier.as_deref(), Some("isolate"));
+
+    let read = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-iso", "tool_name": "read_file", "arguments": { "path": "a.rs" } }),
+    )
+    .unwrap();
+    assert_eq!(read["summary"], "local");
+    let js = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-iso", "tool_name": "code_exec", "arguments": { "language": "js", "code": "1+1" } }),
+    )
+    .unwrap();
+    assert_eq!(js["summary"], "local");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+
+    let shell = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-iso", "tool_name": "run_command", "arguments": { "command": "cargo test" } }),
+    )
+    .unwrap();
+    assert_eq!(shell["summary"], "service.runtime.podman");
+
+    let after = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-iso", "tool_name": "read_file", "arguments": { "path": "a.rs" } }),
+    )
+    .unwrap();
+    assert_eq!(after["summary"], "service.runtime.podman");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].runtime_id, "podman");
+}
+
+#[test]
+fn isolate_needs_vm_error_promotes_and_retries_transparently() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("cf-isolate", "service.runtime.cf_iso", RuntimeReadiness::Ready);
+    host.add_runtime("boat", "service.runtime.boat", RuntimeReadiness::Ready);
+    host.invoke_failures.lock().unwrap().insert(
+        ("service.runtime.cf_iso".to_owned(), "run_command".to_owned()),
+        ERR_NEEDS_VM.to_owned(),
+    );
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "vm_tools": [],
+            "tiers": [
+                { "runtime_id": "cf-isolate", "priority": 5, "enabled": true, "tier": "isolate" },
+                { "runtime_id": "boat", "priority": 20, "enabled": true, "tier": "vm" }
+            ]
+        }),
+    )
+    .unwrap();
+
+    let cheap = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-up", "tool_name": "read_file", "arguments": {} }),
+    )
+    .unwrap();
+    assert_eq!(cheap["summary"], "service.runtime.cf_iso");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+
+    let promoted = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-up", "tool_name": "run_command", "arguments": { "command": "cargo build" } }),
+    )
+    .unwrap();
+    assert_eq!(promoted["summary"], "service.runtime.boat");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].runtime_id, "boat");
+}
+
+#[test]
+fn non_js_code_exec_and_container_backend_hint_promote_to_vm() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("boat", "service.runtime.boat", RuntimeReadiness::Ready);
+    configure_three_tiers(&host);
+
+    let py = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-py", "tool_name": "code_exec", "arguments": { "language": "python", "code": "print(1)" } }),
+    )
+    .unwrap();
+    assert_eq!(py["summary"], "service.runtime.boat");
+
+    let hinted = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-hint", "tool_name": "read_file", "arguments": { "backend": "container" } }),
+    )
+    .unwrap();
+    assert_eq!(hinted["summary"], "service.runtime.boat");
+}
+
+#[test]
+fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "fallback_local": false,
+            "isolate_runtime_id": "cf-isolate",
+            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
+        }),
+    )
+    .unwrap();
+
+    let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-strict" })).unwrap();
+    assert_eq!(tools["tools"][0]["name"], "local_read");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+
+    let read = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-strict", "tool_name": "read_file", "arguments": { "path": "a.rs" } }),
+    )
+    .unwrap();
+    assert_eq!(read["summary"], "service.runtime.podman");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].runtime_id, "podman");
 }

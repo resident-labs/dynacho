@@ -5,7 +5,7 @@ use nacho_contracts::runtime::{
 use nacho_contracts::services;
 use sandbox_contracts::{
     METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxCapacityRes, SandboxEnsureReq,
-    SandboxEnsureRes,
+    SandboxEnsureRes, SandboxTier,
 };
 use serde_json::{Value, json};
 
@@ -52,6 +52,43 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
                 && rt.id != "agent-cli"
         })
         .collect()
+}
+
+pub(crate) fn allows_local_isolate(policy: &RouterPolicy) -> bool {
+    policy.fallback_local
+        || policy
+            .isolate_runtime_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|id| id == LOCAL_RUNTIME_ID)
+}
+
+pub(crate) async fn resolve_isolate_service<H: Host>(
+    host: &H,
+    policy: &RouterPolicy,
+) -> Option<String> {
+    let ready = list_ready_runtimes(host).await;
+    if let Some(id) = policy.isolate_runtime_id.as_deref().map(str::trim) {
+        if id.is_empty() || id == LOCAL_RUNTIME_ID {
+            return None;
+        }
+        return ready
+            .iter()
+            .find(|rt| rt.id == id)
+            .map(|rt| rt.service.clone());
+    }
+    let mut isolate_tiers: Vec<&TierConfig> = policy
+        .tiers
+        .iter()
+        .filter(|tier| tier.enabled && tier.tier == SandboxTier::Isolate)
+        .collect();
+    isolate_tiers.sort_by_key(|tier| tier.priority);
+    isolate_tiers.into_iter().find_map(|tier| {
+        ready
+            .iter()
+            .find(|rt| rt.id == tier.runtime_id)
+            .map(|rt| rt.service.clone())
+    })
 }
 
 pub(crate) async fn ensure_pinned<H: Host>(
@@ -107,7 +144,7 @@ async fn place_new_session<H: Host>(
     let mut tiers: Vec<TierConfig> = policy
         .tiers
         .into_iter()
-        .filter(|tier| tier.enabled)
+        .filter(|tier| tier.enabled && tier.tier == SandboxTier::Vm)
         .collect();
     tiers.sort_by_key(|tier| tier.priority);
     let now_ms = host.now_ms();

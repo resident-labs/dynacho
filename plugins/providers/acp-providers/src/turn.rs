@@ -258,9 +258,6 @@ async fn prepare_turn_context<H: Host + ?Sized>(
     let model = req.model_config.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
     let sandbox_service = sandbox::resolve_sandbox_service(host, &req.session_id).await;
-    if let Some(service) = sandbox_service.as_deref() {
-        sandbox::ensure_sandbox(host, service, &req.session_id).await?;
-    }
     let continuing = state.supervisor.get(&req.session_id).is_some()
         || persisted_acp_session(host, &req.session_id).await?.is_some();
     let account_id =

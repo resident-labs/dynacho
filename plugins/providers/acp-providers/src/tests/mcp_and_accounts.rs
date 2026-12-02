@@ -145,7 +145,7 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
 }
 
 #[tokio::test]
-async fn sandbox_routing_respects_per_session_binding_and_invokes_sandbox_ensure() {
+async fn sandbox_routing_respects_per_session_binding_without_eager_ensure() {
     let host = FakeHost::new();
     seed_account(&host, "acct_1", "fake-agy", true).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -162,7 +162,7 @@ async fn sandbox_routing_respects_per_session_binding_and_invokes_sandbox_ensure
     let _ = api::dispatch(&state, &host, "run_turn", turn_req("s_remote", "fake-agy", "m"))
         .await
         .unwrap();
-    assert_eq!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).len(), 1);
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).is_empty());
 
     let status = api::dispatch(
         &state,
