@@ -57,6 +57,7 @@ dynacho/
     │   ├── accounts/
     │   ├── acp-providers/      # Package dyna-acp-providers (plugin ID dyna.acp-agent)
     │   ├── model-usage/        # Package dyna-model-usage (plugin ID dyna.model-usage)
+    │   ├── provider-pool/      # Package dyna-provider-pool (plugin ID dyna.provider-pool)
     │   └── proxy-providers/    # Package dyna-proxy-providers (plugin ID dyna.model-pool)
     ├── remote/
     │   └── connect/

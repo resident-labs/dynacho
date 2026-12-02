@@ -12,6 +12,7 @@ use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
 use dyna_model_usage::ModelUsageNativePlugin;
+use dyna_provider_pool::DynaProviderPoolPlugin;
 use dyna_proxy_providers::DynaModelPoolPlugin;
 use dyna_proxy_providers::http_client::{HttpTransport, PoolHttpClient};
 use dyna_proxy_providers::vendor::codex::{CodexAdapter, CodexTransport};
@@ -205,6 +206,13 @@ async fn mount_stage_2_core(
     register(
         kernel,
         Arc::new(DynaAccountsPlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaProviderPoolPlugin::new()),
         Payload::empty(),
         mounted,
     )

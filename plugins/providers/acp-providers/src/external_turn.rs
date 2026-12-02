@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use dyna_accounts_contracts::AccountOutcome;
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
@@ -15,7 +14,7 @@ use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::turn::{
     AgentCliState, TurnContext, TurnLaunchInput, classify_terminal_error, drive_prompt,
-    prepare_turn, report_outcome, vendor_for,
+    prepare_turn, vendor_for,
 };
 use crate::vendor::{AcpVendor, TurnErrorKind};
 
@@ -49,13 +48,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         account_id: preferred_account,
         system_prompt: Some(req.system_prompt.as_deref().unwrap_or_default()),
     };
-    let ctx = match prepare_turn(state, host, input).await {
-        Ok(ctx) => ctx,
-        Err(err) if matches!(err.code.as_str(), "account_switch" | "no_account") => {
-            return Ok(error_result(err.code, err.message));
-        }
-        Err(err) => return Err(err),
-    };
+    let ctx = prepare_turn(state, host, input).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
     execute_external_prompt(state, host, &vendor, &ctx, (&req.session_id, &req.images)).await
 }
@@ -104,7 +97,6 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         }
         match res {
             Ok(_) => {
-                let _ = report_outcome(host, ctx, session_id, AccountOutcome::Success).await;
                 ctx.managed
                     .running_step
                     .store(projection.steps, Ordering::Relaxed);
@@ -121,8 +113,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                     continue;
                 }
                 drop(guard);
-                let (code, message, _) =
-                    classify_terminal_error(host, ctx, session_id, kind).await?;
+                let (code, message) = classify_terminal_error(host.now_secs(), kind);
                 return Ok(error_result(code.to_owned(), message));
             }
         }

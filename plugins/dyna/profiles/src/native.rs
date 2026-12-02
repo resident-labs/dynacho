@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use nacho_contracts::topics;
@@ -12,15 +13,18 @@ use crate::host::decode;
 use crate::host::{Host, HostError, HostFuture};
 use crate::link;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY, VERSION,
+    ID, PRE_TURN_RESOLVE_PRIORITY, PRE_TURN_RESTORE_PRIORITY, PROVIDES, REQUIRES, SERVICE,
+    SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY, VERSION,
 };
 use crate::prompt;
+use crate::route;
 use crate::settings::{self, Ui};
 use crate::tools;
 
 pub struct DynaProfilesNativePlugin {
     ctx: Mutex<Option<Context>>,
     ui: Ui,
+    pre_turn_profiles: Mutex<HashMap<(String, u64), String>>,
 }
 
 impl DynaProfilesNativePlugin {
@@ -28,6 +32,7 @@ impl DynaProfilesNativePlugin {
         Self {
             ctx: Mutex::new(None),
             ui: Ui::default(),
+            pre_turn_profiles: Mutex::new(HashMap::new()),
         }
     }
 
@@ -88,6 +93,8 @@ impl PluginInstance for DynaProfilesNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
+            let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESOLVE_PRIORITY)?;
+            let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESTORE_PRIORITY)?;
             let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
@@ -170,15 +177,19 @@ impl PluginInstance for DynaProfilesNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != topics::AGENT_SYSTEM_PROMPT {
-                return Ok(InterceptOutcome::Pass(data));
-            }
             let Ok(host) = self.host() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
             let value = request_json(&data)?;
-            match prompt::on_system_prompt(&host, value).await {
-                Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
+            let updated = match topic {
+                topics::AGENT_SYSTEM_PROMPT => prompt::on_system_prompt(&host, value).await,
+                topics::AGENT_PRE_TURN => {
+                    route::on_pre_turn(&host, &self.pre_turn_profiles, value).await
+                }
+                _ => return Ok(InterceptOutcome::Pass(data)),
+            };
+            match updated {
+                Ok(next) => Ok(InterceptOutcome::Pass(Payload::json(&next)?)),
                 Err(_) => Ok(InterceptOutcome::Pass(data)),
             }
         })

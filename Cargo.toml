@@ -37,6 +37,7 @@ members = [
     "plugins/providers/accounts",
     "plugins/providers/acp-providers",
     "plugins/providers/model-usage",
+    "plugins/providers/provider-pool",
     "plugins/providers/proxy-providers",
     "plugins/remote/connect",
     "plugins/ui/home",

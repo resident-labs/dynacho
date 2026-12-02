@@ -149,7 +149,7 @@ pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
     let (sandbox_rt, explicit_local) =
         resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     if let Some(runtime_id) = profile_rt.as_deref() {
-        set_thread_runtime(host, &sess.id, runtime_id).await;
+        set_thread_runtime(host, &sess.id, "local").await;
         let sandbox = sandbox_rt.as_deref().unwrap_or("local");
         set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
     } else if local_only || explicit_local {
@@ -168,7 +168,7 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     let (profile_rt, local_only) = resolve_profile_route(host, &sess.profile).await;
     let (sandbox_rt, _) = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     if let Some(runtime_id) = profile_rt.as_deref() {
-        set_thread_runtime(host, &sess.id, runtime_id).await;
+        set_thread_runtime(host, &sess.id, "local").await;
         let sandbox = sandbox_rt.as_deref().unwrap_or("local");
         set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
     } else if local_only {

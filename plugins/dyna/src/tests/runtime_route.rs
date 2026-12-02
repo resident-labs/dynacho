@@ -117,7 +117,7 @@ async fn start_session_binds_agent_cli_runtime_from_profile() {
     .await;
 
     let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(cli.session.id, "agent-cli".to_owned())));
+    assert!(bound.contains(&(cli.session.id, "local".to_owned())));
     assert!(bound.contains(&(pod.session.id, "podman".to_owned())));
 }
 
@@ -305,7 +305,7 @@ async fn create_room_binds_agent_cli_runtime_for_root_profile() {
     )
     .unwrap();
     let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(created.root_session.id, "agent-cli".to_owned())));
+    assert!(bound.contains(&(created.root_session.id, "local".to_owned())));
 }
 
 #[tokio::test]
@@ -397,7 +397,7 @@ async fn service_backed_profile_binds_local_loop_even_with_remote_runtime() {
     let created: CreateRoomRes =
         decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
     let (room_id, root_id) = (&created.room.id, &created.root_session.id);
-    assert_eq!(host.thread_runtimes.lock().unwrap().last(), Some(&(root_id.clone(), "agent-cli".to_owned())));
+    assert_eq!(host.thread_runtimes.lock().unwrap().last(), Some(&(root_id.clone(), "local".to_owned())));
 
     host.thread_runtimes.lock().unwrap().clear();
     let set_astra = json!({ "room_id": room_id, "session_id": root_id, "profile": "astra" });
@@ -414,7 +414,7 @@ async fn service_backed_profile_binds_local_loop_even_with_remote_runtime() {
     host.thread_runtimes.lock().unwrap().clear();
     let set_haiku = json!({ "room_id": room_id, "session_id": root_id, "profile": "haiku" });
     owner_call(&state, &host, "owner_set_profile", set_haiku).await.unwrap();
-    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "agent-cli".to_owned())]);
+    assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
 }
 
 #[tokio::test]

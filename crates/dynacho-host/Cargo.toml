@@ -25,6 +25,7 @@ dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
 dyna-model-usage = { path = "../../plugins/providers/model-usage", features = ["native"] }
+dyna-provider-pool = { path = "../../plugins/providers/provider-pool" }
 dyna-proxy-providers = { path = "../../plugins/providers/proxy-providers" }
 dyna-office-preview = { path = "../../plugins/files/office-preview" }
 dyna-ops = { path = "../../plugins/dyna/ops", features = ["native"] }

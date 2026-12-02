@@ -1,15 +1,19 @@
+use std::collections::HashMap;
+use std::sync::Mutex;
+
 use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
     ListModelsRes, ModelOption, ProviderCapability,
 };
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
+use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
 use nacho_contracts::services;
 use serde_json::Value;
 
 use crate::edit::require;
-use crate::host::{Host, HostError, call_json, decode};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ACCOUNTS_SERVICE, POOL_SERVICE, SERVICE};
 use crate::models::{LinkEnvelope, Profile, ResolveRes};
 use crate::store;
@@ -219,10 +223,43 @@ async fn dispatch<H: Host + ?Sized>(
         model: profile.model.clone(),
         base_url: None,
         api_key: None,
-        account_id: None,
+        account_id: req.config.account_id.clone(),
         max_tokens,
         reasoning_effort: profile.thinking,
     };
     let forwarded = CompleteReq { config, ..req };
     call_json(host, POOL_SERVICE, "complete", &forwarded).await
+}
+
+pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
+    host: &H,
+    pending: &Mutex<HashMap<(String, u64), String>>,
+    input: Value,
+) -> Result<Value, HostError> {
+    let mut payload: PreTurnPayload = decode(input)?;
+    let key = (payload.session_id.clone(), payload.turn_id);
+    if payload.model_config.provider.trim() == SERVICE {
+        let name = payload.model_config.model.trim().to_owned();
+        if let Ok(Some(profile)) = store::get_profile(host, &name).await {
+            payload.model_config.provider = profile.provider;
+            payload.model_config.model = profile.model;
+            if payload.model_config.reasoning_effort.is_none() {
+                payload.model_config.reasoning_effort = profile.thinking;
+            }
+            pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, name);
+        }
+        return encode(&payload);
+    }
+    if let Some(name) = pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&key)
+    {
+        payload.model_config.provider = SERVICE.to_owned();
+        payload.model_config.model = name;
+    }
+    encode(&payload)
 }

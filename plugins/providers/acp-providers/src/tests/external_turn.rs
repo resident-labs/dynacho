@@ -182,10 +182,8 @@ async fn run_external_turn_honors_pre_turn_account_id() {
 }
 
 #[tokio::test]
-async fn run_external_turn_reports_usage_limit_switch_without_emitting_done() {
+async fn run_external_turn_returns_structured_rate_limited_without_reporting_to_pool() {
     let host = FakeHost::new();
-    seed_account(&host, "a1", "fake-agy", true).await;
-    seed_account(&host, "a2", "fake-agy", false).await;
     let log = Arc::new(FakeAcpLog::default());
     log.prompt_outcomes
         .lock()
@@ -198,15 +196,16 @@ async fn run_external_turn_reports_usage_limit_switch_without_emitting_done() {
             &state,
             &host,
             "run_external_turn",
-            external_req("ses_sw", "fake-agy", "hi", None, Some("")),
+            external_req("ses_sw", "fake-agy", "hi", Some("a1"), Some("")),
         )
         .await
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(res.error_code.as_deref(), Some("account_switch"));
+    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
     assert!(res.error.is_some());
-    assert_eq!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).len(), 1);
+    assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
+    assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
     assert!(
         !host
             .events
