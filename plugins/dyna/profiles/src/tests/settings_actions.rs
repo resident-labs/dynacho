@@ -184,7 +184,8 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
     let ui = Ui::default();
     act(&host, &ui, ACTION_NEW, json!({}));
     let g = generation(&ui);
-    let cases: [(&str, &[(&str, &str)], &str); 6] = [
+    type BadFieldCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [BadFieldCase<'_>; 6] = [
         ("m", &[], "Enter a name."),
         ("m", &[("name", "bad name")], "A profile name is"),
         ("", &[("name", "fresh")], "Enter the model's ID."),
@@ -309,6 +310,17 @@ fn search_filters_rows_and_clear_resets_the_field() {
     assert!(texts(&root).iter().any(|t| t == "PROFILES · 2"));
 }
 
+fn assert_listed_model_items(items: &[Value]) {
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["label"], "Claude Sonnet 4.6");
+    assert_eq!(items[0]["subtitle"], "claude-sonnet-4-6");
+    assert_eq!(items[0]["value"], "claude-sonnet-4-6");
+    assert_eq!(items[0]["active"], false);
+    assert!(items[1]["subtitle"].is_null());
+    assert_eq!(items[2]["label"], "claude-haiku-4-5");
+    assert!(items[2]["subtitle"].is_null());
+}
+
 #[test]
 fn model_picker_renders_listed_models_and_picks_one() {
     let host = FakeHost::new();
@@ -345,15 +357,7 @@ fn model_picker_renders_listed_models_and_picks_one() {
             "payload": { "generation": g },
         })
     );
-    let items = picker["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3);
-    assert_eq!(items[0]["label"], "Claude Sonnet 4.6");
-    assert_eq!(items[0]["subtitle"], "claude-sonnet-4-6");
-    assert_eq!(items[0]["value"], "claude-sonnet-4-6");
-    assert_eq!(items[0]["active"], false);
-    assert!(items[1]["subtitle"].is_null());
-    assert_eq!(items[2]["label"], "claude-haiku-4-5");
-    assert!(items[2]["subtitle"].is_null());
+    assert_listed_model_items(picker["items"].as_array().unwrap());
     assert!(act(
         &host,
         &ui,
