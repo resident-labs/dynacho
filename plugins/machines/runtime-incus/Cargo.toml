@@ -1,0 +1,27 @@
+[package]
+name = "dyna-runtime-incus"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Standalone Nacho sandbox runtime plugin backed by Incus REST API containers and virtual machines."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+nacho-contracts = { workspace = true }
+nacho-kernel = { workspace = true, optional = true }
+sandbox-contracts = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+nacho-sdk = { workspace = true }
+
+[features]
+default = []
+native = ["dep:nacho-kernel", "dep:tokio"]
+
+[lints]
+workspace = true

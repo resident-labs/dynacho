@@ -1,0 +1,277 @@
+use nacho_contracts::llm::ToolDef;
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsRes};
+use serde_json::{Value, json};
+
+use crate::api::{IncusRuntimeConfig, InstanceRecord};
+use crate::client;
+use crate::host::{Host, HostError};
+use crate::manifest::RUNTIME_ID;
+
+pub(crate) fn list_defs() -> ListToolsRes {
+    ListToolsRes {
+        tools: vec![
+            tool(
+                "run_command",
+                "Run a shell command inside the Incus sandbox instance.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string" },
+                        "cwd": { "type": "string" }
+                    },
+                    "required": ["command"]
+                }),
+            ),
+            tool(
+                "read_file",
+                "Read a file inside the Incus sandbox instance.",
+                json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } },
+                    "required": ["path"]
+                }),
+            ),
+            tool(
+                "write_file",
+                "Write content to a file inside the Incus sandbox instance.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "path": { "type": "string" },
+                        "content": { "type": "string" }
+                    },
+                    "required": ["path", "content"]
+                }),
+            ),
+            tool(
+                "list_files",
+                "List files under a directory inside the Incus sandbox instance.",
+                json!({
+                    "type": "object",
+                    "properties": { "path": { "type": "string" } }
+                }),
+            ),
+            tool(
+                "grep",
+                "Search file contents inside the Incus sandbox instance.",
+                json!({
+                    "type": "object",
+                    "properties": {
+                        "query": { "type": "string" },
+                        "path": { "type": "string" }
+                    },
+                    "required": ["query"]
+                }),
+            ),
+        ],
+    }
+}
+
+pub(crate) async fn invoke<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    req: InvokeToolReq,
+) -> Result<InvokeToolRes, HostError> {
+    match req.tool_name.as_str() {
+        "run_command" => run_command(host, config, record, &req.arguments).await,
+        "read_file" => read_file(host, config, record, &req.arguments).await,
+        "write_file" => write_file(host, config, record, &req.arguments).await,
+        "list_files" => list_files(host, config, record, &req.arguments).await,
+        "grep" => grep(host, config, record, &req.arguments).await,
+        other => Ok(tool_err(format!("unknown incus sandbox tool '{other}'"))),
+    }
+}
+
+async fn run_command<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    args: &Value,
+) -> Result<InvokeToolRes, HostError> {
+    let command = str_arg(args, "command");
+    if command.is_empty() {
+        return Ok(tool_err("command is required".to_owned()));
+    }
+    let cwd = non_empty_arg(args, "cwd").unwrap_or(&config.workspace_dir);
+    let res = client::exec_command(host, config, &record.instance_name, command, cwd).await?;
+    let combined = combine_output(&res.stdout, &res.stderr);
+    Ok(InvokeToolRes {
+        ok: res.exit_code == 0,
+        summary: format!("exit {}", res.exit_code),
+        output: combined,
+        file_path: None,
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(res.exit_code),
+    })
+}
+
+async fn read_file<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    args: &Value,
+) -> Result<InvokeToolRes, HostError> {
+    let path = str_arg(args, "path");
+    if path.is_empty() {
+        return Ok(tool_err("path is required".to_owned()));
+    }
+    let resolved = resolve_path(&config.workspace_dir, path);
+    let content = client::read_file(host, config, &record.instance_name, &resolved).await?;
+    Ok(InvokeToolRes {
+        ok: true,
+        summary: format!("read {resolved}"),
+        output: content,
+        file_path: Some(resolved),
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(0),
+    })
+}
+
+async fn write_file<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    args: &Value,
+) -> Result<InvokeToolRes, HostError> {
+    let path = str_arg(args, "path");
+    if path.is_empty() {
+        return Ok(tool_err("path is required".to_owned()));
+    }
+    let content = args.get("content").and_then(Value::as_str).unwrap_or("");
+    let resolved = resolve_path(&config.workspace_dir, path);
+    client::write_file(host, config, &record.instance_name, &resolved, content).await?;
+    Ok(InvokeToolRes {
+        ok: true,
+        summary: format!("wrote {resolved}"),
+        output: format!("Wrote {} bytes to {resolved}", content.len()),
+        file_path: Some(resolved),
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(0),
+    })
+}
+
+async fn list_files<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    args: &Value,
+) -> Result<InvokeToolRes, HostError> {
+    let dir = non_empty_arg(args, "path")
+        .map(|p| resolve_path(&config.workspace_dir, p))
+        .unwrap_or_else(|| config.workspace_dir.clone());
+    let cmd = format!("ls -la -- {}", shell_quote(&dir));
+    let res = client::exec_command(
+        host,
+        config,
+        &record.instance_name,
+        &cmd,
+        &config.workspace_dir,
+    )
+    .await?;
+    Ok(InvokeToolRes {
+        ok: res.exit_code == 0,
+        summary: format!("listed {dir}"),
+        output: combine_output(&res.stdout, &res.stderr),
+        file_path: Some(dir),
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(res.exit_code),
+    })
+}
+
+async fn grep<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    record: &InstanceRecord,
+    args: &Value,
+) -> Result<InvokeToolRes, HostError> {
+    let query = str_arg(args, "query");
+    if query.is_empty() {
+        return Ok(tool_err("query is required".to_owned()));
+    }
+    let dir = non_empty_arg(args, "path")
+        .map(|p| resolve_path(&config.workspace_dir, p))
+        .unwrap_or_else(|| config.workspace_dir.clone());
+    let cmd = format!(
+        "grep -rn -- {} {} || true",
+        shell_quote(query),
+        shell_quote(&dir)
+    );
+    let res = client::exec_command(
+        host,
+        config,
+        &record.instance_name,
+        &cmd,
+        &config.workspace_dir,
+    )
+    .await?;
+    Ok(InvokeToolRes {
+        ok: res.exit_code == 0,
+        summary: format!("searched {dir}"),
+        output: combine_output(&res.stdout, &res.stderr),
+        file_path: Some(dir),
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(res.exit_code),
+    })
+}
+
+fn tool(name: &str, description: &str, parameters: Value) -> ToolDef {
+    ToolDef {
+        name: name.to_owned(),
+        description: description.to_owned(),
+        parameters,
+    }
+}
+
+fn tool_err(message: String) -> InvokeToolRes {
+    InvokeToolRes {
+        ok: false,
+        summary: message.clone(),
+        output: message,
+        file_path: None,
+        additions: 0,
+        deletions: 0,
+        backend_used: Some(RUNTIME_ID.to_owned()),
+        exit_code: Some(1),
+    }
+}
+
+fn str_arg<'a>(args: &'a Value, key: &str) -> &'a str {
+    args.get(key).and_then(Value::as_str).unwrap_or("").trim()
+}
+
+fn non_empty_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    let val = str_arg(args, key);
+    (!val.is_empty()).then_some(val)
+}
+
+fn resolve_path(workspace: &str, path: &str) -> String {
+    if path.starts_with('/') {
+        path.to_owned()
+    } else {
+        format!("{}/{}", workspace.trim_end_matches('/'), path)
+    }
+}
+
+fn combine_output(stdout: &str, stderr: &str) -> String {
+    match (stdout.is_empty(), stderr.is_empty()) {
+        (false, true) => stdout.to_owned(),
+        (true, false) => stderr.to_owned(),
+        (false, false) => format!("{stdout}\n{stderr}"),
+        (true, true) => String::new(),
+    }
+}
+
+pub(crate) fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}

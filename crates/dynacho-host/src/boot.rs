@@ -26,6 +26,7 @@ use dyna_prompt_diff::DynaPromptDiffNativePlugin;
 use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
 use dyna_runtime_boat::RuntimeBoatNativePlugin;
+use dyna_runtime_incus::RuntimeIncusNativePlugin;
 use dyna_runtime_podman::RuntimePodmanNativePlugin;
 use dyna_sandbox_router::SandboxRouterNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
@@ -315,6 +316,13 @@ async fn mount_runtimes(
     register(
         kernel,
         Arc::new(RuntimeBoatNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(RuntimeIncusNativePlugin::new()),
         Payload::empty(),
         mounted,
     )
