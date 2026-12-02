@@ -109,7 +109,13 @@ fn polling_group(settings: &UsageSettings) -> UiNode {
         ],
     );
     let cadence_row = nodes::boxed(
-        row_style(),
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(10),
+            padding_x: Some(16),
+            padding_y: Some(13),
+            ..NodeStyle::default()
+        },
         vec![
             nodes::row(12, vec![icon_tile("clock", false), cadence_info]),
             preset_dropdown(settings.preset),
