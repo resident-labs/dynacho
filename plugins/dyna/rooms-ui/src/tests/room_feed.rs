@@ -226,3 +226,71 @@ async fn a_long_post_is_not_cut() {
     assert!(json.contains(&text));
     assert!(!json.contains('…'));
 }
+
+#[tokio::test]
+async fn dm_posts_do_not_appear_in_the_room_feed() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    host.set_selection(Some(room_id.as_str()), None);
+    let feed_body = json!({"room_id": room_id, "text": "visible in feed"});
+    let _ = owner_call(&host, "owner_post", feed_body).await.unwrap();
+    let dm_body = json!({"room_id": room_id, "session_id": root_id, "text": "private dm note"});
+    let _ = owner_call(&host, "owner_dm", dm_body).await.unwrap();
+    let rows = feed_rows(&host).await;
+    let all = serde_json::to_string(&rows).unwrap();
+    assert!(all.contains("visible in feed"));
+    assert!(!all.contains("private dm note"));
+}
+
+#[test]
+fn build_filters_dm_surface_and_dm_home_replies_without_splitting_feed_runs() {
+    let clock = Clock {
+        now_ms: NOW_MS,
+        offset_minutes: 0,
+    };
+    let first = owner_entry(1, NOW_MS, Vec::new());
+    let mut dm = owner_entry(2, NOW_MS, vec![Principal::session("root")]);
+    dm.surface = Surface::Dm;
+    dm.post.home = Conversation::Dm {
+        session: "root".to_owned(),
+    };
+    dm.post.text = "secret dm".to_owned();
+    let mut dm_reply = owner_entry(3, NOW_MS, vec![Principal::Owner]);
+    dm_reply.from = Principal::session("root");
+    dm_reply.surface = Surface::Session;
+    dm_reply.post.home = Conversation::Dm {
+        session: "root".to_owned(),
+    };
+    dm_reply.post.text = "secret dm reply".to_owned();
+    let second = owner_entry(4, NOW_MS, Vec::new());
+    let rows = ui_feed::build(&[first, dm, dm_reply, second], &[], clock);
+    assert_eq!(rows.len(), 1);
+    let json = serde_json::to_string(&rows[0]).unwrap();
+    assert!(json.contains("post 1") && json.contains("post 4"));
+    assert!(!json.contains("secret dm"));
+}
+
+#[tokio::test]
+async fn a_dm_burst_does_not_crowd_out_earlier_feed_posts() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    host.set_selection(Some(room_id.as_str()), None);
+    let feed_body = json!({"room_id": room_id, "text": "keep this feed post"});
+    let _ = owner_call(&host, "owner_post", feed_body).await.unwrap();
+    for idx in 0..110 {
+        let dm_body = json!({
+            "room_id": room_id,
+            "session_id": root_id,
+            "text": format!("burst dm {idx}"),
+        });
+        let _ = owner_call(&host, "owner_dm", dm_body).await.unwrap();
+    }
+    let rows = feed_rows(&host).await;
+    let all = serde_json::to_string(&rows).unwrap();
+    assert!(all.contains("keep this feed post"));
+    assert!(!all.contains("burst dm"));
+}

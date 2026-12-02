@@ -1,6 +1,6 @@
 use dyna_room::api::{FeedEntry, RoomSummary, SessionSummary};
 use dyna_room::time::Clock;
-use dyna_room::types::Principal;
+use dyna_room::types::{Conversation, Principal, Surface};
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeStyle, OverflowMode,
     PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
@@ -40,15 +40,38 @@ struct Feed<'a> {
     clock: Clock,
 }
 
+pub(crate) fn is_room_feed_entry(entry: &FeedEntry) -> bool {
+    entry.surface != Surface::Dm && matches!(entry.post.home, Conversation::Feed)
+}
+
 pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
     room: &RoomSummary,
 ) -> Result<Vec<FeedEntry>, HostError> {
     let Some(head) = room.feed_head else {
-        return rooms::read_feed(host, &room.id, 0, None).await;
+        let entries = rooms::read_feed(host, &room.id, 0, None).await?;
+        return Ok(entries.into_iter().filter(is_room_feed_entry).collect());
     };
-    let tail = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
-    rooms::read_feed(host, &room.id, tail, Some(2 * FEED_TAIL as usize)).await
+    let mut cursor = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
+    let mut kept: Vec<FeedEntry> =
+        rooms::read_feed(host, &room.id, cursor, Some(2 * FEED_TAIL as usize))
+            .await?
+            .into_iter()
+            .filter(is_room_feed_entry)
+            .collect();
+    while kept.len() < FEED_TAIL as usize && cursor > 0 {
+        let next = cursor.saturating_sub(FEED_TAIL);
+        let mut earlier: Vec<FeedEntry> =
+            rooms::read_feed(host, &room.id, next, Some(FEED_TAIL as usize))
+                .await?
+                .into_iter()
+                .filter(|entry| entry.seq <= cursor && is_room_feed_entry(entry))
+                .collect();
+        earlier.append(&mut kept);
+        kept = earlier;
+        cursor = next;
+    }
+    Ok(kept)
 }
 
 pub(crate) fn build(
@@ -57,7 +80,11 @@ pub(crate) fn build(
     clock: Clock,
 ) -> Vec<UiNode> {
     let feed = Feed { sessions, clock };
-    entries
+    let visible: Vec<&FeedEntry> = entries
+        .iter()
+        .filter(|entry| is_room_feed_entry(entry))
+        .collect();
+    visible
         .chunk_by(|a, b| {
             a.from == b.from
                 && matches!(a.from, Principal::Owner | Principal::Session { .. })
@@ -69,8 +96,8 @@ pub(crate) fn build(
 }
 
 impl Feed<'_> {
-    fn run(&self, run: &[FeedEntry]) -> Option<UiNode> {
-        let (first, _) = run.split_first()?;
+    fn run(&self, run: &[&FeedEntry]) -> Option<UiNode> {
+        let (&first, _) = run.split_first()?;
         let text = &first.post.text;
         let author = match &first.from {
             Principal::Engine => {
@@ -91,6 +118,7 @@ impl Feed<'_> {
         };
         let rows = run
             .iter()
+            .copied()
             .map(|entry| self.post(entry, &author, first))
             .collect();
         Some(nodes::boxed(
