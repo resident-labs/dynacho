@@ -114,6 +114,7 @@ impl ClaudeRefreshTracker {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn backoff_until_secs(&self, account_id: &str) -> Option<i64> {
         self.backoff
             .lock()
