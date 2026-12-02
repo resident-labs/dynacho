@@ -159,6 +159,7 @@ fn runtime_row(target: &RuntimeTarget, default_id: &str) -> UiNode {
         NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
+            justify: Some(Justify::Between),
             gap: Some(12),
             padding_x: Some(16),
             padding_y: Some(14),
