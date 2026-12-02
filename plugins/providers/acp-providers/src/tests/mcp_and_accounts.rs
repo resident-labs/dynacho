@@ -39,6 +39,7 @@ fn make_mcp_auth(sandbox_service: Option<&str>) -> SessionMcpAuth {
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
+        routes: Arc::new(std::sync::RwLock::new(None)),
     }
 }
 
@@ -117,7 +118,7 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
         "result": { "tools": [{ "name": "post", "inputSchema": {} }, { "name": "session", "inputSchema": {} }] }
     });
     let extra_app = axum::Router::new().route(
-        "/link/mcp",
+        "/extra/mcp",
         axum::routing::post(move || {
             let reply = extra_reply.clone();
             async move { axum::Json(reply) }
@@ -130,9 +131,9 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     let specs = vec![
         json!({ "name": "sandbox", "type": "http", "url": "http://127.0.0.1:9/mcp/s/sandbox" }),
         json!({
-            "name": "dyna",
+            "name": "extra",
             "type": "http",
-            "url": format!("http://{extra_addr}/link/mcp"),
+            "url": format!("http://{extra_addr}/extra/mcp"),
             "headers": [{ "name": "Authorization", "value": "Bearer tok" }],
         }),
     ];
@@ -203,6 +204,161 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     assert_eq!(payload["arguments"]["language"], "js");
     assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
     assert!(payload["arguments"].get("toolSummary").is_none());
+}
+
+#[tokio::test]
+async fn mcp_bridge_merges_sandbox_and_host_tools_and_blocks_host_workspace_builtins() {
+    let host = Arc::new(FakeHost::new());
+    host.tool_defs.lock().unwrap().extend([
+        json!({ "name": "write_file", "description": "host write", "parameters": {} }),
+        json!({ "name": "edit_file", "description": "host edit", "parameters": {} }),
+        json!({ "name": "search_files", "description": "host search", "parameters": {} }),
+        json!({ "name": "run_command", "description": "host shell", "parameters": {} }),
+        json!({ "name": "code_exec", "description": "host code", "parameters": {} }),
+        json!({ "name": "post", "description": "post to room", "parameters": {} }),
+        json!({ "name": "session", "description": "manage sessions", "parameters": {} }),
+    ]);
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    registry.insert("s_merged".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+
+    let url = format!("http://{}/mcp/s_merged/sandbox", server.addr);
+    let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+    let tools = list["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["read_file", "post", "session"]);
+    assert_eq!(tools[0]["description"], "read");
+
+    let (_, host_call) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"post","arguments":{"text":"hi","toolSummary":"drop"}}}),
+    )
+    .await;
+    let host_text = host_call["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(host_text.contains("host:\"post\"") && !host_text.contains("toolSummary"));
+    let host_invokes = host.calls_to(TOOLS_SERVICE, "invoke");
+    assert_eq!(host_invokes.len(), 1);
+    assert_eq!(host_invokes[0]["session_id"], "s_merged");
+    assert_eq!(host_invokes[0]["tool_name"], "post");
+
+    let (_, sandbox_call) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a.rs"}}}),
+    )
+    .await;
+    assert!(
+        sandbox_call["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox:\"read_file\"")
+    );
+    let (_, leak_check) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"a.rs"}}}),
+    )
+    .await;
+    assert!(
+        leak_check["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("sandbox:\"edit_file\"")
+    );
+    assert_eq!(host.calls_to(TOOLS_SERVICE, "invoke").len(), 1);
+}
+
+#[tokio::test]
+async fn mcp_bridge_lazy_routes_host_tool_before_list_and_falls_back_when_sandbox_unsupported() {
+    let host = Arc::new(FakeHost::new());
+    host.tool_defs.lock().unwrap().push(json!({
+        "name": "post",
+        "description": "post to room",
+        "parameters": {}
+    }));
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    registry.insert("s_lazy".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    registry.insert(
+        "s_fallback".to_owned(),
+        make_mcp_auth(Some("service.runtime.no_sandbox_contract")),
+    );
+
+    let lazy_url = format!("http://{}/mcp/s_lazy/sandbox", server.addr);
+    let (_, call) = post_mcp(
+        &lazy_url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post","arguments":{"text":"early"}}}),
+    )
+    .await;
+    assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"post\""));
+
+    let fallback_url = format!("http://{}/mcp/s_fallback/sandbox", server.addr);
+    let (_, list) = post_mcp(
+        &fallback_url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+    )
+    .await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["read_file", "post"]);
+
+    let (_, fb_call) = post_mcp(
+        &fallback_url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"x"}}}),
+    )
+    .await;
+    assert!(fb_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
+}
+
+#[tokio::test]
+async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocation() {
+    let host = Arc::new(FakeHost::new());
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    let mut auth_a = make_mcp_auth(None);
+    auth_a.bearer = "token_a".to_owned();
+    auth_a.excluded_tools = vec!["github_*".to_owned()];
+    let mut auth_b = make_mcp_auth(None);
+    auth_b.bearer = "token_b".to_owned();
+    registry.insert("s_a".to_owned(), auth_a);
+    registry.insert("s_b".to_owned(), auth_b);
+
+    let url_a = format!("http://{}/mcp/s_a/sandbox", server.addr);
+    let url_b = format!("http://{}/mcp/s_b/sandbox", server.addr);
+
+    let (status, _) = post_mcp(&url_b, "token_a", json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
+    assert_eq!(status, 401);
+
+    let (status, ping) = post_mcp(&url_a, "token_a", json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
+    assert_eq!(status, 200);
+    assert_eq!(ping["result"], json!({}));
+
+    let (_, excluded) = post_mcp(
+        &url_a,
+        "token_a",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"github_whoami","arguments":{}}}),
+    )
+    .await;
+    assert!(excluded["error"]["message"].as_str().unwrap().contains("excluded"));
+
+    registry.remove("s_a");
+    let (revoked_status, _) =
+        post_mcp(&url_a, "token_a", json!({"jsonrpc":"2.0","id":4,"method":"ping"})).await;
+    assert_eq!(revoked_status, 401);
 }
 
 #[tokio::test]

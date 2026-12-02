@@ -122,7 +122,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_INBOX)?;
             let _ = ctx.provide_service(dyna_session_contracts::SESSION_TREE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
-            let _ = ctx.intercept(sandbox_contracts::TOPIC_AGENT_CLI_MCP_SERVERS, 50)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(link::TOPIC_READY)?;
@@ -256,15 +255,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             };
-            if topic == sandbox_contracts::TOPIC_AGENT_CLI_MCP_SERVERS {
-                let Ok(value) = data.parse_json::<Value>() else {
-                    return Ok(InterceptOutcome::Pass(data));
-                };
-                return match link::intercept_agent_cli_mcp_servers(&host, value).await {
-                    Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
-                    Err(_) => Ok(InterceptOutcome::Pass(data)),
-                };
-            }
             if topic != topics::AGENT_PRE_MODEL {
                 return Ok(InterceptOutcome::Pass(data));
             }

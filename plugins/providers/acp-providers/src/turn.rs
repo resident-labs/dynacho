@@ -555,6 +555,7 @@ fn register_session_mcp(
             vendor: Arc::clone(vendor),
             in_flight: Arc::clone(&in_flight),
             excluded_tools,
+            routes: Arc::new(std::sync::RwLock::new(None)),
         },
     );
     in_flight

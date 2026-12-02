@@ -90,14 +90,18 @@ pub(crate) async fn forward_compute<H: Host + ?Sized>(
         .unwrap_or_default()
         .to_owned();
     if let Some(service) = resolve_sandbox_service(host, &session_id).await {
-        return host.call(&service, method, input).await;
+        match host.call(&service, method, input).await {
+            Ok(val) => return Ok(val),
+            Err(err) if matches!(err.code.as_str(), "unknown_method" | "service_not_found") => {}
+            Err(err) => return Err(err),
+        }
     }
     default_local_compute(method, &session_id)
 }
 
 async fn resolve_runtime_id<H: Host + ?Sized>(host: &H, runtime_id: &str) -> Option<String> {
     let trimmed = runtime_id.trim();
-    if trimmed.is_empty() || trimmed == "local" || trimmed == RUNTIME_ID {
+    if trimmed.is_empty() || trimmed == RUNTIME_ID {
         return None;
     }
     if trimmed.starts_with("service.") {
