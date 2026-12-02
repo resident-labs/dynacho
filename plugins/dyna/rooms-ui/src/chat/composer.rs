@@ -145,7 +145,7 @@ pub(super) fn runtime_picker(
     let fallback_id = room_runtime
         .map(str::trim)
         .filter(|rt| !rt.is_empty())
-        .unwrap_or_else(|| runtimes.default_runtime_id.as_str());
+        .unwrap_or(runtimes.default_runtime_id.as_str());
     let default_name = runtime_label(runtimes, fallback_id);
     let default_label = format!("Default ({default_name})");
     let chosen = session

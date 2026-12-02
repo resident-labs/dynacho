@@ -371,11 +371,11 @@ async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
     assert!(bound.contains(&(child.session.id.clone(), "boat".to_owned())));
 
     let set_room = json!({ "room_id": room_id, "runtime": "sandbox-router" });
-    let updated_room: RoomMeta = decode(owner_call(&state, &host, "set_room_runtime", set_room).await.unwrap()).unwrap();
+    let updated_room: crate::models::RoomMeta = decode(owner_call(&state, &host, "set_room_runtime", set_room).await.unwrap()).unwrap();
     assert_eq!(updated_room.runtime.as_deref(), Some("sandbox-router"));
 
     let clear_sess = json!({ "room_id": room_id, "session_id": &child.session.id, "runtime": null });
-    let cleared: SessionRecord = decode(owner_call(&state, &host, "owner_set_session_runtime", clear_sess).await.unwrap()).unwrap();
+    let cleared: crate::models::SessionRecord = decode(owner_call(&state, &host, "owner_set_session_runtime", clear_sess).await.unwrap()).unwrap();
     assert_eq!(cleared.runtime, None);
     assert_eq!(
         host.thread_runtimes.lock().unwrap().last(),
