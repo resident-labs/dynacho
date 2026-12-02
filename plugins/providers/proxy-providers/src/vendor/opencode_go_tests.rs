@@ -7,12 +7,10 @@ use serde_json::{Value, json};
 use crate::http_client::{
     HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, RedirectMode,
 };
-use dyna_accounts_contracts::{BalanceState, QuotaWindow};
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::{TestHost, complete_req};
 use crate::vendor::opencode_go::{
-    OPENCODE_GO_DEFAULT_ROOT, OPENCODE_GO_SERVICE, OpenCodeGoAdapter, parse_opencode_usage,
-    service_to_vendor_err,
+    OPENCODE_GO_DEFAULT_ROOT, OPENCODE_GO_SERVICE, OpenCodeGoAdapter, service_to_vendor_err,
 };
 use crate::vendor::{
     ErrorClassification, StartOAuthReq, VendorAdapter, VendorError, default_classify_error,
@@ -244,90 +242,15 @@ async fn a_429_keeps_its_status_and_code_and_a_transport_fault_is_a_network_erro
     );
 }
 
-#[test]
-fn usage_windows_come_from_rolling_weekly_and_monthly() {
-    let body = json!({"usage": {
-        "rolling": {"status": "ok", "percent": 12, "resetsAt": "2026-10-06T14:00:00Z"},
-        "weekly": {"status": "ok", "percent": 0, "resetsAt": "2026-10-13T12:00:00Z"},
-        "monthly": {"status": "ok", "percent": 40.5, "resetsAt": "2026-10-22T00:00:00Z"}
-    }});
-    let now = 1_791_291_600;
-    let reading = parse_opencode_usage(body.to_string().as_bytes(), now).unwrap();
-    assert_eq!(reading.observed_at, now);
-    assert_eq!(reading.balance, BalanceState::Subscription);
-    assert_eq!(
-        reading.windows,
-        [
-            QuotaWindow {
-                model: None,
-                window_secs: 18_000,
-                used_percent: 12.0,
-                reset_at: Some(1_791_295_200),
-            },
-            QuotaWindow {
-                model: None,
-                window_secs: 604_800,
-                used_percent: 0.0,
-                reset_at: None,
-            },
-            QuotaWindow {
-                model: None,
-                window_secs: 2_592_000,
-                used_percent: 40.5,
-                reset_at: Some(1_792_627_200),
-            },
-        ]
-    );
-}
-
-#[test]
-fn a_rate_limited_window_counts_as_spent_even_without_a_percent() {
-    let body = json!({"usage": {
-        "rolling": {"status": "rate-limited", "percent": 37, "resetsAt": 1_791_295_200},
-        "weekly": {"status": "rate-limited"}
-    }});
-    let reading = parse_opencode_usage(body.to_string().as_bytes(), 1_791_291_600).unwrap();
-    let used: Vec<(i64, f64)> = reading
-        .windows
-        .iter()
-        .map(|w| (w.window_secs, w.used_percent))
-        .collect();
-    assert_eq!(used, [(18_000, 100.0), (604_800, 100.0)]);
-    assert_eq!(reading.windows[0].reset_at, Some(1_791_295_200));
-    assert_eq!(reading.windows[1].reset_at, None);
-}
-
-#[test]
-fn an_unknown_shape_is_no_window_and_a_reset_out_of_range_is_dropped() {
-    for body in [
-        json!({}),
-        json!({"usage": {}}),
-        json!({"usage": {"rolling": {"status": "ok"}}}),
-        json!({"rollingUsage": 10, "usagePercent": 10}),
-    ] {
-        let reading = parse_opencode_usage(body.to_string().as_bytes(), 1_791_291_600).unwrap();
-        assert!(reading.windows.is_empty(), "{body}");
-    }
-    let stale = json!({"usage": {"rolling": {"status": "ok", "percent": 50, "resetsAt": "2027-01-01T00:00:00Z"}}});
-    let reading = parse_opencode_usage(stale.to_string().as_bytes(), 1_791_291_600).unwrap();
-    assert_eq!(reading.windows.len(), 1);
-    assert_eq!(reading.windows[0].reset_at, None);
-    assert!(parse_opencode_usage(b"not json", 1).is_err());
-}
-
 #[tokio::test]
-async fn fetch_usage_sends_a_bearer_get_and_a_401_is_unauthorized() {
+async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
     let transport = QueueTransport::new(vec![Ok(HttpResponse {
         status: 200,
         headers: Vec::new(),
-        body: json!({"usage": {"rolling": {"status": "ok", "percent": 3}}})
-            .to_string()
-            .into_bytes(),
+        body: b"{}".to_vec(),
     })]);
     let adapter = OpenCodeGoAdapter::new(transport.clone() as Arc<dyn HttpTransport>, ROOT);
-    let reading = adapter.fetch_usage(&account()).await.unwrap();
-    assert_eq!(reading.windows.len(), 1);
-    assert_eq!(reading.windows[0].used_percent, 3.0);
+    adapter.verify_key(&SecretString::new(KEY)).await.unwrap();
 
     let sent = transport.taken();
     assert_eq!(sent.len(), 1);
@@ -347,13 +270,13 @@ async fn fetch_usage_sends_a_bearer_get_and_a_401_is_unauthorized() {
         body: Vec::new(),
     })]);
     let adapter = OpenCodeGoAdapter::new(denied as Arc<dyn HttpTransport>, ROOT);
-    let err = adapter.fetch_usage(&account()).await.unwrap_err();
+    let err = adapter.verify_key(&SecretString::new(KEY)).await.unwrap_err();
     assert_eq!(
         err,
         VendorError::HttpStatus {
             status: 401,
-            code: "usage_error".to_owned(),
-            message: "usage endpoint returned status 401".to_owned(),
+            code: "key_verify_error".to_owned(),
+            message: "key check returned status 401".to_owned(),
             retry_after_secs: None,
         }
     );

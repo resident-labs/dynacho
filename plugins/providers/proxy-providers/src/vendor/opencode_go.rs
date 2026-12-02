@@ -2,17 +2,13 @@ use std::sync::Arc;
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, KernelError, Payload};
-use serde_json::Value;
 
 use crate::context_cell::ContextCell;
 use crate::http_client::{
     HttpMethod, HttpRequest, HttpResponse, HttpTransport, OrderedHeaders, RedirectMode,
     USAGE_MAX_BODY_BYTES,
 };
-use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
-use crate::now_unix_secs;
 use crate::store::{AccountRecord, SecretString, Vendor};
-use crate::vendor::usage_json::{is_reset_possible, parse_percent, parse_timestamp_secs};
 use crate::vendor::{
     ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq, StartOAuthRes,
     VendorAdapter, VendorError, http_to_vendor_err,
@@ -22,12 +18,7 @@ pub const OPENCODE_GO_SERVICE: &str = "service.provider.opencode-go";
 pub const OPENCODE_GO_DEFAULT_ROOT: &str = "https://opencode.ai";
 
 const INFERENCE_PATH: &str = "/inference/go";
-const USAGE_PATH: &str = "/zen/go/v1/usage";
-const USAGE_WINDOWS: [(&str, i64); 3] = [
-    ("rolling", 5 * 3_600),
-    ("weekly", 7 * 86_400),
-    ("monthly", 30 * 86_400),
-];
+const VERIFY_PATH: &str = "/zen/go/v1/usage";
 
 pub struct OpenCodeGoAdapter {
     transport: Arc<dyn HttpTransport>,
@@ -53,8 +44,8 @@ impl OpenCodeGoAdapter {
         format!("{}{INFERENCE_PATH}", self.root)
     }
 
-    fn usage_url(&self) -> String {
-        format!("{}{USAGE_PATH}", self.root)
+    fn verify_url(&self) -> String {
+        format!("{}{VERIFY_PATH}", self.root)
     }
 
     async fn execute_complete(
@@ -78,19 +69,16 @@ impl OpenCodeGoAdapter {
             .map_err(|e| VendorError::Other(format!("unreadable completion: {e}")))
     }
 
-    async fn execute_fetch_usage(
-        &self,
-        account: &AccountRecord,
-    ) -> Result<QuotaReading, VendorError> {
+    async fn execute_verify_key(&self, key: &SecretString) -> Result<(), VendorError> {
         let resp = self
             .transport
-            .send(usage_request(self.usage_url(), &account.grant.access_token))
+            .send(verify_request(self.verify_url(), key))
             .await
             .map_err(http_to_vendor_err)?;
         if resp.status != 200 {
-            return Err(usage_status_error(resp));
+            return Err(verify_status_error(resp));
         }
-        parse_opencode_usage(&resp.body, now_unix_secs())
+        Ok(())
     }
 }
 
@@ -119,11 +107,11 @@ impl VendorAdapter for OpenCodeGoAdapter {
         })
     }
 
-    fn fetch_usage<'a>(
+    fn verify_key<'a>(
         &'a self,
-        account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<QuotaReading, VendorError>> {
-        Box::pin(async move { self.execute_fetch_usage(account).await })
+        key: &'a SecretString,
+    ) -> BoxFuture<'a, Result<(), VendorError>> {
+        Box::pin(async move { self.execute_verify_key(key).await })
     }
 
     fn start_oauth<'a>(
@@ -156,7 +144,7 @@ pub fn service_to_vendor_err(err: KernelError) -> VendorError {
     }
 }
 
-fn usage_request(url: String, key: &SecretString) -> HttpRequest {
+fn verify_request(url: String, key: &SecretString) -> HttpRequest {
     let mut headers = OrderedHeaders::new();
     headers.push("Authorization", format!("Bearer {}", key.expose()));
     headers.push("Accept", "application/json");
@@ -170,44 +158,11 @@ fn usage_request(url: String, key: &SecretString) -> HttpRequest {
     }
 }
 
-fn usage_status_error(resp: HttpResponse) -> VendorError {
+fn verify_status_error(resp: HttpResponse) -> VendorError {
     VendorError::HttpStatus {
         status: resp.status,
-        code: "usage_error".to_owned(),
-        message: format!("usage endpoint returned status {}", resp.status),
+        code: "key_verify_error".to_owned(),
+        message: format!("key check returned status {}", resp.status),
         retry_after_secs: resp.retry_after_secs(),
     }
-}
-
-pub fn parse_opencode_usage(body: &[u8], now_secs: i64) -> Result<QuotaReading, VendorError> {
-    let root: Value = serde_json::from_slice(body)
-        .map_err(|e| VendorError::Other(format!("usage response: {e}")))?;
-    let windows = USAGE_WINDOWS
-        .iter()
-        .filter_map(|(key, window_secs)| usage_window(&root, key, *window_secs, now_secs))
-        .collect();
-    Ok(QuotaReading {
-        observed_at: now_secs,
-        windows,
-        balance: BalanceState::Subscription,
-    })
-}
-
-fn usage_window(root: &Value, key: &str, window_secs: i64, now_secs: i64) -> Option<QuotaWindow> {
-    let meter = root.get("usage")?.get(key)?;
-    let rate_limited = meter.get("status").and_then(Value::as_str) == Some("rate-limited");
-    let used_percent = if rate_limited {
-        100.0
-    } else {
-        parse_percent(meter.get("percent"))?
-    };
-    let reset_at = parse_timestamp_secs(meter.get("resetsAt"))
-        .filter(|_| used_percent > 0.0)
-        .filter(|reset| is_reset_possible(*reset, window_secs, now_secs));
-    Some(QuotaWindow {
-        model: None,
-        window_secs,
-        used_percent,
-        reset_at,
-    })
 }

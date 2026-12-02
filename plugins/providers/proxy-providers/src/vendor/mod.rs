@@ -3,7 +3,6 @@ mod codex_error;
 mod codex_stream;
 pub mod models;
 pub mod opencode_go;
-mod usage_json;
 
 #[cfg(test)]
 mod models_tests;
@@ -22,7 +21,7 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::BoxFuture;
 use thiserror::Error;
 
-use dyna_accounts_contracts::{ModelOption, QuotaReading};
+use dyna_accounts_contracts::ModelOption;
 use crate::http_client::HttpClientError;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 
@@ -157,10 +156,12 @@ pub trait VendorAdapter: Send + Sync {
         account: &'a AccountRecord,
     ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>>;
 
-    fn fetch_usage<'a>(
+    fn verify_key<'a>(
         &'a self,
-        account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<QuotaReading, VendorError>>;
+        _key: &'a SecretString,
+    ) -> BoxFuture<'a, Result<(), VendorError>> {
+        Box::pin(async { Ok(()) })
+    }
 
     fn start_oauth<'a>(
         &'a self,
@@ -261,13 +262,6 @@ impl VendorAdapter for StubVendorAdapter {
         _account: &'a AccountRecord,
     ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
         Box::pin(async { Err(VendorError::NotImplemented("refresh")) })
-    }
-
-    fn fetch_usage<'a>(
-        &'a self,
-        _account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<QuotaReading, VendorError>> {
-        Box::pin(async { Err(VendorError::NotImplemented("fetch_usage")) })
     }
 
     fn start_oauth<'a>(

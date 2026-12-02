@@ -1,51 +1,52 @@
 use serde_json::Value;
 
-pub(crate) const MAX_RESET_HORIZON_SECS: i64 = 366 * 86_400;
-pub(crate) const UNIX_MILLIS_THRESHOLD: i64 = 100_000_000_000;
+const UNIX_MILLIS_THRESHOLD: i64 = 100_000_000_000;
 
-pub(crate) fn parse_percent(val: Option<&Value>) -> Option<f64> {
-    let parsed = match val? {
+pub(crate) fn clamp_percent(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 100.0)
+    } else {
+        0.0
+    }
+}
+
+pub(crate) fn parse_number(value: Option<&Value>) -> Option<f64> {
+    let parsed = match value? {
         Value::Number(n) => n.as_f64()?,
         Value::String(s) => s.trim().parse::<f64>().ok()?,
         _ => return None,
     };
-    (parsed.is_finite() && parsed >= 0.0).then_some(parsed)
+    parsed.is_finite().then_some(parsed)
 }
 
-pub(crate) fn parse_timestamp_secs(val: Option<&Value>) -> Option<i64> {
-    match val? {
-        Value::Number(n) => {
-            let raw = n.as_i64()?;
-            if raw <= 0 {
-                return None;
-            }
-            if raw >= UNIX_MILLIS_THRESHOLD {
-                Some(raw / 1000)
+pub(crate) fn parse_timestamp_secs(value: Option<&Value>) -> Option<i64> {
+    match value? {
+        Value::Number(n) => normalize_epoch(n.as_i64()?),
+        Value::String(s) => {
+            let trimmed = s.trim();
+            if let Ok(raw) = trimmed.parse::<i64>() {
+                normalize_epoch(raw)
             } else {
-                Some(raw)
+                parse_rfc3339_secs(trimmed)
             }
         }
-        Value::String(s) => parse_rfc3339_secs(s.trim()),
         _ => None,
     }
 }
 
-pub(crate) fn is_reset_possible(reset_at: i64, window_secs: i64, now_secs: i64) -> bool {
-    if reset_at <= now_secs {
-        return false;
+pub(crate) fn normalize_epoch(raw: i64) -> Option<i64> {
+    if raw <= 0 {
+        return None;
     }
-    let longest = if window_secs > 0 {
-        window_secs
-            .saturating_add(window_secs / 10)
-            .saturating_add(60)
+    if raw >= UNIX_MILLIS_THRESHOLD {
+        Some(raw / 1000)
     } else {
-        MAX_RESET_HORIZON_SECS
-    };
-    reset_at.saturating_sub(now_secs) <= longest
+        Some(raw)
+    }
 }
 
 pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
-    if s.len() < 20 {
+    if s.len() < 20 || s != s.trim() {
         return None;
     }
     let bytes = s.as_bytes();
@@ -64,7 +65,7 @@ pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     let minute: i64 = s.get(14..16)?.parse().ok()?;
     let second: i64 = s.get(17..19)?.parse().ok()?;
     if !(1..=12).contains(&month)
-        || !(1..=31).contains(&day)
+        || !(1..=days_in_month(year, month)).contains(&day)
         || hour > 23
         || minute > 59
         || second > 60
@@ -74,14 +75,27 @@ pub(crate) fn parse_rfc3339_secs(s: &str) -> Option<i64> {
     let tz_part = skip_fractional_seconds(s.get(19..)?)?;
     let offset_secs = parse_tz_offset_secs(tz_part)?;
     let days = days_from_civil(year, month, day);
-    let secs = days
-        .checked_mul(86_400)?
+    days.checked_mul(86_400)?
         .checked_add(hour * 3600 + minute * 60 + second)?
-        .checked_sub(offset_secs)?;
-    Some(secs)
+        .checked_sub(offset_secs)
 }
 
-pub(crate) fn skip_fractional_seconds(rest: &str) -> Option<&str> {
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if (year % 4 == 0 && year % 100 != 0) || year % 400 == 0 {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+fn skip_fractional_seconds(rest: &str) -> Option<&str> {
     if let Some(after_dot) = rest.strip_prefix('.') {
         let idx = after_dot
             .find(|c: char| !c.is_ascii_digit())
@@ -94,7 +108,7 @@ pub(crate) fn skip_fractional_seconds(rest: &str) -> Option<&str> {
     Some(rest)
 }
 
-pub(crate) fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
+fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
     if tz == "Z" || tz == "z" {
         return Some(0);
     }
@@ -114,7 +128,7 @@ pub(crate) fn parse_tz_offset_secs(tz: &str) -> Option<i64> {
     Some(sign * (hours * 3600 + mins * 60))
 }
 
-pub(crate) fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
     let y = if month <= 2 { year - 1 } else { year };
     let era = y.div_euclid(400);
     let yoe = y.rem_euclid(400);

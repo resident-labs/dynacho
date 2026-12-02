@@ -6,9 +6,8 @@ use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::now_unix_secs;
 use crate::oauth::generate_opaque_id;
-use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
+use crate::store::{SecretString, TokenGrant, Vendor};
 use crate::vendor::VendorError;
 use crate::{DynaModelPoolPlugin, store_to_kernel_err};
 
@@ -57,9 +56,8 @@ impl DynaModelPoolPlugin {
             refresh_token: SecretString::new(""),
             expires_at: i64::MAX,
         };
-        let probe = probe_record(&identity, grant.clone());
-        let reading = adapter
-            .fetch_usage(&probe)
+        adapter
+            .verify_key(&grant.access_token)
             .await
             .map_err(|err| rejected_key(&err, key))?;
         let existing_id = self.find_existing_key_account(&identity).await;
@@ -81,7 +79,6 @@ impl DynaModelPoolPlugin {
             reason: None,
         })
         .await?;
-        self.usage.publish(&account_id, reading).await;
         Ok(AddKeyRes { account_id })
     }
 
@@ -126,21 +123,6 @@ pub(crate) fn key_identity(key: &str) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
-}
-
-fn probe_record(identity: &str, grant: TokenGrant) -> AccountRecord {
-    AccountRecord {
-        id: "probe".to_owned(),
-        vendor: Vendor::OpenCodeGo,
-        label: String::new(),
-        identity: identity.to_owned(),
-        created_at: now_unix_secs(),
-        state: AccountState::Staged,
-        grant,
-        vendor_meta_json: "{}".to_owned(),
-        quarantine_reason: None,
-        updated_at: now_unix_secs(),
-    }
 }
 
 fn key_label(key: &str) -> String {

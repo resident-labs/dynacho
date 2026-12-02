@@ -1,11 +1,9 @@
-use std::collections::HashMap;
-
 use dyna_accounts_contracts::{
     self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AccountState, AuthKind,
     LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, ListModelsReq, ListModelsRes, ModelOption,
-    PendingSignIn, ProviderCapability, REGISTER_PROVIDER, RefreshUsageReq, RefreshUsageRes,
-    RegisterProviderReq, SignInCancelReq, SignInFinishReq, SignInFinishRes, SignInPendingRes,
-    SignInStartReq, SignInStep, UNREGISTER_PLUGIN, UnregisterPluginReq,
+    PendingSignIn, ProviderCapability, REGISTER_PROVIDER, RegisterProviderReq, SignInCancelReq,
+    SignInFinishReq, SignInFinishRes, SignInPendingRes, SignInStartReq, SignInStep,
+    UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
@@ -71,7 +69,7 @@ fn pool_provider(vendor: Vendor) -> AccountProvider {
         } else {
             AuthKind::SignIn
         },
-        capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+        capabilities: vec![ProviderCapability::Preferred],
     }
 }
 
@@ -152,7 +150,6 @@ impl DynaModelPoolPlugin {
             contracts::SIGNIN_CANCEL => self.handle_signin_cancel(input),
             contracts::SIGNIN_PENDING => self.handle_signin_pending(),
             contracts::ACCOUNT_DELETE_CREDENTIALS => self.handle_delete_credentials(input).await,
-            contracts::REFRESH_USAGE => self.handle_refresh_usage(input).await,
             contracts::LIST_MODELS => self.handle_list_models(input).await,
             other => Err(KernelError::plugin(
                 "unknown_method",
@@ -268,28 +265,7 @@ impl DynaModelPoolPlugin {
             .await
             .map_err(store_to_kernel_err)?;
         let _ = self.refresh.evict_account(&req.account_id);
-        self.usage.forget(&req.account_id);
         Ok(Payload::empty())
-    }
-
-    async fn handle_refresh_usage(&self, input: Payload) -> Result<Payload, KernelError> {
-        let req: RefreshUsageReq = input.parse_json()?;
-        let vendor_map = self.account_vendor_map().await;
-        let mut by_vendor: HashMap<Vendor, Vec<String>> = HashMap::new();
-        for id in req.account_ids {
-            if let Some(&vendor) = vendor_map.get(&id) {
-                by_vendor.entry(vendor).or_default().push(id);
-            }
-        }
-        let mut res = RefreshUsageRes::default();
-        for (vendor, ids) in by_vendor {
-            if let Ok(adapter) = self.adapter_for(vendor) {
-                let (readings, errors) = self.usage.refresh_accounts(adapter.as_ref(), &ids).await;
-                res.readings.extend(readings);
-                res.errors.extend(errors);
-            }
-        }
-        Payload::json(&res)
     }
 
     async fn handle_list_models(&self, input: Payload) -> Result<Payload, KernelError> {
@@ -360,28 +336,6 @@ impl DynaModelPoolPlugin {
             .ok()
             .and_then(|out| out.parse_json::<ListAccountsRes>().ok())
             .map_or(0, |res| res.accounts.len())
-    }
-
-    async fn account_vendor_map(&self) -> HashMap<String, Vendor> {
-        let Some(ctx) = self.ctx.get() else {
-            return HashMap::new();
-        };
-        let Ok(payload) = Payload::json(&ListAccountsReq::default()) else {
-            return HashMap::new();
-        };
-        let Ok(out) = ctx
-            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
-            .await
-        else {
-            return HashMap::new();
-        };
-        let Ok(res) = out.parse_json::<ListAccountsRes>() else {
-            return HashMap::new();
-        };
-        res.accounts
-            .into_iter()
-            .filter_map(|a| Vendor::parse(&a.provider_id).ok().map(|v| (a.id, v)))
-            .collect()
     }
 
     fn cancel_active_signin(&self) {

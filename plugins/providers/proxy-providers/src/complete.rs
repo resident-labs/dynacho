@@ -72,8 +72,7 @@ impl DynaModelPoolPlugin {
                 .await
             {
                 Ok(res) => {
-                    self.record_complete_success(adapter, &account, &req, &state)
-                        .await;
+                    self.record_complete_success(&account, &req, &state).await;
                     return Ok(res);
                 }
                 Err(err) => {
@@ -137,7 +136,6 @@ impl DynaModelPoolPlugin {
 
     async fn record_complete_success(
         &self,
-        adapter: &Arc<dyn VendorAdapter>,
         account: &AccountRecord,
         req: &CompleteReq,
         state: &CompleteLoop,
@@ -145,8 +143,6 @@ impl DynaModelPoolPlugin {
         let _ = self
             .report_account_outcome(&account.id, req, state, AccountOutcome::Success)
             .await;
-        self.usage
-            .refresh_if_stale(Arc::clone(adapter), account.clone());
     }
 
     async fn handle_complete_failure(
@@ -170,7 +166,7 @@ impl DynaModelPoolPlugin {
                 }
             }
             other => {
-                self.report_classified_error(adapter, req, state, (account, err, other))
+                self.report_classified_error(req, state, (account, err, other))
                     .await
             }
         }
@@ -193,15 +189,12 @@ impl DynaModelPoolPlugin {
 
     async fn report_classified_error(
         &self,
-        adapter: &Arc<dyn VendorAdapter>,
         req: &CompleteReq,
         state: &mut CompleteLoop,
         failure: (&AccountRecord, VendorError, ErrorClassification),
     ) -> Result<(), KernelError> {
         let (account, err, class) = failure;
-        let outcome = self
-            .build_outcome_under_lock(adapter, account, &class)
-            .await?;
+        let outcome = self.build_outcome_under_lock(account, &class).await?;
         let Some(outcome) = outcome else {
             return Ok(());
         };
@@ -231,7 +224,6 @@ impl DynaModelPoolPlugin {
 
     async fn build_outcome_under_lock(
         &self,
-        adapter: &Arc<dyn VendorAdapter>,
         account: &AccountRecord,
         class: &ErrorClassification,
     ) -> Result<Option<AccountOutcome>, KernelError> {
@@ -254,13 +246,10 @@ impl DynaModelPoolPlugin {
             ErrorClassification::QuotaRefusal {
                 retry_after,
                 model_scoped,
-            } => {
-                self.usage.fetch_after_refusal(Arc::clone(adapter), account);
-                Ok(Some(AccountOutcome::QuotaRefusal {
-                    retry_after_secs: retry_after.map(|d| d.as_secs()),
-                    model_scoped: *model_scoped,
-                }))
-            }
+            } => Ok(Some(AccountOutcome::QuotaRefusal {
+                retry_after_secs: retry_after.map(|d| d.as_secs()),
+                model_scoped: *model_scoped,
+            })),
             ErrorClassification::Cooldown {
                 duration,
                 model_scoped,

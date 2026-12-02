@@ -1,14 +1,12 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    self as contracts, AccountReadingEntry, AccountState, AuthKind, BalanceState, PendingSignIn,
-    QuotaReading, QuotaWindow, RefreshUsageRes, SignInStep,
+    self as contracts, AccountState, AuthKind, PendingSignIn, SignInStep,
 };
 use nacho_contracts::ui::{UiActionReq, UiActionRes, UiSurface};
 use nacho_kernel::{Payload, PluginInstance};
 use serde_json::{Value, json};
 
-use crate::home_card::{ACTION_OPEN_SETTINGS, ACTION_REFRESH, SLOT_HOME};
 use crate::quota::now_unix_secs;
 use crate::tests::support::{FakeService, TestHost, sample_provider};
 use crate::ui::{
@@ -58,6 +56,13 @@ async fn settings_empty_state_and_auth_kind_labels() {
         .parse_json()
         .unwrap();
     assert!(serde_json::to_string(&empty).unwrap().contains("No account providers installed"));
+    let shell_calls = host.shell.calls();
+    assert!(shell_calls.iter().any(|(m, v)| {
+        m == "register_slot_provider" && v["slot"] == SETTINGS_SLOT
+    }));
+    assert!(!shell_calls.iter().any(|(m, v)| {
+        m == "register_slot_provider" && v["slot"] == "home_cards"
+    }));
 
     let _vendor = setup_vendor(&host).await;
     host.upsert_account("c1", "anthropic", "Claude 1", AccountState::Active)
@@ -138,78 +143,13 @@ async fn settings_actions_prefer_signin_and_remove() {
 }
 
 #[tokio::test]
-async fn home_card_empty_state_and_open_settings_fallback() {
-    let host = TestHost::new().await;
-    let _plugin = host.mount_accounts().await;
-
-    let empty_home: UiSurface = host
-        .call("render_ui", json!({ "slot": SLOT_HOME }))
-        .await
-        .parse_json()
-        .unwrap();
-    let empty_text = serde_json::to_string(&empty_home).unwrap();
-    assert!(empty_text.contains("MODEL USAGE"));
-    assert!(empty_text.contains("Add account"));
-
-    let open_res: UiActionRes = host
-        .call("ui_action", action_req(ACTION_OPEN_SETTINGS, json!({})))
-        .await
-        .parse_json()
-        .unwrap();
-    assert!(open_res.ok);
-    let shell_calls = host.shell.calls();
-    assert!(shell_calls.iter().any(|(m, v)| {
-        m == "ui_action" && v["action_id"] == "set_view" && v["payload"]["view"] == "settings"
-    }));
-
-    *host.shell.views.lock().unwrap() = vec![
-        json!({ "id": "home", "title": "Home" }),
-        json!({ "id": "dyna.settings", "title": "Settings" }),
-    ];
-    let open_registered: UiActionRes = host
-        .call("ui_action", action_req(ACTION_OPEN_SETTINGS, json!({})))
-        .await
-        .parse_json()
-        .unwrap();
-    assert!(open_registered.ok);
-    let shell_calls = host.shell.calls();
-    assert!(shell_calls.iter().any(|(m, v)| {
-        m == "ui_action" && v["action_id"] == "set_view" && v["payload"]["view"] == "dyna.settings"
-    }));
-}
-
-#[tokio::test]
-async fn home_card_refresh_usage_and_clear_limit() {
+async fn settings_clear_limit_action_clears_active_limit() {
     let host = TestHost::new().await;
     let plugin = host.mount_accounts().await;
-    let vendor_svc = setup_vendor(&host).await;
+    let _vendor_svc = setup_vendor(&host).await;
     let now = now_unix_secs();
-    *vendor_svc.refresh_res.lock().unwrap() = RefreshUsageRes {
-        readings: vec![AccountReadingEntry {
-            account_id: "c1".to_owned(),
-            reading: QuotaReading {
-                observed_at: now,
-                windows: vec![QuotaWindow {
-                    model: None,
-                    window_secs: 604_800,
-                    used_percent: 42.0,
-                    reset_at: Some(now + 86_400),
-                }],
-                balance: BalanceState::Subscription,
-            },
-        }],
-        errors: Vec::new(),
-    };
     host.upsert_account("c1", "anthropic", "Claude 1", AccountState::Active)
         .await;
-
-    let refresh_res: UiActionRes = host
-        .call("ui_action", action_req(ACTION_REFRESH, json!({})))
-        .await
-        .parse_json()
-        .unwrap();
-    assert!(refresh_res.ok);
-    assert!(plugin.quota().get_reading("c1", now).unwrap().is_some());
 
     plugin
         .quota()
