@@ -1,6 +1,10 @@
 use crate::DynaModelPoolPlugin;
 use crate::store::Vendor;
 
+const OPENAI_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3a4.5 4.5 0 0 1 4.1 2.7A4.5 4.5 0 0 1 20 10a4.5 4.5 0 0 1-1.9 3.7A4.5 4.5 0 0 1 16 20a4.5 4.5 0 0 1-4.1-2.7A4.5 4.5 0 0 1 8 20a4.5 4.5 0 0 1-4-4.5 4.5 4.5 0 0 1 1.9-3.7A4.5 4.5 0 0 1 8 4a4.5 4.5 0 0 1 4-1Z"/><polygon points="12 8.5 15 10.2 15 13.8 12 15.5 9 13.8 9 10.2"/></svg>"#;
+
+const OPENCODE_GO_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="3"/><rect x="8.5" y="7.5" width="7" height="9" rx="1"/></svg>"#;
+
 #[derive(Debug, Clone)]
 pub(crate) struct PendingSignIn {
     pub attempt_id: String,
@@ -18,8 +22,8 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
 
 pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
     match vendor {
-        Vendor::Codex => "message-circle",
-        Vendor::OpenCodeGo => "key-round",
+        Vendor::Codex => OPENAI_ICON,
+        Vendor::OpenCodeGo => OPENCODE_GO_ICON,
     }
 }
 

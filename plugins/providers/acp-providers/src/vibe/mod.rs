@@ -23,6 +23,7 @@ use crate::vendor::{AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, Ve
 use crate::vibe::login::VibeLoginManager;
 
 pub const PROVIDER_ID: &str = "mistral-vibe";
+const MISTRAL_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><rect x="4.5" y="4.5" width="3" height="3"/><rect x="16.5" y="4.5" width="3" height="3"/><rect x="4.5" y="7.5" width="6" height="3"/><rect x="13.5" y="7.5" width="6" height="3"/><rect x="4.5" y="10.5" width="15" height="3"/><rect x="4.5" y="13.5" width="3" height="3"/><rect x="10.5" y="13.5" width="3" height="3"/><rect x="16.5" y="13.5" width="3" height="3"/><rect x="1.5" y="16.5" width="9" height="3"/><rect x="13.5" y="16.5" width="9" height="3"/></svg>"#;
 
 pub struct VibeVendor {
     binary_path: PathBuf,
@@ -52,7 +53,7 @@ impl AcpVendor for VibeVendor {
         AccountProvider {
             id: PROVIDER_ID.to_owned(),
             name: "Mistral Vibe".to_owned(),
-            icon: "terminal".to_owned(),
+            icon: MISTRAL_ICON.to_owned(),
             service: SERVICE.to_owned(),
             runtime_id: Some(RUNTIME_ID.to_owned()),
             auth_kind: dyna_accounts_contracts::AuthKind::SignIn,

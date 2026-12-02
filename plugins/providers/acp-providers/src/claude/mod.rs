@@ -26,7 +26,7 @@ use crate::vendor::{
 };
 
 pub const PROVIDER_ID: &str = "claude-code";
-const CLAUDE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 7.2L21 12l-6.9 2.8L12 22l-2.1-7.2L3 12l6.9-2.8L12 2z"/></svg>"#;
+const CLAUDE_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M14.2 4h2.5L22 20h-2.6L14.2 4ZM7.1 4h2.7L15 20h-2.6l-1.1-3.5H5.7L4.6 20H2L7.1 4Zm-.7 10.3h4.1L8.4 7.7l-2 6.6Z"/></svg>"#;
 
 pub struct ClaudeVendor {
     binary_path: PathBuf,
