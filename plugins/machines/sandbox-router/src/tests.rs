@@ -367,7 +367,16 @@ fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
     let host = FakeHost::default();
     *host.now_ms.lock().unwrap() = 1_764_633_600_000;
     host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
-    configure_three_tiers(&host);
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "isolate_runtime_id": "local",
+            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
+        }),
+    )
+    .unwrap();
 
     let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-iso" })).unwrap();
     assert_eq!(tools["tools"][0]["name"], "local_read");
@@ -481,4 +490,38 @@ fn non_js_code_exec_and_container_backend_hint_promote_to_vm() {
     )
     .unwrap();
     assert_eq!(hinted["summary"], "service.runtime.boat");
+}
+
+#[test]
+fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
+    call(
+        &host,
+        "configure",
+        json!({
+            "isolate_first": true,
+            "fallback_local": false,
+            "isolate_runtime_id": "cf-isolate",
+            "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
+        }),
+    )
+    .unwrap();
+
+    let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-strict" })).unwrap();
+    assert_eq!(tools["tools"][0]["name"], "local_read");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert!(pins.is_empty());
+
+    let read = call(
+        &host,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": "s-strict", "tool_name": "read_file", "arguments": { "path": "a.rs" } }),
+    )
+    .unwrap();
+    assert_eq!(read["summary"], "service.runtime.podman");
+    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].runtime_id, "podman");
 }

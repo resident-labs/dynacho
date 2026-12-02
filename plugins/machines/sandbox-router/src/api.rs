@@ -105,8 +105,7 @@ async fn list_tools<H: Host>(
     locks: &SessionLocks,
     req: SandboxListToolsReq,
 ) -> Result<Value, HostError> {
-    if router::load_pin(host, &req.session_id).await?.is_some() {
-        let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+    if let Some(pin) = router::load_pin(host, &req.session_id).await? {
         return list_tools_on_pin(host, &pin, &req).await;
     }
     let policy = router::load_policy(host).await?;
@@ -164,6 +163,10 @@ async fn invoke_isolate_or_promote<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let isolate_service = router::resolve_isolate_service(host, policy).await;
+    if isolate_service.is_none() && !router::allows_local_isolate(policy) {
+        let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
+        return invoke_on_pin(host, &pin, input).await;
+    }
     let first = match isolate_service.as_deref() {
         Some(service) => {
             host.call(service, METHOD_SANDBOX_INVOKE_TOOL, input.clone())
@@ -323,19 +326,25 @@ async fn forward_pinned<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let sid = session_id_of(&input)?;
-    if let Some(pin) = router::load_pin(host, &sid).await?
-        && pin.runtime_id != LOCAL_RUNTIME_ID
+    let pin = router::load_pin(host, &sid).await?;
+    if let Some(ref record) = pin
+        && record.runtime_id != LOCAL_RUNTIME_ID
     {
-        return host.call(&pin.service, method, input).await;
+        return host.call(&record.service, method, input).await;
     }
     match method {
         "compute_status" => {
             let policy = router::load_policy(host).await.unwrap_or_default();
+            let is_local_pin = pin.is_some();
             encode(&ComputeStatus {
                 session_id: sid,
-                runtime_id: RUNTIME_ID.to_owned(),
+                runtime_id: if is_local_pin {
+                    LOCAL_RUNTIME_ID.to_owned()
+                } else {
+                    RUNTIME_ID.to_owned()
+                },
                 state: ComputeState::None,
-                tier: policy.isolate_first.then(|| "isolate".to_owned()),
+                tier: (!is_local_pin && policy.isolate_first).then(|| "isolate".to_owned()),
                 ..ComputeStatus::default()
             })
         }

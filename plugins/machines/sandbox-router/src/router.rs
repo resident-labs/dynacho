@@ -54,6 +54,15 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
         .collect()
 }
 
+pub(crate) fn allows_local_isolate(policy: &RouterPolicy) -> bool {
+    policy.fallback_local
+        || policy
+            .isolate_runtime_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|id| id == LOCAL_RUNTIME_ID)
+}
+
 pub(crate) async fn resolve_isolate_service<H: Host>(
     host: &H,
     policy: &RouterPolicy,
