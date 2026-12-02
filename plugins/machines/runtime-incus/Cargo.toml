@@ -9,6 +9,7 @@ description = "Standalone Nacho sandbox runtime plugin backed by Incus REST API 
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
 sandbox-contracts = { workspace = true }
