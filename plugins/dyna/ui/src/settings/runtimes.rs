@@ -492,7 +492,15 @@ fn runtime_action(target: &RuntimeTarget, default_id: &str) -> UiNode {
         .label("Disconnect")
         .variant(ButtonVariant::Danger)
         .build();
-        return nodes::row(8, vec![primary, disconnect]);
+        return nodes::boxed(
+            NodeStyle {
+                axis: Axis::Vertical,
+                align: Some(Align::End),
+                gap: Some(6),
+                ..NodeStyle::default()
+            },
+            vec![primary, disconnect],
+        );
     }
     primary
 }
