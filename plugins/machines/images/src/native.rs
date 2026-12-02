@@ -17,7 +17,7 @@ impl DynaImagesNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
-            gate: Gate::default(),
+            gate: Gate::new(),
         }
     }
 

@@ -43,18 +43,20 @@ pub(crate) trait Host: Sync {
 }
 
 #[cfg(feature = "native")]
-#[derive(Default)]
 pub(crate) struct Gate(tokio::sync::Mutex<()>);
 
 #[cfg(feature = "native")]
 impl Gate {
+    pub(crate) fn new() -> Self {
+        Self(tokio::sync::Mutex::new(()))
+    }
+
     pub(crate) async fn hold(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.0.lock().await
     }
 }
 
 #[cfg(not(feature = "native"))]
-#[derive(Default)]
 pub(crate) struct Gate;
 
 #[cfg(not(feature = "native"))]
@@ -62,6 +64,10 @@ pub(crate) struct Held;
 
 #[cfg(not(feature = "native"))]
 impl Gate {
+    pub(crate) const fn new() -> Self {
+        Self
+    }
+
     pub(crate) async fn hold(&self) -> Held {
         Held
     }

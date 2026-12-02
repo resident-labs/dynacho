@@ -235,7 +235,7 @@ fn meta(method: &str) -> api::CallMeta<'_> {
 }
 
 async fn call_api(host: &MockHost, method: &str, input: Value) -> Result<Value, HostError> {
-    let gate = Gate::default();
+    let gate = Gate::new();
     api::dispatch(host, &gate, meta(method), input).await
 }
 
@@ -485,7 +485,7 @@ async fn base_redefinition_invalidates_layer_and_reconcile_rebuilds() {
     .await
     .unwrap();
     let topic = dyna_compute_hosts_contracts::COMPUTE_HOSTS_UPDATED;
-    reconcile::on_event(&host, &Gate::default(), topic)
+    reconcile::on_event(&host, &Gate::new(), topic)
         .await
         .unwrap();
     let st1 = call_api(&host, "status", json!({ "scope": "room_a" }))
@@ -511,7 +511,7 @@ async fn base_redefinition_invalidates_layer_and_reconcile_rebuilds() {
     assert_eq!(st2["builds"][0]["current"], false);
     assert_ne!(st2["builds"][0]["wanted_tag"], layer1["tag"]);
 
-    reconcile::on_event(&host, &Gate::default(), TOPIC_RECONCILE)
+    reconcile::on_event(&host, &Gate::new(), TOPIC_RECONCILE)
         .await
         .unwrap();
     let st3 = call_api(&host, "status", json!({ "scope": "room_a" }))
@@ -635,7 +635,7 @@ async fn ensure_pending_layer_builds_base_before_layer_on_reconcile() {
     .await
     .unwrap();
     assert_eq!(ens["state"], "missing");
-    reconcile::on_event(&host, &Gate::default(), TOPIC_RECONCILE)
+    reconcile::on_event(&host, &Gate::new(), TOPIC_RECONCILE)
         .await
         .unwrap();
     let build_tags: Vec<String> = host
