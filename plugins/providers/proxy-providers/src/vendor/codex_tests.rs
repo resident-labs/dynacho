@@ -99,6 +99,7 @@ fn sample_req() -> CompleteReq {
             model: "gpt-5.4-codex".to_owned(),
             base_url: None,
             api_key: None,
+            account_id: None,
             max_tokens: Some(4096),
             reasoning_effort: Some(ReasoningEffort::High),
         },

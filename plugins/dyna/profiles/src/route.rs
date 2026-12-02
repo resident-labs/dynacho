@@ -95,6 +95,7 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
             model,
             base_url: None,
             api_key: None,
+            account_id: None,
             max_tokens: None,
             reasoning_effort: profile.thinking,
         },
@@ -218,6 +219,7 @@ async fn dispatch<H: Host + ?Sized>(
         model: profile.model.clone(),
         base_url: None,
         api_key: None,
+        account_id: None,
         max_tokens,
         reasoning_effort: profile.thinking,
     };

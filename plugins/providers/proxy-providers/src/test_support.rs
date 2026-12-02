@@ -542,6 +542,7 @@ pub(crate) fn complete_req(provider: &str, model: &str, session_id: &str) -> Com
             model: model.to_owned(),
             base_url: None,
             api_key: None,
+            account_id: None,
             max_tokens: Some(4096),
             reasoning_effort: None,
         },
