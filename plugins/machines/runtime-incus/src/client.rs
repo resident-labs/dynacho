@@ -270,20 +270,6 @@ pub(crate) async fn write_file<H: Host>(
     ensure_ok(&path, &resp)
 }
 
-pub(crate) async fn register_certificate<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-) -> Result<(), HostError> {
-    let body = json!({
-        "type": "client",
-        "name": "nacho-runtime-incus",
-        "certificate": config.client_cert_pem.trim(),
-        "trust_token": config.trust_token.trim(),
-    });
-    let _ = send_incus_json(host, config, "POST", "/1.0/certificates", Some(&body)).await?;
-    Ok(())
-}
-
 async fn set_instance_state<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
@@ -376,6 +362,17 @@ async fn fetch_log<H: Host>(
         return Ok(String::new());
     }
     ensure_ok(&path, &resp)?;
+    let _ = send_raw(
+        host,
+        config,
+        RawReq {
+            method: "DELETE",
+            path: &path,
+            headers: BTreeMap::new(),
+            body: None,
+        },
+    )
+    .await;
     Ok(resp.body)
 }
 

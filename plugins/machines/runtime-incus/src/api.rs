@@ -71,14 +71,6 @@ pub(crate) struct IncusRuntimeConfig {
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
     #[serde(default)]
-    pub client_cert_pem: String,
-    #[serde(default)]
-    pub client_key_pem: String,
-    #[serde(default)]
-    pub ca_cert_pem: String,
-    #[serde(default)]
-    pub trust_token: String,
-    #[serde(default)]
     pub auth_token: String,
 }
 
@@ -95,10 +87,6 @@ impl Default for IncusRuntimeConfig {
             workspace_dir: default_workspace_dir(),
             idle_stop_secs: default_idle_stop_secs(),
             max_concurrent: default_max_concurrent(),
-            client_cert_pem: String::new(),
-            client_key_pem: String::new(),
-            ca_cert_pem: String::new(),
-            trust_token: String::new(),
             auth_token: String::new(),
         }
     }
@@ -110,16 +98,11 @@ impl IncusRuntimeConfig {
         if ep.is_empty() {
             return false;
         }
-        let has_mtls =
-            !self.client_cert_pem.trim().is_empty() && !self.client_key_pem.trim().is_empty();
-        let has_token = !self.auth_token.trim().is_empty();
-        ep.starts_with("http://") || has_mtls || has_token
+        ep.starts_with("http://") || !self.auth_token.trim().is_empty()
     }
 
     pub(crate) fn auth_mode_label(&self) -> &'static str {
-        if !self.client_cert_pem.trim().is_empty() && !self.client_key_pem.trim().is_empty() {
-            "mTLS client cert"
-        } else if !self.auth_token.trim().is_empty() {
+        if !self.auth_token.trim().is_empty() {
             "Bearer token"
         } else if self.endpoint.trim().starts_with("http://") {
             "HTTP proxy"
@@ -242,7 +225,7 @@ async fn ui_action<H: Host>(
 
 async fn configure<H: Host>(
     host: &H,
-    mut config: IncusRuntimeConfig,
+    config: IncusRuntimeConfig,
 ) -> Result<Value, HostError> {
     let has_snapshot = config
         .base_snapshot
@@ -256,10 +239,6 @@ async fn configure<H: Host>(
             "invalid_config",
             "endpoint must be non-empty, max_concurrent positive, and image or base_snapshot set",
         ));
-    }
-    if !config.client_cert_pem.trim().is_empty() && !config.trust_token.trim().is_empty() {
-        client::register_certificate(host, &config).await?;
-        config.trust_token.clear();
     }
     store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
     register_target(host, &config, None).await?;
@@ -494,7 +473,7 @@ async fn register_target<H: Host>(
             config.auth_mode_label()
         )
     } else {
-        "Set Incus endpoint and TLS certificate or token to enable".to_owned()
+        "Set Incus endpoint and bearer token or local proxy URL to enable".to_owned()
     };
     let target = RuntimeTarget {
         id: RUNTIME_ID.to_owned(),
@@ -580,7 +559,7 @@ async fn build_inventory<H: Host>(
         refresh_action: Some("refresh_inventory".to_owned()),
         sleep_all_action: Some("sleep_all".to_owned()),
         note: Some(format!(
-            "{} · {}",
+            "{} - {}",
             config.auth_mode_label(),
             config.kind_label()
         )),

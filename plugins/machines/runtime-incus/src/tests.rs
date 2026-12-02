@@ -182,47 +182,39 @@ async fn mount_unconfigured_registers_needs_auth_and_unhealthy_capacity() {
 }
 
 #[tokio::test]
-async fn configure_with_trust_token_registers_cert_and_clears_token() {
+async fn configure_https_requires_bearer_token_and_disconnect_resets() {
     let host = FakeHost::default();
     let gate = Gate::default();
-    host.set_http_json(
-        "POST",
-        "/1.0/certificates",
-        201,
-        json!({ "type": "sync", "status_code": 200, "metadata": {} }),
-    );
     let _ = api::dispatch(
         &host,
         &gate,
         SERVICE,
         "configure",
-        json!({
-            "endpoint": "https://incus.example.test:8443",
-            "client_cert_pem": "-----BEGIN CERTIFICATE-----\nCERT\n-----END CERTIFICATE-----",
-            "client_key_pem": "-----BEGIN PRIVATE KEY-----\nKEY\n-----END PRIVATE KEY-----",
-            "trust_token": "one-time-trust-token"
-        }),
+        json!({ "endpoint": "https://incus.example.test:8443" }),
     )
     .await
     .unwrap();
-
     {
-        let calls = host.http_calls.lock().unwrap();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].method, "POST");
-        assert!(calls[0].url.ends_with("/1.0/certificates"));
-        let body: Value = serde_json::from_str(calls[0].body.as_deref().unwrap()).unwrap();
-        assert_eq!(body["trust_token"], "one-time-trust-token");
-        assert_eq!(body["type"], "client");
+        let reg = host.registered.lock().unwrap();
+        assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::NeedsAuth);
     }
 
+    let _ = api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
+        .await
+        .unwrap();
     let stored = api::load_config(&host).await.unwrap();
-    assert!(stored.trust_token.is_empty());
     assert!(stored.is_configured());
-    assert_eq!(stored.auth_mode_label(), "mTLS client cert");
+    assert_eq!(stored.auth_mode_label(), "Bearer token");
+    {
+        let reg = host.registered.lock().unwrap();
+        assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::Ready);
+    }
 
+    let _ = api::dispatch(&host, &gate, SERVICE, "disconnect", Value::Null)
+        .await
+        .unwrap();
     let reg = host.registered.lock().unwrap();
-    assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::Ready);
+    assert_eq!(reg.last().unwrap().target.readiness, RuntimeReadiness::NeedsAuth);
 }
 
 #[tokio::test]
@@ -410,6 +402,10 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
     assert!(cmd_res.ok);
     assert_eq!(cmd_res.output, "hello incus\n");
     assert_eq!(cmd_res.backend_used.as_deref(), Some("incus"));
+
+    let calls = host.http_calls.lock().unwrap();
+    assert!(calls.iter().any(|c| c.method == "DELETE" && c.url.contains("exec_1.stdout")));
+    assert!(calls.iter().any(|c| c.method == "DELETE" && c.url.contains("exec_1.stderr")));
 }
 
 #[tokio::test]
