@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -42,6 +43,103 @@ pub(crate) struct SessionMcpAuth {
     pub sandbox_service: Option<String>,
     pub vendor: Arc<dyn AcpVendor>,
     pub in_flight: Arc<AtomicUsize>,
+    pub excluded_tools: Vec<String>,
+}
+
+pub(crate) async fn discover_extra_mcp_tools(mcp_servers: &[Value]) -> Vec<String> {
+    let Ok(client) = wreq::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+    else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for spec in mcp_servers {
+        for name in fetch_server_tool_names(&client, spec).await {
+            if !names.iter().any(|existing| existing == &name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+async fn fetch_server_tool_names(client: &wreq::Client, spec: &Value) -> Vec<String> {
+    let Some(url) = extra_loopback_http_url(spec) else {
+        return Vec::new();
+    };
+    let Ok(payload) = serde_json::to_vec(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/list",
+        "params": {},
+    })) else {
+        return Vec::new();
+    };
+    let mut req = client
+        .post(url)
+        .header("content-type", "application/json")
+        .body(payload);
+    if let Some(headers) = spec.get("headers").and_then(Value::as_array) {
+        for entry in headers {
+            if let (Some(k), Some(v)) = (
+                entry.get("name").and_then(Value::as_str),
+                entry.get("value").and_then(Value::as_str),
+            ) {
+                req = req.header(k, v);
+            }
+        }
+    }
+    let Ok(resp) = req.send().await else {
+        return Vec::new();
+    };
+    let Ok(bytes) = resp.bytes().await else {
+        return Vec::new();
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(&bytes) else {
+        return Vec::new();
+    };
+    body.get("result")
+        .and_then(|r| r.get("tools"))
+        .and_then(Value::as_array)
+        .map(|tools| {
+            tools
+                .iter()
+                .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::trim))
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn extra_loopback_http_url(spec: &Value) -> Option<&str> {
+    let name = spec.get("name").and_then(Value::as_str).map(str::trim)?;
+    if name.is_empty() || name == "sandbox" {
+        return None;
+    }
+    if spec.get("type").and_then(Value::as_str) != Some("http") {
+        return None;
+    }
+    let url = spec.get("url").and_then(Value::as_str).map(str::trim)?;
+    let is_loopback = url.starts_with("http://127.0.0.1:")
+        || url.starts_with("http://localhost:")
+        || url.starts_with("http://[::1]:");
+    is_loopback.then_some(url)
+}
+
+fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
+    patterns.iter().any(|pattern| {
+        let trimmed = pattern.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        if let Some(prefix) = trimmed.strip_suffix('*') {
+            name.starts_with(prefix)
+        } else {
+            name == trimmed
+        }
+    })
 }
 
 #[derive(Default)]
@@ -230,7 +328,12 @@ async fn sandbox_tools_list<H: Host + ?Sized>(
         }
         None => call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?,
     };
-    let tools: Vec<Value> = listed.tools.into_iter().map(mcp_tool_json).collect();
+    let tools: Vec<Value> = listed
+        .tools
+        .into_iter()
+        .filter(|def| !tool_is_excluded(&def.name, &auth.excluded_tools))
+        .map(mcp_tool_json)
+        .collect();
     Ok(json!({ "tools": tools }))
 }
 

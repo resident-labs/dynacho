@@ -48,6 +48,7 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     runtimes: Mutex<Vec<Value>>,
+    tool_defs: Mutex<Vec<Value>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -71,6 +72,11 @@ impl FakeHost {
                 "description": "test sandbox",
                 "priority": 50,
                 "readiness": "ready"
+            })]),
+            tool_defs: Mutex::new(vec![json!({
+                "name": "read_file",
+                "description": "host read",
+                "parameters": { "type": "object" }
             })]),
             extra_mcp_servers: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
@@ -117,7 +123,9 @@ impl FakeHost {
                 "session_id": input["session_id"],
                 "cleared": true,
             })),
-            (TOOLS_SERVICE, "list_defs") => Ok(host_tool_defs()),
+            (TOOLS_SERVICE, "list_defs") => Ok(json!({
+                "tools": self.tool_defs.lock().unwrap().clone(),
+            })),
             (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
             (RUNTIMES_SERVICE, "list") => Ok(json!({
                 "runtimes": self.runtimes.lock().unwrap().clone(),
@@ -266,14 +274,6 @@ fn sandbox_tool_defs() -> Value {
     json!({
         "tools": [
             { "name": "read_file", "description": "read", "parameters": { "type": "object" } }
-        ]
-    })
-}
-
-fn host_tool_defs() -> Value {
-    json!({
-        "tools": [
-            { "name": "read_file", "description": "host read", "parameters": { "type": "object" } }
         ]
     })
 }

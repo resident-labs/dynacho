@@ -18,7 +18,7 @@ use crate::vibe::binary::{
 };
 use crate::vibe::config::{
     DISABLED_TOOLS, DYNA_AGENT_INSTRUCTIONS, build_clean_env, session_agent_name,
-    write_account_config,
+    write_account_config, write_session_agent,
 };
 use crate::vibe::errors::{classify_error, parse_account_budget};
 use crate::vibe::login::{
@@ -29,7 +29,8 @@ use crate::vibe::login::{
 fn vibe_config_writes_explicit_disabled_tools_agent_toml_and_isolated_env() {
     let dir = temp_data_dir("vibe-cfg");
     let tmp = dir.join("tmp");
-    write_account_config(&dir).unwrap();
+    let servers = vec!["sandbox".to_owned(), "dyna".to_owned()];
+    write_account_config(&dir, &servers).unwrap();
 
     let cfg = fs::read_to_string(dir.join("config.toml")).unwrap();
     assert!(!cfg.contains("disabled_tools = [\"*\"]"));
@@ -56,6 +57,25 @@ fn vibe_config_writes_explicit_disabled_tools_agent_toml_and_isolated_env() {
     let home = env.iter().find(|(k, _)| k == "HOME").unwrap().1.clone();
     assert_eq!(vibe_home, home);
     assert!(env.iter().any(|(k, v)| k == "VIBE_TEST_DISABLE_KEYRING" && v == "1"));
+}
+
+#[test]
+fn vibe_config_writes_enabled_tools_allowlist_for_configured_mcp_servers() {
+    let dir = temp_data_dir("vibe-allowlist");
+    let servers = vec!["sandbox".to_owned(), "dyna".to_owned()];
+    write_account_config(&dir, &servers).unwrap();
+
+    let cfg = fs::read_to_string(dir.join("config.toml")).unwrap();
+    assert!(cfg.contains("enabled_tools = [\"mcp_*\", \"sandbox_*\", \"dyna_*\"]"));
+
+    let agent = fs::read_to_string(dir.join("agents/dyna.toml")).unwrap();
+    assert!(agent.contains("enabled_tools = [\"mcp_*\", \"sandbox_*\", \"dyna_*\"]"));
+
+    let session_agent = write_session_agent(&dir, "s_1", "Room prompt", &servers).unwrap();
+    let session_toml =
+        fs::read_to_string(dir.join(format!("agents/{session_agent}.toml"))).unwrap();
+    assert!(session_toml.contains("Room prompt"));
+    assert!(session_toml.contains("enabled_tools = [\"mcp_*\", \"sandbox_*\", \"dyna_*\"]"));
 }
 
 #[test]

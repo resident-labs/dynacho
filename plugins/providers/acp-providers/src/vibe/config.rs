@@ -7,13 +7,17 @@ pub const DYNA_AGENT_NAME: &str = "dyna";
 pub const DYNA_AGENT_INSTRUCTIONS: &str =
     "Built-in file, shell, and local tools are disabled. Use only the sandbox and configured MCP tools.";
 
-pub const DISABLED_TOOLS: [&str; 25] = [
+pub const DISABLED_TOOLS: [&str; 31] = [
     "read_file",
     "write_file",
     "edit",
     "bash",
     "powershell",
     "git_bash",
+    "file_system",
+    "sleep",
+    "run_typescript",
+    "unified_harness_scratchpad",
     "skill",
     "todo",
     "scratchpad",
@@ -29,6 +33,8 @@ pub const DISABLED_TOOLS: [&str; 25] = [
     "restore_sessions",
     "rename_session",
     "mark_sessions_seen",
+    "pin_sessions",
+    "request_answer",
     "get_goal",
     "create_goal",
     "update_goal",
@@ -47,8 +53,37 @@ const DROPPED_ENV: [&str; 9] = [
     "NO_PROXY",
 ];
 
-pub fn render_config_toml() -> String {
-    let tools = DISABLED_TOOLS
+pub fn enabled_tool_patterns(allowed_mcp_servers: &[String]) -> Vec<String> {
+    let mut patterns = vec!["mcp_*".to_owned()];
+    let mut added_server = false;
+    for server in allowed_mcp_servers {
+        let trimmed = server.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let pattern = format!("{trimmed}_*");
+        if !patterns.iter().any(|existing| existing == &pattern) {
+            patterns.push(pattern);
+            added_server = true;
+        }
+    }
+    if !added_server {
+        patterns.push("sandbox_*".to_owned());
+    }
+    patterns
+}
+
+fn toml_string_array(items: &[String]) -> String {
+    items
+        .iter()
+        .map(|item| toml_basic_string(item))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+pub fn render_config_toml(allowed_mcp_servers: &[String]) -> String {
+    let enabled = toml_string_array(&enabled_tool_patterns(allowed_mcp_servers));
+    let disabled = DISABLED_TOOLS
         .iter()
         .map(|name| format!("\"{name}\""))
         .collect::<Vec<_>>()
@@ -67,7 +102,8 @@ pub fn render_config_toml() -> String {
          default_approval_policy = \"auto-approve\"\n\
          default_agent = \"{DYNA_AGENT_NAME}\"\n\
          disabled_skills = [\"*\"]\n\
-         disabled_tools = [{tools}]\n"
+         enabled_tools = [{enabled}]\n\
+         disabled_tools = [{disabled}]\n"
     )
 }
 
@@ -89,28 +125,42 @@ pub fn session_agent_name(session_id: &str) -> String {
     }
 }
 
-pub fn render_agent_toml() -> String {
-    format!("instructions = {}\n", toml_basic_string(DYNA_AGENT_INSTRUCTIONS))
+pub fn render_agent_toml(allowed_mcp_servers: &[String]) -> String {
+    let enabled = toml_string_array(&enabled_tool_patterns(allowed_mcp_servers));
+    format!(
+        "instructions = {}\nenabled_tools = [{enabled}]\n",
+        toml_basic_string(DYNA_AGENT_INSTRUCTIONS)
+    )
 }
 
-pub fn render_session_agent_toml(system_prompt: &str) -> String {
+pub fn render_session_agent_toml(system_prompt: &str, allowed_mcp_servers: &[String]) -> String {
     let trimmed = system_prompt.trim();
     let instructions = if trimmed.is_empty() {
         DYNA_AGENT_INSTRUCTIONS.to_owned()
     } else {
         format!("{trimmed}\n\n{DYNA_AGENT_INSTRUCTIONS}")
     };
-    format!("instructions = {}\n", toml_basic_string(&instructions))
+    let enabled = toml_string_array(&enabled_tool_patterns(allowed_mcp_servers));
+    format!(
+        "instructions = {}\nenabled_tools = [{enabled}]\n",
+        toml_basic_string(&instructions)
+    )
 }
 
-pub fn write_account_config(account_dir: &Path) -> Result<(), HostError> {
+pub fn write_account_config(
+    account_dir: &Path,
+    allowed_mcp_servers: &[String],
+) -> Result<(), HostError> {
     let agents_dir = account_dir.join("agents");
     ensure_private_dir(account_dir)?;
     ensure_private_dir(&agents_dir)?;
-    write_atomic(&account_dir.join("config.toml"), &render_config_toml())?;
+    write_atomic(
+        &account_dir.join("config.toml"),
+        &render_config_toml(allowed_mcp_servers),
+    )?;
     write_atomic(
         &agents_dir.join(format!("{DYNA_AGENT_NAME}.toml")),
-        &render_agent_toml(),
+        &render_agent_toml(allowed_mcp_servers),
     )
 }
 
@@ -118,6 +168,7 @@ pub fn write_session_agent(
     account_dir: &Path,
     session_id: &str,
     system_prompt: &str,
+    allowed_mcp_servers: &[String],
 ) -> Result<String, HostError> {
     let agents_dir = account_dir.join("agents");
     ensure_private_dir(account_dir)?;
@@ -125,7 +176,7 @@ pub fn write_session_agent(
     let agent_name = session_agent_name(session_id);
     write_atomic(
         &agents_dir.join(format!("{agent_name}.toml")),
-        &render_session_agent_toml(system_prompt),
+        &render_session_agent_toml(system_prompt, allowed_mcp_servers),
     )?;
     Ok(agent_name)
 }

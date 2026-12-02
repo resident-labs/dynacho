@@ -38,6 +38,7 @@ fn make_mcp_auth(sandbox_service: Option<&str>) -> SessionMcpAuth {
         sandbox_service: sandbox_service.map(str::to_owned),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
+        excluded_tools: Vec::new(),
     }
 }
 
@@ -104,6 +105,66 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_for_remote_and_local_sessions() {
     .await;
     assert!(local_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
     assert!(!host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+}
+
+#[tokio::test]
+async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let extra_addr = listener.local_addr().unwrap();
+    let extra_reply = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "result": { "tools": [{ "name": "post", "inputSchema": {} }, { "name": "session", "inputSchema": {} }] }
+    });
+    let extra_app = axum::Router::new().route(
+        "/link/mcp",
+        axum::routing::post(move || {
+            let reply = extra_reply.clone();
+            async move { axum::Json(reply) }
+        }),
+    );
+    let extra_task = tokio::spawn(async move {
+        let _ = axum::serve(listener, extra_app).await;
+    });
+
+    let specs = vec![
+        json!({ "name": "sandbox", "type": "http", "url": "http://127.0.0.1:9/mcp/s/sandbox" }),
+        json!({
+            "name": "dyna",
+            "type": "http",
+            "url": format!("http://{extra_addr}/link/mcp"),
+            "headers": [{ "name": "Authorization", "value": "Bearer tok" }],
+        }),
+    ];
+    let mut excluded = mcp::discover_extra_mcp_tools(&specs).await;
+    assert_eq!(excluded, vec!["post".to_owned(), "session".to_owned()]);
+    excluded.push("github_*".to_owned());
+    extra_task.abort();
+
+    let host = Arc::new(FakeHost::new());
+    host.tool_defs.lock().unwrap().extend([
+        json!({ "name": "post", "description": "dup", "parameters": {} }),
+        json!({ "name": "session", "description": "dup", "parameters": {} }),
+        json!({ "name": "github_whoami", "description": "nacho gh", "parameters": {} }),
+        json!({ "name": "write_file", "description": "fs", "parameters": {} }),
+    ]);
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    let mut auth = make_mcp_auth(None);
+    auth.excluded_tools = excluded;
+    registry.insert("s_dedup".to_owned(), auth);
+
+    let url = format!("http://{}/mcp/s_dedup/sandbox", server.addr);
+    let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["read_file", "write_file"]);
 }
 
 #[tokio::test]

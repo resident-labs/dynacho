@@ -351,14 +351,15 @@ async fn ensure_live_session<H: Host + ?Sized>(
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
+    let (mcp_servers, mut excluded_tools) =
+        mcp_server_specs(state, host, launch.session_id, &mcp_bearer).await;
+    excluded_tools.extend(crate::mcp::discover_extra_mcp_tools(&mcp_servers).await);
     let in_flight_mcp = register_session_mcp(
         state,
         launch.session_id,
         vendor,
-        sandbox_service,
-        mcp_bearer.clone(),
+        (sandbox_service, mcp_bearer.clone(), excluded_tools),
     );
-    let mcp_servers = mcp_server_specs(state, host, launch.session_id, &mcp_bearer).await;
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
             let (client, sid, is_new) =
@@ -542,9 +543,9 @@ fn register_session_mcp(
     state: &AgentCliState,
     session_id: &str,
     vendor: &Arc<dyn AcpVendor>,
-    sandbox_service: Option<String>,
-    bearer: String,
+    binding: (Option<String>, String, Vec<String>),
 ) -> Arc<AtomicUsize> {
+    let (sandbox_service, bearer, excluded_tools) = binding;
     let in_flight = Arc::new(AtomicUsize::new(0));
     state.mcp_registry.insert(
         session_id.to_owned(),
@@ -553,6 +554,7 @@ fn register_session_mcp(
             sandbox_service,
             vendor: Arc::clone(vendor),
             in_flight: Arc::clone(&in_flight),
+            excluded_tools,
         },
     );
     in_flight
@@ -743,7 +745,7 @@ async fn mcp_server_specs<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     bearer: &str,
-) -> Vec<Value> {
+) -> (Vec<Value>, Vec<String>) {
     let mut servers = Vec::new();
     if let Some(addr) = *state.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) {
         servers.push(json!({
@@ -754,24 +756,27 @@ async fn mcp_server_specs<H: Host + ?Sized>(
         }));
     }
     let payload = json!({ "session_id": session_id, "servers": servers });
-    match host.emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone()).await {
-        Ok(resolved) => resolved
-            .get("servers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_else(|| {
-                payload
-                    .get("servers")
-                    .and_then(Value::as_array)
-                    .cloned()
-                    .unwrap_or_default()
-            }),
-        Err(_) => payload
-            .get("servers")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default(),
-    }
+    let resolved = host
+        .emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone())
+        .await
+        .unwrap_or(payload);
+    let list = resolved
+        .get("servers")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let excluded = resolved
+        .get("exclude_sandbox_tools")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::trim))
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default();
+    (list, excluded)
 }
 
 fn vendor_for(state: &AgentCliState, provider_id: &str) -> Result<Arc<dyn AcpVendor>, HostError> {

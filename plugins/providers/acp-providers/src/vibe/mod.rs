@@ -73,8 +73,14 @@ impl AcpVendor for VibeVendor {
     }
 
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
-        config::write_account_config(ctx.account_dir)?;
-        let _ = config::write_session_agent(ctx.account_dir, ctx.session_id, ctx.system_prompt)?;
+        let allowed_servers = crate::mcp::allowed_mcp_server_names(ctx.mcp_servers);
+        config::write_account_config(ctx.account_dir, &allowed_servers)?;
+        let _ = config::write_session_agent(
+            ctx.account_dir,
+            ctx.session_id,
+            ctx.system_prompt,
+            &allowed_servers,
+        )?;
         let tmp_dir = ctx
             .session_cwd
             .parent()
