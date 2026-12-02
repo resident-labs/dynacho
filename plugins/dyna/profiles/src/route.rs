@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::{
-    AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability,
+    AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
+    ListModelsRes, ModelOption, ProviderCapability,
 };
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
@@ -28,6 +29,16 @@ pub(crate) async fn list_account_providers<H: Host + ?Sized>(
         Err(err) if err.code == "service_not_found" => Ok(default_account_providers()),
         Err(err) => Err(err),
     }
+}
+
+pub(crate) async fn list_models<H: Host + ?Sized>(host: &H, provider_id: &str) -> Vec<ModelOption> {
+    let req = ListModelsReq {
+        provider_id: provider_id.to_owned(),
+    };
+    call_json::<_, _, ListModelsRes>(host, ACCOUNTS_SERVICE, LIST_MODELS, &req)
+        .await
+        .map(|res| res.models)
+        .unwrap_or_default()
 }
 
 fn default_account_providers() -> Vec<AccountProvider> {

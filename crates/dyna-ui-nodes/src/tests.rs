@@ -1,4 +1,6 @@
-use nacho_contracts::ui::{ButtonVariant, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{
+    ButtonVariant, DropdownSearch, TextSize, UiActionTarget, UiNode, UiTone,
+};
 use serde_json::json;
 
 use crate::{Action, Dropdown, MenuItem, field_group, group, group_heading, menu_slide_down, text};
@@ -105,4 +107,42 @@ fn a_dropdown_is_a_secondary_button_with_its_items() {
     assert_eq!(variant, ButtonVariant::Secondary);
     assert_eq!(items.len(), 1);
     assert_eq!(menu_animation, Some(menu_slide_down()));
+}
+
+#[test]
+fn dropdown_sets_search_and_custom_action() {
+    let target = UiActionTarget {
+        service: "service.test".to_owned(),
+        plugin_id: "dyna.test".to_owned(),
+        action_id: "test.custom".to_owned(),
+        payload: json!({ "generation": 1 }),
+    };
+    let node = Dropdown::new("pick", "Pick")
+        .search(DropdownSearch::Always)
+        .custom_action(Some(target.clone()))
+        .build();
+    let UiNode::Dropdown {
+        search,
+        custom_action,
+        ..
+    } = node
+    else {
+        panic!("not a dropdown");
+    };
+    assert_eq!(search, DropdownSearch::Always);
+    assert_eq!(custom_action, Some(target));
+}
+
+#[test]
+fn menu_item_sets_subtitle_and_value() {
+    let default = MenuItem::new("a", "A", "p", "s", "x").build();
+    assert_eq!(default.subtitle, None);
+    assert_eq!(default.value, None);
+
+    let item = MenuItem::new("b", "Claude Sonnet", "p", "s", "x")
+        .subtitle("claude-sonnet-4-6")
+        .value("claude-sonnet-4-6")
+        .build();
+    assert_eq!(item.subtitle.as_deref(), Some("claude-sonnet-4-6"));
+    assert_eq!(item.value.as_deref(), Some("claude-sonnet-4-6"));
 }

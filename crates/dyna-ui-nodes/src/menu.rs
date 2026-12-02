@@ -1,6 +1,6 @@
 use nacho_contracts::ui::{
     ButtonVariant, DropdownItem, DropdownSearch, DropdownTriggerStyle, MenuDivider, MenuPlacement,
-    UiNode, UiTone,
+    UiActionTarget, UiNode, UiTone,
 };
 use serde_json::Value;
 
@@ -9,6 +9,8 @@ use crate::menu_slide_down;
 pub struct Dropdown {
     id: String,
     label: String,
+    search: DropdownSearch,
+    custom_action: Option<UiActionTarget>,
     items: Vec<DropdownItem>,
 }
 
@@ -17,8 +19,22 @@ impl Dropdown {
         Self {
             id: id.to_owned(),
             label: label.to_owned(),
+            search: DropdownSearch::Auto,
+            custom_action: None,
             items: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn search(mut self, search: DropdownSearch) -> Self {
+        self.search = search;
+        self
+    }
+
+    #[must_use]
+    pub fn custom_action(mut self, action: Option<UiActionTarget>) -> Self {
+        self.custom_action = action;
+        self
     }
 
     #[must_use]
@@ -39,8 +55,8 @@ impl Dropdown {
             trigger_style: DropdownTriggerStyle::Default,
             placement: MenuPlacement::Bottom,
             menu_animation: Some(menu_slide_down()),
-            search: DropdownSearch::Auto,
-            custom_action: None,
+            search: self.search,
+            custom_action: self.custom_action,
             items: self.items,
             side_panel: None,
         }
@@ -50,6 +66,8 @@ impl Dropdown {
 pub struct MenuItem {
     id: String,
     label: String,
+    subtitle: Option<String>,
+    value: Option<String>,
     plugin_id: String,
     service: String,
     action_id: String,
@@ -67,11 +85,25 @@ impl MenuItem {
         Self {
             id: id.into(),
             label: label.into(),
+            subtitle: None,
+            value: None,
             plugin_id: plugin_id.to_owned(),
             service: service.to_owned(),
             action_id: action_id.to_owned(),
             payload: Value::Null,
         }
+    }
+
+    #[must_use]
+    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    #[must_use]
+    pub fn value(mut self, value: impl Into<String>) -> Self {
+        self.value = Some(value.into());
+        self
     }
 
     #[must_use]
@@ -84,8 +116,8 @@ impl MenuItem {
         DropdownItem {
             id: self.id,
             label: self.label,
-            value: None,
-            subtitle: None,
+            value: self.value,
+            subtitle: self.subtitle,
             icon: None,
             badge: None,
             group: None,

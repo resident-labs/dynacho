@@ -1,11 +1,14 @@
+use dyna_accounts_contracts::ModelOption;
 use nacho_contracts::llm::ReasoningEffort;
-use nacho_contracts::ui::{ButtonVariant, DropdownItem, Justify, TextSize, UiNode, UiTone};
+use nacho_contracts::ui::{
+    ButtonVariant, DropdownItem, DropdownSearch, Justify, TextSize, UiActionTarget, UiNode, UiTone,
+};
 use serde_json::json;
 
 use super::nodes::{self, Action, Dropdown, MenuItem};
 use super::{
-    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_PROVIDER,
-    ACTION_SAVE, ACTION_THINKING, Data, Editor, Field, field_id,
+    ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP, ACTION_MODEL,
+    ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, Field, field_id,
 };
 use crate::manifest::{ID, SERVICE};
 use crate::models::Profile;
@@ -56,16 +59,7 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         None,
     ));
     children.push(provider_field(editor, data, error(Field::Provider)));
-    children.push(nodes::field_group(
-        "Model",
-        None,
-        nodes::text_input(
-            &field_id("model", g),
-            "The model's ID",
-            profile.map_or("", |p| p.model.as_str()),
-        ),
-        error(Field::Model),
-    ));
+    children.push(model_field(editor, data, error(Field::Model)));
     children.push(thinking_field(editor));
     children.push(ratings_field(editor, profile, error(Field::Ratings)));
     if let Some(message) = error(Field::Form) {
@@ -123,6 +117,62 @@ fn choice_item(g: u64, editor: &Editor, provider: &str, label: &str) -> Dropdown
     .payload(json!({ "generation": g, "provider": provider }))
     .build();
     item.active = editor.provider.as_deref() == Some(provider);
+    item
+}
+
+fn model_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
+    let g = editor.generation;
+    let provider_key = editor.provider.as_deref().unwrap_or("none");
+    let items = data
+        .models
+        .iter()
+        .map(|option| model_item(g, editor, option))
+        .collect();
+    let matched = data.models.iter().find(|option| option.id == editor.model);
+    let label = if editor.model.is_empty() {
+        "Choose a model"
+    } else if let Some(option) = matched {
+        option.label.as_deref().unwrap_or(&option.id)
+    } else {
+        editor.model.as_str()
+    };
+    let hint = if data.models.is_empty() {
+        Some("No list from this provider; type the model ID")
+    } else if !editor.model.is_empty() && matched.is_none() {
+        Some("Not in the list")
+    } else {
+        None
+    };
+    let custom_action = UiActionTarget {
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: ACTION_MODEL.to_owned(),
+        payload: json!({ "generation": g }),
+    };
+    let picker = Dropdown::new(&format!("profile-model-{g}-{provider_key}"), label)
+        .search(DropdownSearch::Always)
+        .custom_action(Some(custom_action))
+        .items(items)
+        .build();
+    nodes::field_group("Model", hint, nodes::row(0, vec![picker]), error)
+}
+
+fn model_item(g: u64, editor: &Editor, option: &ModelOption) -> DropdownItem {
+    let label = option.label.as_deref().unwrap_or(&option.id);
+    let mut builder = MenuItem::new(
+        format!("profile-model-{g}-{}", option.id),
+        label,
+        ID,
+        SERVICE,
+        ACTION_MODEL,
+    )
+    .value(option.id.clone())
+    .payload(json!({ "generation": g, "model": option.id }));
+    if option.label.as_deref().is_some_and(|l| l != option.id) {
+        builder = builder.subtitle(option.id.clone());
+    }
+    let mut item = builder.build();
+    item.active = option.id == editor.model;
     item
 }
 
@@ -210,7 +260,7 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
 
 pub(crate) fn form_fields(editor: &Editor) -> Vec<String> {
     let g = editor.generation;
-    let mut kinds = vec!["description", "model"];
+    let mut kinds = vec!["description"];
     if editor.existing.is_none() {
         kinds.push("name");
     }

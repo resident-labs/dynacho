@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
-use dyna_accounts_contracts::{AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
+use dyna_accounts_contracts::{
+    AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
+    ListModelsRes, ModelOption,
+};
 use dyna_session_contracts::{
     GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
     SessionTreeNode,
@@ -28,6 +31,7 @@ struct FakeHost {
     sessions: Mutex<BTreeMap<String, (SessionTreeNode, bool)>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
+    models: Mutex<BTreeMap<String, Vec<ModelOption>>>,
     op_state: &'static str,
 }
 
@@ -38,12 +42,20 @@ impl FakeHost {
             sessions: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
             account_providers: Mutex::new(None),
+            models: Mutex::new(BTreeMap::new()),
             op_state: "done",
         }
     }
 
     fn set_account_providers(&self, providers: Vec<AccountProvider>) {
         *self.account_providers.lock().unwrap() = Some(providers);
+    }
+
+    fn set_models(&self, provider_id: &str, models: Vec<ModelOption>) {
+        self.models
+            .lock()
+            .unwrap()
+            .insert(provider_id.to_owned(), models);
     }
 
     fn add_session(&self, id: &str, room_id: &str, profile: &str) {
@@ -110,6 +122,7 @@ impl FakeHost {
                 "capabilities": { "vision": true, "context_window": 200_000 }
             })),
             (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
+            (ACCOUNTS_SERVICE, LIST_MODELS) => self.list_models(input),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
             (services::TOOLS, _) | (LINK_SERVICE, "allow") | (SHELL, _) => Ok(Value::Null),
@@ -185,6 +198,17 @@ impl FakeHost {
             ));
         };
         encode(&ListAccountProvidersRes { providers })
+    }
+
+    fn list_models(&self, input: Value) -> Result<Value, HostError> {
+        let req: ListModelsReq = decode(input)?;
+        let Some(models) = self.models.lock().unwrap().get(&req.provider_id).cloned() else {
+            return Err(HostError::new(
+                "service_not_found",
+                format!("{ACCOUNTS_SERVICE}.{LIST_MODELS}"),
+            ));
+        };
+        encode(&ListModelsRes { models })
     }
 }
 

@@ -1,3 +1,4 @@
+use dyna_accounts_contracts::ModelOption;
 use nacho_contracts::ui::UiActionReq;
 use serde_json::{Map, Value, json};
 
@@ -6,8 +7,8 @@ use super::{FakeHost, call, seed};
 use crate::host::block_on;
 use crate::manifest::{ID, SERVICE};
 use crate::settings::{
-    self, ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER,
-    ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Ui, field_id,
+    self, ACTION_CLOSE, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_MODEL, ACTION_NEW, ACTION_OPEN,
+    ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH, ACTION_THINKING, Ui, field_id,
 };
 
 fn act(host: &FakeHost, ui: &Ui, action_id: &str, payload: Value) -> bool {
@@ -69,8 +70,9 @@ fn opening_a_profile_fills_its_editor_and_opening_it_again_closes_it() {
     assert!(act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" })));
     let g = generation(&ui);
     let root = render(&host, &ui);
-    let model = find(&root, "field_id", &field_id("model", g)).unwrap();
-    assert_eq!(model["value"], "claude-opus-4-5");
+    let model = find(&root, "id", &format!("profile-model-{g}-anthropic")).unwrap();
+    assert_eq!(model["label"], "claude-opus-4-5");
+    assert!(find(&root, "field_id", &field_id("model", g)).is_none());
     let taste = find(&root, "field_id", &field_id("taste", g)).unwrap();
     assert_eq!(taste["value"], "8");
     assert!(find(&root, "field_id", &field_id("name", g)).is_none());
@@ -130,8 +132,8 @@ fn the_provider_picker_offers_account_providers() {
             .iter()
             .any(|t| t == "Runs on your ChatGPT account")
     );
-    let model = find(&root, "field_id", &field_id("model", g)).unwrap();
-    assert_eq!(model["placeholder"], "The model's ID");
+    let model = find(&root, "id", &format!("profile-model-{g}-openai")).unwrap();
+    assert_eq!(model["label"], "Choose a model");
 }
 
 #[test]
@@ -140,6 +142,12 @@ fn creating_a_profile_saves_it_and_opens_it() {
     let ui = Ui::default();
     act(&host, &ui, ACTION_NEW, json!({}));
     let g = generation(&ui);
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_MODEL,
+        json!({ "generation": g, "model": "claude-haiku-4-5" }),
+    ));
     act(
         &host,
         &ui,
@@ -151,7 +159,6 @@ fn creating_a_profile_saves_it_and_opens_it() {
         &ui,
         &[
             ("name", "cheap"),
-            ("model", "claude-haiku-4-5"),
             ("description", "routine fixes"),
             ("cost", "9"),
         ],
@@ -160,6 +167,7 @@ fn creating_a_profile_saves_it_and_opens_it() {
     let got = call(&host, "get", json!({ "name": "cheap" })).unwrap()["profile"].clone();
     assert!(got.get("route").is_none());
     assert_eq!(got["provider"], "anthropic");
+    assert_eq!(got["model"], "claude-haiku-4-5");
     assert_eq!(got["thinking"], "low");
     assert_eq!(got["ratings"]["cost"], 9);
     assert_eq!(got["ratings"]["taste"], 0);
@@ -175,24 +183,35 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
     seed(&host);
     let ui = Ui::default();
     act(&host, &ui, ACTION_NEW, json!({}));
-    let cases: [(&[(&str, &str)], &str); 6] = [
-        (&[("model", "m")], "Enter a name."),
-        (&[("name", "bad name"), ("model", "m")], "A profile name is"),
-        (&[("name", "fresh")], "Enter the model's ID."),
+    let g = generation(&ui);
+    type BadFieldCase<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a str);
+    let cases: [BadFieldCase<'_>; 6] = [
+        ("m", &[], "Enter a name."),
+        ("m", &[("name", "bad name")], "A profile name is"),
+        ("", &[("name", "fresh")], "Enter the model's ID."),
         (
-            &[("name", "fresh"), ("model", "m"), ("taste", "11")],
+            "m",
+            &[("name", "fresh"), ("taste", "11")],
             "Taste is a whole number from 1 to 10, or empty.",
         ),
         (
-            &[("name", "fresh"), ("model", "m"), ("cost", "0")],
+            "m",
+            &[("name", "fresh"), ("cost", "0")],
             "Thrift is a whole number from 1 to 10, or empty.",
         ),
         (
-            &[("name", "opus"), ("model", "m")],
+            "m",
+            &[("name", "opus")],
             "A profile with this name already exists.",
         ),
     ];
-    for (values, expected) in cases {
+    for (model, values, expected) in cases {
+        assert!(act(
+            &host,
+            &ui,
+            ACTION_MODEL,
+            json!({ "generation": g, "model": model }),
+        ));
         assert!(!save(&host, &ui, values));
         let errors = error_text(&host, &ui);
         assert_eq!(errors.len(), 1, "{errors:?}");
@@ -207,15 +226,14 @@ fn saving_an_open_profile_updates_it_and_says_saved() {
     seed(&host);
     let ui = Ui::default();
     act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" }));
-    let ok = save(
+    let g = generation(&ui);
+    assert!(act(
         &host,
         &ui,
-        &[
-            ("model", "claude-opus-5"),
-            ("description", "careful"),
-            ("taste", "10"),
-        ],
-    );
+        ACTION_MODEL,
+        json!({ "generation": g, "model": "claude-opus-5" }),
+    ));
+    let ok = save(&host, &ui, &[("description", "careful"), ("taste", "10")]);
     assert!(ok);
     let got = call(&host, "get", json!({ "name": "opus" })).unwrap()["profile"].clone();
     assert_eq!(got["model"], "claude-opus-5");
@@ -290,4 +308,120 @@ fn search_filters_rows_and_clear_resets_the_field() {
     let root = render(&host, &ui);
     assert!(find(&root, "field_id", "profiles_search_1").is_some());
     assert!(texts(&root).iter().any(|t| t == "PROFILES · 2"));
+}
+
+fn assert_listed_model_items(items: &[Value]) {
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0]["label"], "Claude Sonnet 4.6");
+    assert_eq!(items[0]["subtitle"], "claude-sonnet-4-6");
+    assert_eq!(items[0]["value"], "claude-sonnet-4-6");
+    assert_eq!(items[0]["active"], false);
+    assert!(items[1]["subtitle"].is_null());
+    assert_eq!(items[2]["label"], "claude-haiku-4-5");
+    assert!(items[2]["subtitle"].is_null());
+}
+
+#[test]
+fn model_picker_renders_listed_models_and_picks_one() {
+    let host = FakeHost::new();
+    host.set_models(
+        "anthropic",
+        vec![
+            ModelOption {
+                id: "claude-sonnet-4-6".to_owned(),
+                label: Some("Claude Sonnet 4.6".to_owned()),
+            },
+            ModelOption {
+                id: "claude-opus-4-6".to_owned(),
+                label: Some("claude-opus-4-6".to_owned()),
+            },
+            ModelOption {
+                id: "claude-haiku-4-5".to_owned(),
+                label: None,
+            },
+        ],
+    );
+    let ui = Ui::default();
+    act(&host, &ui, ACTION_NEW, json!({}));
+    let g = generation(&ui);
+    let root = render(&host, &ui);
+    let picker = find(&root, "id", &format!("profile-model-{g}-anthropic")).unwrap();
+    assert_eq!(picker["label"], "Choose a model");
+    assert_eq!(picker["search"], "always");
+    assert_eq!(
+        picker["custom_action"],
+        json!({
+            "service": SERVICE,
+            "plugin_id": ID,
+            "action_id": ACTION_MODEL,
+            "payload": { "generation": g },
+        })
+    );
+    assert_listed_model_items(picker["items"].as_array().unwrap());
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_MODEL,
+        json!({ "generation": g, "model": "claude-sonnet-4-6" }),
+    ));
+    let root = render(&host, &ui);
+    let picker = find(&root, "id", &format!("profile-model-{g}-anthropic")).unwrap();
+    assert_eq!(picker["label"], "Claude Sonnet 4.6");
+    assert_eq!(picker["items"][0]["active"], true);
+    assert!(!texts(&root).iter().any(|t| t == "Not in the list"));
+}
+
+#[test]
+fn model_picker_handles_custom_value_empty_list_and_provider_switch() {
+    let host = FakeHost::new();
+    host.set_models(
+        "anthropic",
+        vec![ModelOption {
+            id: "claude-sonnet-4-6".to_owned(),
+            label: Some("Claude Sonnet 4.6".to_owned()),
+        }],
+    );
+    let ui = Ui::default();
+    act(&host, &ui, ACTION_NEW, json!({}));
+    let g = generation(&ui);
+    assert!(!save(&host, &ui, &[("name", "custom")]));
+    assert!(
+        error_text(&host, &ui)
+            .iter()
+            .any(|e| e == "Enter the model's ID.")
+    );
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_MODEL,
+        json!({ "generation": g, "value": "  claude-custom-9  " }),
+    ));
+    assert_eq!(ui.get().editor.unwrap().model, "claude-custom-9");
+    assert!(error_text(&host, &ui).is_empty());
+    let root = render(&host, &ui);
+    let picker = find(&root, "id", &format!("profile-model-{g}-anthropic")).unwrap();
+    assert_eq!(picker["label"], "claude-custom-9");
+    assert!(texts(&root).iter().any(|t| t == "Not in the list"));
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_PROVIDER,
+        json!({ "generation": g, "provider": "anthropic" }),
+    ));
+    assert_eq!(ui.get().editor.unwrap().model, "claude-custom-9");
+    assert!(act(
+        &host,
+        &ui,
+        ACTION_PROVIDER,
+        json!({ "generation": g, "provider": "openai" }),
+    ));
+    assert!(ui.get().editor.unwrap().model.is_empty());
+    let root = render(&host, &ui);
+    let picker = find(&root, "id", &format!("profile-model-{g}-openai")).unwrap();
+    assert_eq!(picker["label"], "Choose a model");
+    assert!(
+        texts(&root)
+            .iter()
+            .any(|t| t == "No list from this provider; type the model ID")
+    );
 }
