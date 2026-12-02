@@ -525,10 +525,18 @@ fn cancelled_note() -> UiNode {
 }
 
 fn error_note(event: &SessionEvent) -> UiNode {
-    let message = content(&event.payload);
+    error_card(&content(&event.payload))
+}
+
+pub(crate) fn error_card(message: &str) -> UiNode {
     UiNode::Card {
         title: Some("Request failed".to_owned()),
         tone: UiTone::Danger,
-        children: vec![nodes::text(&message, TextSize::Sm, UiTone::Danger)],
+        children: vec![nodes::text(message, TextSize::Sm, UiTone::Danger)],
     }
+}
+
+pub(crate) fn last_error_message(events: &[SessionEvent]) -> Option<String> {
+    let last = events.last()?;
+    (last.kind == "error").then(|| content(&last.payload))
 }
