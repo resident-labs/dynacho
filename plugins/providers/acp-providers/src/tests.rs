@@ -14,6 +14,10 @@ use dyna_accounts_contracts::{
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
 };
+use sandbox_contracts::{
+    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
+    TOPIC_AGENT_CLI_MCP_SERVERS,
+};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -21,11 +25,12 @@ use crate::acp::AcpClient;
 use crate::client::SessionClient;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
-    ACCOUNTS_SERVICE, LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE,
-    RUNTIMES_SERVICE, SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
+    ACCOUNTS_SERVICE, RUNTIMES_SERVICE, SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
 };
 use crate::turn::{AgentCliState, ClientFactory};
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec};
+
+const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
 mod agy;
@@ -42,10 +47,9 @@ struct FakeHost {
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
-    profiles: Mutex<BTreeMap<String, (String, String)>>,
-    session_hosts: Mutex<BTreeMap<String, (String, String)>>,
+    runtimes: Mutex<Vec<Value>>,
+    extra_mcp_servers: Mutex<Vec<Value>>,
     system_prompt: Mutex<Option<String>>,
-    link_url: Mutex<String>,
     now: AtomicI64,
 }
 
@@ -58,23 +62,24 @@ impl FakeHost {
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
-            profiles: Mutex::new(BTreeMap::new()),
-            session_hosts: Mutex::new(BTreeMap::new()),
+            runtimes: Mutex::new(vec![json!({
+                "id": "fake-sandbox",
+                "plugin_id": "test.fake-sandbox",
+                "service": FAKE_SANDBOX_SERVICE,
+                "label": "Fake Sandbox",
+                "icon": "box",
+                "description": "test sandbox",
+                "priority": 50,
+                "readiness": "ready"
+            })]),
+            extra_mcp_servers: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
-            link_url: Mutex::new("http://127.0.0.1:9999".to_owned()),
             now: AtomicI64::new(1_700_000_000),
         }
     }
 
     fn set_system_prompt(&self, text: &str) {
         *self.system_prompt.lock().unwrap() = Some(text.to_owned());
-    }
-
-    fn set_profile(&self, name: &str, provider: &str, model: &str) {
-        self.profiles
-            .lock()
-            .unwrap()
-            .insert(name.to_owned(), (provider.to_owned(), model.to_owned()));
     }
 
     fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
@@ -94,20 +99,26 @@ impl FakeHost {
                 self.session_events.lock().unwrap().push(input);
                 Ok(Value::Null)
             }
-            (PROFILES_SERVICE, "get") => self.get_profile(&input),
-            (ROOMS_SERVICE, "get_session") => Ok(self.get_session(&input)),
-            (LINK_SERVICE, "mint_token") => Ok(json!({
-                "token": "link_tok_test",
-                "url": self.link_url.lock().unwrap().clone(),
-            })),
-            (PODMAN_SERVICE, "box_ensure") => Ok(json!({
+            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
                 "session_id": input["session_id"],
-                "host_id": "box-1",
+                "runtime_id": "fake-sandbox",
                 "ready": true,
             })),
-            (PODMAN_SERVICE, "box_call_service") => self.box_call_service(&input),
+            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(sandbox_tool_defs()),
+            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL) => {
+                Ok(tool_invoke_ok("sandbox", &input))
+            }
+            (FAKE_SANDBOX_SERVICE, "compute_status") => Ok(json!({
+                "session_id": input["session_id"],
+                "runtime_id": "fake-sandbox",
+                "state": "awake",
+            })),
             (TOOLS_SERVICE, "list_defs") => Ok(host_tool_defs()),
             (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
+            (RUNTIMES_SERVICE, "list") => Ok(json!({
+                "runtimes": self.runtimes.lock().unwrap().clone(),
+                "default_runtime_id": "local",
+            })),
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
@@ -245,41 +256,12 @@ impl FakeHost {
             other => Err(HostError::new("unknown_method", other)),
         }
     }
-
-    fn get_profile(&self, input: &Value) -> Result<Value, HostError> {
-        let name = input["name"].as_str().unwrap_or_default();
-        let Some((provider, model)) = self.profiles.lock().unwrap().get(name).cloned() else {
-            return Err(HostError::new("profile_not_found", name));
-        };
-        Ok(json!({ "profile": { "name": name, "provider": provider, "model": model } }))
-    }
-
-    fn get_session(&self, input: &Value) -> Value {
-        let sid = input["session_id"].as_str().unwrap_or_default();
-        let (room_id, host) = self
-            .session_hosts
-            .lock()
-            .unwrap()
-            .get(sid)
-            .cloned()
-            .unwrap_or_else(|| ("room_1".to_owned(), String::new()));
-        json!({ "id": sid, "room_id": room_id, "host": host })
-    }
-
-    fn box_call_service(&self, input: &Value) -> Result<Value, HostError> {
-        match input["method"].as_str().unwrap_or_default() {
-            "list_defs" => Ok(box_tool_defs()),
-            "invoke" => Ok(tool_invoke_ok("box", &input["payload"])),
-            other => Err(HostError::new("unknown_method", other)),
-        }
-    }
 }
 
-fn box_tool_defs() -> Value {
+fn sandbox_tool_defs() -> Value {
     json!({
         "tools": [
-            { "name": "read_file", "description": "read", "parameters": { "type": "object" } },
-            { "name": "post", "description": "dup from link-client", "parameters": { "type": "object" } }
+            { "name": "read_file", "description": "read", "parameters": { "type": "object" } }
         ]
     })
 }
@@ -331,6 +313,14 @@ impl Host for FakeHost {
                     "sections": [],
                 }))
             });
+        }
+        if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
+            let mut out = data;
+            let extra = self.extra_mcp_servers.lock().unwrap().clone();
+            if let Some(servers) = out.get_mut("servers").and_then(Value::as_array_mut) {
+                servers.extend(extra);
+            }
+            return Box::pin(async move { Ok(out) });
         }
         Box::pin(async { Ok(Value::Null) })
     }

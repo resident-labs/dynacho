@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-const DENY_REASON: &str = "Built-in local tools are disabled; use the box and dyna MCP tools.";
+const DENY_REASON: &str = "Built-in local tools are disabled; use the sandbox and configured MCP tools.";
 
 pub fn evaluate_hook_input(raw: &str) -> Value {
     let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
@@ -22,7 +22,7 @@ fn is_allowed_hook_call(payload: &Value) -> bool {
     let Some(name) = tool.get("name").and_then(Value::as_str) else {
         return false;
     };
-    if name.starts_with("mcp_box_") || name.starts_with("mcp_dyna_") {
+    if name.starts_with("mcp_sandbox_") || name.starts_with("mcp_dyna_") {
         return true;
     }
     if name != "call_mcp_tool" {
@@ -36,5 +36,5 @@ fn is_allowed_hook_call(payload: &Value) -> bool {
         .get("ServerName")
         .or_else(|| args.get("serverName"))
         .and_then(Value::as_str);
-    matches!(server, Some("box" | "dyna"))
+    matches!(server, Some("sandbox" | "dyna"))
 }

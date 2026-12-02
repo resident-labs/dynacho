@@ -81,7 +81,7 @@ pub fn write_account_config(account_dir: &Path, hook_binary: &str) -> Result<(),
                 "download_url(*)"
             ],
             "allow": [
-                "mcp(box/*)",
+                "mcp(sandbox/*)",
                 "mcp(dyna/*)"
             ]
         }

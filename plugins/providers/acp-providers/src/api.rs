@@ -10,9 +10,8 @@ use serde_json::{Value, json};
 
 use crate::accounts;
 use crate::host::{Host, HostError, call_void, decode, encode};
-use crate::manifest::{
-    ACCOUNTS_SERVICE, ID, PODMAN_SERVICE, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE,
-};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE};
+use crate::sandbox;
 use crate::turn::{self, AgentCliState};
 
 pub(crate) async fn register_services<H: Host + ?Sized>(
@@ -96,11 +95,13 @@ pub async fn dispatch<H: Host + ?Sized>(
         }
         "turn_status" => encode(&turn::turn_status(state, decode(input)?)),
         "clear" => encode(&turn::clear(state, host, decode(input)?).await?),
+        "set_session_sandbox" => sandbox::set_session_sandbox(host, decode(input)?).await,
+        "set_default_sandbox" => sandbox::set_default_sandbox(host, decode(input)?).await,
         "compute_status"
         | "sleep_compute"
         | "pull_changes"
         | "remote_git_status"
-        | "remote_git_diff" => host.call(PODMAN_SERVICE, method, input).await,
+        | "remote_git_diff" => sandbox::forward_compute(host, method, input).await,
         _ => dispatch_accounts(state, host, method, input).await,
     }
 }

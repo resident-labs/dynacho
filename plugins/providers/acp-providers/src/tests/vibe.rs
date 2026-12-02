@@ -303,7 +303,6 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
 
     let host = FakeHost::new();
     host.set_system_prompt("Line 1 \"quoted\" \\ path\nLine 2");
-    host.set_profile("vibe-fast", "mistral-vibe", "devstral-2");
     seed_account(&host, "vibe_acct_1", "mistral-vibe", true).await;
     let log = Arc::new(FakeAcpLog::default());
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(PathBuf::from("vibe-acp")));
@@ -317,7 +316,7 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
             "session_id": "ses_v1",
             "prompt": "say hi",
             "images": [],
-            "model_config": { "provider": PROFILES_SERVICE, "model": "vibe-fast" },
+            "model_config": { "provider": "mistral-vibe", "model": "devstral-2" },
             "max_steps": 12,
         }),
     )

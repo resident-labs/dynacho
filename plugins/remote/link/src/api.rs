@@ -59,7 +59,7 @@ pub(crate) async fn host_route<H: Host + ?Sized>(
     }
 }
 
-async fn link_tools<H: Host + ?Sized>(
+pub(crate) async fn link_tools<H: Host + ?Sized>(
     host: &H,
     token: &TokenRecord,
 ) -> Result<Vec<LinkToolDefs>, HostError> {

@@ -405,12 +405,12 @@ fn is_allowed_mcp_call(params: &Value) -> bool {
         .or_else(|| raw.get("serverName"))
         .or_else(|| raw.get("server"))
         .and_then(Value::as_str);
-    matches!(server, Some("box" | "dyna"))
+    matches!(server, Some("sandbox" | "dyna"))
 }
 
 fn is_mcp_tool_name(name: &str) -> bool {
-    name.starts_with("mcp_box_")
+    name.starts_with("mcp_sandbox_")
         || name.starts_with("mcp_dyna_")
-        || name.starts_with("box/")
+        || name.starts_with("sandbox/")
         || name.starts_with("dyna/")
 }

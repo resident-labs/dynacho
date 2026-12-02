@@ -142,12 +142,17 @@ async fn handle_fake_user(
     }
 }
 
-fn claude_turn_input(sid: &str, profile: &str, prompt: &str) -> Value {
+fn claude_turn_input(sid: &str, model: &str, prompt: &str) -> Value {
+    let resolved = match model {
+        "sonnet" => "claude-sonnet-4-6",
+        "opus" => "claude-opus-4-6",
+        other => other,
+    };
     json!({
         "session_id": sid,
         "prompt": prompt,
         "images": [],
-        "model_config": { "provider": PROFILES_SERVICE, "model": profile },
+        "model_config": { "provider": "claude-code", "model": resolved },
         "max_steps": 12,
     })
 }
@@ -312,8 +317,6 @@ fn claude_clean_env_strips_host_session_and_credential_vars() {
 async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_prompt() {
     let host = FakeHost::new();
     host.set_system_prompt("dyna composed prompt");
-    host.set_profile("sonnet", "claude-code", "claude-sonnet-4-6");
-    host.set_profile("opus", "claude-code", "claude-opus-4-6");
     seed_account(&host, "c1", "claude-code", true).await;
 
     let log = Arc::new(FakeClaudeLog::default());
@@ -363,7 +366,6 @@ async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_pro
 #[tokio::test]
 async fn claude_steer_and_cancel_send_user_and_interrupt() {
     let host = FakeHost::new();
-    host.set_profile("sonnet", "claude-code", "claude-sonnet-4-6");
     seed_account(&host, "c1", "claude-code", true).await;
     let log = Arc::new(FakeClaudeLog::default());
     let (state, _dir) = claude_test_state("claude-sc", Arc::clone(&log));
@@ -391,7 +393,6 @@ async fn claude_steer_and_cancel_send_user_and_interrupt() {
 #[tokio::test]
 async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_files() {
     let host = FakeHost::new();
-    host.set_profile("sonnet", "claude-code", "claude-sonnet-4-6");
     seed_account(&host, "c1", "claude-code", true).await;
     let log = Arc::new(FakeClaudeLog::default());
     let (state, dir) = claude_test_state("claude-res", Arc::clone(&log));
@@ -439,13 +440,13 @@ async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_fil
 
 #[tokio::test]
 async fn claude_can_use_tool_gate_and_unknown_control_reply() {
-    let allow_box = can_use_tool_decision(&json!({
+    let allow_sandbox = can_use_tool_decision(&json!({
         "subtype": "can_use_tool",
-        "tool_name": "mcp__box__read_file",
+        "tool_name": "mcp__sandbox__read_file",
         "input": { "path": "a.rs" }
     }));
-    assert_eq!(allow_box["behavior"], "allow");
-    assert_eq!(allow_box["updatedInput"]["path"], "a.rs");
+    assert_eq!(allow_sandbox["behavior"], "allow");
+    assert_eq!(allow_sandbox["updatedInput"]["path"], "a.rs");
 
     let allow_dyna = can_use_tool_decision(&json!({
         "subtype": "can_use_tool",
@@ -515,7 +516,6 @@ async fn claude_errors_and_rate_limit_trigger_account_switch() {
     }
 
     let host = FakeHost::new();
-    host.set_profile("sonnet", "claude-code", "claude-sonnet-4-6");
     seed_account(&host, "c1", "claude-code", true).await;
     seed_account(&host, "c2", "claude-code", false).await;
     let log = Arc::new(FakeClaudeLog::default());
@@ -656,7 +656,6 @@ async fn claude_missing_binary_runs_installer_and_transitions_to_oauth() {
 #[tokio::test]
 async fn claude_ignores_allowed_rate_limit_and_keeps_unstreamed_text_after_thinking() {
     let host = FakeHost::new();
-    host.set_profile("sonnet", "claude-code", "claude-sonnet-4-6");
     seed_account(&host, "c1", "claude-code", true).await;
     seed_account(&host, "c2", "claude-code", false).await;
     let log = Arc::new(FakeClaudeLog::default());

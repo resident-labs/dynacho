@@ -75,11 +75,14 @@ pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
     sess: &SessionRecord,
     remote_runtime: Option<&str>,
 ) {
-    let runtime_id = profile_runtime_id(host, &sess.profile)
-        .await
-        .or_else(|| box_runtime(remote_runtime, &sess.host).map(str::to_owned));
-    if let Some(runtime_id) = runtime_id {
-        set_thread_runtime(host, &sess.id, &runtime_id).await;
+    let profile_rt = profile_runtime_id(host, &sess.profile).await;
+    let sandbox_rt = box_runtime(remote_runtime, &sess.host).map(str::to_owned);
+    if let Some(runtime_id) = profile_rt.as_deref() {
+        set_thread_runtime(host, &sess.id, runtime_id).await;
+        let sandbox = sandbox_rt.as_deref().unwrap_or("local");
+        set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
+    } else if let Some(runtime_id) = sandbox_rt.as_deref() {
+        set_thread_runtime(host, &sess.id, runtime_id).await;
     }
 }
 
@@ -88,11 +91,44 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     sess: &SessionRecord,
     remote_runtime: Option<&str>,
 ) {
-    let runtime_id = profile_runtime_id(host, &sess.profile)
-        .await
-        .or_else(|| box_runtime(remote_runtime, &sess.host).map(str::to_owned))
-        .unwrap_or_else(|| "local".to_owned());
-    set_thread_runtime(host, &sess.id, &runtime_id).await;
+    let profile_rt = profile_runtime_id(host, &sess.profile).await;
+    let sandbox_rt = box_runtime(remote_runtime, &sess.host).map(str::to_owned);
+    if let Some(runtime_id) = profile_rt.as_deref() {
+        set_thread_runtime(host, &sess.id, runtime_id).await;
+        let sandbox = sandbox_rt.as_deref().unwrap_or("local");
+        set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
+    } else {
+        let runtime_id = sandbox_rt.unwrap_or_else(|| "local".to_owned());
+        set_thread_runtime(host, &sess.id, &runtime_id).await;
+    }
+}
+
+async fn set_session_sandbox<H: Host + ?Sized>(
+    host: &H,
+    runtime_id: &str,
+    session_id: &str,
+    sandbox_runtime_id: &str,
+) {
+    let Ok(listed) = call_json::<_, _, nacho_contracts::runtime::ListRuntimesRes>(
+        host,
+        RUNTIMES_SERVICE,
+        "list",
+        &serde_json::Value::Null,
+    )
+    .await
+    else {
+        return;
+    };
+    let Some(target) = listed.runtimes.into_iter().find(|rt| rt.id == runtime_id) else {
+        return;
+    };
+    let _ = host
+        .call(
+            &target.service,
+            "set_session_sandbox",
+            json!({ "session_id": session_id, "runtime_id": sandbox_runtime_id }),
+        )
+        .await;
 }
 
 async fn set_thread_runtime<H: Host + ?Sized>(host: &H, session_id: &str, runtime_id: &str) {

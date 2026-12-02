@@ -46,16 +46,11 @@ undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling d
 undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
 undeclared	plugins/files/file-store-sharedfs	service.runtimes	optional runtime resolution
-undeclared	plugins/providers/acp-providers	service.dyna_profiles	optional fallback when profiles absent
-undeclared	plugins/providers/acp-providers	service.dyna_rooms	optional fallback (unwrap_or_default) for non-room execution
-undeclared	plugins/providers/acp-providers	service.runtime.podman	optional boxed-session check
 undeclared	plugins/providers/proxy-providers	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
 undeclared	plugins/providers/proxy-providers	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
 undeclared	plugins/remote/connect	service.ui.shell	optional UI registration
 undeclared	plugins/remote/link-client	service.storage	optional in minimal box kernels
 undeclared	plugins/remote/link-client	service.tools	optional in minimal box kernels
-dyna_leak	plugins/providers/acp-providers	service.dyna_profiles	pass profile/account routing via service.dyna_accounts or RunTurnReq instead of calling service.dyna_profiles
-dyna_leak	plugins/providers/acp-providers	service.dyna_rooms	pass session/room context via RunTurnReq or a generic hook instead of calling service.dyna_rooms
 hardcoded_peer	plugins/dyna/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/ui	dyna.rooms	rooms-ops-profiles-ui untangling design

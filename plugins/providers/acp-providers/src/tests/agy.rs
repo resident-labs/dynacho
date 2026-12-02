@@ -44,9 +44,9 @@ fn write_error_db(account_dir: &Path, acp_sid: &str, step_type: i64, payload: &s
 #[test]
 fn hook_allows_only_box_and_dyna_mcp_and_denies_builtins_and_bad_json() {
     for allowed in [
-        r#"{"toolCall":{"name":"mcp_box_read_file","args":{}}}"#,
+        r#"{"toolCall":{"name":"mcp_sandbox_read_file","args":{}}}"#,
         r#"{"toolCall":{"name":"mcp_dyna_post","args":{}}}"#,
-        r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"box"}}}"#,
+        r#"{"toolCall":{"name":"call_mcp_tool","args":{"ServerName":"sandbox"}}}"#,
         r#"{"toolCall":{"name":"call_mcp_tool","args":{"serverName":"dyna"}}}"#,
     ] {
         assert_eq!(evaluate_hook_input(allowed)["decision"], "allow", "{allowed}");
@@ -85,7 +85,7 @@ fn config_writes_hooks_and_settings_and_builds_clean_env() {
             .unwrap();
     assert_eq!(settings["toolPermission"], "strict");
     assert_eq!(settings["allowNonWorkspaceAccess"], false);
-    assert_eq!(settings["permissions"]["allow"], json!(["mcp(box/*)", "mcp(dyna/*)"]));
+    assert_eq!(settings["permissions"]["allow"], json!(["mcp(sandbox/*)", "mcp(dyna/*)"]));
 
     let base = vec![
         ("PATH".to_owned(), "/usr/bin".to_owned()),
@@ -369,8 +369,7 @@ fn system_prompt_meta_always_includes_disabled_tools_note() {
             .unwrap();
         assert_eq!(append, DISABLED_TOOLS_NOTE);
         assert!(append.contains("run_command"));
-        assert!(append.contains("box_*"));
-        assert!(append.contains("dyna_*"));
+        assert!(append.contains("sandbox_*"));
     }
 
     let meta = vendor

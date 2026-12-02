@@ -5,7 +5,7 @@ use crate::host::{HostError, random_hex};
 
 pub const DYNA_AGENT_NAME: &str = "dyna";
 pub const DYNA_AGENT_INSTRUCTIONS: &str =
-    "Built-in file, shell, and local tools are disabled. Use only the box and dyna MCP tools.";
+    "Built-in file, shell, and local tools are disabled. Use only the sandbox and configured MCP tools.";
 
 pub const DISABLED_TOOLS: [&str; 25] = [
     "read_file",

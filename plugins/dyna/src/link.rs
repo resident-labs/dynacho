@@ -162,6 +162,38 @@ pub(crate) async fn mint_token<H: Host + ?Sized>(
     decode(val)
 }
 
+pub(crate) async fn intercept_agent_cli_mcp_servers<H: Host + ?Sized>(
+    host: &H,
+    mut payload: Value,
+) -> Result<Value, HostError> {
+    let Some(session_id) = payload
+        .get("session_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+    else {
+        return Ok(payload);
+    };
+    let Some(room_id) = store::get_session_room(host, &session_id).await? else {
+        return Ok(payload);
+    };
+    let Ok(minted) = mint_token(host, &room_id, &session_id).await else {
+        return Ok(payload);
+    };
+    let url = format!("{}/link/mcp", minted.url.trim_end_matches('/'));
+    let spec = json!({
+        "name": "dyna",
+        "type": "http",
+        "url": url,
+        "headers": [{ "name": "Authorization", "value": format!("Bearer {}", minted.token) }],
+    });
+    if let Some(servers) = payload.get_mut("servers").and_then(Value::as_array_mut) {
+        servers.push(spec);
+    }
+    Ok(payload)
+}
+
 pub(crate) async fn revoke_session<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
