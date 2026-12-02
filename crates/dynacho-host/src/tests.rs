@@ -18,6 +18,7 @@ use crate::http::{ServeError, build_router, serve_with_shutdown};
 
 const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.accounts",
+    "dyna.model-usage",
     "dyna.model-pool",
     "dyna.responsibilities",
     "dyna.profiles",

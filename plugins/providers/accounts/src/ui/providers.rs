@@ -11,7 +11,7 @@ use super::{
     ACTION_CLEAR_LIMIT, ACTION_REMOVE, ACTION_REMOVE_ASK, ACTION_REMOVE_KEEP, ACTION_SET_PREFERRED,
     ACTION_SIGNIN_CANCEL, ACTION_SIGNIN_START, AccountRef, AccountsView, SourcePending, panels,
 };
-use crate::home_card::item_badge;
+use crate::ui::item_badge;
 use crate::{PLUGIN_ID as ID, SERVICE_NAME as SERVICE};
 
 pub(crate) struct Row {

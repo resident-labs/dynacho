@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dyna_accounts_contracts::{BalanceState, QuotaReading, QuotaWindow};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
 use serde_json::json;
@@ -60,24 +59,6 @@ impl VendorAdapter for MockOAuthAdapter {
         _account: &'a AccountRecord,
     ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
         Box::pin(async { Err(VendorError::Network("temporary".to_owned())) })
-    }
-
-    fn fetch_usage<'a>(
-        &'a self,
-        _account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<QuotaReading, VendorError>> {
-        Box::pin(async {
-            Ok(QuotaReading {
-                observed_at: 2_000,
-                windows: vec![QuotaWindow {
-                    model: None,
-                    window_secs: 18_000,
-                    used_percent: 42.0,
-                    reset_at: Some(9_000),
-                }],
-                balance: BalanceState::Subscription,
-            })
-        })
     }
 
     fn start_oauth<'a>(

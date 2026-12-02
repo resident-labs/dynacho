@@ -85,17 +85,7 @@ async fn a_good_key_gives_one_active_account_with_its_first_reading() {
     assert!(creds.grant.refresh_token.is_empty());
     assert_eq!(creds.grant.expires_at, i64::MAX);
     assert_eq!(creds.vendor_meta_json, "{}");
-
-    let reading = host
-        .accounts
-        .readings
-        .lock()
-        .unwrap()
-        .get(&res.account_id)
-        .cloned()
-        .expect("the first reading is published with the account");
-    assert_eq!(reading.windows.len(), 2);
-    assert_eq!(reading.windows[0].used_percent, 12.0);
+    assert!(host.accounts.readings.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

@@ -36,6 +36,7 @@ members = [
     "plugins/prompts/prompt-diff",
     "plugins/providers/accounts",
     "plugins/providers/acp-providers",
+    "plugins/providers/model-usage",
     "plugins/providers/proxy-providers",
     "plugins/remote/connect",
     "plugins/ui/home",

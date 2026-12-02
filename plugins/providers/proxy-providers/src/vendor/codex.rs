@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::fmt;
 use std::fs::File;
 use std::io::Read;
@@ -13,10 +12,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::http_client::BodyStream;
-use dyna_accounts_contracts::{BalanceState, ModelOption, QuotaReading, QuotaWindow};
+use dyna_accounts_contracts::ModelOption;
 use crate::store::{AccountRecord, SecretString, TokenGrant, Vendor};
 use crate::{context_cell::ContextCell, now_unix_secs, stream_draft::StreamDraft};
-use crate::vendor::usage_json::{is_reset_possible, parse_percent, parse_timestamp_secs};
 use crate::vendor::{
     ErrorClassification, ExchangeOAuthReq, ExchangeOAuthRes, RefreshOutcome, StartOAuthReq,
     StartOAuthRes, VendorAdapter, VendorError, codex_stream, models,
@@ -24,7 +22,6 @@ use crate::vendor::{
 
 pub const CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const CODEX_RESPONSES_URL: &str = "https://chatgpt.com/backend-api/codex/responses";
-pub const CODEX_USAGE_URL: &str = "https://chatgpt.com/backend-api/wham/usage";
 pub const CODEX_AUTH_URL: &str = "https://auth.openai.com/oauth/authorize";
 pub const CODEX_TOKEN_URL: &str = "https://auth.openai.com/oauth/token";
 pub const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
@@ -200,7 +197,6 @@ pub trait ZstdEncoder: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct CodexConfig {
     pub base_url: String,
-    pub usage_url: String,
     pub auth_url: String,
     pub token_url: String,
     pub client_id: String,
@@ -214,7 +210,6 @@ impl Default for CodexConfig {
     fn default() -> Self {
         Self {
             base_url: CODEX_BASE_URL.to_owned(),
-            usage_url: CODEX_USAGE_URL.to_owned(),
             auth_url: CODEX_AUTH_URL.to_owned(),
             token_url: CODEX_TOKEN_URL.to_owned(),
             client_id: CODEX_CLIENT_ID.to_owned(),
@@ -447,39 +442,6 @@ impl CodexAdapter {
         parse_refresh_response(&resp.body, account, now_unix_secs())
     }
 
-    async fn execute_fetch_usage(
-        &self,
-        account: &AccountRecord,
-    ) -> Result<QuotaReading, VendorError> {
-        if account.grant.access_token.is_empty() {
-            return Err(VendorError::Other(
-                "missing access token for codex usage read".to_owned(),
-            ));
-        }
-        let Some(account_id) = resolve_chatgpt_account_id(&account.vendor_meta_json) else {
-            return Err(VendorError::Other(
-                "missing chatgpt_account_id for codex usage read".to_owned(),
-            ));
-        };
-        let req = CodexHttpRequest {
-            method: CodexHttpMethod::Get,
-            url: self.config.usage_url.clone(),
-            headers: vec![
-                (
-                    "Authorization".to_owned(),
-                    format!("Bearer {}", account.grant.access_token.expose()),
-                ),
-                ("Accept".to_owned(), "application/json".to_owned()),
-                ("Chatgpt-Account-Id".to_owned(), account_id),
-                ("User-Agent".to_owned(), self.config.user_agent.clone()),
-            ],
-            body: Vec::new(),
-            allow_redirects: false,
-        };
-        let resp = self.transport.execute(req).await?;
-        parse_codex_usage_response(resp.status, &resp.headers, &resp.body, now_unix_secs())
-    }
-
     async fn execute_exchange_oauth(
         &self,
         req: ExchangeOAuthReq,
@@ -540,13 +502,6 @@ impl VendorAdapter for CodexAdapter {
         account: &'a AccountRecord,
     ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
         Box::pin(async move { self.execute_refresh(account).await })
-    }
-
-    fn fetch_usage<'a>(
-        &'a self,
-        account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<QuotaReading, VendorError>> {
-        Box::pin(async move { self.execute_fetch_usage(account).await })
     }
 
     fn start_oauth<'a>(
@@ -1205,125 +1160,6 @@ pub fn parse_jwt_claims(token: &str) -> Result<CodexJwtClaims, VendorError> {
         chatgpt_account_id,
         plan_type,
     })
-}
-
-pub fn parse_codex_usage_response(
-    status: u16,
-    headers: &[(String, String)],
-    body: &[u8],
-    now_secs: i64,
-) -> Result<QuotaReading, VendorError> {
-    if (300..400).contains(&status) {
-        return Err(VendorError::HttpStatus {
-            status,
-            code: "redirect_disallowed".to_owned(),
-            message: "codex usage endpoint redirected".to_owned(),
-            retry_after_secs: None,
-        });
-    }
-    if status == 429 {
-        return Err(VendorError::HttpStatus {
-            status: 429,
-            code: "rate_limited".to_owned(),
-            message: "codex usage endpoint rate limited".to_owned(),
-            retry_after_secs: parse_retry_after_header(headers),
-        });
-    }
-    if status != 200 {
-        return Err(VendorError::HttpStatus {
-            status,
-            code: "usage_unreachable".to_owned(),
-            message: format!("codex usage endpoint returned status {status}"),
-            retry_after_secs: None,
-        });
-    }
-    let root: Value = serde_json::from_slice(body)
-        .map_err(|_| VendorError::Other("invalid codex usage JSON".to_owned()))?;
-    Ok(parse_codex_usage_json(&root, now_secs))
-}
-
-pub fn parse_codex_usage_json(root: &Value, now_secs: i64) -> QuotaReading {
-    let mut windows = Vec::new();
-    let mut seen = HashSet::new();
-    if let Some(rate_limit) = root.get("rate_limit") {
-        collect_codex_limit_windows(rate_limit, None, now_secs, &mut windows, &mut seen);
-    }
-    if let Some(additional) = root.get("additional_rate_limits") {
-        collect_additional_limits(additional, now_secs, &mut windows, &mut seen);
-    }
-    QuotaReading {
-        observed_at: now_secs,
-        windows,
-        balance: BalanceState::Subscription,
-    }
-}
-
-fn collect_additional_limits(
-    additional: &Value,
-    now_secs: i64,
-    windows: &mut Vec<QuotaWindow>,
-    seen: &mut HashSet<(Option<String>, i64)>,
-) {
-    match additional {
-        Value::Array(items) => {
-            for item in items {
-                let scope = non_empty_str(item.get("limit_name"))
-                    .or_else(|| non_empty_str(item.get("metered_feature")));
-                if let (Some(scope), Some(limit)) = (scope, item.get("rate_limit")) {
-                    collect_codex_limit_windows(limit, Some(scope), now_secs, windows, seen);
-                }
-            }
-        }
-        Value::Object(map) => {
-            for (key, item) in map {
-                let scope = non_empty_str(item.get("limit_name"))
-                    .or_else(|| non_empty_str(item.get("metered_feature")))
-                    .or_else(|| (!key.trim().is_empty()).then_some(key.trim()));
-                if let (Some(scope), Some(limit)) = (scope, item.get("rate_limit")) {
-                    collect_codex_limit_windows(limit, Some(scope), now_secs, windows, seen);
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn collect_codex_limit_windows(
-    limit: &Value,
-    scope: Option<&str>,
-    now_secs: i64,
-    windows: &mut Vec<QuotaWindow>,
-    seen: &mut HashSet<(Option<String>, i64)>,
-) {
-    for key in ["primary_window", "secondary_window"] {
-        let Some(win) = limit.get(key) else {
-            continue;
-        };
-        let Some(used_percent) = parse_percent(win.get("used_percent")) else {
-            continue;
-        };
-        let window_secs = win
-            .get("limit_window_seconds")
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
-        let raw_reset = parse_timestamp_secs(win.get("reset_at")).or_else(|| {
-            win.get("reset_after_seconds")
-                .and_then(Value::as_i64)
-                .filter(|&s| s > 0)
-                .map(|s| now_secs.saturating_add(s))
-        });
-        let reset_at = raw_reset.filter(|&r| is_reset_possible(r, window_secs, now_secs));
-        let model = scope.map(str::to_owned);
-        let dedup_key = (model.clone(), window_secs);
-        if seen.insert(dedup_key) {
-            windows.push(QuotaWindow {
-                model,
-                window_secs,
-                used_percent,
-                reset_at,
-            });
-        }
-    }
 }
 
 fn normalize_redirect_uri(uri: &str) -> &str {

@@ -6,18 +6,19 @@ pub(crate) use actions::handles;
 
 use dyna_accounts_contracts::{
     self as contracts, AccountAction, AccountItem, AccountProvider, AccountState, PendingSignIn,
-    ProviderCapability, SignInPendingRes,
+    ProviderCapability, SignInPendingRes, WindowStatus,
 };
-use nacho_contracts::ui::{UiNode, UiSurface};
-use nacho_kernel::{Context, Payload};
-use serde_json::json;
+use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode, UiSurface, UiTone};
+use nacho_kernel::{Context, KernelError, Payload};
+use serde::Deserialize;
+use serde_json::{Value, json};
 
-use crate::home_card::SHELL;
 use crate::quota::now_unix_secs;
 use crate::quota::status::{format_hhmm, reading_windows};
 use crate::store::AccountRecord;
 use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
 
+pub(crate) const SHELL: &str = "service.ui.shell";
 pub(crate) const SLOT: &str = "settings:dyna-accounts";
 const SECTION_ID: &str = "accounts";
 const PROVIDER_ID: &str = "dyna.accounts.settings";
@@ -219,4 +220,61 @@ fn item_actions_and_detail(
         }),
     };
     (actions, detail)
+}
+
+#[derive(Debug, Deserialize)]
+struct RenderSlotReq {
+    slot: String,
+}
+
+pub(crate) async fn unregister(ctx: &Context) {
+    if let Ok(payload) = Payload::json(&json!({ "plugin_id": PLUGIN_ID })) {
+        let _ = ctx.call_service(SHELL, "unregister_plugin", payload).await;
+    }
+}
+
+pub(crate) fn item_badge(item: &AccountItem) -> (&'static str, UiTone) {
+    if item.state == AccountState::Active && item.actions.contains(&AccountAction::ClearLimit) {
+        return ("Limited", UiTone::Warning);
+    }
+    let windows = item.usage.as_deref().unwrap_or_default();
+    if item.state == AccountState::Active && windows.iter().any(is_spent) {
+        return ("Spent", UiTone::Warning);
+    }
+    match item.state {
+        AccountState::Active => ("Active", UiTone::Success),
+        AccountState::Staged => ("Setting up", UiTone::Muted),
+        AccountState::Quarantined => ("Paused", UiTone::Warning),
+        AccountState::SignInExpired => ("Signed out", UiTone::Danger),
+    }
+}
+
+fn is_spent(window: &WindowStatus) -> bool {
+    window.used_percent >= 100.0
+}
+
+impl DynaAccountsPlugin {
+    pub(crate) async fn handle_render_ui(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: RenderSlotReq = input.parse_json()?;
+        if req.slot == SLOT {
+            let view = self.build_accounts_view().await;
+            return Payload::json(&surface(&view));
+        }
+        Err(KernelError::plugin(
+            "unknown_slot",
+            "unsupported UI slot for dyna.accounts",
+        ))
+    }
+
+    pub(crate) async fn handle_ui_action(&self, input: Payload) -> Result<Payload, KernelError> {
+        let req: UiActionReq = input.parse_json()?;
+        if handles(&req.action_id) {
+            return Ok(self.handle_accounts_action(req).await);
+        }
+        Payload::json(&UiActionRes {
+            ok: false,
+            message: Some(format!("unsupported action {}", req.action_id)),
+            data: Value::Null,
+        })
+    }
 }

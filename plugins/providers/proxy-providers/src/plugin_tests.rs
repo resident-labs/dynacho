@@ -1,9 +1,8 @@
 use std::sync::Arc;
 
 use dyna_accounts_contracts::{
-    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, LIST_MODELS, ListModelsRes,
-    REFRESH_USAGE, RefreshUsageRes, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START,
-    SignInFinishRes, SignInPendingRes,
+    ACCOUNT_DELETE_CREDENTIALS, AccountState, AuthKind, LIST_MODELS, ListModelsRes, SIGNIN_CANCEL,
+    SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
 };
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_kernel::{BoxFuture, Payload, PluginInstance};
@@ -47,19 +46,6 @@ impl VendorAdapter for MockAdapter {
         _account: &'a AccountRecord,
     ) -> BoxFuture<'a, Result<RefreshOutcome, VendorError>> {
         Box::pin(async { Err(VendorError::NotImplemented("refresh")) })
-    }
-
-    fn fetch_usage<'a>(
-        &'a self,
-        _account: &'a AccountRecord,
-    ) -> BoxFuture<'a, Result<dyna_accounts_contracts::QuotaReading, VendorError>> {
-        Box::pin(async {
-            Ok(dyna_accounts_contracts::QuotaReading {
-                observed_at: 1_700_000_000,
-                windows: Vec::new(),
-                balance: dyna_accounts_contracts::BalanceState::Subscription,
-            })
-        })
     }
 
     fn start_oauth<'a>(
@@ -163,18 +149,6 @@ async fn vendor_callbacks_handle_signin_refresh_and_delete() {
         host.accounts.accounts.lock().unwrap()[&finished.account_id].state,
         AccountState::Active
     );
-
-    let usage: RefreshUsageRes = plugin
-        .invoke_service(
-            SERVICE_NAME,
-            REFRESH_USAGE,
-            Payload::json(&json!({ "account_ids": [&finished.account_id] })).unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(usage.readings.len(), 1);
 
     plugin
         .invoke_service(

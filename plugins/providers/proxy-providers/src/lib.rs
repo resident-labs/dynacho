@@ -7,7 +7,6 @@ pub mod refresh;
 mod signin;
 pub mod store;
 pub mod stream_draft;
-mod usage_fetch;
 pub mod vendor;
 mod vendor_callbacks;
 
@@ -38,7 +37,6 @@ use crate::context_cell::ContextCell;
 use crate::oauth::{OAuthError, OAuthManager, StartSignInReq, SubmitCallbackReq};
 use crate::refresh::{DEFAULT_SHUTDOWN_DRAIN_TIMEOUT, RefreshConfig, RefreshManager};
 use crate::store::{ImportGrant, PoolStore, StoreError, Vendor};
-use crate::usage_fetch::UsageFetcher;
 use crate::vendor::{VendorAdapter, VendorError, VendorRegistry};
 
 pub const PLUGIN_ID: &str = "dyna.model-pool";
@@ -55,7 +53,6 @@ pub struct DynaModelPoolPlugin {
     refresh: Arc<RefreshManager>,
     oauth: Arc<OAuthManager>,
     vendors: RwLock<VendorRegistry>,
-    usage: UsageFetcher,
     ctx: ContextCell,
     signin: Mutex<Option<signin::PendingSignIn>>,
     pending_key_signin: Mutex<Option<vendor_callbacks::PendingKeySignIn>>,
@@ -87,12 +84,10 @@ impl DynaModelPoolPlugin {
     ) -> Self {
         let oauth = Arc::new(OAuthManager::new(Arc::clone(&store)));
         let ctx = store.context().clone();
-        let usage = UsageFetcher::new(Arc::clone(&store), Arc::clone(&refresh), ctx.clone());
         Self {
             store,
             refresh,
             oauth,
-            usage,
             ctx,
             vendors: RwLock::new(vendors),
             signin: Mutex::new(None),

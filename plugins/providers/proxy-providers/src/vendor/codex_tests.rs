@@ -8,15 +8,14 @@ use nacho_contracts::llm::{
 use nacho_kernel::BoxFuture;
 use serde_json::{Value, json};
 
-use dyna_accounts_contracts::BalanceState;
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::vendor::codex::{
     CODEX_CLIENT_ID, CODEX_ORIGINATOR, CODEX_RESPONSES_URL, CODEX_ROUTING_HINT_HEADER,
-    CODEX_STREAM_TRUNCATED_CODE, CODEX_USAGE_URL, CODEX_ZSTD_MAGIC, CodexAdapter, CodexConfig,
-    CodexHttpMethod, CodexHttpRequest, CodexHttpResponse, CodexMetadataUpdate, CodexTransport,
-    ZstdEncoder, base64url_encode, build_codex_request_body, classify_codex_http_error,
+    CODEX_STREAM_TRUNCATED_CODE, CODEX_ZSTD_MAGIC, CodexAdapter, CodexConfig, CodexHttpMethod,
+    CodexHttpRequest, CodexHttpResponse, CodexMetadataUpdate, CodexTransport, ZstdEncoder,
+    base64url_encode, build_codex_request_body, classify_codex_http_error,
     classify_codex_vendor_error, compute_pkce_s256_challenge, merge_codex_metadata,
-    parse_codex_usage_json, parse_jwt_claims,
+    parse_jwt_claims,
 };
 use crate::vendor::codex_stream::parse_codex_sse_response;
 use crate::vendor::{
@@ -443,71 +442,6 @@ fn metadata_only_merge_preserves_chatgpt_account_id_and_strips_tokens() {
     assert_eq!(parsed["note"], "ok");
     assert!(parsed.get("access_token").is_none());
     assert!(parsed.get("refresh_token").is_none());
-}
-
-#[test]
-fn usage_parser_extracts_primary_secondary_and_additional_limits() {
-    let now = 1_800_000_000_i64;
-    let body = json!({
-        "rate_limit": {
-            "primary_window": {
-                "used_percent": 42.5,
-                "limit_window_seconds": 18000,
-                "reset_at": now + 3600
-            },
-            "secondary_window": {
-                "used_percent": "80",
-                "limit_window_seconds": 604800,
-                "reset_after_seconds": 86400
-            }
-        },
-        "additional_rate_limits": [
-            {
-                "limit_name": "gpt-5.4-codex",
-                "rate_limit": {
-                    "primary_window": {
-                        "used_percent": 15,
-                        "limit_window_seconds": 18000,
-                        "reset_at": "2027-01-15T10:00:00Z"
-                    }
-                }
-            }
-        ]
-    });
-    let reading = parse_codex_usage_json(&body, now);
-    assert_eq!(reading.balance, BalanceState::Subscription);
-    assert_eq!(reading.windows.len(), 3);
-    assert_eq!(reading.windows[0].model, None);
-    assert_eq!(reading.windows[0].window_secs, 18000);
-    assert_eq!(reading.windows[0].reset_at, Some(now + 3600));
-    assert_eq!(reading.windows[1].used_percent, 80.0);
-    assert_eq!(reading.windows[1].reset_at, Some(now + 86400));
-    assert_eq!(reading.windows[2].model.as_deref(), Some("gpt-5.4-codex"));
-    assert_eq!(reading.windows[2].reset_at, Some(1_800_007_200));
-}
-
-#[tokio::test]
-async fn fetch_usage_disables_redirects_and_sends_required_headers() {
-    let transport = MockTransport::with_responses(vec![Ok(CodexHttpResponse {
-        status: 302,
-        headers: vec![("Location".to_owned(), "https://evil.example/steal".to_owned())],
-        body: Vec::new(),
-    })]);
-    let adapter = CodexAdapter::new(Arc::clone(&transport) as Arc<dyn CodexTransport>);
-    let account = make_account(r#"{"chatgpt_account_id":"acct_usage"}"#);
-    let err = adapter.fetch_usage(&account).await.unwrap_err();
-    match err {
-        VendorError::HttpStatus { status, code, .. } => {
-            assert_eq!(status, 302);
-            assert_eq!(code, "redirect_disallowed");
-        }
-        other => panic!("expected redirect error, got {other:?}"),
-    }
-    let reqs = transport.take_requests();
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].url, CODEX_USAGE_URL);
-    assert!(!reqs[0].allow_redirects);
-    assert_eq!(reqs[0].header("Chatgpt-Account-Id"), Some("acct_usage"));
 }
 
 #[test]

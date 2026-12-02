@@ -1,5 +1,4 @@
 pub mod context_cell;
-mod home_card;
 pub mod migration;
 pub mod quota;
 pub mod registry;
@@ -9,7 +8,6 @@ mod ui;
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{
@@ -51,7 +49,6 @@ pub struct DynaAccountsPlugin {
     registry: Arc<ProviderRegistry>,
     ctx: ContextCell,
     accounts_ui: Mutex<ui::AccountsUi>,
-    usage_errors: Mutex<HashMap<String, String>>,
 }
 
 impl Default for DynaAccountsPlugin {
@@ -71,7 +68,6 @@ impl DynaAccountsPlugin {
             registry: Arc::new(ProviderRegistry::new()),
             ctx,
             accounts_ui: Mutex::new(ui::AccountsUi::default()),
-            usage_errors: Mutex::new(HashMap::new()),
         }
     }
 
@@ -85,13 +81,6 @@ impl DynaAccountsPlugin {
 
     pub fn registry(&self) -> &Arc<ProviderRegistry> {
         &self.registry
-    }
-
-    pub(crate) fn usage_errors(&self) -> HashMap<String, String> {
-        self.usage_errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
 
     pub(crate) async fn emit_ui_updated(&self, kind: &str) {
@@ -207,10 +196,6 @@ impl DynaAccountsPlugin {
             .publish_reading(&req.account_id, req.reading)
             .map_err(quota_to_kernel_err)?;
         if updated {
-            self.usage_errors
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .remove(&req.account_id);
             self.emit_ui_updated("accounts.usage").await;
         }
         Ok(Payload::empty())
@@ -374,10 +359,6 @@ impl DynaAccountsPlugin {
         self.quota
             .evict_account(account_id)
             .map_err(quota_to_kernel_err)?;
-        self.usage_errors
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(account_id);
         Ok(())
     }
 
@@ -452,7 +433,6 @@ impl PluginInstance for DynaAccountsPlugin {
                 .map_err(store_to_kernel_err)?;
             ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             ctx.subscribe(topics::PLUGIN_DEACTIVATED)?;
-            home_card::register(&ctx).await;
             ui::register(&ctx).await;
             Ok(())
         })
@@ -461,7 +441,7 @@ impl PluginInstance for DynaAccountsPlugin {
     fn unmount<'a>(&'a self) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             if let Some(ctx) = self.ctx.take() {
-                home_card::unregister(&ctx).await;
+                ui::unregister(&ctx).await;
             }
             Ok(())
         })
