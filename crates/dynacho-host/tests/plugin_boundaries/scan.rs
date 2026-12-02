@@ -114,7 +114,7 @@ fn scan_plugin(
     }
 }
 
-fn plugin_non_test_files(root: &Path, dir: &Path) -> Vec<PathBuf> {
+pub(crate) fn plugin_non_test_files(root: &Path, dir: &Path) -> Vec<PathBuf> {
     let mut files = Vec::new();
     collect_rs_files(&dir.join("src"), &mut files);
     files.sort();

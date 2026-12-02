@@ -63,3 +63,39 @@ cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops	rooms-ops-profiles-ui untangling design
+hardcoded_backend	crates/dynacho-host	agy	transitional: boot.rs CLI binary path (Track 3 provider unification)
+hardcoded_backend	crates/dynacho-host	anthropic	transitional: pool_import.rs legacy SQLite migration
+hardcoded_backend	crates/dynacho-host	claude	transitional: boot.rs CLI path and pool_import.rs legacy migration
+hardcoded_backend	crates/dynacho-host	service.runtime.podman	transitional: boot.rs legacy podman configure (remove in Step 4)
+hardcoded_backend	crates/dynacho-host	vibe-acp	transitional: boot.rs CLI binary path (Track 3 provider unification)
+hardcoded_backend	plugins/machines/sandbox-router	boat	transitional: default_tiers() backend list (remove hardcoded defaults)
+hardcoded_backend	plugins/machines/sandbox-router	cloudflare	transitional: default_tiers() backend list (remove hardcoded defaults)
+hardcoded_backend	plugins/machines/sandbox-router	local	transitional: LOCAL_RUNTIME_ID fallback (remove hardcoded local)
+hardcoded_backend	plugins/machines/sandbox-router	podman	transitional: default_tiers() backend list (remove in Step 4)
+hardcoded_backend	plugins/machines/sandbox-router	service.runtime.local	transitional: pin_local_fallback default service (remove hardcoded local)
+hardcoded_backend	plugins/providers/accounts	anthropic	transitional: migration.rs one-time legacy KV migration
+hardcoded_backend	plugins/providers/accounts	claude	transitional: migration.rs one-time legacy KV migration
+hardcoded_backend	plugins/providers/accounts	codex	transitional: migration.rs one-time legacy KV migration
+hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs one-time legacy KV migration
+hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration
+legacy_dep	plugins/dyna	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/dyna	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
+legacy_dep	plugins/dyna/github	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/dyna/jobs	service.compute_hosts	transitional: remove in Step 4 when hosts is deleted
+legacy_dep	plugins/dyna/jobs	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/dyna/jobs	service.dyna_link_client	transitional: remove in Step 4 when link-client is deleted
+legacy_dep	plugins/dyna/ops	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/dyna/profiles	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/dyna/rooms-ui	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
+legacy_dep	plugins/dyna/workflows	service.dyna_link	transitional: remove in Step 5 when link is deleted
+legacy_dep	plugins/machines/ci	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
+legacy_dep	plugins/machines/ci	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
+legacy_dep	plugins/machines/images	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
+legacy_dep	plugins/machines/images	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
+legacy_dep	plugins/machines/runtime-podman	dyna-compute-hosts-contracts	transitional: remove in Step 4 when runtime-podman is deleted
+legacy_dep	plugins/machines/runtime-podman	service.compute_hosts	transitional: remove in Step 4 when runtime-podman is deleted
+sandbox_contract	plugins/dyna	direct_runtime_call:service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
+sandbox_contract	plugins/dyna/rooms-ui	direct_runtime_call:service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
+sandbox_contract	plugins/machines/runtime-podman	forbidden:service.compute_hosts	transitional: remove in Step 4 when runtime-podman is deleted
+sandbox_contract	plugins/machines/runtime-podman	forbidden:service.fs_local	transitional: remove in Step 4 when runtime-podman is deleted
+sandbox_contract	plugins/machines/runtime-podman	forbidden:service.shell_local	transitional: remove in Step 4 when runtime-podman is deleted
