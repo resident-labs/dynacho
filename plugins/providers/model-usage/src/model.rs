@@ -12,6 +12,7 @@ pub enum UsageProviderKind {
     Grok,
     Cursor,
     CliProxy,
+    MistralVibe,
     Http,
 }
 
@@ -25,13 +26,14 @@ impl UsageProviderKind {
             Self::Grok => "Grok",
             Self::Cursor => "Cursor",
             Self::CliProxy => "CLIProxyAPI",
+            Self::MistralVibe => "Mistral Vibe",
             Self::Http => "HTTP Quota",
         }
     }
 
     pub fn icon(self) -> &'static str {
         match self {
-            Self::Codex => "sparkles",
+            Self::Codex | Self::MistralVibe => "sparkles",
             Self::Claude => "bot",
             Self::OpenCodeGo | Self::OpenCodeWorkspace => "terminal",
             Self::Grok => "zap",
@@ -42,6 +44,18 @@ impl UsageProviderKind {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageSourceMode {
+    #[default]
+    Poll,
+    Push,
+}
+
+pub fn is_account_source(id: &str) -> bool {
+    id.starts_with("account:")
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageSourceConfig {
     pub id: String,
@@ -49,6 +63,8 @@ pub struct UsageSourceConfig {
     pub kind: UsageProviderKind,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    #[serde(default)]
+    pub mode: UsageSourceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,6 +85,8 @@ pub struct UsageSourceSummary {
     pub label: String,
     pub kind: UsageProviderKind,
     pub enabled: bool,
+    #[serde(default)]
+    pub mode: UsageSourceMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -95,6 +113,7 @@ impl From<&UsageSourceConfig> for UsageSourceSummary {
             label: source.label.clone(),
             kind: source.kind,
             enabled: source.enabled,
+            mode: source.mode,
             endpoint: source.endpoint.clone(),
             workspace_id: source.workspace_id.clone(),
             directory: source.directory.clone(),
@@ -203,10 +222,13 @@ pub struct UsageSourceSnapshot {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PollingPreset {
+    #[serde(alias = "fast")]
     Performance,
     #[default]
     Balanced,
+    #[serde(alias = "relaxed")]
     BatterySaver,
+    Manual,
     Custom,
 }
 
@@ -233,6 +255,7 @@ impl UsageSettings {
             PollingPreset::Performance => PRESET_PERFORMANCE_SECS,
             PollingPreset::Balanced => PRESET_BALANCED_SECS,
             PollingPreset::BatterySaver => PRESET_BATTERY_SAVER_SECS,
+            PollingPreset::Manual => 0,
             PollingPreset::Custom => self.poll_interval_secs,
         }
     }

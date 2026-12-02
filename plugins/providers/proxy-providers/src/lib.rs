@@ -7,6 +7,7 @@ pub mod refresh;
 mod signin;
 pub mod store;
 pub mod stream_draft;
+mod usage_sync;
 pub mod vendor;
 mod vendor_callbacks;
 
@@ -22,6 +23,8 @@ mod store_tests;
 mod stream_draft_tests;
 #[cfg(test)]
 pub(crate) mod test_support;
+#[cfg(test)]
+mod usage_sync_tests;
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -189,6 +192,9 @@ impl DynaModelPoolPlugin {
             .map_err(oauth_to_kernel_err)?;
         if let Some(account_id) = res.account_id.as_deref() {
             let _ = self.refresh.reset_backoff(account_id);
+            if let Some(ctx) = self.ctx.get() {
+                usage_sync::sync_account_by_id(&ctx, &self.store, account_id).await;
+            }
         }
         Payload::json(&res)
     }
@@ -237,6 +243,7 @@ impl PluginInstance for DynaModelPoolPlugin {
                 );
             }
             vendor_callbacks::register_providers(&ctx).await;
+            usage_sync::sync_all_accounts(&ctx, &self.store).await;
             Ok(())
         })
     }

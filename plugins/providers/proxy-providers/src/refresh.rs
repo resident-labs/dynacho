@@ -182,6 +182,9 @@ impl RefreshManager {
                     .persist_outcome(&account, outcome.grant, outcome.vendor_meta_json, now)
                     .await?;
                 self.reset_backoff(account_id)?;
+                if let Some(ctx) = self.store.context().get() {
+                    crate::usage_sync::sync_account_by_id(&ctx, &self.store, account_id).await;
+                }
                 Ok(saved)
             }
             Err(err) => self.handle_refresh_error(&account, adapter, err, now).await,

@@ -20,6 +20,8 @@ mod providers;
 mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod time_parse;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod tools;
 #[cfg(all(test, feature = "native"))]
 mod tests;
 

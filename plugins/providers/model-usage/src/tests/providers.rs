@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use crate::model::{
-    UsageProviderKind, UsageSourceConfig, UsageUnavailableReason, UsageWindowKind,
+    UsageProviderKind, UsageSourceConfig, UsageSourceMode, UsageUnavailableReason, UsageWindowKind,
 };
 use crate::providers;
 use crate::tests::MockHost;
@@ -14,6 +14,7 @@ fn source(kind: UsageProviderKind) -> UsageSourceConfig {
         label: kind.display_name().to_owned(),
         kind,
         enabled: true,
+        mode: UsageSourceMode::Poll,
         endpoint: None,
         token: Some("tok-test".to_owned()),
         api_key: None,

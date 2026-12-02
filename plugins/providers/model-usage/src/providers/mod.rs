@@ -4,6 +4,7 @@ pub(crate) mod codex;
 pub(crate) mod cursor;
 pub(crate) mod grok;
 pub(crate) mod http_quota;
+pub(crate) mod mistral_vibe;
 pub(crate) mod opencode;
 
 use std::collections::BTreeMap;
@@ -33,6 +34,7 @@ pub(crate) async fn poll_source<H: Host>(
         UsageProviderKind::Grok => grok::poll(host, source, now_secs).await,
         UsageProviderKind::Cursor => cursor::poll(host, source, now_secs).await,
         UsageProviderKind::CliProxy => cliproxy::poll(host, source, now_secs).await,
+        UsageProviderKind::MistralVibe => mistral_vibe::poll(host, source, now_secs).await,
         UsageProviderKind::Http => http_quota::poll(host, source, now_secs).await,
     }
 }

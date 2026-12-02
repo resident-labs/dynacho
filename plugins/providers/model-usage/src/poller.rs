@@ -7,7 +7,7 @@ use crate::manifest::{
     POLL_TIMER_ID, SETTINGS_KEY, SNAPSHOT_KEY_PREFIX, SOURCE_KEY_PREFIX, TOPIC_POLL,
 };
 use crate::model::{
-    UsageAccountSnapshot, UsageSettings, UsageSourceConfig, UsageSourceSnapshot,
+    UsageAccountSnapshot, UsageSettings, UsageSourceConfig, UsageSourceMode, UsageSourceSnapshot,
     UsageUnavailableReason,
 };
 use crate::providers;
@@ -79,7 +79,7 @@ pub(crate) async fn poll_all<H: Host>(
     let mut changed = false;
     let mut any_failed_over_good = false;
     for (_, source) in sources {
-        if !source.enabled {
+        if !source.enabled || source.mode == UsageSourceMode::Push {
             continue;
         }
         if let Some(target) = only_source_id
@@ -104,6 +104,33 @@ pub(crate) async fn poll_all<H: Host>(
         emit_ui_updated(host).await;
     }
     Ok(any_failed_over_good)
+}
+
+pub(crate) async fn record_snapshot<H: Host>(
+    host: &H,
+    gate: &Gate,
+    mut snapshot: UsageSourceSnapshot,
+) -> Result<(), HostError> {
+    snapshot.source_id = snapshot.source_id.trim().to_owned();
+    if snapshot.source_id.is_empty() {
+        return Err(HostError::new("invalid_snapshot", "source_id is required"));
+    }
+    let snap_key = snapshot_key(&snapshot.source_id);
+    let changed = {
+        let _guard = gate.hold().await;
+        let previous: Option<UsageSourceSnapshot> = store::get(host, NAMESPACE, &snap_key).await?;
+        let (merged, _) = merge_with_previous(previous.as_ref(), snapshot);
+        if previous.as_ref() != Some(&merged) {
+            store::put(host, NAMESPACE, &snap_key, &merged).await?;
+            true
+        } else {
+            false
+        }
+    };
+    if changed {
+        emit_ui_updated(host).await;
+    }
+    Ok(())
 }
 
 pub(crate) async fn emit_ui_updated<H: Host>(host: &H) {
