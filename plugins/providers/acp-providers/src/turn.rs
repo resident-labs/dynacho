@@ -140,8 +140,10 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
         req.images.len(),
     )
     .await;
+    let user_prompt = crate::attachments::append_suffix(&req.prompt, &suffix);
     let prompt = crate::attachments::append_suffix(&ctx.effective_prompt, &suffix);
     req.images.extend(extra_images);
+    events::append_user_message(host, &req.session_id, &user_prompt, &req.images).await?;
     let turn_id = u64::from(state.turn_counter.fetch_add(1, Ordering::Relaxed));
     execute_prompt_with_retries(
         state,
@@ -206,13 +208,16 @@ pub(crate) async fn steer<H: Host + ?Sized>(
 
 pub(crate) async fn cancel_turn<H: Host + ?Sized>(
     state: &AgentCliState,
-    _host: &H,
+    host: &H,
     req: CancelTurnReq,
 ) -> Result<(), HostError> {
-    state
+    let res = state
         .supervisor
         .cancel_turn(&req.session_id, state.cancel_timeout)
-        .await
+        .await;
+    events::clear_stream(host, &req.session_id).await;
+    events::emit_ui_updated(host, &req.session_id).await;
+    res
 }
 
 pub(crate) fn turn_status(state: &AgentCliState, req: TurnStatusReq) -> TurnStatusRes {
@@ -226,10 +231,13 @@ pub(crate) async fn clear<H: Host + ?Sized>(
 ) -> Result<ClearRes, HostError> {
     state.mcp_registry.remove(&req.session_id);
     cleanup_session_files(&state.data_dir.join("sessions").join(&req.session_id));
+    events::clear_stream(host, &req.session_id).await;
     if let Some(service) = sandbox::resolve_sandbox_service(host, &req.session_id).await {
         sandbox::clear_sandbox(host, &service, &req.session_id).await;
     }
-    state.supervisor.clear(host, &req.session_id).await
+    let res = state.supervisor.clear(host, &req.session_id).await;
+    events::emit_ui_updated(host, &req.session_id).await;
+    res
 }
 
 struct LaunchInputs<'a> {
@@ -379,6 +387,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         last_activity: Arc::new(Mutex::new(Instant::now())),
         running_step: Arc::new(AtomicU32::new(0)),
         supports_vision: Arc::new(AtomicBool::new(false)),
+        cancel_requested: Arc::new(AtomicBool::new(false)),
     };
     sync_model(&managed, launch.model).await;
     if let Some(old) = state
@@ -588,7 +597,9 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
     turn: (&str, &str, &[ImageAttachment], u64),
 ) -> Result<TurnRes, HostError> {
     let (session_id, prompt, images, turn_id) = turn;
-    let _guard = ctx.managed.enter_prompt();
+    ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
+    let guard = ctx.managed.enter_prompt();
+    events::emit_ui_updated(host, session_id).await;
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -603,12 +614,23 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
         );
         let mut projection = TurnProjection::default();
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
+        let cancelled = ctx.managed.cancel_requested.swap(false, Ordering::SeqCst)
+            || res
+                .as_ref()
+                .ok()
+                .and_then(|v| v.get("stopReason").and_then(Value::as_str))
+                == Some("cancelled");
+        if cancelled {
+            drop(guard);
+            return events::finish_cancelled(host, session_id, turn_id, projection).await;
+        }
         match res {
             Ok(_) => {
                 let _ = report_outcome(host, ctx, session_id, AccountOutcome::Success).await;
                 ctx.managed
                     .running_step
                     .store(projection.steps, Ordering::Relaxed);
+                drop(guard);
                 return events::finish_turn(host, session_id, turn_id, projection).await;
             }
             Err(err) => {
@@ -621,10 +643,13 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
                     tokio::time::sleep(state.retry_delays[attempt]).await;
                     continue;
                 }
-                return handle_terminal_error(host, ctx, session_id, kind).await;
+                drop(guard);
+                return handle_terminal_error(host, ctx, (session_id, turn_id), kind).await;
             }
         }
     }
+    drop(guard);
+    events::record_turn_error(host, session_id, turn_id, "exhausted retries", true).await;
     Err(HostError::new("acp_turn_failed", "exhausted retries"))
 }
 
@@ -657,9 +682,10 @@ where
 async fn handle_terminal_error<H: Host + ?Sized>(
     host: &H,
     ctx: &TurnContext,
-    session_id: &str,
+    turn: (&str, u64),
     kind: TurnErrorKind,
 ) -> Result<TurnRes, HostError> {
+    let (session_id, turn_id) = turn;
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
             let retry_after_secs = reset_at
@@ -673,8 +699,10 @@ async fn handle_terminal_error<H: Host + ?Sized>(
                 report_outcome(host, ctx, session_id, outcome).await?,
                 ReportOutcomeRes::Switch { .. }
             ) {
+                events::record_turn_error(host, session_id, turn_id, &message, false).await;
                 return Err(HostError::new("account_switch", message));
             }
+            events::record_turn_error(host, session_id, turn_id, &message, true).await;
             Err(HostError::new("usage_limit", message))
         }
         TurnErrorKind::Restricted { message } => {
@@ -684,11 +712,15 @@ async fn handle_terminal_error<H: Host + ?Sized>(
                 allow_switch: false,
             };
             let _ = report_outcome(host, ctx, session_id, outcome).await;
+            events::record_turn_error(host, session_id, turn_id, &message, true).await;
             Err(HostError::new("account_restricted", message))
         }
         TurnErrorKind::Transient { message }
         | TurnErrorKind::BrokenSession { message }
-        | TurnErrorKind::Other { message } => Err(HostError::new("acp_turn_failed", message)),
+        | TurnErrorKind::Other { message } => {
+            events::record_turn_error(host, session_id, turn_id, &message, true).await;
+            Err(HostError::new("acp_turn_failed", message))
+        }
     }
 }
 

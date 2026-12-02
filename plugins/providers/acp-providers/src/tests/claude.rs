@@ -342,11 +342,19 @@ async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_pro
         .collect();
     assert_eq!(
         kinds,
-        ["agent.thinking", "agent.delta", "agent.delta", "agent.tool_call", "agent.tool_result", "agent.done"]
+        ["user_message", "assistant_message", "tool_call", "tool_result"]
     );
-    let done = host.session_events.lock().unwrap().last().unwrap().clone();
-    assert_eq!(done["payload"]["usage"]["input_tokens"], 190);
-    assert_eq!(done["payload"]["usage"]["output_tokens"], 20);
+    let done = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(topic, _)| topic == nacho_contracts::topics::AGENT_DONE)
+        .map(|(_, data)| data.clone())
+        .unwrap();
+    assert_eq!(done["usage"]["input_tokens"], 190);
+    assert_eq!(done["usage"]["output_tokens"], 20);
+    assert!(!state.supervisor.turn_status("ses_c1").running);
     assert!(log.control_requests.lock().unwrap().iter().all(|r| r["subtype"] != "set_model"));
 
     let _ = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_c1", "opus", "switch"))
