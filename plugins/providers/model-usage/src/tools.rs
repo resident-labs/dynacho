@@ -23,7 +23,7 @@ const ACTIONS: [&str; 8] = [
     "refresh",
 ];
 
-const DESCRIPTION: &str = "Inspect and configure model usage-window polling sources and cadence. Connected accounts from Settings > Accounts sync automatically with ids starting with 'account:'. Use list_sources and get_snapshot to inspect configured sources and current usage windows. Use add_source or update_source with a source object (id, label, kind: codex | claude | opencode_go | opencode_workspace | grok | cursor | cli_proxy | mistral_vibe | http, enabled, endpoint, token, api_key, workspace_id, directory, plan) to manage standalone sources; omit token/api_key on update_source to keep stored credentials. Use remove_source with id to delete a source. Use get_settings or set_settings with preset (performance/fast, balanced, battery_saver/relaxed, manual, or custom with poll_interval_secs) to adjust polling cadence, and refresh (optionally with source_id) to poll now.";
+const DESCRIPTION: &str = "Inspect and configure model usage-window polling sources and cadence. Connected accounts from Settings > Accounts sync automatically with ids starting with 'account:'. Use list_sources and get_snapshot to inspect configured sources and current usage windows. Use add_source or update_source with a source object (id, label, kind: codex | claude | open_code_go | open_code_workspace | grok | cursor | cli_proxy | mistral_vibe | http, enabled, endpoint, token, api_key, workspace_id, directory, plan) to manage standalone sources; omit token/api_key on update_source to keep stored credentials. Use remove_source with id to delete a source. Use get_settings or set_settings with preset (performance/fast, balanced, battery_saver/relaxed, manual, or custom with poll_interval_secs) to adjust polling cadence, and refresh (optionally with source_id) to poll now.";
 
 #[derive(Debug, Deserialize)]
 struct ToolArgs {
@@ -66,8 +66,8 @@ fn tool_parameters() -> Value {
                         "enum": [
                             "codex",
                             "claude",
-                            "opencode_go",
-                            "opencode_workspace",
+                            "open_code_go",
+                            "open_code_workspace",
                             "grok",
                             "cursor",
                             "cli_proxy",

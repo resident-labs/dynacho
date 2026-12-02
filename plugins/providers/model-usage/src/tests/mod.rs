@@ -460,3 +460,51 @@ async fn refresh_emits_refresh_requested_before_poll_and_force_on_401() {
     assert_eq!(refresh_events[1]["source_id"], "account:claude-code:c1");
     assert_eq!(refresh_events[1]["force"], true);
 }
+
+#[tokio::test]
+async fn opencode_kinds_accept_canonical_and_alias_names_and_poll_go_with_api_key() {
+    let host = MockHost::new(1_700_000_000);
+    let state = AppState::default();
+    for (id, kind) in [
+        ("account:opencode-go:oc-1", "open_code_go"),
+        ("manual:opencode-go", "opencode_go"),
+        ("manual:opencode-ws-1", "open_code_workspace"),
+        ("manual:opencode-ws-2", "opencode_workspace"),
+    ] {
+        let out = api::dispatch(
+            &host,
+            &state,
+            SERVICE,
+            "update_source",
+            json!({
+                "id": id,
+                "label": id,
+                "kind": kind,
+                "enabled": id == "account:opencode-go:oc-1",
+                "api_key": "oc-test-key"
+            }),
+        )
+        .await
+        .unwrap();
+        assert_eq!(out["id"], id);
+    }
+    host.push_http(
+        200,
+        json!({
+            "usage": {
+                "rolling": { "percent": 12.0, "resetsAt": "2026-12-03T04:00:00Z" },
+                "weekly": { "percent": 34.0, "resetsAt": "2026-12-07T00:00:00Z" },
+                "monthly": { "percent": 5.0, "resetsAt": "2027-01-01T00:00:00Z" }
+            }
+        })
+        .to_string(),
+    );
+    let snap = api::dispatch(&host, &state, SERVICE, "refresh", json!({}))
+        .await
+        .unwrap();
+    let sources = snap["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 1);
+    assert_eq!(sources[0]["source_id"], "account:opencode-go:oc-1");
+    assert_eq!(sources[0]["kind"], "open_code_go");
+    assert_eq!(sources[0]["accounts"][0]["windows"].as_array().unwrap().len(), 3);
+}

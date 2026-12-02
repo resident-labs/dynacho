@@ -128,7 +128,7 @@ async fn add_key_and_delete_credentials_sync_to_model_usage() {
         calls[0].1["id"],
         format!("account:opencode-go:{}", added.account_id)
     );
-    assert_eq!(calls[0].1["kind"], "opencode_go");
+    assert_eq!(calls[0].1["kind"], "open_code_go");
     assert_eq!(calls[0].1["api_key"], GOOD_KEY);
 
     let _ = plugin
