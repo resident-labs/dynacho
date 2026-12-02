@@ -44,7 +44,7 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
         .unwrap()
         .parse_json()
         .unwrap();
-    for id in ["antigravity", "mistral-vibe"] {
+    for id in ["antigravity", "mistral-vibe", "claude-code"] {
         let provider = providers
             .providers
             .iter()

@@ -44,18 +44,44 @@ pub enum TurnErrorKind {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VendorTransport {
+    Acp,
+    ClaudeStream,
+}
+
+pub struct LaunchContext<'a> {
+    pub account_dir: &'a Path,
+    pub session_cwd: &'a Path,
+    pub session_id: &'a str,
+    pub model: &'a str,
+    pub system_prompt: &'a str,
+    pub mcp_servers: &'a [Value],
+    pub resume_session_id: Option<&'a str>,
+}
+
 pub trait AcpVendor: Send + Sync {
     fn provider(&self) -> AccountProvider;
 
+    fn transport(&self) -> VendorTransport {
+        VendorTransport::Acp
+    }
+
+    fn passes_system_prompt_at_launch(&self) -> bool {
+        false
+    }
+
+    fn default_label_prefix(&self) -> &str {
+        ""
+    }
+
+    fn credentials_missing(&self, _account_dir: &Path) -> bool {
+        false
+    }
+
     fn supports_mid_turn_steer(&self) -> bool;
 
-    fn prepare_launch(
-        &self,
-        account_dir: &Path,
-        session_cwd: &Path,
-        session_id: &str,
-        system_prompt: &str,
-    ) -> Result<VendorLaunchSpec, HostError>;
+    fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError>;
 
     fn classify_error(
         &self,

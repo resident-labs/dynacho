@@ -162,6 +162,8 @@ pub struct AgentCliHostConfig {
     pub agy_hook_binary: Option<String>,
     #[serde(default)]
     pub vibe_binary: Option<PathBuf>,
+    #[serde(default)]
+    pub claude_binary: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Default)]

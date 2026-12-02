@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_accounts::DynaAccountsPlugin;
-use dyna_acp_providers::{AcpVendor, AgyVendor, DynaAgentCliNativePlugin, VibeVendor};
+use dyna_acp_providers::{AcpVendor, AgyVendor, ClaudeVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
@@ -381,9 +381,14 @@ fn build_agent_cli(
         .vibe_binary
         .clone()
         .unwrap_or_else(|| data_dir.join("cli").join("bin").join("vibe-acp"));
+    let claude_bin = cfg
+        .claude_binary
+        .clone()
+        .unwrap_or_else(|| data_dir.join("cli").join("bin").join("claude"));
     let vendors: Vec<Arc<dyn AcpVendor>> = vec![
         Arc::new(AgyVendor::new(agy_bin, agy_hook)),
         Arc::new(VibeVendor::new(vibe_bin)),
+        Arc::new(ClaudeVendor::new(claude_bin)),
     ];
     let plugin = Arc::new(DynaAgentCliNativePlugin::new(data_dir.clone(), vendors));
     let payload = json_payload(&json!({

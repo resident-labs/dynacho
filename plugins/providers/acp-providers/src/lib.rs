@@ -5,6 +5,8 @@ pub mod acp;
 pub mod agy;
 pub mod api;
 mod attachments;
+pub mod claude;
+pub mod client;
 mod events;
 pub mod host;
 pub mod installer;
@@ -20,7 +22,11 @@ pub mod vibe;
 mod tests;
 
 pub use agy::AgyVendor;
+pub use claude::ClaudeVendor;
+pub use client::SessionClient;
 pub use manifest::{ID, RUNTIME_ID, SERVICE};
 pub use native::DynaAgentCliNativePlugin;
-pub use vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
+pub use vendor::{
+    AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, VendorLaunchSpec, VendorTransport,
+};
 pub use vibe::VibeVendor;

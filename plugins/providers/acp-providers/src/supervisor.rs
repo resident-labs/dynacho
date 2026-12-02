@@ -9,7 +9,7 @@ use nacho_contracts::tools::TurnStatusRes;
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use crate::acp::AcpClient;
+use crate::client::SessionClient;
 use crate::host::{Host, HostError, call_void, kv_delete, kv_get, kv_put};
 use crate::manifest::{ACCOUNTS_SERVICE, NS};
 
@@ -19,7 +19,7 @@ pub(crate) const DEFAULT_CANCEL_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone)]
 pub(crate) struct ManagedSession {
-    pub client: Arc<AcpClient>,
+    pub client: Arc<SessionClient>,
     pub acp_session_id: String,
     pub account_id: String,
     pub provider_id: String,

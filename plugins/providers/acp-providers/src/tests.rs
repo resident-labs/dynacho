@@ -18,17 +18,19 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::acp::AcpClient;
+use crate::client::SessionClient;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
     ACCOUNTS_SERVICE, LINK_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE,
     RUNTIMES_SERVICE, SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
 };
 use crate::turn::{AgentCliState, ClientFactory};
-use crate::vendor::{AcpVendor, TurnErrorKind, VendorLaunchSpec};
+use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec};
 
 mod acp_and_turn;
 mod agy;
 mod attachments;
+mod claude;
 mod installer;
 mod mcp_and_accounts;
 mod vibe;
@@ -379,13 +381,7 @@ impl AcpVendor for FakeVendor {
         self.mid_turn_steer
     }
 
-    fn prepare_launch(
-        &self,
-        _account_dir: &Path,
-        _session_cwd: &Path,
-        _session_id: &str,
-        _system_prompt: &str,
-    ) -> Result<VendorLaunchSpec, HostError> {
+    fn prepare_launch(&self, _ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
         Ok(VendorLaunchSpec {
             program: "fake-acp".to_owned(),
             args: Vec::new(),
@@ -469,12 +465,12 @@ async fn wait_for_method(log: &FakeAcpLog, method: &str) -> bool {
 }
 
 fn fake_acp_factory(log: Arc<FakeAcpLog>) -> ClientFactory {
-    Arc::new(move |_spec, _cwd| {
+    Arc::new(move |_transport, _spec, _cwd| {
         let (client_read, server_write) = tokio::io::duplex(65_536);
         let (server_read, client_write) = tokio::io::duplex(65_536);
         let log = Arc::clone(&log);
         tokio::spawn(run_fake_acp(server_read, server_write, log));
-        Ok(AcpClient::from_io(client_read, client_write))
+        Ok(SessionClient::Acp(AcpClient::from_io(client_read, client_write)))
     })
 }
 
