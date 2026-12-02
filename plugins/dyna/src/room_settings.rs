@@ -125,7 +125,7 @@ pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
         }
         sess.runtime = runtime;
         let updated = sess.clone();
-        ops::put_tree(host, &req.room_id, &tree).await?;
+        store::put_tree(host, &req.room_id, &tree).await?;
         (updated, meta.runtime)
     };
     crate::runtime_route::rebind_session_runtime(

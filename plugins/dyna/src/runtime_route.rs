@@ -99,15 +99,15 @@ async fn resolve_sandbox_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) -> (Option<String>, bool) {
-    if sess.host.trim() == "local" {
-        return (None, configured_default_runtime(host).await.is_some());
-    }
     if let Some(rt) = normalize_runtime(sess.runtime.as_deref()) {
         return if rt == "local" {
             (None, true)
         } else {
             (Some(rt), false)
         };
+    }
+    if sess.host.trim() == "local" {
+        return (None, configured_default_runtime(host).await.is_some());
     }
     if let Some(rt) = normalize_runtime(room_runtime) {
         return if rt == "local" {
