@@ -399,6 +399,7 @@ async fn register_target<H: Host>(host: &H) -> Result<(), HostError> {
         connect_label: Some("Configure tiers".to_owned()),
         disconnect_action: None,
         deploy_plan: None,
+        auth_prompt: None,
         inventory: Some(RuntimeDeploymentInventory {
             runtime_id: RUNTIME_ID.to_owned(),
             active_instances: active,

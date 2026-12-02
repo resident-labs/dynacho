@@ -374,6 +374,7 @@ async fn register_target<H: Host>(
         connect_label: Some("Configure boat.dev".to_owned()),
         disconnect_action: Some("disconnect".to_owned()),
         deploy_plan: None,
+        auth_prompt: None,
         inventory,
     };
     call_void(host, services::RUNTIMES, "register", &RegisterRuntimeReq { target }).await

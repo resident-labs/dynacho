@@ -879,6 +879,7 @@ async fn register_target<H: Host>(
         connect_label: Some("Configure".to_owned()),
         disconnect_action: Some("disconnect".to_owned()),
         deploy_plan: None,
+        auth_prompt: None,
         inventory: None,
     };
     call_void(

@@ -78,9 +78,9 @@ dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }
 dyna-workflows-core = { path = "plugins/dyna/workflows/core" }
 futures-util = "0.3"
 getrandom = "0.3"
-nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
-nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
-nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
+nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", rev = "240c4cc" }
+nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", rev = "240c4cc" }
+nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "240c4cc" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 sandbox-contracts = { path = "crates/sandbox-contracts" }
 serde = { version = "1.0", features = ["derive"] }
