@@ -142,7 +142,7 @@ async fn set_profile_rebinds_between_agent_cli_podman_and_local() {
     let local = start_with_profile(
         &state,
         &host,
-        NewSession { room_id, parent, name: "local", profile: "neon", box_host: "" },
+        NewSession { room_id, parent, name: "local", profile: "neon", box_host: "local" },
     )
     .await;
     host.thread_runtimes.lock().unwrap().clear();
@@ -306,4 +306,44 @@ async fn create_room_binds_agent_cli_runtime_for_root_profile() {
     .unwrap();
     let bound = host.thread_runtimes.lock().unwrap().clone();
     assert!(bound.contains(&(created.root_session.id, "agent-cli".to_owned())));
+}
+
+#[tokio::test]
+async fn empty_host_defaults_to_remote_runtime_while_explicit_local_stays_unboxed() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("podman".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "default-box", "root_profile": "test" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let room_id = &created.room.id;
+    let parent = &created.root_session.id;
+
+    let default_child = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "worker", profile: "test", box_host: "" },
+    )
+    .await;
+    let local_child = start_with_profile(
+        &state,
+        &host,
+        NewSession { room_id, parent, name: "unboxed", profile: "test", box_host: "local" },
+    )
+    .await;
+
+    let bound = host.thread_runtimes.lock().unwrap().clone();
+    assert!(bound.contains(&(created.root_session.id, "podman".to_owned())));
+    assert!(bound.contains(&(default_child.session.id, "podman".to_owned())));
+    assert!(!bound.iter().any(|(id, _)| id == &local_child.session.id));
 }

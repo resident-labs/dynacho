@@ -191,6 +191,16 @@ pub(crate) async fn intercept_agent_cli_mcp_servers<H: Host + ?Sized>(
     if let Some(servers) = payload.get_mut("servers").and_then(Value::as_array_mut) {
         servers.push(spec);
     }
+    if let Some(obj) = payload.as_object_mut() {
+        let exclude = obj
+            .entry("exclude_sandbox_tools")
+            .or_insert_with(|| json!([]));
+        if let Some(list) = exclude.as_array_mut()
+            && !list.iter().any(|v| v.as_str() == Some("github_*"))
+        {
+            list.push(json!("github_*"));
+        }
+    }
     Ok(payload)
 }
 

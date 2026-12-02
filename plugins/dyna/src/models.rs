@@ -22,8 +22,7 @@ pub(crate) fn box_runtime<'a>(
     remote_runtime: Option<&'a str>,
     host_name: &str,
 ) -> Option<&'a str> {
-    let host_name = host_name.trim();
-    if host_name.is_empty() || host_name == "local" {
+    if host_name.trim() == "local" {
         return None;
     }
     remote_runtime.map(str::trim).filter(|r| !r.is_empty())
