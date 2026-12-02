@@ -293,6 +293,11 @@ fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
             .join(APP_DATA_DIR)
             .join(TOKEN_FILE),
         "mistral-vibe" => data_dir.join(provider).join("accounts").join(id).join(".env"),
+        "claude-code" => data_dir
+            .join(provider)
+            .join("accounts")
+            .join(id)
+            .join(crate::claude::config::CREDENTIALS_FILE),
         other => panic!("unexpected provider {other}"),
     };
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -303,7 +308,11 @@ fn write_cred_file(data_dir: &Path, provider: &str, id: &str) {
 async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_removes_dir() {
     let host = FakeHost::new();
     let dir = temp_data_dir("reconcile-creds");
-    for (provider, prefix) in [("antigravity", "agy"), ("mistral-vibe", "vibe")] {
+    for (provider, prefix) in [
+        ("antigravity", "agy"),
+        ("mistral-vibe", "vibe"),
+        ("claude-code", "claude"),
+    ] {
         let healthy = format!("{prefix}_ok");
         let missing = format!("{prefix}_missing");
         seed_with_state(&host, &healthy, provider, AccountState::Active);
@@ -313,13 +322,14 @@ async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_remo
     let state = AgentCliState::new(
         dir.clone(),
         vec![
-            FakeVendor::arc("antigravity", true),
-            FakeVendor::arc("mistral-vibe", false),
+            Arc::new(crate::AgyVendor::new(dir.join("agy"), "dyna-agy-hook")),
+            Arc::new(crate::VibeVendor::new(dir.join("vibe-acp"))),
+            Arc::new(crate::ClaudeVendor::new(dir.join("claude"))),
         ],
     );
 
     reconcile_missing_credentials(&host, &state.vendors, &state.data_dir).await;
-    for prefix in ["agy", "vibe"] {
+    for prefix in ["agy", "vibe", "claude"] {
         let accounts = host.accounts.lock().unwrap();
         assert_eq!(accounts[&format!("{prefix}_ok")].state, AccountState::Active);
         let missing = &accounts[&format!("{prefix}_missing")];
@@ -338,7 +348,13 @@ async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_remo
     assert!(!dir.join("antigravity").join("accounts").join("agy_ok").exists());
 }
 
-async fn finish_signin(host: &FakeHost, id: &str, provider: &str, label: Option<&str>) {
+async fn finish_signin(
+    host: &FakeHost,
+    id: &str,
+    provider: &str,
+    default_prefix: &str,
+    label: Option<&str>,
+) {
     record_signin_completed(
         host,
         &SignInCompleted {
@@ -347,6 +363,7 @@ async fn finish_signin(host: &FakeHost, id: &str, provider: &str, label: Option<
             label: label.map(str::to_owned),
             identity: String::new(),
         },
+        default_prefix,
     )
     .await
     .unwrap();
@@ -358,20 +375,21 @@ async fn signin_generates_numbered_default_labels_and_reuses_lowest_gap() {
     for (provider, prefix, expected) in [
         ("antigravity", "agy", "Antigravity"),
         ("mistral-vibe", "vibe", "Mistral Vibe"),
+        ("claude-code", "claude", "Claude Code"),
     ] {
         let (id1, id2, id3) = (
             format!("{prefix}_aaa111"),
             format!("{prefix}_bbb222"),
             format!("{prefix}_ccc333"),
         );
-        finish_signin(&host, &id1, provider, None).await;
-        finish_signin(&host, &id2, provider, Some("   ")).await;
+        finish_signin(&host, &id1, provider, expected, None).await;
+        finish_signin(&host, &id2, provider, expected, Some("   ")).await;
         assert_eq!(host.accounts.lock().unwrap()[&id1].label, format!("{expected} 1"));
         assert_eq!(host.accounts.lock().unwrap()[&id2].label, format!("{expected} 2"));
 
         host.accounts.lock().unwrap().remove(&id1);
-        finish_signin(&host, &id3, provider, None).await;
-        finish_signin(&host, &id2, provider, None).await;
+        finish_signin(&host, &id3, provider, expected, None).await;
+        finish_signin(&host, &id2, provider, expected, None).await;
         assert_eq!(host.accounts.lock().unwrap()[&id3].label, format!("{expected} 1"));
         assert_eq!(host.accounts.lock().unwrap()[&id2].label, format!("{expected} 2"));
     }

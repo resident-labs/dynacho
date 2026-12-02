@@ -173,7 +173,7 @@ async fn signin_finish<H: Host + ?Sized>(
         })
         .ok_or_else(|| HostError::new("no_attempt", "no sign-in attempt matches that id"))?;
     let completed = vendor.signin_finish(&state.data_dir, &req).await?;
-    accounts::record_signin_completed(host, &completed).await?;
+    accounts::record_signin_completed(host, &completed, vendor.default_label_prefix()).await?;
     encode(&SignInFinishRes {
         account_id: completed.account_id,
     })

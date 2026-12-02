@@ -22,7 +22,7 @@ use crate::installer::{
     is_binary_supported,
 };
 use crate::manifest::{RUNTIME_ID, SERVICE};
-use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
+use crate::vendor::{AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 
 pub const PROVIDER_ID: &str = "antigravity";
 pub const DISABLED_TOOLS_NOTE: &str = "Antigravity's built-in local tools (`run_command`, `read_file`, `write_file`, `edit_file`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm`, `run_workflow`, `ask_question`, etc.) are disabled by pre-tool hook and will be denied. Ignore them and use only the `box_*` and `dyna_*` MCP tools.";
@@ -66,29 +66,35 @@ impl AcpVendor for AgyVendor {
         }
     }
 
+    fn default_label_prefix(&self) -> &str {
+        "Antigravity"
+    }
+
+    fn credentials_missing(&self, account_dir: &Path) -> bool {
+        !account_dir
+            .join(config::APP_DATA_DIR)
+            .join(login::TOKEN_FILE)
+            .is_file()
+    }
+
     fn supports_mid_turn_steer(&self) -> bool {
         true
     }
 
-    fn prepare_launch(
-        &self,
-        account_dir: &Path,
-        session_cwd: &Path,
-        _session_id: &str,
-        _system_prompt: &str,
-    ) -> Result<VendorLaunchSpec, HostError> {
-        config::write_account_config(account_dir, &self.hook_binary)?;
-        let tmp_dir = session_cwd
+    fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
+        config::write_account_config(ctx.account_dir, &self.hook_binary)?;
+        let tmp_dir = ctx
+            .session_cwd
             .parent()
-            .unwrap_or(session_cwd)
+            .unwrap_or(ctx.session_cwd)
             .join("tmp");
         std::fs::create_dir_all(&tmp_dir)
             .map_err(|err| HostError::new("agy_launch", err.to_string()))?;
         let base_env: Vec<(String, String)> = std::env::vars().collect();
-        let env = config::build_clean_env(&base_env, account_dir, &tmp_dir, false);
+        let env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir, false);
         Ok(VendorLaunchSpec {
             program: self.binary_path.to_string_lossy().into_owned(),
-            args: config::acp_args(account_dir, &[]),
+            args: config::acp_args(ctx.account_dir, &[]),
             env,
             clear_env: true,
         })

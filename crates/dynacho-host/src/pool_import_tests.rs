@@ -261,7 +261,7 @@ async fn e2e_demo_migration_moves_accounts_deletes_old_keys_and_is_idempotent() 
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(providers.providers.len(), 5);
+    assert_eq!(providers.providers.len(), 6);
 
     let pool_keys = kv_keys(&host.kernel, POOL_NS).await;
     assert_eq!(pool_keys, vec!["grant:c1", "grant:g1", "grant:o1"]);

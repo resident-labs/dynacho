@@ -1,0 +1,91 @@
+use std::path::Path;
+
+use nacho_contracts::llm::ImageAttachment;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+
+use crate::acp::{AcpClient, PromptInput};
+use crate::claude::config::extract_session_id_from_args;
+use crate::claude::stream::ClaudeStreamClient;
+use crate::host::HostError;
+use crate::vendor::{VendorLaunchSpec, VendorTransport};
+
+pub enum SessionClient {
+    Acp(AcpClient),
+    Claude(ClaudeStreamClient),
+}
+
+impl SessionClient {
+    pub fn spawn_from_spec(
+        transport: VendorTransport,
+        spec: &VendorLaunchSpec,
+        cwd: &Path,
+    ) -> Result<Self, HostError> {
+        match transport {
+            VendorTransport::Acp => Ok(Self::Acp(AcpClient::spawn_from_spec(spec, cwd)?)),
+            VendorTransport::ClaudeStream => {
+                let session_id = extract_session_id_from_args(&spec.args)
+                    .unwrap_or_else(|| "claude_session".to_owned());
+                Ok(Self::Claude(ClaudeStreamClient::spawn_from_spec(
+                    spec, cwd, session_id,
+                )?))
+            }
+        }
+    }
+
+    pub async fn initialize(&self) -> Result<Value, HostError> {
+        match self {
+            Self::Acp(c) => c.initialize().await,
+            Self::Claude(c) => c.initialize().await,
+        }
+    }
+
+    pub async fn session_set_model(&self, session_id: &str, model: &str) -> Result<Value, HostError> {
+        match self {
+            Self::Acp(c) => {
+                c.session_set_config_option(session_id, "model", json!(model))
+                    .await
+            }
+            Self::Claude(c) => c.set_model(model).await,
+        }
+    }
+
+    pub async fn session_prompt(
+        &self,
+        session_id: &str,
+        input: PromptInput<'_>,
+        meta: Option<Value>,
+        updates: mpsc::UnboundedSender<Value>,
+    ) -> Result<Value, HostError> {
+        match self {
+            Self::Acp(c) => c.session_prompt(session_id, input, meta, updates).await,
+            Self::Claude(c) => c.prompt(input, updates).await,
+        }
+    }
+
+    pub async fn session_steer(
+        &self,
+        session_id: &str,
+        prompt: &str,
+        images: &[ImageAttachment],
+    ) -> Result<Value, HostError> {
+        match self {
+            Self::Acp(c) => c.session_steer(session_id, prompt, images).await,
+            Self::Claude(c) => c.steer(prompt, images).await,
+        }
+    }
+
+    pub async fn session_cancel(&self, session_id: &str) -> Result<(), HostError> {
+        match self {
+            Self::Acp(c) => c.session_cancel(session_id).await,
+            Self::Claude(c) => c.cancel().await,
+        }
+    }
+
+    pub async fn kill(&self) {
+        match self {
+            Self::Acp(c) => c.kill().await,
+            Self::Claude(c) => c.kill().await,
+        }
+    }
+}

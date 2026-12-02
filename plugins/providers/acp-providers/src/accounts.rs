@@ -17,7 +17,7 @@ pub(crate) async fn reconcile_missing_credentials<H: Host + ?Sized>(
     vendors: &HashMap<String, Arc<dyn AcpVendor>>,
     data_dir: &Path,
 ) {
-    for provider_id in vendors.keys() {
+    for (provider_id, vendor) in vendors {
         let req = ListAccountsReq {
             provider_id: Some(provider_id.clone()),
         };
@@ -27,9 +27,11 @@ pub(crate) async fn reconcile_missing_credentials<H: Host + ?Sized>(
             continue;
         };
         for acct in res.accounts {
-            if acct.state == AccountState::Active
-                && credentials_missing(data_dir, &acct.provider_id, &acct.id)
-            {
+            let acct_dir = data_dir
+                .join(&acct.provider_id)
+                .join("accounts")
+                .join(&acct.id);
+            if acct.state == AccountState::Active && vendor.credentials_missing(&acct_dir) {
                 let update = SetAccountStateReq {
                     account_id: acct.id,
                     state: AccountState::SignInExpired,
@@ -44,9 +46,15 @@ pub(crate) async fn reconcile_missing_credentials<H: Host + ?Sized>(
 pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
     host: &H,
     completed: &crate::vendor::SignInCompleted,
+    default_prefix: &str,
 ) -> Result<(), HostError> {
     let existing = list_provider_accounts(host, &completed.provider_id).await?;
     let current = existing.iter().find(|a| a.id == completed.account_id);
+    let prefix = if default_prefix.trim().is_empty() {
+        completed.provider_id.as_str()
+    } else {
+        default_prefix
+    };
     let label = completed
         .label
         .as_deref()
@@ -59,7 +67,7 @@ pub(crate) async fn record_signin_completed<H: Host + ?Sized>(
                 .filter(|s| !s.is_empty())
                 .map(str::to_owned)
         })
-        .unwrap_or_else(|| next_default_label(&existing, &completed.provider_id, &completed.account_id));
+        .unwrap_or_else(|| next_default_label(&existing, prefix, &completed.account_id));
     let identity = if !completed.identity.is_empty() {
         completed.identity.clone()
     } else {
@@ -132,20 +140,11 @@ async fn list_provider_accounts<H: Host + ?Sized>(
     )
 }
 
-fn default_label_prefix(provider_id: &str) -> &str {
-    match provider_id {
-        crate::agy::PROVIDER_ID => "Antigravity",
-        crate::vibe::PROVIDER_ID => "Mistral Vibe",
-        other => other,
-    }
-}
-
 fn next_default_label(
     existing: &[AccountSummary],
-    provider_id: &str,
+    prefix: &str,
     exclude_id: &str,
 ) -> String {
-    let prefix = default_label_prefix(provider_id);
     let mut n = 1usize;
     loop {
         let candidate = format!("{prefix} {n}");
@@ -157,22 +156,4 @@ fn next_default_label(
         }
         n += 1;
     }
-}
-
-fn credentials_missing(data_dir: &Path, provider_id: &str, account_id: &str) -> bool {
-    let path = match provider_id {
-        crate::agy::PROVIDER_ID => data_dir
-            .join(provider_id)
-            .join("accounts")
-            .join(account_id)
-            .join(crate::agy::config::APP_DATA_DIR)
-            .join(crate::agy::login::TOKEN_FILE),
-        crate::vibe::PROVIDER_ID => data_dir
-            .join(provider_id)
-            .join("accounts")
-            .join(account_id)
-            .join(".env"),
-        _ => return false,
-    };
-    !path.is_file()
 }

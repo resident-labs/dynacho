@@ -19,7 +19,7 @@ use crate::installer::{
     vibe_install_spec,
 };
 use crate::manifest::{RUNTIME_ID, SERVICE};
-use crate::vendor::{AcpVendor, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
+use crate::vendor::{AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 use crate::vibe::login::VibeLoginManager;
 
 pub const PROVIDER_ID: &str = "mistral-vibe";
@@ -60,23 +60,29 @@ impl AcpVendor for VibeVendor {
         }
     }
 
+    fn default_label_prefix(&self) -> &str {
+        "Mistral Vibe"
+    }
+
+    fn credentials_missing(&self, account_dir: &Path) -> bool {
+        !account_dir.join(".env").is_file()
+    }
+
     fn supports_mid_turn_steer(&self) -> bool {
         false
     }
 
-    fn prepare_launch(
-        &self,
-        account_dir: &Path,
-        session_cwd: &Path,
-        session_id: &str,
-        system_prompt: &str,
-    ) -> Result<VendorLaunchSpec, HostError> {
-        config::write_account_config(account_dir)?;
-        let _ = config::write_session_agent(account_dir, session_id, system_prompt)?;
-        let tmp_dir = session_cwd.parent().unwrap_or(session_cwd).join("tmp");
+    fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
+        config::write_account_config(ctx.account_dir)?;
+        let _ = config::write_session_agent(ctx.account_dir, ctx.session_id, ctx.system_prompt)?;
+        let tmp_dir = ctx
+            .session_cwd
+            .parent()
+            .unwrap_or(ctx.session_cwd)
+            .join("tmp");
         config::ensure_private_dir(&tmp_dir)?;
         let base_env: Vec<(String, String)> = std::env::vars().collect();
-        let env = config::build_clean_env(&base_env, account_dir, &tmp_dir);
+        let env = config::build_clean_env(&base_env, ctx.account_dir, &tmp_dir);
         Ok(VendorLaunchSpec {
             program: self.binary_path.to_string_lossy().into_owned(),
             args: Vec::new(),

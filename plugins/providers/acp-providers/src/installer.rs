@@ -14,6 +14,7 @@ use crate::host::{HostError, HostFuture, random_hex};
 
 pub const AGY_CHECK_ARGS: &[&str] = &["acp", "--help"];
 pub const VIBE_CHECK_ARGS: &[&str] = &["--version"];
+pub const CLAUDE_CHECK_ARGS: &[&str] = &["--version"];
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTING_STATUS: &str = "Starting installer…";
 
@@ -207,6 +208,30 @@ pub fn vibe_install_spec(data_dir: &Path, binary_path: &Path) -> InstallSpec {
                 cli_root.join("uv-cache").to_string_lossy().into_owned(),
             ),
             ("UV_INSTALL_DIR".to_owned(), bin_str),
+            ("PATH".to_owned(), prepend_path(&bin_dir)),
+        ],
+        remove_existing: false,
+    }
+}
+
+pub fn claude_install_spec(data_dir: &Path, binary_path: &Path) -> InstallSpec {
+    let cli_root = data_dir.join("cli");
+    let bin_dir = target_bin_dir(data_dir, binary_path);
+    let home_dir = cli_root.join("home");
+    let target = binary_path.to_string_lossy().into_owned();
+    InstallSpec {
+        program: "bash".to_owned(),
+        args: vec![
+            "-o".to_owned(),
+            "pipefail".to_owned(),
+            "-c".to_owned(),
+            "curl -fsSL https://claude.ai/install.sh | bash && if [ ! -x \"$1\" ] && [ -x \"$HOME/.local/bin/claude\" ]; then cp \"$HOME/.local/bin/claude\" \"$1\" && chmod 755 \"$1\"; fi"
+                .to_owned(),
+            "_".to_owned(),
+            target,
+        ],
+        env: vec![
+            ("HOME".to_owned(), home_dir.to_string_lossy().into_owned()),
             ("PATH".to_owned(), prepend_path(&bin_dir)),
         ],
         remove_existing: false,
