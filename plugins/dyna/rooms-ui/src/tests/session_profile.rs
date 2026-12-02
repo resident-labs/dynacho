@@ -66,7 +66,7 @@ async fn open_session_composer_renders_profile_picker_dropdown() {
 
     let surface = render_slot(&host, "dyna_rooms_session").await;
     let bottom_left = composer_bottom_left(&surface);
-    assert_eq!(bottom_left.len(), 1);
+    assert_eq!(bottom_left.len(), 2);
     let UiNode::Dropdown {
         id,
         label,
@@ -144,7 +144,7 @@ async fn profile_picker_degrades_gracefully_when_profiles_service_unavailable() 
 
     let surface = render_slot(&host, "dyna_rooms_session").await;
     let bottom_left = composer_bottom_left(&surface);
-    assert_eq!(bottom_left.len(), 1);
+    assert_eq!(bottom_left.len(), 2);
     let UiNode::Dropdown { items, .. } = &bottom_left[0] else {
         panic!("expected profile dropdown");
     };
@@ -212,4 +212,36 @@ async fn closed_session_composer_has_empty_bottom_left() {
 
     let surface = render_slot(&host, "dyna_rooms_session").await;
     assert!(composer_bottom_left(&surface).is_empty());
+}
+
+#[tokio::test]
+async fn set_runtime_action_updates_and_clears_session_runtime() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let root_id = &created.root_session.id;
+    host.set_selection(Some(room_id), Some(root_id));
+
+    let res = act(
+        &host,
+        "rooms.set_runtime",
+        json!({ "room_id": room_id, "session_id": root_id, "runtime": "cloudflare" }),
+    )
+    .await;
+    assert!(res.ok, "{:?}", res.message);
+
+    let surface = render_slot(&host, "dyna_rooms_session").await;
+    let bottom_left = composer_bottom_left(&surface);
+    let UiNode::Dropdown { label, .. } = &bottom_left[1] else {
+        panic!("expected runtime dropdown");
+    };
+    assert_eq!(label, "cloudflare");
+
+    let cleared = act(
+        &host,
+        "rooms.set_runtime",
+        json!({ "room_id": room_id, "session_id": root_id, "runtime": null }),
+    )
+    .await;
+    assert!(cleared.ok, "{:?}", cleared.message);
 }

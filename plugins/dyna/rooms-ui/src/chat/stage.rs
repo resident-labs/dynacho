@@ -10,7 +10,9 @@ use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::composer::{ComposerData, ProfileOption, composer_surface, profile_picker};
+use super::composer::{
+    ComposerData, ProfileOption, composer_surface, profile_picker, runtime_picker,
+};
 use super::events;
 use super::host::{CallBytes, join2, unavailable};
 use super::nodes;
@@ -96,6 +98,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     host: &H,
     place: &events::PostPlace<'_>,
     selected: &SessionSummary,
+    room_runtime: Option<&str>,
     panel: Option<UiNode>,
 ) -> Result<UiNode, HostError> {
     let session_id = place.session_id;
@@ -120,8 +123,11 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     let bottom_left = if session.state == SessionState::Closed {
         Vec::new()
     } else {
-        let profiles = load_profiles(host).await;
-        vec![profile_picker(session, &profiles)]
+        let (profiles, runtimes) = join2(load_profiles(host), load_runtimes(host)).await;
+        vec![
+            profile_picker(session, &profiles),
+            runtime_picker(session, room_runtime, &runtimes),
+        ]
     };
     let composer = ComposerData {
         field_id: format!("{COMPOSER_FIELD_PREFIX}{session_id}"),
@@ -276,6 +282,20 @@ async fn load_profiles<H: Host + ?Sized>(host: &H) -> Vec<ProfileOption> {
     call_json::<_, _, ProfilesRes>(host, PROFILES_SERVICE, "list", &json!({}))
         .await
         .map_or_else(|_| Vec::new(), |res| res.profiles)
+}
+
+async fn load_runtimes<H: Host + ?Sized>(host: &H) -> nacho_contracts::runtime::ListRuntimesRes {
+    call_json::<_, _, nacho_contracts::runtime::ListRuntimesRes>(
+        host,
+        services::RUNTIMES,
+        "list",
+        &Value::Null,
+    )
+    .await
+    .unwrap_or_else(|_| nacho_contracts::runtime::ListRuntimesRes {
+        runtimes: Vec::new(),
+        default_runtime_id: "local".to_owned(),
+    })
 }
 
 pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> bool {

@@ -28,6 +28,8 @@ pub struct SessionRecord {
     pub parent: Option<SessionId>,
     #[serde(default)]
     pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub profile: String,
     #[serde(default)]
@@ -217,6 +219,8 @@ pub struct StartSessionReq {
     pub parent: Option<String>,
     #[serde(default)]
     pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub profile: String,
     #[serde(default)]
@@ -322,6 +326,8 @@ pub struct RoomSummary {
     pub name: String,
     pub paused: bool,
     pub feed_head: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

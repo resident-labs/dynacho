@@ -35,28 +35,7 @@ use crate::store::{
     sess_room_key,
 };
 
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct CreateRoomReq {
-    #[serde(default)]
-    pub id: Option<String>,
-    pub name: String,
-    #[serde(default)]
-    pub folder_id: Option<String>,
-    #[serde(default)]
-    pub approval_required: bool,
-    #[serde(default)]
-    pub root_name: Option<String>,
-    #[serde(default)]
-    pub root_profile: String,
-    #[serde(default)]
-    pub root_host: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct CreateRoomRes {
-    pub room: RoomMeta,
-    pub root_session: SessionRecord,
-}
+pub(crate) use crate::models::{CreateRoomReq, CreateRoomRes};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct MoveSessionReq {
@@ -91,6 +70,7 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     runtime_route::bind_session_runtime(
         host,
         &res.root_session,
+        res.room.runtime.as_deref(),
         state.config.remote_runtime.as_deref(),
     )
     .await;
@@ -120,6 +100,7 @@ async fn write_room<H: Host + ?Sized>(
             .map(str::trim)
             .filter(|f| !f.is_empty())
             .map_or_else(|| Some(room_id.to_owned()), |f| Some(f.to_owned())),
+        runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
         paused: false,
         approval_required: req.approval_required,
         created_at_ms: now,
@@ -130,6 +111,7 @@ async fn write_room<H: Host + ?Sized>(
         name: req.root_name.clone().unwrap_or_else(|| "root".to_owned()),
         parent: None,
         host: req.root_host.clone(),
+        runtime: None,
         profile: req.root_profile.clone(),
         state: SessionState::Open,
         box_state: BoxState::Ready,
@@ -235,7 +217,7 @@ async fn start_session_inner<H: Host + ?Sized>(
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
-    let (res, should_wake) =
+    let (res, room_runtime, should_wake) =
         commit_start(state, host, &caller.principal, &req, start_ids).await?;
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
@@ -243,6 +225,7 @@ async fn start_session_inner<H: Host + ?Sized>(
     runtime_route::bind_session_runtime(
         host,
         &res.session,
+        room_runtime.as_deref(),
         state.config.remote_runtime.as_deref(),
     )
     .await;
@@ -285,7 +268,7 @@ async fn commit_start<H: Host + ?Sized>(
     caller: &Principal,
     req: &StartSessionReq,
     ids: StartIds<'_>,
-) -> Result<(StartSessionRes, bool), HostError> {
+) -> Result<(StartSessionRes, Option<String>, bool), HostError> {
     let (session_id, brief_event_id, handler) = ids;
     let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
     let meta = load_meta(host, &req.room_id).await?;
@@ -319,7 +302,7 @@ async fn commit_start<H: Host + ?Sized>(
     put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
     put_tree(host, &req.room_id, &tree).await?;
-    Ok((StartSessionRes { session: record, depth }, should_wake))
+    Ok((StartSessionRes { session: record, depth }, meta.runtime, should_wake))
 }
 
 fn resolve_parent(
@@ -348,6 +331,7 @@ fn build_session_record(
         name: req.name.clone(),
         parent: Some(parent_id),
         host: req.host.clone(),
+        runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
         profile: req.profile.clone(),
         state: SessionState::Open,
         box_state: BoxState::Ready,
@@ -999,6 +983,7 @@ pub(crate) async fn list_rooms<H: Host + ?Sized>(host: &H) -> Result<ListRoomsRe
                 id: meta.id,
                 name: meta.name,
                 paused: meta.paused,
+                runtime: meta.runtime,
             });
         }
     }

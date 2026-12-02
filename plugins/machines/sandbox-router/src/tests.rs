@@ -526,3 +526,19 @@ fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy()
     assert_eq!(pins.len(), 1);
     assert_eq!(pins[0].runtime_id, "podman");
 }
+
+#[test]
+fn unconfigured_policy_seeds_default_tiers() {
+    let host = FakeHost::default();
+    let policy: RouterPolicy = decode(call(&host, "get_policy", Value::Null).unwrap()).unwrap();
+    assert!(policy.isolate_first);
+    let summary: Vec<(&str, i32, bool)> = policy
+        .tiers
+        .iter()
+        .map(|t| (t.runtime_id.as_str(), t.priority, t.enabled))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![("podman", 10, true), ("cloudflare", 20, true), ("boat", 30, true)]
+    );
+}

@@ -125,9 +125,14 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
     call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
     let updated = write_profile(state, host, &req.room_id, &target, &profile).await?;
     if let Some(sess) = updated {
+        let room_runtime = crate::ops::get_room(host, &req.room_id)
+            .await
+            .ok()
+            .and_then(|meta| meta.runtime);
         crate::runtime_route::rebind_session_runtime(
             host,
             &sess,
+            room_runtime.as_deref(),
             state.config.remote_runtime.as_deref(),
         )
         .await;

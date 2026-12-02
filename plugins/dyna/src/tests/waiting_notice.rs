@@ -33,6 +33,7 @@ async fn start_from(
         name: name.to_owned(),
         parent: Some(parent_id.to_owned()),
         host: String::new(),
+        runtime: None,
         profile: "test".to_owned(),
         goal: String::new(),
         done_when: String::new(),

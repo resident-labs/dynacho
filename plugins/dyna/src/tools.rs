@@ -61,6 +61,8 @@ struct SessionToolArgs {
     #[serde(default)]
     parent: Option<String>,
     #[serde(default)]
+    runtime: Option<String>,
+    #[serde(default)]
     session: Option<String>,
     #[serde(default)]
     new_parent: Option<String>,
@@ -216,6 +218,7 @@ fn start_req(room_id: &str, args: SessionToolArgs) -> Result<StartSessionReq, Ho
         name,
         parent: args.parent,
         host: args.host.unwrap_or_default(),
+        runtime: args.runtime,
         profile: args.profile.unwrap_or_default(),
         goal: args.goal.unwrap_or_default(),
         done_when: args.done_when.unwrap_or_default(),

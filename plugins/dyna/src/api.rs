@@ -99,6 +99,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_pending"
         | "owner_set_paused"
         | "owner_set_profile"
+        | "owner_set_session_runtime"
+        | "set_room_runtime"
         | "update_room"
         | "read_feed"
         | "mint_bridge_token"
@@ -219,6 +221,12 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "owner_set_profile" => {
             let req: profile::SetProfileReq = decode(input)?;
             encode(&profile::set_profile(state, host, Principal::Owner, req, false).await?)
+        }
+        "owner_set_session_runtime" => {
+            encode(&room_settings::set_session_runtime(state, host, decode(input)?).await?)
+        }
+        "set_room_runtime" => {
+            encode(&room_settings::set_room_runtime(state, host, decode(input)?).await?)
         }
         "update_room" => encode(&room_settings::update_room(state, host, decode(input)?).await?),
         "owner_dm" => encode(&owner_dm(state, host, decode(input)?).await?),

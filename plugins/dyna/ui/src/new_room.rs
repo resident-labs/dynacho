@@ -18,6 +18,7 @@ pub(crate) const ACTION_OPEN: &str = "new_room.open";
 const ACTION_CANCEL: &str = "new_room.cancel";
 const ACTION_CREATE: &str = "new_room.create";
 const ACTION_PROFILE: &str = "new_room.profile";
+const ACTION_RUNTIME: &str = "new_room.runtime";
 
 const PROFILES_SERVICE: &str = "service.dyna_profiles";
 const STATE_KEY: &str = "new_room";
@@ -31,6 +32,8 @@ struct NewRoomState {
     form: u32,
     #[serde(default)]
     profile: String,
+    #[serde(default)]
+    runtime: Option<String>,
     #[serde(default)]
     name: String,
     #[serde(default)]
@@ -102,12 +105,14 @@ pub(crate) async fn modal<H: Host + ?Sized>(
     let profiles = call_json::<_, _, ProfilesRes>(host, PROFILES_SERVICE, "list", &json!({}))
         .await
         .map(|res| res.profiles);
-    Ok(Some(overlay(&state, profiles, first)))
+    let runtimes = crate::settings::runtimes::list(host).await;
+    Ok(Some(overlay(&state, profiles, &runtimes, first)))
 }
 
 fn overlay(
     state: &NewRoomState,
     profiles: Result<Vec<ProfileView>, HostError>,
+    runtimes: &nacho_contracts::runtime::ListRuntimesRes,
     first: bool,
 ) -> UiNode {
     let card = nodes::boxed(
@@ -120,7 +125,7 @@ fn overlay(
             animation: Some(nodes::slide_up()),
             ..NodeStyle::default()
         },
-        vec![header(first), form_body(state, profiles, first)],
+        vec![header(first), form_body(state, profiles, runtimes, first)],
     );
     UiNode::Overlay {
         id: "dyna.ui.new-room".to_owned(),
@@ -208,6 +213,7 @@ fn hint(state: &NewRoomState) -> UiNode {
 fn form_body(
     state: &NewRoomState,
     profiles: Result<Vec<ProfileView>, HostError>,
+    runtimes: &nacho_contracts::runtime::ListRuntimesRes,
     first: bool,
 ) -> UiNode {
     let chosen = profiles
@@ -228,7 +234,8 @@ fn form_body(
     let intro =
         "Each room is one feed with its own root session. Root starts as soon as the room exists.";
     let profile = field_group("Root profile", None, picker(state, profiles), None);
-    let mut children = vec![section_title(title, intro), name, profile];
+    let runtime = runtime_field(state, runtimes);
+    let mut children = vec![section_title(title, intro), name, profile, runtime];
     if !state.error.is_empty() {
         children.push(nodes::text(
             state.error.as_str(),
@@ -256,6 +263,20 @@ fn form_body(
     );
     children.push(nodes::justify_row(8, Justify::End, buttons));
     body(children)
+}
+
+fn runtime_field(
+    state: &NewRoomState,
+    runtimes: &nacho_contracts::runtime::ListRuntimesRes,
+) -> UiNode {
+    let dropdown = crate::settings::runtimes::picker_dropdown(
+        "dyna.ui.new-room.runtime",
+        state.runtime.as_deref(),
+        runtimes,
+        ACTION_RUNTIME,
+        json!({}),
+    );
+    field_group("Runtime", None, dropdown, None)
 }
 
 fn picker(state: &NewRoomState, profiles: Result<Vec<ProfileView>, HostError>) -> UiNode {
@@ -310,6 +331,7 @@ pub(crate) async fn handle<H: Host + ?Sized>(
         ACTION_OPEN => open(host).await,
         ACTION_CANCEL => close(host).await,
         ACTION_PROFILE => set_profile(host, payload).await,
+        ACTION_RUNTIME => set_runtime(host, payload).await,
         ACTION_CREATE => create(host, payload).await,
         _ => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
@@ -340,6 +362,19 @@ async fn set_profile<H: Host + ?Sized>(
     save(host, &state).await
 }
 
+async fn set_runtime<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let mut state = load(host).await?.unwrap_or_default();
+    state.runtime = payload["runtime"]
+        .as_str()
+        .map(str::trim)
+        .filter(|rt| !rt.is_empty())
+        .map(str::to_owned);
+    save(host, &state).await
+}
+
 async fn create<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
     let mut state = load(host).await?.unwrap_or_default();
     state.name = payload["fields"][name_field(state.form).as_str()]
@@ -355,7 +390,10 @@ async fn create<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionR
     if !state.problem.is_empty() {
         return save(host, &state).await;
     }
-    let req = json!({ "name": state.name, "root_profile": state.profile });
+    let mut req = json!({ "name": state.name, "root_profile": state.profile });
+    if let Some(runtime) = state.runtime.as_deref() {
+        req["runtime"] = json!(runtime);
+    }
     match call_json::<_, _, CreateRoomRes>(host, ROOMS_SERVICE, "create_room", &req).await {
         Ok(res) => {
             clear(host).await?;

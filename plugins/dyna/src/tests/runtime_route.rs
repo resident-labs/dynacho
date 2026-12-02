@@ -347,3 +347,38 @@ async fn empty_host_defaults_to_remote_runtime_while_explicit_local_stays_unboxe
     assert!(bound.contains(&(default_child.session.id, "podman".to_owned())));
     assert!(!bound.iter().any(|(id, _)| id == &local_child.session.id));
 }
+
+#[tokio::test]
+async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
+    let state = RoomsState::new(RoomsConfig {
+        remote_runtime: Some("podman".to_owned()),
+        ..RoomsConfig::default()
+    });
+    let host = FakeHost::default();
+    let create_in = json!({ "name": "rt-room", "root_profile": "test", "runtime": "cloudflare" });
+    let created: CreateRoomRes = decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    assert_eq!(created.room.runtime.as_deref(), Some("cloudflare"));
+
+    let child_in = json!({
+        "room_id": room_id, "name": "boat-worker", "parent": root_id, "profile": "test", "runtime": "boat"
+    });
+    let child: StartSessionRes = decode(owner_call(&state, &host, "owner_start_session", child_in).await.unwrap()).unwrap();
+    assert_eq!(child.session.runtime.as_deref(), Some("boat"));
+
+    let bound = host.thread_runtimes.lock().unwrap().clone();
+    assert!(bound.contains(&(root_id.clone(), "cloudflare".to_owned())));
+    assert!(bound.contains(&(child.session.id.clone(), "boat".to_owned())));
+
+    let set_room = json!({ "room_id": room_id, "runtime": "sandbox-router" });
+    let updated_room: RoomMeta = decode(owner_call(&state, &host, "set_room_runtime", set_room).await.unwrap()).unwrap();
+    assert_eq!(updated_room.runtime.as_deref(), Some("sandbox-router"));
+
+    let clear_sess = json!({ "room_id": room_id, "session_id": &child.session.id, "runtime": null });
+    let cleared: SessionRecord = decode(owner_call(&state, &host, "owner_set_session_runtime", clear_sess).await.unwrap()).unwrap();
+    assert_eq!(cleared.runtime, None);
+    assert_eq!(
+        host.thread_runtimes.lock().unwrap().last(),
+        Some(&(child.session.id.clone(), "sandbox-router".to_owned()))
+    );
+}

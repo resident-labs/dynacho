@@ -71,3 +71,70 @@ pub(crate) async fn set_paused<H: Host + ?Sized>(
     let _ = host.emit(TOPIC_ROOM_PAUSED, event).await;
     Ok(meta)
 }
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SetRoomRuntimeReq {
+    pub room_id: String,
+    #[serde(default)]
+    pub runtime: Option<String>,
+}
+
+pub(crate) async fn set_room_runtime<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SetRoomRuntimeReq,
+) -> Result<RoomMeta, HostError> {
+    let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
+    let meta = {
+        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+        let mut meta = ops::get_room(host, &req.room_id).await?;
+        meta.runtime = runtime;
+        store::put_kv(host, NS_META, &room_key(&req.room_id), &meta).await?;
+        meta
+    };
+    redraw::emit_ui_updated(host, "room_updated").await;
+    Ok(meta)
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SetSessionRuntimeReq {
+    pub room_id: String,
+    pub session_id: String,
+    #[serde(default)]
+    pub runtime: Option<String>,
+}
+
+pub(crate) async fn set_session_runtime<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SetSessionRuntimeReq,
+) -> Result<crate::models::SessionRecord, HostError> {
+    let runtime = crate::runtime_route::normalize_runtime(req.runtime.as_deref());
+    let (updated, room_runtime) = {
+        let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+        let meta = ops::get_room(host, &req.room_id).await?;
+        let mut tree = ops::load_tree(host, &req.room_id).await?;
+        let Some(sess) = tree.sessions.get_mut(&req.session_id) else {
+            return Err(HostError::new("not_found", "session not found"));
+        };
+        if sess.state == SessionState::Closed {
+            return Err(HostError::new(
+                "session_closed",
+                "cannot change runtime on a closed session",
+            ));
+        }
+        sess.runtime = runtime;
+        let updated = sess.clone();
+        ops::put_tree(host, &req.room_id, &tree).await?;
+        (updated, meta.runtime)
+    };
+    crate::runtime_route::rebind_session_runtime(
+        host,
+        &updated,
+        room_runtime.as_deref(),
+        state.config.remote_runtime.as_deref(),
+    )
+    .await;
+    redraw::emit_ui_updated(host, "session_runtime_changed").await;
+    Ok(updated)
+}
