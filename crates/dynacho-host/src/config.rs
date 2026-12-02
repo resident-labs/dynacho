@@ -2,10 +2,8 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 
 use dyna_agents_md::AgentsMdConfig;
-use dyna_ci::CiPluginConfig;
 use dyna_connect::ConnectConfig;
 use dyna_context::ContextConfig;
-use dyna_link::LinkConfig;
 use dyna_responsibilities::CheckinsConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -54,8 +52,6 @@ pub struct HostSection {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PluginsConfig {
     #[serde(default)]
-    pub link: LinkConfig,
-    #[serde(default)]
     pub rooms: RoomsHostConfig,
     #[serde(default)]
     pub checkins: CheckinsConfig,
@@ -63,10 +59,6 @@ pub struct PluginsConfig {
     pub context: ContextConfig,
     #[serde(default)]
     pub agents_md: AgentsMdConfig,
-    #[serde(default)]
-    pub runtime_podman: Option<PodmanRuntimeHostConfig>,
-    #[serde(default)]
-    pub ci: CiPluginConfig,
     #[serde(default)]
     pub connect: ConnectConfig,
     #[serde(default)]
@@ -93,48 +85,6 @@ impl RoomsHostConfig {
         RoomsMountPayload {
             remote_runtime: self.remote_runtime.clone(),
             owner_utc_offset_minutes,
-        }
-    }
-}
-
-fn default_podman_image() -> String {
-    "localhost/nacho-box:latest".to_owned()
-}
-
-fn default_podman_cpu_milli() -> u32 {
-    2000
-}
-
-fn default_podman_memory_mb() -> u64 {
-    4096
-}
-
-fn default_podman_pids_limit() -> u32 {
-    512
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PodmanRuntimeHostConfig {
-    #[serde(default = "default_podman_image")]
-    pub image: String,
-    #[serde(default)]
-    pub host_id: Option<String>,
-    #[serde(default = "default_podman_cpu_milli")]
-    pub cpu_milli: u32,
-    #[serde(default = "default_podman_memory_mb")]
-    pub memory_mb: u64,
-    #[serde(default = "default_podman_pids_limit")]
-    pub pids_limit: u32,
-}
-
-impl Default for PodmanRuntimeHostConfig {
-    fn default() -> Self {
-        Self {
-            image: default_podman_image(),
-            host_id: None,
-            cpu_milli: default_podman_cpu_milli(),
-            memory_mb: default_podman_memory_mb(),
-            pids_limit: default_podman_pids_limit(),
         }
     }
 }

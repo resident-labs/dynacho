@@ -17,13 +17,10 @@ use crate::config::{
 use crate::http::{ServeError, build_router, serve_with_shutdown};
 
 const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
-    "dyna.compute-hosts",
     "dyna.accounts",
     "dyna.model-pool",
     "dyna.responsibilities",
-    "dyna.link",
     "dyna.profiles",
-    "dyna.runtime-podman",
     "dyna.runtime-boat",
     "dyna.runtime-incus",
     "dyna.sandbox-router",
@@ -31,8 +28,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "nacho.media-viewer",
     "dyna.office-preview",
     "dyna.acp-agent",
-    "dyna.images",
-    "dyna.ci",
     "dyna.connect",
     "dyna.rooms",
     "dyna.jobs",
@@ -92,9 +87,6 @@ fn sample_full_toml() -> &'static str {
 bind = "127.0.0.1:7421"
 data_dir = "/tmp/dynacho-test"
 
-[plugins.link]
-bind_addr = "127.0.0.1:0"
-
 [plugins.checkins]
 stall_ms = 600000
 checkin_interval_ms = 1800000
@@ -109,16 +101,6 @@ max_depth = 3
 extra_paths = ["/etc/dynacho/AGENTS.md"]
 max_bytes_per_file = 16384
 
-[plugins.runtime_podman]
-image = "nacho-box:latest"
-host_id = "arch"
-cpu_milli = 2000
-memory_mb = 4096
-pids_limit = 512
-
-[plugins.ci]
-scaleset_helper = "dyna-ci-scaleset"
-
 [plugins.model_pool]
 db_path = "/tmp/dynacho-test/custom-pool.sqlite"
 "#
@@ -128,7 +110,6 @@ db_path = "/tmp/dynacho-test/custom-pool.sqlite"
 fn empty_toml_sets_no_plugin_values() {
     let cfg = HostFileConfig::from_toml_str("").unwrap();
     assert!(cfg.plugins.rooms.remote_runtime.is_none());
-    assert!(cfg.plugins.runtime_podman.is_none());
     assert!(cfg.host.bind.is_none());
     assert!(cfg.host.data_dir.is_none());
 }
@@ -137,19 +118,11 @@ fn empty_toml_sets_no_plugin_values() {
 fn full_toml_parses_all_plugin_sections() {
     let cfg = HostFileConfig::from_toml_str(sample_full_toml()).unwrap();
     assert_eq!(cfg.host.bind.as_deref(), Some("127.0.0.1:7421"));
-    assert_eq!(
-        cfg.plugins.link.bind_addr.as_deref(),
-        Some("127.0.0.1:0")
-    );
     assert_eq!(cfg.plugins.rooms.remote_runtime.as_deref(), None);
     assert_eq!(cfg.plugins.checkins.stall_ms, 600_000);
     assert_eq!(cfg.plugins.context.owner_utc_offset_minutes, -360);
     assert_eq!(cfg.plugins.context.max_depth, 3);
     assert_eq!(cfg.plugins.agents_md.max_bytes_per_file, 16_384);
-    let podman = cfg.plugins.runtime_podman.as_ref().unwrap();
-    assert_eq!(podman.image, "nacho-box:latest");
-    assert_eq!(podman.host_id.as_deref(), Some("arch"));
-    assert_eq!(cfg.plugins.ci.scaleset_helper, "dyna-ci-scaleset");
     assert_eq!(
         cfg.plugins
             .model_pool
@@ -209,8 +182,7 @@ fn cli_overrides_toml_and_env_token_works() {
 
 #[tokio::test]
 async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
 
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let status = host.kernel.status();
@@ -254,8 +226,7 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
 
 #[tokio::test]
 async fn boot_mounts_nacho_file_store_local_and_roundtrips_files() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
 
     assert!(
@@ -292,8 +263,7 @@ async fn boot_mounts_nacho_file_store_local_and_roundtrips_files() {
 
 #[tokio::test]
 async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
 
     let listed = host
@@ -333,8 +303,7 @@ async fn sessions_get_rooms_session_tool_and_no_nacho_thread_or_swarm_tools() {
 
 #[tokio::test]
 async fn sessions_get_dyna_jobs_run_command_once_and_job_tool() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
 
     let listed = host
@@ -364,8 +333,7 @@ async fn sessions_get_dyna_jobs_run_command_once_and_job_tool() {
 
 #[tokio::test]
 async fn serve_refuses_non_loopback_without_token() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 0);
 
@@ -378,8 +346,7 @@ async fn serve_refuses_non_loopback_without_token() {
 
 #[tokio::test]
 async fn bearer_auth_rejects_missing_and_wrong_token() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let router = build_router(&host, Some("top-secret".to_owned()));
 
@@ -415,8 +382,7 @@ async fn bearer_auth_rejects_missing_and_wrong_token() {
 
 #[tokio::test]
 async fn owner_service_dispatches_to_rooms_and_model_pool() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let router = build_router(&host, Some("top-secret".to_owned()));
 
@@ -527,8 +493,7 @@ fn plugins_dir_defaults_under_the_data_dir_and_can_be_set() {
 #[tokio::test]
 async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
     let dir = std::env::temp_dir().join(format!("dynacho-empty-plugins-{}", std::process::id()));
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
         .await
         .unwrap();
@@ -544,8 +509,7 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
     let dir = std::env::temp_dir().join(format!("dynacho-wasm-plugins-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&wasm, dir.join("dyna_ui.wasm")).unwrap();
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
         .await
         .unwrap();
@@ -569,8 +533,7 @@ async fn the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot() {
     let dir = std::env::temp_dir().join(format!("dynacho-rooms-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&wasm, dir.join("dyna_rooms_ui.wasm")).unwrap();
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
         .await
         .unwrap();
@@ -603,8 +566,7 @@ async fn the_wasm_home_in_the_plugins_dir_is_active_after_boot() {
     let dir = std::env::temp_dir().join(format!("dynacho-home-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::copy(&wasm, dir.join("dyna_home.wasm")).unwrap();
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory_with_plugins_dir(&plugins, &dir)
         .await
         .unwrap();
@@ -632,8 +594,7 @@ async fn the_wasm_home_in_the_plugins_dir_is_active_after_boot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_registers_all_expected_runtimes() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let listed = host
         .kernel
@@ -647,17 +608,14 @@ async fn boot_registers_all_expected_runtimes() {
         .iter()
         .filter_map(|rt| rt["id"].as_str().map(str::to_owned))
         .collect();
-    for expected in ["local", "cloudflare", "podman", "boat", "incus", "sandbox-router"] {
+    for expected in ["local", "cloudflare", "boat", "incus", "sandbox-router"] {
         assert!(ids.contains(expected), "missing runtime {expected} in {ids:?}");
     }
     host.shutdown().await;
 }
 
 mod agent_cli_mount;
-mod claim_ack;
 mod connect_page;
 mod launcher_routes;
-mod link_pre_model;
-mod link_prompt;
 mod office_preview;
 mod wasm_sources;

@@ -2,12 +2,10 @@
 
 mod support;
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use dyna_goals::{DynaGoalsNativePlugin, GoalState, ListGoalsRes};
-use dyna_link_client::{ClientConfig, DynaLinkClientPlugin};
-use dyna_link::DynaLinkNativePlugin;
 use dyna_ops::{
     DynaOpsNativePlugin, OpDecideRes, OpListRes, OpState, OpSubmitRes, OpWithdrawRes,
     QuestionAnswerRes, QuestionListRes, SERVICE as SERVICE_OPS,
@@ -21,171 +19,23 @@ use dyna_subscriptions::{
     AddRes as SubAddRes, DynaSubscriptionsNativePlugin, IngestFeedRes, ListRes as SubListRes,
     SERVICE as SERVICE_SUBS, TickRes,
 };
-use nacho_contracts::agent::{
-    LoopPhase, RunTurnReq, SystemPromptPayload, SystemPromptSection, TurnRes,
-};
-use nacho_contracts::http::{HttpRequest, HttpResponse};
-use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
+use nacho_contracts::agent::{LoopPhase, RunTurnReq, TurnRes};
+use nacho_contracts::llm::ToolCall;
 use nacho_contracts::{services, topics};
 use nacho_contracts::timer::{
     CancelOwnerTimersReq, CancelOwnerTimersRes, CancelTimerReq, CancelTimerRes, ScheduleTimerReq,
     ScheduleTimerRes,
 };
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsRes};
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use nacho_durable_loop::DurableLoopNativePlugin;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
 };
-use nacho_tools_core::ToolsCoreNativePlugin;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::net::TcpStream;
 use tokio::sync::Notify;
 use support::*;
-
-struct LoopbackHttpPlugin;
-
-impl PluginInstance for LoopbackHttpPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.http".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![services::HTTP.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.provide_service(services::HTTP)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        _service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            if method != "request" {
-                return Err(KernelError::plugin("unknown_method", method));
-            }
-            let req: HttpRequest = input.parse_json()?;
-            let res = send_loopback_http(req).await?;
-            Payload::json(&res)
-        })
-    }
-}
-
-struct TestPromptPlugin {
-    id: &'static str,
-    base: Option<&'static str>,
-    content: &'static str,
-}
-
-impl PluginInstance for TestPromptPlugin {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: self.id.to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: Vec::new(),
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(
-        &'a self,
-        ctx: Context,
-        _config: Payload,
-    ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, 10)?;
-            Ok(())
-        })
-    }
-
-    fn on_intercept<'a>(
-        &'a self,
-        _topic: &'a str,
-        data: Payload,
-    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
-        Box::pin(async move {
-            let mut payload: SystemPromptPayload = data.parse_json()?;
-            if let Some(base) = self.base {
-                payload.base = base.to_owned();
-            }
-            payload.sections.push(SystemPromptSection {
-                id: format!("{}.section", self.id),
-                priority: 10,
-                content: self.content.to_owned(),
-            });
-            Ok(InterceptOutcome::Pass(Payload::json(&payload)?))
-        })
-    }
-}
-
-async fn send_loopback_http(req: HttpRequest) -> Result<HttpResponse, KernelError> {
-    let rest = req
-        .url
-        .strip_prefix("http://")
-        .ok_or_else(|| KernelError::plugin("bad_url", "expected http:// url"))?;
-    let (host_port, path) = match rest.split_once('/') {
-        Some((hp, tail)) => (hp, format!("/{tail}")),
-        None => (rest, "/".to_owned()),
-    };
-    let body = req.body.unwrap_or_default();
-    let mut head = format!(
-        "{} {path} HTTP/1.1\r\nHost: {host_port}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        req.method,
-        body.len()
-    );
-    for (k, v) in &req.headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-    let mut stream = TcpStream::connect(host_port)
-        .await
-        .map_err(|err| KernelError::plugin("http_connect", err.to_string()))?;
-    stream
-        .write_all(head.as_bytes())
-        .await
-        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
-    stream
-        .write_all(body.as_bytes())
-        .await
-        .map_err(|err| KernelError::plugin("http_write", err.to_string()))?;
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .await
-        .map_err(|err| KernelError::plugin("http_read", err.to_string()))?;
-    parse_loopback_response(&raw)
-}
-
-fn parse_loopback_response(raw: &[u8]) -> Result<HttpResponse, KernelError> {
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| KernelError::plugin("http_parse", "malformed response"))?;
-    let head = std::str::from_utf8(&raw[..split])
-        .map_err(|err| KernelError::plugin("http_parse", err.to_string()))?;
-    let status: u16 = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|c| c.parse().ok())
-        .ok_or_else(|| KernelError::plugin("http_parse", "missing status"))?;
-    let body = String::from_utf8_lossy(&raw[split + 4..]).into_owned();
-    Ok(HttpResponse {
-        status,
-        headers: BTreeMap::new(),
-        body,
-    })
-}
 
 async fn mount_rooms_kernel(
     llm: Arc<MockLlmPlugin>,
@@ -197,34 +47,6 @@ async fn mount_rooms_kernel(
         .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, Payload::empty())
         .await?;
     Ok((kernel, rooms))
-}
-
-async fn mount_rooms_with_link_kernel(
-    llm: Arc<MockLlmPlugin>,
-    codemode: Arc<MockCodeModePlugin>,
-    link_first: bool,
-) -> Result<(Kernel, Arc<DynaRoomsNativePlugin>, Arc<DynaLinkNativePlugin>), KernelError> {
-    let kernel = mount_base_kernel(llm, codemode).await?;
-    let link = Arc::new(DynaLinkNativePlugin::new());
-    let rooms = Arc::new(DynaRoomsNativePlugin::new());
-    let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
-    let rooms_cfg = Payload::empty();
-    if link_first {
-        let _ = kernel
-            .register_plugin(link.clone() as Arc<dyn PluginInstance>, link_cfg)
-            .await?;
-        let _ = kernel
-            .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, rooms_cfg)
-            .await?;
-    } else {
-        let _ = kernel
-            .register_plugin(rooms.clone() as Arc<dyn PluginInstance>, rooms_cfg)
-            .await?;
-        let _ = kernel
-            .register_plugin(link.clone() as Arc<dyn PluginInstance>, link_cfg)
-            .await?;
-    }
-    Ok((kernel, rooms, link))
 }
 
 #[derive(Default)]
@@ -379,55 +201,15 @@ async fn start_session_id(
         .ok_or_else(|| KernelError::plugin("bad_response", "missing session.id"))
 }
 
-async fn mount_box_client(
+async fn invoke_session_tool(
     kernel: &Kernel,
-    room_id: &str,
-    session_id: &str,
-) -> Result<Kernel, KernelError> {
-    let minted: Value = call_json(
-        kernel,
-        SERVICE_ROOMS,
-        "mint_bridge_token",
-        json!({"room_id": room_id, "session_id": session_id}),
-    )
-    .await?;
-    let token = minted["token"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing token"))?
-        .to_owned();
-    let url = minted["url"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing url"))?
-        .to_owned();
-    let box_kernel = Kernel::new();
-    let _ = box_kernel
-        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
-        .await?;
-    let _ = box_kernel
-        .register_plugin(Arc::new(MemoryStoragePlugin::default()), Payload::empty())
-        .await?;
-    let _ = box_kernel
-        .register_plugin(Arc::new(ToolsCoreNativePlugin::new()), Payload::empty())
-        .await?;
-    let cfg = Payload::json(&ClientConfig {
-        bridge_url: url,
-        token,
-    })?;
-    let _ = box_kernel
-        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), cfg)
-        .await?;
-    Ok(box_kernel)
-}
-
-async fn invoke_box_tool(
-    box_kernel: &Kernel,
     session_id: &str,
     tool_name: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, KernelError> {
     call_json(
-        box_kernel,
-        SERVICE_CLIENT,
+        kernel,
+        SERVICE_ROOMS,
         "invoke_tool",
         json!(InvokeToolReq {
             session_id: session_id.to_owned(),
@@ -442,10 +224,7 @@ async fn invoke_box_tool(
 async fn e2e_room_tree_durable_loop_turn_and_parent_reply() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) =
-        mount_rooms_with_link_kernel(Arc::clone(&llm), codemode, true)
-            .await
-            .unwrap();
+    let (kernel, _rooms) = mount_rooms_kernel(Arc::clone(&llm), codemode).await.unwrap();
     let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
         .await
@@ -457,10 +236,9 @@ async fn e2e_room_tree_durable_loop_turn_and_parent_reply() {
     llm.push("worker finished task", Vec::new());
     llm.push("lead got worker reply", Vec::new());
 
-    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
-    let post_res = invoke_box_tool(
-        &box_kernel,
-        "ignored",
+    let post_res = invoke_session_tool(
+        &kernel,
+        &lead_id,
         "post",
         json!({"text": "run task", "mentions": ["@worker"]}),
     )
@@ -539,318 +317,6 @@ async fn e2e_mid_turn_steer_and_pre_model_live_context_diff() {
     let next_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 2, "step": 1})).unwrap();
     let second: Value = kernel.emit(topics::AGENT_PRE_MODEL, next_req).await.unwrap().parse_json().unwrap();
     assert_eq!(second["messages"].as_array().unwrap().len(), 0);
-}
-
-#[tokio::test]
-async fn e2e_loopback_tcp_bridge_auth_spoof_rejection_and_revocation() {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
-        .await
-        .unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
-
-    let posted = invoke_box_tool(
-        &box_kernel,
-        "spoofed_other_session",
-        "post",
-        json!({"text": "hello over tcp"}),
-    )
-    .await
-    .unwrap();
-    assert!(posted.ok);
-    let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id}))
-        .await
-        .unwrap();
-    assert_eq!(feed[0]["from"]["session"], worker_id);
-
-    let listed = invoke_box_tool(
-        &box_kernel,
-        "spoofed_other_session",
-        "session",
-        json!({"action": "list"}),
-    )
-    .await
-    .unwrap();
-    assert!(listed.ok && listed.output.contains("worker"));
-
-    let _: Value = call_json(
-        &kernel,
-        SERVICE_ROOMS,
-        "revoke_bridge_token",
-        json!({"session_id": &worker_id}),
-    )
-    .await
-    .unwrap();
-    let rejected = invoke_box_tool(
-        &box_kernel,
-        &worker_id,
-        "post",
-        json!({"text": "after revoke"}),
-    )
-    .await
-    .unwrap();
-    assert!(!rejected.ok && rejected.summary.contains("401"));
-}
-
-#[tokio::test]
-async fn e2e_box_model_call_is_forwarded_to_the_hosts_profiles_over_the_link() {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
-    let _: Value = call_json(
-        &kernel,
-        "service.dyna_link",
-        "allow",
-        json!({"plugin_id": "dyna.profiles", "service": SERVICE_PROFILES, "methods": ["link_complete"]}),
-    )
-    .await
-    .unwrap();
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
-        .await
-        .unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
-    let request = |model: &str| {
-        let mut config = mock_model_config();
-        config.provider = SERVICE_PROFILES.to_owned();
-        config.model = model.to_owned();
-        json!(CompleteReq {
-            config,
-            messages: Vec::new(),
-            tools: Vec::new(),
-            stream_session_id: Some("spoofed".to_owned()),
-            headers: Default::default(),
-        })
-    };
-    let answered: CompleteRes = call_json(&box_kernel, SERVICE_PROFILES, "complete", request("worker"))
-        .await
-        .unwrap();
-    assert_eq!(answered.content, format!("host answered {worker_id}"));
-    let err = call_json::<CompleteRes>(&box_kernel, SERVICE_PROFILES, "complete", request("missing"))
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("profile_not_found"), "{err}");
-}
-
-async fn add_prompt_section(
-    kernel: &Kernel,
-    id: &'static str,
-    base: Option<&'static str>,
-    content: &'static str,
-) -> Result<(), KernelError> {
-    kernel
-        .register_plugin(
-            Arc::new(TestPromptPlugin { id, base, content }),
-            Payload::empty(),
-        )
-        .await?;
-    Ok(())
-}
-
-#[tokio::test]
-async fn e2e_box_client_registers_the_link_tools() -> Result<(), KernelError> {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
-        .await
-        .unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id)
-        .await
-        .unwrap();
-
-    let listed: ListToolsRes = call_json(&box_kernel, services::TOOLS, "list_defs", json!({}))
-        .await
-        .unwrap();
-    let post = listed.tools.iter().find(|def| def.name == "post").unwrap();
-    assert!(post.description.contains("Post a message"));
-    assert!(listed.tools.iter().any(|def| def.name == "session"));
-    assert_eq!(
-        listed.tools.iter().filter(|def| def.name == "post").count(),
-        1
-    );
-
-    let invoked: InvokeToolRes = invoke_box_tool(&box_kernel, "worker", "post", json!({"text": "hi"}))
-        .await?;
-    assert!(invoked.ok, "{:?}", invoked.summary);
-    Ok(())
-}
-
-#[tokio::test]
-async fn e2e_box_client_merges_the_hosts_prompt_into_the_boxs() -> Result<(), KernelError> {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
-    add_prompt_section(&kernel, "nacho.projects", None, "Active project: host").await?;
-    add_prompt_section(
-        &kernel,
-        "dyna.context",
-        Some("You are a Dyna agent."),
-        "<dyna_time>02:00 UTC</dyna_time>",
-    )
-    .await?;
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
-        .await
-        .unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id)
-        .await
-        .unwrap();
-    add_prompt_section(&box_kernel, "nacho.projects", None, "Active project: box").await?;
-
-    let payload = SystemPromptPayload {
-        session_id: "box-local".to_owned(),
-        base: "You are Nacho.".to_owned(),
-        sections: Vec::new(),
-    };
-    let merged: SystemPromptPayload = box_kernel
-        .emit(topics::AGENT_SYSTEM_PROMPT, Payload::json(&payload)?)
-        .await?
-        .parse_json()?;
-    assert_eq!(merged.session_id, "box-local");
-    assert_eq!(merged.base, "You are a Dyna agent.");
-    let sections: Vec<(&str, &str)> = merged
-        .sections
-        .iter()
-        .map(|section| (section.id.as_str(), section.content.as_str()))
-        .collect();
-    assert_eq!(
-        sections,
-        [
-            ("nacho.projects.section", "Active project: box"),
-            ("dyna.context.section", "<dyna_time>02:00 UTC</dyna_time>"),
-        ]
-    );
-    Ok(())
-}
-
-#[tokio::test]
-async fn e2e_box_client_fails_the_prompt_emit_while_the_host_is_unreachable()
--> Result<(), KernelError> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    drop(listener);
-    let box_kernel = Kernel::new();
-    let _ = box_kernel
-        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
-        .await?;
-    let cfg = Payload::json(&ClientConfig {
-        bridge_url: url,
-        token: "tok".to_owned(),
-    })?;
-    let _ = box_kernel
-        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), cfg)
-        .await?;
-    let state = box_kernel
-        .status()
-        .plugins
-        .into_iter()
-        .find(|plugin| plugin.id == "dyna.link-client")
-        .unwrap()
-        .state;
-    assert!(format!("{state:?}").contains("http_connect"), "{state:?}");
-
-    let box_kernel = Kernel::new();
-    let _ = box_kernel
-        .register_plugin(Arc::new(LoopbackHttpPlugin), Payload::empty())
-        .await?;
-    let _ = box_kernel
-        .register_plugin(Arc::new(DynaLinkClientPlugin::new()), Payload::empty())
-        .await?;
-    let payload = SystemPromptPayload {
-        session_id: "box-local".to_owned(),
-        base: "You are Nacho.".to_owned(),
-        sections: Vec::new(),
-    };
-    let err = box_kernel
-        .emit(topics::AGENT_SYSTEM_PROMPT, Payload::json(&payload)?)
-        .await
-        .unwrap_err();
-    assert!(err.to_string().contains("not_configured"), "{err}");
-    Ok(())
-}
-
-#[tokio::test]
-async fn e2e_link_mount_order_independence_via_ready_event() {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, false)
-        .await
-        .unwrap();
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &root_id, "")
-        .await
-        .unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
-
-    let posted = invoke_box_tool(
-        &box_kernel,
-        &worker_id,
-        "post",
-        json!({"text": "mounted rooms before link"}),
-    )
-    .await
-    .unwrap();
-    assert!(posted.ok);
-    let hook_req = Payload::json(&json!({"session_id": &worker_id, "turn_id": 1, "step": 0})).unwrap();
-    let pre: Value = box_kernel
-        .emit(topics::AGENT_PRE_MODEL, hook_req)
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert!(pre["messages"][0]["content"].as_str().unwrap().contains("Contacts: you=worker"));
-}
-
-#[tokio::test]
-async fn e2e_link_subtree_close_revokes_all_descendant_tokens() {
-    let llm = Arc::new(MockLlmPlugin::default());
-    let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
-    let (room_id, root_id) = create_room_ids(&kernel).await.unwrap();
-    let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "")
-        .await
-        .unwrap();
-    let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "")
-        .await
-        .unwrap();
-    let lead_box = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
-    let worker_box = mount_box_client(&kernel, &room_id, &worker_id).await.unwrap();
-
-    assert!(invoke_box_tool(&lead_box, &lead_id, "session", json!({"action": "list"})).await.unwrap().ok);
-    assert!(invoke_box_tool(&worker_box, &worker_id, "session", json!({"action": "list"})).await.unwrap().ok);
-
-    let _: Value = call_json(
-        &kernel,
-        SERVICE_ROOMS,
-        "owner_close_session",
-        json!({"room_id": &room_id, "session_id": &lead_id}),
-    )
-    .await
-    .unwrap();
-
-    let lead_after = invoke_box_tool(&lead_box, &lead_id, "post", json!({"text": "stale"}))
-        .await
-        .unwrap();
-    let worker_after = invoke_box_tool(&worker_box, &worker_id, "post", json!({"text": "stale"}))
-        .await
-        .unwrap();
-    assert!(!lead_after.ok && lead_after.summary.contains("401"));
-    assert!(!worker_after.ok && worker_after.summary.contains("401"));
 }
 
 #[tokio::test]
@@ -1391,7 +857,7 @@ async fn mount_ops_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
 ) -> Result<Kernel, KernelError> {
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true).await?;
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await?;
     let _ = kernel
         .register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty())
         .await?;
@@ -1410,71 +876,28 @@ async fn mount_ops_kernel(
     Ok(kernel)
 }
 
-async fn call_link_json(
-    kernel: &Kernel,
-    ids: (&str, &str),
-    target: (&str, &str),
-    payload: Value,
-) -> Result<Value, KernelError> {
-    let (room_id, session_id) = ids;
-    let (service, method) = target;
-    let minted: Value = call_json(
-        kernel,
-        SERVICE_ROOMS,
-        "mint_bridge_token",
-        json!({"room_id": room_id, "session_id": session_id}),
-    )
-    .await?;
-    let token = minted["token"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing token"))?;
-    let url = minted["url"]
-        .as_str()
-        .ok_or_else(|| KernelError::plugin("bad_response", "missing url"))?;
-    let mut headers = BTreeMap::new();
-    headers.insert("Authorization".to_owned(), format!("Bearer {token}"));
-    headers.insert("Content-Type".to_owned(), "application/json".to_owned());
-    let body = json!({ "service": service, "method": method, "payload": payload }).to_string();
-    let res = send_loopback_http(HttpRequest {
-        method: "POST".to_owned(),
-        url: format!("{url}/link/call"),
-        headers,
-        body: Some(body),
-    })
-    .await?;
-    let parsed: Value = serde_json::from_str(&res.body)
-        .map_err(|err| KernelError::plugin("bad_json", err.to_string()))?;
-    if parsed.get("ok").and_then(Value::as_bool) != Some(true) {
-        return Err(KernelError::plugin("link_error", parsed.to_string()));
-    }
-    Ok(parsed.get("result").cloned().unwrap_or(Value::Null))
-}
-
 #[tokio::test]
 async fn e2e_ops_fail_closed_without_dyna_ops() {
     let llm = Arc::new(MockLlmPlugin::default());
     let codemode = Arc::new(MockCodeModePlugin::default());
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true)
-        .await
-        .unwrap();
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
     let child_a = start_session_id(&kernel, &room_id, "child-a", &lead_id, "").await.unwrap();
     let child_b = start_session_id(&kernel, &room_id, "child-b", &lead_id, "").await.unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
 
-    let start_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "w", "profile": "mock"})).await.unwrap();
+    let start_res = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "w", "profile": "mock"})).await.unwrap();
     assert!(!start_res.ok && start_res.summary.contains("approval_required"));
-    let move_res = invoke_box_tool(
-        &box_kernel,
-        "x",
+    let move_res = invoke_session_tool(
+        &kernel,
+        &lead_id,
         "session",
         json!({"action": "move", "session": &child_a, "new_parent": &child_b}),
     )
     .await
     .unwrap();
     assert!(!move_res.ok && move_res.summary.contains("approval_required"));
-    let close_res = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "close", "session": &child_a}))
+    let close_res = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "close", "session": &child_a}))
         .await
         .unwrap();
     assert!(!close_res.ok && close_res.summary.contains("approval_required"));
@@ -1487,9 +910,8 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &lead_id).await.unwrap();
 
-    let pending = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "worker", "profile": "mock"}))
+    let pending = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "worker", "profile": "mock"}))
         .await
         .unwrap();
     assert!(!pending.ok && pending.summary.contains("approval_pending"));
@@ -1511,7 +933,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     let created = sessions["sessions"].as_array().unwrap().iter().find(|s| s["session"]["name"] == "worker").unwrap();
     assert_eq!(created["session"]["parent"], lead_id);
 
-    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "denied-w", "profile": "mock"})).await.unwrap();
+    let _ = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "denied-w", "profile": "mock"})).await.unwrap();
     let ops2: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let denied: OpDecideRes = call_json(
         &kernel,
@@ -1523,7 +945,7 @@ async fn e2e_ops_approval_flow_decide_deny_and_withdraw() {
     .unwrap();
     assert_eq!(denied.operation.state, OpState::Denied);
 
-    let _ = invoke_box_tool(&box_kernel, "x", "session", json!({"action": "start", "name": "withdrawn-w", "profile": "mock"})).await.unwrap();
+    let _ = invoke_session_tool(&kernel, &lead_id, "session", json!({"action": "start", "name": "withdrawn-w", "profile": "mock"})).await.unwrap();
     let ops3: OpListRes = owner_ops_call(&kernel, "op_list", json!({"room_id": &room_id})).await.unwrap();
     let withdrawn: OpWithdrawRes = owner_ops_call(&kernel, "op_withdraw", json!({"id": &ops3.operations[0].id}))
         .await
@@ -1537,11 +959,10 @@ async fn e2e_ops_root_start_with_approval_required_creates_exactly_one_session()
     let codemode = Arc::new(MockCodeModePlugin::default());
     let kernel = mount_ops_kernel(llm, codemode).await.unwrap();
     let (room_id, root_id) = create_approval_room_ids(&kernel).await.unwrap();
-    let box_kernel = mount_box_client(&kernel, &room_id, &root_id).await.unwrap();
 
-    let started = invoke_box_tool(
-        &box_kernel,
-        "x",
+    let started = invoke_session_tool(
+        &kernel,
+        &root_id,
         "session",
         json!({"action": "start", "name": "solo", "profile": "mock"}),
     )
@@ -1623,11 +1044,15 @@ async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
     let lead_id = start_session_id(&kernel, &room_id, "lead", &root_id, "").await.unwrap();
     let worker_id = start_session_id(&kernel, &room_id, "worker", &lead_id, "").await.unwrap();
 
-    let q1 = call_link_json(
+    let q1: Value = call_json(
         &kernel,
-        (&room_id, &worker_id),
-        (SERVICE_OPS, "link_question"),
-        json!({"action": "ask", "text": "deploy now?", "meanwhile": "running checks"}),
+        SERVICE_OPS,
+        "link_question",
+        json!({
+            "room_id": &room_id,
+            "session_id": &worker_id,
+            "payload": {"action": "ask", "text": "deploy now?", "meanwhile": "running checks"}
+        }),
     )
     .await
     .unwrap();
@@ -1643,11 +1068,15 @@ async fn e2e_ops_question_hold_answer_and_close_withdrawal() {
     let feed: Vec<Value> = call_json(&kernel, SERVICE_ROOMS, "read_feed", json!({"room_id": &room_id})).await.unwrap();
     assert!(feed.iter().any(|e| e["post"]["text"].as_str().unwrap_or("").contains("go ahead")));
 
-    let _ = call_link_json(
+    let _: Value = call_json(
         &kernel,
-        (&room_id, &worker_id),
-        (SERVICE_OPS, "link_question"),
-        json!({"action": "ask", "text": "second q?", "meanwhile": "cleaning up"}),
+        SERVICE_OPS,
+        "link_question",
+        json!({
+            "room_id": &room_id,
+            "session_id": &worker_id,
+            "payload": {"action": "ask", "text": "second q?", "meanwhile": "cleaning up"}
+        }),
     )
     .await
     .unwrap();
@@ -1731,7 +1160,7 @@ async fn mount_subs_kernel(
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
 ) -> Result<(Kernel, Arc<TestTimerPlugin>), KernelError> {
-    let (kernel, _rooms, _link) = mount_rooms_with_link_kernel(llm, codemode, true).await?;
+    let (kernel, _rooms) = mount_rooms_kernel(llm, codemode).await?;
     let timer = Arc::new(TestTimerPlugin::default());
     let _ = kernel
         .register_plugin(timer.clone() as Arc<dyn PluginInstance>, Payload::empty())
@@ -2145,7 +1574,6 @@ async fn mount_restartable_rooms_kernel(
     storage: Arc<MemoryStoragePlugin>,
     llm: Arc<MockLlmPlugin>,
     codemode: Arc<MockCodeModePlugin>,
-    with_link: bool,
 ) -> Result<Kernel, KernelError> {
     let kernel = Kernel::new();
     let _ = kernel.register_plugin(storage, Payload::empty()).await?;
@@ -2156,10 +1584,6 @@ async fn mount_restartable_rooms_kernel(
     let _ = kernel.register_plugin(Arc::new(TestOwnerPlugin::default()), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(MockProfilesPlugin), Payload::empty()).await?;
     let _ = kernel.register_plugin(Arc::new(DynaResponsibilitiesNativePlugin::new()), Payload::empty()).await?;
-    if with_link {
-        let link_cfg = Payload::json(&json!({ "bind_addr": "127.0.0.1:0" }))?;
-        let _ = kernel.register_plugin(Arc::new(DynaLinkNativePlugin::new()), link_cfg).await?;
-    }
     let _ = kernel.register_plugin(Arc::new(DynaRoomsNativePlugin::new()), Payload::empty()).await?;
     Ok(kernel)
 }
@@ -2172,7 +1596,6 @@ async fn e2e_restart_before_turn_claims_input() {
         Arc::clone(&storage),
         Arc::clone(&llm1),
         Arc::new(MockCodeModePlugin::default()),
-        false,
     )
     .await
     .unwrap();
@@ -2198,7 +1621,6 @@ async fn e2e_restart_before_turn_claims_input() {
         Arc::clone(&storage),
         Arc::clone(&llm2),
         Arc::new(MockCodeModePlugin::default()),
-        false,
     )
     .await
     .unwrap();
@@ -2219,7 +1641,7 @@ async fn e2e_restart_mid_turn_redelivers_once_with_restart_notice() {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
     });
-    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1, false)
+    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1)
         .await
         .unwrap();
     let (room_id, _root_id) = create_room_ids(&kernel1).await.unwrap();
@@ -2239,7 +1661,6 @@ async fn e2e_restart_mid_turn_redelivers_once_with_restart_notice() {
         Arc::clone(&storage),
         Arc::clone(&llm2),
         Arc::new(MockCodeModePlugin::default()),
-        false,
     )
     .await
     .unwrap();
@@ -2265,7 +1686,7 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
         entered: Some(Arc::clone(&entered)),
         release: Some(Arc::clone(&release)),
     });
-    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1, true)
+    let kernel1 = mount_restartable_rooms_kernel(Arc::clone(&storage), Arc::clone(&llm1), cm1)
         .await
         .unwrap();
     let (room_id, root_id) = create_room_ids(&kernel1).await.unwrap();
@@ -2278,12 +1699,10 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
         .unwrap();
     entered.notified().await;
 
-    let box_kernel = mount_box_client(&kernel1, &room_id, &root_id).await.unwrap();
-    let post_res = invoke_box_tool(&box_kernel, "ignored", "post", json!({"text": "hello after restart"}))
+    let post_res = invoke_session_tool(&kernel1, &root_id, "post", json!({"text": "hello after restart"}))
         .await
         .unwrap();
     assert!(post_res.ok);
-    drop(box_kernel);
     drop(kernel1);
 
     let llm2 = Arc::new(MockLlmPlugin::default());
@@ -2292,7 +1711,6 @@ async fn e2e_restart_after_turn_posted_does_not_repeat() {
         Arc::clone(&storage),
         Arc::clone(&llm2),
         Arc::new(MockCodeModePlugin::default()),
-        false,
     )
     .await
     .unwrap();

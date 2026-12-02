@@ -7,8 +7,7 @@ use super::*;
 
 #[tokio::test]
 async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_providers() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
 
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let active = host
