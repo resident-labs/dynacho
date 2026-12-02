@@ -302,7 +302,7 @@ fn push_model_scoped(windows: &mut Vec<ClaudeUsageWindow>, raw: Option<&Value>) 
         return;
     };
     for entry in list {
-        let Some(obj) = entry.and_then(Value::as_object) else {
+        let Some(obj) = entry.as_object() else {
             continue;
         };
         let Some(name) = non_empty_str(obj.get("display_name")) else {
