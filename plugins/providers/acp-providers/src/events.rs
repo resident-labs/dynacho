@@ -1,16 +1,42 @@
+use std::time::{Duration, Instant};
+
 use nacho_contracts::agent::{LoopPhase, TurnRes};
+use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::session::AppendEventReq;
+use nacho_contracts::topics;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_void};
+use crate::host::{Host, HostError, call_void, kv_delete, kv_put};
 use crate::manifest::SESSION_SERVICE;
+
+pub(crate) const STREAM_NS: &str = "loop_stream";
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
 pub(crate) struct TurnProjection {
     pub answer: String,
+    pub segment_text: String,
     pub steps: u32,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub last_stream_flush: Option<Instant>,
+}
+
+pub(crate) async fn append_user_message<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    content: &str,
+    images: &[ImageAttachment],
+) -> Result<(), HostError> {
+    clear_stream(host, session_id).await;
+    let payload = if images.is_empty() {
+        json!({ "role": "user", "content": content })
+    } else {
+        json!({ "role": "user", "content": content, "images": images })
+    };
+    append_event(host, session_id, "user_message", payload).await?;
+    emit_ui_updated(host, session_id).await;
+    Ok(())
 }
 
 pub(crate) async fn project_update<H: Host + ?Sized>(
@@ -43,14 +69,27 @@ pub(crate) async fn finish_turn<H: Host + ?Sized>(
     turn_id: u64,
     state: TurnProjection,
 ) -> Result<TurnRes, HostError> {
-    let payload = json!({
-        "answer": state.answer,
+    clear_stream(host, session_id).await;
+    if !state.segment_text.trim().is_empty() {
+        append_event(
+            host,
+            session_id,
+            "assistant_message",
+            json!({ "role": "assistant", "content": &state.segment_text }),
+        )
+        .await?;
+    }
+    let done_payload = json!({
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "answer": &state.answer,
         "usage": {
             "input_tokens": state.input_tokens,
             "output_tokens": state.output_tokens,
         },
     });
-    append_event(host, session_id, "agent.done", payload).await?;
+    let _ = host.emit(topics::AGENT_DONE, done_payload).await;
+    emit_ui_updated(host, session_id).await;
     Ok(TurnRes {
         session_id: session_id.to_owned(),
         turn_id,
@@ -60,6 +99,82 @@ pub(crate) async fn finish_turn<H: Host + ?Sized>(
         },
         steps_executed: state.steps,
     })
+}
+
+pub(crate) async fn finish_cancelled<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    turn_id: u64,
+    state: TurnProjection,
+) -> Result<TurnRes, HostError> {
+    clear_stream(host, session_id).await;
+    if !state.segment_text.trim().is_empty() {
+        append_event(
+            host,
+            session_id,
+            "assistant_message",
+            json!({ "role": "assistant", "content": &state.segment_text }),
+        )
+        .await?;
+    }
+    let payload = json!({
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "answer": "Stopped.",
+    });
+    append_event(host, session_id, "cancelled", payload.clone()).await?;
+    let _ = host.emit(topics::AGENT_CANCELLED, payload.clone()).await;
+    let _ = host.emit(topics::AGENT_DONE, payload).await;
+    emit_ui_updated(host, session_id).await;
+    Ok(TurnRes {
+        session_id: session_id.to_owned(),
+        turn_id,
+        step: state.steps.max(1),
+        phase: LoopPhase::Completed {
+            answer: "Stopped.".to_owned(),
+        },
+        steps_executed: state.steps,
+    })
+}
+
+pub(crate) async fn record_turn_error<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    turn_id: u64,
+    message: &str,
+    append_error_event: bool,
+) {
+    clear_stream(host, session_id).await;
+    if append_error_event {
+        let _ = append_event(
+            host,
+            session_id,
+            "error",
+            json!({ "role": "system", "content": message }),
+        )
+        .await;
+        let _ = host
+            .emit(
+                topics::AGENT_DONE,
+                json!({
+                    "session_id": session_id,
+                    "turn_id": turn_id,
+                    "error": message,
+                }),
+            )
+            .await;
+    }
+    emit_ui_updated(host, session_id).await;
+}
+
+pub(crate) async fn clear_stream<H: Host + ?Sized>(host: &H, session_id: &str) {
+    let _ = kv_delete(host, STREAM_NS, session_id).await;
+}
+
+pub(crate) async fn emit_ui_updated<H: Host + ?Sized>(host: &H, session_id: &str) {
+    let _ = host
+        .emit(topics::UI_UPDATED, json!({ "session_id": session_id }))
+        .await;
 }
 
 async fn project_delta<H: Host + ?Sized>(
@@ -73,7 +188,16 @@ async fn project_delta<H: Host + ?Sized>(
         return Ok(());
     }
     state.answer.push_str(text);
-    append_event(host, session_id, "agent.delta", json!({ "text": text })).await
+    state.segment_text.push_str(text);
+    let should_flush = state
+        .last_stream_flush
+        .is_none_or(|prev| prev.elapsed() >= STREAM_FLUSH_INTERVAL);
+    if should_flush {
+        let _ = kv_put(host, STREAM_NS, session_id, &state.segment_text).await;
+        emit_ui_updated(host, session_id).await;
+        state.last_stream_flush = Some(Instant::now());
+    }
+    Ok(())
 }
 
 async fn project_thinking<H: Host + ?Sized>(
@@ -85,7 +209,13 @@ async fn project_thinking<H: Host + ?Sized>(
     if text.is_empty() {
         return Ok(());
     }
-    append_event(host, session_id, "agent.thinking", json!({ "text": text })).await
+    let _ = host
+        .emit(
+            topics::AGENT_THINKING,
+            json!({ "session_id": session_id, "text": text }),
+        )
+        .await;
+    Ok(())
 }
 
 async fn project_tool_call<H: Host + ?Sized>(
@@ -94,8 +224,20 @@ async fn project_tool_call<H: Host + ?Sized>(
     body: &Value,
     state: &mut TurnProjection,
 ) -> Result<(), HostError> {
+    if !state.segment_text.trim().is_empty() {
+        let prelude = std::mem::take(&mut state.segment_text);
+        clear_stream(host, session_id).await;
+        state.last_stream_flush = None;
+        append_event(
+            host,
+            session_id,
+            "assistant_message",
+            json!({ "role": "assistant", "content": prelude }),
+        )
+        .await?;
+    }
     state.steps = state.steps.saturating_add(1);
-    let id = body
+    let call_id = body
         .get("toolCallId")
         .or_else(|| body.get("id"))
         .and_then(Value::as_str)
@@ -110,13 +252,15 @@ async fn project_tool_call<H: Host + ?Sized>(
         .or_else(|| body.get("arguments"))
         .cloned()
         .unwrap_or(Value::Null);
-    append_event(
-        host,
-        session_id,
-        "agent.tool_call",
-        json!({ "id": id, "name": name, "arguments": arguments }),
-    )
-    .await
+    let payload = json!({
+        "call_id": call_id,
+        "name": name,
+        "arguments": arguments,
+    });
+    append_event(host, session_id, "tool_call", payload.clone()).await?;
+    let _ = host.emit(topics::AGENT_TOOL_CALL, payload).await;
+    emit_ui_updated(host, session_id).await;
+    Ok(())
 }
 
 async fn project_tool_result<H: Host + ?Sized>(
@@ -131,23 +275,51 @@ async fn project_tool_result<H: Host + ?Sized>(
     if !matches!(status, "completed" | "failed") {
         return Ok(());
     }
-    let id = body
+    let call_id = body
         .get("toolCallId")
         .or_else(|| body.get("id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let output = body
+    let raw_output = body
         .get("rawOutput")
         .or_else(|| body.get("content"))
         .cloned()
         .unwrap_or(Value::Null);
-    append_event(
-        host,
-        session_id,
-        "agent.tool_result",
-        json!({ "id": id, "ok": status == "completed", "output": output }),
-    )
-    .await
+    let ok = status == "completed";
+    let result = normalize_tool_result(ok, raw_output);
+    let payload = json!({
+        "call_id": call_id,
+        "ok": ok,
+        "result": result,
+    });
+    append_event(host, session_id, "tool_result", payload.clone()).await?;
+    let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
+    emit_ui_updated(host, session_id).await;
+    Ok(())
+}
+
+fn normalize_tool_result(ok: bool, raw: Value) -> Value {
+    match raw {
+        Value::Object(mut map) if map.contains_key("output") || map.contains_key("summary") => {
+            map.entry("ok".to_owned()).or_insert(Value::Bool(ok));
+            Value::Object(map)
+        }
+        Value::String(text) => json!({ "ok": ok, "output": text }),
+        Value::Null => json!({ "ok": ok, "output": "" }),
+        Value::Array(items) => {
+            let texts: Vec<&str> = items
+                .iter()
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .collect();
+            let output = if texts.is_empty() {
+                Value::Array(items).to_string()
+            } else {
+                texts.join("\n")
+            };
+            json!({ "ok": ok, "output": output })
+        }
+        other => json!({ "ok": ok, "output": other.to_string() }),
+    }
 }
 
 fn record_usage(body: &Value, state: &mut TurnProjection) {

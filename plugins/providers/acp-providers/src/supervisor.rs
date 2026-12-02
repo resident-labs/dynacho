@@ -29,6 +29,7 @@ pub(crate) struct ManagedSession {
     pub last_activity: Arc<Mutex<Instant>>,
     pub running_step: Arc<AtomicU32>,
     pub supports_vision: Arc<AtomicBool>,
+    pub cancel_requested: Arc<AtomicBool>,
 }
 
 impl ManagedSession {
@@ -144,6 +145,7 @@ impl Supervisor {
         let Some(managed) = self.get(session_id) else {
             return Ok(());
         };
+        managed.cancel_requested.store(true, Ordering::SeqCst);
         let _ = managed.client.session_cancel(&managed.acp_session_id).await;
         let deadline = Instant::now() + timeout;
         while managed.in_flight_prompts.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {

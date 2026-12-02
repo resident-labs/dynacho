@@ -42,27 +42,41 @@ async fn run_turn_projects_acp_updates_into_session_events_and_returns_turn_res(
     assert_eq!(res.phase, LoopPhase::Completed { answer: "hello world".to_owned() });
     assert_eq!(res.steps_executed, 1);
 
-    let kinds: Vec<String> = host
-        .session_events
-        .lock()
-        .unwrap()
+    let events = host.session_events.lock().unwrap().clone();
+    let kinds: Vec<&str> = events
         .iter()
-        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .map(|e| e["kind"].as_str().unwrap())
         .collect();
     assert_eq!(
         kinds,
-        [
-            "agent.thinking",
-            "agent.tool_call",
-            "agent.tool_result",
-            "agent.delta",
-            "agent.delta",
-            "agent.done",
-        ]
+        ["user_message", "tool_call", "tool_result", "assistant_message"]
     );
-    let done = host.session_events.lock().unwrap().last().unwrap().clone();
-    assert_eq!(done["payload"]["usage"]["input_tokens"], 150);
-    assert_eq!(done["payload"]["usage"]["output_tokens"], 20);
+    assert_eq!(events[0]["payload"]["role"], "user");
+    assert_eq!(events[0]["payload"]["content"], "hi");
+    assert_eq!(events[1]["payload"]["call_id"], "tc_1");
+    assert_eq!(events[2]["payload"]["call_id"], "tc_1");
+    assert_eq!(events[2]["payload"]["result"], json!({ "ok": true, "output": "ok" }));
+    assert_eq!(events[3]["payload"]["role"], "assistant");
+    assert_eq!(events[3]["payload"]["content"], "hello world");
+
+    let done = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(topic, _)| topic == nacho_contracts::topics::AGENT_DONE)
+        .map(|(_, data)| data.clone())
+        .unwrap();
+    assert_eq!(done["usage"]["input_tokens"], 150);
+    assert_eq!(done["usage"]["output_tokens"], 20);
+    assert!(
+        host.kv
+            .lock()
+            .unwrap()
+            .get(&(crate::events::STREAM_NS.to_owned(), "ses_1".to_owned()))
+            .is_none()
+    );
+    assert!(!state.supervisor.turn_status("ses_1").running);
 }
 
 #[tokio::test]
@@ -224,6 +238,15 @@ async fn system_prompt_forwards_meta_and_prepends_when_vendor_returns_no_meta() 
     let prompt_calls = log.params_for("session/prompt");
     let last_text = prompt_calls.last().unwrap()["prompt"][0]["text"].as_str().unwrap();
     assert!(last_text.starts_with("use box tools\n\nhello"), "{last_text}");
+    let user_msg = host
+        .session_events
+        .lock()
+        .unwrap()
+        .iter()
+        .rfind(|e| e["session_id"] == "s_pre" && e["kind"] == "user_message")
+        .cloned()
+        .unwrap();
+    assert_eq!(user_msg["payload"]["content"], "hello");
 }
 
 #[tokio::test]
@@ -322,5 +345,48 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
             { "type": "text", "text": "and this one" },
             { "type": "image", "data": "/9j/4AAQ", "mimeType": "image/jpeg" }
         ])
+    );
+}
+
+#[tokio::test]
+async fn turn_error_appends_error_event_clears_stream_and_running_status() {
+    let host = FakeHost::new();
+    seed_account(&host, "a1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    log.prompt_outcomes
+        .lock()
+        .unwrap()
+        .push_back(Err("fatal backend boom".to_owned()));
+    let state = test_state("err-ev", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
+    host.kv.lock().unwrap().insert(
+        (crate::events::STREAM_NS.to_owned(), "ses_err".to_owned()),
+        json!("stale draft"),
+    );
+
+    let err = api::dispatch(
+        &state,
+        &host,
+        "run_turn",
+        run_turn_input("ses_err", "fake-agy", "m", "fail me"),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, "acp_turn_failed");
+    assert!(!state.supervisor.turn_status("ses_err").running);
+    assert!(
+        host.kv
+            .lock()
+            .unwrap()
+            .get(&(crate::events::STREAM_NS.to_owned(), "ses_err".to_owned()))
+            .is_none()
+    );
+    let events = host.session_events.lock().unwrap().clone();
+    let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, ["user_message", "error"]);
+    assert!(
+        events[1]["payload"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("fatal backend boom")
     );
 }
