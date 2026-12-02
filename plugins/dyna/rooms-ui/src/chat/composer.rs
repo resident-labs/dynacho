@@ -1,4 +1,5 @@
 use dyna_room::api::SessionRecord;
+use nacho_contracts::runtime::{ListRuntimesRes, RuntimeReadiness};
 use nacho_contracts::ui::{
     AnimationEasing, AnimationKind, AnimationSpec, ButtonVariant, DropdownItem, DropdownSearch,
     DropdownTriggerStyle, MenuDivider, MenuPlacement, SuggestGroup, UiNode, UiTone,
@@ -132,6 +133,130 @@ fn configure_profiles_item(session_id: &str, divider: bool) -> DropdownItem {
         plugin_id: UI_PLUGIN_ID.to_owned(),
         action_id: "ui.set_settings_tab".to_owned(),
         payload: json!({ "tab": "profiles" }),
+        pin: None,
+    }
+}
+
+pub(super) fn runtime_picker(
+    session: &SessionRecord,
+    room_runtime: Option<&str>,
+    runtimes: &ListRuntimesRes,
+) -> UiNode {
+    let fallback_id = room_runtime
+        .map(str::trim)
+        .filter(|rt| !rt.is_empty())
+        .unwrap_or(runtimes.default_runtime_id.as_str());
+    let default_name = runtime_label(runtimes, fallback_id);
+    let default_label = format!("Default ({default_name})");
+    let chosen = session
+        .runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|rt| !rt.is_empty());
+    let label = chosen.map_or_else(
+        || default_label.clone(),
+        |id| runtime_label(runtimes, id).to_owned(),
+    );
+    let mut items = vec![runtime_item(session, "default", default_label, None, chosen.is_none())];
+    for target in runtimes
+        .runtimes
+        .iter()
+        .filter(|rt| rt.readiness == RuntimeReadiness::Ready && rt.id != "agent-cli")
+    {
+        let active = chosen == Some(target.id.as_str());
+        items.push(runtime_item(
+            session,
+            &target.id,
+            target.label.clone(),
+            Some(&target.id),
+            active,
+        ));
+    }
+    items.push(configure_runtimes_item(&session.id));
+    UiNode::Dropdown {
+        id: format!("dyna.rooms.session-runtime.{}", session.id),
+        label,
+        subtitle: None,
+        icon: Some("server".to_owned()),
+        avatar: None,
+        status_tone: None,
+        variant: ButtonVariant::Ghost,
+        trigger_style: DropdownTriggerStyle::Default,
+        placement: MenuPlacement::Top,
+        menu_animation: Some(AnimationSpec {
+            kind: AnimationKind::SlideDown,
+            duration_ms: 130,
+            easing: AnimationEasing::EaseOut,
+            repeat: false,
+            live: false,
+        }),
+        search: DropdownSearch::Auto,
+        custom_action: None,
+        items,
+        side_panel: None,
+    }
+}
+
+fn runtime_label<'a>(runtimes: &'a ListRuntimesRes, id: &'a str) -> &'a str {
+    runtimes
+        .runtimes
+        .iter()
+        .find(|rt| rt.id == id)
+        .map_or(if id.is_empty() { "This machine" } else { id }, |rt| {
+            rt.label.as_str()
+        })
+}
+
+fn runtime_item(
+    session: &SessionRecord,
+    key: &str,
+    label: String,
+    runtime: Option<&str>,
+    active: bool,
+) -> DropdownItem {
+    DropdownItem {
+        id: format!("dyna.rooms.session-runtime.{}.{key}", session.id),
+        label,
+        value: None,
+        subtitle: None,
+        icon: None,
+        badge: None,
+        group: None,
+        group_icon: None,
+        divider: MenuDivider::None,
+        active,
+        disabled: false,
+        tone: UiTone::Default,
+        service: SERVICE.to_owned(),
+        plugin_id: ID.to_owned(),
+        action_id: "rooms.set_runtime".to_owned(),
+        payload: json!({
+            "room_id": session.room_id,
+            "session_id": session.id,
+            "runtime": runtime,
+        }),
+        pin: None,
+    }
+}
+
+fn configure_runtimes_item(session_id: &str) -> DropdownItem {
+    DropdownItem {
+        id: format!("dyna.rooms.session-runtime.{session_id}.configure"),
+        label: "Configure runtimes...".to_owned(),
+        value: None,
+        subtitle: None,
+        icon: Some("sliders-horizontal".to_owned()),
+        badge: None,
+        group: None,
+        group_icon: None,
+        divider: MenuDivider::Before,
+        active: false,
+        disabled: false,
+        tone: UiTone::Default,
+        service: UI_SERVICE.to_owned(),
+        plugin_id: UI_PLUGIN_ID.to_owned(),
+        action_id: "ui.set_settings_tab".to_owned(),
+        payload: json!({ "tab": "runtimes" }),
         pin: None,
     }
 }

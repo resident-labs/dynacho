@@ -140,6 +140,7 @@ fn session_record(id: &str, name: &str, parent: Option<&str>) -> (String, Sessio
             name: name.to_owned(),
             parent: parent.map(str::to_owned),
             host: String::new(),
+            runtime: None,
             profile: String::new(),
             state: SessionState::Open,
             box_state: BoxState::Ready,

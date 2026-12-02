@@ -70,29 +70,86 @@ pub(crate) async fn profile_runtime_id<H: Host + ?Sized>(
         .filter(|id| !id.is_empty())
 }
 
+pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|rt| !rt.is_empty())
+        .map(str::to_owned)
+}
+
+async fn configured_default_runtime<H: Host + ?Sized>(host: &H) -> Option<String> {
+    let listed = call_json::<_, _, nacho_contracts::runtime::ListRuntimesRes>(
+        host,
+        RUNTIMES_SERVICE,
+        "list",
+        &serde_json::Value::Null,
+    )
+    .await
+    .ok()?;
+    let default_id = listed.default_runtime_id.trim();
+    if default_id.is_empty() || default_id == "local" || default_id == "agent-cli" {
+        return None;
+    }
+    Some(default_id.to_owned())
+}
+
+async fn resolve_sandbox_runtime<H: Host + ?Sized>(
+    host: &H,
+    sess: &SessionRecord,
+    room_runtime: Option<&str>,
+    remote_runtime: Option<&str>,
+) -> (Option<String>, bool) {
+    if let Some(rt) = normalize_runtime(sess.runtime.as_deref()) {
+        return if rt == "local" {
+            (None, true)
+        } else {
+            (Some(rt), false)
+        };
+    }
+    if sess.host.trim() == "local" {
+        return (None, configured_default_runtime(host).await.is_some());
+    }
+    if let Some(rt) = normalize_runtime(room_runtime) {
+        return if rt == "local" {
+            (None, true)
+        } else {
+            (Some(rt), false)
+        };
+    }
+    if let Some(default_rt) = configured_default_runtime(host).await {
+        return (Some(default_rt), false);
+    }
+    (box_runtime(remote_runtime, &sess.host).map(str::to_owned), false)
+}
+
 pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
     host: &H,
     sess: &SessionRecord,
+    room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
     let profile_rt = profile_runtime_id(host, &sess.profile).await;
-    let sandbox_rt = box_runtime(remote_runtime, &sess.host).map(str::to_owned);
+    let (sandbox_rt, explicit_local) =
+        resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     if let Some(runtime_id) = profile_rt.as_deref() {
         set_thread_runtime(host, &sess.id, runtime_id).await;
         let sandbox = sandbox_rt.as_deref().unwrap_or("local");
         set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
     } else if let Some(runtime_id) = sandbox_rt.as_deref() {
         set_thread_runtime(host, &sess.id, runtime_id).await;
+    } else if explicit_local {
+        set_thread_runtime(host, &sess.id, "local").await;
     }
 }
 
 pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     host: &H,
     sess: &SessionRecord,
+    room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
     let profile_rt = profile_runtime_id(host, &sess.profile).await;
-    let sandbox_rt = box_runtime(remote_runtime, &sess.host).map(str::to_owned);
+    let (sandbox_rt, _) = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     if let Some(runtime_id) = profile_rt.as_deref() {
         set_thread_runtime(host, &sess.id, runtime_id).await;
         let sandbox = sandbox_rt.as_deref().unwrap_or("local");

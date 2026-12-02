@@ -1,4 +1,4 @@
-use dyna_ui_nodes::{self as nodes, Action, section_title};
+use dyna_ui_nodes::{self as nodes, Action, Dropdown, MenuItem, section_title};
 use nacho_contracts::runtime::{
     ListRuntimesRes, RuntimeDeployPlan, RuntimeDeployResource, RuntimeDeployedResource,
     RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget, SetDefaultRuntimeReq,
@@ -46,6 +46,69 @@ pub(crate) async fn set_default<H: Host + ?Sized>(
         message: None,
         data: json!({ "runtime_id": runtime_id }),
     })
+}
+
+pub(crate) fn picker_dropdown(
+    id: &str,
+    selected: Option<&str>,
+    list: &ListRuntimesRes,
+    action_id: &str,
+    base_payload: Value,
+) -> UiNode {
+    let default_name = list
+        .runtimes
+        .iter()
+        .find(|rt| rt.id == list.default_runtime_id)
+        .map_or(list.default_runtime_id.as_str(), |rt| rt.label.as_str());
+    let default_label = format!("Default ({default_name})");
+    let chosen = selected.map(str::trim).filter(|rt| !rt.is_empty());
+    let trigger_label = match chosen {
+        None => default_label.clone(),
+        Some(rt_id) => list
+            .runtimes
+            .iter()
+            .find(|rt| rt.id == rt_id)
+            .map_or_else(|| rt_id.to_owned(), |rt| rt.label.clone()),
+    };
+    let mut items = Vec::new();
+    let mut default_item = MenuItem::new(
+        format!("{id}.default"),
+        default_label,
+        ID,
+        SERVICE,
+        action_id,
+    )
+    .payload(with_runtime(&base_payload, None))
+    .build();
+    default_item.active = chosen.is_none();
+    items.push(default_item);
+    for target in list
+        .runtimes
+        .iter()
+        .filter(|rt| rt.readiness == RuntimeReadiness::Ready)
+    {
+        let mut item = MenuItem::new(
+            format!("{id}.{}", target.id),
+            target.label.as_str(),
+            ID,
+            SERVICE,
+            action_id,
+        )
+        .payload(with_runtime(&base_payload, Some(&target.id)))
+        .build();
+        item.active = chosen == Some(target.id.as_str());
+        items.push(item);
+    }
+    Dropdown::new(id, &trigger_label).items(items).build()
+}
+
+fn with_runtime(base: &Value, runtime: Option<&str>) -> Value {
+    let mut map = base.as_object().cloned().unwrap_or_default();
+    map.insert(
+        "runtime".to_owned(),
+        runtime.map_or(Value::Null, |rt| Value::String(rt.to_owned())),
+    );
+    Value::Object(map)
 }
 
 pub(crate) fn section(list: &ListRuntimesRes) -> UiNode {

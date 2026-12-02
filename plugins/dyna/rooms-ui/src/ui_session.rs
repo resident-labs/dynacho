@@ -97,7 +97,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
                 .collect(),
         },
     };
-    let stage = stage::stage(host, &place, selected, side).await?;
+    let stage = stage::stage(host, &place, selected, active.runtime.as_deref(), side).await?;
     let mut children = vec![header::header(active, selected, panel_open), stage];
     children.extend(panel::holds::modal(host, &active.id, session_id, &sessions, &held).await);
     Ok(ui::surface(PROVIDER_ID, nodes::stage(children)))
@@ -168,6 +168,35 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
         ));
     }
     rooms::owner_set_profile(host, room_id, session_id, profile).await
+}
+
+#[derive(Deserialize)]
+struct SetRuntimePayload {
+    room_id: String,
+    session_id: String,
+    #[serde(default)]
+    runtime: Option<String>,
+}
+
+pub(crate) async fn set_runtime<H: Host + ?Sized>(
+    host: &H,
+    payload: Value,
+) -> Result<Value, HostError> {
+    let req: SetRuntimePayload = decode(payload)?;
+    let room_id = req.room_id.trim();
+    let session_id = req.session_id.trim();
+    if room_id.is_empty() || session_id.is_empty() {
+        return Err(HostError::new(
+            "invalid_args",
+            "room_id and session_id are required",
+        ));
+    }
+    let runtime = req
+        .runtime
+        .as_deref()
+        .map(str::trim)
+        .filter(|rt| !rt.is_empty());
+    rooms::owner_set_session_runtime(host, room_id, session_id, runtime).await
 }
 
 pub(crate) async fn stop_turn<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {

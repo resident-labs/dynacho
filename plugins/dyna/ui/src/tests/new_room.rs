@@ -223,3 +223,24 @@ fn the_first_room_shows_the_form_with_no_way_out() {
         vec![json!({ "name": "first", "root_profile": "opus" })]
     );
 }
+
+#[test]
+fn new_room_runtime_picker_passes_selected_runtime_to_create_room() {
+    let host = FakeHost::default();
+    act(&host, "new_room.open", Value::Null);
+    let overlay = modal(&host).unwrap();
+    let runtime = find(&overlay, "id", "dyna.ui.new-room.runtime").unwrap();
+    assert_eq!(runtime["label"], "Default (This machine)");
+    act(&host, "new_room.profile", json!({ "profile": "opus" }));
+    act(&host, "new_room.runtime", json!({ "runtime": "cloudflare" }));
+    let fields = json!({ "fields": { "dyna.ui.new-room.name.1": "cloud-room" } });
+    act(&host, "new_room.create", fields);
+    assert_eq!(
+        calls(&host, "create_room"),
+        vec![json!({
+            "name": "cloud-room",
+            "root_profile": "opus",
+            "runtime": "cloudflare",
+        })]
+    );
+}

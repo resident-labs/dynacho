@@ -35,6 +35,8 @@ pub(crate) struct RoomMeta {
     pub root_session_id: SessionId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folder_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub paused: bool,
     #[serde(default)]
@@ -209,6 +211,31 @@ pub(crate) struct SetSessionPausedRes {
 pub(crate) struct MintTokenReq {
     pub room_id: String,
     pub session_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct CreateRoomReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub folder_id: Option<String>,
+    #[serde(default)]
+    pub runtime: Option<String>,
+    #[serde(default)]
+    pub approval_required: bool,
+    #[serde(default)]
+    pub root_name: Option<String>,
+    #[serde(default)]
+    pub root_profile: String,
+    #[serde(default)]
+    pub root_host: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct CreateRoomRes {
+    pub room: RoomMeta,
+    pub root_session: SessionRecord,
 }
 
 #[derive(Debug, Clone, Deserialize)]

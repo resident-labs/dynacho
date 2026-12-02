@@ -85,3 +85,18 @@ pub(crate) async fn owner_set_profile<H: Host + ?Sized>(
     )
     .await
 }
+
+pub(crate) async fn owner_set_session_runtime<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+    runtime: Option<&str>,
+) -> Result<Value, HostError> {
+    call_json(
+        host,
+        ROOMS_SERVICE,
+        "owner_set_session_runtime",
+        &json!({ "room_id": room_id, "session_id": session_id, "runtime": runtime }),
+    )
+    .await
+}

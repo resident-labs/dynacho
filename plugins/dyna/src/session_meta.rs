@@ -25,6 +25,8 @@ pub(crate) struct StoredSessionRecord {
     pub legacy_parent: Option<Value>,
     #[serde(default)]
     pub host: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<String>,
     #[serde(default)]
     pub profile: String,
     #[serde(default)]
@@ -55,6 +57,7 @@ impl From<&SessionRecord> for StoredSessionRecord {
             name: rec.name.clone(),
             legacy_parent: None,
             host: rec.host.clone(),
+            runtime: rec.runtime.clone(),
             profile: rec.profile.clone(),
             state: rec.state,
             box_state: rec.box_state,
@@ -77,6 +80,7 @@ impl StoredSessionRecord {
             name: self.name,
             parent,
             host: self.host,
+            runtime: self.runtime,
             profile: self.profile,
             state: self.state,
             box_state: self.box_state,

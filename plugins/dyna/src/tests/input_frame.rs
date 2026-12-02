@@ -29,6 +29,7 @@ async fn setup_buddy() -> (RoomsState, FakeHost, String, String, String) {
         name: "chat-buddy".to_owned(),
         parent: Some(root_id.clone()),
         host: String::new(),
+        runtime: None,
         profile: "test".to_owned(),
         goal: String::new(),
         done_when: String::new(),
