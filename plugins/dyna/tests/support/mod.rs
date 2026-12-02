@@ -278,6 +278,7 @@ pub fn mock_model_config() -> ModelConfig {
         model: "mock-model".to_owned(),
         base_url: None,
         api_key: None,
+        account_id: None,
         max_tokens: None,
         reasoning_effort: None,
     }

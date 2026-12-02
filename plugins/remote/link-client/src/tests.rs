@@ -429,6 +429,7 @@ fn complete_req() -> CompleteReq {
             model: "default".to_owned(),
             base_url: None,
             api_key: None,
+            account_id: None,
             max_tokens: None,
             reasoning_effort: None,
         },
