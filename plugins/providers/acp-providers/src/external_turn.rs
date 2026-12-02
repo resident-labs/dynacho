@@ -52,7 +52,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     let vendor = vendor_for(state, &ctx.provider_id)?;
     let res = execute_external_prompt(state, host, &vendor, &ctx, (&req.session_id, &req.images)).await;
     if ctx.provider_id == crate::claude::PROVIDER_ID {
-        crate::usage_sync::sync_claude_account(state, host, &ctx.account_id, false).await;
+        crate::usage_sync::sync_claude_account(state, host, &ctx.account_id).await;
     }
     res
 }

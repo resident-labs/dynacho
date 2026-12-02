@@ -7,8 +7,10 @@ use dyna_accounts_contracts::{
 use serde_json::{Value, json};
 
 use crate::claude::PROVIDER_ID as CLAUDE_PROVIDER_ID;
-use crate::claude::config::CREDENTIALS_FILE as CLAUDE_CREDENTIALS_FILE;
-use crate::claude::oauth_refresh::{ClaudeRefreshTracker, now_epoch_ms};
+use crate::claude::usage::{
+    ClaudeAccountUsage, ClaudeUsageError, DEFAULT_USAGE_TIMEOUT, fetch_claude_usage,
+    resolve_claude_binary,
+};
 use crate::host::{Host, call_json};
 use crate::manifest::ACCOUNTS_SERVICE;
 use crate::turn::AgentCliState;
@@ -22,6 +24,8 @@ pub(crate) const MODEL_USAGE_SERVICE: &str = "service.dyna_model_usage";
 
 const VIBE_BINARY_MISSING_MSG: &str =
     "vibe-app-server was not found; install Mistral Vibe CLI or add a Mistral Vibe API key in Settings > Usage.";
+const CLAUDE_BINARY_MISSING_MSG: &str =
+    "Claude Code CLI was not found; install Claude Code or add a standalone Claude token in Settings > Usage.";
 
 pub(crate) fn vibe_source_id(account_id: &str) -> String {
     format!("account:{VIBE_PROVIDER_ID}:{account_id}")
@@ -33,7 +37,7 @@ pub(crate) fn claude_source_id(account_id: &str) -> String {
 
 pub(crate) async fn sync_all_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
     sync_all_vibe_accounts(state, host).await;
-    sync_all_claude_accounts(state, host, false).await;
+    sync_all_claude_accounts(state, host).await;
 }
 
 pub(crate) async fn sync_account<H: Host + ?Sized>(
@@ -44,7 +48,7 @@ pub(crate) async fn sync_account<H: Host + ?Sized>(
 ) {
     match provider_id {
         VIBE_PROVIDER_ID => sync_vibe_account(state, host, account_id).await,
-        CLAUDE_PROVIDER_ID => sync_claude_account(state, host, account_id, false).await,
+        CLAUDE_PROVIDER_ID => sync_claude_account(state, host, account_id).await,
         _ => {}
     }
 }
@@ -53,16 +57,15 @@ pub(crate) async fn handle_refresh_requested<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
     source_id: Option<&str>,
-    force: bool,
 ) {
     let Some(target) = source_id.map(str::trim).filter(|s| !s.is_empty()) else {
         sync_all_vibe_accounts(state, host).await;
-        sync_all_claude_accounts(state, host, force).await;
+        sync_all_claude_accounts(state, host).await;
         return;
     };
     let claude_prefix = format!("account:{CLAUDE_PROVIDER_ID}:");
     if let Some(account_id) = target.strip_prefix(&claude_prefix) {
-        sync_claude_account(state, host, account_id, force).await;
+        sync_claude_account(state, host, account_id).await;
         return;
     }
     let vibe_prefix = format!("account:{VIBE_PROVIDER_ID}:");
@@ -111,13 +114,16 @@ pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(
     }
 }
 
-pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    force: bool,
-) {
+pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
     for acct in list_provider_accounts(host, CLAUDE_PROVIDER_ID).await {
-        sync_claude_summary(host, &state.data_dir, &state.claude_refresh, &acct, force).await;
+        sync_claude_summary(
+            host,
+            &state.data_dir,
+            state.claude_binary_path(),
+            DEFAULT_USAGE_TIMEOUT,
+            &acct,
+        )
+        .await;
     }
 }
 
@@ -125,11 +131,17 @@ pub(crate) async fn sync_claude_account<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
     account_id: &str,
-    force: bool,
 ) {
     let accounts = list_provider_accounts(host, CLAUDE_PROVIDER_ID).await;
     if let Some(acct) = accounts.into_iter().find(|a| a.id == account_id) {
-        sync_claude_summary(host, &state.data_dir, &state.claude_refresh, &acct, force).await;
+        sync_claude_summary(
+            host,
+            &state.data_dir,
+            state.claude_binary_path(),
+            DEFAULT_USAGE_TIMEOUT,
+            &acct,
+        )
+        .await;
     }
 }
 
@@ -149,38 +161,43 @@ async fn list_provider_accounts<H: Host + ?Sized>(
 pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
     host: &H,
     data_dir: &Path,
-    refresh: &ClaudeRefreshTracker,
+    claude_binary: Option<&Path>,
+    timeout: Duration,
     acct: &AccountSummary,
-    force: bool,
 ) {
-    let creds_path = data_dir
-        .join(CLAUDE_PROVIDER_ID)
-        .join("accounts")
-        .join(&acct.id)
-        .join(CLAUDE_CREDENTIALS_FILE);
-    let active = acct.state == AccountState::Active;
-    let info = if active {
-        refresh
-            .ensure_fresh(&acct.id, &creds_path, force, now_epoch_ms())
-            .await
-    } else {
-        refresh
-            .ensure_fresh(&acct.id, &creds_path, false, 0)
-            .await
-    };
-    let Some(info) = info else {
-        return;
-    };
-    let body = json!({
-        "id": claude_source_id(&acct.id),
+    let source_id = claude_source_id(&acct.id);
+    let enabled = acct.state == AccountState::Active;
+    let source_body = json!({
+        "id": source_id,
         "label": acct.label,
         "kind": "claude",
-        "enabled": active,
-        "token": info.access_token,
-        "plan": info.plan,
+        "enabled": enabled,
+        "mode": "push",
     });
+    if host
+        .call(MODEL_USAGE_SERVICE, "update_source", source_body)
+        .await
+        .is_err()
+    {
+        return;
+    }
+    if !enabled {
+        return;
+    }
+    let account_dir = data_dir
+        .join(CLAUDE_PROVIDER_ID)
+        .join("accounts")
+        .join(&acct.id);
+    let outcome = match resolve_claude_binary(claude_binary) {
+        Some(bin) => fetch_claude_usage(&bin, &account_dir, timeout).await,
+        None => Err(ClaudeUsageError::Unsupported(
+            CLAUDE_BINARY_MISSING_MSG.to_owned(),
+        )),
+    };
+    let now_secs = now_unix_secs();
+    let snapshot_body = build_claude_snapshot_body(&source_id, acct, now_secs, outcome);
     let _ = host
-        .call(MODEL_USAGE_SERVICE, "update_source", body)
+        .call(MODEL_USAGE_SERVICE, "report_snapshot", snapshot_body)
         .await;
 }
 
@@ -222,6 +239,65 @@ pub(crate) async fn sync_vibe_summary<H: Host + ?Sized>(
     let _ = host
         .call(MODEL_USAGE_SERVICE, "report_snapshot", snapshot_body)
         .await;
+}
+
+fn build_claude_snapshot_body(
+    source_id: &str,
+    acct: &AccountSummary,
+    now_secs: i64,
+    outcome: Result<ClaudeAccountUsage, ClaudeUsageError>,
+) -> Value {
+    let email = (!acct.identity.trim().is_empty()).then(|| acct.identity.clone());
+    let account_json = match outcome {
+        Ok(usage) => {
+            let windows: Vec<Value> = usage
+                .windows
+                .into_iter()
+                .map(|w| {
+                    json!({
+                        "id": w.id,
+                        "kind": w.kind,
+                        "label": w.label,
+                        "used_percent": w.used_percent,
+                        "resets_at": w.resets_at,
+                        "window_duration_mins": w.window_duration_mins,
+                        "model_ids": [],
+                    })
+                })
+                .collect();
+            json!({
+                "id": source_id,
+                "label": acct.label,
+                "provider": "claude",
+                "plan": usage.plan,
+                "email": email,
+                "checked_at": now_secs,
+                "windows": windows,
+                "zero_spend_cap": usage.zero_spend_cap,
+                "unavailable": null,
+            })
+        }
+        Err(err) => json!({
+            "id": source_id,
+            "label": acct.label,
+            "provider": "claude",
+            "email": email,
+            "checked_at": now_secs,
+            "windows": [],
+            "zero_spend_cap": false,
+            "unavailable": {
+                "reason": err.reason(),
+                "message": err.message(),
+            },
+        }),
+    };
+    json!({
+        "source_id": source_id,
+        "label": acct.label,
+        "kind": "claude",
+        "checked_at": now_secs,
+        "accounts": [account_json],
+    })
 }
 
 fn build_vibe_snapshot_body(
