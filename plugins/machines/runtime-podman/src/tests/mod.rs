@@ -27,6 +27,7 @@ mod cancel;
 mod image_drift;
 mod launch;
 mod replaced;
+mod sandbox;
 mod session_ops;
 mod stats;
 mod sync_logs;
@@ -87,6 +88,8 @@ struct FakeHost {
     file_store_resolved: Mutex<BTreeMap<String, Value>>,
     file_store_bytes: Mutex<BTreeMap<String, Value>>,
     spawned_stats: Mutex<Vec<(api::BoxRecord, String)>>,
+    compute_hosts: Mutex<Vec<dyna_compute_hosts_contracts::ComputeHost>>,
+    customizer_reply: Mutex<Option<Value>>,
 }
 
 impl FakeHost {
@@ -95,20 +98,10 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
+            (services::STORAGE, "kv_list") => self.kv_list(input),
             (services::RUNTIMES, "register" | "unregister") => Ok(Value::Null),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "reserve") => self.reserve(input),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "renew") => self.renew(input),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "release") => self.release(input),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "exec") => self.compute_exec(input),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_open") => {
-                self.forward_open(input)
-            }
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_renew") => Ok(Value::Null),
-            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, "forward_close") => {
-                if let Some(id) = input.get("forward_id").and_then(Value::as_str) {
-                    self.forward_closes.lock().unwrap().push(id.to_owned());
-                }
-                Ok(Value::Null)
+            (dyna_compute_hosts_contracts::COMPUTE_HOSTS, _) => {
+                self.handle_compute_hosts(method, input)
             }
             (services::SHELL_LOCAL, "run") => self.shell_run(input),
             (services::HTTP, "request") => self.http_request(input),
@@ -141,8 +134,53 @@ impl FakeHost {
                     .cloned()
                     .ok_or_else(|| HostError::new("not_found", format!("missing {id}")))
             }
+            ("service.test_customizer", "customize") => Ok(self
+                .customizer_reply
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({}))),
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         }
+    }
+
+    fn handle_compute_hosts(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            "list" => Ok(json!({ "hosts": *self.compute_hosts.lock().unwrap() })),
+            "reserve" => self.reserve(input),
+            "renew" => self.renew(input),
+            "release" => self.release(input),
+            "exec" => self.compute_exec(input),
+            "forward_open" => self.forward_open(input),
+            "forward_renew" => Ok(Value::Null),
+            "forward_close" => {
+                if let Some(id) = input.get("forward_id").and_then(Value::as_str) {
+                    self.forward_closes.lock().unwrap().push(id.to_owned());
+                }
+                Ok(Value::Null)
+            }
+            _ => Err(HostError::new("unknown", format!("compute_hosts.{method}"))),
+        }
+    }
+
+    fn kv_list(&self, input: Value) -> Result<Value, HostError> {
+        let namespace = input
+            .get("namespace")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let prefix = input
+            .get("prefix")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let entries: Vec<Value> = self
+            .store
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|((ns, key), _)| ns == namespace && key.starts_with(prefix))
+            .map(|((_, key), value)| json!({ "key": key, "value": value }))
+            .collect();
+        Ok(json!({ "entries": entries }))
     }
 
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {

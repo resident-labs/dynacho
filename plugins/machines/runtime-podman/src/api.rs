@@ -64,6 +64,10 @@ pub(crate) struct PodmanRuntimeConfig {
     pub memory_mb: u64,
     #[serde(default = "default_pids_limit")]
     pub pids_limit: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled_plugins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins_dir: Option<String>,
 }
 
 impl Default for PodmanRuntimeConfig {
@@ -74,6 +78,8 @@ impl Default for PodmanRuntimeConfig {
             cpu_milli: default_cpu_milli(),
             memory_mb: default_memory_mb(),
             pids_limit: default_pids_limit(),
+            disabled_plugins: Vec::new(),
+            plugins_dir: None,
         }
     }
 }
@@ -131,6 +137,7 @@ pub(crate) struct CallMeta<'a> {
 #[derive(Clone, Copy)]
 struct WakeCtx<'a> {
     gate: &'a Gate,
+    config: &'a PodmanRuntimeConfig,
     existing: Option<&'a BoxRecord>,
 }
 
@@ -174,7 +181,10 @@ async fn dispatch_box<H: Host>(
         "box_call_service" => crate::box_bridge::box_call_service(host, gate, decode(input)?).await,
         "clear" => crate::session_ops::clear(host, decode(input)?).await,
         "write_file" => crate::session_ops::write_file(host, decode(input)?).await,
-        _ => Err(unknown(SERVICE, method)),
+        _ => match crate::sandbox::dispatch(host, gate, method, input).await {
+            Some(result) => result,
+            None => Err(unknown(SERVICE, method)),
+        },
     }
 }
 
@@ -323,6 +333,7 @@ pub(crate) async fn ensure_box_ready<H: Host>(
     };
     let ctx = WakeCtx {
         gate,
+        config,
         existing: existing.as_ref(),
     };
     let result = launch_box(host, ctx, config, &plan, model_base_url).await;
@@ -426,22 +437,21 @@ async fn finalize_wake<H: Host>(
     customization: &BoxCustomization,
     started_by_us: bool,
 ) -> Result<BoxRecord, HostError> {
-    let WakeCtx { gate, existing } = ctx;
     let host_id = input.host_id.to_owned();
     let container_name = input.container_name.to_owned();
     let reservation_id = input.reservation_id.to_owned();
-    let built = build_transport(host, existing, input).await;
+    let built = build_transport(host, ctx.existing, input).await;
     if built.is_err() {
         cleanup_failed_wake(host, &host_id, &container_name, &reservation_id, started_by_us).await;
     }
     let mut record = built?;
-    settle_wake(host, gate, &mut record, customization, started_by_us).await?;
+    settle_wake(host, ctx, &mut record, customization, started_by_us).await?;
     Ok(record)
 }
 
 async fn settle_wake<H: Host>(
     host: &H,
-    gate: &Gate,
+    ctx: WakeCtx<'_>,
     record: &mut BoxRecord,
     customization: &BoxCustomization,
     started_by_us: bool,
@@ -452,11 +462,13 @@ async fn settle_wake<H: Host>(
         abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = save_box(host, gate, record).await {
+    if let Err(err) = save_box(host, ctx.gate, record).await {
         abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
-    if let Err(err) = replaced::disable_in_box(host, record).await {
+    let disabled_plugins =
+        merge_disabled_plugins(&ctx.config.disabled_plugins, &customization.disabled_plugins);
+    if let Err(err) = replaced::disable_in_box(host, record, &disabled_plugins).await {
         abandon_wake(host, record, started_by_us).await;
         return Err(err);
     }
@@ -464,7 +476,7 @@ async fn settle_wake<H: Host>(
         match client::bind_workspace(host, record.local_port, &record.token, &session_id).await {
             Ok(()) => {
                 record.workspace_bound = true;
-                let _ = save_box(host, gate, record).await;
+                let _ = save_box(host, ctx.gate, record).await;
             }
             Err(err) => host.log(
                 "warn",
@@ -476,14 +488,25 @@ async fn settle_wake<H: Host>(
         }
     }
     if !customization.plugins.is_empty() {
-        apply_plugins(host, gate, record, customization, started_by_us).await?;
+        apply_plugins(host, ctx, record, customization, started_by_us).await?;
     }
     Ok(())
 }
 
+fn merge_disabled_plugins(configured: &[String], customized: &[String]) -> Vec<String> {
+    let mut merged = Vec::new();
+    for plugin_id in configured.iter().chain(customized.iter()) {
+        let trimmed = plugin_id.trim();
+        if !trimmed.is_empty() && !merged.iter().any(|existing| existing == trimmed) {
+            merged.push(trimmed.to_owned());
+        }
+    }
+    merged
+}
+
 async fn apply_plugins<H: Host>(
     host: &H,
-    gate: &Gate,
+    ctx: WakeCtx<'_>,
     record: &mut BoxRecord,
     customization: &BoxCustomization,
     started_by_us: bool,
@@ -499,8 +522,16 @@ async fn apply_plugins<H: Host>(
         record.host_id != LOCAL_HOST_ID,
     );
     let plugins = customizer::substitute_plugins(&customization.plugins, &urls);
-    if ship::ship_plugin_files(host, record, &plugins, started_by_us).await? {
-        let _ = save_box(host, gate, record).await;
+    if ship::ship_plugin_files(
+        host,
+        record,
+        &plugins,
+        ctx.config.plugins_dir.as_deref(),
+        started_by_us,
+    )
+    .await?
+    {
+        let _ = save_box(host, ctx.gate, record).await;
     }
     client::apply_box_plugins(
         host,

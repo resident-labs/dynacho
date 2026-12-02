@@ -23,13 +23,6 @@ pub(crate) const BOX_KEY_PREFIX: &str = "box:";
 pub(crate) const LOCAL_HOST_ID: &str = "local";
 pub(crate) const WORKSPACE_PATH: &str = "/box/workspace";
 pub(crate) const TOPIC_SWEEP: &str = "dyna.runtime_podman.sweep";
-pub(crate) const TOPIC_STAGE_FROM_SESSION: &str = "dyna.file_store.stage_from_session";
+pub(crate) const TOPIC_STAGE_FROM_SESSION: &str = "file_store.stage_from_session";
 pub(crate) const SWEEP_TIMER_ID: &str = "dyna.runtime_podman.sweep";
 pub(crate) const SWEEP_INTERVAL_MS: u64 = 300_000;
-pub const REPLACED_NACHO_PLUGINS: [&str; 5] = [
-    "nacho.orchestration",
-    "nacho.swarm",
-    "nacho.ui.sidebar",
-    "nacho.ui.workbench",
-    "nacho.plugin-devtools",
-];

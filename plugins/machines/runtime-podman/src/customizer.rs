@@ -76,6 +76,8 @@ pub(crate) struct BoxCustomization {
     pub mounts: Vec<BoxMountSpec>,
     #[serde(default)]
     pub plugins: Vec<BoxPluginSpec>,
+    #[serde(default)]
+    pub disabled_plugins: Vec<String>,
 }
 
 pub(crate) async fn handle<H: Host>(
@@ -154,6 +156,12 @@ pub(crate) async fn collect<H: Host>(
         merged.env.extend(part.env);
         merged.mounts.extend(part.mounts);
         merged.plugins.extend(part.plugins);
+        for plugin_id in part.disabled_plugins {
+            let trimmed = plugin_id.trim();
+            if !trimmed.is_empty() && !merged.disabled_plugins.iter().any(|p| p == trimmed) {
+                merged.disabled_plugins.push(trimmed.to_owned());
+            }
+        }
     }
     merged
 }

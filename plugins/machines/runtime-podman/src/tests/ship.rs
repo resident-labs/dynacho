@@ -51,27 +51,35 @@ fn a_shipped_plugin_needs_an_absolute_destination() {
 }
 
 #[test]
-fn a_host_path_is_a_file_name_beside_the_binary() {
+fn a_host_path_is_a_file_name_beside_the_binary_or_in_plugins_dir() {
     assert_eq!(
-        source_path("../etc/passwd").unwrap_err().code,
+        source_path("../etc/passwd", None).unwrap_err().code,
         "invalid_customization"
     );
     assert_eq!(
-        source_path("a/b.wasm").unwrap_err().code,
+        source_path("a/b.wasm", None).unwrap_err().code,
         "invalid_customization"
     );
-    assert_eq!(source_path("").unwrap_err().code, "invalid_customization");
-    let path = source_path("dyna_link_client.wasm").unwrap();
+    assert_eq!(
+        source_path("", None).unwrap_err().code,
+        "invalid_customization"
+    );
+    let path = source_path("dyna_link_client.wasm", None).unwrap();
     assert_eq!(
         path.file_name().unwrap().to_str().unwrap(),
         "dyna_link_client.wasm"
+    );
+    let custom = source_path("dyna_link_client.wasm", Some("/opt/nacho/plugins")).unwrap();
+    assert_eq!(
+        custom,
+        std::path::PathBuf::from("/opt/nacho/plugins/dyna_link_client.wasm")
     );
 }
 
 #[test]
 fn a_running_box_is_shipped_to_again_only_when_the_file_beside_the_binary_changes() {
     let name = "dyna_link_client_ship_test.wasm";
-    let path = source_path(name).unwrap();
+    let path = source_path(name, None).unwrap();
     std::fs::write(&path, b"one").unwrap();
     let plugin = BoxPluginSpec {
         wasm_path: String::new(),
@@ -104,6 +112,7 @@ fn a_running_box_is_shipped_to_again_only_when_the_file_beside_the_binary_change
             &host,
             record,
             std::slice::from_ref(&plugin),
+            None,
             started_by_us,
         ))
         .unwrap()

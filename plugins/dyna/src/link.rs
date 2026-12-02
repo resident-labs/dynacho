@@ -10,6 +10,13 @@ pub(crate) const SERVICE: &str = "service.dyna_link";
 pub(crate) const TOPIC_READY: &str = "dyna.link.ready";
 const LINK_CLIENT_HOST_FILE: &str = "dyna_link_client.wasm";
 const JOBS_PLUGIN_HOST_FILE: &str = "dyna_jobs.wasm";
+const REPLACED_BOX_PLUGINS: [&str; 5] = [
+    "nacho.orchestration",
+    "nacho.swarm",
+    "nacho.ui.sidebar",
+    "nacho.ui.workbench",
+    "nacho.plugin-devtools",
+];
 
 #[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CustomizeBoxReq {
@@ -122,6 +129,7 @@ pub(crate) async fn customize_box<H: Host + ?Sized>(
             "name": "dyna_link",
             "local_addr": minted.url,
         }],
+        "disabled_plugins": REPLACED_BOX_PLUGINS,
         "plugins": [
             {
                 "host_path": LINK_CLIENT_HOST_FILE,

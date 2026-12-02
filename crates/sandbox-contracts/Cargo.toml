@@ -1,0 +1,15 @@
+[package]
+name = "sandbox-contracts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Generic sandbox target seam contracts shared by Nacho runtime and agent-CLI plugins."
+
+[dependencies]
+serde = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[lints]
+workspace = true
