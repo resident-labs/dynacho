@@ -32,6 +32,7 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
         connect_label: None,
         disconnect_action: None,
         deploy_plan: None,
+        auth_prompt: None,
         inventory: None,
     };
     call_void(
