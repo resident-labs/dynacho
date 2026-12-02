@@ -77,8 +77,7 @@ fn write_legacy_file(path: &Path) {
 }
 
 async fn boot(dirs: &TempDirs) -> DynachoHost {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     DynachoHost::boot_with_legacy_pool(&dirs.nacho_db, &dirs.legacy, &plugins)
         .await
         .unwrap()

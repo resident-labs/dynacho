@@ -27,12 +27,10 @@ members = [
     "plugins/machines/ci",
     "plugins/machines/ci/core",
     "plugins/machines/ci/egress",
-    "plugins/machines/hosts",
     "plugins/machines/images",
     "plugins/machines/images/core",
     "plugins/machines/runtime-boat",
     "plugins/machines/runtime-incus",
-    "plugins/machines/runtime-podman",
     "plugins/machines/sandbox-router",
     "plugins/prompts/agents-md",
     "plugins/prompts/prompt-diff",
@@ -40,8 +38,6 @@ members = [
     "plugins/providers/acp-providers",
     "plugins/providers/proxy-providers",
     "plugins/remote/connect",
-    "plugins/remote/link",
-    "plugins/remote/link-client",
     "plugins/ui/home",
 ]
 

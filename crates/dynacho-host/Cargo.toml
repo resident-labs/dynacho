@@ -3,7 +3,7 @@ name = "dynacho-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Native Nacho host binary mounting standard Nacho plugins, compute-hosts, and all dyna.* plugins."
+description = "Native Nacho host binary mounting standard Nacho plugins and dyna.* plugins."
 
 [lib]
 name = "dynacho_host"
@@ -19,15 +19,11 @@ dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
 dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native"] }
-dyna-ci = { path = "../../plugins/machines/ci" }
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
 dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
-dyna-hosts = { path = "../../plugins/machines/hosts", features = ["native"] }
-dyna-images = { path = "../../plugins/machines/images", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
-dyna-link = { path = "../../plugins/remote/link" }
 dyna-proxy-providers = { path = "../../plugins/providers/proxy-providers" }
 dyna-office-preview = { path = "../../plugins/files/office-preview" }
 dyna-ops = { path = "../../plugins/dyna/ops", features = ["native"] }
@@ -37,7 +33,6 @@ dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features
 dyna-rooms = { path = "../../plugins/dyna" }
 dyna-runtime-boat = { path = "../../plugins/machines/runtime-boat", features = ["native"] }
 dyna-runtime-incus = { path = "../../plugins/machines/runtime-incus", features = ["native"] }
-dyna-runtime-podman = { path = "../../plugins/machines/runtime-podman", features = ["native"] }
 dyna-sandbox-router = { path = "../../plugins/machines/sandbox-router", features = ["native"] }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }

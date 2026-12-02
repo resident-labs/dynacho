@@ -63,8 +63,7 @@ async fn host_with_app(name: &str, app: &[u8]) -> (DynachoHost, axum::Router, Pa
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("nacho-app");
     std::fs::write(&path, app).unwrap();
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let mut host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     host.app_path = Some(path);
     let router = build_router(&host, Some(TOKEN.to_owned()));

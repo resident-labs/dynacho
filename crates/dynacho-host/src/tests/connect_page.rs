@@ -9,8 +9,7 @@ use crate::http::{build_connect_router, build_router};
 
 #[tokio::test]
 async fn the_connect_listener_serves_the_sign_in_page_without_auth_and_never_cached() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let router = build_connect_router(&host);
 
@@ -42,8 +41,7 @@ async fn the_connect_listener_serves_the_sign_in_page_without_auth_and_never_cac
 
 #[tokio::test]
 async fn the_connect_listener_serves_root_index_without_auth() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let connect_router = build_connect_router(&host);
 
@@ -90,8 +88,7 @@ async fn the_connect_listener_serves_root_index_without_auth() {
 
 #[tokio::test]
 async fn only_the_connect_listener_serves_transport_module() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
 
     let js_resp = build_connect_router(&host)
@@ -137,8 +134,7 @@ async fn only_the_connect_listener_serves_transport_module() {
 
 #[tokio::test]
 async fn only_the_connect_listener_serves_connect_js_modules() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let connect_router = build_connect_router(&host);
     let main_router = build_router(&host, None);

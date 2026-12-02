@@ -221,7 +221,6 @@ async fn send(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Va
 
 async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> DynachoHost {
     let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     plugins.connect.data_dir = Some(tmp.path().to_string_lossy().into_owned());
     plugins.connect.app_port = 7420;
     plugins.connect.no_tunnel = true;
@@ -697,8 +696,7 @@ async fn verify_main_loopback_unauthenticated_works(main_router: &Router, expect
 
 #[tokio::test]
 async fn unlinked_connect_router_enforces_auth_and_main_router_allows_loopback() {
-    let mut plugins = PluginsConfig::default();
-    plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
+    let plugins = PluginsConfig::default();
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
     let main_router = build_router(&host, None);
     let connect_router = build_connect_router(&host);

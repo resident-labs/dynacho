@@ -6,9 +6,8 @@ use serde_json::Value;
 use crate::api::{self, CallMeta};
 use crate::engine::{RespTransferredEvent, SessionClosedEvent, SessionStepEvent, WorkflowEngine};
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::integrations;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_RESP_TRANSFERRED,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_RESP_TRANSFERRED,
     TOPIC_SESSION_CLOSED, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED, TOPIC_TICK, VERSION,
 };
 use crate::workers::TurnSettledEvent;
@@ -103,7 +102,6 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
             let _ = ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_RESP_TRANSFERRED)?;
-            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
             let engine = Arc::new(WorkflowEngine::new());
             let host: Arc<dyn Host> = Arc::new(ContextHost {
@@ -114,7 +112,6 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
                 ctx,
                 engine: Arc::clone(&engine),
             });
-            integrations::register_link_allowlist(&*host).await;
             engine.mount_recovery(host).await;
             Ok(())
         })
@@ -172,7 +169,6 @@ impl PluginInstance for DynaWorkflowsNativePlugin {
                 gate: Arc::clone(&self.gate),
             };
             match topic {
-                TOPIC_LINK_READY => integrations::register_link_allowlist(&host).await,
                 TOPIC_SESSION_STEP => {
                     if let Ok(ev) = data.parse_json::<SessionStepEvent>() {
                         engine.on_session_step(&host, ev).await;

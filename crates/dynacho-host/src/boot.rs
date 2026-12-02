@@ -6,15 +6,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_providers::{AcpVendor, AgyVendor, ClaudeVendor, DynaAgentCliNativePlugin, VibeVendor};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
-use dyna_ci::DynaCiNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
 use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
-use dyna_hosts::HostsNativePlugin;
-use dyna_images::DynaImagesNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
-use dyna_link::DynaLinkNativePlugin;
 use dyna_proxy_providers::DynaModelPoolPlugin;
 use dyna_proxy_providers::http_client::{HttpTransport, PoolHttpClient};
 use dyna_proxy_providers::vendor::codex::{CodexAdapter, CodexTransport};
@@ -27,7 +23,6 @@ use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
 use dyna_runtime_boat::RuntimeBoatNativePlugin;
 use dyna_runtime_incus::RuntimeIncusNativePlugin;
-use dyna_runtime_podman::RuntimePodmanNativePlugin;
 use dyna_sandbox_router::SandboxRouterNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
@@ -44,7 +39,6 @@ use crate::owner_bridge::OwnerBridgePlugin;
 use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const RUNTIME_PODMAN_SERVICE: &str = "service.runtime.podman";
 const REPLACED_NACHO_PLUGINS: [&str; 5] = [
     "nacho.orchestration",
     "nacho.swarm",
@@ -184,7 +178,6 @@ async fn mount_all_stages(
     nacho_db: Option<&Path>,
     mounted_ids: &mut Vec<String>,
 ) -> Result<MountedCore, BootError> {
-    mount_stage_1_compute_hosts(kernel, mounted_ids).await?;
     let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
     import_legacy_pool_file(kernel, &model_pool, legacy_pool_db).await;
     let ephemeral_files_dir = mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
@@ -201,20 +194,6 @@ async fn mount_all_stages(
     )
     .await?;
     Ok((connect, ephemeral_connect_dir, ephemeral_files_dir, owner))
-}
-
-async fn mount_stage_1_compute_hosts(
-    kernel: &Kernel,
-    mounted: &mut Vec<String>,
-) -> Result<(), BootError> {
-    register(
-        kernel,
-        Arc::new(HostsNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    Ok(())
 }
 
 async fn mount_stage_2_core(
@@ -246,13 +225,6 @@ async fn mount_stage_2_core(
     .await?;
     register(
         kernel,
-        Arc::new(DynaLinkNativePlugin::new()),
-        json_payload(&plugins.link)?,
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
         Arc::new(DynaProfilesNativePlugin::new()),
         Payload::empty(),
         mounted,
@@ -267,7 +239,7 @@ async fn mount_stage_3_infra(
     nacho_db: Option<&Path>,
     mounted: &mut Vec<String>,
 ) -> Result<Option<PathBuf>, BootError> {
-    mount_runtimes(kernel, plugins, mounted).await?;
+    mount_runtimes(kernel, mounted).await?;
     let ephemeral_files_dir = mount_attachments_stack(kernel, nacho_db, mounted).await?;
     register(
         kernel,
@@ -278,41 +250,13 @@ async fn mount_stage_3_infra(
     .await?;
     let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
     register(kernel, agent_cli, agent_cli_payload, mounted).await?;
-    register(
-        kernel,
-        Arc::new(DynaImagesNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    register(
-        kernel,
-        Arc::new(DynaCiNativePlugin::new()),
-        json_payload(&plugins.ci)?,
-        mounted,
-    )
-    .await?;
     Ok(ephemeral_files_dir)
 }
 
 async fn mount_runtimes(
     kernel: &Kernel,
-    plugins: &PluginsConfig,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
-    register(
-        kernel,
-        Arc::new(RuntimePodmanNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
-    if let Some(podman_cfg) = plugins.runtime_podman.as_ref() {
-        let payload = json_payload(podman_cfg)?;
-        let _ = kernel
-            .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
-            .await?;
-    }
     register(
         kernel,
         Arc::new(RuntimeBoatNativePlugin::new()),

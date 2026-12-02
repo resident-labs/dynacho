@@ -19,9 +19,7 @@ fn config_in(dir: &Path) -> ResolvedConfig {
         data_dir: Some(dir.to_path_buf()),
         ..ServeArgs::default()
     };
-    let mut config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
-    config.plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
-    config
+    ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap()
 }
 
 async fn control(host: &DynachoHost, method: &str, input: Value) -> Value {
@@ -60,9 +58,9 @@ async fn a_persisted_copy_with_no_file_in_the_plugins_dir_is_dropped_at_boot() {
         let host = DynachoHost::boot(&config).await.unwrap();
         let record = json!({
             "namespace": "kernel_wasm",
-            "key": "dyna.compute-hosts",
+            "key": "dyna.runtime-incus",
             "value": {
-                "plugin_id": "dyna.compute-hosts",
+                "plugin_id": "dyna.runtime-incus",
                 "wasm_base64": "AAAA",
                 "sha256": "0",
                 "size_bytes": 3
@@ -72,12 +70,12 @@ async fn a_persisted_copy_with_no_file_in_the_plugins_dir_is_dropped_at_boot() {
             .call_service(services::STORAGE, "kv_put", Payload::json(&record).unwrap())
             .await
             .unwrap();
-        assert_eq!(persisted(&host).await, vec!["dyna.compute-hosts".to_owned()]);
+        assert_eq!(persisted(&host).await, vec!["dyna.runtime-incus".to_owned()]);
         host.shutdown().await;
     }
     let host = DynachoHost::boot(&config).await.unwrap();
     assert!(persisted(&host).await.is_empty());
-    assert!(active(&host).iter().any(|id| id == "dyna.compute-hosts"));
+    assert!(active(&host).iter().any(|id| id == "dyna.runtime-incus"));
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
@@ -126,35 +124,35 @@ async fn the_plugins_dir_file_stays_and_its_persisted_copy_goes_after_a_restart(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the dyna-compute-hosts wasm build in DYNA_COMPUTE_HOSTS_WASM"]
+#[ignore = "needs the dyna-runtime-incus wasm build in DYNA_RUNTIME_INCUS_WASM"]
 async fn a_live_swap_of_a_native_plugin_no_longer_stops_the_next_boot() {
-    let wasm = std::env::var("DYNA_COMPUTE_HOSTS_WASM").expect("DYNA_COMPUTE_HOSTS_WASM");
+    let wasm = std::env::var("DYNA_RUNTIME_INCUS_WASM").expect("DYNA_RUNTIME_INCUS_WASM");
     let dir = data_dir("native-swap");
     let config = config_in(&dir);
     {
         let host = DynachoHost::boot(&config).await.unwrap();
         let loaded = control(&host, "load_plugin_file", json!({ "path": wasm })).await;
         assert_eq!(loaded["reloaded"], true);
-        assert_eq!(persisted(&host).await, vec!["dyna.compute-hosts".to_owned()]);
+        assert_eq!(persisted(&host).await, vec!["dyna.runtime-incus".to_owned()]);
         host.shutdown().await;
     }
     let host = DynachoHost::boot(&config).await.unwrap();
-    assert!(active(&host).iter().any(|id| id == "dyna.compute-hosts"));
+    assert!(active(&host).iter().any(|id| id == "dyna.runtime-incus"));
     assert!(persisted(&host).await.is_empty());
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs the dyna-compute-hosts wasm build in DYNA_COMPUTE_HOSTS_WASM"]
+#[ignore = "needs the dyna-runtime-incus wasm build in DYNA_RUNTIME_INCUS_WASM"]
 async fn a_plugins_dir_file_for_a_native_plugin_is_ignored() {
-    let wasm = std::env::var("DYNA_COMPUTE_HOSTS_WASM").expect("DYNA_COMPUTE_HOSTS_WASM");
+    let wasm = std::env::var("DYNA_RUNTIME_INCUS_WASM").expect("DYNA_RUNTIME_INCUS_WASM");
     let dir = data_dir("native-file");
     let config = config_in(&dir);
     std::fs::create_dir_all(&config.plugins_dir).unwrap();
-    std::fs::copy(&wasm, config.plugins_dir.join("dyna_compute_hosts.wasm")).unwrap();
+    std::fs::copy(&wasm, config.plugins_dir.join("dyna_runtime_incus.wasm")).unwrap();
     let host = DynachoHost::boot(&config).await.unwrap();
-    assert!(active(&host).iter().any(|id| id == "dyna.compute-hosts"));
+    assert!(active(&host).iter().any(|id| id == "dyna.runtime-incus"));
     assert!(persisted(&host).await.is_empty());
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
