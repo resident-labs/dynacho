@@ -15,7 +15,6 @@ use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVIC
 use crate::sandbox;
 use crate::turn::{self, AgentCliState};
 use crate::usage_sync;
-use crate::vibe;
 
 pub(crate) async fn register_services<H: Host + ?Sized>(
     state: &AgentCliState,
@@ -55,7 +54,7 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
         let _ = call_void(host, ACCOUNTS_SERVICE, REGISTER_PROVIDER, &req).await;
     }
     accounts::reconcile_missing_credentials(host, &state.vendors, &state.data_dir).await;
-    usage_sync::sync_all_vibe_accounts(host).await;
+    usage_sync::sync_all_accounts(host, &state.data_dir).await;
     Ok(())
 }
 
@@ -140,7 +139,7 @@ async fn dispatch_accounts<H: Host + ?Sized>(
         ACCOUNT_DELETE_CREDENTIALS => {
             let req: AccountIdReq = decode(input)?;
             accounts::delete_credentials(&state.vendors, &state.data_dir, &req.account_id);
-            usage_sync::remove_vibe_account(host, &req.account_id).await;
+            usage_sync::remove_account(host, &req.account_id).await;
             Ok(json!({ "ok": true }))
         }
         other => Err(HostError::new(
@@ -188,9 +187,13 @@ async fn signin_finish<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("no_attempt", "no sign-in attempt matches that id"))?;
     let completed = vendor.signin_finish(&state.data_dir, &req).await?;
     accounts::record_signin_completed(host, &completed, vendor.default_label_prefix()).await?;
-    if completed.provider_id == vibe::PROVIDER_ID {
-        usage_sync::sync_vibe_account(host, &completed.account_id).await;
-    }
+    usage_sync::sync_account(
+        host,
+        &state.data_dir,
+        &completed.provider_id,
+        &completed.account_id,
+    )
+    .await;
     encode(&SignInFinishRes {
         account_id: completed.account_id,
     })
