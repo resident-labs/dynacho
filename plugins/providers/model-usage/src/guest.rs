@@ -1,8 +1,8 @@
 use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
-use crate::api;
-use crate::host::{Gate, Host, HostError, HostFuture, block_on};
+use crate::api::{self, AppState};
+use crate::host::{Host, HostError, HostFuture, block_on};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, VERSION};
 use crate::poller;
 
@@ -12,7 +12,9 @@ struct WasmHost {
 }
 
 #[derive(Default)]
-struct ModelUsagePlugin;
+struct ModelUsagePlugin {
+    state: AppState,
+}
 
 impl Host for WasmHost {
     fn call<'a>(
@@ -72,14 +74,14 @@ impl NachoPlugin for ModelUsagePlugin {
         let value = request_json(&input)?;
         let host = WasmHost { ctx };
         let output =
-            block_on(api::dispatch(&host, &Gate::new(), service, method, value))
+            block_on(api::dispatch(&host, &self.state, service, method, value))
                 .map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
         let host = WasmHost { ctx };
-        block_on(poller::on_event(&host, &Gate::new(), topic));
+        block_on(poller::on_event(&host, &self.state.gate, topic));
         Ok(())
     }
 }

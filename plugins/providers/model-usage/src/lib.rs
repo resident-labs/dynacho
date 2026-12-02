@@ -17,6 +17,8 @@ mod poller;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod providers;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod settings;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod store;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod time_parse;

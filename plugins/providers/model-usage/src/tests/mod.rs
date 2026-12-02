@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::too_many_lines)]
 
 mod providers;
+mod settings_ui;
 mod vibe_and_tools;
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -12,9 +13,9 @@ use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvListReq, KvPutReq};
 use nacho_contracts::ui::{UiActionReq, UiActionRes, UiNode, UiSurface};
 use serde_json::{Value, json};
 
-use crate::api;
+use crate::api::{self, AppState};
 use crate::home_card;
-use crate::host::{Gate, Host, HostError, HostFuture};
+use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     FAILED_RECHECK_DELAY_SECS, PRESET_BALANCED_SECS, PRESET_BATTERY_SAVER_SECS,
     PRESET_PERFORMANCE_SECS, SERVICE, TOPIC_POLL, UI_SHELL,
@@ -161,7 +162,7 @@ impl Host for MockHost {
     }
 }
 
-fn collect_text(node: &UiNode, out: &mut Vec<String>) {
+pub(crate) fn collect_text(node: &UiNode, out: &mut Vec<String>) {
     match node {
         UiNode::Text { value, .. } | UiNode::RichText { value, .. } => out.push(value.clone()),
         UiNode::Badge { label, .. } => out.push(label.clone()),
@@ -191,10 +192,11 @@ async fn mount_registers_home_card_and_schedules_balanced_5m_poll() {
     api::mount(&host).await.unwrap();
 
     let shell = host.shell_calls.lock().unwrap();
-    assert_eq!(shell.len(), 1);
-    assert_eq!(shell[0].0, "register_slot_provider");
-    assert_eq!(shell[0].1["slot"], home_card::SLOT_HOME);
-    assert_eq!(shell[0].1["priority"], home_card::PRIORITY);
+    assert!(shell.iter().any(|(m, v)| {
+        m == "register_slot_provider"
+            && v["slot"] == home_card::SLOT_HOME
+            && v["priority"] == home_card::PRIORITY
+    }));
 
     let timers = host.timer_schedules.lock().unwrap();
     assert_eq!(timers.len(), 1);
@@ -205,7 +207,7 @@ async fn mount_registers_home_card_and_schedules_balanced_5m_poll() {
 #[tokio::test]
 async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     let host = MockHost::new(1_791_291_600);
-    let gate = Gate::new();
+    let state = AppState::default();
 
     for (preset, expected_secs) in [
         (PollingPreset::Performance, PRESET_PERFORMANCE_SECS),
@@ -214,7 +216,7 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     ] {
         let out = api::dispatch(
             &host,
-            &gate,
+            &state,
             SERVICE,
             "set_settings",
             serde_json::to_value(UsageSettings {
@@ -233,7 +235,7 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
 
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "set_settings",
         serde_json::to_value(UsageSettings::default()).unwrap(),
@@ -256,7 +258,7 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     };
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "add_source",
         serde_json::to_value(&source).unwrap(),
@@ -264,7 +266,7 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     .await
     .unwrap();
 
-    let listed = api::dispatch(&host, &gate, SERVICE, "list_sources", Value::Null)
+    let listed = api::dispatch(&host, &state, SERVICE, "list_sources", Value::Null)
         .await
         .unwrap();
     let listed_str = listed.to_string();
@@ -280,21 +282,21 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
         }})
         .to_string(),
     );
-    poller::on_event(&host, &gate, TOPIC_POLL).await;
+    poller::on_event(&host, &state.gate, TOPIC_POLL).await;
     let last_timer = host.timer_schedules.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last_timer["delay_ms"], PRESET_BALANCED_SECS * 1000);
 
     host.push_http_err("timeout");
-    poller::on_event(&host, &gate, TOPIC_POLL).await;
+    poller::on_event(&host, &state.gate, TOPIC_POLL).await;
     let last_timer = host.timer_schedules.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last_timer["delay_ms"], FAILED_RECHECK_DELAY_SECS * 1000);
 
     host.push_http_err("still down");
-    poller::on_event(&host, &gate, TOPIC_POLL).await;
+    poller::on_event(&host, &state.gate, TOPIC_POLL).await;
     let last_timer = host.timer_schedules.lock().unwrap().last().cloned().unwrap();
     assert_eq!(last_timer["delay_ms"], FAILED_RECHECK_DELAY_SECS * 1000);
 
-    let snap = api::dispatch(&host, &gate, SERVICE, "get_snapshot", Value::Null)
+    let snap = api::dispatch(&host, &state, SERVICE, "get_snapshot", Value::Null)
         .await
         .unwrap();
     let windows = snap["sources"][0]["accounts"][0]["windows"]
@@ -311,14 +313,14 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
     disabled.enabled = false;
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "update_source",
         serde_json::to_value(&disabled).unwrap(),
     )
     .await
     .unwrap();
-    let after_disable = api::dispatch(&host, &gate, SERVICE, "get_snapshot", Value::Null)
+    let after_disable = api::dispatch(&host, &state, SERVICE, "get_snapshot", Value::Null)
         .await
         .unwrap();
     assert!(after_disable["sources"].as_array().unwrap().is_empty());
@@ -327,11 +329,11 @@ async fn polling_presets_match_t3code_intervals_and_failed_recheck_is_30s() {
 #[tokio::test]
 async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
     let host = MockHost::new(1_791_291_600);
-    let gate = Gate::new();
+    let state = AppState::default();
 
     let empty_val = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "render_ui",
         json!({ "slot": home_card::SLOT_HOME }),
@@ -346,7 +348,7 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
 
     let _ = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "add_source",
         serde_json::to_value(UsageSourceConfig {
@@ -378,7 +380,7 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
 
     let act_out = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "ui_action",
         serde_json::to_value(UiActionReq {
@@ -397,7 +399,7 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
 
     let pop_val = api::dispatch(
         &host,
-        &gate,
+        &state,
         SERVICE,
         "render_ui",
         json!({ "slot": home_card::SLOT_HOME }),

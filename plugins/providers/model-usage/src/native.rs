@@ -3,21 +3,21 @@ use std::sync::Mutex;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
-use crate::api;
-use crate::host::{Gate, Host, HostError, HostFuture};
+use crate::api::{self, AppState};
+use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, VERSION};
 use crate::poller;
 
 pub struct ModelUsageNativePlugin {
     ctx: Mutex<Option<Context>>,
-    gate: Gate,
+    state: AppState,
 }
 
 impl ModelUsageNativePlugin {
     pub fn new() -> Self {
         Self {
             ctx: Mutex::new(None),
-            gate: Gate::new(),
+            state: AppState::default(),
         }
     }
 
@@ -120,7 +120,7 @@ impl PluginInstance for ModelUsageNativePlugin {
             let ctx = self.context()?;
             let host = ContextHost { ctx };
             let value = request_json(&input)?;
-            let output = api::dispatch(&host, &self.gate, service, method, value)
+            let output = api::dispatch(&host, &self.state, service, method, value)
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
@@ -137,7 +137,7 @@ impl PluginInstance for ModelUsageNativePlugin {
                 return Ok(());
             };
             let host = ContextHost { ctx };
-            poller::on_event(&host, &self.gate, topic).await;
+            poller::on_event(&host, &self.state.gate, topic).await;
             Ok(())
         })
     }
