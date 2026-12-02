@@ -9,4 +9,4 @@ pub const ROOMS_UI_SERVICE: &str = "service.dyna_rooms_ui";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 1] = [services::STORAGE];
+pub const REQUIRES: [&str; 2] = [services::STORAGE, services::RUNTIMES];

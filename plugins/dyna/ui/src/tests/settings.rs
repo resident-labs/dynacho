@@ -40,7 +40,8 @@ fn settings_opens_on_accounts_and_lists_only_registered_sections_and_appearance(
     assert!(rendered.contains("Accounts page"));
     assert!(rendered.contains("settings-tab-accounts"));
     assert!(rendered.contains("settings-tab-appearance"));
-    for absent in ["settings-tab-models", "settings-tab-runtimes", "settings-tab-workspaces", "settings-tab-permissions"] {
+    assert!(rendered.contains("settings-tab-runtimes"));
+    for absent in ["settings-tab-models", "settings-tab-workspaces", "settings-tab-permissions"] {
         assert!(!rendered.contains(absent), "{absent}");
     }
     let accounts = rendered.find("settings-tab-accounts").unwrap();
@@ -81,4 +82,112 @@ fn without_registered_sections_settings_shows_appearance() {
     let rendered = render_settings(&host);
     assert!(rendered.contains("Appearance & Window"));
     assert!(rendered.contains("set_system_titlebar"));
+}
+
+fn sample_runtimes() -> Value {
+    json!({
+        "default_runtime_id": "local",
+        "runtimes": [
+            {
+                "id": "local", "plugin_id": "nacho.runtime.local",
+                "service": "service.runtime.local", "label": "This machine",
+                "icon": "laptop", "description": "Direct execution",
+                "priority": 0, "readiness": "ready"
+            },
+            {
+                "id": "cloudflare", "plugin_id": "nacho.runtime.cloudflare",
+                "service": "service.runtime.cloudflare", "label": "Cloudflare",
+                "icon": "cloud", "description": "Serverless sandbox",
+                "priority": 100, "readiness": "needs_auth",
+                "status_detail": "Sign in to Cloudflare",
+                "connect_action": "preview_deploy", "connect_label": "Connect Cloudflare",
+                "disconnect_action": "sign_out",
+                "deploy_plan": {
+                    "title": "Deploy Cloudflare Worker",
+                    "summary": "Creates worker + sandbox DO",
+                    "resources": [{
+                        "kind": "Worker", "name": "nacho-sandbox",
+                        "spec": "Durable Object", "cost_estimate": "$0/mo idle"
+                    }],
+                    "cost_notes": ["Scale to zero when idle"],
+                    "confirm_action": "confirm_deploy", "confirm_label": "Deploy",
+                    "cancel_action": "cancel_deploy"
+                }
+            },
+            {
+                "id": "boat", "plugin_id": "dyna.runtime-boat",
+                "service": "service.runtime.boat", "label": "boat.dev",
+                "icon": "cloud", "description": "Persistent Ubuntu VMs",
+                "priority": 60, "readiness": "ready",
+                "status_detail": "Connected (default)", "disconnect_action": "disconnect",
+                "inventory": {
+                    "runtime_id": "boat", "endpoint": "https://boat.dev/api/v1",
+                    "active_instances": 1, "standby_instances": 2, "total_instances": 3,
+                    "sleep_all_action": "sleep_all"
+                }
+            },
+            {
+                "id": "agent-cli", "plugin_id": "dyna.acp-agent",
+                "service": "service.dyna_agent_cli", "label": "Agent CLI",
+                "icon": "terminal", "description": "Internal ACP turn bridge",
+                "priority": 10, "readiness": "ready"
+            }
+        ]
+    })
+}
+
+#[test]
+fn runtimes_tab_renders_registered_runtimes_plans_and_inventory() {
+    let host = FakeHost::default();
+    *host.runtimes.lock().unwrap() = Some(sample_runtimes());
+    let _: UiActionRes = decode(
+        block_on(api::dispatch(
+            &host,
+            CallMeta {
+                service: SERVICE,
+                method: "ui_action",
+            },
+            action_req("ui.set_settings_tab", json!({ "tab": "runtimes" })),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    let rendered = render_settings(&host);
+    assert!(rendered.contains("Execution Runtimes"));
+    assert!(rendered.contains("This machine"));
+    assert!(rendered.contains("Cloudflare"));
+    assert!(rendered.contains("Deploy Cloudflare Worker"));
+    assert!(rendered.contains("runtime-confirm-deploy-cloudflare"));
+    assert!(rendered.contains("boat.dev"));
+    assert!(rendered.contains("1 active"));
+    assert!(rendered.contains("runtime-sleep-all-boat"));
+    assert!(rendered.contains("runtime-default-boat"));
+    assert!(rendered.contains("runtime-disconnect-boat"));
+    assert!(!rendered.contains("Agent CLI"));
+    assert!(!rendered.contains("agent-cli"));
+}
+
+#[test]
+fn set_default_runtime_action_forwards_to_service_runtimes() {
+    let host = FakeHost::default();
+    let res: UiActionRes = decode(
+        block_on(api::dispatch(
+            &host,
+            CallMeta {
+                service: SERVICE,
+                method: "ui_action",
+            },
+            action_req("ui.set_default_runtime", json!({ "runtime_id": "sandbox-router" })),
+        ))
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(res.ok);
+    let calls = host.owner_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "service.runtimes.set_default");
+    assert_eq!(calls[0].1["runtime_id"], "sandbox-router");
+    let events = host.events.lock().unwrap().clone();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].0, topics::UI_UPDATED);
 }

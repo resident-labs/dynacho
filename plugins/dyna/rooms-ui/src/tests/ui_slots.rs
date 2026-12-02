@@ -15,7 +15,11 @@ impl PluginInstance for ShellStub {
         Manifest {
             id: "nacho.ui.shell".to_owned(),
             version: "0.1.0".to_owned(),
-            provides: vec![UI_SHELL.to_owned(), services::UI.to_owned()],
+            provides: vec![
+                UI_SHELL.to_owned(),
+                services::UI.to_owned(),
+                services::RUNTIMES.to_owned(),
+            ],
             requires: Vec::new(),
         }
     }
@@ -28,6 +32,7 @@ impl PluginInstance for ShellStub {
         Box::pin(async move {
             let _ = ctx.provide_service(UI_SHELL)?;
             let _ = ctx.provide_service(services::UI)?;
+            let _ = ctx.provide_service(services::RUNTIMES)?;
             Ok(())
         })
     }
