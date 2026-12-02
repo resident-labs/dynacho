@@ -134,6 +134,35 @@ async fn wake_existing_pin<H: Host>(
     Ok((pin.clone(), reply))
 }
 
+pub(crate) fn effective_vm_tiers(policy: &RouterPolicy, ready: &[RuntimeTarget]) -> Vec<TierConfig> {
+    if !policy.tiers.is_empty() {
+        let mut tiers: Vec<TierConfig> = policy
+            .tiers
+            .iter()
+            .filter(|tier| tier.enabled && tier.tier == SandboxTier::Vm)
+            .cloned()
+            .collect();
+        tiers.sort_by_key(|tier| tier.priority);
+        return tiers;
+    }
+    let mut discovered: Vec<&RuntimeTarget> = ready
+        .iter()
+        .filter(|rt| rt.id != LOCAL_RUNTIME_ID)
+        .collect();
+    discovered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+    discovered
+        .into_iter()
+        .map(|rt| TierConfig {
+            runtime_id: rt.id.clone(),
+            priority: rt.priority,
+            enabled: true,
+            tier: SandboxTier::Vm,
+            max_concurrent: None,
+            monthly_budget: crate::policy::MonthlyBudget::Unlimited,
+        })
+        .collect()
+}
+
 async fn place_new_session<H: Host>(
     host: &H,
     ready: &[RuntimeTarget],
@@ -141,12 +170,7 @@ async fn place_new_session<H: Host>(
 ) -> Result<(PinRecord, Value), HostError> {
     let policy = load_policy(host).await?;
     let pins = list_pins(host).await?;
-    let mut tiers: Vec<TierConfig> = policy
-        .tiers
-        .into_iter()
-        .filter(|tier| tier.enabled && tier.tier == SandboxTier::Vm)
-        .collect();
-    tiers.sort_by_key(|tier| tier.priority);
+    let tiers = effective_vm_tiers(&policy, ready);
     let now_ms = host.now_ms();
     for tier in &tiers {
         let Some(target) = ready.iter().find(|rt| rt.id == tier.runtime_id) else {

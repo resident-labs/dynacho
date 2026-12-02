@@ -364,10 +364,9 @@ async fn capacity<H: Host>(host: &H) -> Result<Value, HostError> {
     )
     .unwrap_or(u32::MAX);
     let healthy = policy.fallback_local
-        || policy
-            .tiers
+        || router::effective_vm_tiers(&policy, &ready)
             .iter()
-            .any(|t| t.enabled && ready.iter().any(|rt| rt.id == t.runtime_id));
+            .any(|t| ready.iter().any(|rt| rt.id == t.runtime_id));
     encode(&SandboxCapacityRes {
         available_slots: None,
         active_sessions,
@@ -383,7 +382,12 @@ async fn register_target<H: Host>(host: &H) -> Result<(), HostError> {
     )
     .unwrap_or(u32::MAX);
     let total = u32::try_from(pins.len()).unwrap_or(u32::MAX);
-    let enabled_tiers = policy.tiers.iter().filter(|t| t.enabled).count();
+    let enabled_tiers = if policy.tiers.is_empty() {
+        let ready = router::list_ready_runtimes(host).await;
+        router::effective_vm_tiers(&policy, &ready).len()
+    } else {
+        policy.tiers.iter().filter(|t| t.enabled).count()
+    };
     let target = RuntimeTarget {
         id: RUNTIME_ID.to_owned(),
         plugin_id: ID.to_owned(),

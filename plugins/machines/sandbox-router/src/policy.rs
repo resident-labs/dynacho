@@ -63,24 +63,10 @@ pub(crate) struct RouterPolicy {
     pub vm_tools: Option<Vec<String>>,
 }
 
-fn default_tiers() -> Vec<TierConfig> {
-    [("podman", 10), ("cloudflare", 20), ("boat", 30)]
-        .into_iter()
-        .map(|(runtime_id, priority)| TierConfig {
-            runtime_id: runtime_id.to_owned(),
-            priority,
-            enabled: true,
-            tier: SandboxTier::Vm,
-            max_concurrent: None,
-            monthly_budget: MonthlyBudget::Unlimited,
-        })
-        .collect()
-}
-
 impl Default for RouterPolicy {
     fn default() -> Self {
         Self {
-            tiers: default_tiers(),
+            tiers: Vec::new(),
             fallback_local: false,
             isolate_first: true,
             isolate_runtime_id: None,

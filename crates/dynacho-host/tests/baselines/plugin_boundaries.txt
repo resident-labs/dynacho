@@ -68,10 +68,7 @@ hardcoded_backend	crates/dynacho-host	anthropic	transitional: pool_import.rs leg
 hardcoded_backend	crates/dynacho-host	claude	transitional: boot.rs CLI path and pool_import.rs legacy migration
 hardcoded_backend	crates/dynacho-host	service.runtime.podman	transitional: boot.rs legacy podman configure (remove in Step 4)
 hardcoded_backend	crates/dynacho-host	vibe-acp	transitional: boot.rs CLI binary path (Track 3 provider unification)
-hardcoded_backend	plugins/machines/sandbox-router	boat	transitional: default_tiers() backend list (remove hardcoded defaults)
-hardcoded_backend	plugins/machines/sandbox-router	cloudflare	transitional: default_tiers() backend list (remove hardcoded defaults)
 hardcoded_backend	plugins/machines/sandbox-router	local	transitional: LOCAL_RUNTIME_ID fallback (remove hardcoded local)
-hardcoded_backend	plugins/machines/sandbox-router	podman	transitional: default_tiers() backend list (remove in Step 4)
 hardcoded_backend	plugins/machines/sandbox-router	service.runtime.local	transitional: pin_local_fallback default service (remove hardcoded local)
 hardcoded_backend	plugins/providers/accounts	anthropic	transitional: migration.rs one-time legacy KV migration
 hardcoded_backend	plugins/providers/accounts	claude	transitional: migration.rs one-time legacy KV migration
