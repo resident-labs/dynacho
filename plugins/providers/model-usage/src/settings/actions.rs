@@ -278,6 +278,10 @@ fn split_secret(
 ) -> (Option<String>, Option<String>) {
     match kind {
         UsageProviderKind::MistralVibe | UsageProviderKind::OpenCodeGo => (None, secret),
+        UsageProviderKind::Cursor => match secret {
+            Some(s) if s.starts_with("key_") || !s.contains('.') => (None, Some(s)),
+            other => (other, None),
+        },
         _ => (secret, None),
     }
 }

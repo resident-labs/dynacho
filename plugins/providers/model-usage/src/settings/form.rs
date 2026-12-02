@@ -111,7 +111,7 @@ pub(super) fn add_panel(
         field_group(
             "Label",
             Some("Optional"),
-            input(&label_id, kind.display_name(), "tag", false),
+            input(&label_id, kind.display_name(), "pencil", false),
             None,
         ),
     ];

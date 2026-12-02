@@ -182,3 +182,59 @@ async fn settings_ui_adds_validates_toggles_and_removes_manual_source() {
     let after_texts = render_settings(&host, &state).await;
     assert!(after_texts.iter().any(|t| t == "No standalone sources added"));
 }
+
+#[tokio::test]
+async fn settings_ui_routes_cursor_api_key_vs_jwt_token() {
+    let host = MockHost::new(NOW);
+    let state = AppState::default();
+
+    let _ = action(&host, &state, ACTION_ADD_OPEN, json!({ "kind": "cursor" })).await;
+    let g1 = state.ui.get().generation;
+    let res = action(
+        &host,
+        &state,
+        ACTION_ADD_SUBMIT,
+        json!({
+            "fields": {
+                field_id(g1, "label"): "Cursor Key",
+                field_id(g1, "secret"): "key_abc123"
+            }
+        }),
+    )
+    .await;
+    assert!(res.ok);
+    let stored_key = host
+        .kv
+        .lock()
+        .unwrap()
+        .get("dyna.model_usage:source:cursor-cursor-key")
+        .cloned()
+        .unwrap();
+    assert_eq!(stored_key["api_key"], "key_abc123");
+    assert!(stored_key.get("token").is_none());
+
+    let _ = action(&host, &state, ACTION_ADD_OPEN, json!({ "kind": "cursor" })).await;
+    let g2 = state.ui.get().generation;
+    let res = action(
+        &host,
+        &state,
+        ACTION_ADD_SUBMIT,
+        json!({
+            "fields": {
+                field_id(g2, "label"): "Cursor Jwt",
+                field_id(g2, "secret"): "header.payload.sig"
+            }
+        }),
+    )
+    .await;
+    assert!(res.ok);
+    let stored_jwt = host
+        .kv
+        .lock()
+        .unwrap()
+        .get("dyna.model_usage:source:cursor-cursor-jwt")
+        .cloned()
+        .unwrap();
+    assert_eq!(stored_jwt["token"], "header.payload.sig");
+    assert!(stored_jwt.get("api_key").is_none());
+}

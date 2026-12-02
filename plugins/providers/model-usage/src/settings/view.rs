@@ -96,7 +96,7 @@ pub(super) fn usage_section(
 }
 
 fn polling_group(settings: &UsageSettings) -> UiNode {
-    let info = nodes::boxed(
+    let cadence_info = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             gap: Some(2),
@@ -108,21 +108,43 @@ fn polling_group(settings: &UsageSettings) -> UiNode {
             nodes::text(cadence_subtitle(settings), TextSize::Xs, UiTone::Muted),
         ],
     );
-    let preset_picker = preset_dropdown(settings.preset);
+    let cadence_row = nodes::boxed(
+        row_style(),
+        vec![
+            nodes::row(12, vec![icon_tile("clock", false), cadence_info]),
+            preset_dropdown(settings.preset),
+        ],
+    );
+    let refresh_info = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(2),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![
+            nodes::bold("Check usage now", TextSize::Sm, UiTone::Default),
+            nodes::text(
+                "Poll all enabled sources immediately",
+                TextSize::Xs,
+                UiTone::Muted,
+            ),
+        ],
+    );
     let refresh = Action::new(ID, "usage-settings-refresh", SERVICE, ACTION_REFRESH)
         .icon("refresh-cw")
         .label("Refresh now")
         .variant(ButtonVariant::Secondary)
         .payload(json!({}))
         .build();
-    let row = nodes::boxed(
+    let refresh_row = nodes::boxed(
         row_style(),
         vec![
-            nodes::row(12, vec![icon_tile("clock", false), info]),
-            nodes::row(8, vec![preset_picker, refresh]),
+            nodes::row(12, vec![icon_tile("refresh-cw", false), refresh_info]),
+            refresh,
         ],
     );
-    group(group_heading("POLLING"), vec![row])
+    group(group_heading("POLLING"), vec![cadence_row, refresh_row])
 }
 
 fn preset_dropdown(current: PollingPreset) -> UiNode {
