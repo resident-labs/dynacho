@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
     AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
@@ -8,13 +8,20 @@ use serde_json::{Value, json};
 
 use crate::claude::PROVIDER_ID as CLAUDE_PROVIDER_ID;
 use crate::claude::config::CREDENTIALS_FILE as CLAUDE_CREDENTIALS_FILE;
+use crate::claude::oauth_refresh::{ClaudeRefreshTracker, now_epoch_ms};
 use crate::host::{Host, call_json};
 use crate::manifest::ACCOUNTS_SERVICE;
+use crate::turn::AgentCliState;
 use crate::vibe::PROVIDER_ID as VIBE_PROVIDER_ID;
+use crate::vibe::budget::{
+    DEFAULT_BUDGET_TIMEOUT, VibeAccountBudget, VibeBudgetError, fetch_vibe_budget,
+    resolve_app_server_binary,
+};
 
 pub(crate) const MODEL_USAGE_SERVICE: &str = "service.dyna_model_usage";
 
-const VIBE_OAUTH_UNAVAILABLE_MSG: &str = "Mistral Vibe sign-in usage is not exposed by vibe-acp; add a Mistral Vibe API key in Settings > Usage to track budget.";
+const VIBE_BINARY_MISSING_MSG: &str =
+    "vibe-app-server was not found; install Mistral Vibe CLI or add a Mistral Vibe API key in Settings > Usage.";
 
 pub(crate) fn vibe_source_id(account_id: &str) -> String {
     format!("account:{VIBE_PROVIDER_ID}:{account_id}")
@@ -24,21 +31,43 @@ pub(crate) fn claude_source_id(account_id: &str) -> String {
     format!("account:{CLAUDE_PROVIDER_ID}:{account_id}")
 }
 
-pub(crate) async fn sync_all_accounts<H: Host + ?Sized>(host: &H, data_dir: &Path) {
-    sync_all_vibe_accounts(host).await;
-    sync_all_claude_accounts(host, data_dir).await;
+pub(crate) async fn sync_all_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
+    sync_all_vibe_accounts(state, host).await;
+    sync_all_claude_accounts(state, host, false).await;
 }
 
 pub(crate) async fn sync_account<H: Host + ?Sized>(
+    state: &AgentCliState,
     host: &H,
-    data_dir: &Path,
     provider_id: &str,
     account_id: &str,
 ) {
     match provider_id {
-        VIBE_PROVIDER_ID => sync_vibe_account(host, account_id).await,
-        CLAUDE_PROVIDER_ID => sync_claude_account(host, data_dir, account_id).await,
+        VIBE_PROVIDER_ID => sync_vibe_account(state, host, account_id).await,
+        CLAUDE_PROVIDER_ID => sync_claude_account(state, host, account_id, false).await,
         _ => {}
+    }
+}
+
+pub(crate) async fn handle_refresh_requested<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    source_id: Option<&str>,
+    force: bool,
+) {
+    let Some(target) = source_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        sync_all_vibe_accounts(state, host).await;
+        sync_all_claude_accounts(state, host, force).await;
+        return;
+    };
+    let claude_prefix = format!("account:{CLAUDE_PROVIDER_ID}:");
+    if let Some(account_id) = target.strip_prefix(&claude_prefix) {
+        sync_claude_account(state, host, account_id, force).await;
+        return;
+    }
+    let vibe_prefix = format!("account:{VIBE_PROVIDER_ID}:");
+    if let Some(account_id) = target.strip_prefix(&vibe_prefix) {
+        sync_vibe_account(state, host, account_id).await;
     }
 }
 
@@ -51,33 +80,56 @@ pub(crate) async fn remove_account<H: Host + ?Sized>(host: &H, account_id: &str)
     }
 }
 
-pub(crate) async fn sync_all_vibe_accounts<H: Host + ?Sized>(host: &H) {
+pub(crate) async fn sync_all_vibe_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
     for acct in list_provider_accounts(host, VIBE_PROVIDER_ID).await {
-        sync_vibe_summary(host, &acct).await;
+        sync_vibe_summary(
+            host,
+            &state.data_dir,
+            state.vibe_binary_path(),
+            DEFAULT_BUDGET_TIMEOUT,
+            &acct,
+        )
+        .await;
     }
 }
 
-pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(host: &H, account_id: &str) {
+pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    account_id: &str,
+) {
     let accounts = list_provider_accounts(host, VIBE_PROVIDER_ID).await;
     if let Some(acct) = accounts.into_iter().find(|a| a.id == account_id) {
-        sync_vibe_summary(host, &acct).await;
+        sync_vibe_summary(
+            host,
+            &state.data_dir,
+            state.vibe_binary_path(),
+            DEFAULT_BUDGET_TIMEOUT,
+            &acct,
+        )
+        .await;
     }
 }
 
-pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(host: &H, data_dir: &Path) {
+pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    force: bool,
+) {
     for acct in list_provider_accounts(host, CLAUDE_PROVIDER_ID).await {
-        sync_claude_summary(host, data_dir, &acct).await;
+        sync_claude_summary(host, &state.data_dir, &state.claude_refresh, &acct, force).await;
     }
 }
 
 pub(crate) async fn sync_claude_account<H: Host + ?Sized>(
+    state: &AgentCliState,
     host: &H,
-    data_dir: &Path,
     account_id: &str,
+    force: bool,
 ) {
     let accounts = list_provider_accounts(host, CLAUDE_PROVIDER_ID).await;
     if let Some(acct) = accounts.into_iter().find(|a| a.id == account_id) {
-        sync_claude_summary(host, data_dir, &acct).await;
+        sync_claude_summary(host, &state.data_dir, &state.claude_refresh, &acct, force).await;
     }
 }
 
@@ -94,61 +146,51 @@ async fn list_provider_accounts<H: Host + ?Sized>(
         .unwrap_or_default()
 }
 
-async fn sync_claude_summary<H: Host + ?Sized>(
+pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
     host: &H,
     data_dir: &Path,
+    refresh: &ClaudeRefreshTracker,
     acct: &AccountSummary,
+    force: bool,
 ) {
     let creds_path = data_dir
         .join(CLAUDE_PROVIDER_ID)
         .join("accounts")
         .join(&acct.id)
         .join(CLAUDE_CREDENTIALS_FILE);
-    let Some((access_token, plan)) = read_claude_oauth(&creds_path) else {
+    let active = acct.state == AccountState::Active;
+    let info = if active {
+        refresh
+            .ensure_fresh(&acct.id, &creds_path, force, now_epoch_ms())
+            .await
+    } else {
+        refresh
+            .ensure_fresh(&acct.id, &creds_path, false, 0)
+            .await
+    };
+    let Some(info) = info else {
         return;
     };
     let body = json!({
         "id": claude_source_id(&acct.id),
         "label": acct.label,
         "kind": "claude",
-        "enabled": acct.state == AccountState::Active,
-        "token": access_token,
-        "plan": plan,
+        "enabled": active,
+        "token": info.access_token,
+        "plan": info.plan,
     });
     let _ = host
         .call(MODEL_USAGE_SERVICE, "update_source", body)
         .await;
 }
 
-fn read_claude_oauth(path: &Path) -> Option<(String, Option<String>)> {
-    let bytes = std::fs::read(path).ok()?;
-    let parsed: Value = serde_json::from_slice(&bytes).ok()?;
-    let oauth = parsed.get("claudeAiOauth")?;
-    let token = non_empty_str(oauth.get("accessToken"))?;
-    let plan = non_empty_str(oauth.get("subscriptionType"))
-        .map(|raw| format_claude_plan(&raw));
-    Some((token, plan))
-}
-
-fn non_empty_str(value: Option<&Value>) -> Option<String> {
-    value
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-
-fn format_claude_plan(raw: &str) -> String {
-    match raw.to_ascii_lowercase().as_str() {
-        "max" => "Claude Max".to_owned(),
-        "pro" => "Claude Pro".to_owned(),
-        "team" => "Claude Team".to_owned(),
-        "enterprise" => "Claude Enterprise".to_owned(),
-        _ => raw.to_owned(),
-    }
-}
-
-async fn sync_vibe_summary<H: Host + ?Sized>(host: &H, acct: &AccountSummary) {
+pub(crate) async fn sync_vibe_summary<H: Host + ?Sized>(
+    host: &H,
+    data_dir: &Path,
+    vibe_acp_path: Option<&Path>,
+    timeout: Duration,
+    acct: &AccountSummary,
+) {
     let source_id = vibe_source_id(&acct.id);
     let enabled = acct.state == AccountState::Active;
     let source_body = json!({
@@ -168,18 +210,48 @@ async fn sync_vibe_summary<H: Host + ?Sized>(host: &H, acct: &AccountSummary) {
     if !enabled {
         return;
     }
-    let now_secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .ok()
-        .and_then(|d| i64::try_from(d.as_secs()).ok())
-        .unwrap_or(0);
+    let account_dir = data_dir.join(VIBE_PROVIDER_ID).join("accounts").join(&acct.id);
+    let outcome = match resolve_app_server_binary(vibe_acp_path) {
+        Some(bin) => fetch_vibe_budget(&bin, &account_dir, timeout).await,
+        None => Err(VibeBudgetError::Unsupported(
+            VIBE_BINARY_MISSING_MSG.to_owned(),
+        )),
+    };
+    let now_secs = now_unix_secs();
+    let snapshot_body = build_vibe_snapshot_body(&source_id, acct, now_secs, outcome);
+    let _ = host
+        .call(MODEL_USAGE_SERVICE, "report_snapshot", snapshot_body)
+        .await;
+}
+
+fn build_vibe_snapshot_body(
+    source_id: &str,
+    acct: &AccountSummary,
+    now_secs: i64,
+    outcome: Result<VibeAccountBudget, VibeBudgetError>,
+) -> Value {
     let email = (!acct.identity.trim().is_empty()).then(|| acct.identity.clone());
-    let snapshot_body = json!({
-        "source_id": source_id,
-        "label": acct.label,
-        "kind": "mistral_vibe",
-        "checked_at": now_secs,
-        "accounts": [{
+    let account_json = match outcome {
+        Ok(budget) => json!({
+            "id": source_id,
+            "label": acct.label,
+            "provider": "mistral_vibe",
+            "plan": budget.plan,
+            "email": email,
+            "checked_at": now_secs,
+            "windows": [{
+                "id": "vibe_budget",
+                "kind": "monthly",
+                "label": "Vibe budget",
+                "used_percent": budget.used_percent,
+                "resets_at": budget.resets_at,
+                "window_duration_mins": null,
+                "model_ids": [],
+            }],
+            "zero_spend_cap": false,
+            "unavailable": null,
+        }),
+        Err(err) => json!({
             "id": source_id,
             "label": acct.label,
             "provider": "mistral_vibe",
@@ -188,12 +260,24 @@ async fn sync_vibe_summary<H: Host + ?Sized>(host: &H, acct: &AccountSummary) {
             "windows": [],
             "zero_spend_cap": false,
             "unavailable": {
-                "reason": "unsupported",
-                "message": VIBE_OAUTH_UNAVAILABLE_MSG,
-            }
-        }],
-    });
-    let _ = host
-        .call(MODEL_USAGE_SERVICE, "report_snapshot", snapshot_body)
-        .await;
+                "reason": err.reason(),
+                "message": err.message(),
+            },
+        }),
+    };
+    json!({
+        "source_id": source_id,
+        "label": acct.label,
+        "kind": "mistral_vibe",
+        "checked_at": now_secs,
+        "accounts": [account_json],
+    })
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+        .unwrap_or(0)
 }

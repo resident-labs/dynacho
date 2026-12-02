@@ -25,5 +25,6 @@ pub const REQUIRES: [&str; 5] = [
 ];
 
 pub const TOPIC_UI_UPDATED: &str = "ui.updated";
+pub const TOPIC_USAGE_REFRESH_REQUESTED: &str = "dyna.model_usage.refresh_requested";
 pub const PRE_TURN_PRIORITY: i32 = 10;
 pub const DEFAULT_BIND_ADDR: &str = "127.0.0.1:0";

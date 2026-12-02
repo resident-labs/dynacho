@@ -5,6 +5,7 @@ use crate::host::{Gate, Host, HostError};
 use crate::manifest::{
     DISABLED_IDLE_CHECK_SECS, FAILED_RECHECK_DELAY_SECS, ID, META_RECHECK_KEY, NAMESPACE,
     POLL_TIMER_ID, SETTINGS_KEY, SNAPSHOT_KEY_PREFIX, SOURCE_KEY_PREFIX, TOPIC_POLL,
+    TOPIC_REFRESH_REQUESTED,
 };
 use crate::model::{
     UsageAccountSnapshot, UsageSettings, UsageSourceConfig, UsageSourceMode, UsageSourceSnapshot,
@@ -67,17 +68,52 @@ pub(crate) async fn on_event<H: Host>(host: &H, gate: &Gate, topic: &str) {
     schedule_next(host, recheck_pending).await;
 }
 
+pub(crate) async fn emit_refresh_requested<H: Host>(
+    host: &H,
+    source_id: Option<&str>,
+    force: bool,
+) {
+    let _ = host
+        .emit(
+            TOPIC_REFRESH_REQUESTED,
+            json!({
+                "source_id": source_id,
+                "force": force,
+                "plugin_id": ID,
+            }),
+        )
+        .await;
+}
+
 pub(crate) async fn poll_all<H: Host>(
     host: &H,
     gate: &Gate,
     only_source_id: Option<&str>,
 ) -> Result<bool, HostError> {
+    emit_refresh_requested(host, only_source_id, false).await;
+    let (changed, any_failed_over_good, auth_failed_ids) =
+        poll_sources_locked(host, gate, only_source_id).await?;
+    for source_id in auth_failed_ids {
+        emit_refresh_requested(host, Some(&source_id), true).await;
+    }
+    if changed {
+        emit_ui_updated(host).await;
+    }
+    Ok(any_failed_over_good)
+}
+
+async fn poll_sources_locked<H: Host>(
+    host: &H,
+    gate: &Gate,
+    only_source_id: Option<&str>,
+) -> Result<(bool, bool, Vec<String>), HostError> {
     let _guard = gate.hold().await;
     let sources: Vec<(String, UsageSourceConfig)> =
         store::list(host, NAMESPACE, SOURCE_KEY_PREFIX).await?;
     let now_secs = host.now_secs();
     let mut changed = false;
     let mut any_failed_over_good = false;
+    let mut auth_failed_ids = Vec::new();
     for (_, source) in sources {
         if !source.enabled || source.mode == UsageSourceMode::Push {
             continue;
@@ -90,6 +126,9 @@ pub(crate) async fn poll_all<H: Host>(
         let snap_key = snapshot_key(&source.id);
         let previous: Option<UsageSourceSnapshot> = store::get(host, NAMESPACE, &snap_key).await?;
         let polled = providers::poll_source(host, &source, now_secs).await;
+        if snapshot_has_http_401(&polled) {
+            auth_failed_ids.push(source.id.clone());
+        }
         let (merged, failed_over_good) = merge_with_previous(previous.as_ref(), polled);
         if failed_over_good {
             any_failed_over_good = true;
@@ -100,10 +139,16 @@ pub(crate) async fn poll_all<H: Host>(
         }
     }
     let _ = store::put(host, NAMESPACE, META_RECHECK_KEY, &any_failed_over_good).await;
-    if changed {
-        emit_ui_updated(host).await;
-    }
-    Ok(any_failed_over_good)
+    Ok((changed, any_failed_over_good, auth_failed_ids))
+}
+
+fn snapshot_has_http_401(snapshot: &UsageSourceSnapshot) -> bool {
+    snapshot.accounts.iter().any(|acct| {
+        acct.unavailable
+            .as_ref()
+            .and_then(|u| u.message.as_deref())
+            .is_some_and(|msg| msg.contains("HTTP 401"))
+    })
 }
 
 pub(crate) async fn record_snapshot<H: Host>(

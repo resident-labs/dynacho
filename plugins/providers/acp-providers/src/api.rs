@@ -54,7 +54,7 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
         let _ = call_void(host, ACCOUNTS_SERVICE, REGISTER_PROVIDER, &req).await;
     }
     accounts::reconcile_missing_credentials(host, &state.vendors, &state.data_dir).await;
-    usage_sync::sync_all_accounts(host, &state.data_dir).await;
+    usage_sync::sync_all_accounts(state, host).await;
     Ok(())
 }
 
@@ -188,8 +188,8 @@ async fn signin_finish<H: Host + ?Sized>(
     let completed = vendor.signin_finish(&state.data_dir, &req).await?;
     accounts::record_signin_completed(host, &completed, vendor.default_label_prefix()).await?;
     usage_sync::sync_account(
+        state,
         host,
-        &state.data_dir,
         &completed.provider_id,
         &completed.account_id,
     )
