@@ -222,7 +222,7 @@ async fn set_runtime_action_updates_and_clears_session_runtime() {
     let root_id = &created.root_session.id;
     host.set_selection(Some(room_id), Some(root_id));
 
-    let res = act(
+    let res = crate::tests::session_panel::act(
         &host,
         "rooms.set_runtime",
         json!({ "room_id": room_id, "session_id": root_id, "runtime": "cloudflare" }),
@@ -237,7 +237,7 @@ async fn set_runtime_action_updates_and_clears_session_runtime() {
     };
     assert_eq!(label, "cloudflare");
 
-    let cleared = act(
+    let cleared = crate::tests::session_panel::act(
         &host,
         "rooms.set_runtime",
         json!({ "room_id": room_id, "session_id": root_id, "runtime": null }),
