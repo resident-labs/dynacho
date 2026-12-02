@@ -75,6 +75,10 @@ pub trait AcpVendor: Send + Sync {
         ""
     }
 
+    fn binary_path(&self) -> Option<&Path> {
+        None
+    }
+
     fn credentials_missing(&self, _account_dir: &Path) -> bool {
         false
     }

@@ -420,3 +420,43 @@ async fn home_card_renders_empty_and_populated_states_and_handles_refresh() {
     }
     assert_eq!(counts.get("MODEL USAGE"), Some(&1));
 }
+
+#[tokio::test]
+async fn refresh_emits_refresh_requested_before_poll_and_force_on_401() {
+    let host = MockHost::new(1_700_000_000);
+    let state = AppState::default();
+    api::dispatch(
+        &host,
+        &state,
+        SERVICE,
+        "add_source",
+        json!({
+            "id": "account:claude-code:c1",
+            "label": "Claude 1",
+            "kind": "claude",
+            "token": "expired-tok"
+        }),
+    )
+    .await
+    .unwrap();
+    host.push_http(401, json!({ "error": "expired" }).to_string());
+    host.events.lock().unwrap().clear();
+
+    api::dispatch(&host, &state, SERVICE, "refresh", json!({}))
+        .await
+        .unwrap();
+
+    let refresh_events: Vec<Value> = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| t == crate::manifest::TOPIC_REFRESH_REQUESTED)
+        .map(|(_, v)| v.clone())
+        .collect();
+    assert_eq!(refresh_events.len(), 2);
+    assert_eq!(refresh_events[0]["source_id"], Value::Null);
+    assert_eq!(refresh_events[0]["force"], false);
+    assert_eq!(refresh_events[1]["source_id"], "account:claude-code:c1");
+    assert_eq!(refresh_events[1]["force"], true);
+}

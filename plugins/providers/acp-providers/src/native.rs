@@ -15,7 +15,7 @@ use crate::external_turn;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
     DEFAULT_BIND_ADDR, ID, PRE_TURN_PRIORITY, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED,
-    VERSION,
+    TOPIC_USAGE_REFRESH_REQUESTED, VERSION,
 };
 use crate::mcp::{self, McpServerHandle};
 use crate::supervisor::{DEFAULT_IDLE_TIMEOUT, DEFAULT_REAP_INTERVAL, spawn_reaper};
@@ -134,6 +134,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .unwrap_or(DEFAULT_BIND_ADDR);
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
+            let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
             let emit_host = Arc::clone(&host);
@@ -223,6 +224,35 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
                 Err(_) => Ok(InterceptOutcome::Pass(data)),
             }
+        })
+    }
+
+    fn on_event<'a>(&'a self, topic: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_USAGE_REFRESH_REQUESTED {
+                return Ok(());
+            }
+            let Ok((ctx, state)) = self.mounted_pair() else {
+                return Ok(());
+            };
+            let payload = request_json(&data).unwrap_or(Value::Null);
+            let source_id = payload
+                .get("source_id")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
+            let force = payload
+                .get("force")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let host = ContextHost { ctx };
+            crate::usage_sync::handle_refresh_requested(
+                &state,
+                &host,
+                source_id.as_deref(),
+                force,
+            )
+            .await;
+            Ok(())
         })
     }
 }

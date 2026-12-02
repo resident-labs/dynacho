@@ -1,4 +1,5 @@
 pub mod binary;
+pub mod budget;
 pub mod config;
 pub mod errors;
 pub mod login;
@@ -63,6 +64,10 @@ impl AcpVendor for VibeVendor {
 
     fn default_label_prefix(&self) -> &str {
         "Mistral Vibe"
+    }
+
+    fn binary_path(&self) -> Option<&Path> {
+        Some(self.binary_path.as_path())
     }
 
     fn credentials_missing(&self, account_dir: &Path) -> bool {

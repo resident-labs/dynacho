@@ -21,6 +21,7 @@ pub const META_RECHECK_KEY: &str = "meta:recheck_pending";
 
 pub const POLL_TIMER_ID: &str = "dyna.model_usage.poll";
 pub const TOPIC_POLL: &str = "dyna.model_usage.poll";
+pub const TOPIC_REFRESH_REQUESTED: &str = "dyna.model_usage.refresh_requested";
 
 pub const PRESET_PERFORMANCE_SECS: u64 = 60;
 pub const PRESET_BALANCED_SECS: u64 = 300;
