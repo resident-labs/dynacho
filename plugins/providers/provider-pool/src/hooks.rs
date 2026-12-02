@@ -94,7 +94,7 @@ pub(crate) async fn on_agent_done(
         account_id,
         model: turn.model,
         session_id: Some(event.session_id.clone()),
-        continuing: true,
+        continuing: turn.continuing,
         outcome,
     };
     let Ok(out) = ctx
@@ -193,6 +193,13 @@ async fn provider_has_accounts(ctx: &Context, provider_id: &str) -> bool {
 
 fn classify_done_error(error_code: Option<&str>, message: &str) -> Option<AccountOutcome> {
     let code = error_code.map(str::trim).unwrap_or_default();
+    if code == "account_restricted" {
+        return Some(AccountOutcome::Quarantine {
+            permanent: true,
+            reason: message.to_owned(),
+            allow_switch: false,
+        });
+    }
     match ProviderErrorKind::from_error_code(code) {
         Some(ProviderErrorKind::RateLimited) => Some(AccountOutcome::QuotaRefusal {
             retry_after_secs: parse_retry_after_secs(message),

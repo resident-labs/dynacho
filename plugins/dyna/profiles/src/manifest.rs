@@ -14,3 +14,5 @@ pub const LINK_SERVICE: &str = "service.dyna_link";
 pub const TOPIC_LINK_READY: &str = "dyna.link.ready";
 pub const EDIT_KIND: &str = "profiles.edit";
 pub const SYSTEM_PROMPT_PRIORITY: i32 = 55;
+pub const PRE_TURN_RESOLVE_PRIORITY: i32 = 0;
+pub const PRE_TURN_RESTORE_PRIORITY: i32 = 8;

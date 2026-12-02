@@ -431,7 +431,7 @@ async fn usage_limit_returns_structured_rate_limited_without_reporting() {
 }
 
 #[tokio::test]
-async fn restricted_error_returns_structured_auth_expired_without_reporting() {
+async fn restricted_error_returns_account_restricted_without_reporting() {
     let host = FakeHost::new();
     let log = Arc::new(FakeAcpLog::default());
     log.prompt_outcomes
@@ -443,7 +443,7 @@ async fn restricted_error_returns_structured_auth_expired_without_reporting() {
     let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "fake-agy", "m"))
         .await
         .unwrap_err();
-    assert_eq!(err.code, "auth_expired");
+    assert_eq!(err.code, "account_restricted");
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 

@@ -241,10 +241,11 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
         ..Default::default()
     }));
     let kernel = setup(Arc::clone(&state)).await;
-    emit_pre_turn(&kernel, "s1", 1, "vendor-a").await;
+    emit_pre_turn(&kernel, "s1", 2, "vendor-a").await;
     emit_done_error(
         &kernel,
         "s1",
+        2,
         "quota hit retry_after_secs=120",
         ProviderErrorKind::RateLimited.code(),
     )
@@ -252,6 +253,7 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
 
     let reports = state.lock().unwrap().report_calls.clone();
     assert_eq!(reports.len(), 1);
+    assert!(reports[0].continuing);
     assert_eq!(
         reports[0].outcome,
         AccountOutcome::QuotaRefusal {
@@ -285,13 +287,13 @@ async fn emit_pre_turn(kernel: &Kernel, session_id: &str, turn_id: u64, provider
         .unwrap();
 }
 
-async fn emit_done_error(kernel: &Kernel, session_id: &str, error: &str, code: &str) {
+async fn emit_done_error(kernel: &Kernel, session_id: &str, turn_id: u64, error: &str, code: &str) {
     let _ = kernel
         .emit(
             topics::AGENT_DONE,
             Payload::json(&json!({
                 "session_id": session_id,
-                "turn_id": 1,
+                "turn_id": turn_id,
                 "error": error,
                 "error_code": code,
                 "account_id": "acct-1"
@@ -435,5 +437,29 @@ async fn agent_done_success_reports_success_outcome() {
 
     let reports = state.lock().unwrap().report_calls.clone();
     assert_eq!(reports.len(), 1);
+    assert!(!reports[0].continuing);
     assert_eq!(reports[0].outcome, AccountOutcome::Success);
+}
+
+#[tokio::test]
+async fn agent_done_reports_account_restricted_without_switching() {
+    let state = Arc::new(Mutex::new(FakeAccountsState {
+        accounts: vec![account("acct-1", "vendor-a"), account("acct-2", "vendor-a")],
+        ..Default::default()
+    }));
+    let kernel = setup(Arc::clone(&state)).await;
+    emit_pre_turn(&kernel, "s1", 2, "vendor-a").await;
+    emit_done_error(&kernel, "s1", 2, "403 restricted", "account_restricted").await;
+
+    let reports = state.lock().unwrap().report_calls.clone();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].continuing);
+    assert_eq!(
+        reports[0].outcome,
+        AccountOutcome::Quarantine {
+            permanent: true,
+            reason: "403 restricted".to_owned(),
+            allow_switch: false,
+        }
+    );
 }

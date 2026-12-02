@@ -1,4 +1,7 @@
-use dyna_accounts_contracts::{ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes};
+use dyna_accounts_contracts::{
+    ACCOUNTS_SERVICE, AccountState, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes,
+    UPSERT_ACCOUNT, UpsertAccountReq,
+};
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::runtime::ListRuntimesRes;
@@ -90,4 +93,82 @@ async fn pre_turn_service(host: &DynachoHost, provider: &str) -> Option<String> 
         .parse_json()
         .unwrap();
     resolved.external_loop_service
+}
+
+#[tokio::test]
+async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    for (id, provider_id) in [("o1", "openai"), ("a1", "antigravity")] {
+        let req = UpsertAccountReq {
+            id: id.to_owned(),
+            provider_id: provider_id.to_owned(),
+            label: id.to_owned(),
+            identity: format!("{id}@test"),
+            state: AccountState::Active,
+            reason: None,
+        };
+        host.kernel
+            .call_service(ACCOUNTS_SERVICE, UPSERT_ACCOUNT, Payload::json(&req).unwrap())
+            .await
+            .unwrap();
+    }
+    host.kernel
+        .call_service(
+            dyna_profiles::SERVICE,
+            "create",
+            Payload::json(&json!({
+                "profile": {
+                    "name": "sol",
+                    "provider": "openai",
+                    "model": "gpt-5.3-codex"
+                }
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let prof = emit_pre_turn(&host, dyna_profiles::SERVICE, "sol").await;
+    assert_eq!(prof.model_config.provider, dyna_profiles::SERVICE);
+    assert_eq!(prof.model_config.model, "sol");
+    assert_eq!(prof.account_id.as_deref(), Some("o1"));
+    assert_eq!(prof.model_config.account_id.as_deref(), Some("o1"));
+    assert_eq!(prof.external_loop_service, None);
+
+    let acp = emit_pre_turn(&host, "antigravity", "gemini-3-pro").await;
+    assert_eq!(acp.account_id.as_deref(), Some("a1"));
+    assert_eq!(acp.model_config.account_id.as_deref(), Some("a1"));
+    assert_eq!(
+        acp.external_loop_service.as_deref(),
+        Some(dyna_acp_providers::SERVICE)
+    );
+
+    host.shutdown().await;
+}
+
+async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTurnPayload {
+    let pre = PreTurnPayload {
+        session_id: format!("ses_{provider}_{model}"),
+        turn_id: 1,
+        model_config: ModelConfig {
+            provider: provider.to_owned(),
+            model: model.to_owned(),
+            account_id: None,
+            api_key: None,
+            base_url: None,
+            max_tokens: None,
+            reasoning_effort: None,
+        },
+        account_id: None,
+        external_loop_service: None,
+        abort_reason: None,
+    };
+    host.kernel
+        .emit(topics::AGENT_PRE_TURN, Payload::json(&pre).unwrap())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
 }
