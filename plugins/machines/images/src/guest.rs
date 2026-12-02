@@ -70,13 +70,14 @@ impl NachoPlugin for DynaImagesGuestPlugin {
             service,
             method,
         };
-        let output = block_on(api::dispatch(&host, &Gate, meta, value)).map_err(plugin_error)?;
+        let output =
+            block_on(api::dispatch(&host, &Gate::new(), meta, value)).map_err(plugin_error)?;
         Payload::json(&output)
     }
 
     fn on_event(&self, ctx: PluginCtx, topic: &str, _data: Payload) -> Result<(), PluginError> {
         let host = WasmHost { ctx };
-        let _ = block_on(reconcile::on_event(&host, &Gate, topic));
+        let _ = block_on(reconcile::on_event(&host, &Gate::new(), topic));
         Ok(())
     }
 }
