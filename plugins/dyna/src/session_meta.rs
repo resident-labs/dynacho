@@ -260,25 +260,6 @@ async fn migrate_record<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) async fn assign_sharedfs<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    folder_id: Option<&str>,
-) {
-    let Some(folder_id) = folder_id.map(str::trim).filter(|f| !f.is_empty()) else {
-        return;
-    };
-    let req = json!({ "session_id": session_id, "folder_id": folder_id });
-    if let Err(err) = host.call("service.dyna_sharedfs", "assign", req).await
-        && err.code != "service_not_found"
-    {
-        eprintln!(
-            "warning: dyna.rooms sharedfs assign for {session_id} failed: {}: {}",
-            err.code, err.message
-        );
-    }
-}
-
 pub(crate) async fn migrate_room_folders<H: Host + ?Sized>(host: &H) -> Result<(), HostError> {
     for room_id in get_room_ids(host).await? {
         let Some(mut meta) = get_meta(host, &room_id).await? else {
@@ -289,14 +270,6 @@ pub(crate) async fn migrate_room_folders<H: Host + ?Sized>(host: &H) -> Result<(
         }
         meta.folder_id = Some(room_id.clone());
         put_kv(host, NS_META, &room_key(&room_id), &meta).await?;
-        let Some(stored) = get_stored_tree(host, &room_id).await? else {
-            continue;
-        };
-        for rec in stored.sessions.values() {
-            if rec.state != SessionState::Closed {
-                assign_sharedfs(host, &rec.id, Some(&room_id)).await;
-            }
-        }
     }
     Ok(())
 }

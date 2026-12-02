@@ -22,7 +22,6 @@ dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native
 dyna-ci = { path = "../../plugins/machines/ci" }
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
-dyna-file-store-sharedfs = { path = "../../plugins/files/file-store-sharedfs" }
 dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-hosts = { path = "../../plugins/machines/hosts", features = ["native"] }
@@ -37,11 +36,11 @@ dyna-prompt-diff = { path = "../../plugins/prompts/prompt-diff", features = ["na
 dyna-responsibilities = { path = "../../plugins/dyna/responsibilities", features = ["native"] }
 dyna-rooms = { path = "../../plugins/dyna" }
 dyna-runtime-podman = { path = "../../plugins/machines/runtime-podman", features = ["native"] }
-dyna-sharedfs = { path = "../../plugins/files/sharedfs" }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }
 nacho-kernel = { workspace = true }
 nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "b0a25e9" }

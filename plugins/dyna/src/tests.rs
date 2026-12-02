@@ -70,7 +70,6 @@ struct FakeHost {
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
-    sharedfs_assigns: Mutex<Vec<(String, String)>>,
 }
 
 impl FakeHost {
@@ -145,7 +144,6 @@ impl FakeHost {
                     ))
                 }),
             (svc, "deliver_post") => self.deliver_post(svc, input),
-            ("service.dyna_sharedfs", "assign") => self.sharedfs_assign(input),
             (crate::link::SERVICE, "mint_token") => Ok(json!({
                 "token": "tok_test",
                 "url": "http://127.0.0.1:7799"
@@ -157,16 +155,6 @@ impl FakeHost {
             },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
-    }
-
-    fn sharedfs_assign(&self, input: Value) -> Result<Value, HostError> {
-        let sid = input["session_id"].as_str().unwrap_or("").to_owned();
-        let fid = input["folder_id"].as_str().unwrap_or("").to_owned();
-        self.sharedfs_assigns
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push((sid.clone(), fid.clone()));
-        Ok(json!({ "session_id": sid, "folder_id": fid }))
     }
 
     fn create_session(&self, input: Value) -> Result<Value, HostError> {

@@ -7,7 +7,6 @@ use dyna_connect::ConnectConfig;
 use dyna_context::ContextConfig;
 use dyna_link::LinkConfig;
 use dyna_responsibilities::CheckinsConfig;
-use dyna_sharedfs::SharedFsConfig;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -64,8 +63,6 @@ pub struct PluginsConfig {
     pub context: ContextConfig,
     #[serde(default)]
     pub agents_md: AgentsMdConfig,
-    #[serde(default)]
-    pub sharedfs: SharedFsConfig,
     #[serde(default)]
     pub runtime_podman: Option<PodmanRuntimeHostConfig>,
     #[serde(default)]
