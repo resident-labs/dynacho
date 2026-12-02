@@ -1,5 +1,6 @@
 mod checks;
 mod scan;
+mod unification;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,9 +18,15 @@ fn parse_baseline() -> (BTreeMap<String, String>, Vec<String>) {
         }
         let cols: Vec<&str> = line.split('\t').collect();
         let valid = match cols.first().copied() {
-            Some("undeclared" | "hardcoded_peer" | "dyna_leak" | "ssh_leak") => {
-                cols.len() == 4 && !cols[3].trim().is_empty()
-            }
+            Some(
+                "undeclared"
+                | "hardcoded_peer"
+                | "dyna_leak"
+                | "ssh_leak"
+                | "hardcoded_backend"
+                | "legacy_dep"
+                | "sandbox_contract",
+            ) => cols.len() == 4 && !cols[3].trim().is_empty(),
             Some("cycle") => cols.len() == 3 && !cols[2].trim().is_empty(),
             _ => false,
         };
@@ -50,6 +57,9 @@ fn plugin_boundaries_hold_and_report_advisories() {
     found.extend(checks::ssh_leaks(&plugins));
     found.extend(checks::hardcoded_peers(&plugins));
     found.extend(checks::service_cycles(&plugins));
+    found.extend(unification::hardcoded_backends(&root, &plugins));
+    found.extend(unification::legacy_deps(&root, &plugins));
+    found.extend(unification::sandbox_contract(&root, &plugins));
     checks::print_advisory_table(&plugins);
 
     let (baseline, mut failures) = parse_baseline();
