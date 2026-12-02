@@ -6,53 +6,15 @@ use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginIns
 use serde_json::json;
 
 use crate::SERVICE_NAME;
-use crate::http_client::{
-    HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, RedirectMode,
-};
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
 use crate::test_support::{TestHost, seed_account};
 use crate::vendor::VendorAdapter;
-use crate::vendor::claude::{CLAUDE_USAGE_BETA, ClaudeAdapter};
 use crate::vendor::codex::{
     CODEX_ORIGINATOR, CODEX_USER_AGENT, CodexAdapter, CodexHttpMethod, CodexHttpRequest,
     CodexHttpResponse, CodexTransport,
 };
-use crate::vendor::models::{claude_static_models, codex_static_models, derive_model_label};
+use crate::vendor::models::{codex_static_models, derive_model_label};
 use crate::vendor::opencode_go::OPENCODE_GO_SERVICE;
-
-struct FakeHttpTransport {
-    requests: Mutex<Vec<HttpRequest>>,
-    responses: Mutex<VecDeque<Result<HttpResponse, HttpClientError>>>,
-}
-
-impl FakeHttpTransport {
-    fn new(responses: Vec<HttpResponse>) -> Arc<Self> {
-        Arc::new(Self {
-            requests: Mutex::new(Vec::new()),
-            responses: Mutex::new(responses.into_iter().map(Ok).collect()),
-        })
-    }
-
-    fn requests(&self) -> Vec<HttpRequest> {
-        self.requests.lock().unwrap().clone()
-    }
-}
-
-impl HttpTransport for FakeHttpTransport {
-    fn send<'a>(
-        &'a self,
-        req: HttpRequest,
-    ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>> {
-        self.requests.lock().unwrap().push(req);
-        let next = self
-            .responses
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Err(HttpClientError::Transport("empty queue".to_owned())));
-        Box::pin(async move { next })
-    }
-}
 
 struct FakeCodexTransport {
     requests: Mutex<Vec<CodexHttpRequest>>,
@@ -130,22 +92,6 @@ impl PluginInstance for FakeOpenCodeGoService {
     }
 }
 
-fn http_ok(body: serde_json::Value) -> HttpResponse {
-    HttpResponse {
-        status: 200,
-        headers: Vec::new(),
-        body: serde_json::to_vec(&body).unwrap(),
-    }
-}
-
-fn http_status(status: u16) -> HttpResponse {
-    HttpResponse {
-        status,
-        headers: Vec::new(),
-        body: Vec::new(),
-    }
-}
-
 fn codex_resp(status: u16, body: serde_json::Value) -> CodexHttpResponse {
     CodexHttpResponse {
         status,
@@ -187,59 +133,6 @@ async fn invoke_list_models(
         .unwrap()
         .parse_json()
         .unwrap()
-}
-
-#[tokio::test]
-async fn claude_list_models_fetches_v1_models_with_oauth_headers() {
-    let transport = FakeHttpTransport::new(vec![http_ok(json!({
-        "data": [
-            { "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6" },
-            { "id": "claude-sonnet-4-6" },
-            { "id": "   ", "display_name": "Ignored" }
-        ]
-    }))]);
-    let adapter = ClaudeAdapter::with_transport(Arc::clone(&transport) as Arc<dyn HttpTransport>);
-    let acct = account(Vendor::Claude, "oauth-tok-1", "{}");
-
-    let models = adapter.list_models(&acct).await.unwrap();
-    assert_eq!(
-        models,
-        vec![
-            ModelOption {
-                id: "claude-opus-4-6".to_owned(),
-                label: Some("Claude Opus 4.6".to_owned()),
-            },
-            ModelOption {
-                id: "claude-sonnet-4-6".to_owned(),
-                label: None,
-            },
-        ]
-    );
-
-    let reqs = transport.requests();
-    assert_eq!(reqs.len(), 1);
-    assert_eq!(reqs[0].method, HttpMethod::Get);
-    assert_eq!(reqs[0].url, "https://api.anthropic.com/v1/models");
-    assert_eq!(reqs[0].redirect, RedirectMode::None);
-    assert_eq!(
-        reqs[0].headers.get_ci("authorization"),
-        Some("Bearer oauth-tok-1")
-    );
-    assert_eq!(
-        reqs[0].headers.get_ci("anthropic-beta"),
-        Some(CLAUDE_USAGE_BETA)
-    );
-    assert_eq!(
-        reqs[0].headers.get_ci("anthropic-version"),
-        Some("2023-06-01")
-    );
-    assert!(
-        reqs[0]
-            .headers
-            .get_ci("user-agent")
-            .unwrap()
-            .starts_with("claude-cli/")
-    );
 }
 
 #[tokio::test]
@@ -295,77 +188,77 @@ async fn codex_list_models_parses_models_and_data_envelopes() {
 
 #[tokio::test]
 async fn handle_list_models_falls_back_on_no_account_401_404_and_empty() {
-    let claude_http = FakeHttpTransport::new(vec![
-        http_status(401),
-        http_ok(json!({ "data": [] })),
-        http_ok(json!({ "data": [{ "id": "claude-live", "display_name": "Claude Live" }] })),
+    let codex_http = FakeCodexTransport::new(vec![
+        codex_resp(401, json!({})),
+        codex_resp(404, json!({})),
+        codex_resp(200, json!({ "models": [] })),
+        codex_resp(
+            200,
+            json!({ "models": [{ "slug": "gpt-live", "display_name": "GPT Live" }] }),
+        ),
     ]);
-    let codex_http = FakeCodexTransport::new(vec![codex_resp(404, json!({}))]);
     let host = TestHost::new().await;
     let plugin = host
-        .plugin(vec![
-            Arc::new(ClaudeAdapter::with_transport(claude_http)),
-            Arc::new(CodexAdapter::new(codex_http)),
-        ])
+        .plugin(vec![Arc::new(CodexAdapter::new(codex_http))])
         .await;
 
     assert_eq!(
-        invoke_list_models(&plugin, "anthropic").await.models,
-        claude_static_models()
-    );
-    assert_eq!(
         invoke_list_models(&plugin, "openai").await.models,
         codex_static_models()
     );
 
-    seed_account(&host, plugin.store(), "c1", Vendor::Claude, "c@test").await;
     seed_account(&host, plugin.store(), "x1", Vendor::Codex, "x@test").await;
 
     assert_eq!(
-        invoke_list_models(&plugin, "anthropic").await.models,
-        claude_static_models()
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
     );
     assert_eq!(
         invoke_list_models(&plugin, "openai").await.models,
         codex_static_models()
     );
     assert_eq!(
-        invoke_list_models(&plugin, "anthropic").await.models,
-        claude_static_models()
+        invoke_list_models(&plugin, "openai").await.models,
+        codex_static_models()
     );
     assert_eq!(
-        invoke_list_models(&plugin, "anthropic").await.models,
+        invoke_list_models(&plugin, "openai").await.models,
         vec![ModelOption {
-            id: "claude-live".to_owned(),
-            label: Some("Claude Live".to_owned()),
+            id: "gpt-live".to_owned(),
+            label: Some("GPT Live".to_owned()),
         }]
     );
 }
 
 #[tokio::test]
 async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
-    let claude_http = FakeHttpTransport::new(vec![
-        http_ok(json!({
-            "access_token": "fresh-oauth-tok",
-            "refresh_token": "fresh-refresh-tok",
-            "expires_in": 3600
-        })),
-        http_ok(json!({ "account": { "uuid": "u1", "email_address": "c@test" } })),
-        http_ok(json!({
-            "data": [{ "id": "claude-opus-4-6", "display_name": "Claude Opus 4.6" }]
-        })),
+    let codex_http = FakeCodexTransport::new(vec![
+        codex_resp(
+            200,
+            json!({
+                "access_token": "fresh-oauth-tok",
+                "refresh_token": "fresh-refresh-tok",
+                "expires_in": 3600
+            }),
+        ),
+        codex_resp(
+            200,
+            json!({
+                "models": [{ "slug": "gpt-5.3-codex", "display_name": "GPT-5.3 Codex" }]
+            }),
+        ),
     ]);
     let host = TestHost::new().await;
     let plugin = host
-        .plugin(vec![Arc::new(ClaudeAdapter::with_transport(
-            Arc::clone(&claude_http) as Arc<dyn HttpTransport>,
+        .plugin(vec![Arc::new(CodexAdapter::new(
+            Arc::clone(&codex_http) as Arc<dyn CodexTransport>,
         ))])
         .await;
-    seed_account(&host, plugin.store(), "c-exp", Vendor::Claude, "c@test").await;
+    seed_account(&host, plugin.store(), "x-exp", Vendor::Codex, "x@test").await;
     plugin
         .store()
         .save_grant(
-            "c-exp",
+            "x-exp",
             TokenGrant {
                 access_token: SecretString::new("stale-tok"),
                 refresh_token: SecretString::new("refresh-v1"),
@@ -375,13 +268,16 @@ async fn handle_list_models_refreshes_expired_token_before_calling_vendor() {
         .await
         .unwrap();
 
-    let res = invoke_list_models(&plugin, "anthropic").await;
+    let res = invoke_list_models(&plugin, "openai").await;
     assert_eq!(res.models.len(), 1);
-    assert_eq!(res.models[0].id, "claude-opus-4-6");
-    let models_req = claude_http.requests().pop().unwrap();
-    assert_eq!(models_req.url, "https://api.anthropic.com/v1/models");
+    assert_eq!(res.models[0].id, "gpt-5.3-codex");
+    let models_req = codex_http.requests().pop().unwrap();
     assert_eq!(
-        models_req.headers.get_ci("authorization"),
+        models_req.url,
+        "https://chatgpt.com/backend-api/codex/models?client_version=0.104.0"
+    );
+    assert_eq!(
+        models_req.header("authorization"),
         Some("Bearer fresh-oauth-tok")
     );
 }

@@ -161,7 +161,7 @@ async fn submit(
 
 async fn signed_in_account(oauth: &OAuthManager, adapter: &MockOAuthAdapter) -> String {
     let started = oauth
-        .start_sign_in(start_req(Vendor::Claude, "Claude 1", None), adapter, 1_000)
+        .start_sign_in(start_req(Vendor::Codex, "ChatGPT 1", None), adapter, 1_000)
         .await
         .unwrap();
     submit(oauth, adapter, &started.attempt_id, "code1", 1_005)
@@ -179,7 +179,7 @@ async fn reconnect(
 ) -> String {
     oauth
         .start_sign_in(
-            start_req(Vendor::Claude, "", Some(acc_id.to_owned())),
+            start_req(Vendor::Codex, "", Some(acc_id.to_owned())),
             adapter,
             now,
         )
@@ -200,7 +200,7 @@ fn extract_state(url: &str) -> String {
 
 #[test]
 fn oauth_label_validation_and_callback_parsing() {
-    assert_eq!(validate_label("Claude 1").unwrap(), "Claude 1");
+    assert_eq!(validate_label("ChatGPT 1").unwrap(), "ChatGPT 1");
     assert_eq!(validate_label(""), Err(OAuthError::InvalidLabel));
     assert_eq!(
         validate_label("aria@gmail.com"),
@@ -216,7 +216,7 @@ fn oauth_label_validation_and_callback_parsing() {
     );
 
     let (code, state) =
-        parse_callback_input("http://localhost:54545/callback?code=abc123&state=st_9").unwrap();
+        parse_callback_input("http://localhost:1455/auth/callback?code=abc123&state=st_9").unwrap();
     assert_eq!(code, "abc123");
     assert_eq!(state.as_deref(), Some("st_9"));
 
@@ -229,7 +229,7 @@ fn oauth_label_validation_and_callback_parsing() {
     assert_eq!(state3, None);
     assert_eq!(parse_callback_input("   "), Err(OAuthError::MissingCode));
     assert_eq!(
-        parse_callback_input("http://localhost:54545/callback?code=abc123"),
+        parse_callback_input("http://localhost:1455/auth/callback?code=abc123"),
         Err(OAuthError::StateMismatch)
     );
     let cb_req = SubmitCallbackReq {
@@ -244,11 +244,11 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
     let oauth = OAuthManager::new(Arc::clone(plugin.store()));
-    let adapter = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
+    let adapter = MockOAuthAdapter::new(Vendor::Codex, "aria@example.com");
 
     let s1 = oauth
         .start_sign_in(
-            start_req(Vendor::Claude, "Claude Main", None),
+            start_req(Vendor::Codex, "ChatGPT Main", None),
             &adapter,
             1_000,
         )
@@ -273,7 +273,7 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
 
     let s2 = oauth
         .start_sign_in(
-            start_req(Vendor::Claude, "Claude Work", None),
+            start_req(Vendor::Codex, "ChatGPT Work", None),
             &adapter,
             2_000,
         )
@@ -284,7 +284,7 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
         .submit_callback(
             SubmitCallbackReq {
                 attempt_id: s2.attempt_id,
-                input: format!("http://localhost:54545/callback?code=ok&state={st2}"),
+                input: format!("http://localhost:1455/auth/callback?code=ok&state={st2}"),
             },
             &adapter,
             2_010,
@@ -296,7 +296,7 @@ async fn oauth_start_callback_paste_expiry_and_state_check() {
     assert!(plugin.store().get_account(&account_id).unwrap().is_some());
     let summary = host.accounts.get(&account_id).unwrap();
     assert_eq!(summary.state, AccountState::Active);
-    assert_eq!(summary.label, "Claude Work");
+    assert_eq!(summary.label, "ChatGPT Work");
 }
 
 #[tokio::test]
@@ -304,8 +304,8 @@ async fn oauth_reconnect_rejects_a_wrong_identity() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
     let oauth = OAuthManager::new(Arc::clone(plugin.store()));
-    let good = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
-    let wrong = MockOAuthAdapter::new(Vendor::Claude, "other@example.com");
+    let good = MockOAuthAdapter::new(Vendor::Codex, "aria@example.com");
+    let wrong = MockOAuthAdapter::new(Vendor::Codex, "other@example.com");
     let acc_id = signed_in_account(&oauth, &good).await;
 
     let r1 = reconnect(&oauth, &wrong, &acc_id, 1_100).await;
@@ -331,7 +331,7 @@ async fn oauth_reconnect_restores_the_account_on_match() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
     let oauth = OAuthManager::new(Arc::clone(plugin.store()));
-    let good = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
+    let good = MockOAuthAdapter::new(Vendor::Codex, "aria@example.com");
     let acc_id = signed_in_account(&oauth, &good).await;
 
     let r2 = reconnect(&oauth, &good, &acc_id, 1_200).await;
@@ -356,11 +356,11 @@ async fn concurrent_submit_callback_rejects_second_caller() {
     let release = Arc::new(Notify::new());
     let adapter = Arc::new(MockOAuthAdapter {
         exchange_gate: Some((Arc::clone(&entered), Arc::clone(&release))),
-        ..MockOAuthAdapter::new(Vendor::Claude, "aria@example.com")
+        ..MockOAuthAdapter::new(Vendor::Codex, "aria@example.com")
     });
     let started = oauth
         .start_sign_in(
-            start_req(Vendor::Claude, "Claude Race", None),
+            start_req(Vendor::Codex, "ChatGPT Race", None),
             adapter.as_ref(),
             1_000,
         )
@@ -419,7 +419,7 @@ async fn call_oauth<T: serde::de::DeserializeOwned>(
 async fn oauth_rpc_cancel() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
-    let adapter = Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"));
+    let adapter = Arc::new(MockOAuthAdapter::new(Vendor::Codex, "aria@example.com"));
     plugin
         .register_vendor(adapter as Arc<dyn VendorAdapter>)
         .unwrap();
@@ -427,7 +427,7 @@ async fn oauth_rpc_cancel() {
     let started: StartSignInRes = call_oauth(
         &plugin,
         "oauth_start",
-        json!({ "vendor": "claude", "label": "Claude Cancel" }),
+        json!({ "vendor": "codex", "label": "ChatGPT Cancel" }),
     )
     .await;
     let pending: SignInStatusRes = call_oauth(
@@ -459,7 +459,7 @@ async fn oauth_rpc_cancel() {
 async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
-    let adapter = Arc::new(MockOAuthAdapter::new(Vendor::Claude, "aria@example.com"));
+    let adapter = Arc::new(MockOAuthAdapter::new(Vendor::Codex, "aria@example.com"));
     plugin
         .register_vendor(Arc::clone(&adapter) as Arc<dyn VendorAdapter>)
         .unwrap();
@@ -467,7 +467,7 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     let started: StartSignInRes = call_oauth(
         &plugin,
         "oauth_start",
-        json!({ "vendor": "claude", "label": "Claude 1" }),
+        json!({ "vendor": "codex", "label": "ChatGPT 1" }),
     )
     .await;
     let done: SignInStatusRes = call_oauth(
@@ -490,7 +490,7 @@ async fn oauth_reconnect_rpc_clears_cooldown_and_refresh_backoff() {
     let reconn: StartSignInRes = call_oauth(
         &plugin,
         "oauth_start",
-        json!({ "vendor": "claude", "reconnect_account_id": acc_id }),
+        json!({ "vendor": "codex", "reconnect_account_id": acc_id }),
     )
     .await;
     let reconn_done: SignInStatusRes = call_oauth(
@@ -512,14 +512,14 @@ async fn duplicate_reconnect_rejected_while_exchanging() {
     let host = TestHost::new().await;
     let plugin = host.plugin(Vec::new()).await;
     let oauth = Arc::new(OAuthManager::new(Arc::clone(plugin.store())));
-    let fast = MockOAuthAdapter::new(Vendor::Claude, "aria@example.com");
+    let fast = MockOAuthAdapter::new(Vendor::Codex, "aria@example.com");
     let acc_id = signed_in_account(&oauth, &fast).await;
 
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
     let gated = Arc::new(MockOAuthAdapter {
         exchange_gate: Some((Arc::clone(&entered), Arc::clone(&release))),
-        ..MockOAuthAdapter::new(Vendor::Claude, "aria@example.com")
+        ..MockOAuthAdapter::new(Vendor::Codex, "aria@example.com")
     });
     let r1 = reconnect(&oauth, gated.as_ref(), &acc_id, 1_100).await;
     let (o1, a1, id1) = (Arc::clone(&oauth), Arc::clone(&gated), r1);
@@ -528,7 +528,7 @@ async fn duplicate_reconnect_rejected_while_exchanging() {
 
     let dup = oauth
         .start_sign_in(
-            start_req(Vendor::Claude, "", Some(acc_id.clone())),
+            start_req(Vendor::Codex, "", Some(acc_id.clone())),
             &fast,
             1_115,
         )

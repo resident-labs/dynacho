@@ -289,7 +289,6 @@ pub fn now_unix_secs() -> i64 {
 fn resolve_vendor(req: &CompleteReq) -> Result<Vendor, KernelError> {
     let provider = req.config.provider.trim();
     match provider {
-        "anthropic" => Ok(Vendor::Claude),
         "openai" => Ok(Vendor::Codex),
         "opencode-go" => Ok(Vendor::OpenCodeGo),
         _ => Err(KernelError::plugin(

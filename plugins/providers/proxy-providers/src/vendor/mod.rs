@@ -1,6 +1,3 @@
-pub mod claude;
-mod claude_stream;
-mod claude_token;
 pub mod codex;
 mod codex_error;
 mod codex_stream;
@@ -13,12 +10,6 @@ mod models_tests;
 #[cfg(test)]
 mod opencode_go_tests;
 
-#[cfg(test)]
-mod claude_stream_tests;
-#[cfg(test)]
-mod claude_tests;
-#[cfg(test)]
-mod claude_token_tests;
 #[cfg(test)]
 mod codex_stream_tests;
 
@@ -306,7 +297,6 @@ impl VendorRegistry {
 
     pub fn with_placeholders() -> Self {
         let mut registry = Self::new();
-        registry.register(Arc::new(StubVendorAdapter::new(Vendor::Claude)));
         registry.register(Arc::new(StubVendorAdapter::new(Vendor::Codex)));
         registry
     }

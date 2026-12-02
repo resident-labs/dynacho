@@ -41,7 +41,7 @@ async fn plugin_with_usage(status: u16) -> (TestHost, Arc<crate::DynaModelPoolPl
     .with_context(host.capture_context());
     let plugin = host
         .plugin(vec![
-            Arc::new(StubVendorAdapter::new(Vendor::Claude)) as Arc<dyn VendorAdapter>,
+            Arc::new(StubVendorAdapter::new(Vendor::Codex)) as Arc<dyn VendorAdapter>,
             Arc::new(adapter) as Arc<dyn VendorAdapter>,
         ])
         .await;
@@ -159,17 +159,12 @@ async fn a_key_that_cannot_be_checked_says_opencode_go_was_unreachable() {
 #[tokio::test]
 async fn another_vendor_or_an_empty_key_is_refused_before_any_request() {
     let (_host, plugin) = plugin_with_usage(200).await;
-    for (vendor, named) in [("claude", "Claude"), ("codex", "Codex")] {
-        let err = add_key(&plugin, json!({"vendor": vendor, "key": GOOD_KEY}))
-            .await
-            .unwrap_err();
-        let (code, message) = plugin_err(err);
-        assert_eq!(code, "invalid_vendor");
-        assert_eq!(
-            message,
-            format!("keys are added for OpenCode Go, not for {named}")
-        );
-    }
+    let err = add_key(&plugin, json!({"vendor": "codex", "key": GOOD_KEY}))
+        .await
+        .unwrap_err();
+    let (code, message) = plugin_err(err);
+    assert_eq!(code, "invalid_vendor");
+    assert_eq!(message, "keys are added for OpenCode Go, not for Codex");
     let err = add_key(&plugin, json!({"vendor": "opencode-go", "key": "   "}))
         .await
         .unwrap_err();
@@ -191,10 +186,6 @@ fn vendors_resolve_from_the_provider_id_alone() {
     let resolve = |provider: &str, model: &str| {
         crate::resolve_vendor(&complete_req(provider, model, "sess-1"))
     };
-    assert_eq!(
-        resolve("anthropic", "claude-sonnet-4").unwrap(),
-        Vendor::Claude
-    );
     assert_eq!(resolve("openai", "gpt-5.4").unwrap(), Vendor::Codex);
     assert_eq!(
         resolve("openai", "claude-haiku-5-5").unwrap(),
@@ -209,6 +200,7 @@ fn vendors_resolve_from_the_provider_id_alone() {
         Vendor::OpenCodeGo
     );
     let rejected = [
+        ("anthropic", "claude-sonnet-4"),
         ("claude", "claude-sonnet-4"),
         ("codex", "gpt-5.4"),
         ("service.dyna_model_pool", "gpt-6-luna"),

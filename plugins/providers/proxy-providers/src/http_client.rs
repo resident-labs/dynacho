@@ -7,7 +7,6 @@ use nacho_kernel::BoxFuture;
 use thiserror::Error;
 use wreq::header::{HeaderMap, HeaderName, HeaderValue, OrigHeaderMap};
 use wreq::redirect::Policy;
-use wreq::tls::{AlpnProtocol, KeyShare, TlsOptions, TlsVersion};
 use wreq::{Client, Method};
 
 use crate::vendor::VendorError;
@@ -20,10 +19,6 @@ pub type BodyStream<E> = Pin<Box<dyn Stream<Item = Result<Vec<u8>, E>> + Send>>;
 pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(600);
 pub const DEFAULT_MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const USAGE_MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
-
-pub const CLAUDE_TLS_CURVES: &str = "X25519:P-256:P-384";
-pub const CLAUDE_TLS_SIGALGS: &str = "ecdsa_secp256r1_sha256:rsa_pss_rsae_sha256:rsa_pkcs1_sha256:ecdsa_secp384r1_sha384:rsa_pss_rsae_sha384:rsa_pkcs1_sha384:rsa_pss_rsae_sha512:rsa_pkcs1_sha512:rsa_pkcs1_sha1";
-pub const CLAUDE_TLS_CIPHERS: &str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpMethod {
@@ -280,7 +275,7 @@ impl PoolHttpClient {
         })
     }
 
-    pub fn claude_default() -> Result<Self, HttpClientError> {
+    pub fn default_client() -> Result<Self, HttpClientError> {
         Self::new(DEFAULT_HTTP_TIMEOUT)
     }
 
@@ -391,32 +386,8 @@ fn to_http_request(req: CodexHttpRequest) -> HttpRequest {
     }
 }
 
-pub fn claude_tls_options() -> TlsOptions {
-    TlsOptions::builder()
-        .alpn_protocols([AlpnProtocol::HTTP1])
-        .min_tls_version(TlsVersion::TLS_1_2)
-        .max_tls_version(TlsVersion::TLS_1_3)
-        .session_ticket(true)
-        .renegotiation(true)
-        .enable_ocsp_stapling(true)
-        .enable_signed_cert_timestamps(true)
-        .grease_enabled(false)
-        .permute_extensions(false)
-        .psk_dhe_ke(true)
-        .pre_shared_key(true)
-        .curves_list(CLAUDE_TLS_CURVES)
-        .key_shares(vec![KeyShare::X25519])
-        .sigalgs_list(CLAUDE_TLS_SIGALGS)
-        .cipher_list(CLAUDE_TLS_CIPHERS)
-        .preserve_tls13_cipher_list(true)
-        .aes_hw_override(true)
-        .build()
-}
-
 fn build_wreq_client(timeout: Duration, redirect: RedirectMode) -> Result<Client, HttpClientError> {
     let mut builder = Client::builder()
-        .tls_options(claude_tls_options())
-        .http1_only()
         .gzip(true)
         .deflate(true)
         .brotli(true)

@@ -18,7 +18,6 @@ use dyna_jobs::DynaJobsNativePlugin;
 use dyna_link::DynaLinkNativePlugin;
 use dyna_proxy_providers::DynaModelPoolPlugin;
 use dyna_proxy_providers::http_client::{HttpTransport, PoolHttpClient};
-use dyna_proxy_providers::vendor::claude::ClaudeAdapter;
 use dyna_proxy_providers::vendor::codex::{CodexAdapter, CodexTransport};
 use dyna_proxy_providers::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
 use dyna_office_preview::DynaOfficePreviewNativePlugin;
@@ -487,14 +486,10 @@ async fn import_legacy_pool_file(
 
 fn build_model_pool(config: &ModelPoolHostConfig) -> Result<DynaModelPoolPlugin, BootError> {
     let plugin = DynaModelPoolPlugin::new();
-    let http = Arc::new(PoolHttpClient::claude_default()?);
-    let claude_transport = Arc::clone(&http) as Arc<dyn HttpTransport>;
+    let http = Arc::new(PoolHttpClient::default_client()?);
     let opencode_transport = Arc::clone(&http) as Arc<dyn HttpTransport>;
     let codex_transport: Arc<dyn CodexTransport> = http;
     let stream_ctx = plugin.context_cell().clone();
-    let claude = Arc::new(
-        ClaudeAdapter::with_transport(claude_transport).with_stream_context(stream_ctx.clone()),
-    );
     let codex = Arc::new(CodexAdapter::new(codex_transport).with_stream_context(stream_ctx));
     let opencode_root = config
         .opencode_go_root
@@ -504,7 +499,6 @@ fn build_model_pool(config: &ModelPoolHostConfig) -> Result<DynaModelPoolPlugin,
         OpenCodeGoAdapter::new(opencode_transport, opencode_root)
             .with_context(plugin.context_cell().clone()),
     );
-    plugin.register_vendor(claude)?;
     plugin.register_vendor(codex)?;
     plugin.register_vendor(opencode)?;
     Ok(plugin)

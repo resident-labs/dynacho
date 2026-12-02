@@ -11,7 +11,6 @@ pub(crate) struct PendingSignIn {
 
 pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
     match vendor {
-        Vendor::Claude => "Claude",
         Vendor::Codex => "ChatGPT",
         Vendor::OpenCodeGo => "OpenCode Go",
     }
@@ -19,7 +18,6 @@ pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
 
 pub(crate) fn vendor_icon(vendor: Vendor) -> &'static str {
     match vendor {
-        Vendor::Claude => "sparkles",
         Vendor::Codex => "message-circle",
         Vendor::OpenCodeGo => "key-round",
     }
