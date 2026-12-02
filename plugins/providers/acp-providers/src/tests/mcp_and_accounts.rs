@@ -1,61 +1,21 @@
-use std::collections::HashMap;
 use std::fs;
+use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
-use std::sync::{Arc, Mutex};
 
-use axum::routing::post;
-use axum::{Json, Router};
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
 };
+use sandbox_contracts::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
 use super::*;
 use crate::accounts::{reconcile_missing_credentials, record_signin_completed};
 use crate::agy::config::APP_DATA_DIR;
 use crate::agy::login::TOKEN_FILE;
 use crate::api;
-use crate::manifest::{ACCOUNTS_SERVICE, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE, TOOLS_SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, TOOLS_SERVICE};
 use crate::mcp::{self, McpRegistry, SessionMcpAuth};
 use crate::vendor::SignInCompleted;
-
-async fn spawn_fake_link() -> (String, tokio::sync::oneshot::Sender<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let app = Router::new().route(
-        "/link/call",
-        post(|Json(body): Json<Value>| async move {
-            match (body["service"].as_str(), body["method"].as_str()) {
-                (Some("host"), Some("tools")) => Json(json!({
-                    "ok": true,
-                    "result": [{
-                        "service": ROOMS_SERVICE,
-                        "defs": [{ "name": "post", "description": "post", "parameters": { "type": "object" } }]
-                    }]
-                })),
-                (Some(ROOMS_SERVICE), Some("link_tool")) => Json(json!({
-                    "ok": true,
-                    "result": {
-                        "ok": true,
-                        "summary": "posted",
-                        "output": format!("dyna:{}:{}", body["payload"]["tool_name"], body["payload"]["arguments"])
-                    }
-                })),
-                _ => Json(json!({ "ok": false, "code": "unknown", "message": "unknown" })),
-            }
-        }),
-    );
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
-    });
-    (format!("http://{addr}"), tx)
-}
 
 async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Value) {
     let http = wreq::Client::builder().build().unwrap();
@@ -72,41 +32,38 @@ async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Value) {
     (status, json)
 }
 
-fn make_mcp_auth(boxed: bool, link_url: &str) -> SessionMcpAuth {
+fn make_mcp_auth(sandbox_service: Option<&str>) -> SessionMcpAuth {
     SessionMcpAuth {
         bearer: "secret123".to_owned(),
-        boxed,
-        link_url: link_url.to_owned(),
-        link_token: "tok".to_owned(),
+        sandbox_service: sandbox_service.map(str::to_owned),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
-        dyna_tool_services: Arc::new(Mutex::new(HashMap::new())),
     }
 }
 
-fn turn_req(sid: &str, profile: &str) -> Value {
+fn turn_req(sid: &str, provider: &str, model: &str) -> Value {
     json!({
         "session_id": sid,
         "prompt": "hi",
         "images": [],
-        "model_config": { "provider": PROFILES_SERVICE, "model": profile },
+        "model_config": { "provider": provider, "model": model },
         "max_steps": 12,
     })
 }
 
 #[tokio::test]
-async fn mcp_dyna_roundtrip_and_bearer_auth() {
+async fn mcp_sandbox_bearer_auth_and_roundtrip_for_remote_and_local_sessions() {
     let host = Arc::new(FakeHost::new());
-    let (link_url, _link_stop) = spawn_fake_link().await;
     let registry = Arc::new(McpRegistry::default());
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    registry.insert("s_box".to_owned(), make_mcp_auth(true, &link_url));
+    registry.insert("s_remote".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    registry.insert("s_local".to_owned(), make_mcp_auth(None));
 
-    let dyna_url = format!("http://{}/mcp/s_box/dyna", server.addr);
+    let remote_url = format!("http://{}/mcp/s_remote/sandbox", server.addr);
     let (status, unauth) = post_mcp(
-        &dyna_url,
+        &remote_url,
         "wrong",
         json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
     )
@@ -115,40 +72,12 @@ async fn mcp_dyna_roundtrip_and_bearer_auth() {
     assert_eq!(unauth["error"], "unauthorized");
 
     let (_, list) = post_mcp(
-        &dyna_url,
+        &remote_url,
         "secret123",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
     )
     .await;
-    assert_eq!(list["result"]["tools"][0]["name"], "post");
-
-    let (_, call) = post_mcp(
-        &dyna_url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"post","arguments":{"text":"hi","toolSummary":"drop me"}}}),
-    )
-    .await;
-    let text = call["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(text.contains("dyna:\"post\"") && !text.contains("toolSummary"));
-}
-
-#[tokio::test]
-async fn mcp_box_roundtrip_for_boxed_and_host_sessions() {
-    let host = Arc::new(FakeHost::new());
-    let (link_url, _link_stop) = spawn_fake_link().await;
-    let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
-    registry.insert("s_box".to_owned(), make_mcp_auth(true, &link_url));
-    registry.insert("s_host".to_owned(), make_mcp_auth(false, &link_url));
-
-    let dyna_url = format!("http://{}/mcp/s_box/dyna", server.addr);
-    let _ = post_mcp(&dyna_url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
-
-    let box_url = format!("http://{}/mcp/s_box/box", server.addr);
-    let (_, box_list) = post_mcp(&box_url, "secret123", json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
-    let names: Vec<&str> = box_list["result"]["tools"]
+    let names: Vec<&str> = list["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
@@ -156,40 +85,39 @@ async fn mcp_box_roundtrip_for_boxed_and_host_sessions() {
         .collect();
     assert_eq!(names, ["read_file"]);
 
-    let (_, box_call) = post_mcp(
-        &box_url,
+    let (_, remote_call) = post_mcp(
+        &remote_url,
         "secret123",
         json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"x","toolSummary":"strip"}}}),
     )
     .await;
-    let box_text = box_call["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(box_text.contains("box:\"read_file\"") && !box_text.contains("toolSummary"));
-    assert!(!host.calls_to(PODMAN_SERVICE, "box_call_service").is_empty());
+    let remote_text = remote_call["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(remote_text.contains("sandbox:\"read_file\"") && !remote_text.contains("toolSummary"));
+    assert!(!host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 
-    let host_url = format!("http://{}/mcp/s_host/box", server.addr);
-    let (_, host_call) = post_mcp(
-        &host_url,
+    let local_url = format!("http://{}/mcp/s_local/sandbox", server.addr);
+    let (_, local_call) = post_mcp(
+        &local_url,
         "secret123",
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"y"}}}),
     )
     .await;
-    assert!(host_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
+    assert!(local_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
     assert!(!host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
 }
 
 #[tokio::test]
-async fn mcp_box_forwards_code_exec_js_arguments_intact() {
+async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let host = Arc::new(FakeHost::new());
-    let (link_url, _link_stop) = spawn_fake_link().await;
     let registry = Arc::new(McpRegistry::default());
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    registry.insert("s_box".to_owned(), make_mcp_auth(true, &link_url));
+    registry.insert("s_box".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
 
-    let box_url = format!("http://{}/mcp/s_box/box", server.addr);
+    let url = format!("http://{}/mcp/s_box/sandbox", server.addr);
     let (_, call) = post_mcp(
-        &box_url,
+        &url,
         "secret123",
         json!({
             "jsonrpc": "2.0",
@@ -208,8 +136,8 @@ async fn mcp_box_forwards_code_exec_js_arguments_intact() {
     )
     .await;
     assert_eq!(call["result"]["isError"], false);
-    let invokes = host.calls_to(PODMAN_SERVICE, "box_call_service");
-    let payload = &invokes.last().unwrap()["payload"];
+    let invokes = host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL);
+    let payload = invokes.last().unwrap();
     assert_eq!(payload["tool_name"], "code_exec");
     assert_eq!(payload["arguments"]["language"], "js");
     assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
@@ -217,9 +145,49 @@ async fn mcp_box_forwards_code_exec_js_arguments_intact() {
 }
 
 #[tokio::test]
+async fn sandbox_routing_respects_per_session_binding_and_invokes_sandbox_ensure() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state("sandbox-route", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
+
+    let _ = api::dispatch(
+        &state,
+        &host,
+        "set_session_sandbox",
+        json!({ "session_id": "s_remote", "runtime_id": "fake-sandbox" }),
+    )
+    .await
+    .unwrap();
+    let _ = api::dispatch(&state, &host, "run_turn", turn_req("s_remote", "fake-agy", "m"))
+        .await
+        .unwrap();
+    assert_eq!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).len(), 1);
+
+    let status = api::dispatch(
+        &state,
+        &host,
+        "compute_status",
+        json!({ "session_id": "s_remote" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status["state"], "awake");
+
+    let local_status = api::dispatch(
+        &state,
+        &host,
+        "compute_status",
+        json!({ "session_id": "s_local" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(local_status["state"], "none");
+}
+
+#[tokio::test]
 async fn usage_limit_reports_quota_refusal_and_switches() {
     let host = FakeHost::new();
-    host.set_profile("neon", "fake-agy", "m");
     seed_account(&host, "acct_1", "fake-agy", true).await;
     seed_account(&host, "acct_2", "fake-agy", false).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -229,7 +197,7 @@ async fn usage_limit_reports_quota_refusal_and_switches() {
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_sw", "neon"))
+    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_sw", "fake-agy", "m"))
         .await
         .unwrap_err();
     assert_eq!(err.code, "account_switch");
@@ -242,7 +210,6 @@ async fn usage_limit_reports_quota_refusal_and_switches() {
 #[tokio::test]
 async fn restricted_error_quarantines_without_switching() {
     let host = FakeHost::new();
-    host.set_profile("neon", "fake-agy", "m");
     seed_account(&host, "acct_1", "fake-agy", true).await;
     seed_account(&host, "acct_2", "fake-agy", false).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -252,7 +219,7 @@ async fn restricted_error_quarantines_without_switching() {
         .push_back(Err("RESTRICTED_403".to_owned()));
     let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "neon"))
+    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "fake-agy", "m"))
         .await
         .unwrap_err();
     assert_eq!(err.code, "account_restricted");

@@ -12,7 +12,7 @@ pub const MCP_CONFIG_FILE: &str = "mcp.json";
 pub const SYSTEM_PROMPT_FILE: &str = "system-prompt.txt";
 pub const BROWSER_NOOP: &str = "'/bin/sh' '-c' 'exit 0' '--' '%s'";
 pub const DEFAULT_SYSTEM_PROMPT: &str =
-    "Built-in tools are disabled. Use only the box and dyna MCP tools.";
+    "Built-in tools are disabled. Use only the sandbox and configured MCP tools.";
 
 const DROPPED_ENV: [&str; 24] = [
     "CLAUDECODE",

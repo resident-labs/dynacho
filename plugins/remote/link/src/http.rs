@@ -38,6 +38,7 @@ pub(crate) async fn spawn_server<H: Host + 'static>(
     let app = Router::new()
         .route("/link/health", get(health_route))
         .route("/link/call", post(call_route::<H>))
+        .route("/link/mcp", post(mcp_route::<H>))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(host);
     let (tx, rx) = oneshot::channel();
@@ -56,6 +57,40 @@ pub(crate) async fn spawn_server<H: Host + 'static>(
 
 async fn health_route() -> (StatusCode, Json<Value>) {
     (StatusCode::OK, Json(json!({ "ok": true })))
+}
+
+async fn mcp_route<H: Host + 'static>(
+    State(host): State<Arc<H>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    let auth = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_owned);
+    let token = match authenticate_bearer(&*host, auth.as_deref()).await {
+        Ok(tok) => tok,
+        Err(_) => {
+            return (
+                StatusCode::UNAUTHORIZED,
+                Json(json!({ "error": "unauthorized" })),
+            );
+        }
+    };
+    let reply = match tokio::time::timeout(
+        HANDLER_TIMEOUT,
+        crate::mcp::handle_mcp_rpc(&*host, &token, body),
+    )
+    .await
+    {
+        Ok(val) => val,
+        Err(_) => json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": { "code": -32000, "message": "link MCP request timed out" },
+        }),
+    };
+    (StatusCode::OK, Json(reply))
 }
 
 async fn call_route<H: Host + 'static>(

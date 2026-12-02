@@ -4,6 +4,7 @@ mod api;
 mod host;
 mod http;
 mod manifest;
+mod mcp;
 mod models;
 mod native;
 mod store;

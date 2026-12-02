@@ -5,6 +5,7 @@ pub const METHOD_SANDBOX_ENSURE: &str = "sandbox_ensure";
 pub const METHOD_SANDBOX_LIST_TOOLS: &str = "sandbox_list_tools";
 pub const METHOD_SANDBOX_INVOKE_TOOL: &str = "sandbox_invoke_tool";
 pub const METHOD_SANDBOX_CAPACITY: &str = "sandbox_capacity";
+pub const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SandboxEnsureReq {

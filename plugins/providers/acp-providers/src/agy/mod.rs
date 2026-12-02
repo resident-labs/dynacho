@@ -25,7 +25,7 @@ use crate::manifest::{RUNTIME_ID, SERVICE};
 use crate::vendor::{AcpVendor, LaunchContext, SignInCompleted, TurnErrorKind, VendorLaunchSpec};
 
 pub const PROVIDER_ID: &str = "antigravity";
-pub const DISABLED_TOOLS_NOTE: &str = "Antigravity's built-in local tools (`run_command`, `read_file`, `write_file`, `edit_file`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm`, `run_workflow`, `ask_question`, etc.) are disabled by pre-tool hook and will be denied. Ignore them and use only the `box_*` and `dyna_*` MCP tools.";
+pub const DISABLED_TOOLS_NOTE: &str = "Antigravity's built-in local tools (`run_command`, `read_file`, `write_file`, `edit_file`, `search_web`, `schedule`, `invoke_subagent`, `define_subagent`, `manage_subagents`, `send_message`, `swarm`, `run_workflow`, `ask_question`, etc.) are disabled by pre-tool hook and will be denied. Ignore them and use only the `sandbox_*` and configured MCP tools.";
 const GEMINI_ICON: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2c.7 5.2 4.8 9.3 10 10-5.2.7-9.3 4.8-10 10-.7-5.2-4.8-9.3-10-10 5.2-.7 9.3-4.8 10-10Z"/></svg>"#;
 
 pub struct AgyVendor {

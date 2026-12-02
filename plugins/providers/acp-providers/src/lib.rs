@@ -13,6 +13,7 @@ pub mod installer;
 pub mod manifest;
 mod mcp;
 mod native;
+mod sandbox;
 mod supervisor;
 pub mod turn;
 pub mod vendor;

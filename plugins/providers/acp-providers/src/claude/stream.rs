@@ -368,13 +368,13 @@ pub(crate) fn can_use_tool_decision(request: &Value) -> Value {
     } else {
         json!({
             "behavior": "deny",
-            "message": "Built-in tools are disabled. Use only the box and dyna MCP tools.",
+            "message": "Built-in tools are disabled. Use only the sandbox and configured MCP tools.",
         })
     }
 }
 
 pub(crate) fn is_allowed_claude_mcp_tool(name: &str) -> bool {
-    name.starts_with("mcp__box__") || name.starts_with("mcp__dyna__")
+    name.starts_with("mcp__sandbox__") || name.starts_with("mcp__dyna__")
 }
 
 fn handle_stream_event(active_turn: &ActiveTurnSlot, msg: &Value) {

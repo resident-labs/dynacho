@@ -14,19 +14,14 @@ pub const TOOLS_SERVICE: &str = services::TOOLS;
 pub const TIMER_SERVICE: &str = services::TIMER;
 
 pub const ACCOUNTS_SERVICE: &str = ACCOUNTS_CONTRACT_SERVICE;
-pub const LINK_SERVICE: &str = "service.dyna_link";
-pub const PODMAN_SERVICE: &str = "service.runtime.podman";
-pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
-pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 6] = [
+pub const REQUIRES: [&str; 5] = [
     STORAGE_SERVICE,
     RUNTIMES_SERVICE,
     SESSION_SERVICE,
     TOOLS_SERVICE,
     ACCOUNTS_SERVICE,
-    LINK_SERVICE,
 ];
 
 pub const TOPIC_UI_UPDATED: &str = "ui.updated";

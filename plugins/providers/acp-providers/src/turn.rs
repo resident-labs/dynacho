@@ -15,7 +15,7 @@ use nacho_contracts::agent::{
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
-use serde::Deserialize;
+use sandbox_contracts::TOPIC_AGENT_CLI_MCP_SERVERS;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -25,10 +25,9 @@ use crate::client::SessionClient;
 use crate::events::{self, TurnProjection};
 use crate::host::{Host, HostError, call_json, decode, encode, kv_delete, random_hex};
 use crate::installer::UiNotifier;
-use crate::manifest::{
-    ACCOUNTS_SERVICE, LINK_SERVICE, NS, PODMAN_SERVICE, PROFILES_SERVICE, ROOMS_SERVICE,
-};
+use crate::manifest::{ACCOUNTS_SERVICE, NS};
 use crate::mcp::{McpRegistry, SessionMcpAuth};
+use crate::sandbox;
 use crate::supervisor::{
     DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, acp_sid_key, persisted_acp_session,
     save_acp_session,
@@ -51,7 +50,6 @@ pub struct AgentCliState {
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
     ui_notifier: Mutex<Option<UiNotifier>>,
-    link_tokens: Mutex<HashMap<String, (String, String)>>,
     turn_counter: AtomicU32,
 }
 
@@ -71,7 +69,6 @@ impl AgentCliState {
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
             ui_notifier: Mutex::new(None),
-            link_tokens: Mutex::new(HashMap::new()),
             turn_counter: AtomicU32::new(1),
         }
     }
@@ -113,31 +110,6 @@ impl AgentCliState {
     fn session_cwd(&self, session_id: &str) -> PathBuf {
         self.data_dir.join("sessions").join(session_id).join("cwd")
     }
-}
-
-#[derive(Deserialize)]
-struct ProfileLookupRes {
-    profile: ProfileRecord,
-}
-
-#[derive(Deserialize)]
-struct ProfileRecord {
-    provider: String,
-    model: String,
-}
-
-#[derive(Deserialize)]
-struct SessionInfo {
-    #[serde(default)]
-    room_id: String,
-    #[serde(default)]
-    host: String,
-}
-
-#[derive(Deserialize)]
-struct MintTokenRes {
-    token: String,
-    url: String,
 }
 
 struct TurnContext {
@@ -252,11 +224,6 @@ pub(crate) async fn clear<H: Host + ?Sized>(
     req: ClearReq,
 ) -> Result<ClearRes, HostError> {
     state.mcp_registry.remove(&req.session_id);
-    state
-        .link_tokens
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .remove(&req.session_id);
     cleanup_session_files(&state.data_dir.join("sessions").join(&req.session_id));
     state.supervisor.clear(host, &req.session_id).await
 }
@@ -275,16 +242,13 @@ async fn prepare_turn_context<H: Host + ?Sized>(
     host: &H,
     req: &RunTurnReq,
 ) -> Result<TurnContext, HostError> {
-    let (provider_id, model) = resolve_profile_target(host, req).await?;
+    let provider_id = req.model_config.provider.trim().to_owned();
+    let model = req.model_config.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
-    let info = load_session_info(host, &req.session_id).await;
-    let boxed = is_boxed(&info.host);
-    if boxed {
-        let _ = host
-            .call(PODMAN_SERVICE, "box_ensure", json!({ "session_id": &req.session_id }))
-            .await?;
+    let sandbox_service = sandbox::resolve_sandbox_service(host, &req.session_id).await;
+    if let Some(service) = sandbox_service.as_deref() {
+        sandbox::ensure_sandbox(host, service, &req.session_id).await?;
     }
-    let (link_url, link_token) = ensure_link_token(state, host, &info.room_id, &req.session_id).await;
     let continuing = state.supervisor.get(&req.session_id).is_some()
         || persisted_acp_session(host, &req.session_id).await?.is_some();
     let account_id =
@@ -305,7 +269,7 @@ async fn prepare_turn_context<H: Host + ?Sized>(
         host,
         &vendor,
         &launch,
-        (boxed, link_url, link_token, mcp_bearer),
+        (sandbox_service, mcp_bearer),
     )
     .await?;
     let has_session_agent = vendor.session_agent(&req.session_id).is_some();
@@ -363,9 +327,9 @@ async fn ensure_live_session<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
-    mcp: (bool, String, String, String),
+    mcp: (Option<String>, String),
 ) -> Result<(ManagedSession, bool), HostError> {
-    let (boxed, link_url, link_token, mcp_bearer) = mcp;
+    let (sandbox_service, mcp_bearer) = mcp;
     if let Some(existing) = state.supervisor.get(launch.session_id)
         && existing.account_id == launch.account_id
         && existing.provider_id == launch.provider_id
@@ -382,9 +346,10 @@ async fn ensure_live_session<H: Host + ?Sized>(
         state,
         launch.session_id,
         vendor,
-        (boxed, link_url, link_token, mcp_bearer.clone()),
+        sandbox_service,
+        mcp_bearer.clone(),
     );
-    let mcp_servers = mcp_server_specs(state, launch.session_id, &mcp_bearer);
+    let mcp_servers = mcp_server_specs(state, host, launch.session_id, &mcp_bearer).await;
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
             let (client, sid, is_new) =
@@ -560,20 +525,17 @@ fn register_session_mcp(
     state: &AgentCliState,
     session_id: &str,
     vendor: &Arc<dyn AcpVendor>,
-    mcp: (bool, String, String, String),
+    sandbox_service: Option<String>,
+    bearer: String,
 ) -> Arc<AtomicUsize> {
-    let (boxed, link_url, link_token, bearer) = mcp;
     let in_flight = Arc::new(AtomicUsize::new(0));
     state.mcp_registry.insert(
         session_id.to_owned(),
         SessionMcpAuth {
             bearer,
-            boxed,
-            link_url,
-            link_token,
+            sandbox_service,
             vendor: Arc::clone(vendor),
             in_flight: Arc::clone(&in_flight),
-            dyna_tool_services: Arc::new(Mutex::new(HashMap::new())),
         },
     );
     in_flight
@@ -736,22 +698,40 @@ async fn report_outcome<H: Host + ?Sized>(
     call_json(host, ACCOUNTS_SERVICE, REPORT_OUTCOME, &req).await
 }
 
-fn mcp_server_specs(state: &AgentCliState, session_id: &str, bearer: &str) -> Vec<Value> {
-    let Some(addr) = *state.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) else {
-        return Vec::new();
-    };
-    let header = format!("Bearer {bearer}");
-    ["box", "dyna"]
-        .into_iter()
-        .map(|name| {
-            json!({
-                "name": name,
-                "type": "http",
-                "url": format!("http://{addr}/mcp/{session_id}/{name}"),
-                "headers": [{ "name": "Authorization", "value": header }],
-            })
-        })
-        .collect()
+async fn mcp_server_specs<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    session_id: &str,
+    bearer: &str,
+) -> Vec<Value> {
+    let mut servers = Vec::new();
+    if let Some(addr) = *state.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) {
+        servers.push(json!({
+            "name": "sandbox",
+            "type": "http",
+            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
+            "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
+        }));
+    }
+    let payload = json!({ "session_id": session_id, "servers": servers });
+    match host.emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone()).await {
+        Ok(resolved) => resolved
+            .get("servers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_else(|| {
+                payload
+                    .get("servers")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default()
+            }),
+        Err(_) => payload
+            .get("servers")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default(),
+    }
 }
 
 fn vendor_for(state: &AgentCliState, provider_id: &str) -> Result<Arc<dyn AcpVendor>, HostError> {
@@ -761,77 +741,4 @@ fn vendor_for(state: &AgentCliState, provider_id: &str) -> Result<Arc<dyn AcpVen
             format!("no agent-cli vendor registered for '{provider_id}'"),
         )
     })
-}
-
-async fn resolve_profile_target<H: Host + ?Sized>(
-    host: &H,
-    req: &RunTurnReq,
-) -> Result<(String, String), HostError> {
-    let name = req.model_config.model.trim();
-    if let Ok(found) = call_json::<_, _, ProfileLookupRes>(
-        host,
-        PROFILES_SERVICE,
-        "get",
-        &json!({ "name": name }),
-    )
-    .await
-    {
-        return Ok((found.profile.provider, found.profile.model));
-    }
-    Ok((req.model_config.provider.clone(), name.to_owned()))
-}
-
-async fn load_session_info<H: Host + ?Sized>(host: &H, session_id: &str) -> SessionInfo {
-    call_json(
-        host,
-        ROOMS_SERVICE,
-        "get_session",
-        &json!({ "session_id": session_id }),
-    )
-    .await
-    .unwrap_or(SessionInfo {
-        room_id: String::new(),
-        host: String::new(),
-    })
-}
-
-async fn ensure_link_token<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) -> (String, String) {
-    if let Some(pair) = state
-        .link_tokens
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(session_id)
-        .cloned()
-    {
-        return pair;
-    }
-    let res = call_json::<_, _, MintTokenRes>(
-        host,
-        LINK_SERVICE,
-        "mint_token",
-        &json!({ "room_id": room_id, "session_id": session_id }),
-    )
-    .await;
-    match res {
-        Ok(minted) => {
-            let pair = (minted.url, minted.token);
-            state
-                .link_tokens
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(session_id.to_owned(), pair.clone());
-            pair
-        }
-        Err(_) => (String::new(), String::new()),
-    }
-}
-
-fn is_boxed(host_name: &str) -> bool {
-    let trimmed = host_name.trim();
-    !trimmed.is_empty() && trimmed != "local"
 }

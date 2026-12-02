@@ -84,10 +84,15 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
     let profile = require(host, name.trim()).await?;
     let runtime_id = account_runtime_id(host, &profile.provider).await?;
     let (supports_vision, context_window) = catalog_caps(host, &profile).await;
+    let (provider, model) = if runtime_id.is_some() {
+        (profile.provider, profile.model)
+    } else {
+        (SERVICE.to_owned(), profile.name)
+    };
     Ok(ResolveRes {
         model_config: ModelConfig {
-            provider: SERVICE.to_owned(),
-            model: profile.name,
+            provider,
+            model,
             base_url: None,
             api_key: None,
             max_tokens: None,
