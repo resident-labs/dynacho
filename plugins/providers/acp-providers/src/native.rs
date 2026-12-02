@@ -2,15 +2,20 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_contracts::topics;
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::api;
+use crate::external_turn;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    DEFAULT_BIND_ADDR, ID, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED, VERSION,
+    DEFAULT_BIND_ADDR, ID, PRE_TURN_PRIORITY, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED,
+    VERSION,
 };
 use crate::mcp::{self, McpServerHandle};
 use crate::supervisor::{DEFAULT_IDLE_TIMEOUT, DEFAULT_REAP_INTERVAL, spawn_reaper};
@@ -128,6 +133,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or(DEFAULT_BIND_ADDR);
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
             let emit_host = Arc::clone(&host);
@@ -197,6 +203,26 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .await
                 .map_err(kernel_error)?;
             Payload::json(&output)
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != topics::AGENT_PRE_TURN {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let Ok((_, state)) = self.mounted_pair() else {
+                return Ok(InterceptOutcome::Pass(data));
+            };
+            let value = request_json(&data)?;
+            match external_turn::on_pre_turn(&state, value) {
+                Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
+                Err(_) => Ok(InterceptOutcome::Pass(data)),
+            }
         })
     }
 }

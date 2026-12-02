@@ -101,7 +101,7 @@ impl AgentCliState {
         SessionClient::spawn_from_spec(transport, spec, cwd, allowed_mcp_servers)
     }
 
-    fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {
+    pub(crate) fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {
         self.data_dir
             .join(provider_id)
             .join("accounts")
@@ -113,12 +113,21 @@ impl AgentCliState {
     }
 }
 
-struct TurnContext {
-    provider_id: String,
-    model: String,
-    account_id: String,
-    managed: ManagedSession,
-    effective_prompt: String,
+pub(crate) struct TurnContext {
+    pub(crate) provider_id: String,
+    pub(crate) model: String,
+    pub(crate) account_id: String,
+    pub(crate) managed: ManagedSession,
+    pub(crate) effective_prompt: String,
+}
+
+pub(crate) struct TurnLaunchInput<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) provider: &'a str,
+    pub(crate) model: &'a str,
+    pub(crate) prompt: &'a str,
+    pub(crate) account_id: Option<&'a str>,
+    pub(crate) system_prompt: Option<&'a str>,
 }
 
 pub(crate) async fn run_turn<H: Host + ?Sized>(
@@ -126,7 +135,15 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
     host: &H,
     mut req: RunTurnReq,
 ) -> Result<TurnRes, HostError> {
-    let ctx = prepare_turn_context(state, host, &req).await?;
+    let input = TurnLaunchInput {
+        session_id: &req.session_id,
+        provider: &req.model_config.provider,
+        model: &req.model_config.model,
+        prompt: &req.prompt,
+        account_id: None,
+        system_prompt: None,
+    };
+    let ctx = prepare_turn(state, host, input).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;
     let supports_vision = req.supports_vision.unwrap_or(false);
     ctx.managed
@@ -249,24 +266,34 @@ struct LaunchInputs<'a> {
     prompt_meta: Option<Value>,
 }
 
-async fn prepare_turn_context<H: Host + ?Sized>(
+pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
-    req: &RunTurnReq,
+    input: TurnLaunchInput<'_>,
 ) -> Result<TurnContext, HostError> {
-    let provider_id = req.model_config.provider.trim().to_owned();
-    let model = req.model_config.model.trim().to_owned();
+    let provider_id = input.provider.trim().to_owned();
+    let model = input.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
-    let sandbox_service = sandbox::resolve_sandbox_service(host, &req.session_id).await;
-    let continuing = state.supervisor.get(&req.session_id).is_some()
-        || persisted_acp_session(host, &req.session_id).await?.is_some();
-    let account_id =
-        acquire_or_switch_account(host, &provider_id, &model, &req.session_id, continuing).await?;
-    let system_prompt = compose_system_prompt(host, &req.session_id).await;
+    let sandbox_service = sandbox::resolve_sandbox_service(host, input.session_id).await;
+    let account_id = match input.account_id.map(str::trim).filter(|id| !id.is_empty()) {
+        Some(id) => id.to_owned(),
+        None => {
+            let continuing = state.supervisor.get(input.session_id).is_some()
+                || persisted_acp_session(host, input.session_id)
+                    .await?
+                    .is_some();
+            acquire_or_switch_account(host, &provider_id, &model, input.session_id, continuing)
+                .await?
+        }
+    };
+    let system_prompt = match input.system_prompt {
+        Some(prompt) => prompt.to_owned(),
+        None => compose_system_prompt(host, input.session_id).await,
+    };
     let prompt_meta = vendor.system_prompt_meta(&system_prompt);
     let mcp_bearer = random_hex(24)?;
     let launch = LaunchInputs {
-        session_id: &req.session_id,
+        session_id: input.session_id,
         provider_id: &provider_id,
         account_id: &account_id,
         model: &model,
@@ -281,16 +308,16 @@ async fn prepare_turn_context<H: Host + ?Sized>(
         (sandbox_service, mcp_bearer),
     )
     .await?;
-    let has_session_agent = vendor.session_agent(&req.session_id).is_some();
+    let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let effective_prompt = if is_new
         && prompt_meta.is_none()
         && !has_session_agent
         && !vendor.passes_system_prompt_at_launch()
         && !system_prompt.is_empty()
     {
-        format!("{system_prompt}\n\n{}", req.prompt)
+        format!("{system_prompt}\n\n{}", input.prompt)
     } else {
-        req.prompt.clone()
+        input.prompt.to_owned()
     };
     Ok(TurnContext {
         provider_id,
@@ -653,7 +680,7 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
     Err(HostError::new("acp_turn_failed", "exhausted retries"))
 }
 
-async fn drive_prompt<H, F>(
+pub(crate) async fn drive_prompt<H, F>(
     host: &H,
     session_id: &str,
     prompt_fut: F,
@@ -679,13 +706,12 @@ where
     result
 }
 
-async fn handle_terminal_error<H: Host + ?Sized>(
+pub(crate) async fn classify_terminal_error<H: Host + ?Sized>(
     host: &H,
     ctx: &TurnContext,
-    turn: (&str, u64),
+    session_id: &str,
     kind: TurnErrorKind,
-) -> Result<TurnRes, HostError> {
-    let (session_id, turn_id) = turn;
+) -> Result<(&'static str, String, bool), HostError> {
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
             let retry_after_secs = reset_at
@@ -699,11 +725,9 @@ async fn handle_terminal_error<H: Host + ?Sized>(
                 report_outcome(host, ctx, session_id, outcome).await?,
                 ReportOutcomeRes::Switch { .. }
             ) {
-                events::record_turn_error(host, session_id, turn_id, &message, false).await;
-                return Err(HostError::new("account_switch", message));
+                return Ok(("account_switch", message, false));
             }
-            events::record_turn_error(host, session_id, turn_id, &message, true).await;
-            Err(HostError::new("usage_limit", message))
+            Ok(("usage_limit", message, true))
         }
         TurnErrorKind::Restricted { message } => {
             let outcome = AccountOutcome::Quarantine {
@@ -712,19 +736,28 @@ async fn handle_terminal_error<H: Host + ?Sized>(
                 allow_switch: false,
             };
             let _ = report_outcome(host, ctx, session_id, outcome).await;
-            events::record_turn_error(host, session_id, turn_id, &message, true).await;
-            Err(HostError::new("account_restricted", message))
+            Ok(("account_restricted", message, true))
         }
         TurnErrorKind::Transient { message }
         | TurnErrorKind::BrokenSession { message }
-        | TurnErrorKind::Other { message } => {
-            events::record_turn_error(host, session_id, turn_id, &message, true).await;
-            Err(HostError::new("acp_turn_failed", message))
-        }
+        | TurnErrorKind::Other { message } => Ok(("acp_turn_failed", message, true)),
     }
 }
 
-async fn report_outcome<H: Host + ?Sized>(
+async fn handle_terminal_error<H: Host + ?Sized>(
+    host: &H,
+    ctx: &TurnContext,
+    turn: (&str, u64),
+    kind: TurnErrorKind,
+) -> Result<TurnRes, HostError> {
+    let (session_id, turn_id) = turn;
+    let (code, message, append_error_event) =
+        classify_terminal_error(host, ctx, session_id, kind).await?;
+    events::record_turn_error(host, session_id, turn_id, &message, append_error_event).await;
+    Err(HostError::new(code, message))
+}
+
+pub(crate) async fn report_outcome<H: Host + ?Sized>(
     host: &H,
     ctx: &TurnContext,
     session_id: &str,
@@ -780,7 +813,10 @@ async fn mcp_server_specs<H: Host + ?Sized>(
     (list, excluded)
 }
 
-fn vendor_for(state: &AgentCliState, provider_id: &str) -> Result<Arc<dyn AcpVendor>, HostError> {
+pub(crate) fn vendor_for(
+    state: &AgentCliState,
+    provider_id: &str,
+) -> Result<Arc<dyn AcpVendor>, HostError> {
     state.vendors.get(provider_id).cloned().ok_or_else(|| {
         HostError::new(
             "unknown_provider",

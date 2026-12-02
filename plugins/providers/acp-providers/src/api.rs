@@ -9,6 +9,7 @@ use nacho_contracts::runtime::{
 use serde_json::{Value, json};
 
 use crate::accounts;
+use crate::external_turn;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE};
 use crate::sandbox;
@@ -88,6 +89,13 @@ pub async fn dispatch<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         "run_turn" => encode(&turn::run_turn(state, host, decode(input)?).await?),
+        "run_external_turn" => {
+            encode(&external_turn::run_external_turn(state, host, decode(input)?).await?)
+        }
+        "cancel_external_turn" => {
+            external_turn::cancel_external_turn(state, host, decode(input)?).await?;
+            Ok(Value::Null)
+        }
         "resume" => encode(&turn::resume(state, host, decode(input)?).await?),
         "steer" => encode(&turn::steer(state, host, decode(input)?).await?),
         "cancel_turn" => {

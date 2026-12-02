@@ -36,6 +36,7 @@ mod acp_and_turn;
 mod agy;
 mod attachments;
 mod claude;
+mod external_turn;
 mod installer;
 mod mcp_and_accounts;
 mod vibe;
