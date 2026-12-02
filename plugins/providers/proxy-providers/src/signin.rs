@@ -39,22 +39,3 @@ impl DynaModelPoolPlugin {
         *self.signin.lock().unwrap_or_else(|e| e.into_inner()) = pending;
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn vendor_icons_are_inline_current_color_svgs() {
-        for vendor in [Vendor::Codex, Vendor::OpenCodeGo] {
-            let icon = vendor_icon(vendor);
-            assert!(icon.starts_with("<svg "), "{vendor:?}: {icon}");
-            assert!(icon.ends_with("</svg>"), "{vendor:?}: {icon}");
-            assert!(
-                icon.contains(r#"viewBox="0 0 24 24""#),
-                "{vendor:?}: {icon}"
-            );
-            assert!(icon.contains("currentColor"), "{vendor:?}: {icon}");
-        }
-    }
-}

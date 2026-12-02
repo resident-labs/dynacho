@@ -227,3 +227,17 @@ async fn vendor_callbacks_handle_list_models_and_signin_cancel() {
         .await
         .unwrap();
 }
+
+#[test]
+fn vendor_icons_are_inline_current_color_svgs() {
+    for vendor in [crate::store::Vendor::Codex, crate::store::Vendor::OpenCodeGo] {
+        let icon = crate::signin::vendor_icon(vendor);
+        assert!(icon.starts_with("<svg "), "{vendor:?}: {icon}");
+        assert!(icon.ends_with("</svg>"), "{vendor:?}: {icon}");
+        assert!(
+            icon.contains(r#"viewBox="0 0 24 24""#),
+            "{vendor:?}: {icon}"
+        );
+        assert!(icon.contains("currentColor"), "{vendor:?}: {icon}");
+    }
+}
