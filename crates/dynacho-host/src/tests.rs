@@ -24,8 +24,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.link",
     "dyna.profiles",
     "dyna.runtime-podman",
-    "dyna.sharedfs",
-    "dyna.file-store-sharedfs",
+    "nacho.file-store-local",
     "nacho.media-viewer",
     "dyna.office-preview",
     "dyna.acp-agent",
@@ -107,15 +106,6 @@ max_depth = 3
 extra_paths = ["/etc/dynacho/AGENTS.md"]
 max_bytes_per_file = 16384
 
-[plugins.sharedfs]
-local_binary = "dynacho-sharefs"
-remote_binary = "dynacho-sharefs"
-server_root = "/tmp/dynacho-test/sharedfs"
-server_socket = "/tmp/dynacho-test-share.sock"
-remote_mount_dir = "/tmp/dynacho-sharefs/mount"
-remote_cache_dir = "/tmp/dynacho-sharefs/cache"
-remote_socket = "/tmp/dynacho-sharefs/server.sock"
-
 [plugins.runtime_podman]
 image = "nacho-box:latest"
 host_id = "arch"
@@ -153,10 +143,6 @@ fn full_toml_parses_all_plugin_sections() {
     assert_eq!(cfg.plugins.context.owner_utc_offset_minutes, -360);
     assert_eq!(cfg.plugins.context.max_depth, 3);
     assert_eq!(cfg.plugins.agents_md.max_bytes_per_file, 16_384);
-    assert_eq!(
-        cfg.plugins.sharedfs.server_root,
-        "/tmp/dynacho-test/sharedfs"
-    );
     let podman = cfg.plugins.runtime_podman.as_ref().unwrap();
     assert_eq!(podman.image, "nacho-box:latest");
     assert_eq!(podman.host_id.as_deref(), Some("arch"));
@@ -264,43 +250,40 @@ async fn full_kernel_boot_activates_all_plugins_and_shuts_down() {
 }
 
 #[tokio::test]
-async fn boot_registers_sharedfs_as_podman_box_customizer() {
+async fn boot_mounts_nacho_file_store_local_and_roundtrips_files() {
     let mut plugins = PluginsConfig::default();
     plugins.link.bind_addr = Some("127.0.0.1:0".to_owned());
     let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
 
-    let podman_idx = host
-        .mounted_ids()
-        .iter()
-        .position(|id| id == "dyna.runtime-podman")
-        .expect("runtime-podman mounted");
-    let sharedfs_idx = host
-        .mounted_ids()
-        .iter()
-        .position(|id| id == "dyna.sharedfs")
-        .expect("sharedfs mounted");
-    assert!(podman_idx < sharedfs_idx);
-
-    let req = Payload::json(&serde_json::json!({
-        "namespace": "runtime_podman",
-        "key": "customizers",
+    assert!(
+        host.mounted_ids()
+            .iter()
+            .any(|id| id == "nacho.file-store-local")
+    );
+    let put_req = Payload::json(&json!({
+        "scope_id": "room_test_1",
+        "name": "note.txt",
+        "mime_type": "text/plain",
+        "bytes_base64": "aGVsbG8=",
     }))
     .unwrap();
-    let res: serde_json::Value = host
+    let stored: Value = host
         .kernel
-        .call_service(nacho_contracts::services::STORAGE, "kv_get", req)
+        .call_service(nacho_contracts::services::FILE_STORE, "put", put_req)
         .await
         .unwrap()
         .parse_json()
         .unwrap();
-    let registered = res["value"].as_array().is_some_and(|items| {
-        items.iter().any(|entry| {
-            entry["plugin_id"] == "dyna.sharedfs"
-                && entry["service"] == "service.dyna_sharedfs"
-                && entry["method"] == "customize_box"
-        })
-    });
-    assert!(registered, "sharedfs customizer missing: {res}");
+    let id = stored["id"].as_str().unwrap();
+    let read_req = Payload::json(&json!({ "id": id, "max_bytes": 1024 })).unwrap();
+    let read: Value = host
+        .kernel
+        .call_service(nacho_contracts::services::FILE_STORE, "read_bytes", read_req)
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(read["bytes_base64"], "aGVsbG8=");
     host.shutdown().await;
 }
 

@@ -9,7 +9,6 @@ use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_ci::DynaCiNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
-use dyna_file_store_sharedfs::{DynaFileStoreSharedFsNativePlugin, FileStoreSharedFsConfig};
 use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_hosts::HostsNativePlugin;
@@ -27,9 +26,9 @@ use dyna_prompt_diff::DynaPromptDiffNativePlugin;
 use dyna_responsibilities::DynaResponsibilitiesNativePlugin;
 use dyna_rooms::DynaRoomsNativePlugin;
 use dyna_runtime_podman::RuntimePodmanNativePlugin;
-use dyna_sharedfs::DynaSharedFsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
+use nacho_file_store_local::FileStoreLocalNativePlugin;
 use nacho_kernel::{Kernel, KernelError, Payload, PluginInstance};
 use nacho_media_viewer::MediaViewerNativePlugin;
 use rpc_acp::RpcAcpPlugin;
@@ -51,6 +50,7 @@ const REPLACED_NACHO_PLUGINS: [&str; 5] = [
     "nacho.plugin-devtools",
 ];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
+static EPHEMERAL_FILES_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Error)]
 pub enum BootError {
@@ -72,6 +72,7 @@ pub struct DynachoHost {
     pub connect_port: Option<u16>,
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
+    ephemeral_files_dir: Option<PathBuf>,
     mounted_ids: Vec<String>,
 }
 
@@ -130,7 +131,7 @@ impl DynachoHost {
             let loaded = load_wasm_dir(&kernel, dir).await;
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
-        let (connect, ephemeral_connect_dir, owner) =
+        let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner) =
             mount_all_stages(&kernel, plugins, legacy_pool_db, nacho_db, &mut mounted_ids)
                 .await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
@@ -144,6 +145,7 @@ impl DynachoHost {
             connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
             app_path: crate::http::app_path(),
             ephemeral_connect_dir,
+            ephemeral_files_dir,
             mounted_ids,
         })
     }
@@ -159,11 +161,15 @@ impl DynachoHost {
         if let Some(dir) = self.ephemeral_connect_dir.as_deref() {
             let _ = std::fs::remove_dir_all(dir);
         }
+        if let Some(dir) = self.ephemeral_files_dir.as_deref() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
     }
 }
 
 type MountedCore = (
     Arc<DynaConnectNativePlugin>,
+    Option<PathBuf>,
     Option<PathBuf>,
     Arc<OwnerBridgePlugin>,
 );
@@ -178,7 +184,7 @@ async fn mount_all_stages(
     mount_stage_1_compute_hosts(kernel, mounted_ids).await?;
     let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
     import_legacy_pool_file(kernel, &model_pool, legacy_pool_db).await;
-    mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
+    let ephemeral_files_dir = mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) =
         mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
     mount_stage_4_coordination(kernel, plugins, mounted_ids).await?;
@@ -191,7 +197,7 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    Ok((connect, ephemeral_connect_dir, owner))
+    Ok((connect, ephemeral_connect_dir, ephemeral_files_dir, owner))
 }
 
 async fn mount_stage_1_compute_hosts(
@@ -257,7 +263,7 @@ async fn mount_stage_3_infra(
     plugins: &PluginsConfig,
     nacho_db: Option<&Path>,
     mounted: &mut Vec<String>,
-) -> Result<(), BootError> {
+) -> Result<Option<PathBuf>, BootError> {
     register(
         kernel,
         Arc::new(RuntimePodmanNativePlugin::new()),
@@ -271,14 +277,7 @@ async fn mount_stage_3_infra(
             .call_service(RUNTIME_PODMAN_SERVICE, "configure", payload)
             .await?;
     }
-    register(
-        kernel,
-        Arc::new(DynaSharedFsNativePlugin::new()),
-        json_payload(&plugins.sharedfs)?,
-        mounted,
-    )
-    .await?;
-    mount_attachments_stack(kernel, plugins, mounted).await?;
+    let ephemeral_files_dir = mount_attachments_stack(kernel, nacho_db, mounted).await?;
     register(
         kernel,
         Arc::new(DynaOfficePreviewNativePlugin::new()),
@@ -302,25 +301,33 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    Ok(())
+    Ok(ephemeral_files_dir)
 }
 
 async fn mount_attachments_stack(
     kernel: &Kernel,
-    plugins: &PluginsConfig,
+    nacho_db: Option<&Path>,
     mounted: &mut Vec<String>,
-) -> Result<(), BootError> {
-    let staging_dir = nacho_host_local::default_file_staging_dir()
-        .to_string_lossy()
-        .into_owned();
-    let file_store_cfg = FileStoreSharedFsConfig {
-        server_root: Some(plugins.sharedfs.server_root.clone()),
-        staging_dir: Some(staging_dir),
+) -> Result<Option<PathBuf>, BootError> {
+    let staging_dir = nacho_host_local::default_file_staging_dir();
+    let (root_dir, ephemeral) = match nacho_db {
+        Some(path) => (
+            path.parent().unwrap_or_else(|| Path::new(".")).join("files"),
+            None,
+        ),
+        None => {
+            let seq = EPHEMERAL_FILES_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "dynacho-files-mem-{}-{seq}",
+                std::process::id()
+            ));
+            (dir.clone(), Some(dir))
+        }
     };
     register(
         kernel,
-        Arc::new(DynaFileStoreSharedFsNativePlugin::new()),
-        json_payload(&file_store_cfg)?,
+        Arc::new(FileStoreLocalNativePlugin::new(root_dir, staging_dir)),
+        Payload::empty(),
         mounted,
     )
     .await?;
@@ -331,7 +338,7 @@ async fn mount_attachments_stack(
         mounted,
     )
     .await?;
-    Ok(())
+    Ok(ephemeral)
 }
 
 async fn mount_connect(

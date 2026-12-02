@@ -3,7 +3,6 @@ undeclared	plugins/dyna	service.dyna_link	optional remote box bridge allowlist a
 undeclared	plugins/dyna	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_profiles	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/dyna	service.dyna_sharedfs	optional sharedfs folder assignment
 undeclared	plugins/dyna	service.fs_local	optional local transcript export
 undeclared	plugins/dyna	service.loop	optional local loop fallback
 undeclared	plugins/dyna	service.projects	optional project context
@@ -45,7 +44,6 @@ undeclared	plugins/dyna/ui	service.dyna_profiles	rooms-ops-profiles-ui untanglin
 undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
-undeclared	plugins/files/file-store-sharedfs	service.runtimes	optional runtime resolution
 undeclared	plugins/providers/proxy-providers	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
 undeclared	plugins/providers/proxy-providers	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
 undeclared	plugins/remote/connect	service.ui.shell	optional UI registration

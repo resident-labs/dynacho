@@ -88,7 +88,6 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     };
     let root_id = generate_id("ses")?;
     let res = write_room(state, host, &room_id, &root_id, &req).await?;
-    session_meta::assign_sharedfs(host, &res.root_session.id, res.room.folder_id.as_deref()).await;
     runtime_route::bind_session_runtime(
         host,
         &res.root_session,
@@ -236,12 +235,11 @@ async fn start_session_inner<H: Host + ?Sized>(
     let session_id = generate_id("ses")?;
     let brief_event_id = generate_id("evt")?;
     let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
-    let (res, folder_id, should_wake) =
+    let (res, should_wake) =
         commit_start(state, host, &caller.principal, &req, start_ids).await?;
     if let Some(parent_id) = res.session.parent.as_deref() {
         resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
     }
-    session_meta::assign_sharedfs(host, &res.session.id, folder_id.as_deref()).await;
     runtime_route::bind_session_runtime(
         host,
         &res.session,
@@ -287,7 +285,7 @@ async fn commit_start<H: Host + ?Sized>(
     caller: &Principal,
     req: &StartSessionReq,
     ids: StartIds<'_>,
-) -> Result<(StartSessionRes, Option<String>, bool), HostError> {
+) -> Result<(StartSessionRes, bool), HostError> {
     let (session_id, brief_event_id, handler) = ids;
     let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
     let meta = load_meta(host, &req.room_id).await?;
@@ -321,7 +319,7 @@ async fn commit_start<H: Host + ?Sized>(
     put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
     put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
     put_tree(host, &req.room_id, &tree).await?;
-    Ok((StartSessionRes { session: record, depth }, meta.folder_id, should_wake))
+    Ok((StartSessionRes { session: record, depth }, should_wake))
 }
 
 fn resolve_parent(
