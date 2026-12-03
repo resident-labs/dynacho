@@ -190,6 +190,7 @@ fn changed_section_appends_a_compact_hidden_diff_and_updates_the_baseline() {
     let messages = appended(&output);
     assert_eq!(messages.len(), 1);
     assert!(!messages[0].visible);
+    assert!(messages[0].drop_on_compaction);
     assert_eq!(
         messages[0].content,
         format!("{HEADER}\n@@ -1,1 +1,1 @@\n-branch: main\n+branch: dev")
@@ -335,6 +336,7 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
             images: Vec::new(),
             attachments: Vec::new(),
             visible: true,
+            drop_on_compaction: false,
         }],
     };
     let output = run_pre_model(&host, input);
