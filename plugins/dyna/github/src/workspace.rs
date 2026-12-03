@@ -3,9 +3,9 @@ use std::sync::Arc;
 use dyna_github_core::valid_repo;
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::runtime::{
-    ListRuntimesRes, METHOD_SANDBOX_INVOKE_TOOL, SandboxInvokeToolReq, SandboxInvokeToolRes,
+    METHOD_SANDBOX_INVOKE_TOOL, SandboxInvokeToolReq, SandboxInvokeToolRes,
 };
-use nacho_contracts::services;
+use sandbox_binding::bound_service;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -36,7 +36,11 @@ pub(crate) async fn on_workspace_prepare(
     if repos.is_empty() {
         return Ok(input);
     }
-    let Some(sandbox_service) = resolve_sandbox_service(host.as_ref(), &req.session_id).await
+    let Ok(Some(sandbox_service)) = bound_service(
+        |svc, method, input| host.call(svc, method, input),
+        &req.session_id,
+    )
+    .await
     else {
         return Ok(input);
     };
@@ -119,9 +123,17 @@ pub(crate) async fn on_system_prompt(host: &dyn Host, mut input: Value) -> Resul
     let Ok(repos) = room_repos(host, &node.scope_id).await else {
         return Ok(input);
     };
-    if repos.is_empty() || resolve_sandbox_service(host, session_id).await.is_none() {
+    if repos.is_empty() {
         return Ok(input);
     }
+    let Ok(Some(_)) = bound_service(
+        |svc, method, input| host.call(svc, method, input),
+        session_id,
+    )
+    .await
+    else {
+        return Ok(input);
+    };
     let paths: Vec<String> = repos.iter().map(|r| format!("/workspace/{r}")).collect();
     let content = format!(
         "Room repositories (checked out under /workspace/<owner>/<repo>): {}",
@@ -186,30 +198,6 @@ async fn room_repos(host: &dyn Host, room_id: &str) -> Result<Vec<String>, HostE
         .filter(|r| r.room_id == room_id && valid_repo(&r.repo))
         .map(|r| r.repo)
         .collect())
-}
-
-async fn resolve_sandbox_service(host: &dyn Host, session_id: &str) -> Option<String> {
-    let val = host
-        .call(
-            services::RUNTIMES,
-            "get_thread_sandbox",
-            json!({ "session_id": session_id }),
-        )
-        .await
-        .ok()?;
-    let runtime_id = val
-        .get("runtime_id")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|id| !id.is_empty() && *id != "local")?;
-    let listed: ListRuntimesRes = call_json(host, services::RUNTIMES, "list", &Value::Null)
-        .await
-        .ok()?;
-    listed
-        .runtimes
-        .into_iter()
-        .find(|rt| rt.id == runtime_id)
-        .map(|rt| rt.service)
 }
 
 fn build_prepare_script(

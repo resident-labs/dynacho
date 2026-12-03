@@ -333,7 +333,7 @@ impl FakeHost {
             .rev()
             .find(|(s, _)| s == sid)
             .map(|(_, r)| r.clone());
-        json!({ "runtime_id": rid })
+        json!({ "session_id": sid, "runtime_id": rid })
     }
 
     fn list_test_runtimes() -> Value {
