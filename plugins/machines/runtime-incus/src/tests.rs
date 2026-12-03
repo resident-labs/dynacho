@@ -387,7 +387,9 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
         dispatch_ok(&host, &gate, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "ses-exec" })).await,
     )
     .unwrap();
-    assert_eq!(defs.tools.len(), 5);
+    assert_eq!(defs.tools.len(), 7);
+    assert!(defs.tools.iter().any(|t| t.name == "edit_file"));
+    assert!(defs.tools.iter().any(|t| t.name == "code_exec"));
 
     let cmd_res: InvokeToolRes = decode(
         dispatch_ok(
@@ -691,4 +693,109 @@ async fn decodes_base64_octet_stream_for_exec_logs_and_read_file() {
     let file_res: InvokeToolRes = decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, file_req).await).unwrap();
     assert!(file_res.ok);
     assert_eq!(file_res.output, "hello file\n");
+}
+
+#[tokio::test]
+async fn edit_file_updates_content_inside_incus_instance() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let _name = setup_running_instance(&host, &gate, "ses-edit").await;
+    host.set_http_resp(
+        "GET",
+        "/files?path=/workspace/app.py",
+        HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: "x = 1\ny = 2\n".to_owned(),
+        },
+    );
+    host.set_http_json("POST", "/files?path=/workspace/app.py", 200, json!({}));
+
+    let edit_res: InvokeToolRes = decode(
+        dispatch_ok(
+            &host,
+            &gate,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": "ses-edit",
+                "tool_name": "edit_file",
+                "arguments": { "path": "app.py", "old_text": "x = 1", "new_text": "x = 99" }
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(edit_res.ok);
+    let wrote_app = host
+        .http_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "POST" && r.url.contains("/files?path=/workspace/app.py"))
+        .and_then(|r| r.body.clone())
+        .unwrap();
+    assert_eq!(wrote_app, "x = 99\ny = 2\n");
+}
+
+#[tokio::test]
+async fn code_exec_writes_helper_script_and_runs_node_inside_incus_instance() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-code").await;
+    host.set_http_json("POST", "/files?path=/tmp/.nacho_codemode_", 200, json!({}));
+    host.set_http_json(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        202,
+        json!({ "type": "async", "operation": "/1.0/operations/op-code" }),
+    );
+    host.set_http_json(
+        "GET",
+        "/1.0/operations/op-code/wait",
+        200,
+        json!({
+            "type": "sync",
+            "metadata": {
+                "id": "op-code",
+                "err": "",
+                "metadata": { "return": 0, "output": { "1": format!("/1.0/instances/{name}/logs/exec_code.stdout") } }
+            }
+        }),
+    );
+    host.set_http_resp(
+        "GET",
+        "exec_code.stdout",
+        HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: "42\n".to_owned(),
+        },
+    );
+
+    let code_res: InvokeToolRes = decode(
+        dispatch_ok(
+            &host,
+            &gate,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": "ses-code",
+                "tool_name": "code_exec",
+                "arguments": { "code": "return 42;" }
+            }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(code_res.ok);
+    assert_eq!(code_res.output, "42\n");
+    let wrote_script = host
+        .http_calls
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|r| r.method == "POST" && r.url.contains("/files?path=/tmp/.nacho_codemode_"))
+        .and_then(|r| r.body.clone())
+        .unwrap();
+    assert!(wrote_script.contains("const read_file ="));
+    assert!(wrote_script.contains("return 42;"));
 }

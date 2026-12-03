@@ -9,7 +9,10 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
 use nacho_contracts::llm::ToolDef;
-use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsRes};
+use nacho_contracts::tools::{
+    GetSessionToolModeReq, InvokeToolReq, InvokeToolRes, ListToolsRes, SessionToolModeRes,
+    ToolMode,
+};
 use sandbox_contracts::{
     METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS, SandboxListToolsReq,
 };
@@ -368,6 +371,13 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
             format!("tool '{name}' is excluded for this session"),
         ));
     }
+    let mode = session_tool_mode(host, sid).await?;
+    if !mode.allows_tool(&name) {
+        return Err(HostError::new(
+            "tool_disabled",
+            format!("tool '{name}' is disabled in {} tool mode", mode.as_str()),
+        ));
+    }
     let raw_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
     let req = InvokeToolReq {
         session_id: sid.to_owned(),
@@ -388,11 +398,12 @@ async fn list_and_cache_tools<H: Host + ?Sized>(
     sid: &str,
     auth: &SessionMcpAuth,
 ) -> Result<Vec<ToolDef>, HostError> {
+    let mode = session_tool_mode(host, sid).await?;
     let Some(service) = auth.sandbox_service.as_deref() else {
         let listed: ListToolsRes =
             call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?;
         set_routes(auth, ToolRoutes::HostOnly);
-        return Ok(filter_excluded(listed.tools, &auth.excluded_tools));
+        return Ok(filter_tools(listed.tools, &auth.excluded_tools, mode));
     };
     match call_json::<_, _, ListToolsRes>(
         host,
@@ -406,11 +417,12 @@ async fn list_and_cache_tools<H: Host + ?Sized>(
     {
         Ok(sandbox_listed) => {
             let host_listed = fetch_host_tools(host).await?;
-            let (merged, host_names) = merge_sandbox_and_host_tools(
+            let (mut merged, host_names) = merge_sandbox_and_host_tools(
                 sandbox_listed.tools,
                 host_listed.tools,
                 &auth.excluded_tools,
             );
+            merged.retain(|def| mode.allows_tool(&def.name));
             set_routes(auth, ToolRoutes::Split { host_tools: host_names });
             Ok(merged)
         }
@@ -418,8 +430,29 @@ async fn list_and_cache_tools<H: Host + ?Sized>(
             let listed: ListToolsRes =
                 call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await?;
             set_routes(auth, ToolRoutes::HostOnly);
-            Ok(filter_excluded(listed.tools, &auth.excluded_tools))
+            Ok(filter_tools(listed.tools, &auth.excluded_tools, mode))
         }
+        Err(err) => Err(err),
+    }
+}
+
+async fn session_tool_mode<H: Host + ?Sized>(
+    host: &H,
+    sid: &str,
+) -> Result<ToolMode, HostError> {
+    let req = GetSessionToolModeReq {
+        session_id: sid.to_owned(),
+    };
+    match call_json::<_, _, SessionToolModeRes>(
+        host,
+        TOOLS_SERVICE,
+        "get_session_tool_mode",
+        &req,
+    )
+    .await
+    {
+        Ok(res) => Ok(res.mode),
+        Err(err) if is_unsupported_sandbox(&err) => Ok(ToolMode::All),
         Err(err) => Err(err),
     }
 }
@@ -487,10 +520,10 @@ fn merge_sandbox_and_host_tools(
     (merged, host_names)
 }
 
-fn filter_excluded(tools: Vec<ToolDef>, excluded: &[String]) -> Vec<ToolDef> {
+fn filter_tools(tools: Vec<ToolDef>, excluded: &[String], mode: ToolMode) -> Vec<ToolDef> {
     tools
         .into_iter()
-        .filter(|def| !tool_is_excluded(&def.name, excluded))
+        .filter(|def| !tool_is_excluded(&def.name, excluded) && mode.allows_tool(&def.name))
         .collect()
 }
 

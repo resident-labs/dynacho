@@ -168,6 +168,103 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     assert_eq!(names, ["read_file", "write_file"]);
 }
 
+async fn setup_mode_mcp(sid: &str, mode: &str) -> (mcp::McpServerHandle, String) {
+    let host = Arc::new(FakeHost::new());
+    host.sandbox_tools.lock().unwrap().push(json!({
+        "name": "code_exec",
+        "description": "js",
+        "parameters": { "type": "object" }
+    }));
+    host.session_tool_modes
+        .lock()
+        .unwrap()
+        .insert(sid.to_owned(), mode.to_owned());
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    registry.insert(sid.to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    let url = format!("http://{}/mcp/{sid}/sandbox", server.addr);
+    (server, url)
+}
+
+#[tokio::test]
+async fn mcp_sandbox_codemode_only_exposes_only_code_exec() {
+    let (_server, url) = setup_mode_mcp("s_code", "codemode_only").await;
+    let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["code_exec"]);
+
+    let (_, blocked) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a.py"}}}),
+    )
+    .await;
+    assert!(
+        blocked["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("disabled in codemode_only tool mode")
+    );
+}
+
+#[tokio::test]
+async fn mcp_sandbox_normal_mode_excludes_code_exec() {
+    let (_server, url) = setup_mode_mcp("s_norm", "normal").await;
+    let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains(&"code_exec"));
+    assert!(names.contains(&"read_file"));
+
+    let (_, blocked) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"code_exec","arguments":{"code":"1+1"}}}),
+    )
+    .await;
+    assert!(
+        blocked["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("disabled in normal tool mode")
+    );
+}
+
+#[tokio::test]
+async fn mcp_sandbox_fails_closed_when_tool_mode_lookup_errors() {
+    let (_server, url) = setup_mode_mcp("s_err", "error").await;
+    let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
+    assert!(
+        list["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tool mode storage unavailable")
+    );
+    let (_, call) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{}}}),
+    )
+    .await;
+    assert!(
+        call["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("tool mode storage unavailable")
+    );
+}
+
 #[tokio::test]
 async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let host = Arc::new(FakeHost::new());

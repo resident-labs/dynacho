@@ -51,6 +51,8 @@ struct FakeHost {
     session_events: Mutex<Vec<Value>>,
     runtimes: Mutex<Vec<Value>>,
     tool_defs: Mutex<Vec<Value>>,
+    sandbox_tools: Mutex<Vec<Value>>,
+    session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
@@ -80,6 +82,12 @@ impl FakeHost {
                 "description": "host read",
                 "parameters": { "type": "object" }
             })]),
+            sandbox_tools: Mutex::new(vec![json!({
+                "name": "read_file",
+                "description": "read",
+                "parameters": { "type": "object" }
+            })]),
+            session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
@@ -112,7 +120,9 @@ impl FakeHost {
                 "runtime_id": "fake-sandbox",
                 "ready": true,
             })),
-            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(sandbox_tool_defs()),
+            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(json!({
+                "tools": self.sandbox_tools.lock().unwrap().clone(),
+            })),
             (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL) => {
                 Ok(tool_invoke_ok("sandbox", &input))
             }
@@ -128,6 +138,20 @@ impl FakeHost {
             (TOOLS_SERVICE, "list_defs") => Ok(json!({
                 "tools": self.tool_defs.lock().unwrap().clone(),
             })),
+            (TOOLS_SERVICE, "get_session_tool_mode") => {
+                let sid = input["session_id"].as_str().unwrap_or_default();
+                let mode = self
+                    .session_tool_modes
+                    .lock()
+                    .unwrap()
+                    .get(sid)
+                    .cloned()
+                    .unwrap_or_else(|| "all".to_owned());
+                if mode == "error" {
+                    return Err(HostError::new("storage_error", "tool mode storage unavailable"));
+                }
+                Ok(json!({ "session_id": sid, "mode": mode }))
+            }
             (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
             (RUNTIMES_SERVICE, "list") => Ok(json!({
                 "runtimes": self.runtimes.lock().unwrap().clone(),
@@ -270,14 +294,6 @@ impl FakeHost {
             other => Err(HostError::new("unknown_method", other)),
         }
     }
-}
-
-fn sandbox_tool_defs() -> Value {
-    json!({
-        "tools": [
-            { "name": "read_file", "description": "read", "parameters": { "type": "object" } }
-        ]
-    })
 }
 
 fn tool_invoke_ok(source: &str, payload: &Value) -> Value {
