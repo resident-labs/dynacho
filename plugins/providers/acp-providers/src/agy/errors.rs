@@ -81,7 +81,8 @@ fn is_transient(text: &str) -> bool {
 }
 
 fn has_http_code(text: &str, code: &str) -> bool {
-    text.contains(&format!("(code {code})"))
+    text.starts_with(&format!("acp_{code}:"))
+        || text.contains(&format!("(code {code})"))
         || text.contains(&format!("status {code}"))
         || text.contains(&format!("HTTP {code}"))
         || text.trim() == code
