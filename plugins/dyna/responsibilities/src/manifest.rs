@@ -6,6 +6,7 @@ pub const SERVICE: &str = "service.dyna_responsibilities";
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 1] = [services::STORAGE];
 
+pub const TOPIC_REQUEST: &str = "dyna.responsibilities.request";
 pub const TOPIC_TRANSFER: &str = "responsibilities.transfer";
 pub const TOPIC_TRANSFERRED: &str = "responsibilities.transferred";
 pub const TOPIC_CHECKINS_TICK: &str = "dyna.checkins.tick";

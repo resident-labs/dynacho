@@ -1,12 +1,16 @@
 use std::sync::Mutex;
 
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde_json::Value;
 
 use crate::api;
 use crate::checkins;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, VERSION};
+use crate::manifest::{
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, TOPIC_REQUEST, VERSION,
+};
 use crate::models::{CheckinTickReq, CheckinsConfig};
 
 struct MountedState {
@@ -129,6 +133,7 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
                 config.parse_json().unwrap_or_default()
             };
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.intercept(TOPIC_REQUEST, 0)?;
             let _ = ctx.subscribe(TOPIC_CHECKINS_TICK)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.mounted.lock().unwrap_or_else(|err| err.into_inner()) = Some(MountedState {
@@ -204,6 +209,29 @@ impl PluginInstance for DynaResponsibilitiesNativePlugin {
             }
             checkins::schedule_tick(&cfg, &host).await;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_REQUEST {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let (ctx, _) = self.mounted_pair()?;
+            let value = if data.body.is_empty() {
+                Value::Null
+            } else {
+                data.parse_json()?
+            };
+            let host = ContextHost { ctx };
+            let out = api::on_request(&host, &self.gate, value)
+                .await
+                .map_err(kernel_error)?;
+            Ok(InterceptOutcome::Halt(Payload::json(&out)?))
         })
     }
 }
