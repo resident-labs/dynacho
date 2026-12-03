@@ -7,7 +7,7 @@ use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
-use crate::store::{Job, JobState, get_job, list_jobs, session_jobs, update};
+use crate::store::{Job, JobState, delete_job, get_job, list_jobs, session_jobs, update};
 use crate::text::{clip, format_duration, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
@@ -120,11 +120,20 @@ pub(crate) async fn request_stop(
     cause: &str,
 ) -> Result<bool, HostError> {
     let updated = update(host, id, |row| {
-        (row.state.in_flight() && (!foreground_only || !row.background)).then(|| {
+        if foreground_only && row.background {
+            return None;
+        }
+        if row.state.in_flight() {
             row.state = JobState::Stopping;
             row.cause = Some(cause.to_owned());
             row.background &= cause == "timeout";
-        })
+            return Some(());
+        }
+        if row.state == JobState::Stopping && row.background && cause == "cancelled" {
+            row.background = false;
+            return Some(());
+        }
+        None
     })
     .await?
     .is_some();
@@ -164,9 +173,13 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
     }
     let event: Closed = decode(payload)?;
     for job in list_jobs(host).await? {
-        if event.closed.contains(&job.session_id) {
-            request_stop(host, &job.id, false, "cancelled").await?;
+        if !event.closed.contains(&job.session_id) {
+            continue;
         }
+        if job.state.active() && request_stop(host, &job.id, false, "cancelled").await? {
+            continue;
+        }
+        delete_job(host, &job).await?;
     }
     Ok(())
 }

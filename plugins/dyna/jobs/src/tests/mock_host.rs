@@ -4,7 +4,8 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dyna_session_contracts::{
-    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
+    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use nacho_contracts::services;
@@ -13,7 +14,7 @@ use serde_json::{Value, json};
 use tokio::sync::Notify;
 
 use crate::api;
-use crate::host::{Gate, Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::SERVICE;
 use crate::state::JobsState;
 
@@ -31,6 +32,8 @@ struct MockState {
     sessions: Vec<Option<String>>,
     cancel_slices: usize,
     interrupt: Option<String>,
+    interrupt_after_launch: Option<String>,
+    closed_sessions: BTreeSet<String>,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
     next_pid: i64,
@@ -86,6 +89,8 @@ impl MockHost {
                 sessions: Vec::new(),
                 cancel_slices: 0,
                 interrupt: None,
+                interrupt_after_launch: None,
+                closed_sessions: BTreeSet::new(),
                 interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
                 next_pid: 4000,
@@ -209,6 +214,18 @@ impl MockHost {
         self.state.lock().unwrap().interrupt = Some(reason.to_owned());
     }
 
+    pub(crate) fn interrupt_after_launch(&self, reason: &str) {
+        self.state.lock().unwrap().interrupt_after_launch = Some(reason.to_owned());
+    }
+
+    pub(crate) fn mark_closed(&self, session: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .closed_sessions
+            .insert(session.to_owned());
+    }
+
     pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
         self.state.lock().unwrap().interrupt_calls.clone()
     }
@@ -277,6 +294,9 @@ impl MockHost {
         s.alive.insert(pgid);
         s.pgids.insert(id.clone(), pgid);
         s.started.push(id.clone());
+        if let Some(interrupt) = s.interrupt_after_launch.take() {
+            s.interrupt = Some(interrupt);
+        }
         s.files.insert(format!("{dir}/out"), String::new());
         let expiry_sec = number_after(command, "' sh ");
         let finish = if s.now_ms / 1000 >= expiry_sec {
@@ -471,6 +491,14 @@ impl MockHost {
                     .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
                 Ok(json!({ "session_id": input["session_id"], "project": project }))
             }
+            (SESSION_TREE, METHOD_GET_NODE) => {
+                let session_id = input["session_id"].as_str().unwrap().to_owned();
+                encode(SessionTreeNode {
+                    active: !s.closed_sessions.contains(&session_id),
+                    session_id,
+                    ..SessionTreeNode::default()
+                })
+            }
             (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => {
                 s.interrupt_calls.push(input);
                 let reason = s.interrupt.clone();
@@ -508,9 +536,10 @@ impl Host for MockHost {
                     &input
                 };
                 if paused.as_ref().is_some_and(|(pattern, _)| {
-                    args["command"]
-                        .as_str()
-                        .is_some_and(|cmd| cmd.contains(*pattern))
+                    method == *pattern
+                        || args["command"]
+                            .as_str()
+                            .is_some_and(|cmd| cmd.contains(*pattern))
                 }) {
                     paused.take().map(|(_, pause)| pause)
                 } else {

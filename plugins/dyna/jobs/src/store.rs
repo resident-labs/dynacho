@@ -205,13 +205,19 @@ pub(crate) async fn session_jobs(host: &dyn Host, session_id: &str) -> Result<Ve
 }
 
 pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    call_void(
-        host,
-        services::STORAGE,
-        "kv_delete",
-        &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
-    )
-    .await?;
+    {
+        let _hold = host.gate().hold().await;
+        if !matches!(get_job(host, &job.id).await?, Some(current) if !current.state.active()) {
+            return Ok(());
+        }
+        call_void(
+            host,
+            services::STORAGE,
+            "kv_delete",
+            &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
+        )
+        .await?;
+    }
     if let Some(dir) = &job.dir {
         shell::remove(host, job.place(), dir).await;
     }

@@ -83,7 +83,7 @@ async fn project_root(host: &dyn Host, session_id: &str) -> Result<String, HostE
         })
 }
 
-pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
+async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     let running = session_jobs(host, session_id)
         .await?
         .iter()
@@ -97,7 +97,7 @@ pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<
             ),
         ));
     }
-    prune_finished(host, session_id).await
+    Ok(())
 }
 
 pub(crate) async fn run_command(
@@ -155,9 +155,13 @@ pub(crate) async fn run_job(
         sandbox_service: None,
     };
     insert_job(host, &job).await?;
-    let launch_budget = u64::try_from(foreground_deadline(&job) - host.now_ms()).unwrap_or(0);
-    let dir = match within(
-        launch_budget,
+    let id = job.id.clone();
+    let deadline = foreground_deadline(&job);
+    let dir = match wait_work(
+        host,
+        &id,
+        session_id,
+        deadline,
         launch(
             host,
             &mut job,
@@ -168,13 +172,10 @@ pub(crate) async fn run_job(
     )
     .await
     {
-        Some(Ok(None)) => return Ok(cancelled_result()),
-        Some(Ok(Some(dir))) => dir,
-        Some(Err(error)) => return fail_launch(host, &job.id, error).await,
-        None if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-            return timed_out(host, &job).await;
-        }
-        None => return background(host, &job, None).await,
+        Ok(Ok(Some(dir))) => dir,
+        Ok(Ok(None)) => return Ok(cancelled_result()),
+        Ok(Err(error)) => return fail_launch(host, &id, error).await,
+        Err(reason) => return step_aside(host, &job, reason).await,
     };
     let mut response = wait_foreground(host, &job, &dir).await?;
     if job.sandbox_service.is_some() {
@@ -190,6 +191,7 @@ async fn launch(
     cwd: Option<&str>,
     script: Option<&str>,
 ) -> Result<Option<String>, HostError> {
+    prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
         job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
@@ -208,8 +210,6 @@ async fn launch(
         Place::Local(&root)
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
-    // Publish the launch location before the first command can run. A Stop during
-    // readiness marks the reservation cancelled and prevents publication/launch.
     if update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.background).then(|| {
             row.dir = Some(dir.clone());
@@ -244,7 +244,6 @@ async fn fail_launch(
     let Some(row) = get_job(host, id).await? else {
         return Ok(cancelled_result());
     };
-    // A transport error is not proof the sandbox rejected the launch.
     let failed = if row.dir.is_some() {
         request_stop(host, id, true, "launch").await?
     } else {
@@ -282,32 +281,68 @@ fn foreground_deadline(job: &Job) -> i64 {
     job.started_ms + job.timeout_ms.unwrap_or(FOREGROUND_MS).min(FOREGROUND_MS)
 }
 
-async fn within<T>(remaining_ms: u64, work: impl Future<Output = T>) -> Option<T> {
+enum WaitEnd {
+    Deadline,
+    Message(String),
+    Stopped,
+}
+
+async fn wait_work<T>(
+    host: &dyn Host,
+    id: &str,
+    session_id: &str,
+    deadline: i64,
+    work: impl Future<Output = T>,
+) -> Result<T, WaitEnd> {
+    let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
+    if remaining == 0 {
+        return Err(WaitEnd::Deadline);
+    }
+    let control = || async {
+        if matches!(get_job(host, id).await, Ok(row) if !row.as_ref().is_some_and(|job| job.state.in_flight()))
+        {
+            return Some(WaitEnd::Stopped);
+        }
+        interrupted(host, session_id).await.map(WaitEnd::Message)
+    };
     #[cfg(any(feature = "native", test))]
     {
-        tokio::time::timeout(std::time::Duration::from_millis(remaining_ms), work)
-            .await
-            .ok()
+        use std::time::Duration;
+        let watch = async {
+            loop {
+                if let Some(reason) = control().await {
+                    return reason;
+                }
+                tokio::time::sleep(Duration::from_secs(SLICE_SECS)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_millis(remaining)) => Err(WaitEnd::Deadline),
+            reason = watch => Err(reason),
+            value = work => Ok(value),
+        }
     }
     #[cfg(not(any(feature = "native", test)))]
-    {
-        let _ = remaining_ms;
-        Some(work.await)
+    match control().await {
+        Some(reason) => Err(reason),
+        None => Ok(work.await),
     }
 }
 
-async fn expired(
+async fn step_aside(
     host: &dyn Host,
     job: &Job,
-    now_ms: i64,
-) -> Option<Result<InvokeToolRes, HostError>> {
-    if job.timed_out(now_ms) {
-        return Some(timed_out(host, job).await);
+    reason: WaitEnd,
+) -> Result<InvokeToolRes, HostError> {
+    match reason {
+        WaitEnd::Stopped => Ok(cancelled_result()),
+        WaitEnd::Message(sender) => background(host, job, Some(&sender)).await,
+        WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
+            timed_out(host, job).await
+        }
+        WaitEnd::Deadline => background(host, job, None).await,
     }
-    if now_ms - job.started_ms >= FOREGROUND_MS {
-        return Some(background(host, job, None).await);
-    }
-    None
 }
 
 async fn wait_foreground(
@@ -315,56 +350,20 @@ async fn wait_foreground(
     job: &Job,
     dir: &str,
 ) -> Result<InvokeToolRes, HostError> {
+    let deadline = foreground_deadline(job);
     loop {
-        if !get_job(host, &job.id)
-            .await?
-            .is_some_and(|row| row.state == JobState::Running)
-        {
-            return Ok(cancelled_result());
-        }
-        let now = host.now_ms();
-        if let Some(res) = expired(host, job, now).await {
-            return res;
-        }
-        let remaining = u64::try_from(foreground_deadline(job) - now).unwrap_or(0);
-        let outcome = within(remaining, foreground_check(host, job, dir, remaining)).await;
-        match outcome {
-            None if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-                return timed_out(host, job).await;
+        let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
+        let slice = remaining.div_ceil(1000).clamp(1, SLICE_SECS);
+        let work = shell::wait_slice(host, job.place(), dir, &job.session_id, slice);
+        match wait_work(host, &job.id, &job.session_id, deadline, work).await {
+            Ok(Ok(Slice::Waiting)) => {}
+            Ok(Ok(Slice::Cancelled)) => return cancelled(host, job).await,
+            Ok(Ok(Slice::Exited(info, output))) => {
+                return exited(host, job, info, format_output(dir, &output)).await;
             }
-            None => return background(host, job, None).await,
-            Some(Ok(Foreground::Waiting)) => {}
-            Some(Ok(Foreground::StepAside(who))) => return background(host, job, Some(&who)).await,
-            Some(Ok(Foreground::Cancelled)) => return cancelled(host, job).await,
-            Some(Ok(Foreground::Exited(info, output))) => {
-                return exited(host, job, info, output).await;
-            }
-            Some(Err(_)) => return background(host, job, None).await,
+            Ok(Err(_)) => return background(host, job, None).await,
+            Err(reason) => return step_aside(host, job, reason).await,
         }
-    }
-}
-
-enum Foreground {
-    Waiting,
-    StepAside(String),
-    Cancelled,
-    Exited(ExitInfo, String),
-}
-
-async fn foreground_check(
-    host: &dyn Host,
-    job: &Job,
-    dir: &str,
-    ms: u64,
-) -> Result<Foreground, HostError> {
-    if let Some(who) = interrupted(host, &job.session_id).await {
-        return Ok(Foreground::StepAside(who));
-    }
-    let slice = ms.div_ceil(1000).clamp(1, SLICE_SECS);
-    match shell::wait_slice(host, job.place(), dir, &job.session_id, slice).await? {
-        Slice::Waiting => Ok(Foreground::Waiting),
-        Slice::Cancelled => Ok(Foreground::Cancelled),
-        Slice::Exited(info, output) => Ok(Foreground::Exited(info, format_output(dir, &output))),
     }
 }
 
@@ -436,30 +435,42 @@ async fn background(
     let moved = update(host, &job.id, |row| {
         (row.state.in_flight()).then(|| {
             row.background = true;
+            row.state
         })
     })
     .await?;
-    if moved.is_none() {
+    let Some(state) = moved else {
         return Ok(cancelled_result());
-    }
+    };
     schedule(
         host,
         &job.id,
         capped(job, poll_interval(job), host.now_ms()),
     )
     .await;
-    let keeps = "where it keeps running. job output reads its new output, and Dyna will wake you when it completes.";
-    let text = match sender {
-        None => format!("[job {}] moved to the background, {keeps}", job.id),
-        Some(who) => format!(
-            "[job {}] {who} sent you a message, so this command moved to the background, {keeps}",
-            job.id
-        ),
+    let (summary, status) = if state == JobState::Launching {
+        let prefix = sender.map_or_else(String::new, |who| format!("{who} sent you a message; "));
+        (
+            "Launching in the background",
+            format!(
+                "{prefix}launching in the background. Dyna will wake you when it finishes or if it could not start."
+            ),
+        )
+    } else {
+        let prefix = sender.map_or_else(String::new, |who| {
+            format!("{who} sent you a message, so this command ")
+        });
+        (
+            "Moved to the background",
+            format!(
+                "{prefix}moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
+            ),
+        )
     };
     Ok(result(
         true,
-        "Moved to the background".to_owned(),
-        text,
+        summary.to_owned(),
+        format!("[job {}] {status}", job.id),
         None,
     ))
 }

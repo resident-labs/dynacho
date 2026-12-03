@@ -41,17 +41,15 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     let dir = quote(dir);
     let encoded = STANDARD.encode(script);
     let expiry_secs = expiry_ms.div_euclid(1000);
-    // Publish the PID before checking expiry, so any launch allowed to start is
-    // observable by a probe the controller sends after expiry plus clock skew.
     format!(
         "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
+         && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
          printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
-         i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
-         test -s \"$d/pid\""
+         i=0; while {{ [ ! -f \"$d/pid\" ] || [ ! -s \"$d/pid\" ]; }} && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
+         test -f \"$d/pid\" && test -s \"$d/pid\""
     )
 }
 

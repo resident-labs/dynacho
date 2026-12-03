@@ -1,4 +1,6 @@
 use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
+#[cfg(any(feature = "native", test))]
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::services;
 use serde_json::json;
 
@@ -10,6 +12,8 @@ use crate::manifest::{
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{End, Job, JobState, finish, finish_if, get_job, list_jobs, update};
 use crate::text::{format_duration, tail_lossy};
+#[cfg(any(feature = "native", test))]
+use crate::{host::call_json, store::delete_job};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
     let req = json!({
@@ -59,6 +63,12 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 async fn notice_text(host: &dyn Host, job: &Job) -> String {
     let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
     let head = match (job.state, job.cause.as_deref(), job.exit_code) {
+        (_, Some("not_submitted"), _) => {
+            format!(
+                "job {} did not start: the command was not submitted to the sandbox",
+                job.id
+            )
+        }
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
         }
@@ -92,7 +102,9 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     if claimed.is_none() {
         return Ok(true);
     }
-    let fresh = get_job(host, &job.id).await?.unwrap_or_else(|| job.clone());
+    let Some(fresh) = get_job(host, &job.id).await? else {
+        return Ok(true);
+    };
     let text = notice_text(host, &fresh).await;
     let req = DeliverReq {
         session_id: fresh.session_id,
@@ -123,9 +135,36 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
+async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    #[cfg(any(feature = "native", test))]
+    {
+        let node: Result<SessionTreeNode, HostError> = call_json(
+            host,
+            SESSION_TREE,
+            METHOD_GET_NODE,
+            &GetNodeReq {
+                session_id: job.session_id.clone(),
+            },
+        )
+        .await;
+        let closed = match node {
+            Ok(node) => !node.active,
+            Err(error) if error.code == "session_not_found" => true,
+            Err(error) => return Err(error),
+        };
+        if closed {
+            return delete_job(host, job).await;
+        }
+    }
+    if job.background && !job.woken && job.state != JobState::Cancelled {
+        wake_or_retry(host, job).await?;
+    }
+    Ok(())
+}
+
 async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
     match finish(host, &job.id, how).await? {
-        Some(row) if row.background => wake_or_retry(host, &row).await,
+        Some(row) => settle_terminal(host, &row).await,
         _ => Ok(()),
     }
 }
@@ -168,10 +207,18 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         return Ok(());
     }
     let Some(dir) = &job.dir else {
-        return lost(host, job).await;
+        return end(
+            host,
+            job,
+            End {
+                state: JobState::Failed,
+                code: None,
+                cause: Some("not_submitted"),
+                ended_ms: None,
+            },
+        )
+        .await;
     };
-    // Use the time before the probe is sent. A slow response reporting no PID
-    // doesn't disprove a launch that was still allowed when the probe ran.
     let began_ms = host.now_ms();
     let mut process = shell::probe(host, job.place(), dir, false).await?;
     if matches!(process, Process::Gone) {
@@ -200,8 +247,6 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let lost = if let Some(dir) = &job.dir {
         let began_ms = host.now_ms();
-        // The probe signals only a group it has observed to be alive. A later
-        // probe must acknowledge disappearance or exit before the row is terminal.
         match shell::probe(host, job.place(), dir, true).await? {
             Process::Gone | Process::Exited(_) => false,
             Process::Pending if job.launch_expired(began_ms) => true,
@@ -231,7 +276,7 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     })
     .await?
     {
-        Some(row) if row.background => wake_or_retry(host, &row).await,
+        Some(row) => settle_terminal(host, &row).await,
         _ => Ok(()),
     }
 }
@@ -243,9 +288,7 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
     match job.state {
         JobState::Launching | JobState::Running => poll_running(host, &job).await,
         JobState::Stopping => poll_stopping(host, &job).await,
-        JobState::Cancelled => Ok(()),
-        _ if job.background && !job.woken => wake_or_retry(host, &job).await,
-        _ => Ok(()),
+        _ => settle_terminal(host, &job).await,
     }
 }
 
@@ -257,10 +300,7 @@ pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
             })
             .await;
         }
-        if job.state.active() || (job.background && !job.woken && job.state != JobState::Cancelled)
-        {
-            schedule(host, &job.id, 0).await;
-        }
+        schedule(host, &job.id, 0).await;
     }
     Ok(())
 }

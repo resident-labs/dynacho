@@ -1,4 +1,4 @@
-use dyna_session_contracts::SESSION_INBOX;
+use dyna_session_contracts::{SESSION_INBOX, SESSION_TREE};
 use nacho_contracts::services;
 
 pub const ID: &str = "dyna.jobs";
@@ -8,7 +8,7 @@ pub const NAMESPACE: &str = "dyna.jobs";
 pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 8] = [
+pub const REQUIRES: [&str; 9] = [
     services::STORAGE,
     services::TIMER,
     services::TOOLS,
@@ -17,6 +17,7 @@ pub const REQUIRES: [&str; 8] = [
     services::RUNTIMES,
     services::CODEMODE,
     SESSION_INBOX,
+    SESSION_TREE,
 ];
 pub const GUEST_REQUIRES: [&str; 5] = [
     services::STORAGE,
@@ -34,7 +35,6 @@ pub const JOB: &str = "job";
 
 pub const FOREGROUND_MS: i64 = 30_000;
 pub const LAUNCH_WINDOW_MS: i64 = 60_000;
-// The client may poll a sandbox whose clock lags behind the controller.
 pub const LAUNCH_CLOCK_SKEW_MS: i64 = 5_000;
 pub const SLICE_SECS: u64 = 2;
 pub const GONE_RECHECK_MS: u64 = 500;

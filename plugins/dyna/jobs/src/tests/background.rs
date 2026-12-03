@@ -17,12 +17,12 @@ async fn poll(host: &Arc<MockHost>, id: &str) {
     on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
 }
 
-async fn assert_step_after_close(host: &Arc<MockHost>, id: &str) {
+async fn poll_closed_job_to_completion(host: &Arc<MockHost>, id: &str, remaining: usize) {
     assert_eq!(host.row(id)["state"], "stopping");
     poll(host, id).await;
     assert_eq!(host.row(id)["state"], "stopping");
     poll(host, id).await;
-    assert_eq!(host.row(id)["state"], "cancelled");
+    assert_eq!(host.row_count(), remaining);
 }
 
 async fn assert_stopped(host: &Arc<MockHost>, id: &str) {
@@ -165,6 +165,7 @@ async fn mount_wakes_for_a_job_that_ended_meanwhile_and_adopts_a_foreground_row(
 async fn a_closed_session_cancels_its_jobs_and_never_wakes() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
+    host.mark_closed("s1");
     on_event(
         host.as_ref(),
         TOPIC_SESSION_CLOSED,
@@ -172,10 +173,9 @@ async fn a_closed_session_cancels_its_jobs_and_never_wakes() {
     )
     .await;
     assert!(host.kills().is_empty());
-    assert_step_after_close(&host, &id).await;
+    poll_closed_job_to_completion(&host, &id, 0).await;
     assert_eq!(host.kills(), [host.pgid(&id)]);
-    assert!(host.removed().is_empty());
-    assert_eq!(host.row_count(), 1);
+    assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{id}")]);
     assert!(host.notices().is_empty());
 }
 
@@ -225,7 +225,7 @@ async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
 }
 
 #[tokio::test]
-async fn closing_a_session_leaves_terminal_jobs_for_normal_retention() {
+async fn closing_a_session_deletes_terminal_rows_without_deleting_stopping_rows() {
     let (state, host) = rig();
     let running = slow(&state, &host, "s1").await;
     let other = slow(&state, &host, "s2").await;
@@ -234,12 +234,34 @@ async fn closing_a_session_leaves_terminal_jobs_for_normal_retention() {
     tool((&state, &host), "s1", "run_command", fast).await;
     let finished = host.started()[2].clone();
     assert_eq!(host.row_count(), 3);
+    host.mark_closed("s1");
     let closed = json!({ "room_id": "room1", "closed": ["s1"] });
     on_event(host.as_ref(), TOPIC_SESSION_CLOSED, closed).await;
-    assert_eq!(host.row_count(), 3);
+    assert_eq!(host.row_count(), 2);
     assert_eq!(host.row(&other)["state"], "running");
-    assert_eq!(host.row(&finished)["state"], "done");
-    assert!(host.removed().is_empty());
-    assert_step_after_close(&host, &running).await;
+    assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{finished}")]);
+    poll_closed_job_to_completion(&host, &running, 1).await;
     assert_eq!(host.kills().len(), 1);
+}
+
+#[tokio::test]
+async fn close_suppresses_the_wake_for_a_background_timeout_already_stopping() {
+    let (state, host) = rig();
+    let args = json!({ "command": "sleep 900", "timeout_ms": 31_000 });
+    tool((&state, &host), "s1", "run_command", args).await;
+    let id = &host.started()[0];
+    host.advance(1_000);
+    poll(&host, id).await;
+    assert_eq!(host.row(id)["state"], "stopping");
+    assert_eq!(host.row(id)["background"], true);
+    host.mark_closed("s1");
+    on_event(
+        host.as_ref(),
+        TOPIC_SESSION_CLOSED,
+        json!({ "closed": ["s1"] }),
+    )
+    .await;
+    assert_eq!(host.row(id)["background"], false);
+    poll_closed_job_to_completion(&host, id, 0).await;
+    assert!(host.notices().is_empty());
 }

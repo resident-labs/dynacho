@@ -55,7 +55,7 @@ async fn the_wait_runs_in_two_second_slices_that_carry_the_session_id() {
             .all(|at| sessions[*at].as_deref() == Some("s1"))
     );
     assert!(sessions[0].is_none());
-    assert_eq!(host.interrupt_calls().len(), 15);
+    assert_eq!(host.interrupt_calls().len(), 16);
     assert_eq!(host.interrupt_calls()[0], json!({ "session_id": "s1" }));
 }
 
@@ -64,7 +64,7 @@ async fn a_message_from_the_owner_a_parent_or_an_ancestor_moves_the_job_at_once(
     let cases = ["The owner", "Your parent lead", "root, above you,"];
     for who in cases {
         let (state, host) = rig();
-        host.set_interrupt(who);
+        host.interrupt_after_launch(who);
         let res = tool((&state, &host), "s1", "run_command", args()).await;
         let id = host.started()[0].clone();
         assert!(res.ok, "{who}");

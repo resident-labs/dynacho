@@ -16,7 +16,6 @@ fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch() {
         String::from_utf8(out.stdout).unwrap()
     };
     assert_eq!(sh(&probe_command(dir, true)), "pending\n");
-    // Create the group ourselves so its leader is reaped before the final probe.
     let mut child = Command::new("sleep")
         .arg("5")
         .process_group(0)
