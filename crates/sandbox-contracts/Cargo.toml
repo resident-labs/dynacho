@@ -6,6 +6,7 @@ license.workspace = true
 description = "Generic sandbox target seam contracts shared by Nacho runtime and agent-CLI plugins."
 
 [dependencies]
+nacho-contracts = { workspace = true }
 serde = { workspace = true }
 
 [dev-dependencies]
