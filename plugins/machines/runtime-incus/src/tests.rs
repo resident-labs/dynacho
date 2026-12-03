@@ -433,6 +433,10 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
     assert_eq!(defs.tools.len(), 7);
     assert!(defs.tools.iter().any(|t| t.name == "edit_file"));
     assert!(defs.tools.iter().any(|t| t.name == "code_exec"));
+    let read = defs.tools.iter().find(|t| t.name == "read_file").unwrap();
+    let definition = sandbox_file_page::definition();
+    assert_eq!(read.description, definition.description);
+    assert_eq!(read.parameters, definition.parameters);
 
     let cmd_res: InvokeToolRes = decode(
         dispatch_ok(
@@ -485,7 +489,10 @@ async fn sandbox_tools_read_and_write_files_roundtrip() {
     )
     .unwrap();
     assert!(read_res.ok);
-    assert_eq!(read_res.output, "fn main() {}");
+    assert_eq!(
+        read_res.output,
+        "fn main() {}\n[read_file: line 1 byte 0 to line 1 byte 12 (exclusive); end of requested range]"
+    );
 
     let write_res: InvokeToolRes = decode(
         api::dispatch(
@@ -740,7 +747,10 @@ async fn decodes_base64_octet_stream_for_exec_result_and_read_file() {
     });
     let file_res: InvokeToolRes = decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, file_req).await).unwrap();
     assert!(file_res.ok);
-    assert_eq!(file_res.output, "hello file\n");
+    assert_eq!(
+        file_res.output,
+        "hello file\n\n[read_file: line 1 byte 0 to line 1 byte 11 (exclusive); end of requested range]"
+    );
 }
 
 #[tokio::test]

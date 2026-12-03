@@ -1276,6 +1276,7 @@ dependencies = [
  "nacho-contracts",
  "nacho-kernel",
  "nacho-sdk",
+ "sandbox-file-page",
  "serde",
  "serde_json",
  "tokio",
@@ -1292,6 +1293,7 @@ dependencies = [
  "nacho-kernel",
  "nacho-sdk",
  "sandbox-codemode",
+ "sandbox-file-page",
  "serde",
  "serde_json",
  "tokio",
@@ -4005,6 +4007,15 @@ dependencies = [
 [[package]]
 name = "sandbox-codemode"
 version = "0.1.0"
+
+[[package]]
+name = "sandbox-file-page"
+version = "0.1.0"
+dependencies = [
+ "nacho-contracts",
+ "serde",
+ "serde_json",
+]
 
 [[package]]
 name = "schannel"

@@ -8,6 +8,7 @@ members = [
     "crates/dynacho-host",
     "crates/sandbox-binding",
     "crates/sandbox-codemode",
+    "crates/sandbox-file-page",
     "plugins/dyna",
     "plugins/dyna/context",
     "plugins/dyna/github",
@@ -76,6 +77,7 @@ nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "ac86e90
 rusqlite = { version = "0.43", features = ["bundled"] }
 sandbox-binding = { path = "crates/sandbox-binding" }
 sandbox-codemode = { path = "crates/sandbox-codemode" }
+sandbox-file-page = { path = "crates/sandbox-file-page" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 sha2 = { version = "0.10" }
