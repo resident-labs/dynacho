@@ -58,7 +58,7 @@ impl PluginInstance for GitAuthorization {
             assert_eq!(request["repo"], REPO);
             assert_eq!(request["token"], "fixture-session-token");
             if request["op"] == "push" {
-                assert_eq!(request["refs"], json!(["refs/heads/main"]));
+                assert_eq!(request["refs"], json!(["refs/heads/fixture-session"]));
             } else {
                 assert_eq!(request["op"], "read");
                 assert_eq!(request["refs"], json!([]));
@@ -295,10 +295,14 @@ async fn clone_and_push_through_the_git_listener() {
     std::fs::write(clone.join("payload.bin"), blob).unwrap();
     git(&clone, &["add", "payload.bin"]).await;
     git(&clone, &["commit", "-m", "Pushed through the listener"]).await;
-    git(&clone, &["push", "origin", "main"]).await;
+    git(
+        &clone,
+        &["push", "origin", "HEAD:refs/heads/fixture-session"],
+    )
+    .await;
     assert_eq!(
         git(&clone, &["rev-parse", "HEAD"]).await,
-        git(&bare, &["rev-parse", "refs/heads/main"]).await
+        git(&bare, &["rev-parse", "refs/heads/fixture-session"]).await
     );
     backend.assert_clone_and_push_requests();
     listener_task.abort();
