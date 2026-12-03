@@ -6,7 +6,7 @@ use super::{LookupError, RUNTIMES, bound_service};
 
 #[tokio::test]
 async fn local_or_unbound_sessions_do_not_read_registered_runtimes() {
-    for runtime_id in [None, Some("local")] {
+    for runtime_id in [None, Some("local"), Some("")] {
         let service = bound_service(
             |svc, method, input| {
                 assert_eq!((svc, method), (RUNTIMES, "get_thread_sandbox"));
