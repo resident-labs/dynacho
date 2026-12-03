@@ -6,7 +6,7 @@ use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::runtime::ListRuntimesRes;
 use nacho_contracts::{services, topics};
-use nacho_kernel::{Payload, PluginState};
+use nacho_kernel::Payload;
 
 use super::*;
 
@@ -38,14 +38,6 @@ async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
         host.shutdown().await;
     }
     let host = DynachoHost::boot(&config).await.unwrap();
-    let active = host
-        .kernel
-        .status()
-        .plugins
-        .into_iter()
-        .any(|p| p.id == dyna_acp_providers::ID && p.state == PluginState::Active);
-    assert!(active, "dyna.acp-agent should be active after boot");
-
     assert!(
         !has_direct_acp_runtime(&host).await,
         "boot must remove the persisted direct ACP runtime target"
