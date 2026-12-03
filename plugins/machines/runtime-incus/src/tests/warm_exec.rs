@@ -82,13 +82,6 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
     let gate = Gate::default();
     let sid = "ses-warm-recover";
     let name = setup_warm_instance(&host, &gate, sid).await;
-    mock_ok_exec(&host, &name, "recovered\n");
-    host.push_http_once(
-        "POST",
-        &format!("/1.0/instances/{name}/exec"),
-        400,
-        r#"{"type":"error","error":"Instance is not running","error_code":400}"#,
-    );
     host.set_http_json(
         "GET",
         &format!("/1.0/instances/{name}"),
@@ -106,6 +99,13 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
         "/1.0/operations/op-start/wait",
         200,
         json!({ "type": "sync", "metadata": { "id": "op-start", "err": "" } }),
+    );
+    mock_ok_exec(&host, &name, "recovered\n");
+    host.push_http_once(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
+        400,
+        r#"{"type":"error","error":"Instance is not running","error_code":400}"#,
     );
     host.http_calls.lock().unwrap().clear();
 
