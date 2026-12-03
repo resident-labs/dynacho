@@ -19,6 +19,7 @@ mod mcp;
 mod native;
 mod sandbox;
 mod supervisor;
+mod tool_telemetry;
 pub mod turn;
 mod usage_sync;
 pub mod vendor;

@@ -85,10 +85,10 @@ async fn execute_external_prompt<H: Host + ?Sized>(
     let mut unlogged_context = ctx.context_messages.as_slice();
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let mut projection = TurnProjection {
-            mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
-            ..TurnProjection::default()
-        };
+        let mut projection = TurnProjection::with_mcp(
+            state.mcp_registry.reset_session_telemetry(session_id),
+            Arc::clone(vendor),
+        );
         let res = match submit_prompt(host, ctx, turn, tx, &mut unlogged_context).await {
             Ok(response) => drive_prompt(host, session_id, response, &mut rx, &mut projection).await,
             Err(err) => Err(err),

@@ -169,6 +169,7 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
         vec![FakeVendor::arc("fake-agy", true)],
         Arc::clone(&log),
     );
+    state.set_mcp_addr("127.0.0.1:1".parse().unwrap());
     let sid = "ses_timing";
     let (res, ()) = tokio::join!(
         api::dispatch(
@@ -179,17 +180,18 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
         ),
         async {
             assert!(wait_for_method(&log, "session/prompt").await);
-            let queue = state.mcp_registry.session_telemetry(sid).unwrap();
-            queue
-                .lock()
-                .unwrap()
-                .push_back(crate::mcp::ToolCallTelemetry {
-                    name: "read_file".to_owned(),
-                    backend_used: Some("incus".to_owned()),
-                    duration_ms: 42,
-                    mcp_started_at_ms: 1_000,
-                    mcp_finished_at_ms: 1_043,
-                });
+            let telemetry = state.mcp_registry.session_telemetry(sid).unwrap();
+            telemetry.begin(crate::tool_telemetry::Invocation {
+                name: "read_file".to_owned(),
+                arguments: json!({"path":"a.rs"}),
+            }).unwrap().set(crate::tool_telemetry::ToolCallTelemetry {
+                ok: true,
+                output: Some("contents".to_owned()),
+                backend_used: Some("incus".to_owned()),
+                duration_ms: 42,
+                mcp_started_at_ms: 1_000,
+                mcp_finished_at_ms: 1_043,
+            }).unwrap();
             gate.notify_one();
         },
     );
@@ -198,6 +200,7 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
     let events = host.session_events.lock().unwrap();
     let result = &events.iter().find(|e| e["kind"] == "tool_result").unwrap()["payload"];
     assert_eq!(result["name"], "Run mcp_sandbox_read_file");
+    assert_eq!(result["result"]["output"], "contents");
     assert_eq!(result["backend_used"], "incus");
     assert_eq!(result["duration_ms"], 42);
     assert_eq!(result["mcp_started_at_ms"], 1_000);
