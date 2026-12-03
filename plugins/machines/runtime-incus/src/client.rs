@@ -85,15 +85,40 @@ pub(crate) async fn create_instance<H: Host>(
         "container"
     };
     let source = build_instance_source(config);
+    let limits = build_instance_limits(config);
     let body = json!({
         "name": name,
         "type": instance_type,
         "profiles": [config.profile],
+        "config": limits,
         "start": true,
         "source": source,
     });
     let path = with_project("/1.0/instances", &config.project);
     let _ = send_incus_json(host, config, "POST", &path, Some(&body)).await?;
+    Ok(())
+}
+
+pub(crate) async fn ensure_workspace_dir<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    name: &str,
+) -> Result<(), HostError> {
+    let dir = config.workspace_dir.trim();
+    if dir.is_empty() || dir == "/" {
+        return Ok(());
+    }
+    let cmd = format!("mkdir -p -- {}", crate::tools::shell_quote(dir));
+    let res = exec_command(host, config, name, &cmd, "/").await?;
+    if res.exit_code != 0 {
+        return Err(HostError::new(
+            "incus_workspace",
+            format!(
+                "failed to create workspace directory {dir}: {}",
+                res.stderr.trim()
+            ),
+        ));
+    }
     Ok(())
 }
 
@@ -287,6 +312,22 @@ async fn set_instance_state<H: Host>(
     Ok(())
 }
 
+fn build_instance_limits(config: &IncusRuntimeConfig) -> BTreeMap<String, String> {
+    let mut limits = BTreeMap::new();
+    let cpus = config.cpu_milli.div_ceil(1_000).max(1);
+    limits.insert("limits.cpu".to_owned(), cpus.to_string());
+    let cap_milli = u64::from(cpus) * 1_000;
+    if u64::from(config.cpu_milli) < cap_milli {
+        let pct = (u64::from(config.cpu_milli) * 100 / cap_milli).max(1);
+        limits.insert("limits.cpu.allowance".to_owned(), format!("{pct}%"));
+    }
+    limits.insert("limits.memory".to_owned(), format!("{}MiB", config.memory_mb));
+    if !config.vm {
+        limits.insert("limits.processes".to_owned(), config.pids.to_string());
+    }
+    limits
+}
+
 fn build_instance_source(config: &IncusRuntimeConfig) -> Value {
     if let Some(source) = config
         .base_snapshot
@@ -294,18 +335,52 @@ fn build_instance_source(config: &IncusRuntimeConfig) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
+        return copy_source(source);
+    }
+    let image = config.image.trim();
+    if let Some(snap) = image.strip_prefix("snapshot:").map(str::trim).filter(|s| !s.is_empty()) {
+        return copy_source(snap);
+    }
+    if let Some(alias) = image.strip_prefix("local:").map(str::trim).filter(|s| !s.is_empty()) {
         return json!({
-            "type": "copy",
-            "source": source,
-            "instance_only": false,
+            "type": "image",
+            "alias": alias,
+        });
+    }
+    if let Some((registry, rest)) = split_oci_registry(image) {
+        return json!({
+            "type": "image",
+            "protocol": "oci",
+            "server": format!("https://{registry}"),
+            "alias": rest,
         });
     }
     json!({
         "type": "image",
         "protocol": "oci",
         "server": config.image_server.trim(),
-        "alias": config.image.trim(),
+        "alias": image,
     })
+}
+
+fn copy_source(source: &str) -> Value {
+    json!({
+        "type": "copy",
+        "source": source,
+        "instance_only": false,
+    })
+}
+
+fn split_oci_registry(image: &str) -> Option<(&str, &str)> {
+    let (host, rest) = image.split_once('/')?;
+    if rest.is_empty() {
+        return None;
+    }
+    if host == "localhost" || host.contains('.') || host.contains(':') {
+        Some((host, rest))
+    } else {
+        None
+    }
 }
 
 async fn extract_exec_result<H: Host>(

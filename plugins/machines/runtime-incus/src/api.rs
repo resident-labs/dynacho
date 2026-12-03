@@ -20,9 +20,9 @@ use crate::compute;
 use crate::home;
 use crate::host::{Gate, Host, HostError, call_void, decode, encode};
 use crate::manifest::{
-    CONFIG_KEY, DEFAULT_IDLE_STOP_SECS, DEFAULT_IMAGE, DEFAULT_IMAGE_SERVER,
-    DEFAULT_MAX_CONCURRENT, DEFAULT_PROFILE, DEFAULT_PROJECT, DEFAULT_WORKSPACE_DIR, ID,
-    INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
+    CONFIG_KEY, DEFAULT_CPU_MILLI, DEFAULT_IDLE_STOP_SECS, DEFAULT_IMAGE, DEFAULT_IMAGE_SERVER,
+    DEFAULT_MAX_CONCURRENT, DEFAULT_MEMORY_MB, DEFAULT_PIDS, DEFAULT_PROFILE, DEFAULT_PROJECT,
+    DEFAULT_WORKSPACE_DIR, ID, INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
 };
 use crate::store;
 use crate::sweep;
@@ -49,6 +49,15 @@ fn default_idle_stop_secs() -> u64 {
 fn default_max_concurrent() -> u32 {
     DEFAULT_MAX_CONCURRENT
 }
+fn default_cpu_milli() -> u32 {
+    DEFAULT_CPU_MILLI
+}
+fn default_memory_mb() -> u64 {
+    DEFAULT_MEMORY_MB
+}
+fn default_pids() -> u32 {
+    DEFAULT_PIDS
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct IncusRuntimeConfig {
@@ -72,6 +81,12 @@ pub(crate) struct IncusRuntimeConfig {
     pub idle_stop_secs: u64,
     #[serde(default = "default_max_concurrent")]
     pub max_concurrent: u32,
+    #[serde(default = "default_cpu_milli")]
+    pub cpu_milli: u32,
+    #[serde(default = "default_memory_mb")]
+    pub memory_mb: u64,
+    #[serde(default = "default_pids")]
+    pub pids: u32,
     #[serde(default)]
     pub auth_token: String,
 }
@@ -89,6 +104,9 @@ impl Default for IncusRuntimeConfig {
             workspace_dir: default_workspace_dir(),
             idle_stop_secs: default_idle_stop_secs(),
             max_concurrent: default_max_concurrent(),
+            cpu_milli: default_cpu_milli(),
+            memory_mb: default_memory_mb(),
+            pids: default_pids(),
             auth_token: String::new(),
         }
     }
@@ -240,11 +258,14 @@ async fn configure<H: Host>(
         .is_some_and(|s| !s.trim().is_empty());
     if config.endpoint.trim().is_empty()
         || config.max_concurrent == 0
+        || config.cpu_milli == 0
+        || config.memory_mb == 0
+        || config.pids == 0
         || (!has_snapshot && config.image.trim().is_empty())
     {
         return Err(HostError::new(
             "invalid_config",
-            "endpoint must be non-empty, max_concurrent positive, and image or base_snapshot set",
+            "endpoint must be non-empty, max_concurrent/cpu_milli/memory_mb/pids positive, and image or base_snapshot set",
         ));
     }
     store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
@@ -412,6 +433,7 @@ async fn ensure_instance_ready<H: Host>(
         }
     } else {
         client::create_instance(host, config, &name).await?;
+        client::ensure_workspace_dir(host, config, &name).await?;
     }
     let record = InstanceRecord {
         session_id: session_id.to_owned(),
