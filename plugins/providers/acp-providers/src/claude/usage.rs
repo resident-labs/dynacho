@@ -76,6 +76,16 @@ fn find_on_path(name: &Path) -> Option<PathBuf> {
     None
 }
 
+pub(crate) fn usage_probe_env(
+    base_env: &[(String, String)],
+    account_dir: &Path,
+    tmp_dir: &Path,
+) -> Vec<(String, String)> {
+    let mut env = build_clean_env(base_env, account_dir, tmp_dir, true);
+    env.retain(|(key, _)| !key.eq_ignore_ascii_case("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"));
+    env
+}
+
 pub(crate) async fn fetch_claude_usage(
     binary: &Path,
     account_dir: &Path,
@@ -84,7 +94,7 @@ pub(crate) async fn fetch_claude_usage(
     let tmp_dir = account_dir.join("tmp");
     let _ = ensure_private_dir(&tmp_dir);
     let base_env: Vec<(String, String)> = std::env::vars().collect();
-    let env = build_clean_env(&base_env, account_dir, &tmp_dir, true);
+    let env = usage_probe_env(&base_env, account_dir, &tmp_dir);
     let args = [
         "--print",
         "--input-format",
