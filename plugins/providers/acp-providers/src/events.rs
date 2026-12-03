@@ -213,15 +213,6 @@ fn output_shape(value: Option<&Value>) -> &'static str {
         Some(Value::String(text)) if text.is_empty() => "empty",
         Some(Value::Array(items)) if items.is_empty() => "empty",
         Some(Value::Object(fields)) if fields.is_empty() => "empty",
-        Some(Value::Object(fields)) if fields.contains_key("output") => {
-            let output = output_shape(fields.get("output"));
-            let summary = output_shape(fields.get("summary"));
-            if output == "non-empty" || summary == "non-empty" {
-                "non-empty"
-            } else {
-                "empty"
-            }
-        }
         Some(_) => "non-empty",
     }
 }
