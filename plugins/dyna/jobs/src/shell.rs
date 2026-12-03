@@ -109,7 +109,7 @@ pub(crate) async fn probe(
             "alive" => return Ok(Process::Alive),
             "gone" => return Ok(Process::Gone),
             status if status.starts_with("exit ") => {
-                return parse_exit(&status[5..]).map(Process::Exited);
+                return parse_exit(status[5..].split_whitespace()).map(Process::Exited);
             }
             _ => {}
         }
@@ -167,7 +167,7 @@ fn parse_completion(stdout: &str) -> Result<Completion, HostError> {
         .split_once('\n')
         .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
     Ok(Completion {
-        info: parse_exit(status)?,
+        info: parse_exit(status.split_whitespace())?,
         output: unpack(output)?,
     })
 }
@@ -249,25 +249,18 @@ pub(crate) async fn start(
 fn parse_launch_completion(stdout: &str, marker: &str) -> Option<Completion> {
     stdout.lines().find_map(|line| {
         let payload = line.strip_prefix(marker)?.strip_suffix(marker)?;
-        let (status, encoded) = payload.rsplit_once(' ')?;
-        let (code, ended) = status.split_once(' ')?;
-        let ended_ms = ended.parse::<i64>().ok()?.checked_mul(1_000)?;
-        let output = STANDARD.decode(encoded).ok()?;
-        if ended_ms <= 0 || output.len() > RESULT_TAIL + 1 {
+        let mut fields = payload.split(' ');
+        let info = parse_exit(&mut fields).ok()?;
+        info.ended_ms?;
+        let output = STANDARD.decode(fields.next()?).ok()?;
+        if fields.next().is_some() || output.len() > RESULT_TAIL + 1 {
             return None;
         }
-        Some(Completion {
-            info: ExitInfo {
-                code: code.parse().ok()?,
-                ended_ms: Some(ended_ms),
-            },
-            output,
-        })
+        Some(Completion { info, output })
     })
 }
 
-fn parse_exit(status: &str) -> Result<ExitInfo, HostError> {
-    let mut parts = status.split_whitespace();
+fn parse_exit<'a>(mut parts: impl Iterator<Item = &'a str>) -> Result<ExitInfo, HostError> {
     let code = parts
         .next()
         .and_then(|s| s.parse().ok())
@@ -276,7 +269,7 @@ fn parse_exit(status: &str) -> Result<ExitInfo, HostError> {
         .next()
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|secs| *secs > 0)
-        .map(|secs| secs.saturating_mul(1000));
+        .and_then(|secs| secs.checked_mul(1_000));
     Ok(ExitInfo { code, ended_ms })
 }
 
