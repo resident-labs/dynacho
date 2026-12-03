@@ -269,8 +269,13 @@ pub(crate) async fn exec_command<H: Host>(
 }
 
 fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
-    resp.status == 404
-        || (resp.status == 400 && resp.body.to_ascii_lowercase().contains("not running"))
+    let expected = match resp.status {
+        400 => "Instance is not running",
+        404 => "Instance not found",
+        _ => return false,
+    };
+    parse_envelope(&resp.body)
+        .is_ok_and(|envelope| envelope.kind == "error" && envelope.error == expected)
 }
 
 pub(crate) async fn read_file<H: Host>(

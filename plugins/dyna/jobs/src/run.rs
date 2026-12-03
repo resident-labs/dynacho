@@ -11,7 +11,7 @@ use crate::host::{Host, HostError, call_json, decode};
 use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
 use crate::poll::{capped, poll_interval, schedule};
-use crate::shell::{self, Completion, Place, Slice};
+use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
     End, Job, JobState, finish, get_job, insert_job, prune_finished, session_jobs, update,
@@ -164,15 +164,13 @@ pub(crate) async fn run_job(
         args.cwd.as_deref(),
         script.as_deref(),
     );
-    let launched = match wait_work(host, &id, session_id, deadline, work).await {
-        Ok(Ok(Some(launched))) => launched,
-        Ok(Ok(None)) => return Ok(cancelled_result()),
+    let mut response = match wait_work(host, &id, session_id, deadline, work).await {
+        Ok(Ok(Launch::Running(dir))) => wait_foreground(host, &job, &dir).await?,
+        Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
+        Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
+        Ok(Ok(Launch::Cancelled)) => return Ok(cancelled_result()),
         Ok(Err(error)) => return fail_launch(host, &id, error).await,
         Err(reason) => return step_aside(host, &job, reason).await,
-    };
-    let mut response = match launched.completion {
-        Some(completion) => exited(host, &job, &launched.dir, completion).await?,
-        None => wait_foreground(host, &job, &launched.dir).await?,
     };
     if job.sandbox_service.is_some() {
         response.backend_used = Some("sandbox".to_owned());
@@ -180,9 +178,11 @@ pub(crate) async fn run_job(
     Ok(response)
 }
 
-struct Launched {
-    dir: String,
-    completion: Option<Completion>,
+enum Launch {
+    Running(String),
+    Completed(String, Completion),
+    Unconfirmed,
+    Cancelled,
 }
 
 async fn launch(
@@ -191,7 +191,7 @@ async fn launch(
     require_sandbox: bool,
     cwd: Option<&str>,
     script: Option<&str>,
-) -> Result<Option<Launched>, HostError> {
+) -> Result<Launch, HostError> {
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
@@ -220,26 +220,27 @@ async fn launch(
     .await?
     .is_none()
     {
-        return Ok(None);
+        return Ok(Launch::Cancelled);
     }
-    let completion = shell::start(
+    match shell::start(
         host,
         place,
         &dir,
         script.unwrap_or(&job.command),
         job.launch_expiry_ms(),
     )
-    .await?;
-    let launched = Launched { dir, completion };
-    if launched.completion.is_some() {
-        return Ok(Some(launched));
+    .await?
+    {
+        Start::Unconfirmed => return Ok(Launch::Unconfirmed),
+        Start::Acknowledged(Some(completion)) => return Ok(Launch::Completed(dir, completion)),
+        Start::Acknowledged(None) => {}
     }
     Ok(update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.wake_on_completion)
             .then(|| row.state = JobState::Running)
     })
     .await?
-    .map(|()| launched))
+    .map_or(Launch::Cancelled, |()| Launch::Running(dir)))
 }
 
 async fn fail_launch(
@@ -250,7 +251,7 @@ async fn fail_launch(
     let Some(row) = get_job(host, id).await? else {
         return Ok(cancelled_result());
     };
-    let failed = if row.dir.is_some() {
+    let failed = if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
         request_stop(host, id, true, "launch").await?
     } else {
         finish(

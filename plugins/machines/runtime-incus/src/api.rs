@@ -393,26 +393,46 @@ async fn sandbox_invoke_tool<H: Host>(
     gate: &Gate,
     req: InvokeToolReq,
 ) -> Result<Value, HostError> {
-    validate_session_id(&req.session_id)?;
-    let config = load_config(host).await?;
-    let (mut record, res) = if req.tool_name == "run_command"
-        && let Some(cached) = load_instance(host, &req.session_id).await?
+    let run_command = req.tool_name == "run_command";
+    let before_dispatch = |error: HostError| {
+        if run_command {
+            HostError::new("sandbox_exec_not_dispatched", error.message)
+        } else {
+            error
+        }
+    };
+    validate_session_id(&req.session_id).map_err(before_dispatch)?;
+    let config = load_config(host).await.map_err(before_dispatch)?;
+    let (mut record, outcome) = if run_command
+        && let Some(cached) = load_instance(host, &req.session_id)
+            .await
+            .map_err(before_dispatch)?
         && cached.awake
     {
         match tools::invoke(host, &config, &cached, req.clone()).await {
-            Ok(res) => (cached, res),
             Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
-                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-                let res = tools::invoke(host, &config, &ensured, req).await?;
-                (ensured, res)
+                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+                    .await
+                    .map_err(before_dispatch)?;
+                let outcome = tools::invoke(host, &config, &ensured, req).await;
+                (ensured, outcome)
             }
-            Err(err) => return Err(err),
+            outcome => (cached, outcome),
         }
     } else {
-        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-        let res = tools::invoke(host, &config, &ensured, req).await?;
-        (ensured, res)
+        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+            .await
+            .map_err(before_dispatch)?;
+        let outcome = tools::invoke(host, &config, &ensured, req).await;
+        (ensured, outcome)
     };
+    let res = outcome.map_err(|error| {
+        if error.code == client::ERR_INSTANCE_UNAVAILABLE {
+            before_dispatch(error)
+        } else {
+            error
+        }
+    })?;
     record.last_active_ms = host.now_ms();
     save_instance(host, gate, &record).await?;
     encode(&res)

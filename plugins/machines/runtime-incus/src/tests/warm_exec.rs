@@ -138,40 +138,81 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
 }
 
 #[tokio::test]
-async fn warm_run_command_does_not_retry_on_500() {
+async fn warm_exec_reports_definite_refusals_without_claiming_dispatch() {
+    for (status, message, recovery_fails, expected_posts) in [
+        (400, "Instance is not running", true, 1),
+        (404, "Instance not found", false, 2),
+    ] {
+        let host = FakeHost::default();
+        let gate = Gate::default();
+        let sid = "ses-warm-refused";
+        let name = setup_warm_instance(&host, &gate, sid).await;
+        host.set_http_json(
+            "POST",
+            &format!("/1.0/instances/{name}/exec"),
+            status,
+            json!({ "type": "error", "error": message, "error_code": status }),
+        );
+        if recovery_fails {
+            host.set_http_text("GET", &format!("/1.0/instances/{name}"), 500, "unavailable");
+        }
+        host.http_calls.lock().unwrap().clear();
+        let err = api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": sid,
+                "tool_name": "run_command",
+                "arguments": { "command": "echo refused" }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "sandbox_exec_not_dispatched");
+        let calls = host.http_calls.lock().unwrap();
+        assert_eq!(
+            calls.iter().filter(|c| c.method == "POST").count(),
+            expected_posts
+        );
+        assert!(!calls.iter().any(|c| c.url.contains("/operations/")));
+    }
+}
+
+#[tokio::test]
+async fn warm_run_command_does_not_retry_unrecognized_post_errors() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-no-retry";
     let name = setup_warm_instance(&host, &gate, sid).await;
-    host.set_http_text(
-        "POST",
-        &format!("/1.0/instances/{name}/exec"),
-        500,
-        "internal server error",
-    );
-    host.http_calls.lock().unwrap().clear();
+    for status in [404, 500] {
+        host.set_http_text(
+            "POST",
+            &format!("/1.0/instances/{name}/exec"),
+            status,
+            "unexpected upstream response",
+        );
+        host.http_calls.lock().unwrap().clear();
 
-    let err = api::dispatch(
-        &host,
-        &gate,
-        SERVICE,
-        METHOD_SANDBOX_INVOKE_TOOL,
-        json!({
-            "session_id": sid,
-            "tool_name": "run_command",
-            "arguments": { "command": "echo fail" }
-        }),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, "incus_http");
+        let err = api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({
+                "session_id": sid,
+                "tool_name": "run_command",
+                "arguments": { "command": "echo fail" }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "incus_http");
 
-    let calls = host.http_calls.lock().unwrap();
-    assert_eq!(
-        calls
-            .iter()
-            .filter(|c| c.method == "POST" && c.url.contains("/exec"))
-            .count(),
-        1
-    );
+        let calls = host.http_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].method, "POST");
+        assert!(calls[0].url.contains("/exec"));
+    }
 }

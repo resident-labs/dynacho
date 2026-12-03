@@ -442,6 +442,83 @@ async fn transient_stop_failure_is_retried_after_remount() {
     assert!(host.notices().is_empty());
 }
 
+#[tokio::test]
+async fn a_lost_sandbox_launch_reply_hands_off_without_signalling_or_relaunching() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.lose_sandbox_launch_reply();
+    let result = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "do work" }),
+    )
+    .await;
+    let started = host.started();
+    assert_eq!(started.len(), 1);
+    assert_eq!(host.sandbox_calls().len(), 1);
+    let id = &started[0];
+    assert!(result.ok && result.exit_code.is_none());
+    assert_eq!(result.backend_used.as_deref(), Some("sandbox"));
+    assert!(result.output.contains("launching in the background"));
+    let row = host.row(id);
+    assert_eq!(row["state"], "launching");
+    assert_eq!(row["background"], true);
+    assert_eq!(row["dir"], format!("/tmp/dyna-jobs/{id}"));
+    assert_eq!(row["sandbox_service"], "service.fake.box-a");
+    assert!(row["cause"].is_null());
+    let timers = host.timers();
+    assert_eq!(timers.len(), 1);
+    on_event(
+        host.as_ref(),
+        TOPIC_POLL,
+        timers[0]["input"]["payload"].clone(),
+    )
+    .await;
+    assert_eq!(host.row(id)["state"], "running");
+    assert!(host.notices().is_empty());
+
+    host.finish_job(id, 0, "finished\n");
+    poll(host.as_ref(), id).await;
+    poll(host.as_ref(), id).await;
+    let row = host.row(id);
+    assert_eq!(row["state"], "done");
+    assert_eq!(row["exit_code"], 0);
+    assert_eq!(host.started(), started);
+    assert!(host.kills().is_empty());
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["dedupe_key"], *id);
+    assert!(notices[0]["text"].as_str().unwrap().contains("finished\n"));
+}
+
+#[tokio::test]
+async fn a_definite_sandbox_refusal_fails_immediately_without_a_timer() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.refuse_sandbox_launch();
+    let result = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "do work" }),
+    )
+    .await;
+    assert!(!result.ok);
+    assert_eq!(result.summary, "error [sandbox_exec_not_dispatched]");
+    assert_eq!(result.output, "sandbox refused the launch");
+    let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+        .await
+        .unwrap();
+    assert_eq!(jobs[0].state, crate::store::JobState::Failed);
+    assert_eq!(jobs[0].cause.as_deref(), Some("launch"));
+    assert_eq!(host.sandbox_calls().len(), 1);
+    assert!(host.started().is_empty());
+    assert!(host.timers().is_empty());
+    assert!(host.kills().is_empty());
+    assert!(host.notices().is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn cold_readiness_hands_off_as_launching_not_as_running() {
     let (state, host) = rig();
