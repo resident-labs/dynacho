@@ -95,21 +95,17 @@ fn pre_turn_sets_external_loop_service_only_for_registered_vendors() {
 async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
     let host = FakeHost::new();
     seed_account(&host, "acct_1", "fake-agy", true).await;
-    let gate = Arc::new(tokio::sync::Notify::new());
-    let log = Arc::new(FakeAcpLog {
-        prompt_gate: Some(Arc::clone(&gate)),
-        ..FakeAcpLog::default()
-    });
+    let log = Arc::new(FakeAcpLog::default());
     log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Checking."}}}),
-        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"Run mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
         json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","status":"completed","rawOutput":"ok"}}),
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Done "}}}),
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"now."}}}),
     ]));
     let state = test_state("ext_turn", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let (res, ()) = tokio::join!(
+    let res: ExternalTurnRes = decode(
         api::dispatch(
             &state,
             &host,
@@ -121,24 +117,11 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
                 None,
                 Some("system from durable-loop"),
             ),
-        ),
-        async {
-            assert!(wait_for_method(&log, "session/prompt").await);
-            let queue = state.mcp_registry.session_telemetry("ses_ext").unwrap();
-            queue
-                .lock()
-                .unwrap()
-                .push_back(crate::mcp::ToolCallTelemetry {
-                    name: "read_file".to_owned(),
-                    backend_used: Some("incus".to_owned()),
-                    duration_ms: 42,
-                    mcp_started_at_ms: 1_000,
-                    mcp_finished_at_ms: 1_043,
-                });
-            gate.notify_one();
-        },
-    );
-    let res: ExternalTurnRes = decode(res.unwrap()).unwrap();
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(res.answer, "Done now.");
     assert_eq!(res.error, None);
     assert_eq!(res.error_code, None);
@@ -147,12 +130,6 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
     let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["assistant_message", "tool_call", "tool_result"]);
     assert_eq!(events[0]["payload"]["content"], "Checking.");
-    let result = &events[2]["payload"];
-    assert_eq!(result["name"], "Run mcp_sandbox_read_file");
-    assert_eq!(result["backend_used"], "incus");
-    assert_eq!(result["duration_ms"], 42);
-    assert_eq!(result["mcp_started_at_ms"], 1_000);
-    assert_eq!(result["mcp_finished_at_ms"], 1_043);
 
     let emitted_topics: Vec<String> = host
         .events
@@ -170,6 +147,59 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
         new_params[0]["_meta"]["systemPrompt"],
         json!("system from durable-loop")
     );
+}
+
+#[tokio::test]
+async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let log = Arc::new(FakeAcpLog {
+        prompt_gate: Some(Arc::clone(&gate)),
+        ..FakeAcpLog::default()
+    });
+    log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"Run mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","status":"completed"}}),
+    ]));
+    let state = test_state(
+        "ext_timing",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log),
+    );
+    let sid = "ses_timing";
+    let (res, ()) = tokio::join!(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            external_req(sid, "fake-agy", "check file", None, None),
+        ),
+        async {
+            assert!(wait_for_method(&log, "session/prompt").await);
+            let queue = state.mcp_registry.session_telemetry(sid).unwrap();
+            queue
+                .lock()
+                .unwrap()
+                .push_back(crate::mcp::ToolCallTelemetry {
+                    name: "read_file".to_owned(),
+                    backend_used: Some("incus".to_owned()),
+                    duration_ms: 42,
+                    mcp_started_at_ms: 1_000,
+                    mcp_finished_at_ms: 1_043,
+                });
+            gate.notify_one();
+        },
+    );
+    let res: ExternalTurnRes = decode(res.unwrap()).unwrap();
+    assert_eq!(res.error, None);
+    let events = host.session_events.lock().unwrap();
+    let result = &events.iter().find(|e| e["kind"] == "tool_result").unwrap()["payload"];
+    assert_eq!(result["name"], "Run mcp_sandbox_read_file");
+    assert_eq!(result["backend_used"], "incus");
+    assert_eq!(result["duration_ms"], 42);
+    assert_eq!(result["mcp_started_at_ms"], 1_000);
+    assert_eq!(result["mcp_finished_at_ms"], 1_043);
 }
 
 #[tokio::test]
