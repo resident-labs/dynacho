@@ -493,7 +493,7 @@ impl MockHost {
             }
             (SESSION_TREE, METHOD_GET_NODE) => {
                 let session_id = input["session_id"].as_str().unwrap().to_owned();
-                encode(SessionTreeNode {
+                encode(&SessionTreeNode {
                     active: !s.closed_sessions.contains(&session_id),
                     session_id,
                     ..SessionTreeNode::default()
