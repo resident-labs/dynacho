@@ -1,6 +1,8 @@
 use nacho_contracts::agent::ExternalTurnRes;
 
 use super::*;
+use crate::agy::AgyVendor;
+use crate::api;
 
 const WARNING: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 107h19m32s.";
 const REASON: &str =
