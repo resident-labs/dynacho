@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::api::{IncusRuntimeConfig, InstanceRecord, instance_key, load_instance};
+use crate::api::{IncusRuntimeConfig, InstanceRecord, instance_key, load_config, load_instance};
 use crate::client::{self, IncusInstance, instance_name_for_session};
 use crate::compute::map_incus_status;
 use crate::host::{Gate, Host, HostError};
@@ -8,53 +8,59 @@ use crate::manifest::NAMESPACE;
 use crate::store;
 use nacho_contracts::runtime::ComputeState;
 
+const READY_PREFIX: &str = "ready:";
+
 #[derive(Serialize, Deserialize)]
 struct ReadyInstance {
     name: String,
     created_at: String,
-    workspace_dir: String,
 }
 
 impl ReadyInstance {
-    fn matches(&self, name: &str, created_at: &str, workspace_dir: &str) -> bool {
-        self.name == name && self.created_at == created_at && self.workspace_dir == workspace_dir
+    fn matches(&self, name: &str, created_at: &str) -> bool {
+        self.name == name && self.created_at == created_at
     }
 }
 
 pub(crate) async fn awake<H: Host>(
     host: &H,
-    config: &IncusRuntimeConfig,
+    gate: &Gate,
     session_id: &str,
-) -> Result<Option<InstanceRecord>, HostError> {
+) -> Result<Option<(IncusRuntimeConfig, InstanceRecord)>, HostError> {
+    let _hold = gate.hold().await;
     let Some(record) = load_instance(host, session_id).await?.filter(|r| r.awake) else {
         return Ok(None);
     };
     let proof: Option<ReadyInstance> = store::get(host, NAMESPACE, &ready_key(session_id)).await?;
-    Ok(proof
-        .is_some_and(|proof| {
-            proof.matches(
-                &record.instance_name,
-                &record.created_at,
-                &config.workspace_dir,
-            )
-        })
-        .then_some(record))
+    if proof.is_some_and(|proof| proof.matches(&record.instance_name, &record.created_at)) {
+        return Ok(Some((load_config(host).await?, record)));
+    }
+    Ok(None)
 }
 
 pub(crate) async fn ensure<H: Host>(
     host: &H,
     gate: &Gate,
+    session_id: &str,
+) -> Result<(IncusRuntimeConfig, InstanceRecord), HostError> {
+    let _hold = gate.hold().await;
+    let config = load_config(host).await?;
+    let record = ensure_workspace(host, &config, session_id).await?;
+    Ok((config, record))
+}
+
+async fn ensure_workspace<H: Host>(
+    host: &H,
     config: &IncusRuntimeConfig,
     session_id: &str,
 ) -> Result<InstanceRecord, HostError> {
-    let _hold = gate.hold().await;
     let key = ready_key(session_id);
     let saved: Option<ReadyInstance> = store::get(host, NAMESPACE, &key).await?;
     let activity = load_instance(host, session_id).await?;
     let name = instance_name_for_session(session_id);
     let remote = client::get_instance(host, config, &name).await?;
     if let (Some(proof), Some(instance)) = (&saved, &remote)
-        && proof.matches(&name, &instance.created_at, &config.workspace_dir)
+        && proof.matches(&name, &instance.created_at)
     {
         start_if_sleeping(host, config, &name, instance).await?;
         return record_activity(host, config, session_id, proof, activity).await;
@@ -73,8 +79,15 @@ pub(crate) async fn forget<H: Host>(host: &H, session_id: &str) -> Result<(), Ho
     store::delete(host, NAMESPACE, &ready_key(session_id)).await
 }
 
+pub(crate) async fn forget_all<H: Host>(host: &H) -> Result<(), HostError> {
+    for (key, _) in store::list::<_, ReadyInstance>(host, NAMESPACE, READY_PREFIX).await? {
+        store::delete(host, NAMESPACE, &key).await?;
+    }
+    Ok(())
+}
+
 fn ready_key(session_id: &str) -> String {
-    format!("ready:{session_id}")
+    format!("{READY_PREFIX}{session_id}")
 }
 
 async fn prepare_workspace<H: Host>(
@@ -102,11 +115,7 @@ async fn prepare_workspace<H: Host>(
                 format!("Incus did not report a creation time for {name}"),
             )
         })?;
-    Ok(ReadyInstance {
-        name,
-        created_at,
-        workspace_dir: config.workspace_dir.clone(),
-    })
+    Ok(ReadyInstance { name, created_at })
 }
 
 async fn start_if_sleeping<H: Host>(

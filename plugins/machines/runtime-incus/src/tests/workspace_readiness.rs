@@ -144,7 +144,7 @@ async fn changing_workspace_on_the_same_instance_requires_preparing_the_new_path
     let name = setup_running_instance(&host, &gate, sid).await;
     let instance_path = format!("/1.0/instances/{name}");
     let mut config = configure_payload();
-    config["workspace_dir"] = json!("/new-workspace");
+    config["workspace_dir"] = json!(" /new-workspace ");
     dispatch_ok(&host, &gate, "configure", config).await;
     mock_workspace_setup(&host, &instance_path);
     host.http_calls.lock().unwrap().clear();
@@ -155,8 +155,9 @@ async fn changing_workspace_on_the_same_instance_requires_preparing_the_new_path
         json!({ "session_id": sid }),
     )
     .await;
+    assert!(ready(&host, sid).is_some());
     assert_eq!(
-        ready(&host, sid).unwrap()["workspace_dir"],
+        api::load_config(&host).await.unwrap().workspace_dir,
         "/new-workspace"
     );
     assert_adoption_runs_workspace_setup(
@@ -164,6 +165,67 @@ async fn changing_workspace_on_the_same_instance_requires_preparing_the_new_path
         &instance_path,
         "/new-workspace",
     );
+}
+
+#[tokio::test]
+async fn switching_projects_invalidates_readiness_before_a_warm_command() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let sid = "ses-project-changed";
+    let other = "ses-other-project-changed";
+    let name = setup_running_instance(&host, &gate, sid).await;
+    setup_running_instance(&host, &gate, other).await;
+    assert!(ready(&host, sid).is_some());
+    assert!(ready(&host, other).is_some());
+
+    let mut config = configure_payload();
+    config["project"] = json!("next");
+    dispatch_ok(&host, &gate, "configure", config).await;
+    assert!(ready(&host, sid).is_none());
+    assert!(ready(&host, other).is_none());
+    let instance_path = format!("/1.0/instances/{name}");
+    mock_workspace_setup(&host, &instance_path);
+    host.http_calls.lock().unwrap().clear();
+
+    dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, json!({
+        "session_id": sid, "tool_name": "run_command", "arguments": { "command": "echo user-command" },
+    })).await;
+    let calls = host.http_calls.lock().unwrap();
+    let [get, setup, setup_result, command, command_result] = calls.as_slice() else {
+        panic!("expected instance lookup and workspace setup before user exec");
+    };
+    assert!(calls.iter().all(|call| call.url.contains("project=next")));
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.method.as_str())
+            .collect::<Vec<_>>(),
+        ["GET", "POST", "GET", "POST", "GET"]
+    );
+    assert!(get.url.contains(&instance_path));
+    assert!(setup.body.as_deref().unwrap().contains("mkdir -p"));
+    assert!(setup_result.url.contains(CAPTURE_URL));
+    assert!(
+        command
+            .body
+            .as_deref()
+            .unwrap()
+            .contains("echo user-command")
+    );
+    assert!(command_result.url.contains(CAPTURE_URL));
+    assert!(ready(&host, sid).is_some());
+}
+
+#[tokio::test]
+async fn an_empty_workspace_path_is_rejected_at_configuration() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let mut config = configure_payload();
+    config["workspace_dir"] = json!("  ");
+    let error = api::dispatch(&host, &gate, SERVICE, "configure", config)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "invalid_config");
 }
 
 #[tokio::test]

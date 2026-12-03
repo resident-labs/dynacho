@@ -106,8 +106,8 @@ pub(crate) async fn ensure_workspace_dir<H: Host>(
     config: &IncusRuntimeConfig,
     name: &str,
 ) -> Result<(), HostError> {
-    let dir = config.workspace_dir.trim();
-    if dir.is_empty() || dir == "/" {
+    let dir = config.workspace_dir.as_str();
+    if dir == "/" {
         return Ok(());
     }
     let cmd = format!("mkdir -p -- {}", crate::tools::shell_quote(dir));

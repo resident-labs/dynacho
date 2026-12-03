@@ -183,8 +183,8 @@ pub(crate) async fn dispatch<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "configure" => configure(host, decode(input)?).await,
-        "disconnect" => disconnect(host).await,
+        "configure" => configure(host, gate, decode(input)?).await,
+        "disconnect" => disconnect(host, gate).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         "refresh_cluster" => home::refresh_cluster_action(host).await,
@@ -232,9 +232,9 @@ async fn ui_action<H: Host>(
             } else {
                 decode(req.payload)?
             };
-            configure(host, cfg).await
+            configure(host, gate, cfg).await
         }
-        "disconnect" => disconnect(host).await,
+        "disconnect" => disconnect(host, gate).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         home::ACTION_REFRESH_CLUSTER => home::refresh_cluster_action(host).await,
@@ -249,8 +249,10 @@ async fn ui_action<H: Host>(
 
 async fn configure<H: Host>(
     host: &H,
+    gate: &Gate,
     config: IncusRuntimeConfig,
 ) -> Result<Value, HostError> {
+    let config = normalize_workspace(config)?;
     let has_snapshot = config
         .base_snapshot
         .as_deref()
@@ -272,7 +274,7 @@ async fn configure<H: Host>(
             "endpoint must be non-empty, max_concurrent/cpu_milli/memory_mb/pids positive, and image or base_snapshot valid",
         ));
     }
-    store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
+    save_config(host, gate, &config).await?;
     cluster::clear_snapshot(host).await;
     register_target(host, &config, None).await?;
     emit_updated(host).await?;
@@ -291,8 +293,29 @@ async fn configure<H: Host>(
     })
 }
 
-async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
-    let _ = store::delete(host, NAMESPACE, CONFIG_KEY).await;
+async fn save_config<H: Host>(
+    host: &H,
+    gate: &Gate,
+    config: &IncusRuntimeConfig,
+) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
+    let previous: Option<IncusRuntimeConfig> = store::get(host, NAMESPACE, CONFIG_KEY).await?;
+    if previous.is_none_or(|old| {
+        old.endpoint != config.endpoint
+            || old.project != config.project
+            || old.workspace_dir.trim() != config.workspace_dir
+    }) {
+        readiness::forget_all(host).await?;
+    }
+    store::put(host, NAMESPACE, CONFIG_KEY, config).await
+}
+
+async fn disconnect<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> {
+    {
+        let _hold = gate.hold().await;
+        readiness::forget_all(host).await?;
+        store::delete(host, NAMESPACE, CONFIG_KEY).await?;
+    }
     cluster::clear_snapshot(host).await;
     let defaults = IncusRuntimeConfig::default();
     register_target(host, &defaults, None).await?;
@@ -366,8 +389,7 @@ async fn sandbox_ensure<H: Host>(
     req: SandboxEnsureReq,
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
-    let config = load_config(host).await?;
-    let record = readiness::ensure(host, gate, &config, &req.session_id).await?;
+    let (_, record) = readiness::ensure(host, gate, &req.session_id).await?;
     let kind = if record.vm { "vm" } else { "container" };
     let instance_id = format!("{}@{}", record.instance_name, record.created_at);
     encode(&SandboxEnsureRes {
@@ -398,15 +420,14 @@ async fn sandbox_invoke_tool<H: Host>(
         }
     };
     validate_session_id(&req.session_id).map_err(before_dispatch)?;
-    let config = load_config(host).await.map_err(before_dispatch)?;
     let (mut record, outcome) = if run_command
-        && let Some(cached) = readiness::awake(host, &config, &req.session_id)
+        && let Some((config, cached)) = readiness::awake(host, gate, &req.session_id)
             .await
             .map_err(before_dispatch)?
     {
         match tools::invoke(host, &config, &cached, req.clone()).await {
             Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
-                let ensured = readiness::ensure(host, gate, &config, &req.session_id)
+                let (config, ensured) = readiness::ensure(host, gate, &req.session_id)
                     .await
                     .map_err(before_dispatch)?;
                 let outcome = tools::invoke(host, &config, &ensured, req).await;
@@ -415,7 +436,7 @@ async fn sandbox_invoke_tool<H: Host>(
             outcome => (cached, outcome),
         }
     } else {
-        let ensured = readiness::ensure(host, gate, &config, &req.session_id)
+        let (config, ensured) = readiness::ensure(host, gate, &req.session_id)
             .await
             .map_err(before_dispatch)?;
         let outcome = tools::invoke(host, &config, &ensured, req).await;
@@ -450,9 +471,23 @@ async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
 }
 
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {
-    Ok(store::get(host, NAMESPACE, CONFIG_KEY)
-        .await?
-        .unwrap_or_default())
+    normalize_workspace(
+        store::get(host, NAMESPACE, CONFIG_KEY)
+            .await?
+            .unwrap_or_default(),
+    )
+}
+
+fn normalize_workspace(mut config: IncusRuntimeConfig) -> Result<IncusRuntimeConfig, HostError> {
+    let dir = config.workspace_dir.trim();
+    if dir.is_empty() {
+        return Err(HostError::new(
+            "invalid_config",
+            "Incus workspace directory must not be empty",
+        ));
+    }
+    config.workspace_dir = dir.to_owned();
+    Ok(config)
 }
 
 pub(crate) async fn load_instance<H: Host>(
