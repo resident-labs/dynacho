@@ -82,15 +82,14 @@ async fn execute_external_prompt<H: Host + ?Sized>(
     ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
     let guard = ctx.managed.enter_prompt();
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
-    let mut unlogged_context = Some(ctx.context_messages.as_slice());
+    let mut unlogged_context = ctx.context_messages.as_slice();
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let submitted = submit_prompt(host, ctx, turn, tx, &mut unlogged_context).await;
         let mut projection = TurnProjection {
             mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
             ..TurnProjection::default()
         };
-        let res = match submitted {
+        let res = match submit_prompt(host, ctx, turn, tx, &mut unlogged_context).await {
             Ok(response) => drive_prompt(host, session_id, response, &mut rx, &mut projection).await,
             Err(err) => Err(err),
         };
@@ -134,7 +133,7 @@ async fn submit_prompt<'a, H: Host + ?Sized>(
     ctx: &'a TurnContext,
     (session_id, images): (&str, &[ImageAttachment]),
     updates: mpsc::UnboundedSender<Value>,
-    unlogged_context: &mut Option<&[String]>,
+    unlogged_context: &mut &[String],
 ) -> Result<HostFuture<'a, Result<Value, HostError>>, HostError> {
     let response = ctx
         .managed
@@ -148,7 +147,8 @@ async fn submit_prompt<'a, H: Host + ?Sized>(
             updates,
         )
         .await?;
-    if let Some(messages) = unlogged_context.take().filter(|messages| !messages.is_empty()) {
+    let messages = std::mem::take(unlogged_context);
+    if !messages.is_empty() {
         for text in messages {
             let _ = events::append_event(
                 host,
