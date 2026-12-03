@@ -20,19 +20,21 @@ pub(crate) struct VibeAccountBudget {
 pub(crate) enum VibeBudgetError {
     Unsupported(String),
     ProbeFailed(String),
+    TimedOut,
 }
 
 impl VibeBudgetError {
     pub(crate) fn reason(&self) -> &'static str {
         match self {
             Self::Unsupported(_) => "unsupported",
-            Self::ProbeFailed(_) => "probe_failed",
+            Self::ProbeFailed(_) | Self::TimedOut => "probe_failed",
         }
     }
 
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Unsupported(msg) | Self::ProbeFailed(msg) => msg,
+            Self::TimedOut => "Timed out waiting for vibe-app-server account/read.",
         }
     }
 }
@@ -82,9 +84,7 @@ pub(crate) async fn fetch_vibe_budget(
 
     match outcome {
         Ok(res) => res,
-        Err(_) => Err(VibeBudgetError::ProbeFailed(
-            "Timed out waiting for vibe-app-server account/read.".to_owned(),
-        )),
+        Err(_) => Err(VibeBudgetError::TimedOut),
     }
 }
 

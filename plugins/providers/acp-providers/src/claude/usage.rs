@@ -35,19 +35,21 @@ pub(crate) struct ClaudeAccountUsage {
 pub(crate) enum ClaudeUsageError {
     Unsupported(String),
     ProbeFailed(String),
+    TimedOut,
 }
 
 impl ClaudeUsageError {
     pub(crate) fn reason(&self) -> &'static str {
         match self {
             Self::Unsupported(_) => "unsupported",
-            Self::ProbeFailed(_) => "probe_failed",
+            Self::ProbeFailed(_) | Self::TimedOut => "probe_failed",
         }
     }
 
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Unsupported(msg) | Self::ProbeFailed(msg) => msg,
+            Self::TimedOut => "Timed out waiting for claude get_usage response.",
         }
     }
 }
@@ -126,9 +128,7 @@ pub(crate) async fn fetch_claude_usage(
 
     match outcome {
         Ok(res) => res,
-        Err(_) => Err(ClaudeUsageError::ProbeFailed(
-            "Timed out waiting for claude get_usage response.".to_owned(),
-        )),
+        Err(_) => Err(ClaudeUsageError::TimedOut),
     }
 }
 
