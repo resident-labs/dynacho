@@ -74,9 +74,20 @@ dynacho-host serve \
   [--safe-mode]
 ```
 
-`dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
+`dynacho-host` refuses to bind its main API listener to a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
 
-For repository access from session boxes, set `[host].git_bind` to the Git listener's address and port, and `[host].git_base_url` to the URL the boxes use to reach it. On a multi-member Incus cluster, every member's boxes must be able to reach that address; a bridge address local to the host is not enough. Use an address on a private network reachable from all members' boxes and restrict listener access to that network.
+For repository access from session boxes, configure `[host]` in `host.toml` (both settings are optional, independent, and have no CLI flags):
+
+```toml
+[host]
+git_bind = "100.64.0.1:7432"
+git_base_url = "http://100.64.0.1:7432"
+```
+
+- `git_bind`: `<ip>:<port>` socket address where `dynacho-host` binds its plain-HTTP Git listener.
+- `git_base_url`: `http://` or `https://` origin (not a path prefix; `https://` requires TLS termination in front of the listener) passed to `dyna.github` for session remotes, required when preparing a sandbox for a room with repositories (`git_proxy_unconfigured` if unset or invalid).
+
+`dyna.github` checks the session token, the repository, and the push policy, and the host listener then proxies the authorized request to GitHub; session boxes receive a session credential, never the owner's GitHub credential. On a multi-member Incus cluster, every member's boxes must be able to reach that address; a bridge address local to the host is not enough. Use an address on a private network reachable from all members' boxes and restrict listener access to that network.
 
 As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridge plugin and exposes `POST /owner/service/{service}/{method}` behind the same Bearer token middleware as `nacho-host-local`, dispatching through `dyna.owner`'s kernel context. Once `dyna-owner-plugin` (`service.dyna_owner`) is built, this route will forward to `service.dyna_owner` instead.
 
