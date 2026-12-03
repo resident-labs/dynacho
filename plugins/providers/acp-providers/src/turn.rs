@@ -359,7 +359,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
-    let (mcp_servers, mut excluded_tools) =
+    let (mcp_servers, mut excluded_tools, has_only_local_mcp) =
         mcp_server_specs(state, host, launch.session_id, &mcp_bearer).await;
     excluded_tools.extend(crate::mcp::discover_extra_mcp_tools(&mcp_servers).await);
     let in_flight_mcp = register_session_mcp(
@@ -367,7 +367,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         launch.session_id,
         vendor,
         mcp_bearer.clone(),
-        excluded_tools,
+        (excluded_tools, has_only_local_mcp),
     );
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
@@ -525,8 +525,9 @@ fn register_session_mcp(
     session_id: &str,
     vendor: &Arc<dyn AcpVendor>,
     bearer: String,
-    excluded_tools: Vec<String>,
+    mcp: (Vec<String>, bool),
 ) -> Arc<AtomicUsize> {
+    let (excluded_tools, has_only_local_mcp) = mcp;
     let in_flight = Arc::new(AtomicUsize::new(0));
     state.mcp_registry.insert(
         session_id.to_owned(),
@@ -535,7 +536,7 @@ fn register_session_mcp(
             vendor: Arc::clone(vendor),
             in_flight: Arc::clone(&in_flight),
             excluded_tools,
-            telemetry: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+            telemetry: has_only_local_mcp.then(Arc::default),
         },
     );
     in_flight
@@ -619,7 +620,7 @@ async fn mcp_server_specs<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     bearer: &str,
-) -> (Vec<Value>, Vec<String>) {
+) -> (Vec<Value>, Vec<String>, bool) {
     let mut servers = Vec::new();
     if let Some(addr) = *state.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) {
         servers.push(json!({
@@ -629,6 +630,7 @@ async fn mcp_server_specs<H: Host + ?Sized>(
             "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
         }));
     }
+    let local_sandbox = servers.first().cloned();
     let payload = json!({ "session_id": session_id, "servers": servers });
     let resolved = host
         .emit(TOPIC_AGENT_CLI_MCP_SERVERS, payload.clone())
@@ -650,7 +652,10 @@ async fn mcp_server_specs<H: Host + ?Sized>(
                 .collect()
         })
         .unwrap_or_default();
-    (list, excluded)
+    let has_only_local_mcp = local_sandbox
+        .as_ref()
+        .is_some_and(|local| list.as_slice() == std::slice::from_ref(local));
+    (list, excluded, has_only_local_mcp)
 }
 
 pub(crate) fn vendor_for(

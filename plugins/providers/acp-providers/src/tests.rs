@@ -501,6 +501,10 @@ impl AcpVendor for FakeVendor {
         }
         args
     }
+
+    fn max_tool_result_bytes(&self) -> Option<usize> {
+        (self.id == "fake-agy").then_some(9_000)
+    }
 }
 
 #[derive(Default)]

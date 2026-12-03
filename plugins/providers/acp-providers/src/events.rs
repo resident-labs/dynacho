@@ -1,5 +1,5 @@
-use std::collections::{HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use nacho_contracts::session::{AppendEventReq, SessionEvent};
@@ -8,18 +8,64 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, kv_delete, kv_put};
 use crate::manifest::SESSION_SERVICE;
-use crate::mcp::ToolCallTelemetry;
+use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
+use crate::vendor::AcpVendor;
 
 pub(crate) const STREAM_NS: &str = "loop_stream";
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 
-#[derive(Debug, Default)]
+struct ObservedToolCall {
+    name: String,
+    invocation: Option<Invocation>,
+}
+
+#[derive(Default)]
 pub(crate) struct TurnProjection {
     pub segment_text: String,
     pub steps: u32,
-    pub call_names: HashMap<String, String>,
-    pub mcp_telemetry: Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>>,
-    pub last_stream_flush: Option<Instant>,
+    calls: HashMap<String, ObservedToolCall>,
+    mcp: Option<(Arc<ToolTelemetry>, Arc<dyn AcpVendor>)>,
+    last_stream_flush: Option<Instant>,
+}
+
+impl TurnProjection {
+    pub(crate) fn with_mcp(
+        telemetry: Option<Arc<ToolTelemetry>>,
+        vendor: Arc<dyn AcpVendor>,
+    ) -> Self {
+        Self {
+            mcp: telemetry.map(|telemetry| (telemetry, vendor)),
+            ..Self::default()
+        }
+    }
+
+    fn remember_tool_call(&mut self, call_id: &str, name: &str, body: &Value, arguments: &Value) {
+        let invocation =
+            self.mcp.as_ref().and_then(|(telemetry, vendor)| {
+                let name = body.get("name").and_then(Value::as_str).unwrap_or(name);
+                let name = sandbox_tool_name(name)?;
+                if !arguments.is_object() {
+                    return None;
+                }
+                let invocation = Invocation {
+                    name: name.to_owned(),
+                    arguments: vendor.strip_tool_args(arguments.clone()),
+                };
+                if self.calls.iter().any(|(id, call)| {
+                    id != call_id && call.invocation.as_ref() == Some(&invocation)
+                }) {
+                    telemetry.disqualify(invocation.clone());
+                }
+                Some(invocation)
+            });
+        self.calls.insert(
+            call_id.to_owned(),
+            ObservedToolCall {
+                name: name.to_owned(),
+                invocation,
+            },
+        );
+    }
 }
 
 pub(crate) async fn project_update<H: Host + ?Sized>(
@@ -138,16 +184,14 @@ async fn project_tool_call<H: Host + ?Sized>(
         .or_else(|| body.get("name"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !call_id.is_empty() && !name.is_empty() {
-        state
-            .call_names
-            .insert(call_id.to_owned(), name.to_owned());
-    }
     let arguments = body
         .get("rawInput")
         .or_else(|| body.get("arguments"))
         .cloned()
         .unwrap_or(Value::Null);
+    if !call_id.is_empty() && !name.is_empty() {
+        state.remember_tool_call(call_id, name, body, &arguments);
+    }
     let payload = json!({
         "call_id": call_id,
         "name": name,
@@ -177,28 +221,29 @@ async fn project_tool_result<H: Host + ?Sized>(
         .or_else(|| body.get("id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let raw_output = body
-        .get("rawOutput")
-        .or_else(|| body.get("content"))
-        .cloned()
-        .unwrap_or(Value::Null);
     let ok = status == "completed";
-    let result = normalize_tool_result(ok, raw_output);
-    if ok && result["output"].as_str() == Some("") {
-        eprintln!(
-            "[dyna.acp-agent][debug] empty successful tool result: rawOutput={} content={}",
-            output_shape(body.get("rawOutput")),
-            output_shape(body.get("content")),
-        );
-    }
-    let name = state.call_names.remove(call_id).or_else(|| {
+    let call = state.calls.remove(call_id);
+    let name = call.as_ref().map(|call| call.name.clone()).or_else(|| {
         body.get("title")
             .or_else(|| body.get("name"))
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     });
-    let telemetry = take_telemetry(state, name.as_deref());
+    let telemetry = call.and_then(|call| {
+        let (telemetry, _) = state.mcp.as_ref()?;
+        telemetry.take(call.invocation?, ok)
+    });
+    let vendor_output = ["rawOutput", "content"]
+        .into_iter()
+        .filter_map(|key| body.get(key))
+        .find(|value| !empty_output(value));
+    let result = if let Some(raw) = vendor_output {
+        normalize_tool_result(ok, raw.clone())
+    } else {
+        let output = telemetry.as_ref().and_then(|info| info.output.as_deref());
+        json!({ "ok": ok, "output": output.unwrap_or_default() })
+    };
     let payload = build_tool_result_payload(call_id, ok, result, name, telemetry);
     append_event(host, session_id, "tool_result", payload.clone()).await?;
     let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
@@ -206,38 +251,22 @@ async fn project_tool_result<H: Host + ?Sized>(
     Ok(())
 }
 
-fn output_shape(value: Option<&Value>) -> &'static str {
+fn empty_output(value: &Value) -> bool {
     match value {
-        None => "absent",
-        Some(Value::Null) => "null",
-        Some(Value::String(text)) if text.is_empty() => "empty",
-        Some(Value::Array(items)) if items.is_empty() => "empty",
-        Some(Value::Object(fields)) if fields.is_empty() => "empty",
-        Some(_) => "non-empty",
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        _ => false,
     }
 }
 
-fn bare_tool_name(name: &str) -> &str {
+fn sandbox_tool_name(name: &str) -> Option<&str> {
     let name = name.strip_prefix("Run ").unwrap_or(name);
     name.strip_prefix("mcp__sandbox__")
         .or_else(|| name.strip_prefix("mcp_sandbox_"))
-        .or_else(|| name.strip_prefix("mcp_box_"))
-        .or_else(|| name.strip_prefix("sandbox_"))
-        .or_else(|| name.strip_prefix("sandbox:"))
         .or_else(|| name.strip_prefix("sandbox/"))
-        .unwrap_or(name)
-}
-
-fn take_telemetry(state: &TurnProjection, name: Option<&str>) -> Option<ToolCallTelemetry> {
-    let queue = state.mcp_telemetry.as_ref()?;
-    let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
-    match name.map(bare_tool_name) {
-        Some(target) => {
-            let idx = guard.iter().position(|item| item.name == target)?;
-            guard.remove(idx)
-        }
-        None => guard.pop_front(),
-    }
+        .filter(|name| !name.is_empty())
 }
 
 fn build_tool_result_payload(
@@ -253,14 +282,19 @@ fn build_tool_result_payload(
         "result": result,
     });
     if let Some(obj) = payload.as_object_mut() {
-        let resolved_name = name.or_else(|| telemetry.as_ref().map(|t| t.name.clone()));
-        if let Some(tool_name) = resolved_name {
+        if let Some(tool_name) = name {
             obj.insert("name".to_owned(), json!(tool_name));
         }
         if let Some(info) = telemetry {
             obj.insert("duration_ms".to_owned(), json!(info.duration_ms));
-            obj.insert("mcp_started_at_ms".to_owned(), json!(info.mcp_started_at_ms));
-            obj.insert("mcp_finished_at_ms".to_owned(), json!(info.mcp_finished_at_ms));
+            obj.insert(
+                "mcp_started_at_ms".to_owned(),
+                json!(info.mcp_started_at_ms),
+            );
+            obj.insert(
+                "mcp_finished_at_ms".to_owned(),
+                json!(info.mcp_finished_at_ms),
+            );
             if let Some(backend) = info.backend_used.filter(|b| !b.is_empty()) {
                 obj.insert("backend_used".to_owned(), json!(backend));
             }

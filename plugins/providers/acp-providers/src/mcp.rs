@@ -1,8 +1,8 @@
 use std::borrow::Cow;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as AxumPath, State};
@@ -17,7 +17,10 @@ use tokio::sync::oneshot;
 
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::TOOLS_SERVICE;
+use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::AcpVendor;
+
+const MAX_TELEMETRY_OUTPUT_BYTES: usize = 16 * 1024;
 
 pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
     let mut names = Vec::new();
@@ -35,22 +38,13 @@ pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
     names
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ToolCallTelemetry {
-    pub name: String,
-    pub backend_used: Option<String>,
-    pub duration_ms: u64,
-    pub mcp_started_at_ms: u64,
-    pub mcp_finished_at_ms: u64,
-}
-
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
     pub bearer: String,
     pub vendor: Arc<dyn AcpVendor>,
     pub in_flight: Arc<AtomicUsize>,
     pub excluded_tools: Vec<String>,
-    pub telemetry: Arc<Mutex<VecDeque<ToolCallTelemetry>>>,
+    pub telemetry: Option<Arc<ToolTelemetry>>,
 }
 
 pub(crate) async fn discover_extra_mcp_tools(mcp_servers: &[Value]) -> Vec<String> {
@@ -177,20 +171,16 @@ impl McpRegistry {
             .cloned()
     }
 
-    pub(crate) fn session_telemetry(
-        &self,
-        session_id: &str,
-    ) -> Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>> {
-        self.get(session_id).map(|auth| Arc::clone(&auth.telemetry))
+    #[cfg(test)]
+    pub(crate) fn session_telemetry(&self, session_id: &str) -> Option<Arc<ToolTelemetry>> {
+        self.get(session_id)?.telemetry
     }
 
-    pub(crate) fn reset_session_telemetry(
-        &self,
-        session_id: &str,
-    ) -> Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>> {
-        let queue = self.session_telemetry(session_id)?;
-        queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        Some(queue)
+    pub(crate) fn reset_session_telemetry(&self, session_id: &str) -> Option<Arc<ToolTelemetry>> {
+        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        let telemetry = sessions.get_mut(session_id)?.telemetry.as_mut()?;
+        *telemetry = Arc::default();
+        Some(Arc::clone(telemetry))
     }
 }
 
@@ -391,21 +381,23 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         arguments: auth.vendor.strip_tool_args(raw_args),
         host_only: false,
     };
+    let pending = auth.telemetry.as_ref().and_then(|telemetry| {
+        telemetry.begin(Invocation { name, arguments: req.arguments.clone() })
+    });
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let reply = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
-    let mcp_finished_at_ms = unix_ms();
-    auth.telemetry
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push_back(ToolCallTelemetry {
-            name,
+    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
+    if let Some(pending) = pending {
+        let _ = pending.set(ToolCallTelemetry {
+            ok: res.ok,
+            output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
             backend_used: res.backend_used,
             duration_ms,
             mcp_started_at_ms,
-            mcp_finished_at_ms,
+            mcp_finished_at_ms: unix_ms(),
         });
+    }
     Ok(reply)
 }
 
@@ -424,7 +416,7 @@ fn mcp_tool_json(def: ToolDef) -> Value {
     })
 }
 
-fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> Value {
+fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> (Value, Cow<'_, str>) {
     let text = if res.output.is_empty() {
         res.summary.as_str()
     } else {
@@ -434,10 +426,11 @@ fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> Value {
         Some(limit) if text.len() > limit => Cow::Owned(shorten_tool_result(text, limit)),
         _ => Cow::Borrowed(text),
     };
-    json!({
+    let reply = json!({
         "content": [{ "type": "text", "text": text }],
         "isError": !res.ok,
-    })
+    });
+    (reply, text)
 }
 
 fn shorten_tool_result(text: &str, limit: usize) -> String {
