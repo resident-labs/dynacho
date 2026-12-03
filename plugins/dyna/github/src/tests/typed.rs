@@ -263,6 +263,12 @@ async fn a_failing_second_edit_request_does_not_hide_the_first() {
     let results = out["results"].as_array().unwrap();
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["ok"], true);
+    assert_eq!(
+        results[0]["result"],
+        json!({
+            "status": 200, "number": 3, "url": "https://github.com/owner/repo/pull/3"
+        })
+    );
     assert_eq!(results[1]["ok"], false);
     assert_eq!(results[1]["code"], "github_failed");
 }
@@ -337,6 +343,42 @@ fn bloated_pr_json(body: &str) -> String {
         "_links": { "self": { "href": "https://api.github.com/repos/owner/repo/pulls/334" } }
     })
     .to_string()
+}
+
+#[tokio::test]
+async fn pr_edit_returns_a_short_receipt_and_leaves_a_queued_request_pending() {
+    let (state, host) = rig().await;
+    let raw = bloated_pr_json(&"body ".repeat(1_000));
+    assert!(raw.len() > 18_000);
+    host.set_http_hook(Arc::new(move |_| {
+        Some(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: raw.clone(),
+        })
+    }));
+    let call = json!({"tool_name": "pr", "arguments": {
+        "action": "edit", "repo": "owner/repo", "number": 334, "body": "new description"
+    }});
+    let root = typed((&state, &host), "root1", "tool", call.clone())
+        .await
+        .unwrap();
+    assert_eq!(root["ok"], true);
+    let output = root["output"].as_str().unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(output).unwrap(),
+        json!({
+            "status": 200, "number": 334, "url": "https://github.com/owner/repo/pull/334"
+        })
+    );
+
+    let worker = typed((&state, &host), "worker", "tool", call)
+        .await
+        .unwrap();
+    let queued: Value = serde_json::from_str(worker["output"].as_str().unwrap()).unwrap();
+    assert_eq!(queued["state"], "pending");
+    assert!(queued["op_id"].is_string());
+    assert!(queued.get("url").is_none());
 }
 
 fn unwrap_outside(wrapped: &str, author: &str) -> Value {

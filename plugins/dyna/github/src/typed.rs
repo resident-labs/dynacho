@@ -255,15 +255,25 @@ pub(crate) async fn run(
         let path = args.item("pulls")?;
         return ready::run(state, host, principal, (&path, action)).await;
     }
+    let compact = |response: Value| {
+        if method == "pr_edit"
+            && let Some(number) = args.number
+            && let Some(status @ 200..=299) = response["status"].as_u64()
+        {
+            let url = format!("https://github.com/{}/pull/{number}", args.repo);
+            return json!({ "status": status, "number": number, "url": url });
+        }
+        response
+    };
     let reqs = match <[GithubApiReq; 1]>::try_from(build(method, &args)?) {
-        Ok([only]) => return github_api(state, host, principal, only).await,
+        Ok([only]) => return github_api(state, host, principal, only).await.map(compact),
         Err(many) => many,
     };
     let mut results = Vec::new();
     for req in reqs {
         results.push(
             match github_api(state, Arc::clone(&host), principal, req).await {
-                Ok(result) => json!({ "ok": true, "result": result }),
+                Ok(result) => json!({ "ok": true, "result": compact(result) }),
                 Err(err) => json!({ "ok": false, "code": err.code, "message": err.message }),
             },
         );
