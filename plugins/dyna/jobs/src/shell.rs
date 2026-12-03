@@ -198,13 +198,18 @@ pub(crate) async fn wait_slice(
     })
 }
 
+pub(crate) enum Start {
+    Acknowledged(Option<Completion>),
+    Unconfirmed,
+}
+
 pub(crate) async fn start(
     host: &dyn Host,
     place: Place<'_>,
     dir: &str,
     script: &str,
     expiry_ms: i64,
-) -> Result<Option<Completion>, HostError> {
+) -> Result<Start, HostError> {
     let launcher = start_command(dir, script, expiry_ms);
     let (command, marker) = match place {
         Place::Local(_) => (launcher, None),
@@ -224,9 +229,14 @@ pub(crate) async fn start(
             (command, Some(marker))
         }
     };
-    let out = run(host, place, command).await?;
+    let out = match run(host, place, command).await {
+        Ok(out) => out,
+        Err(_) if matches!(place, Place::Sandbox { .. }) => return Ok(Start::Unconfirmed),
+        Err(error) => return Err(error),
+    };
     if out.exit_code == 0 {
-        return Ok(marker.and_then(|marker| parse_launch_completion(&out.stdout, &marker)));
+        let completion = marker.and_then(|marker| parse_launch_completion(&out.stdout, &marker));
+        return Ok(Start::Acknowledged(completion));
     }
     Err(match place {
         Place::Local(_) => HostError::new(

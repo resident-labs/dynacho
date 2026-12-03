@@ -39,6 +39,7 @@ struct MockState {
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
+    lose_sandbox_launch_reply: bool,
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
@@ -97,6 +98,7 @@ impl MockHost {
                 next_pid: 4000,
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
+                lose_sandbox_launch_reply: false,
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
@@ -143,6 +145,10 @@ impl MockHost {
 
     pub(crate) fn map_sandbox_launch_stdout(&self, transform: fn(String) -> String) {
         self.state.lock().unwrap().sandbox_launch_stdout = Some(transform);
+    }
+
+    pub(crate) fn lose_sandbox_launch_reply(&self) {
+        self.state.lock().unwrap().lose_sandbox_launch_reply = true;
     }
 
     pub(crate) fn finish_job(&self, id: &str, code: i32, out: &str) {
@@ -460,7 +466,15 @@ impl MockHost {
                 return Err(HostError::new("unavailable", "sandbox is down"));
             }
         }
-        let out = self.shell(&input["arguments"])?;
+        let arguments = &input["arguments"];
+        let out = self.shell(arguments)?;
+        if arguments["command"]
+            .as_str()
+            .is_some_and(|command| command.contains("setsid"))
+            && std::mem::take(&mut self.state.lock().unwrap().lose_sandbox_launch_reply)
+        {
+            return Err(HostError::new("unavailable", "sandbox reply was lost"));
+        }
         Ok(json!({
             "ok": out["exit_code"] == 0,
             "summary": "sandbox shell result",
