@@ -123,21 +123,25 @@ async fn deliver<H: Host + ?Sized>(
         .map(str::trim)
         .filter(|k| !k.is_empty())
         .map(|k| format!("inbox_dedupe:{dedupe_scope}:{k}"));
-    if let Some(key) = &dedupe_key {
-        let _guard = state
-            .gate(&format!("inbox_dedupe:{dedupe_scope}"))
-            .hold_owned()
-            .await;
-        if has_dedupe(host, key).await? {
-            return Ok(DeliverRes {
-                delivered: false,
-                woke: false,
-            });
-        }
-        store::put_kv(host, NS_INDEX, key, &true).await?;
+    let _guard = match &dedupe_key {
+        Some(_) => Some(
+            state
+                .gate(&format!("inbox_dedupe:{dedupe_scope}"))
+                .hold_owned()
+                .await,
+        ),
+        None => None,
+    };
+    if let Some(key) = &dedupe_key
+        && has_dedupe(host, key).await?
+    {
+        return Ok(DeliverRes {
+            delivered: false,
+            woke: false,
+        });
     }
     let has_target = target_session_id.is_some();
-    let posted = ops::post_notice(
+    ops::post_notice(
         state,
         host,
         PostNoticeReq {
@@ -150,12 +154,9 @@ async fn deliver<H: Host + ?Sized>(
             attachments: req.attachments,
         },
     )
-    .await;
-    if let Err(err) = posted {
-        if let Some(key) = &dedupe_key {
-            let _ = store::del_kv(host, NS_INDEX, key).await;
-        }
-        return Err(err);
+    .await?;
+    if let Some(key) = &dedupe_key {
+        store::put_kv(host, NS_INDEX, key, &true).await?;
     }
     Ok(DeliverRes {
         delivered: true,
