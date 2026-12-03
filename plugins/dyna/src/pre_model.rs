@@ -62,6 +62,7 @@ async fn deliver<H: Host + ?Sized>(
             images: item.images,
             attachments: item.attachments,
             visible: true,
+            drop_on_compaction: false,
         }));
     }
     if !append.is_empty() {
@@ -98,5 +99,6 @@ async fn diff_live_context<H: Host + ?Sized>(
         images: Vec::new(),
         attachments: Vec::new(),
         visible: false,
+        drop_on_compaction: false,
     }))
 }

@@ -2,6 +2,8 @@ use nacho_contracts::agent::{LoopPhase, SystemPromptPayload, SystemPromptSection
 
 use super::{Arc, MockPromptProvider, NEW, OLD, Ordering, boot, close, create_session, run_turn};
 
+mod compaction;
+
 const HEADER: &str = "[System context updated]\n";
 
 pub(super) fn set_sections(prompt: &mut SystemPromptPayload, changed: bool) {

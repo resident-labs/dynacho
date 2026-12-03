@@ -9,6 +9,7 @@ pub(super) fn set_context<const N: usize>(host: &FakeHost, messages: [(&str, boo
         .map(|(content, visible)| PreModelMessage {
             content: content.to_owned(),
             visible,
+            drop_on_compaction: false,
             images: Vec::new(),
             attachments: Vec::new(),
         })
