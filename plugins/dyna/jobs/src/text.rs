@@ -6,39 +6,35 @@ pub(crate) fn tail_lossy(bytes: &[u8], n: usize) -> (String, bool) {
     )
 }
 
-pub(crate) fn output_page(
-    mut bytes: &[u8],
-    mut budget: usize,
-    active: bool,
-) -> (String, usize, bool) {
+pub(crate) fn output_page(bytes: &[u8], budget: usize, active: bool) -> (String, usize, bool) {
     let mut text = String::new();
-    let total = bytes.len();
-    loop {
-        let (valid, invalid_len) = match std::str::from_utf8(bytes) {
-            Ok(valid) => (valid, None),
-            Err(error) => (
-                std::str::from_utf8(&bytes[..error.valid_up_to()]).unwrap(),
-                error.error_len(),
-            ),
-        };
-        let end = valid.floor_char_boundary(budget);
+    let mut consumed = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let end = valid.floor_char_boundary(budget - text.len());
         text.push_str(&valid[..end]);
-        bytes = &bytes[end..];
-        budget -= end;
+        consumed += end;
         if end < valid.len() {
-            return (text, total - bytes.len(), true);
+            return (text, consumed, true);
         }
-        if bytes.is_empty() || (active && invalid_len.is_none()) {
-            return (text, total - bytes.len(), false);
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        if active
+            && consumed + invalid.len() == bytes.len()
+            && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
+        {
+            break;
         }
         let replacement = char::REPLACEMENT_CHARACTER;
-        if budget < replacement.len_utf8() {
-            return (text, total - bytes.len(), true);
+        if budget - text.len() < replacement.len_utf8() {
+            return (text, consumed, true);
         }
         text.push(replacement);
-        budget -= replacement.len_utf8();
-        bytes = &bytes[invalid_len.unwrap_or(bytes.len())..];
+        consumed += invalid.len();
     }
+    (text, consumed, false)
 }
 
 pub(crate) fn clip(text: &str, n: usize) -> String {
