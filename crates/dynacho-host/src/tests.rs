@@ -625,6 +625,7 @@ mod agent_cli_mount;
 mod allowed_tools;
 mod connect_page;
 mod durable_context_events;
+mod foreground_stop;
 mod launcher_routes;
 mod office_preview;
 mod wasm_sources;
