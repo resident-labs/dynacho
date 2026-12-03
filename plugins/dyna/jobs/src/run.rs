@@ -26,6 +26,13 @@ pub(crate) struct RunArgs {
     pub(crate) cwd: Option<String>,
 }
 
+pub(crate) struct RunSpec<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) sandbox_service: Option<String>,
+    pub(crate) args: RunArgs,
+    pub(crate) script: Option<String>,
+}
+
 #[derive(Deserialize)]
 struct SessionProject {
     project: Option<ProjectRoot>,
@@ -100,11 +107,35 @@ pub(crate) async fn run_command(
     if args.command.trim().is_empty() {
         return Err(HostError::new("invalid", "command must not be empty"));
     }
-    check_capacity(host, session_id).await?;
     #[cfg(any(feature = "native", test))]
     let sandbox_service = crate::sandbox::service(host, session_id).await?;
     #[cfg(not(any(feature = "native", test)))]
-    let sandbox_service: Option<String> = None;
+    let sandbox_service = None;
+    run_job(
+        state,
+        host,
+        RunSpec {
+            session_id,
+            sandbox_service,
+            args,
+            script: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_job(
+    state: &JobsState,
+    host: &dyn Host,
+    spec: RunSpec<'_>,
+) -> Result<InvokeToolRes, HostError> {
+    let RunSpec {
+        session_id,
+        sandbox_service,
+        args,
+        script,
+    } = spec;
+    check_capacity(host, session_id).await?;
     let cwd;
     let place = if let Some(service) = sandbox_service.as_deref() {
         Place::Sandbox {
@@ -118,7 +149,8 @@ pub(crate) async fn run_command(
     };
     let started_ms = host.now_ms();
     let id = state.next_id(started_ms);
-    let started = shell::start(host, place, &id, &args.command).await?;
+    let started =
+        shell::start(host, place, &id, script.as_deref().unwrap_or(&args.command)).await?;
     let job = Job {
         id,
         session_id: session_id.to_owned(),

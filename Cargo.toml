@@ -7,6 +7,7 @@ members = [
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
     "crates/sandbox-contracts",
+    "crates/sandbox-codemode",
     "plugins/dyna",
     "plugins/dyna/context",
     "plugins/dyna/github",
@@ -73,6 +74,7 @@ nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", rev = "6d81
 nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "6d8144c4" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 sandbox-contracts = { path = "crates/sandbox-contracts" }
+sandbox-codemode = { path = "crates/sandbox-codemode" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = { version = "1.0" }
 sha2 = { version = "0.10" }

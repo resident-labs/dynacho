@@ -408,6 +408,10 @@ impl MockHost {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
             }
+            (services::CODEMODE, "run") => Ok(json!({
+                "stdout": input["code"], "stderr": "", "exit_code": 0,
+                "files_modified": [], "files_deleted": [], "backend_used": "bounded-test-interpreter"
+            })),
             (services::PROJECTS, _) => {
                 let project = s
                     .project
