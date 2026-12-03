@@ -622,6 +622,7 @@ async fn boot_registers_all_expected_runtimes() {
 }
 
 mod agent_cli_mount;
+mod allowed_tools;
 mod connect_page;
 mod launcher_routes;
 mod office_preview;
