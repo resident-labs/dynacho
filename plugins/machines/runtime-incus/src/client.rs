@@ -223,6 +223,8 @@ pub(crate) async fn create_snapshot<H: Host>(
     Ok(())
 }
 
+pub(crate) const ERR_INSTANCE_UNAVAILABLE: &str = "incus_instance_unavailable";
+
 pub(crate) async fn exec_command<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
@@ -239,8 +241,36 @@ pub(crate) async fn exec_command<H: Host>(
         "record-output": true,
         "interactive": false,
     });
-    let meta = send_incus_json(host, config, "POST", &path, Some(&body)).await?;
+    let serialized = serde_json::to_string(&body)
+        .map_err(|err| HostError::new("serialize", err.to_string()))?;
+    let mut headers = BTreeMap::new();
+    headers.insert("content-type".to_owned(), "application/json".to_owned());
+    let resp = send_raw(
+        host,
+        config,
+        RawReq {
+            method: "POST",
+            path: &path,
+            headers,
+            body: Some(serialized),
+        },
+    )
+    .await?;
+    if is_pre_exec_instance_unavailable(&resp) {
+        return Err(HostError::new(
+            ERR_INSTANCE_UNAVAILABLE,
+            format!("Incus instance {name} is unavailable (HTTP {})", resp.status),
+        ));
+    }
+    ensure_ok(&path, &resp)?;
+    let env = parse_envelope(&resp.body)?;
+    let meta = finish_envelope(host, config, env).await?;
     extract_exec_result(host, config, &meta).await
+}
+
+fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
+    resp.status == 404
+        || (resp.status == 400 && resp.body.to_ascii_lowercase().contains("not running"))
 }
 
 pub(crate) async fn read_file<H: Host>(

@@ -25,12 +25,25 @@ use crate::sweep;
 struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
     http_calls: Mutex<Vec<HttpRequest>>,
+    http_once: Mutex<Vec<(String, String, HttpResponse)>>,
     http_replies: Mutex<Vec<(String, String, HttpResponse)>>,
     registered: Mutex<Vec<RegisterRuntimeReq>>,
     now_ms: Mutex<u64>,
 }
 
 impl FakeHost {
+    fn push_http_once(&self, method: &str, url_contains: &str, status: u16, body: &str) {
+        self.http_once.lock().unwrap().push((
+            method.to_owned(),
+            url_contains.to_owned(),
+            HttpResponse {
+                status,
+                headers: BTreeMap::new(),
+                body: body.to_owned(),
+            },
+        ));
+    }
+
     fn set_http_json(&self, method: &str, url_contains: &str, status: u16, body: Value) {
         self.set_http_text(method, url_contains, status, &body.to_string());
     }
@@ -56,6 +69,16 @@ impl FakeHost {
     fn handle_http(&self, input: Value) -> Result<Value, HostError> {
         let req: HttpRequest = decode(input)?;
         self.http_calls.lock().unwrap().push(req.clone());
+        {
+            let mut once = self.http_once.lock().unwrap();
+            if let Some(idx) = once
+                .iter()
+                .position(|(m, pat, _)| m == &req.method && req.url.contains(pat.as_str()))
+            {
+                let (_, _, resp) = once.remove(idx);
+                return Ok(serde_json::to_value(resp).unwrap());
+            }
+        }
         let replies = self.http_replies.lock().unwrap();
         let resp = replies
             .iter()
@@ -425,6 +448,7 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
 }
 
 mod exec_wait;
+mod warm_exec;
 
 #[tokio::test]
 async fn sandbox_tools_read_and_write_files_roundtrip() {

@@ -398,8 +398,24 @@ async fn sandbox_invoke_tool<H: Host>(
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
     let config = load_config(host).await?;
-    let mut record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-    let res = tools::invoke(host, &config, &record, req).await?;
+    let (mut record, res) = if req.tool_name == "run_command"
+        && let Some(cached) = load_instance(host, &req.session_id).await?
+        && cached.awake
+    {
+        match tools::invoke(host, &config, &cached, req.clone()).await {
+            Ok(res) => (cached, res),
+            Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
+                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+                let res = tools::invoke(host, &config, &ensured, req).await?;
+                (ensured, res)
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+        let res = tools::invoke(host, &config, &ensured, req).await?;
+        (ensured, res)
+    };
     record.last_active_ms = host.now_ms();
     save_instance(host, gate, &record).await?;
     encode(&res)
