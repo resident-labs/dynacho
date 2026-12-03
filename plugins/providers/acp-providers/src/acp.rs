@@ -11,7 +11,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
-use crate::host::HostError;
+use crate::host::{HostError, HostFuture};
 use crate::vendor::VendorLaunchSpec;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
@@ -194,24 +194,28 @@ impl AcpClient {
         .await
     }
 
-    pub async fn session_prompt(
+    pub(crate) async fn submit_prompt(
         &self,
         session_id: &str,
         input: PromptInput<'_>,
-        meta: Option<Value>,
         updates: mpsc::UnboundedSender<Value>,
-    ) -> Result<Value, HostError> {
+    ) -> Result<HostFuture<'_, Result<Value, HostError>>, HostError> {
         *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(updates);
-        let mut params = json!({
+        let params = json!({
             "sessionId": session_id,
             "prompt": prompt_blocks(input.text, input.images),
         });
-        if let Some(meta) = meta {
-            params["_meta"] = meta;
+        match self.send_request("session/prompt", params).await {
+            Ok(response) => Ok(Box::pin(async move {
+                let result = read_response("session/prompt", response).await;
+                *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                result
+            })),
+            Err(err) => {
+                *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                Err(err)
+            }
         }
-        let result = self.request("session/prompt", params).await;
-        *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        result
     }
 
     pub async fn session_steer(
@@ -255,6 +259,14 @@ impl AcpClient {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, HostError> {
+        read_response(method, self.send_request(method, params).await?).await
+    }
+
+    async fn send_request(
+        &self,
+        method: &str,
+        params: Value,
+    ) -> Result<oneshot::Receiver<Result<Value, HostError>>, HostError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -274,9 +286,17 @@ impl AcpClient {
                 .remove(&id);
             return Err(err);
         }
-        rx.await
-            .map_err(|_| HostError::new("acp_closed", format!("ACP closed during {method}")))?
+        Ok(rx)
     }
+}
+
+async fn read_response(
+    method: &str,
+    response: oneshot::Receiver<Result<Value, HostError>>,
+) -> Result<Value, HostError> {
+    response
+        .await
+        .map_err(|_| HostError::new("acp_closed", format!("ACP closed during {method}")))?
 }
 
 fn prompt_blocks(prompt: &str, images: &[ImageAttachment]) -> Vec<Value> {

@@ -11,6 +11,7 @@ use dyna_accounts_contracts::{
     REPORT_OUTCOME, ReportOutcomeReq, ReportOutcomeRes, SET_ACCOUNT_STATE, SetAccountStateReq,
     UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
 };
+use nacho_contracts::agent::PreModelMessage;
 use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
 };
@@ -55,7 +56,7 @@ struct FakeHost {
     tool_defs: Mutex<Vec<Value>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
-    pre_model_messages: Mutex<Vec<String>>,
+    pre_model_messages: Mutex<Vec<PreModelMessage>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
 }
@@ -397,9 +398,7 @@ impl Host for FakeHost {
             let mut out = data;
             let extra = self.pre_model_messages.lock().unwrap().clone();
             if let Some(msgs) = out.get_mut("messages").and_then(Value::as_array_mut) {
-                for content in extra {
-                    msgs.push(json!({ "content": content, "visible": false }));
-                }
+                msgs.extend(extra.into_iter().map(|message| encode(&message).unwrap()));
             }
             return Box::pin(async move { Ok(out) });
         }

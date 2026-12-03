@@ -5,12 +5,12 @@ use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_contracts::tools::CancelTurnReq;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acp::PromptInput;
 use crate::events::{self, TurnProjection};
-use crate::host::{Host, HostError, decode, encode};
+use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::SERVICE;
 use crate::turn::{
     AgentCliState, TurnContext, TurnLaunchInput, classify_terminal_error, drive_prompt,
@@ -78,26 +78,22 @@ async fn execute_external_prompt<H: Host + ?Sized>(
     ctx: &TurnContext,
     turn: (&str, &[ImageAttachment]),
 ) -> Result<ExternalTurnRes, HostError> {
-    let (session_id, images) = turn;
+    let session_id = turn.0;
     ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
     let guard = ctx.managed.enter_prompt();
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
+    let mut unlogged_context = Some(ctx.context_messages.as_slice());
     for attempt in 0..=state.retry_delays.len() {
         let (tx, mut rx) = mpsc::unbounded_channel();
-        let prompt_fut = ctx.managed.client.session_prompt(
-            &ctx.managed.acp_session_id,
-            PromptInput {
-                text: &ctx.effective_prompt,
-                images,
-            },
-            None,
-            tx,
-        );
+        let submitted = submit_prompt(host, ctx, turn, tx, &mut unlogged_context).await;
         let mut projection = TurnProjection {
             mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
             ..TurnProjection::default()
         };
-        let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
+        let res = match submitted {
+            Ok(response) => drive_prompt(host, session_id, response, &mut rx, &mut projection).await,
+            Err(err) => Err(err),
+        };
         if was_cancelled(ctx, &res) {
             drop(guard);
             events::flush_partial_assistant(host, session_id, &projection).await?;
@@ -131,6 +127,40 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         "acp_turn_failed".to_owned(),
         "exhausted retries".to_owned(),
     ))
+}
+
+async fn submit_prompt<'a, H: Host + ?Sized>(
+    host: &H,
+    ctx: &'a TurnContext,
+    (session_id, images): (&str, &[ImageAttachment]),
+    updates: mpsc::UnboundedSender<Value>,
+    unlogged_context: &mut Option<&[String]>,
+) -> Result<HostFuture<'a, Result<Value, HostError>>, HostError> {
+    let response = ctx
+        .managed
+        .client
+        .submit_prompt(
+            &ctx.managed.acp_session_id,
+            PromptInput {
+                text: &ctx.effective_prompt,
+                images,
+            },
+            updates,
+        )
+        .await?;
+    if let Some(messages) = unlogged_context.take().filter(|messages| !messages.is_empty()) {
+        for text in messages {
+            let _ = events::append_event(
+                host,
+                session_id,
+                "context_message",
+                json!({ "role": "user", "content": text }),
+            )
+            .await;
+        }
+        events::emit_ui_updated(host, session_id).await;
+    }
+    Ok(response)
 }
 
 fn was_cancelled(ctx: &TurnContext, res: &Result<Value, HostError>) -> bool {

@@ -8,6 +8,8 @@ use serde_json::json;
 use super::*;
 use crate::{api, external_turn};
 
+mod context_events;
+
 fn external_req(
     session_id: &str,
     provider: &str,
@@ -313,10 +315,8 @@ async fn cancel_external_turn_forwards_session_cancel() {
 async fn run_external_turn_emits_pre_model_at_step_zero_and_prepends_prompt_diff() {
     let host = FakeHost::new();
     seed_account(&host, "acct_1", "fake-agy", true).await;
-    host.pre_model_messages
-        .lock()
-        .unwrap()
-        .push("[System context updated]\n@@ -1,1 +1,1 @@\n-old\n+new".to_owned());
+    let diff = "[System context updated]\n@@ -1,1 +1,1 @@\n-old\n+new";
+    context_events::set_context(&host, [("  ", false), (diff, false), ("A steer", true)]);
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state(
         "ext_pre_model",
@@ -353,6 +353,6 @@ async fn run_external_turn_emits_pre_model_at_step_zero_and_prepends_prompt_diff
     let prompts = log.params_for("session/prompt");
     assert_eq!(prompts.len(), 1);
     let sent = prompts[0]["prompt"][0]["text"].as_str().unwrap();
-    assert!(sent.starts_with("[System context updated]\n@@ -1,1 +1,1 @@\n-old\n+new\n\n"));
-    assert!(sent.ends_with("continue work"));
+    assert_eq!(sent, format!("{diff}\n\nA steer\n\ncontinue work"));
+    assert_eq!(context_events::logged_context(&host), [diff]);
 }

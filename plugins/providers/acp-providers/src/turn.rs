@@ -5,7 +5,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nacho_contracts::agent::{ClearReq, ClearRes, PreModelPayload, ResumeReq, SteerReq, SteerRes, TurnRes};
+use nacho_contracts::agent::{
+    ClearReq, ClearRes, PreModelMessage, PreModelPayload, ResumeReq, SteerReq, SteerRes, TurnRes,
+};
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
@@ -123,6 +125,7 @@ pub(crate) struct TurnContext {
     pub(crate) account_id: String,
     pub(crate) managed: ManagedSession,
     pub(crate) effective_prompt: String,
+    pub(crate) context_messages: Vec<String>,
 }
 
 pub(crate) struct TurnLaunchInput<'a> {
@@ -262,24 +265,42 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     } else {
         input.prompt.to_owned()
     };
-    let effective_prompt = match collect_pre_model_prefix(host, input.session_id, input.turn_id).await {
-        Some(prefix) if !base_prompt.is_empty() => format!("{prefix}\n\n{base_prompt}"),
-        Some(prefix) => prefix,
-        None => base_prompt,
-    };
+    let messages = collect_pre_model(host, input.session_id, input.turn_id)
+        .await
+        .unwrap_or_default();
+    let (effective_prompt, context_messages) = prefix_prompt(&base_prompt, &messages);
     Ok(TurnContext {
         provider_id,
         account_id,
         managed,
         effective_prompt,
+        context_messages,
     })
 }
 
-async fn collect_pre_model_prefix<H: Host + ?Sized>(
+fn prefix_prompt(base: &str, messages: &[PreModelMessage]) -> (String, Vec<String>) {
+    let mut context = Vec::new();
+    let mut parts = Vec::new();
+    for message in messages {
+        let text = message.content.trim();
+        if !text.is_empty() {
+            parts.push(text);
+            if !message.visible {
+                context.push(text.to_owned());
+            }
+        }
+    }
+    if !base.is_empty() {
+        parts.push(base);
+    }
+    (parts.join("\n\n"), context)
+}
+
+async fn collect_pre_model<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     turn_id: u64,
-) -> Option<String> {
+) -> Option<Vec<PreModelMessage>> {
     let payload = PreModelPayload {
         session_id: session_id.to_owned(),
         turn_id,
@@ -289,13 +310,7 @@ async fn collect_pre_model_prefix<H: Host + ?Sized>(
     let encoded = encode(&payload).ok()?;
     let raw = host.emit(topics::AGENT_PRE_MODEL, encoded).await.ok()?;
     let resolved: PreModelPayload = decode(raw).ok()?;
-    let parts: Vec<&str> = resolved
-        .messages
-        .iter()
-        .map(|msg| msg.content.trim())
-        .filter(|text| !text.is_empty())
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+    Some(resolved.messages)
 }
 
 fn resolve_single_account(

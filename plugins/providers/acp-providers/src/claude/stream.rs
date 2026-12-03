@@ -12,7 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::acp::PromptInput;
-use crate::host::HostError;
+use crate::host::{HostError, HostFuture};
 use crate::vendor::VendorLaunchSpec;
 
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
@@ -140,11 +140,11 @@ impl ClaudeStreamClient {
         .await
     }
 
-    pub async fn prompt(
+    pub(crate) async fn submit_prompt(
         &self,
         input: PromptInput<'_>,
         updates: mpsc::UnboundedSender<Value>,
-    ) -> Result<Value, HostError> {
+    ) -> Result<HostFuture<'_, Result<Value, HostError>>, HostError> {
         let (done_tx, done_rx) = oneshot::channel();
         {
             let mut guard = self.active_turn.lock().unwrap_or_else(|e| e.into_inner());
@@ -166,9 +166,11 @@ impl ClaudeStreamClient {
                 .take();
             return Err(err);
         }
-        done_rx
-            .await
-            .map_err(|_| HostError::new("claude_closed", "Claude stream closed during prompt"))?
+        Ok(Box::pin(async move {
+            done_rx
+                .await
+                .map_err(|_| HostError::new("claude_closed", "Claude stream closed during prompt"))?
+        }))
     }
 
     pub async fn steer(&self, prompt: &str, images: &[ImageAttachment]) -> Result<Value, HostError> {

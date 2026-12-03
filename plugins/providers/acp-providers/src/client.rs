@@ -7,7 +7,7 @@ use tokio::sync::mpsc;
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::extract_session_id_from_args;
 use crate::claude::stream::ClaudeStreamClient;
-use crate::host::HostError;
+use crate::host::{HostError, HostFuture};
 use crate::vendor::{VendorLaunchSpec, VendorTransport};
 
 pub enum SessionClient {
@@ -58,16 +58,15 @@ impl SessionClient {
         }
     }
 
-    pub async fn session_prompt(
+    pub(crate) async fn submit_prompt(
         &self,
         session_id: &str,
         input: PromptInput<'_>,
-        meta: Option<Value>,
         updates: mpsc::UnboundedSender<Value>,
-    ) -> Result<Value, HostError> {
+    ) -> Result<HostFuture<'_, Result<Value, HostError>>, HostError> {
         match self {
-            Self::Acp(c) => c.session_prompt(session_id, input, meta, updates).await,
-            Self::Claude(c) => c.prompt(input, updates).await,
+            Self::Acp(c) => c.submit_prompt(session_id, input, updates).await,
+            Self::Claude(c) => c.submit_prompt(input, updates).await,
         }
     }
 
