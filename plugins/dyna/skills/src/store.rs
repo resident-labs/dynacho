@@ -9,6 +9,11 @@ use crate::pack::{Header, MAX_SKILLS, Pack, invalid};
 pub(crate) const GLOBAL: &str = "dyna_skills/global";
 const HEADERS: &str = "header/";
 
+pub(crate) fn pack_key(name: &str, root_only: bool) -> String {
+    let audience = if root_only { "root" } else { "all" };
+    format!("pack/{audience}/{name}")
+}
+
 fn storage_error(e: serde_json::Error) -> KernelError {
     KernelError::Serialization(e.to_string())
 }
@@ -73,15 +78,25 @@ pub(crate) async fn save(
     if existing.len() >= MAX_SKILLS && !existing.iter().any(|h| h.name == header.name) {
         return Err(invalid("at most 32 saved skills per scope"));
     }
-    put(ctx, namespace, format!("pack/{}", header.name), &pack).await?;
+    put(
+        ctx,
+        namespace,
+        pack_key(&header.name, header.root_only),
+        &pack,
+    )
+    .await?;
     put(ctx, namespace, format!("{HEADERS}{}", header.name), &header).await
 }
 
 pub(crate) async fn remove(ctx: &Context, namespace: &str, name: &str) -> Result<(), KernelError> {
-    for prefix in [HEADERS, "pack/"] {
+    for key in [
+        format!("{HEADERS}{name}"),
+        pack_key(name, false),
+        pack_key(name, true),
+    ] {
         let req = KvDeleteReq {
             namespace: namespace.into(),
-            key: format!("{prefix}{name}"),
+            key,
         };
         ctx.call_service(services::STORAGE, "kv_delete", Payload::json(&req)?)
             .await?;

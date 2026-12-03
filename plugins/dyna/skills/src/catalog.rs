@@ -119,12 +119,13 @@ impl Catalog {
             if header.root_only && !reader.root {
                 return Err(missing());
             }
-            let pack: Pack = store::get(&self.ctx, namespace, format!("pack/{name}"))
-                .await?
-                .ok_or_else(missing)?;
-            if pack.root_only && !reader.root {
-                return Err(missing());
-            }
+            let pack: Pack = store::get(
+                &self.ctx,
+                namespace,
+                store::pack_key(name, header.root_only),
+            )
+            .await?
+            .ok_or_else(missing)?;
             return pack.read(path);
         }
         Err(missing())

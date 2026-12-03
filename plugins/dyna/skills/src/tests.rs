@@ -46,7 +46,7 @@ fn frontmatter_cannot_introduce_extra_prompt_lines_or_a_different_audience() {
         "description: \"line\\u2029next\"",
         "description:  ",
         "description: Valid\nname: other",
-        "description: left\u{202e}right",
+        "description: \"left\\u2028right\"",
         "description: header\rmore",
         &format!("description: {}", "a".repeat(300)),
     ] {

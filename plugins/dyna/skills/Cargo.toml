@@ -10,8 +10,6 @@ nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true }
-unicode-properties = { version = "0.1", default-features = false, features = ["general-category"] }
 yaml_serde = "0.10"
 
 [lints]

@@ -3,7 +3,6 @@ use std::collections::BTreeMap;
 use nacho_kernel::KernelError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub(crate) const MAX_SKILLS: usize = 32;
 const MAX_PACK_BYTES: usize = 128 * 1024;
@@ -36,7 +35,6 @@ pub(crate) struct Save {
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Pack {
-    pub root_only: bool,
     pub skill_md: String,
     pub companions: BTreeMap<String, String>,
 }
@@ -92,10 +90,9 @@ struct Frontmatter {
 fn description_ok(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() < 300
-        && text.chars().all(|c| {
-            !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}')
-                && c.general_category_group() != GeneralCategoryGroup::Other
-        })
+        && text
+            .chars()
+            .all(|c| !c.is_control() && !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}'))
 }
 
 pub(crate) fn header(name: &str, md: &str) -> Result<Header, KernelError> {
@@ -123,7 +120,7 @@ pub(crate) fn header(name: &str, md: &str) -> Result<Header, KernelError> {
     }
     if !description_ok(&metadata.description) {
         return Err(invalid(
-            "expected one printable description of 1–299 characters without angle brackets",
+            "expected a single-line description of 1–299 characters without angle brackets",
         ));
     }
     Ok(Header {
@@ -158,7 +155,6 @@ impl Save {
         }
         let summary = header(&self.name, &self.skill_md)?;
         let pack = Pack {
-            root_only: summary.root_only,
             skill_md: self.skill_md,
             companions: self.companions,
         };

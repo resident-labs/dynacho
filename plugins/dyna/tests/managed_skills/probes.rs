@@ -45,7 +45,7 @@ async fn probes_only_read_identity_and_two_header_prefixes_even_after_remount() 
         [
             "get_node \"child\"",
             "kv_get dyna_skills/room/a header/fix",
-            "kv_get dyna_skills/room/a pack/fix"
+            "kv_get dyna_skills/room/a pack/all/fix"
         ]
     );
     let file = tool(
@@ -70,23 +70,24 @@ async fn interrupted_publication_and_removal_never_serve_an_unpublished_or_restr
     *spy.fail_once.lock().unwrap() = Some(header_write.into());
     assert!(!tool(&k, "root", public.clone()).await.ok);
     assert!(spy.take_trace().ends_with(&[
-        "kv_put dyna_skills/room/a pack/fix".into(),
+        "kv_put dyna_skills/room/a pack/all/fix".into(),
         header_write.into()
     ]));
     assert!(!tool(&k, "root", read.clone()).await.ok);
     assert!(tool(&k, "root", public).await.ok);
     *spy.fail_once.lock().unwrap() = Some(header_write.into());
     assert!(!tool(&k, "root", secret).await.ok);
-    let denied = tool(&k, "child", read.clone()).await;
-    assert!(!denied.ok);
-    assert!(!denied.output.contains("Secret body"));
-    assert!(
-        tool(&k, "root", read.clone())
-            .await
-            .output
-            .contains("Secret body")
-    );
-    *spy.fail_once.lock().unwrap() = Some("kv_delete dyna_skills/room/a pack/fix".into());
+    assert!(spy.take_trace().ends_with(&[
+        "kv_put dyna_skills/room/a pack/root/fix".into(),
+        header_write.into()
+    ]));
+    for sid in ["child", "root"] {
+        let still_public = tool(&k, sid, read.clone()).await;
+        assert!(still_public.ok);
+        assert!(still_public.output.contains("Public body"));
+        assert!(!still_public.output.contains("Secret body"));
+    }
+    *spy.fail_once.lock().unwrap() = Some("kv_delete dyna_skills/room/a pack/all/fix".into());
     assert!(
         !tool(&k, "root", json!({"action":"remove","name":"fix"}))
             .await
@@ -94,4 +95,34 @@ async fn interrupted_publication_and_removal_never_serve_an_unpublished_or_restr
     );
     assert!(!prompt(&k, "root").await.contains("fix:"));
     assert!(!tool(&k, "root", read).await.ok);
+    assert!(
+        tool(&k, "root", json!({"action":"remove","name":"fix"}))
+            .await
+            .ok
+    );
+    assert!(spy.take_trace().ends_with(&[
+        "kv_delete dyna_skills/room/a header/fix".into(),
+        "kv_delete dyna_skills/room/a pack/all/fix".into(),
+        "kv_delete dyna_skills/room/a pack/root/fix".into(),
+    ]));
+}
+
+#[tokio::test]
+async fn header_list_failure_preserves_the_original_prompt() {
+    let (k, spy) = setup().await;
+    let input = json!({"session_id":"child", "base":"System", "sections":[{"id":"other", "priority":10, "content":"Existing"}], "opaque":"preserve"});
+    for scope in ["global", "room/a"] {
+        *spy.fail_once.lock().unwrap() = Some(format!("kv_list dyna_skills/{scope} header/"));
+        let result: Value = k
+            .emit(
+                nacho_contracts::topics::AGENT_SYSTEM_PROMPT,
+                Payload::json(&input).unwrap(),
+            )
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        assert_eq!(result, input);
+    }
+    assert!(prompt(&k, "child").await.contains("pull-requests:"));
 }
