@@ -116,7 +116,7 @@ async fn run_initial_slice<H: Host + ?Sized>(
                         images,
                         attachments,
                         model_config: model.model_config,
-                        max_steps: 12,
+                        max_steps: dyna_session_contracts::UNBOUNDED_TURN_MAX_STEPS,
                         step_budget,
                         supports_vision: model.supports_vision,
                         context_window: model.context_window,
