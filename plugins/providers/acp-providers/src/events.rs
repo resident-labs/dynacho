@@ -4,11 +4,11 @@ use std::time::{Duration, Instant};
 
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
-use nacho_contracts::session::AppendEventReq;
+use nacho_contracts::session::{AppendEventReq, SessionEvent};
 use nacho_contracts::topics;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_void, kv_delete, kv_put};
+use crate::host::{Host, HostError, call_json, kv_delete, kv_put};
 use crate::manifest::SESSION_SERVICE;
 use crate::mcp::ToolCallTelemetry;
 
@@ -33,16 +33,16 @@ pub(crate) async fn append_user_message<H: Host + ?Sized>(
     session_id: &str,
     content: &str,
     images: &[ImageAttachment],
-) -> Result<(), HostError> {
+) -> Result<u64, HostError> {
     clear_stream(host, session_id).await;
     let payload = if images.is_empty() {
         json!({ "role": "user", "content": content })
     } else {
         json!({ "role": "user", "content": content, "images": images })
     };
-    append_event(host, session_id, "user_message", payload).await?;
+    let seq = append_event(host, session_id, "user_message", payload).await?;
     emit_ui_updated(host, session_id).await;
-    Ok(())
+    Ok(seq)
 }
 
 pub(crate) async fn project_update<H: Host + ?Sized>(
@@ -439,11 +439,12 @@ async fn append_event<H: Host + ?Sized>(
     session_id: &str,
     kind: &str,
     payload: Value,
-) -> Result<(), HostError> {
+) -> Result<u64, HostError> {
     let req = AppendEventReq {
         session_id: session_id.to_owned(),
         kind: kind.to_owned(),
         payload,
     };
-    call_void(host, SESSION_SERVICE, "append_event", &req).await
+    let event: SessionEvent = call_json(host, SESSION_SERVICE, "append_event", &req).await?;
+    Ok(event.seq)
 }

@@ -1,4 +1,5 @@
 mod base_and_steps;
+mod property_roundtrip;
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -131,7 +132,7 @@ fn emit_prompt(host: &FakeHost) {
 }
 
 fn pre_model(host: &FakeHost) -> PreModelPayload {
-    pre_model_at(host, 7, 2)
+    pre_model_at(host, 7, 0)
 }
 
 fn pre_model_at(host: &FakeHost, turn_id: u64, step: u32) -> PreModelPayload {
@@ -191,7 +192,7 @@ fn changed_section_appends_a_compact_hidden_diff_and_updates_the_baseline() {
     assert!(!messages[0].visible);
     assert_eq!(
         messages[0].content,
-        format!("{HEADER}\n- branch: main\n+ branch: dev")
+        format!("{HEADER}\n@@ -1,1 +1,1 @@\n-branch: main\n+branch: dev")
     );
     assert_eq!(
         host.baseline(SESSION).unwrap().0,
@@ -200,14 +201,46 @@ fn changed_section_appends_a_compact_hidden_diff_and_updates_the_baseline() {
 }
 
 #[test]
-fn full_text_is_sent_when_shorter_than_the_diff() {
+fn large_prompt_edits_emit_only_changed_hunks_without_full_dump() {
     let host = FakeHost::default();
-    host.set_sections(&[("dyna.context", "one\ntwo\nthree\nfour")]);
+    let mut lines: Vec<String> = (0..650).map(|i| format!("line-{i:04}")).collect();
+    host.set_sections(&[("dyna.context", &lines.join("\n"))]);
     emit_prompt(&host);
-    host.set_sections(&[("dyna.context", "x")]);
+
+    lines[420] = "line-0420-edited".to_owned();
+    host.set_sections(&[("dyna.context", &lines.join("\n"))]);
 
     let messages = appended(&pre_model(&host));
-    assert_eq!(messages[0].content, format!("{HEADER}\nx"));
+    assert_eq!(
+        messages[0].content,
+        format!("{HEADER}\n@@ -421,1 +421,1 @@\n-line-0420\n+line-0420-edited")
+    );
+}
+
+#[test]
+fn trailing_newline_only_change_emits_nothing() {
+    let host = FakeHost::default();
+    host.set_sections(&[("dyna.context", "alpha\nbeta")]);
+    emit_prompt(&host);
+    host.set_sections(&[("dyna.context", "alpha\nbeta\n")]);
+
+    assert!(appended(&pre_model(&host)).is_empty());
+}
+
+#[test]
+fn non_initial_steps_skip_probing_and_emit_nothing() {
+    let host = FakeHost::default();
+    host.set_sections(&[("dyna.context", "branch: main")]);
+    emit_prompt(&host);
+    host.set_sections(&[("dyna.context", "branch: dev")]);
+
+    assert!(appended(&pre_model_at(&host, 7, 1)).is_empty());
+    assert!(appended(&pre_model_at(&host, 7, 2)).is_empty());
+    assert_eq!(host.probes.load(Ordering::SeqCst), 0);
+
+    let messages = appended(&pre_model_at(&host, 8, 0));
+    assert_eq!(messages.len(), 1);
+    assert_eq!(host.probes.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -218,7 +251,7 @@ fn removing_every_section_still_reports_what_was_removed() {
     host.set_sections(&[]);
 
     let messages = appended(&pre_model(&host));
-    assert_eq!(messages[0].content, format!("{HEADER}\n- branch: main"));
+    assert_eq!(messages[0].content, format!("{HEADER}\n@@ -1,1 +0,0 @@\n-branch: main"));
     assert_eq!(host.baseline(SESSION).unwrap().0, "");
 }
 
@@ -229,14 +262,14 @@ fn sequential_diffs_run_against_the_last_stored_baseline() {
     emit_prompt(&host);
 
     host.set_sections(&[("dyna.context", "b\nkeep1\nkeep2\nkeep3")]);
-    let first = appended(&pre_model_at(&host, 7, 1));
-    assert_eq!(first[0].content, format!("{HEADER}\n- a\n+ b"));
+    let first = appended(&pre_model_at(&host, 7, 0));
+    assert_eq!(first[0].content, format!("{HEADER}\n@@ -1,1 +1,1 @@\n-a\n+b"));
 
     host.set_sections(&[("dyna.context", "c\nkeep1\nkeep2\nkeep3")]);
-    let second = appended(&pre_model_at(&host, 7, 2));
-    assert_eq!(second[0].content, format!("{HEADER}\n- b\n+ c"));
+    let second = appended(&pre_model_at(&host, 8, 0));
+    assert_eq!(second[0].content, format!("{HEADER}\n@@ -1,1 +1,1 @@\n-b\n+c"));
 
-    assert!(appended(&pre_model_at(&host, 7, 3)).is_empty());
+    assert!(appended(&pre_model_at(&host, 9, 0)).is_empty());
 }
 
 #[test]
@@ -296,7 +329,7 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
     let input = PreModelPayload {
         session_id: SESSION.to_owned(),
         turn_id: 7,
-        step: 2,
+        step: 0,
         messages: vec![PreModelMessage {
             content: "earlier".to_owned(),
             images: Vec::new(),
@@ -306,7 +339,7 @@ fn the_payload_keeps_other_fields_and_earlier_messages() {
     };
     let output = run_pre_model(&host, input);
     assert_eq!(output.turn_id, 7);
-    assert_eq!(output.step, 2);
+    assert_eq!(output.step, 0);
     let messages = appended(&output);
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0].content, "earlier");

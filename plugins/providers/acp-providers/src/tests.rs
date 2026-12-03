@@ -56,6 +56,7 @@ struct FakeHost {
     tool_defs: Mutex<Vec<Value>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
+    pre_model_messages: Mutex<Vec<String>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
 }
@@ -87,6 +88,7 @@ impl FakeHost {
             })]),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
+            pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
         }
@@ -110,8 +112,26 @@ impl FakeHost {
         match (service, method) {
             (STORAGE_SERVICE, _) => self.storage(method, input),
             (SESSION_SERVICE, "append_event") => {
-                self.session_events.lock().unwrap().push(input);
-                Ok(Value::Null)
+                let mut events = self.session_events.lock().unwrap();
+                let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+                let kind = input["kind"].as_str().unwrap_or_default().to_owned();
+                let payload = input.get("payload").cloned().unwrap_or(Value::Null);
+                let seq = u64::try_from(
+                    events
+                        .iter()
+                        .filter(|e| e["session_id"].as_str() == Some(sid.as_str()))
+                        .count(),
+                )
+                .unwrap_or(0)
+                    + 1;
+                events.push(input);
+                Ok(json!({
+                    "seq": seq,
+                    "session_id": sid,
+                    "kind": kind,
+                    "payload": payload,
+                    "created_at": 0,
+                }))
             }
             (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
                 "session_id": input["session_id"],
@@ -375,6 +395,16 @@ impl Host for FakeHost {
             let extra = self.extra_mcp_servers.lock().unwrap().clone();
             if let Some(servers) = out.get_mut("servers").and_then(Value::as_array_mut) {
                 servers.extend(extra);
+            }
+            return Box::pin(async move { Ok(out) });
+        }
+        if topic == nacho_contracts::topics::AGENT_PRE_MODEL {
+            let mut out = data;
+            let extra = self.pre_model_messages.lock().unwrap().clone();
+            if let Some(msgs) = out.get_mut("messages").and_then(Value::as_array_mut) {
+                for content in extra {
+                    msgs.push(json!({ "content": content, "visible": false }));
+                }
             }
             return Box::pin(async move { Ok(out) });
         }

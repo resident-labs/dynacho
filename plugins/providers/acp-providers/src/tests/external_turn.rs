@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
+use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload, TurnRes};
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::topics;
 use serde_json::json;
@@ -307,4 +307,102 @@ async fn cancel_external_turn_forwards_session_cancel() {
     assert_eq!(res.answer, "Stopped.");
     assert_eq!(res.error, None);
     assert!(wait_for_method(&log, "session/cancel").await);
+}
+
+#[tokio::test]
+async fn run_external_turn_emits_pre_model_at_step_zero_and_prepends_prompt_diff() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    host.pre_model_messages
+        .lock()
+        .unwrap()
+        .push("[System context updated]\n@@ -1,1 +1,1 @@\n-old\n+new".to_owned());
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state(
+        "ext_pre_model",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log),
+    );
+
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            external_req("ses_pm", "fake-agy", "continue work", None, Some("base")),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error, None);
+
+    let pre_events: Vec<Value> = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| t == topics::AGENT_PRE_MODEL)
+        .map(|(_, d)| d.clone())
+        .collect();
+    assert_eq!(pre_events.len(), 1);
+    assert_eq!(pre_events[0]["session_id"], "ses_pm");
+    assert_eq!(pre_events[0]["turn_id"], 1);
+    assert_eq!(pre_events[0]["step"], 0);
+
+    let prompts = log.params_for("session/prompt");
+    assert_eq!(prompts.len(), 1);
+    let sent = prompts[0]["prompt"][0]["text"].as_str().unwrap();
+    assert!(sent.starts_with("[System context updated]\n@@ -1,1 +1,1 @@\n-old\n+new\n\n"));
+    assert!(sent.ends_with("continue work"));
+}
+
+#[tokio::test]
+async fn run_turn_after_state_restart_gets_monotonic_turn_id_and_fresh_diff() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    *host.pre_model_messages.lock().unwrap() = vec!["diff-turn-1".to_owned()];
+    let log1 = Arc::new(FakeAcpLog::default());
+    let state1 = test_state(
+        "restart_1",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log1),
+    );
+    let req1 = json!({
+        "session_id": "ses_restart",
+        "prompt": "first",
+        "model_config": { "provider": "fake-agy", "model": "m1" },
+    });
+    let res1: TurnRes = decode(api::dispatch(&state1, &host, "run_turn", req1).await.unwrap()).unwrap();
+
+    *host.pre_model_messages.lock().unwrap() = vec!["diff-turn-2".to_owned()];
+    let log2 = Arc::new(FakeAcpLog::default());
+    let state2 = test_state(
+        "restart_2",
+        vec![FakeVendor::arc("fake-agy", true)],
+        Arc::clone(&log2),
+    );
+    let req2 = json!({
+        "session_id": "ses_restart",
+        "prompt": "second",
+        "model_config": { "provider": "fake-agy", "model": "m1" },
+    });
+    let res2: TurnRes = decode(api::dispatch(&state2, &host, "run_turn", req2).await.unwrap()).unwrap();
+
+    assert!(res2.turn_id > res1.turn_id, "turn_id must not reset after restart");
+    let pre_ids: Vec<u64> = host
+        .events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(t, _)| t == topics::AGENT_PRE_MODEL)
+        .map(|(_, d)| d["turn_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(pre_ids, vec![res1.turn_id, res2.turn_id]);
+    let sent2 = log2.params_for("session/prompt")[0]["prompt"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(sent2.starts_with("diff-turn-2\n\n"));
+    assert!(sent2.ends_with("second"));
 }

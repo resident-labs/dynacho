@@ -7,7 +7,7 @@ fn a_thread_without_a_baseline_gets_the_whole_prompt_once_under_the_replacement_
     let host = FakeHost::default();
     host.set_sections(&[("dyna.context", "branch: main\nfiles: a\nfiles: b\nfiles: c")]);
 
-    let first = appended(&pre_model_at(&host, 1, 1));
+    let first = appended(&pre_model_at(&host, 1, 0));
     assert_eq!(first.len(), 1);
     assert!(!first[0].visible);
     assert_eq!(
@@ -18,13 +18,13 @@ fn a_thread_without_a_baseline_gets_the_whole_prompt_once_under_the_replacement_
         host.baseline(SESSION).unwrap().0,
         "branch: main\nfiles: a\nfiles: b\nfiles: c"
     );
-    assert!(appended(&pre_model_at(&host, 1, 2)).is_empty());
+    assert!(appended(&pre_model_at(&host, 2, 0)).is_empty());
 
     host.set_sections(&[("dyna.context", "branch: dev\nfiles: a\nfiles: b\nfiles: c")]);
-    let messages = appended(&pre_model_at(&host, 1, 3));
+    let messages = appended(&pre_model_at(&host, 3, 0));
     assert_eq!(
         messages[0].content,
-        format!("{HEADER}\n- branch: main\n+ branch: dev")
+        format!("{HEADER}\n@@ -1,1 +1,1 @@\n-branch: main\n+branch: dev")
     );
 }
 
@@ -47,10 +47,10 @@ fn a_base_change_is_diffed_like_a_section_change() {
     );
 
     host.set_base("role: lead");
-    let messages = appended(&pre_model_at(&host, 7, 1));
+    let messages = appended(&pre_model_at(&host, 7, 0));
     assert_eq!(
         messages[0].content,
-        format!("{HEADER}\n- role: root\n+ role: lead")
+        format!("{HEADER}\n@@ -1,1 +1,1 @@\n-role: root\n+role: lead")
     );
     assert_eq!(
         host.baseline(SESSION).unwrap().0,
@@ -66,7 +66,10 @@ fn a_base_context_cannot_resolve_is_dropped_with_its_lines_in_the_diff() {
     host.set_base("");
 
     let messages = appended(&pre_model(&host));
-    assert_eq!(messages[0].content, format!("{HEADER}\n- You are Nacho."));
+    assert_eq!(
+        messages[0].content,
+        format!("{HEADER}\n@@ -1,1 +0,0 @@\n-You are Nacho.")
+    );
     assert_eq!(host.baseline(SESSION).unwrap().0, "");
 }
 
@@ -77,14 +80,14 @@ fn a_retried_step_gets_the_same_update_and_the_next_step_nothing() {
     emit_prompt(&host);
     host.set_sections(&[("dyna.context", "branch: dev\nfiles: a\nfiles: b\nfiles: c")]);
 
-    let first = appended(&pre_model_at(&host, 3, 1));
-    let retry = appended(&pre_model_at(&host, 3, 1));
+    let first = appended(&pre_model_at(&host, 3, 0));
+    let retry = appended(&pre_model_at(&host, 3, 0));
     assert_eq!(first.len(), 1);
     assert_eq!(retry[0].content, first[0].content);
     assert_eq!(
         first[0].content,
-        format!("{HEADER}\n- branch: main\n+ branch: dev")
+        format!("{HEADER}\n@@ -1,1 +1,1 @@\n-branch: main\n+branch: dev")
     );
-    assert!(appended(&pre_model_at(&host, 3, 2)).is_empty());
-    assert!(appended(&pre_model_at(&host, 3, 3)).is_empty());
+    assert!(appended(&pre_model_at(&host, 3, 1)).is_empty());
+    assert!(appended(&pre_model_at(&host, 4, 0)).is_empty());
 }

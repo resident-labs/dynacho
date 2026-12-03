@@ -26,6 +26,9 @@ pub(crate) async fn on_pre_model<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     let mut payload: PreModelPayload = decode(input)?;
+    if payload.step != 0 {
+        return encode(&payload);
+    }
     let update = next_update(host, &payload.session_id, payload.turn_id, payload.step).await;
     if let Some(update) = update {
         payload.messages.push(hidden(update));

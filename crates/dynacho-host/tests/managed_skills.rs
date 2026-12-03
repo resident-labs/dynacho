@@ -145,7 +145,7 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
     assert!(added[initial.len()..].iter().any(|msg| {
         msg.content
             .lines()
-            .any(|line| line == "+ room-check: Verify local settings")
+            .any(|line| line == "+room-check: Verify local settings")
     }));
     assert!(
         !added
@@ -170,7 +170,7 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
     assert!(after[added.len()..].iter().any(|msg| {
         msg.content
             .lines()
-            .any(|line| line == "- room-check: Verify local settings")
+            .any(|line| line == "-room-check: Verify local settings")
     }));
     host.shutdown().await;
 }
