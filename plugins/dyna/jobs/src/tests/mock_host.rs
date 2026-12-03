@@ -38,6 +38,7 @@ struct MockState {
     fail_exit_checks: bool,
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
+    sandbox_launch_stdout: Option<fn(String) -> String>,
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
@@ -95,6 +96,7 @@ impl MockHost {
                 fail_exit_checks: false,
                 next_pid: 4000,
                 finish_on_start: None,
+                sandbox_launch_stdout: None,
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
@@ -137,6 +139,10 @@ impl MockHost {
 
     pub(crate) fn finish_on_start(&self, code: i32, out: &str) {
         self.state.lock().unwrap().finish_on_start = Some((code, out.to_owned()));
+    }
+
+    pub(crate) fn map_sandbox_launch_stdout(&self, transform: fn(String) -> String) {
+        self.state.lock().unwrap().sandbox_launch_stdout = Some(transform);
     }
 
     pub(crate) fn finish_job(&self, id: &str, code: i32, out: &str) {
@@ -310,8 +316,15 @@ impl MockHost {
             let path = format!("{dir}/out");
             s.files.insert(path.clone(), out);
             s.alive.remove(&pgid);
-            if command.contains("printf 'exit '") {
-                return (format!("exit {ended}{}", Self::tail(s, &path, command)), 0);
+            if command.contains("@dyna-job-result:") {
+                let marker = format!("@dyna-job-result:{id}@");
+                let tail = Self::tail(s, &path, command);
+                let frame = format!("{marker}{code} {} {tail}{marker}\n", s.now_ms / 1_000);
+                let stdout = match s.sandbox_launch_stdout.take() {
+                    Some(transform) => transform(frame),
+                    None => frame,
+                };
+                return (stdout, 0);
             }
         }
         (String::new(), 0)

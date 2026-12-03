@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{READ_CAP, RUN_COMMAND};
+use crate::manifest::{READ_CAP, RESULT_TAIL, RUN_COMMAND};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
@@ -158,7 +158,7 @@ pub(crate) enum Slice {
 }
 
 fn collect_completion(dir: &str, exit: &str) -> String {
-    let tail = tail_command(dir, crate::manifest::RESULT_TAIL + 1);
+    let tail = tail_command(dir, RESULT_TAIL + 1);
     format!("cat {exit} && {tail}")
 }
 
@@ -206,26 +206,27 @@ pub(crate) async fn start(
     expiry_ms: i64,
 ) -> Result<Option<Completion>, HostError> {
     let launcher = start_command(dir, script, expiry_ms);
-    let command = match place {
-        Place::Local(_) => launcher,
+    let (command, marker) = match place {
+        Place::Local(_) => (launcher, None),
         Place::Sandbox { .. } => {
-            let exit = quote(&format!("{dir}/exit"));
-            let collect = collect_completion(dir, &exit);
-            format!(
-                "{launcher} && {{ if [ ! -e {exit} ]; then sleep 0.2; fi; if [ -e {exit} ]; then printf 'exit ' && {collect}; fi; }}"
-            )
+            let job_id = dir.rsplit_once('/').map_or(dir, |(_, id)| id);
+            let marker = format!("@dyna-job-result:{job_id}@");
+            let frame = quote(&marker);
+            let cap = RESULT_TAIL + 1;
+            let command = format!(
+                "{launcher} && {{ if [ ! -e \"$d/exit\" ]; then sleep 0.2; fi; \
+                 if [ -e \"$d/exit\" ] && tmp=$(mktemp \"$d/inline-tail.XXXXXX\"); then \
+                 if status=$(cat \"$d/exit\") && tail -c {cap} \"$d/out\" >\"$tmp\" \
+                 && output=$(base64 -w0 <\"$tmp\"); then \
+                 printf '%s%s %s%s\\n' {frame} \"$status\" \"$output\" {frame}; fi; \
+                 rm -f \"$tmp\" || :; fi; }}"
+            );
+            (command, Some(marker))
         }
     };
     let out = run(host, place, command).await?;
     if out.exit_code == 0 {
-        return match place {
-            Place::Local(_) => Ok(None),
-            Place::Sandbox { .. } => out
-                .stdout
-                .strip_prefix("exit ")
-                .map(parse_completion)
-                .transpose(),
-        };
+        return Ok(marker.and_then(|marker| parse_launch_completion(&out.stdout, &marker)));
     }
     Err(match place {
         Place::Local(_) => HostError::new(
@@ -242,6 +243,26 @@ pub(crate) async fn start(
                 out.exit_code, out.stdout
             ),
         ),
+    })
+}
+
+fn parse_launch_completion(stdout: &str, marker: &str) -> Option<Completion> {
+    stdout.lines().find_map(|line| {
+        let payload = line.strip_prefix(marker)?.strip_suffix(marker)?;
+        let (status, encoded) = payload.rsplit_once(' ')?;
+        let (code, ended) = status.split_once(' ')?;
+        let ended_ms = ended.parse::<i64>().ok()?.checked_mul(1_000)?;
+        let output = STANDARD.decode(encoded).ok()?;
+        if ended_ms <= 0 || output.len() > RESULT_TAIL + 1 {
+            return None;
+        }
+        Some(Completion {
+            info: ExitInfo {
+                code: code.parse().ok()?,
+                ended_ms: Some(ended_ms),
+            },
+            output,
+        })
     })
 }
 
