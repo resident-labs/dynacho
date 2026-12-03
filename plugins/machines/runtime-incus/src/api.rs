@@ -11,7 +11,7 @@ use nacho_contracts::ui::{UiActionReq, UiActionRes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::client::{self, IncusInstance, instance_name_for_session};
+use crate::client::{self, IncusInstance};
 use crate::cluster;
 use crate::compute;
 use crate::home;
@@ -21,7 +21,7 @@ use crate::manifest::{
     DEFAULT_MAX_CONCURRENT, DEFAULT_MEMORY_MB, DEFAULT_PIDS, DEFAULT_PROFILE, DEFAULT_PROJECT,
     DEFAULT_WORKSPACE_DIR, ID, INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
 };
-use crate::store;
+use crate::{readiness, store};
 use crate::sweep;
 use crate::tools;
 
@@ -183,8 +183,8 @@ pub(crate) async fn dispatch<H: Host>(
         return Err(unknown(service, method));
     }
     match method {
-        "configure" => configure(host, decode(input)?).await,
-        "disconnect" => disconnect(host).await,
+        "configure" => configure(host, gate, decode(input)?).await,
+        "disconnect" => disconnect(host, gate).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         "refresh_cluster" => home::refresh_cluster_action(host).await,
@@ -232,9 +232,9 @@ async fn ui_action<H: Host>(
             } else {
                 decode(req.payload)?
             };
-            configure(host, cfg).await
+            configure(host, gate, cfg).await
         }
-        "disconnect" => disconnect(host).await,
+        "disconnect" => disconnect(host, gate).await,
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         home::ACTION_REFRESH_CLUSTER => home::refresh_cluster_action(host).await,
@@ -249,8 +249,10 @@ async fn ui_action<H: Host>(
 
 async fn configure<H: Host>(
     host: &H,
-    config: IncusRuntimeConfig,
+    gate: &Gate,
+    mut config: IncusRuntimeConfig,
 ) -> Result<Value, HostError> {
+    config.workspace_dir = workspace_dir(&config.workspace_dir).to_owned();
     let has_snapshot = config
         .base_snapshot
         .as_deref()
@@ -272,7 +274,7 @@ async fn configure<H: Host>(
             "endpoint must be non-empty, max_concurrent/cpu_milli/memory_mb/pids positive, and image or base_snapshot valid",
         ));
     }
-    store::put(host, NAMESPACE, CONFIG_KEY, &config).await?;
+    save_config(host, gate, &config).await?;
     cluster::clear_snapshot(host).await;
     register_target(host, &config, None).await?;
     emit_updated(host).await?;
@@ -291,8 +293,29 @@ async fn configure<H: Host>(
     })
 }
 
-async fn disconnect<H: Host>(host: &H) -> Result<Value, HostError> {
-    let _ = store::delete(host, NAMESPACE, CONFIG_KEY).await;
+async fn save_config<H: Host>(
+    host: &H,
+    gate: &Gate,
+    config: &IncusRuntimeConfig,
+) -> Result<(), HostError> {
+    let _hold = gate.hold().await;
+    let previous: Option<IncusRuntimeConfig> = store::get(host, NAMESPACE, CONFIG_KEY).await?;
+    if previous.is_none_or(|old| {
+        old.endpoint != config.endpoint
+            || old.project != config.project
+            || workspace_dir(&old.workspace_dir) != config.workspace_dir
+    }) {
+        readiness::forget_all(host).await?;
+    }
+    store::put(host, NAMESPACE, CONFIG_KEY, config).await
+}
+
+async fn disconnect<H: Host>(host: &H, gate: &Gate) -> Result<Value, HostError> {
+    {
+        let _hold = gate.hold().await;
+        readiness::forget_all(host).await?;
+        store::delete(host, NAMESPACE, CONFIG_KEY).await?;
+    }
     cluster::clear_snapshot(host).await;
     let defaults = IncusRuntimeConfig::default();
     register_target(host, &defaults, None).await?;
@@ -366,14 +389,9 @@ async fn sandbox_ensure<H: Host>(
     req: SandboxEnsureReq,
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
-    let config = load_config(host).await?;
-    let record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+    let (_, record) = readiness::ensure(host, gate, &req.session_id).await?;
     let kind = if record.vm { "vm" } else { "container" };
-    let instance_id = if record.created_at.is_empty() {
-        record.instance_name.clone()
-    } else {
-        format!("{}@{}", record.instance_name, record.created_at)
-    };
+    let instance_id = format!("{}@{}", record.instance_name, record.created_at);
     encode(&SandboxEnsureRes {
         session_id: req.session_id,
         runtime_id: RUNTIME_ID.to_owned(),
@@ -402,16 +420,14 @@ async fn sandbox_invoke_tool<H: Host>(
         }
     };
     validate_session_id(&req.session_id).map_err(before_dispatch)?;
-    let config = load_config(host).await.map_err(before_dispatch)?;
     let (mut record, outcome) = if run_command
-        && let Some(cached) = load_instance(host, &req.session_id)
+        && let Some((config, cached)) = readiness::awake(host, &req.session_id)
             .await
             .map_err(before_dispatch)?
-        && cached.awake
     {
         match tools::invoke(host, &config, &cached, req.clone()).await {
             Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
-                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+                let (config, ensured) = readiness::ensure(host, gate, &req.session_id)
                     .await
                     .map_err(before_dispatch)?;
                 let outcome = tools::invoke(host, &config, &ensured, req).await;
@@ -420,7 +436,7 @@ async fn sandbox_invoke_tool<H: Host>(
             outcome => (cached, outcome),
         }
     } else {
-        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+        let (config, ensured) = readiness::ensure(host, gate, &req.session_id)
             .await
             .map_err(before_dispatch)?;
         let outcome = tools::invoke(host, &config, &ensured, req).await;
@@ -454,79 +470,17 @@ async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
     })
 }
 
-async fn ensure_instance_ready<H: Host>(
-    host: &H,
-    gate: &Gate,
-    config: &IncusRuntimeConfig,
-    session_id: &str,
-) -> Result<InstanceRecord, HostError> {
-    let _hold = gate.hold().await;
-    if let Some(mut existing) = load_instance(host, session_id).await?
-        && let Some(remote) = client::get_instance(host, config, &existing.instance_name).await?
-    {
-        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
-            client::start_instance(host, config, &existing.instance_name).await?;
-        }
-        if !remote.created_at.is_empty() {
-            existing.created_at = remote.created_at;
-        }
-        existing.awake = true;
-        existing.last_active_ms = host.now_ms();
-        store::put(host, NAMESPACE, &instance_key(session_id), &existing).await?;
-        return Ok(existing);
-    }
-    let name = instance_name_for_session(session_id);
-    let created_at = adopt_or_create_instance(host, config, &name).await?;
-    let record = InstanceRecord {
-        session_id: session_id.to_owned(),
-        instance_name: name,
-        image: config
-            .base_snapshot
-            .clone()
-            .unwrap_or_else(|| config.image.clone()),
-        vm: config.vm,
-        awake: true,
-        last_active_ms: host.now_ms(),
-        created_at,
-    };
-    store::put(host, NAMESPACE, &instance_key(session_id), &record).await?;
-    Ok(record)
-}
-
-async fn adopt_or_create_instance<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    name: &str,
-) -> Result<String, HostError> {
-    if let Some(remote) = client::get_instance(host, config, name).await? {
-        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
-            client::start_instance(host, config, name).await?;
-        }
-        return Ok(non_empty_created_at(remote.created_at, host.now_ms()));
-    }
-    client::create_instance(host, config, name).await?;
-    client::ensure_workspace_dir(host, config, name).await?;
-    let created_at = client::get_instance(host, config, name)
-        .await
-        .ok()
-        .flatten()
-        .map(|r| r.created_at)
-        .unwrap_or_default();
-    Ok(non_empty_created_at(created_at, host.now_ms()))
-}
-
-fn non_empty_created_at(raw: String, fallback_ms: u64) -> String {
-    if raw.is_empty() {
-        fallback_ms.to_string()
-    } else {
-        raw
-    }
-}
-
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {
-    Ok(store::get(host, NAMESPACE, CONFIG_KEY)
+    let mut config: IncusRuntimeConfig = store::get(host, NAMESPACE, CONFIG_KEY)
         .await?
-        .unwrap_or_default())
+        .unwrap_or_default();
+    config.workspace_dir = workspace_dir(&config.workspace_dir).to_owned();
+    Ok(config)
+}
+
+fn workspace_dir(value: &str) -> &str {
+    let dir = value.trim();
+    if dir.is_empty() { DEFAULT_WORKSPACE_DIR } else { dir }
 }
 
 pub(crate) async fn load_instance<H: Host>(
