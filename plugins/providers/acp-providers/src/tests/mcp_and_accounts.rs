@@ -23,6 +23,9 @@ use crate::mcp::{self, McpRegistry, SessionMcpAuth};
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::SignInCompleted;
 
+#[path = "mcp_parallel.rs"]
+mod parallel;
+
 async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Value) {
     let http = wreq::Client::builder().build().unwrap();
     let resp = http
