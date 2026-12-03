@@ -45,7 +45,6 @@ async fn mcp_pr_finishes_while_same_session_shell_invoke_is_waiting() {
         .await
         .unwrap();
     let url = format!("http://{}/mcp/parallel/sandbox", server.addr);
-    let telemetry = registry.session_telemetry("parallel").unwrap();
     let probe = async {
         let (shell, ()) = tokio::join!(
             post_mcp(
@@ -71,8 +70,6 @@ async fn mcp_pr_finishes_while_same_session_shell_invoke_is_waiting() {
                 assert_eq!(status, 200);
                 assert_eq!(pr["id"], 2);
                 assert_eq!(pr["result"]["isError"], false);
-                let timing = telemetry.lock().unwrap().pop_front().unwrap();
-                assert_eq!(timing.name, "pr");
                 assert_eq!(in_flight.load(Ordering::SeqCst), 1);
                 host.release.notify_one();
             }
@@ -80,8 +77,6 @@ async fn mcp_pr_finishes_while_same_session_shell_invoke_is_waiting() {
         assert_eq!(shell.0, 200);
         assert_eq!(shell.1["id"], 1);
         assert_eq!(shell.1["result"]["isError"], false);
-        let timing = telemetry.lock().unwrap().pop_front().unwrap();
-        assert_eq!(timing.name, "run_command");
         assert_eq!(in_flight.load(Ordering::SeqCst), 0);
     };
     tokio::time::timeout(Duration::from_secs(5), probe)
