@@ -412,7 +412,6 @@ async fn pr_read_returns_compact_wrapped_pr_without_raw_body_or_url_tables() {
 #[tokio::test]
 async fn pr_read_fixed_projection_bounds_worst_case_delivered_output() {
     let (state, host) = rig().await;
-    // A control character costs seven bytes after both layers of JSON escaping.
     let large = "\u{0000}".repeat(512);
     let body = large.repeat(12);
     let login = "a".repeat(64);

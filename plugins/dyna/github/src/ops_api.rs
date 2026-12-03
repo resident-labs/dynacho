@@ -131,8 +131,6 @@ pub(crate) fn shape_pr(response: &ApiResponse, include_body: bool) -> Result<Val
     Ok(json!({ "status": response.status, "body": wrap_outside(&origin, &text) }))
 }
 
-// Bound each string's contribution to the tool output. The projected JSON is itself
-// returned as JSON string content; also reserve room for the wrapper's '<' substitution.
 fn clip_pr_text(text: &str, max_bytes: usize) -> String {
     let mut bytes = 0;
     let mut end = 0;
