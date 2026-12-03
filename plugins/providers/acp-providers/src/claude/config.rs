@@ -14,7 +14,7 @@ pub const BROWSER_NOOP: &str = "'/bin/sh' '-c' 'exit 0' '--' '%s'";
 pub const DEFAULT_SYSTEM_PROMPT: &str =
     "Built-in tools are disabled. Use only the sandbox and configured MCP tools.";
 
-const DROPPED_ENV: [&str; 30] = [
+const DROPPED_ENV: [&str; 31] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_HOST_SESSION_ID",
@@ -33,6 +33,7 @@ const DROPPED_ENV: [&str; 30] = [
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
+    "HOME",
     "CLAUDE_CODE_ENTRYPOINT",
     "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
     "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
@@ -217,6 +218,7 @@ pub fn build_clean_env(
     }
     let acct = account_dir.to_string_lossy().into_owned();
     let tmp = tmp_dir.to_string_lossy().into_owned();
+    env.push(("HOME".to_owned(), acct.clone()));
     env.push(("CLAUDE_CONFIG_DIR".to_owned(), acct));
     env.push(("CLAUDE_CODE_ENTRYPOINT".to_owned(), "dynacho".to_owned()));
     env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
