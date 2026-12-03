@@ -1,0 +1,624 @@
+use std::collections::HashSet;
+
+use dyna_room::api::{CloseSessionReq, CloseSessionRes, StartSessionReq, StartSessionRes};
+use dyna_room::render::render_session_started;
+use dyna_room::route::{DroppedNotice, drop_undelivered};
+use dyna_room::types::{
+    BoxState, BoxWant, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel,
+    ReplyKind, SessionId, SessionState, Surface,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+use crate::api::{RoomsState, run_approved};
+use crate::fold::{load_session, standing};
+use crate::host::{Host, HostError};
+use crate::manifest::TOPIC_SESSION_CLOSED;
+use crate::models::{
+    EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SetSessionPausedReq,
+    SetSessionPausedRes, SteerSessionReq, SteerSessionRes,
+};
+use crate::ops::{load_meta, load_tree, resolve_session_id};
+use crate::redraw;
+use crate::resp;
+use crate::runtime_route;
+use crate::session_meta;
+use crate::store::{
+    self, NS_INDEX, NS_SESS, generate_id, put_kv, put_tree, room_key, sess_key, sess_room_key,
+};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct MoveSessionReq {
+    pub room_id: String,
+    pub session_id: String,
+    pub new_parent: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct MoveSessionRes {
+    pub session_id: SessionId,
+    pub parent: SessionId,
+    pub depth: usize,
+}
+
+pub(crate) struct StartCaller {
+    pub principal: Principal,
+    pub pre_approved: bool,
+}
+
+pub(crate) async fn start_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: StartSessionReq,
+) -> Result<StartSessionRes, HostError> {
+    crate::profile::check_start_profile(host, &req).await?;
+    let ctx = StartCaller { principal: caller, pre_approved: false };
+    start_session_inner(state, host, ctx, req).await
+}
+
+pub(crate) async fn start_session_inner<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: StartCaller,
+    req: StartSessionReq,
+) -> Result<StartSessionRes, HostError> {
+    let initial_meta = load_meta(host, &req.room_id).await?;
+    if !caller.pre_approved
+        && !matches!(caller.principal, Principal::Owner)
+        && initial_meta.approval_required
+    {
+        return run_approved(host, "session.start", &req.room_id, &caller.principal, &req).await;
+    }
+    let handler = resolve_handler_owner(req.handler_service.as_deref(), req.handler_owner.as_deref())?;
+    let session_id = generate_id("ses")?;
+    let brief_event_id = generate_id("evt")?;
+    let start_ids = (session_id.as_str(), brief_event_id.as_str(), &handler);
+    let (res, room_runtime, should_wake) =
+        commit_start(state, host, &caller.principal, &req, start_ids).await?;
+    if let Some(parent_id) = res.session.parent.as_deref() {
+        resp::hold_child(host, parent_id, &res.session.id, &res.session.name).await?;
+    }
+    runtime_route::bind_session_runtime(
+        host,
+        &res.session,
+        room_runtime.as_deref(),
+        state.config.remote_runtime.as_deref(),
+    )
+    .await;
+    if should_wake {
+        host.spawn_wake(req.room_id, res.session.id.clone());
+    }
+    redraw::emit_ui_updated(host, "session_started").await;
+    Ok(res)
+}
+
+fn resolve_handler_owner(
+    handler_service: Option<&str>,
+    handler_owner: Option<&str>,
+) -> Result<(Option<String>, Option<String>), HostError> {
+    let svc = handler_service
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let Some(svc) = svc else {
+        return Ok((None, None));
+    };
+    let owner = handler_owner
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| {
+            HostError::new(
+                "forbidden",
+                "handler_service requires handler_owner",
+            )
+        })?;
+    Ok((Some(svc), Some(owner)))
+}
+
+type StartIds<'a> = (&'a str, &'a str, &'a (Option<String>, Option<String>));
+
+async fn commit_start<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: &Principal,
+    req: &StartSessionReq,
+    ids: StartIds<'_>,
+) -> Result<(StartSessionRes, Option<String>, bool), HostError> {
+    let (session_id, brief_event_id, handler) = ids;
+    let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+    let meta = load_meta(host, &req.room_id).await?;
+    let mut tree = load_tree(host, &req.room_id).await?;
+    let parent_id = resolve_parent(&tree, caller, req.parent.as_deref())?;
+    ensure_unique_name(&tree, &req.name)?;
+    let now = host.now_ms();
+    let record = build_session_record(session_id, parent_id.clone(), req, handler, now);
+    tree.sessions.insert(session_id.to_owned(), record.clone());
+    let depth = tree.tree().depth(session_id);
+    let mut runtime = SessionRuntime {
+        last_activity_ms: now,
+        box_changed_ms: now,
+        ..Default::default()
+    };
+    let brief_text = render_session_started(&req.goal, &req.done_when, &req.brief);
+    let should_wake = if !brief_text.is_empty() && !record.has_handler() {
+        let brief = StartBrief {
+            event_id: brief_event_id,
+            session_id,
+            caller,
+            text: brief_text,
+        };
+        let seq = enqueue_start_brief(host, &req.room_id, brief).await?;
+        runtime.watermark = seq.saturating_sub(1);
+        !meta.paused
+    } else {
+        false
+    };
+    session_meta::create_child(host, session_id, &req.name, &parent_id).await?;
+    put_kv(host, NS_SESS, &sess_key(session_id), &runtime).await?;
+    put_kv(host, NS_INDEX, &sess_room_key(session_id), &req.room_id).await?;
+    put_tree(host, &req.room_id, &tree).await?;
+    Ok((StartSessionRes { session: record, depth }, meta.runtime, should_wake))
+}
+
+fn resolve_parent(
+    room_tree: &RoomTree,
+    caller: &Principal,
+    requested: Option<&str>,
+) -> Result<SessionId, HostError> {
+    let resolved =
+        requested.map(|p| resolve_session_id(room_tree, p).unwrap_or_else(|| p.to_owned()));
+    room_tree
+        .tree()
+        .parent_for(caller, resolved.as_deref())
+        .map_err(|err| HostError::new("tree_error", err.to_string()))
+}
+
+fn build_session_record(
+    session_id: &str,
+    parent_id: SessionId,
+    req: &StartSessionReq,
+    handler: &(Option<String>, Option<String>),
+    now: i64,
+) -> SessionRecord {
+    SessionRecord {
+        id: session_id.to_owned(),
+        room_id: req.room_id.clone(),
+        name: req.name.clone(),
+        parent: Some(parent_id),
+        host: req.host.clone(),
+        runtime: runtime_route::normalize_runtime(req.runtime.as_deref()),
+        profile: req.profile.clone(),
+        state: SessionState::Open,
+        box_state: BoxState::Ready,
+        pending_reason: None,
+        box_want: BoxWant::None,
+        behavior: req.behavior.clone(),
+        handler_service: handler.0.clone(),
+        handler_owner: handler.1.clone(),
+        step_budget: req.step_budget,
+        created_at_ms: now,
+    }
+}
+
+struct StartBrief<'a> {
+    event_id: &'a str,
+    session_id: &'a str,
+    caller: &'a Principal,
+    text: String,
+}
+
+async fn enqueue_start_brief<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    brief: StartBrief<'_>,
+) -> Result<u64, HostError> {
+    let reply = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(brief.caller.clone()),
+        home: Conversation::Feed,
+        reply_to: String::new(),
+    };
+    let entry = FeedEntry {
+        id: brief.event_id.to_owned(),
+        seq: 0,
+        from: brief.caller.clone(),
+        surface: Surface::Session,
+        post: PostCreated {
+            text: brief.text,
+            home: Conversation::Feed,
+            mentions: vec![Principal::session(brief.session_id.to_owned())],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: host.now_ms(),
+        deliveries: vec![EntryDelivery::wake(brief.session_id, Surface::Session, reply)],
+        end_turn: false,
+        notice_kind: None,
+        attachments: Vec::new(),
+    };
+    store::append_post(host, room_id, &entry).await
+}
+
+pub(crate) async fn close_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: CloseSessionReq,
+) -> Result<CloseSessionRes, HostError> {
+    close_session_inner(state, host, caller, req, false).await
+}
+
+pub(crate) async fn close_session_inner<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: CloseSessionReq,
+    pre_approved: bool,
+) -> Result<CloseSessionRes, HostError> {
+    let tree = load_tree(host, &req.room_id).await?;
+    let (_, order) = close_plan(&tree, &caller, &req)?;
+    let has_active_work = any_active_work(host, &order).await?;
+    let meta = load_meta(host, &req.room_id).await?;
+    if !pre_approved
+        && !matches!(caller, Principal::Owner)
+        && (meta.approval_required || has_active_work)
+    {
+        return run_approved(host, "session.close", &req.room_id, &caller, &req).await;
+    }
+    hand_up_close_holds(host, &tree, &order).await?;
+    let commit = commit_close(state, host, (&caller, &req), &order).await?;
+    let CloseCommit {
+        res,
+        paused,
+        notices,
+        tree,
+    } = commit;
+    let to_wake = notice_targets(&tree, &notices);
+    for id in &res.closed {
+        state.drop_gate(&sess_key(id));
+    }
+    let _ = host
+        .emit(
+            TOPIC_SESSION_CLOSED,
+            json!({ "room_id": &req.room_id, "closed": &res.closed }),
+        )
+        .await;
+    if !paused {
+        for target in to_wake {
+            host.spawn_wake(req.room_id.clone(), target);
+        }
+    }
+    redraw::emit_ui_updated(host, "session_closed").await;
+    Ok(res)
+}
+
+async fn any_active_work<H: Host + ?Sized>(
+    host: &H,
+    order: &[SessionId],
+) -> Result<bool, HostError> {
+    let mut has_active_work = false;
+    for id in order {
+        let holds = resp::list_holds(host, id).await?;
+        if standing(host, id).await?.busy || !holds.is_empty() {
+            has_active_work = true;
+        }
+    }
+    Ok(has_active_work)
+}
+
+struct CloseCommit {
+    res: CloseSessionRes,
+    paused: bool,
+    notices: Vec<DroppedNotice>,
+    tree: RoomTree,
+}
+
+fn close_plan(
+    room_tree: &RoomTree,
+    caller: &Principal,
+    req: &CloseSessionReq,
+) -> Result<(SessionId, Vec<SessionId>), HostError> {
+    let target_id = resolve_session_id(room_tree, &req.session_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    let tree = room_tree.tree();
+    if !tree.can_manage(caller, &target_id) {
+        return Err(HostError::new("forbidden", "caller cannot manage target session"));
+    }
+    let order = tree
+        .close_order(&target_id)
+        .map_err(|err| HostError::new("tree_error", err.to_string()))?;
+    Ok((target_id, order))
+}
+
+async fn commit_close<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    call: (&Principal, &CloseSessionReq),
+    order: &[SessionId],
+) -> Result<CloseCommit, HostError> {
+    let (caller, req) = call;
+    let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+    let meta = load_meta(host, &req.room_id).await?;
+    let mut tree = load_tree(host, &req.room_id).await?;
+    let (_, current) = close_plan(&tree, caller, req)?;
+    if current != order {
+        return Err(HostError::new(
+            "conflict",
+            "the session tree changed while closing, retry",
+        ));
+    }
+    let mut sorted = order.to_vec();
+    sorted.sort();
+    let mut runtimes = Vec::with_capacity(sorted.len());
+    for id in &sorted {
+        runtimes.push((id.clone(), load_session(state, host, &req.room_id, id).await?));
+    }
+    let routing = tree.tree();
+    for id in order {
+        if let Some(rec) = tree.sessions.get_mut(id) {
+            rec.state = SessionState::Closed;
+        }
+    }
+    let endpoints = tree.endpoints();
+    let mut dropped_total = 0usize;
+    let mut notices = Vec::new();
+    for (id, rt) in &mut runtimes {
+        let dropped = drop_undelivered(
+            &routing,
+            &endpoints,
+            id,
+            &mut rt.value.open_deliveries,
+            &HashSet::new(),
+        );
+        dropped_total += dropped.dropped_count;
+        if let Some(notice) = dropped.notify {
+            notices.push(notice);
+        }
+        rt.value.active_turn = None;
+    }
+    let seed = generate_id("evt")?;
+    for (idx, notice) in notices.iter().enumerate() {
+        let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
+        store::append_post(host, &req.room_id, &entry).await?;
+    }
+    put_tree(host, &req.room_id, &tree).await?;
+    for (_, rt) in &runtimes {
+        rt.save(host).await?;
+    }
+    Ok(CloseCommit {
+        res: CloseSessionRes {
+            closed: order.to_vec(),
+            dropped_deliveries: dropped_total,
+        },
+        paused: meta.paused,
+        notices,
+        tree,
+    })
+}
+
+async fn hand_up_close_holds<H: Host + ?Sized>(
+    host: &H,
+    room_tree: &RoomTree,
+    order: &[SessionId],
+) -> Result<(), HostError> {
+    let mut released: Vec<(String, String, String)> = Vec::new();
+    for id in order {
+        let Some(sess) = room_tree.sessions.get(id) else {
+            continue;
+        };
+        let Some(parent_id) = sess.parent.as_deref() else {
+            continue;
+        };
+        if let Err(err) = resp::transfer_all(host, id, parent_id).await {
+            for (p, c, name) in released {
+                let _ = resp::hold_child(host, &p, &c, &name).await;
+            }
+            return Err(err);
+        }
+        resp::release_child(host, parent_id, id).await?;
+        released.push((parent_id.to_owned(), id.clone(), sess.name.clone()));
+    }
+    Ok(())
+}
+
+fn notice_targets(room_tree: &RoomTree, notices: &[DroppedNotice]) -> Vec<SessionId> {
+    let mut to_wake = Vec::new();
+    for notice in notices {
+        if room_tree
+            .sessions
+            .get(&notice.to)
+            .is_some_and(SessionRecord::has_handler)
+        {
+            continue;
+        }
+        if !to_wake.contains(&notice.to) {
+            to_wake.push(notice.to.clone());
+        }
+    }
+    to_wake
+}
+
+fn dropped_notice_entry(id: &str, notice: &DroppedNotice, now_ms: i64) -> FeedEntry {
+    FeedEntry {
+        id: id.to_owned(),
+        seq: 0,
+        from: Principal::Engine,
+        surface: Surface::Engine,
+        post: PostCreated {
+            text: notice.text.clone(),
+            home: Conversation::Feed,
+            mentions: vec![Principal::session(notice.to.clone())],
+            context: String::new(),
+            spoken: false,
+            source: None,
+            hook: String::new(),
+            attachments: Vec::new(),
+        },
+        created_at_ms: now_ms,
+        deliveries: vec![EntryDelivery::batched_wake(
+            &notice.to,
+            Surface::Engine,
+            ReplyChannel::none(),
+        )],
+        end_turn: false,
+        notice_kind: None,
+        attachments: Vec::new(),
+    }
+}
+
+pub(crate) async fn move_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: MoveSessionReq,
+) -> Result<MoveSessionRes, HostError> {
+    move_session_inner(state, host, caller, req, false).await
+}
+
+pub(crate) async fn move_session_inner<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: Principal,
+    req: MoveSessionReq,
+    pre_approved: bool,
+) -> Result<MoveSessionRes, HostError> {
+    let initial_meta = load_meta(host, &req.room_id).await?;
+    if !pre_approved && !matches!(caller, Principal::Owner) && initial_meta.approval_required {
+        return run_approved(host, "session.move", &req.room_id, &caller, &req).await;
+    }
+    let (res, old_parent, name) = commit_move(state, host, &caller, &req).await?;
+    if old_parent.as_deref() != Some(res.parent.as_str()) {
+        if let Some(old) = old_parent.as_deref() {
+            resp::release_child(host, old, &res.session_id).await?;
+        }
+        resp::hold_child(host, &res.parent, &res.session_id, &name).await?;
+    }
+    redraw::emit_ui_updated(host, "session_moved").await;
+    Ok(res)
+}
+
+async fn commit_move<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    caller: &Principal,
+    req: &MoveSessionReq,
+) -> Result<(MoveSessionRes, Option<SessionId>, String), HostError> {
+    let _room = state.gate(&room_key(&req.room_id)).hold_owned().await;
+    let mut room_tree = load_tree(host, &req.room_id).await?;
+    let session_id = resolve_session_id(&room_tree, &req.session_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    let parent_id = resolve_session_id(&room_tree, &req.new_parent)
+        .ok_or_else(|| HostError::new("not_found", "new parent not found"))?;
+    let tree = room_tree.tree();
+    if !tree.can_manage(caller, &session_id) {
+        return Err(HostError::new("forbidden", "caller cannot manage target session"));
+    }
+    tree.parent_for(caller, Some(&parent_id))
+        .map_err(|err| HostError::new("forbidden", err.to_string()))?;
+    tree.check_move(&session_id, &parent_id)
+        .map_err(|err| HostError::new("tree_error", err.to_string()))?;
+    let mut old_parent = None;
+    let mut name = session_id.clone();
+    if let Some(rec) = room_tree.sessions.get_mut(&session_id) {
+        old_parent = rec.parent.clone();
+        name = rec.name.clone();
+        rec.parent = Some(parent_id.clone());
+    }
+    let depth = room_tree.tree().depth(&session_id);
+    session_meta::create_child(host, &session_id, &name, &parent_id).await?;
+    Ok((
+        MoveSessionRes {
+            session_id,
+            parent: parent_id,
+            depth,
+        },
+        old_parent,
+        name,
+    ))
+}
+
+pub(crate) async fn steer_session<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SteerSessionReq,
+) -> Result<SteerSessionRes, HostError> {
+    if req.text.trim().is_empty() {
+        return Err(HostError::new("invalid_argument", "steer text cannot be empty"));
+    }
+    let room_tree = load_tree(host, &req.room_id).await?;
+    let target_id = resolve_session_id(&room_tree, &req.session_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    let sess = room_tree
+        .sessions
+        .get(&target_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    if sess.state == SessionState::Closed {
+        return Err(HostError::new("session_closed", "cannot steer closed session"));
+    }
+    runtime_route::steer_session(state, host, &req.room_id, sess, &req.text).await
+}
+
+pub(crate) async fn set_session_paused<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: SetSessionPausedReq,
+) -> Result<SetSessionPausedRes, HostError> {
+    let meta = load_meta(host, &req.room_id).await?;
+    let room_tree = load_tree(host, &req.room_id).await?;
+    let target_id = resolve_session_id(&room_tree, &req.session_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    let sess = room_tree
+        .sessions
+        .get(&target_id)
+        .ok_or_else(|| HostError::new("not_found", "session not found"))?;
+    if sess.state == SessionState::Closed {
+        return Err(HostError::new("session_closed", "cannot pause closed session"));
+    }
+    let mut rt = load_session(state, host, &req.room_id, &target_id).await?;
+    rt.value.paused = req.paused;
+    let should_resume = !req.paused
+        && !meta.paused
+        && !sess.has_handler()
+        && should_resume_on_unpause(&rt.value);
+    rt.save(host).await?;
+    drop(rt);
+    if should_resume {
+        host.spawn_wake(req.room_id, target_id.clone());
+    }
+    Ok(SetSessionPausedRes {
+        session_id: target_id,
+        paused: req.paused,
+        resumed: should_resume,
+    })
+}
+
+fn should_resume_on_unpause(rt: &SessionRuntime) -> bool {
+    if let Some(active) = &rt.active_turn {
+        return active.parked;
+    }
+    rt.open_deliveries
+        .iter()
+        .any(|d| d.state == DeliveryState::Pending && d.wake)
+}
+
+fn ensure_unique_name(room_tree: &RoomTree, name: &str) -> Result<(), HostError> {
+    if name.is_empty() {
+        return Err(HostError::new("invalid_name", "session name cannot be empty"));
+    }
+    if room_tree
+        .sessions
+        .values()
+        .any(|s| s.state != SessionState::Closed && s.name == name)
+    {
+        return Err(HostError::new(
+            "duplicate_name",
+            format!("session '{name}' already exists in room"),
+        ));
+    }
+    Ok(())
+}
