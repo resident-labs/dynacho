@@ -56,6 +56,7 @@ pub(crate) async fn on_workspace_prepare(
         session_id: req.session_id.clone(),
         tool_name: "run_command".to_owned(),
         arguments: json!({ "command": cmd, "cwd": "/" }),
+        host_only: false,
     };
     let res: SandboxInvokeToolRes =
         call_json(host, &sandbox_service, METHOD_SANDBOX_INVOKE_TOOL, &invoke)

@@ -89,7 +89,10 @@ impl Host for ContextHost {
         let ctx = self.ctx.clone();
         Box::pin(async move {
             let payload = Payload::json(&data).map_err(host_error)?;
-            ctx.emit(topic, payload).await.map_err(host_error)
+            ctx.emit(topic, payload)
+                .await
+                .map(|_| ())
+                .map_err(host_error)
         })
     }
 }

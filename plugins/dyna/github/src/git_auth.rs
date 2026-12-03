@@ -177,9 +177,9 @@ async fn check_push_allowed(
             row.session_id == tok_rec.session_id
                 && row.pr.state == PrState::Open
                 && row.pr.repo.eq_ignore_ascii_case(repo)
-                && !row.pr.head_branch.is_empty()
+                && !row.head_branch.is_empty()
         })
-        .map(|row| row.pr.head_branch.as_str())
+        .map(|row| row.head_branch.as_str())
         .collect();
     let default_branch = resolve_default_branch(state, host, repo).await?;
     let policy = PushPolicyInput {
@@ -241,7 +241,7 @@ async fn fetch_open_session(host: &dyn Host, session_id: &str) -> Option<Session
     let node: SessionTreeNode = call_json(host, SESSION_TREE, METHOD_GET_NODE, &req)
         .await
         .ok()?;
-    if node.state.eq_ignore_ascii_case("closed") {
+    if !node.active {
         return None;
     }
     Some(node)
