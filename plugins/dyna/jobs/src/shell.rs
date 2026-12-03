@@ -9,6 +9,8 @@ use serde_json::json;
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{READ_CAP, RESULT_TAIL, RUN_COMMAND};
 
+pub(crate) const SANDBOX_EXEC_NOT_DISPATCHED: &str = "sandbox_exec_not_dispatched";
+
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
     Local(&'a str),
@@ -231,7 +233,12 @@ pub(crate) async fn start(
     };
     let out = match run(host, place, command).await {
         Ok(out) => out,
-        Err(_) if matches!(place, Place::Sandbox { .. }) => return Ok(Start::Unconfirmed),
+        Err(error)
+            if matches!(place, Place::Sandbox { .. })
+                && error.code != SANDBOX_EXEC_NOT_DISPATCHED =>
+        {
+            return Ok(Start::Unconfirmed);
+        }
         Err(error) => return Err(error),
     };
     if out.exit_code == 0 {

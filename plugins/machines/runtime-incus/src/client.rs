@@ -241,8 +241,8 @@ pub(crate) async fn exec_command<H: Host>(
         "record-output": true,
         "interactive": false,
     });
-    let serialized = serde_json::to_string(&body)
-        .map_err(|err| HostError::new("serialize", err.to_string()))?;
+    let serialized =
+        serde_json::to_string(&body).map_err(|err| HostError::new("serialize", err.to_string()))?;
     let mut headers = BTreeMap::new();
     headers.insert("content-type".to_owned(), "application/json".to_owned());
     let resp = send_raw(
@@ -259,7 +259,10 @@ pub(crate) async fn exec_command<H: Host>(
     if is_pre_exec_instance_unavailable(&resp) {
         return Err(HostError::new(
             ERR_INSTANCE_UNAVAILABLE,
-            format!("Incus instance {name} is unavailable (HTTP {})", resp.status),
+            format!(
+                "Incus instance {name} is unavailable (HTTP {})",
+                resp.status
+            ),
         ));
     }
     ensure_ok(&path, &resp)?;
@@ -269,8 +272,13 @@ pub(crate) async fn exec_command<H: Host>(
 }
 
 fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
-    resp.status == 404
-        || (resp.status == 400 && resp.body.to_ascii_lowercase().contains("not running"))
+    let expected = match resp.status {
+        400 => "Instance is not running",
+        404 => "Instance not found",
+        _ => return false,
+    };
+    parse_envelope(&resp.body)
+        .is_ok_and(|envelope| envelope.kind == "error" && envelope.error == expected)
 }
 
 pub(crate) async fn read_file<H: Host>(
@@ -313,7 +321,10 @@ pub(crate) async fn write_file<H: Host>(
     headers.insert("x-incus-type".to_owned(), "file".to_owned());
     headers.insert("x-incus-write".to_owned(), "overwrite".to_owned());
     headers.insert("x-incus-mode".to_owned(), "0644".to_owned());
-    headers.insert("content-type".to_owned(), "application/octet-stream".to_owned());
+    headers.insert(
+        "content-type".to_owned(),
+        "application/octet-stream".to_owned(),
+    );
     let resp = send_raw(
         host,
         config,
@@ -348,7 +359,10 @@ fn build_instance_limits(config: &IncusRuntimeConfig) -> BTreeMap<String, String
     let mut limits = BTreeMap::new();
     let cpus = config.cpu_milli.div_ceil(1_000).max(1);
     limits.insert("limits.cpu".to_owned(), cpus.to_string());
-    limits.insert("limits.memory".to_owned(), format!("{}MiB", config.memory_mb));
+    limits.insert(
+        "limits.memory".to_owned(),
+        format!("{}MiB", config.memory_mb),
+    );
     if !config.vm {
         limits.insert("limits.processes".to_owned(), config.pids.to_string());
     }
@@ -369,7 +383,11 @@ fn build_instance_source(config: &IncusRuntimeConfig) -> Value {
         });
     }
     let image = config.image.trim();
-    if let Some(alias) = image.strip_prefix("local:").map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(alias) = image
+        .strip_prefix("local:")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
         return json!({
             "type": "image",
             "alias": alias,
@@ -419,7 +437,11 @@ async fn extract_exec_result<H: Host>(
                 "Incus did not report an exit status; the command may still be running",
             )
         })?;
-    let stdout = match payload.get("output").and_then(|o| o.get("1")).and_then(Value::as_str) {
+    let stdout = match payload
+        .get("output")
+        .and_then(|o| o.get("1"))
+        .and_then(Value::as_str)
+    {
         Some(log_path) => fetch_log(host, config, log_path).await?,
         None => payload
             .get("stdout")
@@ -427,7 +449,11 @@ async fn extract_exec_result<H: Host>(
             .unwrap_or("")
             .to_owned(),
     };
-    let stderr = match payload.get("output").and_then(|o| o.get("2")).and_then(Value::as_str) {
+    let stderr = match payload
+        .get("output")
+        .and_then(|o| o.get("2"))
+        .and_then(Value::as_str)
+    {
         Some(log_path) => fetch_log(host, config, log_path).await?,
         None => payload
             .get("stderr")
@@ -575,8 +601,8 @@ async fn finish_envelope<H: Host>(
     if waited.kind == "error" {
         return Err(HostError::new("incus_operation", waited.error));
     }
-    let op: OperationMeta = serde_json::from_value(waited.metadata.clone())
-        .unwrap_or(OperationMeta {
+    let op: OperationMeta =
+        serde_json::from_value(waited.metadata.clone()).unwrap_or(OperationMeta {
             id: String::new(),
             err: String::new(),
         });

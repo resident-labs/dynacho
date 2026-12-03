@@ -220,11 +220,7 @@ async fn dispatch_sandbox<H: Host>(
     }
 }
 
-async fn ui_action<H: Host>(
-    host: &H,
-    gate: &Gate,
-    req: UiActionReq,
-) -> Result<Value, HostError> {
+async fn ui_action<H: Host>(host: &H, gate: &Gate, req: UiActionReq) -> Result<Value, HostError> {
     match req.action_id.as_str() {
         "configure" => {
             let cfg = if req.payload.is_null() {
@@ -247,10 +243,7 @@ async fn ui_action<H: Host>(
     }
 }
 
-async fn configure<H: Host>(
-    host: &H,
-    config: IncusRuntimeConfig,
-) -> Result<Value, HostError> {
+async fn configure<H: Host>(host: &H, config: IncusRuntimeConfig) -> Result<Value, HostError> {
     let has_snapshot = config
         .base_snapshot
         .as_deref()
@@ -393,26 +386,46 @@ async fn sandbox_invoke_tool<H: Host>(
     gate: &Gate,
     req: InvokeToolReq,
 ) -> Result<Value, HostError> {
-    validate_session_id(&req.session_id)?;
-    let config = load_config(host).await?;
-    let (mut record, res) = if req.tool_name == "run_command"
-        && let Some(cached) = load_instance(host, &req.session_id).await?
+    let run_command = req.tool_name == "run_command";
+    let before_dispatch = |error: HostError| {
+        if run_command {
+            HostError::new("sandbox_exec_not_dispatched", error.message)
+        } else {
+            error
+        }
+    };
+    validate_session_id(&req.session_id).map_err(before_dispatch)?;
+    let config = load_config(host).await.map_err(before_dispatch)?;
+    let (mut record, outcome) = if run_command
+        && let Some(cached) = load_instance(host, &req.session_id)
+            .await
+            .map_err(before_dispatch)?
         && cached.awake
     {
         match tools::invoke(host, &config, &cached, req.clone()).await {
-            Ok(res) => (cached, res),
             Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
-                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-                let res = tools::invoke(host, &config, &ensured, req).await?;
-                (ensured, res)
+                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+                    .await
+                    .map_err(before_dispatch)?;
+                let outcome = tools::invoke(host, &config, &ensured, req).await;
+                (ensured, outcome)
             }
-            Err(err) => return Err(err),
+            outcome => (cached, outcome),
         }
     } else {
-        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-        let res = tools::invoke(host, &config, &ensured, req).await?;
-        (ensured, res)
+        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id)
+            .await
+            .map_err(before_dispatch)?;
+        let outcome = tools::invoke(host, &config, &ensured, req).await;
+        (ensured, outcome)
     };
+    let res = outcome.map_err(|error| {
+        if error.code == client::ERR_INSTANCE_UNAVAILABLE {
+            before_dispatch(error)
+        } else {
+            error
+        }
+    })?;
     record.last_active_ms = host.now_ms();
     save_instance(host, gate, &record).await?;
     encode(&res)
@@ -424,8 +437,8 @@ async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
     let records: Vec<(String, InstanceRecord)> = store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX)
         .await
         .unwrap_or_default();
-    let active_sessions = u32::try_from(records.iter().filter(|(_, r)| r.awake).count())
-        .unwrap_or(u32::MAX);
+    let active_sessions =
+        u32::try_from(records.iter().filter(|(_, r)| r.awake).count()).unwrap_or(u32::MAX);
     let available_slots = configured.then(|| config.max_concurrent.saturating_sub(active_sessions));
     encode(&SandboxCapacityRes {
         available_slots,
@@ -627,8 +640,8 @@ async fn build_inventory<H: Host>(
             store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX)
                 .await
                 .unwrap_or_default();
-        let active = u32::try_from(records.iter().filter(|(_, r)| r.awake).count())
-            .unwrap_or(u32::MAX);
+        let active =
+            u32::try_from(records.iter().filter(|(_, r)| r.awake).count()).unwrap_or(u32::MAX);
         let total = u32::try_from(records.len()).unwrap_or(u32::MAX);
         (active, total, Vec::new())
     };
@@ -666,5 +679,8 @@ fn validate_session_id(session_id: &str) -> Result<(), HostError> {
 }
 
 fn unknown(service: &str, method: &str) -> HostError {
-    HostError::new("unknown_method", format!("unsupported call {service}.{method}"))
+    HostError::new(
+        "unknown_method",
+        format!("unsupported call {service}.{method}"),
+    )
 }

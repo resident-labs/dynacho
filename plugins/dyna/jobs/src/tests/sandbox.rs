@@ -492,6 +492,36 @@ async fn a_lost_sandbox_launch_reply_hands_off_without_signalling_or_relaunching
     assert!(notices[0]["text"].as_str().unwrap().contains("finished\n"));
 }
 
+#[tokio::test]
+async fn a_definite_sandbox_refusal_fails_immediately_without_a_timer() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.refuse_sandbox_launch();
+    let err = crate::api::dispatch(
+        &state,
+        host.as_ref(),
+        (crate::manifest::SERVICE, "invoke_tool"),
+        json!({
+            "session_id": "s1",
+            "tool_name": "run_command",
+            "arguments": { "command": "do work" }
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err.code, crate::shell::SANDBOX_EXEC_NOT_DISPATCHED);
+    let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+        .await
+        .unwrap();
+    assert_eq!(jobs[0].state, crate::store::JobState::Failed);
+    assert_eq!(jobs[0].cause.as_deref(), Some("launch"));
+    assert_eq!(host.sandbox_calls().len(), 1);
+    assert!(host.started().is_empty());
+    assert!(host.timers().is_empty());
+    assert!(host.kills().is_empty());
+    assert!(host.notices().is_empty());
+}
+
 #[tokio::test(start_paused = true)]
 async fn cold_readiness_hands_off_as_launching_not_as_running() {
     let (state, host) = rig();

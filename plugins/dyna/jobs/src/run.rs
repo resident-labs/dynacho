@@ -251,7 +251,7 @@ async fn fail_launch(
     let Some(row) = get_job(host, id).await? else {
         return Ok(cancelled_result());
     };
-    let failed = if row.dir.is_some() {
+    let failed = if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
         request_stop(host, id, true, "launch").await?
     } else {
         finish(

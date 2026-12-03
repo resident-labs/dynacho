@@ -40,6 +40,7 @@ struct MockState {
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
     lose_sandbox_launch_reply: bool,
+    refuse_sandbox_launch: bool,
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
@@ -99,6 +100,7 @@ impl MockHost {
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
                 lose_sandbox_launch_reply: false,
+                refuse_sandbox_launch: false,
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
@@ -149,6 +151,10 @@ impl MockHost {
 
     pub(crate) fn lose_sandbox_launch_reply(&self) {
         self.state.lock().unwrap().lose_sandbox_launch_reply = true;
+    }
+
+    pub(crate) fn refuse_sandbox_launch(&self) {
+        self.state.lock().unwrap().refuse_sandbox_launch = true;
     }
 
     pub(crate) fn finish_job(&self, id: &str, code: i32, out: &str) {
@@ -378,7 +384,10 @@ impl MockHost {
 
     fn tail(s: &MockState, path: &str, command: &str) -> String {
         let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
-        let bytes = s.files.get(path).map_or(&[][..], |output| output.as_bytes());
+        let bytes = s
+            .files
+            .get(path)
+            .map_or(&[][..], |output| output.as_bytes());
         STANDARD.encode(&bytes[bytes.len().saturating_sub(keep)..])
     }
 
@@ -467,12 +476,17 @@ impl MockHost {
             }
         }
         let arguments = &input["arguments"];
-        let out = self.shell(arguments)?;
-        if arguments["command"]
+        let launch = arguments["command"]
             .as_str()
-            .is_some_and(|command| command.contains("setsid"))
-            && std::mem::take(&mut self.state.lock().unwrap().lose_sandbox_launch_reply)
-        {
+            .is_some_and(|command| command.contains("setsid"));
+        if launch && std::mem::take(&mut self.state.lock().unwrap().refuse_sandbox_launch) {
+            return Err(HostError::new(
+                crate::shell::SANDBOX_EXEC_NOT_DISPATCHED,
+                "sandbox refused the launch",
+            ));
+        }
+        let out = self.shell(arguments)?;
+        if launch && std::mem::take(&mut self.state.lock().unwrap().lose_sandbox_launch_reply) {
             return Err(HostError::new("unavailable", "sandbox reply was lost"));
         }
         Ok(json!({
