@@ -28,7 +28,7 @@ struct CodeArgs {
 pub(crate) fn definition() -> ToolDef {
     ToolDef {
         name: CODE_EXEC.to_owned(),
-        description: "Execute code in the workspace. In a Linux sandbox, JavaScript supports top-level await and return and the workspace helpers read_file, write_file, edit_file, list_files, grep, search_files, and run_command. Use language sh for shell instead. Sandbox code uses the same job contract as run_command: it moves to the background after 30 seconds or when the owner or a session above you messages you. You are woken when it ends. The local workspace uses the host's bounded code interpreter.".to_owned(),
+        description: "Execute code in the workspace. In a Linux sandbox, JavaScript supports top-level await and return and the workspace helpers read_file, write_file, edit_file, list_files, search_files (case-insensitive literal text), and run_command. Use language sh for shell. Use grep -E or rg in the shell for patterns. Sandbox code uses the same job contract as run_command: it moves to the background after 30 seconds or when the owner or a session above you messages you. You are woken when it ends. The local workspace uses the host's bounded code interpreter.".to_owned(),
         parameters: json!({
             "type": "object",
             "properties": {

@@ -20,6 +20,8 @@ use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
 use crate::sweep;
 
+mod search;
+
 #[derive(Default)]
 struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,

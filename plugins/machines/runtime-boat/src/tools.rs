@@ -51,8 +51,8 @@ pub(crate) fn list_defs() -> ListToolsRes {
                 }),
             ),
             tool(
-                "grep",
-                "Search file contents inside the boat.dev Ubuntu VM.",
+                "search_files",
+                "Search file contents for literal text, case-insensitively. Use grep -E or rg in the shell for patterns.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -77,7 +77,7 @@ pub(crate) async fn invoke<H: Host>(
         "read_file" => read_file(host, config, record, &req.arguments).await,
         "write_file" => write_file(host, config, record, &req.arguments).await,
         "list_files" => list_files(host, config, record, &req.arguments).await,
-        "grep" => grep(host, config, record, &req.arguments).await,
+        "search_files" => search_files(host, config, record, &req.arguments).await,
         other => Ok(tool_err(format!("unknown boat sandbox tool '{other}'"))),
     }
 }
@@ -96,15 +96,16 @@ async fn run_command<H: Host>(
     let wrapped = format!("cd {} && {command}", shell_quote(cwd));
     let res = client::exec_command(host, config, &record.sandbox_id, &wrapped).await?;
     let combined = combine_output(&res.stdout, &res.stderr);
+    let exit_code = res.exit_code.unwrap_or_default();
     Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("exit {}", res.exit_code),
+        ok: exit_code == 0,
+        summary: format!("exit {exit_code}"),
         output: combined,
         file_path: None,
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
-        exit_code: Some(res.exit_code),
+        exit_code: Some(exit_code),
     })
 }
 
@@ -168,41 +169,64 @@ async fn list_files<H: Host>(
         .unwrap_or_else(|| config.workspace_dir.clone());
     let cmd = format!("ls -la -- {}", shell_quote(&dir));
     let res = client::exec_command(host, config, &record.sandbox_id, &cmd).await?;
+    let exit_code = res.exit_code.unwrap_or_default();
     Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
+        ok: exit_code == 0,
         summary: format!("listed {dir}"),
         output: combine_output(&res.stdout, &res.stderr),
         file_path: Some(dir),
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
-        exit_code: Some(res.exit_code),
+        exit_code: Some(exit_code),
     })
 }
 
-async fn grep<H: Host>(
+async fn search_files<H: Host>(
     host: &H,
     config: &BoatRuntimeConfig,
     record: &VmRecord,
     args: &Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let query = str_arg(args, "query");
-    if query.is_empty() {
-        return Ok(tool_err("query is required".to_owned()));
+    let Some(query) = args["query"].as_str().filter(|query| !query.is_empty()) else {
+        return Ok(tool_err("query must be non-empty literal text".to_owned()));
+    };
+    if query.contains(['\n', '\0']) {
+        return Ok(tool_err(
+            "query must be one line of literal text without NUL; use the shell for other searches"
+                .to_owned(),
+        ));
     }
-    let dir = non_empty_arg(args, "path")
+    let dir = args["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
         .map(|p| resolve_path(&config.workspace_dir, p))
         .unwrap_or_else(|| config.workspace_dir.clone());
-    let output = client::search_files(host, config, &record.sandbox_id, query, &dir).await?;
+    if dir.contains('\0') {
+        return Ok(tool_err("search path must not contain NUL".to_owned()));
+    }
+    let cmd = format!("grep -F -rin -- {} {}", shell_quote(query), shell_quote(&dir));
+    let res = client::exec_command(host, config, &record.sandbox_id, &cmd).await?;
+    let output = combine_output(&res.stdout, &res.stderr);
+    let exit_code = res.exit_code.ok_or_else(|| {
+        HostError::new(
+            "boat_exec_status",
+            format!("Boat search response omitted the command exit code. {output}"),
+        )
+    })?;
     Ok(InvokeToolRes {
-        ok: true,
-        summary: format!("searched {dir}"),
+        ok: matches!(exit_code, 0 | 1),
+        summary: match exit_code {
+            0 => format!("searched {dir}"),
+            1 => format!("no matches in {dir}"),
+            code => format!("search failed in {dir} (exit {code})"),
+        },
         output,
         file_path: Some(dir),
         additions: 0,
         deletions: 0,
         backend_used: Some("boat".to_owned()),
-        exit_code: Some(0),
+        exit_code: Some(exit_code),
     })
 }
 
