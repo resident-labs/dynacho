@@ -216,11 +216,6 @@ fn sandbox_tools_exec_and_file_ops_keep_credentials_in_auth_header_only() {
         json!({ "content": "one\r\nabc\r\nthree" }),
     );
 
-    let listed: ListToolsRes =
-        decode(call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-2" })).unwrap())
-            .unwrap();
-    assert!(listed.tools.iter().any(|t| t.name == "run_command"));
-
     let cmd_res: InvokeToolRes = decode(
         call(
             &host,
@@ -285,6 +280,7 @@ fn read_file_registers_the_paged_definition_and_treats_an_empty_file_as_eof() {
     let listed: ListToolsRes =
         decode(call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-empty" })).unwrap())
             .unwrap();
+    assert!(listed.tools.iter().any(|t| t.name == "run_command"));
     let read = listed.tools.iter().find(|t| t.name == "read_file").unwrap();
     let definition = sandbox_file_page::definition();
     assert_eq!(read.description, definition.description);
