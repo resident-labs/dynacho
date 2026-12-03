@@ -1,3 +1,4 @@
+use dyna_room::types::{TurnCause, TurnOutcome};
 use nacho_contracts::runtime::{
     ListRuntimesRes, METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes,
 };
@@ -8,6 +9,29 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{RUNTIMES_SERVICE, TOPIC_WORKSPACE_PREPARE};
 use crate::store;
+use crate::wake::{SettleRequest, settle_active_turn};
+
+pub(crate) async fn prepare_or_fail<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    ids: (&str, &str, &str),
+) -> Result<bool, HostError> {
+    let (room_id, session_id, turn_id) = ids;
+    if let Err(err) = ensure_workspace_ready(state, host, room_id, session_id).await {
+        let settle_req = SettleRequest {
+            room_id: room_id.to_owned(),
+            session_id: session_id.to_owned(),
+            turn_id: turn_id.to_owned(),
+            outcome: TurnOutcome::Failed,
+            cause: TurnCause::None,
+            final_text: String::new(),
+            error: err.message,
+        };
+        let _ = settle_active_turn(state, host, settle_req).await?;
+        return Ok(false);
+    }
+    Ok(true)
+}
 
 pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     state: &RoomsState,

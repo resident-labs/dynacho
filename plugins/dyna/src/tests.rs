@@ -129,19 +129,9 @@ impl FakeHost {
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
             (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
             (services::RUNTIMES, "get_thread_sandbox") => Ok(self.get_thread_sandbox(&input)),
-            (services::RUNTIMES, "list") => Ok(json!({
-                "runtimes": [
-                    { "id": "incus-a", "name": "Incus A", "service": "service.runtime.incus_a", "kind": "sandbox", "ready": true },
-                    { "id": "incus-b", "name": "Incus B", "service": "service.runtime.incus_b", "kind": "sandbox", "ready": true }
-                ]
-            })),
+            (services::RUNTIMES, "list") => Ok(Self::list_test_runtimes()),
             (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
-                let sid = input["session_id"].as_str().unwrap_or("").to_owned();
-                self.sandbox_ensures
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push((svc.to_owned(), sid));
-                Ok(json!({ "ready": true }))
+                Ok(self.record_sandbox_ensure(svc, &input))
             }
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
@@ -343,6 +333,46 @@ impl FakeHost {
             .find(|(s, _)| s == sid)
             .map(|(_, r)| r.clone());
         json!({ "runtime_id": rid })
+    }
+
+    fn list_test_runtimes() -> Value {
+        json!({
+            "runtimes": [
+                {
+                    "id": "incus-a",
+                    "plugin_id": "dyna.runtime-incus-a",
+                    "service": "service.runtime.incus_a",
+                    "label": "Incus A",
+                    "icon": "box",
+                    "description": "test",
+                    "readiness": "ready"
+                },
+                {
+                    "id": "incus-b",
+                    "plugin_id": "dyna.runtime-incus-b",
+                    "service": "service.runtime.incus_b",
+                    "label": "Incus B",
+                    "icon": "box",
+                    "description": "test",
+                    "readiness": "ready"
+                }
+            ],
+            "default_runtime_id": "local"
+        })
+    }
+
+    fn record_sandbox_ensure(&self, svc: &str, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+        let rid = if svc == "service.runtime.incus_a" {
+            "incus-a"
+        } else {
+            "incus-b"
+        };
+        self.sandbox_ensures
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((svc.to_owned(), sid.clone()));
+        json!({ "session_id": sid, "runtime_id": rid, "ready": true })
     }
 
     fn record_runtime_steer(&self, input: Value) -> Result<Value, HostError> {

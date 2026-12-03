@@ -84,19 +84,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
         return Ok(());
     };
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
-    if let Err(err) =
-        crate::workspace::ensure_workspace_ready(state, host, room_id, session_id).await
-    {
-        let settle_req = SettleRequest {
-            room_id: room_id.to_owned(),
-            session_id: session_id.to_owned(),
-            turn_id: action.turn_id().to_owned(),
-            outcome: TurnOutcome::Failed,
-            cause: TurnCause::None,
-            final_text: String::new(),
-            error: err.message,
-        };
-        let _ = settle_active_turn(state, host, settle_req).await?;
+    if !crate::workspace::prepare_or_fail(state, host, (room_id, session_id, action.turn_id())).await? {
         return Ok(());
     }
     let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;

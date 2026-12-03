@@ -77,17 +77,26 @@ pub struct DynachoHost {
     mounted_ids: Vec<String>,
 }
 
+struct BootOpts<'a> {
+    nacho_db: Option<&'a Path>,
+    wasm_dir: Option<&'a Path>,
+    safe_mode: bool,
+    plugins: &'a PluginsConfig,
+    git_bind: Option<std::net::SocketAddr>,
+    git_base_url: Option<&'a str>,
+}
+
 impl DynachoHost {
     pub async fn boot(config: &ResolvedConfig) -> Result<Self, BootError> {
         ensure_parent_dir(&config.nacho_db_path)?;
-        Self::boot_internal(
-            Some(config.nacho_db_path.as_path()),
-            Some(config.plugins_dir.as_path()),
-            config.safe_mode,
-            &config.plugins,
-            config.git_bind,
-            config.git_base_url.as_deref(),
-        )
+        Self::boot_internal(BootOpts {
+            nacho_db: Some(config.nacho_db_path.as_path()),
+            wasm_dir: Some(config.plugins_dir.as_path()),
+            safe_mode: config.safe_mode,
+            plugins: &config.plugins,
+            git_bind: config.git_bind,
+            git_base_url: config.git_base_url.as_deref(),
+        })
         .await
     }
 
@@ -95,7 +104,15 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         safe_mode: bool,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, None, safe_mode, plugins, None, None).await
+        Self::boot_internal(BootOpts {
+            nacho_db: None,
+            wasm_dir: None,
+            safe_mode,
+            plugins,
+            git_bind: None,
+            git_base_url: None,
+        })
+        .await
     }
 
     #[cfg(test)]
@@ -103,17 +120,26 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         plugins_dir: &Path,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, Some(plugins_dir), false, plugins, None, None).await
+        Self::boot_internal(BootOpts {
+            nacho_db: None,
+            wasm_dir: Some(plugins_dir),
+            safe_mode: false,
+            plugins,
+            git_bind: None,
+            git_base_url: None,
+        })
+        .await
     }
 
-    async fn boot_internal(
-        nacho_db: Option<&Path>,
-        wasm_dir: Option<&Path>,
-        safe_mode: bool,
-        plugins: &PluginsConfig,
-        git_bind: Option<std::net::SocketAddr>,
-        git_base_url: Option<&str>,
-    ) -> Result<Self, BootError> {
+    async fn boot_internal(opts: BootOpts<'_>) -> Result<Self, BootError> {
+        let BootOpts {
+            nacho_db,
+            wasm_dir,
+            safe_mode,
+            plugins,
+            git_bind,
+            git_base_url,
+        } = opts;
         let (kernel, rpc) =
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
         for plugin_id in REPLACED_NACHO_PLUGINS {

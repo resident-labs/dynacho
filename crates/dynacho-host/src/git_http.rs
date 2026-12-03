@@ -309,7 +309,7 @@ async fn proxy_request(client: &wreq::Client, req_in: ProxyReq<'_>) -> Response 
     let mut req = client
         .request(req_in.method, req_in.url)
         .header("authorization", format!("Basic {basic}"));
-    for name in ["content-type", "git-protocol", "accept", "accept-encoding"] {
+    for name in ["content-type", "git-protocol", "accept"] {
         if let Some(val) = req_in.headers.get(name).and_then(|v| v.to_str().ok()) {
             req = req.header(name, val);
         }
@@ -320,7 +320,10 @@ async fn proxy_request(client: &wreq::Client, req_in: ProxyReq<'_>) -> Response 
     let resp = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            let msg = err.to_string().replace(req_in.gh_token, "[redacted]");
+            let msg = err
+                .to_string()
+                .replace(req_in.gh_token, "[redacted]")
+                .replace(&basic, "[redacted]");
             return (StatusCode::BAD_GATEWAY, format!("upstream git failed: {msg}")).into_response();
         }
     };
@@ -330,7 +333,7 @@ async fn proxy_request(client: &wreq::Client, req_in: ProxyReq<'_>) -> Response 
         let lower = name.as_str().to_ascii_lowercase();
         if matches!(
             lower.as_str(),
-            "content-type" | "cache-control" | "pragma" | "expires" | "content-encoding"
+            "content-type" | "cache-control" | "pragma" | "expires"
         ) && let Ok(v) = val.to_str()
         {
             builder = builder.header(name.as_str(), v);
