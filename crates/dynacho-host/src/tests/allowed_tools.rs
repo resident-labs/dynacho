@@ -1,15 +1,13 @@
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 
-use axum::Router;
-use axum::routing::get;
+use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::runtime::SetThreadSandboxReq;
 use nacho_contracts::services;
 use nacho_contracts::storage::KvPutReq;
 use nacho_contracts::tools::ListToolsRes;
-use nacho_kernel::Payload;
+use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 use super::*;
 
@@ -56,36 +54,66 @@ fn mock_cf_worker_tools() -> Value {
     ];
     let tools: Vec<Value> = names
         .into_iter()
-        .map(|name| json!({ "name": name, "description": name, "parameters": { "type": "object" } }))
+        .map(
+            |name| json!({ "name": name, "description": name, "parameters": { "type": "object" } }),
+        )
         .collect();
     json!({ "tools": tools })
 }
 
-async fn spawn_mock_cf_worker() -> (String, oneshot::Sender<()>) {
-    let app = Router::new().fallback(
-        get(|| async { axum::Json(json!({ "session_id": "test" })) })
-            .post(|| async { axum::Json(mock_cf_worker_tools()) }),
-    );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let (tx, rx) = oneshot::channel::<()>();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async {
-                let _ = rx.await;
-            })
-            .await;
-    });
-    (format!("http://{addr}"), tx)
+const HTTP_PLUGIN_ID: &str = "nacho.host.http-local";
+const WORKER_URL: &str = "https://worker.example.test";
+
+#[derive(Default)]
+struct MockCloudflareHttp {
+    requests: Mutex<Vec<String>>,
 }
 
-async fn configure_cloudflare(host: &DynachoHost, worker_url: &str) {
+impl PluginInstance for MockCloudflareHttp {
+    fn describe(&self) -> Manifest {
+        Manifest {
+            id: HTTP_PLUGIN_ID.to_owned(),
+            version: "0.1.0".to_owned(),
+            provides: vec![services::HTTP.to_owned()],
+            requires: Vec::new(),
+        }
+    }
+
+    fn mount<'a>(&'a self, ctx: Context, _: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            ctx.provide_service(services::HTTP)?;
+            Ok(())
+        })
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            assert_eq!((service, method), (services::HTTP, "request"));
+            let request: HttpRequest = input.parse_json()?;
+            assert_eq!(request.method, "POST");
+            assert!(request.url.ends_with("/service/service.tools/list_defs"));
+            self.requests.lock().unwrap().push(request.url);
+            Payload::json(&HttpResponse {
+                status: 200,
+                headers: Default::default(),
+                body: mock_cf_worker_tools().to_string(),
+            })
+        })
+    }
+}
+
+async fn configure_cloudflare(host: &DynachoHost) {
     let req = KvPutReq {
         namespace: "runtime_cf".to_owned(),
         key: "config".to_owned(),
         value: json!({
             "account": "test-account",
-            "worker_url": worker_url,
+            "worker_url": WORKER_URL,
             "api_token": "test-token",
         }),
     };
@@ -109,6 +137,14 @@ async fn configure_cloudflare(host: &DynachoHost, worker_url: &str) {
             services::RUNTIMES,
             "register",
             Payload::json(&target).unwrap(),
+        )
+        .await
+        .unwrap();
+    host.kernel
+        .call_service(
+            "service.sandbox_router",
+            "configure",
+            Payload::json(&json!({ "isolate_runtime_id": "cloudflare" })).unwrap(),
         )
         .await
         .unwrap();
@@ -161,7 +197,10 @@ fn assert_tools_allowed(runtime_label: &str, names: &[String]) {
             unexpected.push(name.as_str());
         }
     }
-    assert!(dupes.is_empty(), "{runtime_label}: duplicate tools {dupes:?}");
+    assert!(
+        dupes.is_empty(),
+        "{runtime_label}: duplicate tools {dupes:?}"
+    );
     assert!(
         unexpected.is_empty(),
         "{runtime_label}: unexpected tools outside allowlist {unexpected:?} (all: {names:?})"
@@ -173,8 +212,12 @@ async fn sessions_on_every_runtime_expose_only_allowed_tools() {
     let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
         .await
         .unwrap();
-    let (worker_url, stop_worker) = spawn_mock_cf_worker().await;
-    configure_cloudflare(&host, &worker_url).await;
+    let http = Arc::new(MockCloudflareHttp::default());
+    host.kernel
+        .reload_plugin(HTTP_PLUGIN_ID, http.clone(), None)
+        .await
+        .unwrap();
+    configure_cloudflare(&host).await;
 
     let cases: [(&str, Option<&str>); 5] = [
         ("local", None),
@@ -205,6 +248,15 @@ async fn sessions_on_every_runtime_expose_only_allowed_tools() {
         }
     }
 
-    let _ = stop_worker.send(());
+    let requested = http.requests.lock().unwrap().clone();
+    assert_eq!(
+        requested,
+        [
+            format!(
+                "{WORKER_URL}/sessions/ses_allowed_sandbox-router/service/service.tools/list_defs"
+            ),
+            format!("{WORKER_URL}/sessions/ses_allowed_cloudflare/service/service.tools/list_defs"),
+        ]
+    );
     host.shutdown().await;
 }
