@@ -118,7 +118,7 @@ async fn the_screens_register_their_view_and_slots_at_mount() {
             .any(|(method, req)| method == "register_slot_provider" && req["slot"] == "home_cards")
     );
     assert!(calls.iter().any(|(method, req)| method == "register_view"
-        && req["id"] == "dyna.rooms"
+        && req["id"] == "dyna.room"
         && req["plugin_id"] == ID));
 }
 

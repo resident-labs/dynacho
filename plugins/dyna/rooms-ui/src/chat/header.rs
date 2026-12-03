@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::nodes::{self, Action};
 use crate::panel::toggle;
-use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
+use crate::ui::UI_SERVICE;
 
 pub(crate) fn clean_title(raw: &str, max_chars: usize) -> String {
     let single: String = raw.split_whitespace().collect::<Vec<&str>>().join(" ");
@@ -31,7 +31,6 @@ pub(crate) fn header(room: &RoomSummary, selected: &SessionSummary, panel_open: 
         UI_SERVICE,
         "ui.select_room",
     )
-    .plugin_id(UI_PLUGIN_ID)
     .icon("arrow-left")
     .label(&room.name)
     .tooltip("Back to the room")

@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::nodes;
 use crate::manifest::ID;
-use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
+use crate::ui::UI_SERVICE;
 use crate::ui_identity::{Face, color, tile};
 
 const TILE: u16 = 28;
@@ -199,7 +199,7 @@ fn thread_card(meta: &ThreadMeta<'_>, summary: &SessionSummary) -> UiNode {
         },
         active: selected,
         service: UI_SERVICE.to_owned(),
-        plugin_id: UI_PLUGIN_ID.to_owned(),
+        plugin_id: ID.to_owned(),
         action_id: "ui.select_session".to_owned(),
         payload: json!({ "room_id": meta.room_id, "session_id": &session.id }),
         children: vec![tile_with_dot(session, running), text],

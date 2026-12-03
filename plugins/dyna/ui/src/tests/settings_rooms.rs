@@ -112,7 +112,7 @@ fn an_open_room_shows_its_name_approval_and_pause() {
     let pause = find(&tree, "id", "dyna.ui.settings.room-pause").unwrap();
     assert_eq!(pause["label"], "Pause room");
     assert_eq!(pause["service"], "service.dyna_rooms_ui");
-    assert_eq!(pause["plugin_id"], "dyna.rooms-ui");
+    assert_eq!(pause["plugin_id"], "dyna.ui");
     assert_eq!(pause["action_id"], "rooms.set_paused");
     assert_eq!(pause["payload"], json!({ "room_id": "r1", "paused": true }));
     assert!(find(&tree, "value", "Delete room").is_none());

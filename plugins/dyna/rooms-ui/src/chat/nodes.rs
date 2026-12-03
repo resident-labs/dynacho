@@ -188,11 +188,6 @@ impl Action {
         self
     }
 
-    pub(crate) fn plugin_id(mut self, plugin_id: &str) -> Self {
-        self.plugin_id = plugin_id.to_owned();
-        self
-    }
-
     pub(crate) fn build(self) -> UiNode {
         UiNode::ActionButton {
             id: self.id,

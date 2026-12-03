@@ -96,7 +96,7 @@ fn drawing_the_rail_with_the_room_on_screen_paused_writes_nothing() {
 fn other_updates_and_a_paused_room_elsewhere_leave_the_view_alone() {
     let host = FakeHost::default();
     act(&host, "ui.select_room", json!({ "room_id": "r1" }));
-    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    seed_studio(&host, json!({ "active_view": "dyna.room" }));
     set_rooms(&host, false, true);
     let calls = host.shell_calls.lock().unwrap().len();
     room_paused(&host);
