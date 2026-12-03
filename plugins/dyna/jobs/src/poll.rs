@@ -93,18 +93,12 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
 }
 
 pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> {
-    let claimed = update(host, &job.id, |row| {
-        (!row.woken).then(|| {
-            row.woken = true;
-        })
-    })
-    .await?;
-    if claimed.is_none() {
-        return Ok(true);
-    }
     let Some(fresh) = get_job(host, &job.id).await? else {
         return Ok(true);
     };
+    if fresh.woken || !fresh.background {
+        return Ok(true);
+    }
     let text = notice_text(host, &fresh).await;
     let req = DeliverReq {
         session_id: fresh.session_id,
@@ -115,17 +109,14 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         dedupe_key: Some(fresh.id),
         ..DeliverReq::default()
     };
-    let posted = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
+    if call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
         .await
-        .is_ok();
-    if !posted {
-        update(host, &job.id, |row| {
-            row.woken = false;
-            Some(())
-        })
-        .await?;
+        .is_err()
+    {
+        return Ok(false);
     }
-    Ok(posted)
+    update(host, &job.id, |row| (!row.woken).then(|| row.woken = true)).await?;
+    Ok(true)
 }
 
 async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {

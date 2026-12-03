@@ -56,7 +56,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert_eq!(notices[0]["immediate"], true);
     assert_eq!(notices[0]["dedupe_key"], id);
     assert!(notices[0].get("room_id").is_none());
-    assert_eq!(notices[0]["woken_at_post"], true);
+    assert_eq!(notices[0]["woken_at_post"], false);
     let text = notices[0]["text"].as_str().unwrap();
     assert!(
         text.starts_with(&format!("job {id} ended, exit 0, 32s: build it\n")),
