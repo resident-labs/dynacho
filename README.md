@@ -58,7 +58,7 @@ Numbers refer to [OlaHulleberg/nacho](https://github.com/OlaHulleberg/nacho) PRs
 
 ## Host
 
-`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and 22 `dyna.*` plugins (`accounts`, `provider-pool`, `model-usage`, `proxy-providers`, `responsibilities`, `profiles`, `runtime-boat`, `runtime-incus`, `sandbox-router`, `office-preview`, `acp-providers`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `agents-md`, `context`, `prompt-diff`) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
+`crates/dynacho-host` builds the `dynacho-host` binary, which mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and 23 `dyna.*` plugins, including `dyna.skills`, from the [plugins table](#plugins) natively in topological order, unmounting in reverse order on `SIGTERM`/`SIGINT`.
 
 `dyna.home`, `dyna.ui` and `dyna.rooms-ui` are not compiled in: the host loads each from a `.wasm` in its plugins directory (`<data-dir>/plugins`, or `plugins_dir` under `[host]`) at boot, so a new build is swapped into a running host with `service.kernel_control load_plugin_file` and the same file serves the next boot. A host without one of these files starts without that UI and says so. As a wasm plugin `dyna.ui` subscribes only to topics that other plugins emit: the kernel delivers an event to its subscribers inline while the wasm runtime holds the plugin's one lock, so a plugin that subscribes to a topic it emits, or makes another plugin emit, during its own mount or a call hangs the host at boot. A room's pause reaches it on rooms' `dyna.room.paused`.
 
