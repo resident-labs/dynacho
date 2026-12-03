@@ -7,7 +7,8 @@ use crate::tools::shell_quote;
 
 const SCRATCH: &str = "/tmp/.nacho-incus-exec";
 const STREAM_LIMIT: usize = 256 * 1024;
-const RESULT_LIMIT: usize = (2 * STREAM_LIMIT).div_ceil(3) * 4 + 64;
+const STREAM_WITH_OVERFLOW_BYTE: usize = STREAM_LIMIT + 1;
+const RESULT_LIMIT: usize = (2 * STREAM_WITH_OVERFLOW_BYTE).div_ceil(3) * 4 + 64;
 
 pub(crate) struct Capture {
     pub(crate) command: String,
@@ -31,8 +32,8 @@ dir={dir}
 (umask 077; mkdir "$dir") || exit 125
 sh -lc {command} >"$dir/out" 2>"$dir/err"
 rc=$?
-head -c {STREAM_LIMIT} "$dir/out" >"$dir/out.cap" &&
-head -c {STREAM_LIMIT} "$dir/err" >"$dir/err.cap" &&
+head -c {STREAM_WITH_OVERFLOW_BYTE} "$dir/out" >"$dir/out.cap" &&
+head -c {STREAM_WITH_OVERFLOW_BYTE} "$dir/err" >"$dir/err.cap" &&
 olen=$(wc -c <"$dir/out.cap") && elen=$(wc -c <"$dir/err.cap") &&
 {{ printf '%s %s %s\n' "$rc" "$olen" "$elen" &&
    cat "$dir/out.cap" "$dir/err.cap" | base64 -w0; }} >"$dir/result.tmp" &&
@@ -94,14 +95,20 @@ pub(crate) fn decode(resp: &HttpResponse, exit_code: i32) -> Result<IncusExecRes
         .ok_or_else(invalid)?;
     if status != Some(exit_code)
         || fields.next().is_some()
-        || stdout_len > STREAM_LIMIT
-        || stderr_len > STREAM_LIMIT
+        || stdout_len > STREAM_WITH_OVERFLOW_BYTE
+        || stderr_len > STREAM_WITH_OVERFLOW_BYTE
     {
         return Err(invalid());
     }
     let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
     if bytes.len() != stdout_len + stderr_len {
         return Err(invalid());
+    }
+    if stdout_len > STREAM_LIMIT || stderr_len > STREAM_LIMIT {
+        return Err(HostError::new(
+            "incus_exec_output_too_large",
+            format!("Incus command ran, but stdout or stderr exceeded {STREAM_LIMIT} bytes"),
+        ));
     }
     Ok(IncusExecRes {
         exit_code,

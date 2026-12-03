@@ -42,10 +42,10 @@ fn rejects_truncated_and_oversized_frames_and_mismatched_status() {
 }
 
 #[test]
-fn guest_wrapper_preserves_quotes_and_leaves_other_fresh_results_alone() {
+fn guest_wrapper_preserves_quotes_and_marks_overflow_without_deleting_fresh_results() {
     let first =
         Capture::new("printf '%s' \"one's output\"; printf '%s' stderr >&2; exit 7").unwrap();
-    let second = Capture::new("printf two").unwrap();
+    let second = Capture::new("head -c 262144 /dev/zero; head -c 400000 /dev/zero >&2").unwrap();
     assert_ne!(first.result_path, second.result_path);
     let scratch = std::env::temp_dir().join(first.result_path.split('/').nth_back(1).unwrap());
     let run = |capture: &Capture| {
@@ -59,18 +59,25 @@ fn guest_wrapper_preserves_quotes_and_leaves_other_fresh_results_alone() {
     };
     assert_eq!(run(&first).code(), Some(7));
     assert!(run(&second).success());
-    let first_result = first
-        .result_path
-        .replace("/tmp/.nacho-incus-exec", scratch.to_str().unwrap());
-    let body = std::fs::read_to_string(first_result).unwrap();
-    let resp = HttpResponse {
+    let read = |capture: &Capture| HttpResponse {
         status: 200,
         headers: BTreeMap::new(),
-        body,
+        body: std::fs::read_to_string(
+            capture
+                .result_path
+                .replace("/tmp/.nacho-incus-exec", scratch.to_str().unwrap()),
+        )
+        .unwrap(),
     };
-    let res = decode_capture(&resp, 7).unwrap();
+    let res = decode_capture(&read(&first), 7).unwrap();
     assert_eq!(res.stdout, "one's output");
     assert_eq!(res.stderr, "stderr");
+    let overflow = read(&second);
+    assert!(overflow.body.starts_with("0 262144 262145\n"));
+    assert_eq!(
+        decode_capture(&overflow, 0).err().unwrap().code,
+        "incus_exec_output_too_large",
+    );
     std::fs::remove_dir_all(scratch).unwrap();
 }
 
