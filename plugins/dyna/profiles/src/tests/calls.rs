@@ -82,8 +82,29 @@ fn a_call_with_no_profile_to_run_on_fails_with_where_to_pick_one() {
     );
     let gone = call(&host, "complete", complete_req(Some("ses_gone"))).unwrap_err();
     assert_eq!(gone.code, "profile_not_found");
-    let anonymous = call(&host, "complete", complete_req(None)).unwrap_err();
-    assert_eq!(anonymous.code, "no_session");
+}
+
+#[test]
+fn background_completion_requires_a_pinned_account_and_uses_the_requested_profile() {
+    let host = FakeHost::new();
+    seed(&host);
+    let mut req = complete_req(None);
+    req["config"]["model"] = json!("sol");
+    for account in [Value::Null, json!("  "), json!("default")] {
+        req["config"]["account_id"] = account;
+        let err = call(&host, "complete", req.clone()).unwrap_err();
+        assert_eq!(err.code, "missing_pinned_account");
+    }
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
+
+    req["config"]["account_id"] = json!("o1");
+    let res = call(&host, "complete", req).unwrap();
+    assert_eq!(res["content"], "from pool");
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete").remove(0);
+    assert_eq!(sent["config"]["provider"], "openai");
+    assert_eq!(sent["config"]["model"], "gpt-5-codex");
+    assert_eq!(sent["config"]["account_id"], "o1");
+    assert!(sent["stream_session_id"].is_null());
 }
 
 #[test]

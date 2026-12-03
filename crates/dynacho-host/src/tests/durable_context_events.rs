@@ -13,6 +13,7 @@ use nacho_kernel::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+mod profiles_compaction;
 mod replay;
 
 const SESSION: &str = "context-events";
