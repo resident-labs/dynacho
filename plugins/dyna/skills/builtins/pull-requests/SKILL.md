@@ -1,6 +1,6 @@
 ---
 name: pull-requests
-description: Use when opening a PR, checking CI on the current head, handling a 422 self-approval refusal, or deciding whether to merge via pr in a room repository.
+description: Use when opening or reworking a PR, checking CI on the current head, handling a 422 self-approval refusal, or deciding whether to merge via pr in a room repository.
 ---
 
 Room pull requests use `pr` so branch ownership, tracking wakes, and `op` approval gates stay
@@ -25,6 +25,11 @@ then open and auto-track it with `pr` (never `github` `api`, which refuses PR cr
 
 Pass `repo` explicitly for `open`, `track`, `untrack`, and `status`. Use `pr` `track` for a PR
 opened elsewhere (such as an upstream PR whose head repo is in your room).
+
+## After reworking the PR
+
+Compare the PR title and body with the current diff against the base branch. Use `pr` `edit` to
+update anything stale before requesting another review or merging.
 
 ## Verify checks on the current head
 
