@@ -233,15 +233,7 @@ impl ResolvedConfig {
         file: HostFileConfig,
         env_token: Option<String>,
     ) -> Result<Self, ConfigError> {
-        let base_addr = match file.host.bind.as_deref() {
-            Some(raw) => raw
-                .parse::<SocketAddr>()
-                .map_err(|e| ConfigError::InvalidBind(raw.to_owned(), e))?,
-            None => SocketAddr::new(DEFAULT_HOST, DEFAULT_PORT),
-        };
-        let ip = args.host.unwrap_or_else(|| base_addr.ip());
-        let port = args.port.unwrap_or_else(|| base_addr.port());
-        let bind_addr = SocketAddr::new(ip, port);
+        let bind_addr = resolve_bind_addr(args, file.host.bind.as_deref())?;
         let token = resolve_token(args.token.as_deref(), env_token.as_deref());
         validate_bind_security(bind_addr, token.as_deref())?;
         let data_dir = args
@@ -265,13 +257,7 @@ impl ResolvedConfig {
             .connect_port
             .or(file.host.connect_port)
             .filter(|&port| port > 0);
-        let git_bind = match file.host.git_bind.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            Some(raw) => Some(
-                raw.parse::<SocketAddr>()
-                    .map_err(|e| ConfigError::InvalidBind(raw.to_owned(), e))?,
-            ),
-            None => None,
-        };
+        let git_bind = parse_optional_bind(file.host.git_bind.as_deref())?;
         let git_base_url = file
             .host
             .git_base_url
@@ -334,6 +320,28 @@ fn resolve_token(cli_token: Option<&str>, env_token: Option<&str>) -> Option<Str
     cli_token
         .and_then(non_empty_trimmed)
         .or_else(|| env_token.and_then(non_empty_trimmed))
+}
+
+fn resolve_bind_addr(args: &ServeArgs, file_bind: Option<&str>) -> Result<SocketAddr, ConfigError> {
+    let base_addr = match file_bind {
+        Some(raw) => raw
+            .parse::<SocketAddr>()
+            .map_err(|e| ConfigError::InvalidBind(raw.to_owned(), e))?,
+        None => SocketAddr::new(DEFAULT_HOST, DEFAULT_PORT),
+    };
+    let ip = args.host.unwrap_or_else(|| base_addr.ip());
+    let port = args.port.unwrap_or_else(|| base_addr.port());
+    Ok(SocketAddr::new(ip, port))
+}
+
+fn parse_optional_bind(raw: Option<&str>) -> Result<Option<SocketAddr>, ConfigError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    trimmed
+        .parse::<SocketAddr>()
+        .map(Some)
+        .map_err(|e| ConfigError::InvalidBind(trimmed.to_owned(), e))
 }
 
 fn non_empty_trimmed(raw: &str) -> Option<String> {

@@ -135,9 +135,7 @@ where
         (None, None) => axum::serve(listener, router)
             .with_graceful_shutdown(signal)
             .await,
-        (connect_port, git_bind) => {
-            serve_multi(listener, router, &host, connect_port, git_bind, signal).await
-        }
+        _ => serve_multi(listener, router, &host, signal).await,
     };
     host.shutdown().await;
     serve_result?;
@@ -148,18 +146,16 @@ async fn serve_multi<F>(
     listener: tokio::net::TcpListener,
     router: Router,
     host: &DynachoHost,
-    connect_port: Option<u16>,
-    git_bind: Option<SocketAddr>,
     signal: F,
 ) -> Result<(), std::io::Error>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let connect_listener = match connect_port {
+    let connect_listener = match host.connect_port {
         Some(port) => Some(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await?),
         None => None,
     };
-    let git_listener = match git_bind {
+    let git_listener = match host.git_bind {
         Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),
         None => None,
     };

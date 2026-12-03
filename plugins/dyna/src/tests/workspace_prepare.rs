@@ -124,10 +124,8 @@ async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error(
 
     assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
-    let feed = store::read_feed(&host, &boxed.room.id, 0, 50).await.unwrap();
-    assert!(feed.iter().any(|ev| {
-        ev.text
-            .as_deref()
-            .is_some_and(|t| t.contains("clone boom"))
-    }));
+    let feed = store::read_feed(&host, &boxed.room.id, 0, Some(50))
+        .await
+        .unwrap();
+    assert!(feed.iter().any(|ev| ev.post.text.contains("clone boom")));
 }
