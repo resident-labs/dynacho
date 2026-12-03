@@ -104,7 +104,7 @@ async fn a_saved_link_delivery_and_its_cached_input_are_not_replayed_on_upgrade(
     owner_call(&state, &host, "owner_dm", json!({
         "room_id":room_id, "session_id":sid, "text":"old link input",
     })).await.unwrap();
-    let mut stored = encode(runtime(&state, &host, &room_id, &sid).await).unwrap();
+    let mut stored = encode(&runtime(&state, &host, &room_id, &sid).await).unwrap();
     stored["open_deliveries"][0]["state"] = json!({"sent":{"turn_id":1,"step":1}});
     stored["open_deliveries"][0]["turn"] = json!("turn_1");
     stored["last_pre_model"] = json!({
