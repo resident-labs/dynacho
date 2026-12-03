@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use base64::Engine as _;
@@ -27,10 +27,56 @@ struct GitHttpState {
     upstream_override: Option<Arc<String>>,
 }
 
-#[derive(Debug, Default, Deserialize)]
-struct InfoRefsQuery {
-    #[serde(default)]
-    service: String,
+async fn handle_info_refs(
+    State(state): State<GitHttpState>,
+    Path((owner, repo_git)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let service = query_param(uri.query(), "service").unwrap_or_default();
+    if !matches!(service, "git-upload-pack" | "git-receive-pack") {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let Some(repo) = parse_repo(&owner, &repo_git) else {
+        return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
+    };
+    let Some(token) = extract_session_token(&headers) else {
+        return unauthorized("missing session git token");
+    };
+    let auth = match authorize(&state, &token, &repo, "read", &[]).await {
+        Ok(auth) => auth,
+        Err(resp) => return resp,
+    };
+    let Some((upstream, gh_token)) = allow_credentials(&state, auth) else {
+        return (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response();
+    };
+    let url = format!("{upstream}/{repo}.git/info/refs?service={service}");
+    proxy_request(
+        &state.client,
+        ProxyReq {
+            method: wreq::Method::GET,
+            url: &url,
+            headers: &headers,
+            gh_token: &gh_token,
+            body: None,
+        },
+    )
+    .await
+}
+
+fn query_param<'a>(query: Option<&'a str>, key: &str) -> Option<&'a str> {
+    query?.split('&').find_map(|pair| {
+        let (k, v) = pair.split_once('=')?;
+        (k == key).then_some(v)
+    })
+}
+
+struct ProxyReq<'a> {
+    method: wreq::Method,
+    url: &'a str,
+    headers: &'a HeaderMap,
+    gh_token: &'a str,
+    body: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -70,35 +116,6 @@ pub fn build_git_router_with_upstream(
         .with_state(state)
 }
 
-async fn handle_info_refs(
-    State(state): State<GitHttpState>,
-    Path((owner, repo_git)): Path<(String, String)>,
-    Query(query): Query<InfoRefsQuery>,
-    headers: HeaderMap,
-) -> Response {
-    if !matches!(
-        query.service.as_str(),
-        "git-upload-pack" | "git-receive-pack"
-    ) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let Some(repo) = parse_repo(&owner, &repo_git) else {
-        return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
-    };
-    let Some(token) = extract_session_token(&headers) else {
-        return unauthorized("missing session git token");
-    };
-    let auth = match authorize(&state, &token, &repo, "read", &[]).await {
-        Ok(auth) => auth,
-        Err(resp) => return resp,
-    };
-    let Some((upstream, gh_token)) = allow_credentials(&state, auth) else {
-        return (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response();
-    };
-    let url = format!("{upstream}/{repo}.git/info/refs?service={}", query.service);
-    proxy_request(&state.client, wreq::Method::GET, &url, &headers, &gh_token, None).await
-}
-
 async fn handle_upload_pack(
     State(state): State<GitHttpState>,
     Path((owner, repo_git)): Path<(String, String)>,
@@ -125,11 +142,13 @@ async fn handle_upload_pack(
     let url = format!("{upstream}/{repo}.git/git-upload-pack");
     proxy_request(
         &state.client,
-        wreq::Method::POST,
-        &url,
-        &headers,
-        &gh_token,
-        Some(bytes.to_vec()),
+        ProxyReq {
+            method: wreq::Method::POST,
+            url: &url,
+            headers: &headers,
+            gh_token: &gh_token,
+            body: Some(bytes.to_vec()),
+        },
     )
     .await
 }
@@ -143,14 +162,8 @@ async fn handle_receive_pack(
     let Some(repo) = parse_repo(&owner, &repo_git) else {
         return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
     };
-    if let Some(enc) = headers
-        .get(header::CONTENT_ENCODING)
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        && !enc.is_empty()
-        && !enc.eq_ignore_ascii_case("identity")
-    {
-        return (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported content encoding").into_response();
+    if let Err(resp) = check_identity_encoding(&headers) {
+        return resp;
     }
     let Some(token) = extract_session_token(&headers) else {
         return unauthorized("missing session git token");
@@ -170,20 +183,7 @@ async fn handle_receive_pack(
         Err(resp) => return resp,
     };
     if auth.status == "deny_push" {
-        let reason = auth
-            .reason
-            .as_deref()
-            .unwrap_or("push refused by branch policy");
-        let report = frame_receive_pack_refusal(&parsed.refs, reason, parsed.sideband);
-        return (
-            StatusCode::OK,
-            [(
-                header::CONTENT_TYPE,
-                "application/x-git-receive-pack-result",
-            )],
-            report,
-        )
-            .into_response();
+        return refuse_push(&parsed.refs, auth.reason.as_deref(), parsed.sideband);
     }
     let Some((upstream, gh_token)) = allow_credentials(&state, auth) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response();
@@ -191,13 +191,44 @@ async fn handle_receive_pack(
     let url = format!("{upstream}/{repo}.git/git-receive-pack");
     proxy_request(
         &state.client,
-        wreq::Method::POST,
-        &url,
-        &headers,
-        &gh_token,
-        Some(bytes.to_vec()),
+        ProxyReq {
+            method: wreq::Method::POST,
+            url: &url,
+            headers: &headers,
+            gh_token: &gh_token,
+            body: Some(bytes.to_vec()),
+        },
     )
     .await
+}
+
+fn check_identity_encoding(headers: &HeaderMap) -> Result<(), Response> {
+    if let Some(enc) = headers
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        && !enc.is_empty()
+        && !enc.eq_ignore_ascii_case("identity")
+    {
+        return Err(
+            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported content encoding").into_response(),
+        );
+    }
+    Ok(())
+}
+
+fn refuse_push(refs: &[String], reason: Option<&str>, sideband: bool) -> Response {
+    let reason = reason.unwrap_or("push refused by branch policy");
+    let report = frame_receive_pack_refusal(refs, reason, sideband);
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "application/x-git-receive-pack-result",
+        )],
+        report,
+    )
+        .into_response()
 }
 
 fn parse_repo(owner: &str, repo_git: &str) -> Option<String> {
@@ -272,31 +303,24 @@ fn allow_credentials(state: &GitHttpState, auth: AuthorizeRes) -> Option<(String
     Some((upstream.trim_end_matches('/').to_owned(), gh_token))
 }
 
-async fn proxy_request(
-    client: &wreq::Client,
-    method: wreq::Method,
-    url: &str,
-    in_headers: &HeaderMap,
-    gh_token: &str,
-    body: Option<Vec<u8>>,
-) -> Response {
+async fn proxy_request(client: &wreq::Client, req_in: ProxyReq<'_>) -> Response {
     let basic = base64::engine::general_purpose::STANDARD
-        .encode(format!("x-access-token:{gh_token}"));
+        .encode(format!("x-access-token:{}", req_in.gh_token));
     let mut req = client
-        .request(method, url)
+        .request(req_in.method, req_in.url)
         .header("authorization", format!("Basic {basic}"));
     for name in ["content-type", "git-protocol", "accept", "accept-encoding"] {
-        if let Some(val) = in_headers.get(name).and_then(|v| v.to_str().ok()) {
+        if let Some(val) = req_in.headers.get(name).and_then(|v| v.to_str().ok()) {
             req = req.header(name, val);
         }
     }
-    if let Some(bytes) = body {
+    if let Some(bytes) = req_in.body {
         req = req.body(bytes);
     }
     let resp = match req.send().await {
         Ok(resp) => resp,
         Err(err) => {
-            let msg = err.to_string().replace(gh_token, "[redacted]");
+            let msg = err.to_string().replace(req_in.gh_token, "[redacted]");
             return (StatusCode::BAD_GATEWAY, format!("upstream git failed: {msg}")).into_response();
         }
     };
