@@ -140,6 +140,14 @@ async fn configure_cloudflare(host: &DynachoHost) {
         )
         .await
         .unwrap();
+    host.kernel
+        .call_service(
+            "service.sandbox_router",
+            "configure",
+            Payload::json(&json!({ "isolate_runtime_id": "cloudflare" })).unwrap(),
+        )
+        .await
+        .unwrap();
 }
 
 async fn list_session_tools(
