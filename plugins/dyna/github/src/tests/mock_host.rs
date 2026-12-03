@@ -90,6 +90,7 @@ struct MockState {
     sandbox_runtime_id: Option<String>,
     sandbox_calls: Vec<(String, Value)>,
     sandbox_fail_msg: Option<String>,
+    session_tree_fail: Option<String>,
 }
 
 impl MockState {
@@ -115,6 +116,7 @@ impl MockState {
             sandbox_runtime_id: None,
             sandbox_calls: Vec::new(),
             sandbox_fail_msg: None,
+            session_tree_fail: None,
         }
     }
 
@@ -185,6 +187,10 @@ impl MockHost {
 
     pub(crate) fn set_sandbox_fail(&self, msg: Option<&str>) {
         self.state.lock().unwrap().sandbox_fail_msg = msg.map(str::to_owned);
+    }
+
+    pub(crate) fn set_session_tree_fail(&self, msg: Option<&str>) {
+        self.state.lock().unwrap().session_tree_fail = msg.map(str::to_owned);
     }
 
     pub(crate) fn sandbox_calls(&self) -> Vec<(String, Value)> {
@@ -262,6 +268,9 @@ impl MockHost {
 
     fn handle_session_tree(&self, method: &str, input: &Value) -> Result<Value, HostError> {
         let s = self.state.lock().unwrap();
+        if let Some(msg) = s.session_tree_fail.as_deref() {
+            return Err(HostError::new("transient", msg));
+        }
         match method {
             METHOD_GET_NODE => {
                 let req: GetNodeReq = serde_json::from_value(input.clone()).unwrap();

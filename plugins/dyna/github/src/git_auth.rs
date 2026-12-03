@@ -95,9 +95,15 @@ pub(crate) async fn authorize_git_http(
     let Some(tok_rec) = find_token(host.as_ref(), &req.token).await? else {
         return Ok(reject("unauthorized", "invalid session git token"));
     };
-    let Some(node) = fetch_open_session(host.as_ref(), &tok_rec.session_id).await else {
-        revoke_session_tokens(host.as_ref(), &[tok_rec.session_id]).await;
-        return Ok(reject("unauthorized", "session is closed"));
+    let node = match fetch_open_session(host.as_ref(), &tok_rec.session_id).await {
+        SessionLookup::Open(node) => node,
+        SessionLookup::Closed => {
+            revoke_session_tokens(host.as_ref(), &[tok_rec.session_id]).await;
+            return Ok(reject("unauthorized", "session is closed"));
+        }
+        SessionLookup::Unavailable => {
+            return Ok(reject("unavailable", "session lookup failed"));
+        }
     };
     let repos = load_repos(host.as_ref()).await?;
     let Some(registered) = repos
@@ -212,7 +218,7 @@ async fn resolve_default_branch(
 }
 
 async fn find_token(host: &dyn Host, raw: &str) -> Result<Option<StoredGitToken>, HostError> {
-    let Some((session_id, secret)) = raw.split_once('.') else {
+    let Some((session_id, secret)) = raw.rsplit_once('.') else {
         return Ok(None);
     };
     if session_id.is_empty() || secret.is_empty() {
@@ -229,17 +235,21 @@ async fn find_token(host: &dyn Host, raw: &str) -> Result<Option<StoredGitToken>
     }
 }
 
-async fn fetch_open_session(host: &dyn Host, session_id: &str) -> Option<SessionTreeNode> {
+enum SessionLookup {
+    Open(SessionTreeNode),
+    Closed,
+    Unavailable,
+}
+
+async fn fetch_open_session(host: &dyn Host, session_id: &str) -> SessionLookup {
     let req = GetNodeReq {
         session_id: session_id.to_owned(),
     };
-    let node: SessionTreeNode = call_json(host, SESSION_TREE, METHOD_GET_NODE, &req)
-        .await
-        .ok()?;
-    if !node.active {
-        return None;
+    match call_json::<_, _, SessionTreeNode>(host, SESSION_TREE, METHOD_GET_NODE, &req).await {
+        Ok(node) if node.active => SessionLookup::Open(node),
+        Ok(_) => SessionLookup::Closed,
+        Err(_) => SessionLookup::Unavailable,
     }
-    Some(node)
 }
 
 fn generate_secret() -> Result<String, HostError> {

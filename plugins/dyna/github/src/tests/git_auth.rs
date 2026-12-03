@@ -272,3 +272,52 @@ async fn system_prompt_lists_room_repos_only_for_sandboxed_sessions() {
             .contains("/workspace/acme/widget")
     );
 }
+
+#[tokio::test]
+async fn transient_session_tree_error_preserves_token_and_empty_push_is_noop_allowed() {
+    let host = MockHost::new();
+    let state = PluginState::new();
+    state.set_git_base_url(Some("http://127.0.0.1:7431".to_owned()));
+    host.add_session("room_a", "ses_1", "root");
+    host.set_sandbox_runtime(Some("test-box"));
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "acme/widget", "room_id": "room_a", "pr_events": false }),
+    )
+    .await
+    .unwrap();
+    let payload = json!({ "session_id": "ses_1", "room_id": "room_a", "session_name": "root" });
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    api::on_intercept(&state, h, TOPIC_WORKSPACE_PREPARE, payload)
+        .await
+        .unwrap();
+    let token = extract_token_from_cmd(
+        host.sandbox_calls()[0].1["arguments"]["command"]
+            .as_str()
+            .unwrap(),
+    );
+
+    host.set_session_tree_fail(Some("db busy"));
+    let unavailable = call_owner(
+        &state,
+        &host,
+        "authorize_git_http",
+        json!({ "token": token, "repo": "acme/widget", "op": "read", "refs": [] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(unavailable["status"], "unavailable");
+
+    host.set_session_tree_fail(None);
+    let recovered = call_owner(
+        &state,
+        &host,
+        "authorize_git_http",
+        json!({ "token": token, "repo": "acme/widget", "op": "push", "refs": [] }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered["status"], "allow");
+}
