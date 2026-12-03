@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use dyna_accounts_contracts::{
     AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
-    ListModelsRes, ModelOption, ProviderCapability,
+    ListModelsRes, ModelOption,
 };
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::agent::PreTurnPayload;
@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use crate::edit::require;
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, POOL_SERVICE, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, SERVICE};
 use crate::models::{LinkEnvelope, Profile, ResolveRes};
 use crate::store;
 
@@ -30,7 +30,7 @@ pub(crate) async fn list_account_providers<H: Host + ?Sized>(
     .await
     {
         Ok(res) => Ok(res.providers),
-        Err(err) if err.code == "service_not_found" => Ok(default_account_providers()),
+        Err(err) if err.code == "service_not_found" => Ok(Vec::new()),
         Err(err) => Err(err),
     }
 }
@@ -45,37 +45,20 @@ pub(crate) async fn list_models<H: Host + ?Sized>(host: &H, provider_id: &str) -
         .unwrap_or_default()
 }
 
-fn default_account_providers() -> Vec<AccountProvider> {
-    [
-        ("anthropic", "Claude", "sparkles"),
-        ("openai", "ChatGPT", "message-circle"),
-        ("opencode-go", "OpenCode Go", "sparkles"),
-    ]
-    .into_iter()
-    .map(|(id, name, icon)| AccountProvider {
-        id: id.to_owned(),
-        name: name.to_owned(),
-        icon: icon.to_owned(),
-        service: POOL_SERVICE.to_owned(),
-        runtime_id: None,
-        auth_kind: if id == "opencode-go" {
-            dyna_accounts_contracts::AuthKind::ApiKey
-        } else {
-            dyna_accounts_contracts::AuthKind::SignIn
-        },
-        capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
-    })
-    .collect()
+async fn find_account_provider<H: Host + ?Sized>(
+    host: &H,
+    provider_id: &str,
+) -> Result<Option<AccountProvider>, HostError> {
+    let providers = list_account_providers(host).await?;
+    Ok(providers.into_iter().find(|p| p.id == provider_id))
 }
 
 async fn account_runtime_id<H: Host + ?Sized>(
     host: &H,
     provider_id: &str,
 ) -> Result<Option<String>, HostError> {
-    let providers = list_account_providers(host).await?;
-    Ok(providers
-        .into_iter()
-        .find(|p| p.id == provider_id)
+    Ok(find_account_provider(host, provider_id)
+        .await?
         .and_then(|p| p.runtime_id)
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty()))
@@ -209,7 +192,13 @@ async fn dispatch<H: Host + ?Sized>(
     req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
     let max_tokens = req.config.max_tokens;
-    if let Some(runtime_id) = account_runtime_id(host, &profile.provider).await? {
+    let provider = find_account_provider(host, &profile.provider).await?;
+    if let Some(runtime_id) = provider
+        .as_ref()
+        .and_then(|p| p.runtime_id.as_deref())
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
         return Err(HostError::new(
             "runtime_profile",
             format!(
@@ -218,6 +207,18 @@ async fn dispatch<H: Host + ?Sized>(
             ),
         ));
     }
+    let target_service = provider
+        .map(|p| p.service.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            HostError::new(
+                "provider_not_found",
+                format!(
+                    "provider '{}' is not registered with {ACCOUNTS_SERVICE}",
+                    profile.provider
+                ),
+            )
+        })?;
     let config = ModelConfig {
         provider: profile.provider.clone(),
         model: profile.model.clone(),
@@ -228,7 +229,7 @@ async fn dispatch<H: Host + ?Sized>(
         reasoning_effort: profile.thinking,
     };
     let forwarded = CompleteReq { config, ..req };
-    call_json(host, POOL_SERVICE, "complete", &forwarded).await
+    call_json(host, &target_service, "complete", &forwarded).await
 }
 
 pub(crate) async fn on_pre_turn<H: Host + ?Sized>(

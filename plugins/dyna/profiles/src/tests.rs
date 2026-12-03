@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use dyna_accounts_contracts::{
-    AccountProvider, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes, ListModelsReq,
-    ListModelsRes, ModelOption,
+    AccountProvider, AuthKind, LIST_ACCOUNT_PROVIDERS, LIST_MODELS, ListAccountProvidersRes,
+    ListModelsReq, ListModelsRes, ModelOption, ProviderCapability,
 };
 use dyna_session_contracts::{
     GetNodeReq, ListNodesReq, ListNodesRes, METHOD_GET_NODE, METHOD_LIST_NODES, SESSION_TREE,
@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, ID, OPS_SERVICE, POOL_SERVICE, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, OPS_SERVICE, SERVICE};
+
+pub(super) const TEST_POOL_SERVICE: &str = "service.test_model_pool";
 
 mod account_providers;
 mod calls;
@@ -37,11 +39,27 @@ struct FakeHost {
 
 impl FakeHost {
     fn new() -> Self {
+        let default_providers = [
+            ("anthropic", "Claude", "sparkles", AuthKind::SignIn),
+            ("openai", "ChatGPT", "message-circle", AuthKind::SignIn),
+            ("opencode-go", "OpenCode Go", "sparkles", AuthKind::ApiKey),
+        ]
+        .into_iter()
+        .map(|(id, name, icon, auth_kind)| AccountProvider {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            icon: icon.to_owned(),
+            service: TEST_POOL_SERVICE.to_owned(),
+            runtime_id: None,
+            auth_kind,
+            capabilities: vec![ProviderCapability::Usage, ProviderCapability::Preferred],
+        })
+        .collect();
         Self {
             kv: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
-            account_providers: Mutex::new(None),
+            account_providers: Mutex::new(Some(default_providers)),
             models: Mutex::new(BTreeMap::new()),
             op_state: "done",
         }
@@ -123,7 +141,10 @@ impl FakeHost {
             })),
             (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (ACCOUNTS_SERVICE, LIST_MODELS) => self.list_models(input),
-            (POOL_SERVICE, "complete") => Ok(completion("from pool")),
+            (TEST_POOL_SERVICE, "complete") => Ok(completion("from pool")),
+            (svc, "complete") if svc.starts_with("service.custom_") => {
+                Ok(completion(&format!("from {svc}")))
+            }
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
             (services::TOOLS, _) | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
