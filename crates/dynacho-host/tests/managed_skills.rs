@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use dyna_accounts_contracts::{ACCOUNTS_SERVICE, REGISTER_PROVIDER};
 use dynacho_host::{DynachoHost, PluginsConfig};
 use nacho_contracts::agent::LoopPhase;
@@ -42,7 +44,6 @@ async fn skill(host: &DynachoHost, session: &str, args: Value) -> InvokeToolRes 
 }
 
 async fn model_step(host: &DynachoHost, session: &str) -> Vec<ChatMessage> {
-    // Stop after the mock answers, before it can execute any tool.
     let turn: nacho_contracts::agent::TurnRes = call(
         host,
         services::LOOP,
