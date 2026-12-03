@@ -282,7 +282,6 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     let provider_id = input.provider.trim().to_owned();
     let model = input.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
-    let sandbox_service = sandbox::resolve_sandbox_service(host, input.session_id).await;
     let account_id = resolve_single_account(state, &provider_id, input.account_id);
     let system_prompt = match input.system_prompt {
         Some(prompt) => prompt.to_owned(),
@@ -298,14 +297,8 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         system_prompt: &system_prompt,
         prompt_meta: prompt_meta.clone(),
     };
-    let (managed, is_new) = ensure_live_session(
-        state,
-        host,
-        &vendor,
-        &launch,
-        (sandbox_service, mcp_bearer),
-    )
-    .await?;
+    let (managed, is_new) =
+        ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let effective_prompt = if is_new
         && prompt_meta.is_none()
@@ -357,9 +350,8 @@ async fn ensure_live_session<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
-    mcp: (Option<String>, String),
+    mcp_bearer: String,
 ) -> Result<(ManagedSession, bool), HostError> {
-    let (sandbox_service, mcp_bearer) = mcp;
     if let Some(existing) = state.supervisor.get(launch.session_id)
         && existing.account_id == launch.account_id
         && existing.provider_id == launch.provider_id
@@ -379,7 +371,8 @@ async fn ensure_live_session<H: Host + ?Sized>(
         state,
         launch.session_id,
         vendor,
-        (sandbox_service, mcp_bearer.clone(), excluded_tools),
+        mcp_bearer.clone(),
+        excluded_tools,
     );
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
@@ -564,19 +557,17 @@ fn register_session_mcp(
     state: &AgentCliState,
     session_id: &str,
     vendor: &Arc<dyn AcpVendor>,
-    binding: (Option<String>, String, Vec<String>),
+    bearer: String,
+    excluded_tools: Vec<String>,
 ) -> Arc<AtomicUsize> {
-    let (sandbox_service, bearer, excluded_tools) = binding;
     let in_flight = Arc::new(AtomicUsize::new(0));
     state.mcp_registry.insert(
         session_id.to_owned(),
         SessionMcpAuth {
             bearer,
-            sandbox_service,
             vendor: Arc::clone(vendor),
             in_flight: Arc::clone(&in_flight),
             excluded_tools,
-            routes: Arc::new(std::sync::RwLock::new(None)),
             telemetry: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         },
     );

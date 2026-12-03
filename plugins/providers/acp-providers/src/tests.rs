@@ -52,8 +52,8 @@ struct FakeHost {
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
     runtimes: Mutex<Vec<Value>>,
+    thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
-    sandbox_tools: Mutex<Vec<Value>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     system_prompt: Mutex<Option<String>>,
@@ -79,14 +79,10 @@ impl FakeHost {
                 "priority": 50,
                 "readiness": "ready"
             })]),
+            thread_sandboxes: Mutex::new(BTreeMap::new()),
             tool_defs: Mutex::new(vec![json!({
                 "name": "read_file",
                 "description": "host read",
-                "parameters": { "type": "object" }
-            })]),
-            sandbox_tools: Mutex::new(vec![json!({
-                "name": "read_file",
-                "description": "read",
                 "parameters": { "type": "object" }
             })]),
             session_tool_modes: Mutex::new(BTreeMap::new()),
@@ -122,9 +118,7 @@ impl FakeHost {
                 "runtime_id": "fake-sandbox",
                 "ready": true,
             })),
-            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(json!({
-                "tools": self.sandbox_tools.lock().unwrap().clone(),
-            })),
+            (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS) => Ok(json!({ "tools": [] })),
             (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL) => {
                 Ok(tool_invoke_ok("sandbox", &input))
             }
@@ -137,24 +131,12 @@ impl FakeHost {
                 "session_id": input["session_id"],
                 "cleared": true,
             })),
-            (TOOLS_SERVICE, "list_defs") => Ok(json!({
-                "tools": self.tool_defs.lock().unwrap().clone(),
-            })),
-            (TOOLS_SERVICE, "get_session_tool_mode") => {
+            (TOOLS_SERVICE, _) => self.tools_service(method, input),
+            (RUNTIMES_SERVICE, "get_thread_sandbox") => {
                 let sid = input["session_id"].as_str().unwrap_or_default();
-                let mode = self
-                    .session_tool_modes
-                    .lock()
-                    .unwrap()
-                    .get(sid)
-                    .cloned()
-                    .unwrap_or_else(|| "all".to_owned());
-                if mode == "error" {
-                    return Err(HostError::new("storage_error", "tool mode storage unavailable"));
-                }
-                Ok(json!({ "session_id": sid, "mode": mode }))
+                let runtime_id = self.thread_sandboxes.lock().unwrap().get(sid).cloned();
+                Ok(json!({ "session_id": sid, "runtime_id": runtime_id }))
             }
-            (TOOLS_SERVICE, "invoke") => Ok(tool_invoke_ok("host", &input)),
             (RUNTIMES_SERVICE, "list") => Ok(json!({
                 "runtimes": self.runtimes.lock().unwrap().clone(),
                 "default_runtime_id": "local",
@@ -162,6 +144,48 @@ impl FakeHost {
             (RUNTIMES_SERVICE, _) => Ok(Value::Null),
             (ACCOUNTS_SERVICE, _) => self.accounts_service(method, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
+        }
+    }
+
+    fn tools_service(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let mode = self
+            .session_tool_modes
+            .lock()
+            .unwrap()
+            .get(sid)
+            .cloned()
+            .unwrap_or_else(|| "all".to_owned());
+        match method {
+            "list_defs" => {
+                if mode == "error" {
+                    return Err(HostError::new("storage_error", "tool mode storage unavailable"));
+                }
+                let tools: Vec<Value> = self
+                    .tool_defs
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|t| mode_allows(&mode, t["name"].as_str().unwrap_or_default()))
+                    .cloned()
+                    .collect();
+                Ok(json!({ "tools": tools }))
+            }
+            "invoke" => {
+                if mode == "error" {
+                    return Err(HostError::new("storage_error", "tool mode storage unavailable"));
+                }
+                let tool_name = input["tool_name"].as_str().unwrap_or_default();
+                if !mode_allows(&mode, tool_name) {
+                    return Ok(json!({
+                        "ok": false,
+                        "summary": "tool failed",
+                        "output": format!("tool '{tool_name}' is disabled in {mode} tool mode"),
+                    }));
+                }
+                Ok(tool_invoke_ok("tools-core", &input))
+            }
+            other => Err(HostError::new("unknown_method", other)),
         }
     }
 
@@ -295,6 +319,14 @@ impl FakeHost {
             }
             other => Err(HostError::new("unknown_method", other)),
         }
+    }
+}
+
+fn mode_allows(mode: &str, name: &str) -> bool {
+    match mode {
+        "normal" => name != "code_exec",
+        "codemode_only" => name == "code_exec",
+        _ => true,
     }
 }
 

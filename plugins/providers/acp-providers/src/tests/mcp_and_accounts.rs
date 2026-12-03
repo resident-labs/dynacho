@@ -5,7 +5,10 @@ use std::sync::atomic::AtomicUsize;
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
 };
-use sandbox_contracts::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
+use sandbox_contracts::{
+    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
+    SANDBOX_ROUTER_SERVICE,
+};
 use serde_json::{Value, json};
 
 use super::*;
@@ -32,14 +35,12 @@ async fn post_mcp(url: &str, bearer: &str, body: Value) -> (u16, Value) {
     (status, json)
 }
 
-fn make_mcp_auth(sandbox_service: Option<&str>) -> SessionMcpAuth {
+fn make_mcp_auth() -> SessionMcpAuth {
     SessionMcpAuth {
         bearer: "secret123".to_owned(),
-        sandbox_service: sandbox_service.map(str::to_owned),
         vendor: FakeVendor::arc("fake-agy", true),
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
-        routes: Arc::new(std::sync::RwLock::new(None)),
         telemetry: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
     }
 }
@@ -55,48 +56,35 @@ fn turn_req(sid: &str, provider: &str, model: &str) -> Value {
 }
 
 #[tokio::test]
-async fn mcp_sandbox_bearer_auth_and_roundtrip_for_remote_and_local_sessions() {
+async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let host = Arc::new(FakeHost::new());
+    host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
-    registry.insert("s_remote".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
-    registry.insert("s_local".to_owned(), make_mcp_auth(None));
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry)).await.unwrap();
+    registry.insert("s_remote".to_owned(), make_mcp_auth());
+    registry.insert("s_local".to_owned(), make_mcp_auth());
 
     let remote_url = format!("http://{}/mcp/s_remote/sandbox", server.addr);
-    let (status, unauth) = post_mcp(
-        &remote_url,
-        "wrong",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/list"}),
-    )
-    .await;
+    let (status, unauth) = post_mcp(&remote_url, "wrong", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
     assert_eq!(status, 401);
     assert_eq!(unauth["error"], "unauthorized");
 
-    let (_, list) = post_mcp(
-        &remote_url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-    )
-    .await;
-    let names: Vec<&str> = list["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|t| t["name"].as_str().unwrap())
-        .collect();
+    let (_, list) = post_mcp(&remote_url, "secret123", json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})).await;
+    let names: Vec<&str> = list["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(names, ["read_file"]);
+    let list_calls = host.calls_to(TOOLS_SERVICE, "list_defs");
+    assert_eq!(list_calls.len(), 1);
+    assert_eq!(list_calls[0]["session_id"], "s_remote");
+    assert_eq!(list_calls[0]["host_only"], false);
 
     let (_, remote_call) = post_mcp(
         &remote_url,
         "secret123",
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"x","toolSummary":"strip"}}}),
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":" read_file ","arguments":{"path":"x","toolSummary":"strip"}}}),
     )
     .await;
     let remote_text = remote_call["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(remote_text.contains("sandbox:\"read_file\"") && !remote_text.contains("toolSummary"));
-    assert!(!host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
+    assert!(remote_text.contains("tools-core:\"read_file\"") && !remote_text.contains("toolSummary"));
     let queue = registry.session_telemetry("s_remote").unwrap();
     let timing = queue.lock().unwrap().pop_front().unwrap();
     assert!(timing.mcp_started_at_ms > 0);
@@ -109,8 +97,17 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_for_remote_and_local_sessions() {
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"y"}}}),
     )
     .await;
-    assert!(local_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
-    assert!(!host.calls_to(TOOLS_SERVICE, "invoke").is_empty());
+    assert!(local_call["result"]["content"][0]["text"].as_str().unwrap().contains("tools-core:\"read_file\""));
+
+    let invokes = host.calls_to(TOOLS_SERVICE, "invoke");
+    assert_eq!(invokes.len(), 2);
+    assert_eq!(invokes[0]["session_id"], "s_remote");
+    assert_eq!(invokes[0]["host_only"], false);
+    assert_eq!(invokes[1]["session_id"], "s_local");
+    assert_eq!(invokes[1]["host_only"], false);
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
+    assert!(host.calls_to(TOOLS_SERVICE, "get_session_tool_mode").is_empty());
 }
 
 #[tokio::test]
@@ -158,7 +155,7 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    let mut auth = make_mcp_auth(None);
+    let mut auth = make_mcp_auth();
     auth.excluded_tools = excluded;
     registry.insert("s_dedup".to_owned(), auth);
 
@@ -173,9 +170,9 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     assert_eq!(names, ["read_file", "write_file"]);
 }
 
-async fn setup_mode_mcp(sid: &str, mode: &str) -> (mcp::McpServerHandle, String) {
+async fn setup_mode_mcp(sid: &str, mode: &str) -> (Arc<FakeHost>, mcp::McpServerHandle, String) {
     let host = Arc::new(FakeHost::new());
-    host.sandbox_tools.lock().unwrap().push(json!({
+    host.tool_defs.lock().unwrap().push(json!({
         "name": "code_exec",
         "description": "js",
         "parameters": { "type": "object" }
@@ -188,14 +185,14 @@ async fn setup_mode_mcp(sid: &str, mode: &str) -> (mcp::McpServerHandle, String)
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    registry.insert(sid.to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    registry.insert(sid.to_owned(), make_mcp_auth());
     let url = format!("http://{}/mcp/{sid}/sandbox", server.addr);
-    (server, url)
+    (host, server, url)
 }
 
 #[tokio::test]
 async fn mcp_sandbox_codemode_only_exposes_only_code_exec() {
-    let (_server, url) = setup_mode_mcp("s_code", "codemode_only").await;
+    let (host, _server, url) = setup_mode_mcp("s_code", "codemode_only").await;
     let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
@@ -211,17 +208,19 @@ async fn mcp_sandbox_codemode_only_exposes_only_code_exec() {
         json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a.py"}}}),
     )
     .await;
+    assert_eq!(blocked["result"]["isError"], true);
     assert!(
-        blocked["error"]["message"]
+        blocked["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("disabled in codemode_only tool mode")
     );
+    assert!(host.calls_to(TOOLS_SERVICE, "get_session_tool_mode").is_empty());
 }
 
 #[tokio::test]
 async fn mcp_sandbox_normal_mode_excludes_code_exec() {
-    let (_server, url) = setup_mode_mcp("s_norm", "normal").await;
+    let (host, _server, url) = setup_mode_mcp("s_norm", "normal").await;
     let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":3,"method":"tools/list"})).await;
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
@@ -238,17 +237,19 @@ async fn mcp_sandbox_normal_mode_excludes_code_exec() {
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"code_exec","arguments":{"code":"1+1"}}}),
     )
     .await;
+    assert_eq!(blocked["result"]["isError"], true);
     assert!(
-        blocked["error"]["message"]
+        blocked["result"]["content"][0]["text"]
             .as_str()
             .unwrap()
             .contains("disabled in normal tool mode")
     );
+    assert!(host.calls_to(TOOLS_SERVICE, "get_session_tool_mode").is_empty());
 }
 
 #[tokio::test]
 async fn mcp_sandbox_fails_closed_when_tool_mode_lookup_errors() {
-    let (_server, url) = setup_mode_mcp("s_err", "error").await;
+    let (_host, _server, url) = setup_mode_mcp("s_err", "error").await;
     let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
     assert!(
         list["error"]["message"]
@@ -330,7 +331,7 @@ async fn project_tool_result_attaches_name_backend_and_duration_from_mcp_telemet
 async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telemetry() {
     let host = FakeHost::new();
     let registry = McpRegistry::default();
-    registry.insert("ses_r".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    registry.insert("ses_r".to_owned(), make_mcp_auth());
     let queue = registry.session_telemetry("ses_r").unwrap();
     queue.lock().unwrap().push_back(mcp::ToolCallTelemetry {
         name: "code_exec".to_owned(),
@@ -387,7 +388,7 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    registry.insert("s_box".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    registry.insert("s_box".to_owned(), make_mcp_auth());
 
     let url = format!("http://{}/mcp/s_box/sandbox", server.addr);
     let (_, call) = post_mcp(
@@ -410,128 +411,70 @@ async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     )
     .await;
     assert_eq!(call["result"]["isError"], false);
-    let invokes = host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL);
+    let invokes = host.calls_to(TOOLS_SERVICE, "invoke");
     let payload = invokes.last().unwrap();
+    assert_eq!(payload["session_id"], "s_box");
     assert_eq!(payload["tool_name"], "code_exec");
+    assert_eq!(payload["host_only"], false);
     assert_eq!(payload["arguments"]["language"], "js");
     assert_eq!(payload["arguments"]["code"], "console.log(\"2\")");
     assert!(payload["arguments"].get("toolSummary").is_none());
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 }
 
 #[tokio::test]
-async fn mcp_bridge_merges_sandbox_and_host_tools_and_blocks_host_workspace_builtins() {
+async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct_runtime_calls() {
     let host = Arc::new(FakeHost::new());
+    host.thread_sandboxes
+        .lock()
+        .unwrap()
+        .insert("s_managed".to_owned(), "fake-sandbox".to_owned());
     host.tool_defs.lock().unwrap().extend([
-        json!({ "name": "write_file", "description": "host write", "parameters": {} }),
-        json!({ "name": "edit_file", "description": "host edit", "parameters": {} }),
-        json!({ "name": "search_files", "description": "host search", "parameters": {} }),
-        json!({ "name": "run_command", "description": "host shell", "parameters": {} }),
-        json!({ "name": "code_exec", "description": "host code", "parameters": {} }),
-        json!({ "name": "post", "description": "post to room", "parameters": {} }),
-        json!({ "name": "session", "description": "manage sessions", "parameters": {} }),
+        json!({ "name": "managed_shell", "description": "registered managed tool", "parameters": {} }),
+        json!({ "name": "github_whoami", "description": "excluded tool", "parameters": {} }),
     ]);
     let registry = Arc::new(McpRegistry::default());
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    registry.insert("s_merged".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    let mut auth = make_mcp_auth();
+    auth.excluded_tools = vec!["github_*".to_owned()];
+    registry.insert("s_managed".to_owned(), auth);
 
-    let url = format!("http://{}/mcp/s_merged/sandbox", server.addr);
+    let url = format!("http://{}/mcp/s_managed/sandbox", server.addr);
     let (_, list) = post_mcp(&url, "secret123", json!({"jsonrpc":"2.0","id":1,"method":"tools/list"})).await;
-    let tools = list["result"]["tools"].as_array().unwrap();
-    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["read_file", "post", "session"]);
-    assert_eq!(tools[0]["description"], "read");
-
-    let (_, host_call) = post_mcp(
-        &url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"post","arguments":{"text":"hi","toolSummary":"drop"}}}),
-    )
-    .await;
-    let host_text = host_call["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(host_text.contains("host:\"post\"") && !host_text.contains("toolSummary"));
-    let host_invokes = host.calls_to(TOOLS_SERVICE, "invoke");
-    assert_eq!(host_invokes.len(), 1);
-    assert_eq!(host_invokes[0]["session_id"], "s_merged");
-    assert_eq!(host_invokes[0]["tool_name"], "post");
-
-    let (_, sandbox_call) = post_mcp(
-        &url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a.rs"}}}),
-    )
-    .await;
-    assert!(
-        sandbox_call["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("sandbox:\"read_file\"")
-    );
-    let (_, leak_check) = post_mcp(
-        &url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"edit_file","arguments":{"path":"a.rs"}}}),
-    )
-    .await;
-    assert!(
-        leak_check["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("sandbox:\"edit_file\"")
-    );
-    assert_eq!(host.calls_to(TOOLS_SERVICE, "invoke").len(), 1);
-}
-
-#[tokio::test]
-async fn mcp_bridge_lazy_routes_host_tool_before_list_and_falls_back_when_sandbox_unsupported() {
-    let host = Arc::new(FakeHost::new());
-    host.tool_defs.lock().unwrap().push(json!({
-        "name": "post",
-        "description": "post to room",
-        "parameters": {}
-    }));
-    let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
-    registry.insert("s_lazy".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
-    registry.insert(
-        "s_fallback".to_owned(),
-        make_mcp_auth(Some("service.runtime.no_sandbox_contract")),
-    );
-
-    let lazy_url = format!("http://{}/mcp/s_lazy/sandbox", server.addr);
-    let (_, call) = post_mcp(
-        &lazy_url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"post","arguments":{"text":"early"}}}),
-    )
-    .await;
-    assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"post\""));
-
-    let fallback_url = format!("http://{}/mcp/s_fallback/sandbox", server.addr);
-    let (_, list) = post_mcp(
-        &fallback_url,
-        "secret123",
-        json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
-    )
-    .await;
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
         .unwrap()
         .iter()
         .map(|t| t["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["read_file", "post"]);
+    assert_eq!(names, ["read_file", "managed_shell"]);
 
-    let (_, fb_call) = post_mcp(
-        &fallback_url,
+    let (_, call) = post_mcp(
+        &url,
         "secret123",
-        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"x"}}}),
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"managed_shell","arguments":{"cmd":"pwd","toolSummary":"drop"}}}),
     )
     .await;
-    assert!(fb_call["result"]["content"][0]["text"].as_str().unwrap().contains("host:\"read_file\""));
+    let text = call["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("tools-core:\"managed_shell\"") && !text.contains("toolSummary"));
+
+    let (_, excluded) = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"github_whoami","arguments":{}}}),
+    )
+    .await;
+    assert!(excluded["error"]["message"].as_str().unwrap().contains("excluded"));
+
+    let invokes = host.calls_to(TOOLS_SERVICE, "invoke");
+    assert_eq!(invokes.len(), 1);
+    assert_eq!(invokes[0]["session_id"], "s_managed");
+    assert_eq!(invokes[0]["tool_name"], "managed_shell");
+    assert_eq!(invokes[0]["host_only"], false);
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_LIST_TOOLS).is_empty());
+    assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
 }
 
 #[tokio::test]
@@ -541,10 +484,10 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
     let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
         .await
         .unwrap();
-    let mut auth_a = make_mcp_auth(None);
+    let mut auth_a = make_mcp_auth();
     auth_a.bearer = "token_a".to_owned();
     auth_a.excluded_tools = vec!["github_*".to_owned()];
-    let mut auth_b = make_mcp_auth(None);
+    let mut auth_b = make_mcp_auth();
     auth_b.bearer = "token_b".to_owned();
     registry.insert("s_a".to_owned(), auth_a);
     registry.insert("s_b".to_owned(), auth_b);
@@ -574,54 +517,68 @@ async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocat
 }
 
 #[tokio::test]
-async fn sandbox_routing_respects_per_session_binding_without_eager_ensure() {
+async fn legacy_acp_sandbox_methods_are_removed() {
     let host = FakeHost::new();
-    seed_account(&host, "acct_1", "fake-agy", true).await;
     let log = Arc::new(FakeAcpLog::default());
-    let state = test_state("sandbox-route", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
+    let state = test_state("legacy-sandbox", vec![FakeVendor::arc("fake-agy", true)], log);
 
-    let _ = api::dispatch(
+    let err_sess = api::dispatch(
         &state,
         &host,
         "set_session_sandbox",
         json!({ "session_id": "s_remote", "runtime_id": "fake-sandbox" }),
     )
     .await
-    .unwrap();
-    let _ = api::dispatch(&state, &host, "run_turn", turn_req("s_remote", "fake-agy", "m"))
-        .await
-        .unwrap();
+    .unwrap_err();
+    assert_eq!(err_sess.code, "unknown_method");
+    let err_def = api::dispatch(
+        &state,
+        &host,
+        "set_default_sandbox",
+        json!({ "runtime_id": "fake-sandbox" }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err_def.code, "unknown_method");
+}
+
+#[tokio::test]
+async fn sandbox_routing_uses_thread_sandbox_binding_without_eager_ensure_or_fallback() {
+    let host = FakeHost::new();
+    host.runtimes.lock().unwrap().push(json!({
+        "id": "sandbox-router",
+        "plugin_id": "dyna.sandbox-router",
+        "service": SANDBOX_ROUTER_SERVICE,
+        "label": "Sandbox Router",
+        "icon": "box",
+        "description": "router",
+        "priority": 10,
+        "readiness": "ready"
+    }));
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    let state = test_state("sandbox-route", vec![FakeVendor::arc("fake-agy", true)], log);
+
+    host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
+    host.thread_sandboxes.lock().unwrap().insert("s_explicit_local".to_owned(), "local".to_owned());
+
+    let _ = api::dispatch(&state, &host, "run_turn", turn_req("s_remote", "fake-agy", "m")).await.unwrap();
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).is_empty());
 
-    let status = api::dispatch(
-        &state,
-        &host,
-        "compute_status",
-        json!({ "session_id": "s_remote" }),
-    )
-    .await
-    .unwrap();
+    let status = api::dispatch(&state, &host, "compute_status", json!({ "session_id": "s_remote" })).await.unwrap();
     assert_eq!(status["state"], "awake");
 
-    let local_status = api::dispatch(
-        &state,
-        &host,
-        "compute_status",
-        json!({ "session_id": "s_local" }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(local_status["state"], "none");
-
-    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_remote" }))
-        .await
-        .unwrap();
-    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_local" }))
-        .await
-        .unwrap();
+    for sid in ["s_explicit_local", "s_unbound"] {
+        let local_status = api::dispatch(&state, &host, "compute_status", json!({ "session_id": sid })).await.unwrap();
+        assert_eq!(local_status["state"], "none");
+        let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": sid })).await.unwrap();
+    }
+    let _ = api::dispatch(&state, &host, "clear", json!({ "session_id": "s_remote" })).await.unwrap();
     let clears = host.calls_to(FAKE_SANDBOX_SERVICE, "clear");
     assert_eq!(clears.len(), 1);
     assert_eq!(clears[0]["session_id"], "s_remote");
+    assert!(host.calls_to(SANDBOX_ROUTER_SERVICE, "compute_status").is_empty());
+    assert!(host.calls_to(SANDBOX_ROUTER_SERVICE, "clear").is_empty());
 }
 
 #[tokio::test]
