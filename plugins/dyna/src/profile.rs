@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::{RoomsState, run_approved};
-use crate::host::{Host, HostError, call_json, decode, encode};
+use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::ID;
 use crate::models::{RoomTree, SessionRecord};
 use crate::ops::{ExecuteApprovedReq, StartSessionReq, resolve_session_id};
@@ -12,7 +12,7 @@ use crate::redraw;
 use crate::session_meta;
 use crate::store::{self, put_tree, room_key};
 
-pub(crate) use crate::manifest::PROFILES_SERVICE;
+pub(crate) use crate::manifest::TOPIC_PROFILES_LOOKUP;
 pub(crate) const SET_PROFILE_KIND: &str = "session.set_profile";
 
 #[derive(Debug, Deserialize)]
@@ -71,7 +71,25 @@ pub(crate) async fn turn_model<H: Host + ?Sized>(
     if name.is_empty() {
         return Err(no_profile(session_id));
     }
-    call_json(host, PROFILES_SERVICE, "resolve", &json!({ "name": name })).await
+    resolve_profile(host, name).await
+}
+
+pub(crate) async fn resolve_profile<H: Host + ?Sized>(
+    host: &H,
+    name: &str,
+) -> Result<TurnModel, HostError> {
+    let val = host
+        .emit_intercept(
+            TOPIC_PROFILES_LOOKUP,
+            json!({ "method": "resolve", "name": name }),
+        )
+        .await?;
+    decode(val).map_err(|_| {
+        HostError::new(
+            "service_not_found",
+            format!("profile lookup for '{name}' was not handled"),
+        )
+    })
 }
 
 fn no_profile(session_id: &str) -> HostError {
@@ -99,7 +117,18 @@ pub(crate) async fn require_known<H: Host + ?Sized>(
     host: &H,
     profile: &str,
 ) -> Result<(), HostError> {
-    call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
+    let val = host
+        .emit_intercept(
+            TOPIC_PROFILES_LOOKUP,
+            json!({ "method": "get", "name": profile }),
+        )
+        .await?;
+    if val.get("profile").is_none() {
+        return Err(HostError::new(
+            "service_not_found",
+            format!("profile lookup for '{profile}' was not handled"),
+        ));
+    }
     Ok(())
 }
 
@@ -122,7 +151,7 @@ pub(crate) async fn set_profile<H: Host + ?Sized>(
     if !pre_approved && needs_approval(&tree, &caller, &target)? {
         return run_approved(host, SET_PROFILE_KIND, &req.room_id, &caller, &req).await;
     }
-    call_json::<_, _, Value>(host, PROFILES_SERVICE, "get", &json!({ "name": profile })).await?;
+    require_known(host, &profile).await?;
     let updated = write_profile(state, host, &req.room_id, &target, &profile).await?;
     if let Some(sess) = updated {
         let room_runtime = crate::ops::get_room(host, &req.room_id)

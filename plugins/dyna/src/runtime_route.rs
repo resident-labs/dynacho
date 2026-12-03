@@ -9,12 +9,11 @@ use serde_json::json;
 use crate::api::RoomsState;
 use crate::fold::{load_session, standing};
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{PROFILES_SERVICE, RUNTIMES_SERVICE};
+use crate::manifest::RUNTIMES_SERVICE;
 use crate::models::{
     EntryDelivery, FeedEntry, RoomTree, SessionRecord, SteerItem, box_runtime,
 };
 use crate::ops::SteerSessionRes;
-use crate::profile::TurnModel;
 use crate::store;
 
 pub(crate) struct ActivePost<'a> {
@@ -62,10 +61,7 @@ pub(crate) async fn profile_runtime_id<H: Host + ?Sized>(
     if name.is_empty() {
         return None;
     }
-    let Ok(model) =
-        call_json::<_, _, TurnModel>(host, PROFILES_SERVICE, "resolve", &json!({ "name": name }))
-            .await
-    else {
+    let Ok(model) = crate::profile::resolve_profile(host, name).await else {
         return None;
     };
     model

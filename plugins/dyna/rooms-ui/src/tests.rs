@@ -8,7 +8,9 @@ use nacho_contracts::services;
 use nacho_contracts::storage::{KvDeleteReq, KvGetReq, KvGetRes, KvPutReq};
 use nacho_contracts::tools::InvokeToolRes;
 use nacho_host_local::SqliteStoragePlugin;
-use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
@@ -103,7 +105,30 @@ impl PluginInstance for ProfilesStub {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(PROFILES_SERVICE)?;
+            let _ = ctx.intercept("dyna.profiles.lookup", 0)?;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != "dyna.profiles.lookup" {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let input: Value = data.parse_json()?;
+            if input["method"].as_str() != Some("get") {
+                return Err(KernelError::plugin(
+                    "unknown_method",
+                    input["method"].as_str().unwrap_or_default(),
+                ));
+            }
+            Ok(InterceptOutcome::Halt(Payload::json(
+                &json!({ "profile": { "name": input["name"] } }),
+            )?))
         })
     }
 

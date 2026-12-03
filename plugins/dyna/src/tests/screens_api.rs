@@ -34,6 +34,14 @@ impl Host for NoUiHost {
         self.inner.emit(topic, data)
     }
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.inner.emit_intercept(topic, data)
+    }
+
     fn now_ms(&self) -> i64 {
         self.inner.now_ms()
     }

@@ -414,7 +414,7 @@ async fn service_backed_profile_binds_local_loop_and_honest_sandbox_runtime() {
     host.profile_providers
         .lock()
         .unwrap()
-        .insert("astra".to_owned(), crate::manifest::PROFILES_SERVICE.to_owned());
+        .insert("astra".to_owned(), "service.test_model_provider".to_owned());
 
     let create_in = json!({ "name": "demo", "root_profile": "haiku", "runtime": "sandbox-router" });
     let created: CreateRoomRes =
@@ -454,7 +454,7 @@ async fn wake_rebinds_local_loop_and_sandbox_before_run_turn() {
     host.profile_providers
         .lock()
         .unwrap()
-        .insert("astra".to_owned(), crate::manifest::PROFILES_SERVICE.to_owned());
+        .insert("astra".to_owned(), "service.test_model_provider".to_owned());
 
     let create_in = json!({
         "name": "demo",
@@ -498,5 +498,5 @@ async fn wake_rebinds_local_loop_and_sandbox_before_run_turn() {
     );
     let turns = host.turn_reqs.lock().unwrap();
     assert_eq!(turns.len(), 1);
-    assert_eq!(turns[0].model_config.provider, crate::manifest::PROFILES_SERVICE);
+    assert_eq!(turns[0].model_config.provider, "service.test_model_provider");
 }
