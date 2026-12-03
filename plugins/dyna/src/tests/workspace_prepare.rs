@@ -38,7 +38,7 @@ async fn workspace_prepare_runs_once_before_turn_one_and_reruns_on_runtime_chang
             &state,
             &host,
             "create_room",
-            json!({ "name": "demo", "runtime": "incus-a" }),
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
         )
         .await
         .unwrap(),
@@ -81,7 +81,7 @@ async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error(
             &state,
             &host,
             "create_room",
-            json!({ "name": "local-room", "runtime": "local" }),
+            json!({ "name": "local-room", "root_profile": "haiku", "runtime": "local" }),
         )
         .await
         .unwrap(),
@@ -104,7 +104,7 @@ async fn workspace_prepare_skips_local_sessions_and_fails_turn_on_prepare_error(
             &state,
             &host,
             "create_room",
-            json!({ "name": "boxed", "runtime": "incus-a" }),
+            json!({ "name": "boxed", "root_profile": "haiku", "runtime": "incus-a" }),
         )
         .await
         .unwrap(),
