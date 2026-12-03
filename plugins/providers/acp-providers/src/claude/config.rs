@@ -14,7 +14,7 @@ pub const BROWSER_NOOP: &str = "'/bin/sh' '-c' 'exit 0' '--' '%s'";
 pub const DEFAULT_SYSTEM_PROMPT: &str =
     "Built-in tools are disabled. Use only the sandbox and configured MCP tools.";
 
-const DROPPED_ENV: [&str; 24] = [
+const DROPPED_ENV: [&str; 30] = [
     "CLAUDECODE",
     "CLAUDE_CODE_SESSION_ID",
     "CLAUDE_CODE_HOST_SESSION_ID",
@@ -33,6 +33,12 @@ const DROPPED_ENV: [&str; 24] = [
     "ANTHROPIC_BASE_URL",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "CLAUDE_CONFIG_DIR",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_DISABLE_AUTO_MEMORY",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_TELEMETRY",
+    "DISABLE_ERROR_REPORTING",
     "HTTPS_PROXY",
     "HTTP_PROXY",
     "ALL_PROXY",
@@ -65,6 +71,7 @@ pub fn stream_args(
         String::new(),
         "--setting-sources".to_owned(),
         String::new(),
+        "--disable-slash-commands".to_owned(),
         "--permission-mode".to_owned(),
         "bypassPermissions".to_owned(),
         "--allow-dangerously-skip-permissions".to_owned(),
@@ -215,6 +222,10 @@ pub fn build_clean_env(
     env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
     env.push(("DISABLE_TELEMETRY".to_owned(), "1".to_owned()));
     env.push(("DISABLE_ERROR_REPORTING".to_owned(), "1".to_owned()));
+    env.push((
+        "CLAUDE_CODE_DISABLE_AUTO_MEMORY".to_owned(),
+        "1".to_owned(),
+    ));
     env.push((
         "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_owned(),
         "1".to_owned(),

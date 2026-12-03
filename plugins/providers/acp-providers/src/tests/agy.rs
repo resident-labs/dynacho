@@ -90,9 +90,9 @@ fn config_writes_hooks_and_settings_and_builds_clean_env() {
 
     let hooks: Value =
         serde_json::from_slice(&fs::read(dir.join("config/hooks.json")).unwrap()).unwrap();
-    assert_eq!(hooks["hooks"]["PreToolUse"][0]["matcher"], "*");
+    assert_eq!(hooks["dyna-deny-builtins"]["PreToolUse"][0]["matcher"], "*");
     assert_eq!(
-        hooks["hooks"]["PreToolUse"][0]["hooks"][0]["command"],
+        hooks["dyna-deny-builtins"]["PreToolUse"][0]["hooks"][0]["command"],
         "/usr/local/bin/dyna-agy-hook"
     );
 

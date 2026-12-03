@@ -44,6 +44,8 @@ pub fn acp_args(account_dir: &Path, extra: &[&str]) -> Vec<String> {
     args.push(account_dir.to_string_lossy().into_owned());
     args.push("--app-data-dir".to_owned());
     args.push(APP_DATA_DIR.to_owned());
+    args.push("--include-default-customizations=false".to_owned());
+    args.push("--disable-telemetry".to_owned());
     args
 }
 
@@ -57,7 +59,7 @@ pub fn write_account_config(
     ensure_dir(&config_dir)?;
     ensure_dir(&app_dir)?;
     let hooks = json!({
-        "hooks": {
+        "dyna-deny-builtins": {
             "PreToolUse": [
                 {
                     "matcher": "*",

@@ -92,16 +92,25 @@ pub fn render_config_toml(allowed_mcp_servers: &[String]) -> String {
         "enable_telemetry = false\n\
          enable_update_checks = false\n\
          enable_auto_update = false\n\
+         enable_notifications = false\n\
          enable_connectors = false\n\
+         experimental_enable_document_library_connector = false\n\
+         experimental_enable_mistral_mcp_connector = false\n\
          enable_subagents = false\n\
          enable_background_processes = false\n\
          include_project_context = false\n\
          enable_file_autocomplete = false\n\
          enable_pr_monitoring = false\n\
          include_commit_signature = false\n\
+         auto_worktree = false\n\
+         outside_workdir = \"deny\"\n\
          default_approval_policy = \"auto-approve\"\n\
          default_agent = \"{DYNA_AGENT_NAME}\"\n\
+         enabled_agents = [\"{DYNA_AGENT_NAME}\", \"{DYNA_AGENT_NAME}-*\"]\n\
          disabled_skills = [\"*\"]\n\
+         experimental_enable_registry_skills = false\n\
+         disabled_plugins = [\"*\"]\n\
+         experimental_enable_remote_plugins = false\n\
          enabled_tools = [{enabled}]\n\
          disabled_tools = [{disabled}]\n"
     )
