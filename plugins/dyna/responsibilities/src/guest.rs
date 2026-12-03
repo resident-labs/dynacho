@@ -1,12 +1,14 @@
 use std::sync::Mutex;
 
-use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
+use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api;
 use crate::checkins;
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::manifest::{ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, VERSION};
+use crate::manifest::{
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_CHECKINS_TICK, TOPIC_REQUEST, VERSION,
+};
 use crate::models::{CheckinTickReq, CheckinsConfig};
 
 #[derive(Clone, Copy)]
@@ -92,6 +94,7 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         };
         *self.cfg.lock().unwrap_or_else(|e| e.into_inner()) = cfg.clone();
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.intercept(TOPIC_REQUEST, 0)?;
         let _ = ctx.subscribe(TOPIC_CHECKINS_TICK)?;
         block_on(checkins::schedule_tick(&cfg, &WasmHost { ctx }));
         Ok(())
@@ -133,6 +136,25 @@ impl NachoPlugin for DynaResponsibilitiesGuest {
         let _ = block_on(checkins::run_tick(&cfg, &host, CheckinTickReq::default()));
         block_on(checkins::schedule_tick(&cfg, &host));
         Ok(())
+    }
+
+    fn on_intercept(
+        &self,
+        ctx: PluginCtx,
+        topic: &str,
+        data: Payload,
+    ) -> Result<InterceptOutcome, PluginError> {
+        if topic != TOPIC_REQUEST {
+            return Ok(InterceptOutcome::Pass(data));
+        }
+        let value = if data.body.is_empty() {
+            Value::Null
+        } else {
+            data.parse_json()?
+        };
+        let host = WasmHost { ctx };
+        let res = block_on(api::on_request(&host, &Gate, value)).map_err(plugin_error)?;
+        Ok(InterceptOutcome::Halt(Payload::json(&res)?))
     }
 }
 

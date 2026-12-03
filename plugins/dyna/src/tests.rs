@@ -108,7 +108,6 @@ impl FakeHost {
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
             (services::STORAGE, "kv_delete") => self.kv_delete(input),
-            (crate::resp::SERVICE, "release") => self.release_hold(&input),
             (services::STORAGE, "log_append") => self.log_append(input),
             (services::STORAGE, "log_read") => self.log_read(input),
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
@@ -132,7 +131,6 @@ impl FakeHost {
             (services::FS_LOCAL, "write") => self.record_local_write(input),
             (services::LOOP, "clear") => self.record_clear(service, input),
             (svc, "deliver_post") => self.deliver_post(svc, input),
-            (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }
@@ -526,6 +524,14 @@ impl Host for FakeHost {
             match &self.ops_submit {
                 Some(hook) => hook(data),
                 None => Ok(data),
+            }
+        } else if topic == crate::resp::TOPIC_REQUEST {
+            let method = data.get("method").and_then(Value::as_str).unwrap_or("");
+            let params = data.get("params").cloned().unwrap_or(Value::Null);
+            match method {
+                "release" => self.release_hold(&params),
+                "list" => self.list_resp_holds(&params),
+                _ => Ok(data),
             }
         } else {
             Ok(data)

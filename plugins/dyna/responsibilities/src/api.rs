@@ -16,6 +16,32 @@ pub(crate) struct CallMeta<'a> {
     pub method: &'a str,
 }
 
+#[derive(serde::Deserialize)]
+struct InterceptReq {
+    method: String,
+    #[serde(default)]
+    params: Value,
+}
+
+pub(crate) async fn on_request<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    input: Value,
+) -> Result<Value, HostError> {
+    let req: InterceptReq = decode(input)?;
+    match req.method.as_str() {
+        "hold" => encode(&hold(host, gate, decode(req.params)?).await?),
+        "release" => encode(&release(host, gate, decode(req.params)?).await?),
+        "progress" => encode(&progress(host, gate, decode(req.params)?).await?),
+        "list" => encode(&list(host, decode(req.params)?).await?),
+        "transfer" => encode(&transfer(host, gate, decode(req.params)?).await?),
+        other => Err(HostError::new(
+            "unknown_method",
+            format!("unsupported request method '{other}'"),
+        )),
+    }
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,
