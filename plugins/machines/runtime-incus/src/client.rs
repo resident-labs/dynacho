@@ -318,11 +318,6 @@ fn build_instance_limits(config: &IncusRuntimeConfig) -> BTreeMap<String, String
     limits.insert("limits.cpu".to_owned(), cpus.to_string());
     limits.insert("limits.memory".to_owned(), format!("{}MiB", config.memory_mb));
     if !config.vm {
-        let cap_milli = u64::from(cpus) * 1_000;
-        if u64::from(config.cpu_milli) < cap_milli {
-            let pct = (u64::from(config.cpu_milli) * 100 / cap_milli).max(1);
-            limits.insert("limits.cpu.allowance".to_owned(), format!("{pct}%"));
-        }
         limits.insert("limits.processes".to_owned(), config.pids.to_string());
     }
     limits
@@ -335,12 +330,13 @@ fn build_instance_source(config: &IncusRuntimeConfig) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return copy_source(source);
+        return json!({
+            "type": "copy",
+            "source": source,
+            "instance_only": false,
+        });
     }
     let image = config.image.trim();
-    if let Some(snap) = image.strip_prefix("snapshot:").map(str::trim).filter(|s| !s.is_empty()) {
-        return copy_source(snap);
-    }
     if let Some(alias) = image.strip_prefix("local:").map(str::trim).filter(|s| !s.is_empty()) {
         return json!({
             "type": "image",
@@ -360,14 +356,6 @@ fn build_instance_source(config: &IncusRuntimeConfig) -> Value {
         "protocol": "oci",
         "server": config.image_server.trim(),
         "alias": image,
-    })
-}
-
-fn copy_source(source: &str) -> Value {
-    json!({
-        "type": "copy",
-        "source": source,
-        "instance_only": false,
     })
 }
 

@@ -256,18 +256,17 @@ async fn configure<H: Host>(
         .base_snapshot
         .as_deref()
         .is_some_and(|s| !s.trim().is_empty());
-    let empty_prefixed = config
+    let empty_local = config
         .image
         .trim()
         .strip_prefix("local:")
-        .or_else(|| config.image.trim().strip_prefix("snapshot:"))
         .is_some_and(|rest| rest.trim().is_empty());
     if config.endpoint.trim().is_empty()
         || config.max_concurrent == 0
         || config.cpu_milli == 0
         || config.memory_mb == 0
         || config.pids == 0
-        || (!has_snapshot && (config.image.trim().is_empty() || empty_prefixed))
+        || (!has_snapshot && (config.image.trim().is_empty() || empty_local))
     {
         return Err(HostError::new(
             "invalid_config",
@@ -439,8 +438,8 @@ async fn ensure_instance_ready<H: Host>(
         }
     } else {
         client::create_instance(host, config, &name).await?;
+        client::ensure_workspace_dir(host, config, &name).await?;
     }
-    client::ensure_workspace_dir(host, config, &name).await?;
     let record = InstanceRecord {
         session_id: session_id.to_owned(),
         instance_name: name,

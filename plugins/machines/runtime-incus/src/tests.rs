@@ -809,17 +809,12 @@ async fn code_exec_writes_helper_script_and_runs_node_inside_incus_instance() {
 }
 
 #[tokio::test]
-async fn sandbox_ensure_supports_local_snapshot_and_registry_image_refs() {
+async fn sandbox_ensure_supports_local_and_registry_image_refs() {
     let cases = [
         (
             "ses-local",
             "local:dynacho-dev",
             json!({ "type": "image", "alias": "dynacho-dev" }),
-        ),
-        (
-            "ses-snap",
-            "snapshot:dev-box/base",
-            json!({ "type": "copy", "source": "dev-box/base", "instance_only": false }),
         ),
         (
             "ses-ghcr",
@@ -861,14 +856,14 @@ async fn sandbox_ensure_supports_local_snapshot_and_registry_image_refs() {
         let body: Value = serde_json::from_str(create.body.as_deref().unwrap()).unwrap();
         assert_eq!(body["source"], expected_source);
         assert_eq!(body["config"]["limits.cpu"], "2");
-        assert_eq!(body["config"]["limits.cpu.allowance"], "75%");
+        assert!(body["config"].get("limits.cpu.allowance").is_none());
         assert_eq!(body["config"]["limits.memory"], "4096MiB");
         assert_eq!(body["config"]["limits.processes"], "2048");
     }
 }
 
 #[tokio::test]
-async fn configure_rejects_zero_resource_limits_and_empty_prefixed_images() {
+async fn configure_rejects_zero_resource_limits_and_empty_local_images() {
     let host = FakeHost::default();
     let gate = Gate::default();
     for field in ["cpu_milli", "memory_mb", "pids"] {
@@ -879,7 +874,7 @@ async fn configure_rejects_zero_resource_limits_and_empty_prefixed_images() {
             .unwrap_err();
         assert_eq!(err.code, "invalid_config");
     }
-    for bad_image in ["local:", "local:   ", "snapshot:", "snapshot: "] {
+    for bad_image in ["local:", "local:   "] {
         let mut cfg = configure_payload();
         cfg["image"] = json!(bad_image);
         let err = api::dispatch(&host, &gate, SERVICE, "configure", cfg)
