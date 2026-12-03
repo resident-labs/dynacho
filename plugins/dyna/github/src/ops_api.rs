@@ -14,27 +14,18 @@ use crate::rest::{Normalised, classify, normalise};
 use crate::transport::ApiResponse;
 
 const BODY_CAP: usize = 100 * 1024;
-const PR_OUTPUT_CAP: usize = 8 * 1024;
-const PR_MAX_LABELS: usize = 10;
-const PR_LABEL_CAP: usize = 64;
-const PR_TITLE_CAP: usize = 300;
+const PR_BODY_CAP: usize = 4 * 1024;
+const PR_LOGIN_CAP: usize = 64;
 const PR_ERROR_MESSAGE_CAP: usize = 256;
-const PR_SCALAR_KEYS: [&str; 15] = [
-    "number",
-    "html_url",
-    "state",
-    "draft",
-    "merged",
-    "merged_at",
-    "mergeable",
-    "mergeable_state",
-    "commits",
-    "additions",
-    "deletions",
-    "changed_files",
-    "created_at",
-    "updated_at",
-    "closed_at",
+const PR_TEXT_FIELDS: [(&str, usize); 8] = [
+    ("title", 300),
+    ("html_url", 384),
+    ("state", 32),
+    ("mergeable_state", 32),
+    ("merged_at", 32),
+    ("created_at", 32),
+    ("updated_at", 32),
+    ("closed_at", 32),
 ];
 
 #[derive(Deserialize)]
@@ -105,225 +96,154 @@ pub(crate) async fn send(
 
 pub(crate) fn shape_pr(response: &ApiResponse, include_body: bool) -> Result<Value, HostError> {
     let parsed = serde_json::from_str::<Value>(&response.body);
-    let github = OutsideOrigin::GitHub("github".to_owned());
+    let failed = |detail: Option<&str>| {
+        let status = response.status;
+        let message = match detail {
+            Some(detail) => format!("GitHub HTTP {status}: {detail}"),
+            None => format!("GitHub HTTP {status}"),
+        };
+        HostError::new("github_failed", message)
+    };
     if response.status >= 400 {
-        let mut message = format!("GitHub HTTP {}", response.status);
-        if let Ok(payload) = parsed
-            && let Some(detail) = payload.get("message").and_then(Value::as_str)
-            && !detail.is_empty()
-        {
-            let (short, _) = clip_utf8(detail, PR_ERROR_MESSAGE_CAP);
-            message.push_str(": ");
-            message.push_str(&wrap_outside(&github, &short));
+        let detail = parsed
+            .ok()
+            .and_then(|payload| {
+                let text = payload.get("message")?.as_str()?;
+                (!text.is_empty()).then(|| clip_pr_text(text, PR_ERROR_MESSAGE_CAP))
+            })
+            .map(|text| wrap_outside(&OutsideOrigin::GitHub("github".to_owned()), &text));
+        return Err(failed(detail.as_deref()));
+    }
+    let parsed = parsed.map_err(|_| failed(Some("unexpected non-JSON PR payload")))?;
+    let map = parsed
+        .as_object()
+        .ok_or_else(|| failed(Some("unexpected non-object PR payload")))?;
+    let author = author_of(&parsed);
+    let origin = OutsideOrigin::GitHub(
+        if author.len() <= PR_LOGIN_CAP {
+            author
+        } else {
+            "github"
         }
-        return Err(HostError::new("github_failed", message));
-    }
-    let malformed = |error| {
-        Ok(render_pr(
-            response.status,
-            &github,
-            &json!({ "error": error }),
-        ))
-    };
-    let Ok(parsed) = parsed else {
-        return malformed("unexpected non-JSON PR payload");
-    };
-    let Some(map) = parsed.as_object() else {
-        return malformed("unexpected non-object PR payload");
-    };
-    let login = author_of(&parsed);
-    let origin = if login.len() <= 64 {
-        OutsideOrigin::GitHub(login.to_owned())
-    } else {
-        github.clone()
-    };
-    let mut out = compact_pr_map(&parsed, map);
-    let body = include_body
-        .then(|| map.get("body").and_then(Value::as_str))
-        .flatten();
-    fit_pr_output(response.status, &origin, &mut out, body);
-    let rendered = render_pr(response.status, &origin, &Value::Object(out));
-    if rendered.to_string().len() > PR_OUTPUT_CAP {
-        return malformed("PR metadata exceeds the output limit");
-    }
-    Ok(rendered)
+        .to_owned(),
+    );
+    let text = Value::Object(compact_pr_map(map, include_body)).to_string();
+    Ok(json!({ "status": response.status, "body": wrap_outside(&origin, &text) }))
 }
 
-fn render_pr(status: u16, origin: &OutsideOrigin, payload: &Value) -> Value {
-    let text = serde_json::to_string(payload).unwrap_or_else(|_| "{}".to_owned());
-    json!({
-        "status": status,
-        "body": wrap_outside(origin, &text),
-    })
-}
-
-fn rendered_pr_len(status: u16, origin: &OutsideOrigin, out: &Map<String, Value>) -> usize {
-    render_pr(status, origin, &Value::Object(out.clone()))
-        .to_string()
-        .len()
-}
-
-fn clip_utf8(text: &str, max_bytes: usize) -> (String, bool) {
-    if text.len() <= max_bytes {
-        return (text.to_owned(), false);
+// Bound each string's contribution to the tool output. The projected JSON is itself
+// returned as JSON string content; also reserve room for the wrapper's '<' substitution.
+fn clip_pr_text(text: &str, max_bytes: usize) -> String {
+    let mut bytes = 0;
+    let mut end = 0;
+    for (index, ch) in text.char_indices() {
+        bytes += match ch {
+            '\u{0000}'..='\u{001f}' => 7,
+            '"' | '\\' => 4,
+            '<' => 3,
+            _ => ch.len_utf8(),
+        };
+        if bytes > max_bytes {
+            return format!("{}…", &text[..end]);
+        }
+        if bytes + '…'.len_utf8() <= max_bytes {
+            end = index + ch.len_utf8();
+        }
     }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (format!("{}…", &text[..end]), true)
+    text.to_owned()
 }
 
-fn compact_pr_map(parsed: &Value, map: &Map<String, Value>) -> Map<String, Value> {
+fn compact_pr_scalars(map: &Map<String, Value>) -> Map<String, Value> {
     let mut out = Map::new();
-    for key in PR_SCALAR_KEYS {
-        if let Some(value) = map.get(key)
-            && (value.is_string() || value.is_number() || value.is_boolean())
-        {
-            out.insert(key.to_owned(), value.clone());
+    for key in [
+        "number",
+        "commits",
+        "additions",
+        "deletions",
+        "changed_files",
+    ] {
+        if let Some(number) = map.get(key).and_then(Value::as_u64) {
+            out.insert(key.to_owned(), json!(number));
         }
     }
-    if let Some(title) = map.get("title").and_then(Value::as_str) {
-        let (clipped, _) = clip_utf8(title, PR_TITLE_CAP);
-        out.insert("title".to_owned(), json!(clipped));
-    }
-    if let Some(body) = map.get("body").and_then(Value::as_str)
-        && !body.is_empty()
-    {
-        out.insert("body_bytes".to_owned(), json!(body.len()));
-    }
-    if let Some(login) = parsed.pointer("/user/login").and_then(Value::as_str) {
-        out.insert("user".to_owned(), json!({ "login": login }));
-    }
-    if let Some(login) = parsed.pointer("/merged_by/login").and_then(Value::as_str) {
-        out.insert("merged_by".to_owned(), json!(login));
-    }
-    for side in ["head", "base"] {
-        if let Some(compact) = compact_pr_ref(map.get(side)) {
-            out.insert(side.to_owned(), compact);
+    for key in ["draft", "merged", "mergeable"] {
+        if let Some(flag) = map.get(key).and_then(Value::as_bool) {
+            out.insert(key.to_owned(), json!(flag));
         }
     }
-    copy_pr_labels(map, &mut out);
+    for (key, cap) in PR_TEXT_FIELDS {
+        if let Some(text) = map.get(key).and_then(Value::as_str) {
+            out.insert(key.to_owned(), json!(clip_pr_text(text, cap)));
+        }
+    }
     out
 }
 
-fn fit_pr_output(
-    status: u16,
-    origin: &OutsideOrigin,
-    out: &mut Map<String, Value>,
-    body: Option<&str>,
-) {
-    if let Some(raw_body) = body {
-        fit_pr_field(status, origin, out, ("body", "body_truncated", raw_body));
-    }
-    if rendered_pr_len(status, origin, out) > PR_OUTPUT_CAP {
-        trim_pr_labels(status, origin, out);
-    }
-    if rendered_pr_len(status, origin, out) > PR_OUTPUT_CAP
-        && let Some(title) = out.get("title").and_then(Value::as_str).map(str::to_owned)
-    {
-        fit_pr_field(status, origin, out, ("title", "title_truncated", &title));
-    }
-}
-
-fn fit_pr_field(
-    status: u16,
-    origin: &OutsideOrigin,
-    out: &mut Map<String, Value>,
-    field: (&str, &str, &str),
-) {
-    let (key, flag, raw) = field;
-    if raw.len() <= PR_OUTPUT_CAP {
-        out.insert(key.to_owned(), json!(raw));
-        if rendered_pr_len(status, origin, out) <= PR_OUTPUT_CAP {
-            return;
+fn compact_pr_map(map: &Map<String, Value>, include_body: bool) -> Map<String, Value> {
+    let mut out = compact_pr_scalars(map);
+    if let Some(body) = map.get("body").and_then(Value::as_str) {
+        out.insert("body_bytes".to_owned(), json!(body.len()));
+        if include_body {
+            out.insert("body".to_owned(), json!(clip_pr_text(body, PR_BODY_CAP)));
         }
     }
-    out.insert(flag.to_owned(), json!(true));
-    let mut lo = 0usize;
-    let mut hi = raw.len().min(PR_OUTPUT_CAP);
-    let mut best: Option<usize> = None;
-    while lo <= hi {
-        let mid = lo + (hi - lo) / 2;
-        let mut end = mid;
-        while end > 0 && !raw.is_char_boundary(end) {
-            end -= 1;
-        }
-        out.insert(key.to_owned(), json!(format!("{}…", &raw[..end])));
-        if rendered_pr_len(status, origin, out) <= PR_OUTPUT_CAP {
-            best = Some(end);
-            lo = mid + 1;
-        } else if mid == 0 {
-            break;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    match best {
-        Some(end) => {
-            out.insert(key.to_owned(), json!(format!("{}…", &raw[..end])));
-        }
-        None => {
-            out.remove(key);
-        }
-    }
-}
-
-fn trim_pr_labels(status: u16, origin: &OutsideOrigin, out: &mut Map<String, Value>) {
-    let Some(mut labels) = out.remove("labels").and_then(|v| v.as_array().cloned()) else {
-        return;
-    };
-    out.insert("labels_truncated".to_owned(), json!(true));
-    while !labels.is_empty() {
-        labels.pop();
-        if !labels.is_empty() {
-            out.insert("labels".to_owned(), Value::Array(labels.clone()));
-        } else {
-            out.remove("labels");
-        }
-        if rendered_pr_len(status, origin, out) <= PR_OUTPUT_CAP {
-            return;
-        }
-    }
-}
-
-fn compact_pr_ref(side: Option<&Value>) -> Option<Value> {
-    let obj = side?.as_object()?;
-    let mut compact = Map::new();
-    for key in ["ref", "sha"] {
-        if let Some(value) = obj.get(key).and_then(Value::as_str) {
-            compact.insert(key.to_owned(), json!(value));
-        }
-    }
-    if let Some(full_name) = obj
-        .get("repo")
-        .and_then(|repo| repo.get("full_name"))
+    if let Some(login) = map
+        .get("user")
+        .and_then(|user| user.get("login"))
         .and_then(Value::as_str)
     {
-        compact.insert("repo".to_owned(), json!({ "full_name": full_name }));
+        out.insert(
+            "user".to_owned(),
+            json!({ "login": clip_pr_text(login, PR_LOGIN_CAP) }),
+        );
     }
-    (!compact.is_empty()).then_some(Value::Object(compact))
-}
-
-fn copy_pr_labels(map: &Map<String, Value>, out: &mut Map<String, Value>) {
-    let Some(arr) = map.get("labels").and_then(Value::as_array) else {
-        return;
-    };
-    let mut truncated = arr.len() > PR_MAX_LABELS;
-    let mut items = Vec::new();
-    for item in arr.iter().take(PR_MAX_LABELS) {
-        if let Some(name) = item.get("name").and_then(Value::as_str) {
-            let (clipped, cut) = clip_utf8(name, PR_LABEL_CAP);
-            truncated |= cut;
-            items.push(json!(clipped));
+    if let Some(login) = map
+        .get("merged_by")
+        .and_then(|user| user.get("login"))
+        .and_then(Value::as_str)
+    {
+        out.insert(
+            "merged_by".to_owned(),
+            json!(clip_pr_text(login, PR_LOGIN_CAP)),
+        );
+    }
+    for side in ["head", "base"] {
+        if let Some(compact) = map.get(side).and_then(compact_pr_ref) {
+            out.insert(side.to_owned(), compact);
         }
     }
-    if !items.is_empty() {
-        out.insert("labels".to_owned(), Value::Array(items));
+    if let Some(labels) = map.get("labels").and_then(Value::as_array) {
+        let items: Vec<_> = labels
+            .iter()
+            .take(10)
+            .filter_map(|item| item.get("name").and_then(Value::as_str))
+            .map(|name| clip_pr_text(name, 64))
+            .collect();
+        if !items.is_empty() {
+            out.insert("labels".to_owned(), json!(items));
+        }
     }
-    if truncated {
-        out.insert("labels_truncated".to_owned(), json!(true));
+    out
+}
+
+fn compact_pr_ref(side: &Value) -> Option<Value> {
+    let mut compact = Map::new();
+    if let Some(branch) = side.get("ref").and_then(Value::as_str) {
+        compact.insert("ref".to_owned(), json!(clip_pr_text(branch, 384)));
     }
+    if let Some(sha) = side.get("sha").and_then(Value::as_str)
+        && matches!(sha.len(), 40 | 64)
+        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        compact.insert("sha".to_owned(), json!(sha));
+    }
+    if let Some(full_name) = side.pointer("/repo/full_name").and_then(Value::as_str) {
+        compact.insert(
+            "repo".to_owned(),
+            json!({ "full_name": clip_pr_text(full_name, 192) }),
+        );
+    }
+    (!compact.is_empty()).then_some(Value::Object(compact))
 }
 
 pub(crate) fn shape(response: &ApiResponse) -> Result<Value, HostError> {

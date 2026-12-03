@@ -333,6 +333,7 @@ fn bloated_pr_json(body: &str) -> String {
         "changed_files": 2,
         "created_at": "2026-12-03T16:14:02Z",
         "updated_at": "2026-12-03T16:23:00Z",
+        "closed_at": { "unexpected": true },
         "_links": { "self": { "href": "https://api.github.com/repos/owner/repo/pulls/334" } }
     })
     .to_string()
@@ -404,19 +405,31 @@ async fn pr_read_returns_compact_wrapped_pr_without_raw_body_or_url_tables() {
     assert_eq!(pr["mergeable"], true);
     assert_eq!(pr["mergeable_state"], "unstable");
     assert_eq!(pr["changed_files"], 2);
+    assert!(pr.get("closed_at").is_none());
     assert_eq!(pr["labels"], json!(["bug"]));
 }
 
 #[tokio::test]
-async fn pr_read_include_body_budgets_escaped_text_and_many_labels_in_delivered_output() {
+async fn pr_read_fixed_projection_bounds_worst_case_delivered_output() {
     let (state, host) = rig().await;
-    let mut raw: Value = serde_json::from_str(&bloated_pr_json(&"\"".repeat(6_144))).unwrap();
-    raw["labels"] = Value::Array(
-        (0..50)
-            .map(|i| json!({ "name": format!("label-{i:02}-{}", "q".repeat(90)) }))
-            .collect(),
-    );
-    let raw_text = raw.to_string();
+    // A control character costs seven bytes after both layers of JSON escaping.
+    let large = "\u{0000}".repeat(512);
+    let body = large.repeat(12);
+    let login = "a".repeat(64);
+    let head = "a".repeat(64);
+    let base = "b".repeat(64);
+    let raw_text = json!({
+        "title": large, "html_url": large, "state": large, "mergeable_state": large,
+        "merged_at": large, "created_at": large, "updated_at": large, "closed_at": large,
+        "number": u64::MAX, "commits": u64::MAX, "additions": u64::MAX,
+        "deletions": u64::MAX, "changed_files": u64::MAX,
+        "draft": false, "merged": false, "mergeable": false,
+        "user": {"login": login}, "merged_by": {"login": large},
+        "head": {"ref": large, "sha": head, "repo": {"full_name": large}},
+        "base": {"ref": large, "sha": base, "repo": {"full_name": large}},
+        "labels": vec![json!({"name": large}); 50], "body": body,
+    })
+    .to_string();
     host.set_http_hook(Arc::new(move |_| {
         Some(HttpResponse {
             status: 200,
@@ -424,44 +437,44 @@ async fn pr_read_include_body_budgets_escaped_text_and_many_labels_in_delivered_
             body: raw_text.clone(),
         })
     }));
-    let out = typed(
-        (&state, &host),
-        "worker",
-        "tool",
-        json!({"tool_name": "pr", "arguments": {"action": "read", "repo": "owner/repo", "number": 334, "include_body": true}}),
-    )
-    .await
-    .unwrap();
-    assert_eq!(out["ok"], true);
-    let delivered = out["output"].as_str().unwrap();
-    assert!(
-        delivered.len() <= 8 * 1024,
-        "delivered output exceeded 8 KiB: {}",
-        delivered.len()
-    );
-    let summary: Value = serde_json::from_str(delivered).unwrap();
-    let pr = unwrap_outside(summary["body"].as_str().unwrap(), "alice");
-    assert_eq!(pr["body_truncated"], true);
-    assert_eq!(pr["labels_truncated"], true);
-    assert!(pr["labels"].as_array().unwrap().len() <= 10);
-    assert_eq!(
-        pr["head"]["sha"],
-        "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c"
-    );
+    for (include_body, limit) in [(false, 4 * 1024), (true, 8 * 1024)] {
+        let out = typed(
+            (&state, &host), "worker", "tool",
+            json!({"tool_name": "pr", "arguments": {"action": "read", "repo": "owner/repo", "number": 334, "include_body": include_body}}),
+        ).await.unwrap();
+        assert_eq!(out["ok"], true);
+        let delivered = out["output"].as_str().unwrap();
+        assert!(
+            delivered.len() <= limit,
+            "delivered {} bytes, limit {limit}",
+            delivered.len()
+        );
+        let summary: Value = serde_json::from_str(delivered).unwrap();
+        let pr = unwrap_outside(summary["body"].as_str().unwrap(), &login);
+        assert_eq!(pr["body_bytes"], body.len());
+        if include_body {
+            assert!(pr["body"].as_str().unwrap().ends_with('…'));
+        } else {
+            assert!(pr.get("body").is_none());
+        }
+        assert_eq!(pr["head"]["sha"], head);
+        assert_eq!(pr["base"]["sha"], base);
+        assert_eq!(pr["labels"].as_array().unwrap().len(), 10);
+    }
 }
 
 #[tokio::test]
-async fn pr_read_never_falls_back_to_large_raw_payload_on_unexpected_data() {
+async fn pr_read_rejects_non_json_and_non_object_success_responses() {
     let (state, host) = rig().await;
     let huge = "x".repeat(50_000);
     let cases = [
         (
-            json!([huge]).to_string(),
-            "unexpected non-object PR payload",
+            format!("<html>{huge}</html>"),
+            "unexpected non-JSON PR payload",
         ),
         (
-            json!({"head": {"ref": huge}, "user": {"login": huge}}).to_string(),
-            "PR metadata exceeds the output limit",
+            json!([huge]).to_string(),
+            "unexpected non-object PR payload",
         ),
     ];
     for (body, error) in cases {
@@ -472,19 +485,16 @@ async fn pr_read_never_falls_back_to_large_raw_payload_on_unexpected_data() {
                 body: body.clone(),
             })
         }));
-        let out = typed(
+        let err = typed(
             (&state, &host),
             "worker",
             "pr_read",
             json!({"repo": "owner/repo", "number": 334}),
         )
         .await
-        .unwrap();
-        assert!(out.to_string().len() < 512);
-        assert_eq!(
-            unwrap_outside(out["body"].as_str().unwrap(), "github")["error"],
-            error
-        );
+        .unwrap_err();
+        assert_eq!(err.code, "github_failed");
+        assert_eq!(err.message, format!("GitHub HTTP 200: {error}"));
     }
 }
 
