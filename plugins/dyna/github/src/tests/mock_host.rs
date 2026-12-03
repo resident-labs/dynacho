@@ -319,29 +319,7 @@ impl MockHost {
                 && room_root.is_some()
                 && room_root.as_deref() == input["actor_session"].as_str());
         let operation = if runs_at_once {
-            let exec = json!({
-                "op_id": "op_1",
-                "kind": input["kind"],
-                "room_id": input["room_id"],
-                "actor": { "session": input["actor_session"] },
-                "args": input["args"],
-                "requested_by": input["plugin_id"],
-            });
-            let host: Arc<dyn Host> = self.me.upgrade().unwrap();
-            let ran =
-                api::dispatch(&self.ops_state, host, (SERVICE, "execute_approved"), exec).await;
-            match ran {
-                Ok(output) => json!({
-                    "id": "op_1",
-                    "state": "done",
-                    "result": { "ok": true, "summary": "ok", "output": output }
-                }),
-                Err(err) => json!({
-                    "id": "op_1",
-                    "state": "failed",
-                    "result": { "ok": false, "summary": err.message, "cause": err.code }
-                }),
-            }
+            self.run_approved_op(&input).await
         } else {
             json!({
                 "id": "op_1",
@@ -350,6 +328,32 @@ impl MockHost {
             })
         };
         Ok(json!({ "operation": operation }))
+    }
+
+    pub(crate) async fn run_approved_op(&self, input: &Value) -> Value {
+        let exec = json!({
+            "op_id": "op_1",
+            "kind": input["kind"],
+            "room_id": input["room_id"],
+            "actor": { "session": input["actor_session"] },
+            "args": input["args"],
+            "requested_by": input["plugin_id"],
+        });
+        let host: Arc<dyn Host> = self.me.upgrade().unwrap();
+        let ran =
+            api::dispatch(&self.ops_state, host, (SERVICE, "execute_approved"), exec).await;
+        match ran {
+            Ok(output) => json!({
+                "id": "op_1",
+                "state": "done",
+                "result": { "ok": true, "summary": "ok", "output": output }
+            }),
+            Err(err) => json!({
+                "id": "op_1",
+                "state": "failed",
+                "result": { "ok": false, "summary": err.message, "cause": err.code }
+            }),
+        }
     }
 
     pub(crate) fn set_token(&self, token: &str) {

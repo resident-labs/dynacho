@@ -124,14 +124,14 @@ fn pr_edit(a: &TypedArgs) -> Result<Vec<GithubApiReq>, HostError> {
     let mut sent = Vec::new();
     let pull = fields(vec![("title", some(&a.title)), ("body", some(&a.body))]);
     if pull.as_object().is_some_and(|m| !m.is_empty()) {
-        sent.push(request("PATCH", a.item("pulls")?, pull));
+        sent.push(GithubApiReq::pr_edit(a.item("pulls")?, pull));
     }
     let extra = fields(vec![
         ("labels", some(&a.labels)),
         ("assignees", some(&a.assignees)),
     ]);
     if extra.as_object().is_some_and(|m| !m.is_empty()) {
-        sent.push(request("PATCH", a.item("issues")?, extra));
+        sent.push(GithubApiReq::pr_edit(a.item("issues")?, extra));
     }
     if sent.is_empty() {
         return Err(invalid("edit needs title, body, labels or assignees"));
