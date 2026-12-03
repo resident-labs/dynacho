@@ -40,6 +40,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "dyna.goals",
     "dyna.agents-md",
     "dyna.context",
+    "dyna.skills",
     "dyna.prompt-diff",
     "dyna.owner",
 ];

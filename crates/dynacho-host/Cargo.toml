@@ -36,6 +36,7 @@ dyna-rooms = { path = "../../plugins/dyna" }
 dyna-runtime-boat = { path = "../../plugins/machines/runtime-boat", features = ["native"] }
 dyna-runtime-incus = { path = "../../plugins/machines/runtime-incus", features = ["native"] }
 dyna-sandbox-router = { path = "../../plugins/machines/sandbox-router", features = ["native"] }
+dyna-skills = { path = "../../plugins/dyna/skills" }
 dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["native"] }
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }

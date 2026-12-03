@@ -1,0 +1,46 @@
+---
+name: pull-requests
+description: Use when opening a PR, checking CI on the current head, handling a 422 self-approval refusal, or deciding whether to merge via pr in a room repository.
+---
+
+Room pull requests use `pr` so branch ownership, tracking wakes, and `op` approval gates stay
+consistent. Check `AGENTS.md` for repository merge rules before merging or approving anything.
+
+## Open or track the PR
+
+Push to a branch named `<your-session-name>` or `<your-session-name>-<topic>` on a room repository,
+then open and auto-track it with `pr` (never `github` `api`, which refuses PR creation):
+
+```json
+{
+  "action": "open",
+  "repo": "owner/repo",
+  "base": "main",
+  "head": "worker-1-fix",
+  "title": "fix(auth): refresh expired tokens before retry",
+  "body": "Tokens expired mid-request caused 401 loops. Refresh before retry and cap retries at 1. Tested with cargo test auth.",
+  "draft": false
+}
+```
+
+Pass `repo` explicitly for `open`, `track`, `untrack`, and `status`. Use `pr` `track` for a PR
+opened elsewhere (such as an upstream PR whose head repo is in your room).
+
+## Verify checks on the current head
+
+1. Call `pr` `status` (or `pr` `list`) and check that `head` matches the exact commit SHA you
+   expect. `pr` `status` reflects the last poll, not an immediate push.
+2. When you need live per-check results on a specific SHA, call `github` `api` with `GET` on
+   `/repos/owner/repo/commits/<sha>/check-runs` (responses cut at 100 KB; follow `next` if paged).
+3. Do not rely on `pr` `read` for CI or reviews; it returns PR metadata only.
+
+## Record reviews and respect merge policy
+
+- **Self-approval 422:** Sessions act as the owner's GitHub account, so `pr` `review` with
+  `approve` fails with HTTP 422 on any PR a session opened. Do not retry `approve`; record an
+  agent review with `pr` `comment` (or `pr` `review` with `comment`) as required by `AGENTS.md`.
+- **Merge gating:** Never merge a PR in a repository the owner does not own.
+- **Unpinned merge limit:** `pr` `merge` sends an immediate merge without a head-SHA pin or
+  auto-merge. Do not use `pr` `merge` when `AGENTS.md` requires auto-merge or a head-commit pin
+  (`--match-head-commit`); follow the repository's documented merge path instead. Only use `pr`
+  `merge` when repo policy allows an unpinned merge on a verified, green, non-draft head.

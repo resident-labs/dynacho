@@ -6,7 +6,7 @@ Dynacho rebuilds [Dyna](https://github.com/resident-labs/dyna) as plugins for [N
 
 ```text
 dynacho/
-├── Cargo.toml                  # Workspace root (all 34 Rust crates in [workspace] members)
+├── Cargo.toml                  # Workspace root (Rust crates in [workspace] members)
 ├── clippy.toml                 # Nacho-strict clippy limits, enforced by guardrails
 ├── wasm-plugins.txt            # Crates built by scripts/build-wasm-plugins.sh
 ├── docs/
@@ -33,6 +33,7 @@ dynacho/
     │   ├── responsibilities/
     │   ├── rooms-ui/
     │   ├── session-adapter/
+    │   ├── skills/
     │   ├── subscriptions/
     │   ├── ui/
     │   └── workflows/
@@ -67,7 +68,7 @@ dynacho/
 
 ## Host Boot & Plugin Loading
 
-`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and 20 `dyna.*` plugins natively in topological order (`accounts`, `proxy-providers`, `responsibilities`, `profiles`, `runtime-boat`, `runtime-incus`, `sandbox-router`, `office-preview`, `acp-providers`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `agents-md`, `context`, `prompt-diff`) plus the internal owner bridge, unmounting in reverse order on `SIGTERM`/`SIGINT`. (`session-adapter` is a stock-Nacho adapter compiled in the workspace; `dyna.rooms` provides `service.session_tree` and `service.session_inbox` natively in `dynacho-host`.)
+`crates/dynacho-host` builds the `dynacho-host` binary. At boot it mounts `nacho-host-local`'s standard Nacho plugins, `nacho-file-store-local`, `nacho-media-viewer`, and `dyna.*` plugins natively in topological order (`accounts`, `proxy-providers`, `responsibilities`, `profiles`, `runtime-boat`, `runtime-incus`, `sandbox-router`, `office-preview`, `acp-providers`, `connect`, `rooms`, `jobs`, `ops`, `github`, `subscriptions`, `workflows`, `goals`, `agents-md`, `context`, `skills`, `prompt-diff`) plus the internal owner bridge, unmounting in reverse order on `SIGTERM`/`SIGINT`. (`session-adapter` is a stock-Nacho adapter compiled in the workspace; `dyna.rooms` provides `service.session_tree` and `service.session_inbox` natively in `dynacho-host`.)
 
 `dyna.home`, `dyna.ui`, and `dyna.rooms-ui` are loaded as `.wasm` components from `<data-dir>/plugins` (or `plugins_dir` under `[host]`), so UI builds can be hot-swapped live via `service.kernel_control load_plugin_file` and persist across restarts. A host without those `.wasm` files boots without that UI and logs a warning.
 
