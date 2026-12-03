@@ -209,7 +209,8 @@ fn write_fake_login_script(dir: &Path) -> std::path::PathBuf {
         "#!/bin/sh\n\
          if [ \"$1\" = \"acp\" ] && [ \"$2\" = \"--help\" ]; then exit 0; fi\n\
          echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=st_ok&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'\n\
-         read line\n\
+         read line || exit 1\n\
+         [ -n \"$GEMINI_HOME\" ] || exit 1\n\
          mkdir -p \"$GEMINI_HOME/antigravity-acp\"\n\
          printf 'opaque-token-bytes' > \"$GEMINI_HOME/antigravity-acp/antigravity-oauth-token\"\n\
          exit 0\n",
@@ -311,8 +312,10 @@ async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
         &script,
         format!(
             "#!/bin/sh\n\
+             if [ \"$1\" = \"acp\" ] && [ \"$2\" = \"--help\" ]; then exit 0; fi\n\
              echo 'https://accounts.google.com/o/oauth2/auth?response_type=code&state=st_jwt&redirect_uri=https%3A%2F%2Fantigravity.google%2Foauth-callback'\n\
-             read line\n\
+             read line || exit 1\n\
+             [ -n \"$GEMINI_HOME\" ] || exit 1\n\
              mkdir -p \"$GEMINI_HOME/antigravity-acp\"\n\
              printf '%s' '{token_json}' > \"$GEMINI_HOME/antigravity-acp/antigravity-oauth-token\"\n\
              exit 0\n"

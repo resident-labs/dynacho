@@ -17,6 +17,15 @@ pub const VIBE_CHECK_ARGS: &[&str] = &["--version"];
 pub const CLAUDE_CHECK_ARGS: &[&str] = &["--version"];
 const VERSION_CHECK_TIMEOUT: Duration = Duration::from_secs(10);
 const STARTING_STATUS: &str = "Starting installer…";
+const CHECK_DROPPED_ENV: [&str; 7] = [
+    "HOME",
+    "GEMINI_HOME",
+    "VIBE_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "TMPDIR",
+    "AGY_CLI_DISABLE_AUTO_UPDATE",
+    "DISABLE_AUTOUPDATER",
+];
 
 pub type UiNotifier = Arc<dyn Fn(String) -> HostFuture<'static, ()> + Send + Sync>;
 pub type OnInstalled = Box<dyn FnOnce() -> HostFuture<'static, Result<(), HostError>> + Send>;
@@ -124,11 +133,35 @@ pub fn is_binary_installed(path: &Path) -> bool {
     std::env::split_paths(&path_var).any(|dir| is_executable_file(&dir.join(path)))
 }
 
-pub async fn is_binary_supported(path: &Path, check_args: &[&str]) -> bool {
+pub(crate) fn version_check_env(
+    base_env: &[(String, String)],
+    data_dir: &Path,
+) -> Vec<(String, String)> {
+    let mut env = Vec::new();
+    for (key, value) in base_env {
+        let upper = key.to_ascii_uppercase();
+        if CHECK_DROPPED_ENV.contains(&upper.as_str()) {
+            continue;
+        }
+        env.push((key.clone(), value.clone()));
+    }
+    let home = data_dir.join("cli").join("home").to_string_lossy().into_owned();
+    let tmp = data_dir.join("cli").join("tmp").to_string_lossy().into_owned();
+    env.push(("HOME".to_owned(), home.clone()));
+    env.push(("GEMINI_HOME".to_owned(), home.clone()));
+    env.push(("VIBE_HOME".to_owned(), home.clone()));
+    env.push(("CLAUDE_CONFIG_DIR".to_owned(), home));
+    env.push(("TMPDIR".to_owned(), tmp));
+    env.push(("AGY_CLI_DISABLE_AUTO_UPDATE".to_owned(), "true".to_owned()));
+    env.push(("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned()));
+    env
+}
+
+pub async fn is_binary_supported(path: &Path, check_args: &[&str], data_dir: &Path) -> bool {
     if !is_binary_installed(path) {
         return false;
     }
-    let Some(mut child) = spawn_version_check(path, check_args).await else {
+    let Some(mut child) = spawn_version_check(path, check_args, data_dir).await else {
         return false;
     };
     matches!(
@@ -137,10 +170,16 @@ pub async fn is_binary_supported(path: &Path, check_args: &[&str]) -> bool {
     )
 }
 
-async fn spawn_version_check(path: &Path, check_args: &[&str]) -> Option<Child> {
+async fn spawn_version_check(path: &Path, check_args: &[&str], data_dir: &Path) -> Option<Child> {
+    let _ = create_private_dir(&data_dir.join("cli").join("home"));
+    let _ = create_private_dir(&data_dir.join("cli").join("tmp"));
+    let base_env: Vec<(String, String)> = std::env::vars().collect();
+    let env = version_check_env(&base_env, data_dir);
     for attempt in 0..5 {
         let mut cmd = Command::new(path);
         cmd.args(check_args)
+            .env_clear()
+            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -300,7 +339,7 @@ async fn run_install_task(shared: Arc<SharedState>, attempt_id: String, req: Ins
 }
 
 async fn finish_install(shared: &SharedState, attempt_id: &str, req: InstallRequest) {
-    if !is_binary_supported(&req.binary_path, req.check_args).await {
+    if !is_binary_supported(&req.binary_path, req.check_args, &req.data_dir).await {
         let msg = format!(
             "Installer finished, but the CLI at {} is missing or unsupported.",
             req.binary_path.display()
@@ -394,6 +433,9 @@ fn prepare_install_dirs(
 fn spawn_installer(spec: &InstallSpec) -> Result<(Child, ChildStdout, ChildStderr), String> {
     let mut cmd = Command::new(&spec.program);
     cmd.args(&spec.args)
+        .env_remove("GEMINI_HOME")
+        .env_remove("VIBE_HOME")
+        .env_remove("CLAUDE_CONFIG_DIR")
         .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

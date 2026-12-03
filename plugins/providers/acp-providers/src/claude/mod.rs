@@ -157,7 +157,7 @@ impl AcpVendor for ClaudeVendor {
         notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async move {
-            if is_binary_supported(&self.binary_path, CLAUDE_CHECK_ARGS).await {
+            if is_binary_supported(&self.binary_path, CLAUDE_CHECK_ARGS, data_dir).await {
                 self.installer.cancel_all().await;
                 return self
                     .login

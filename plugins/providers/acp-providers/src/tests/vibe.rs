@@ -148,12 +148,13 @@ fn write_fake_vibe_login_script(dir: &Path) -> PathBuf {
         &script,
         "#!/bin/sh\n\
          if [ \"$1\" = \"--version\" ]; then echo 'vibe-acp 3.1.5'; exit 0; fi\n\
-         read line1\n\
+         read line1 || exit 1\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n\
-         read line2\n\
+         read line2 || exit 1\n\
+         [ -n \"$VIBE_HOME\" ] || exit 1\n\
          printf '%s' \"$line2\" > \"$VIBE_HOME/req_start.json\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v1\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=1\"}}}}'\n\
-         read line3\n\
+         read line3 || exit 1\n\
          printf '%s' \"$line3\" > \"$VIBE_HOME/req_complete.json\"\n\
          printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"status\":\"completed\",\"persistResult\":\"completed\"}}}}'\n",
@@ -278,11 +279,13 @@ async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hide
     fs::write(
         &script,
         "#!/bin/sh\n\
-         read line1\n\
+         if [ \"$1\" = \"--version\" ]; then echo 'vibe-acp 3.1.5'; exit 0; fi\n\
+         read line1 || exit 1\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":1}}'\n\
-         read line2\n\
+         read line2 || exit 1\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"attemptId\":\"att_v2\",\"signInUrl\":\"https://console.mistral.ai/vibe/login?id=2\"}}}}'\n\
-         read line3\n\
+         read line3 || exit 1\n\
+         [ -n \"$VIBE_HOME\" ] || exit 1\n\
          printf 'MISTRAL_API_KEY=tok\\n' > \"$VIBE_HOME/.env\"\n\
          printf '{\"account\":{\"email\":\"aria@mistral.example\"}}' > \"$VIBE_HOME/whoami_cache.json\"\n\
          echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"_meta\":{\"browser-auth-delegated\":{\"status\":\"completed\",\"persistResult\":\"completed\"}}}}'\n",
