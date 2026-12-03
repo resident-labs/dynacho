@@ -11,16 +11,18 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
+sandbox-file-page = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true, optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 nacho-sdk = { workspace = true }
+sandbox-file-page = { workspace = true }
 
 [features]
 default = []
-native = ["dep:nacho-kernel", "dep:tokio"]
+native = ["dep:nacho-kernel", "dep:sandbox-file-page", "dep:tokio"]
 
 [lints]
 workspace = true

@@ -27,7 +27,6 @@ pub(crate) struct BoatCommandRes {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 pub(crate) struct BoatFileReadRes {
-    #[serde(default)]
     pub content: String,
 }
 
@@ -117,9 +116,7 @@ pub(crate) async fn read_file<H: Host>(
         percent_encode(file_path)
     );
     let resp = send_json(host, config, "GET", &path, None).await?;
-    if let Ok(parsed) = serde_json::from_str::<BoatFileReadRes>(&resp.body)
-        && !parsed.content.is_empty()
-    {
+    if let Ok(parsed) = serde_json::from_str::<BoatFileReadRes>(&resp.body) {
         return Ok(parsed.content);
     }
     Ok(resp.body)

@@ -13,7 +13,7 @@ pub(crate) fn list_defs() -> ListToolsRes {
     ListToolsRes {
         tools: vec![
             run_command_def(),
-            read_file_def(),
+            sandbox_file_page::definition(),
             write_file_def(),
             edit_file_def(),
             list_files_def(),
@@ -34,18 +34,6 @@ fn run_command_def() -> ToolDef {
                 "cwd": { "type": "string" }
             },
             "required": ["command"]
-        }),
-    )
-}
-
-fn read_file_def() -> ToolDef {
-    tool(
-        "read_file",
-        "Read a file inside the Incus sandbox instance.",
-        json!({
-            "type": "object",
-            "properties": { "path": { "type": "string" } },
-            "required": ["path"]
         }),
     )
 }
@@ -171,16 +159,20 @@ async fn read_file<H: Host>(
     record: &InstanceRecord,
     args: &Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let path = str_arg(args, "path");
-    if path.is_empty() {
-        return Ok(tool_err("path is required".to_owned()));
-    }
-    let resolved = resolve_path(&config.workspace_dir, path);
+    let args = match sandbox_file_page::ReadArgs::parse(args) {
+        Ok(args) => args,
+        Err(message) => return Ok(tool_err(message.to_owned())),
+    };
+    let resolved = resolve_path(&config.workspace_dir, args.path());
     let content = client::read_file(host, config, &record.instance_name, &resolved).await?;
+    let output = match args.render(&content) {
+        Ok(output) => output,
+        Err(message) => return Ok(tool_err(message.to_owned())),
+    };
     Ok(InvokeToolRes {
         ok: true,
         summary: format!("read {resolved}"),
-        output: content,
+        output,
         file_path: Some(resolved),
         additions: 0,
         deletions: 0,

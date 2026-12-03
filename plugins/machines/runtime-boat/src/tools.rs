@@ -21,15 +21,7 @@ pub(crate) fn list_defs() -> ListToolsRes {
                     "required": ["command"]
                 }),
             ),
-            tool(
-                "read_file",
-                "Read a file inside the boat.dev Ubuntu VM.",
-                json!({
-                    "type": "object",
-                    "properties": { "path": { "type": "string" } },
-                    "required": ["path"]
-                }),
-            ),
+            sandbox_file_page::definition(),
             tool(
                 "write_file",
                 "Write content to a file inside the boat.dev Ubuntu VM.",
@@ -114,16 +106,20 @@ async fn read_file<H: Host>(
     record: &VmRecord,
     args: &Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let path = str_arg(args, "path");
-    if path.is_empty() {
-        return Ok(tool_err("path is required".to_owned()));
-    }
-    let resolved = resolve_path(&config.workspace_dir, path);
+    let args = match sandbox_file_page::ReadArgs::parse(args) {
+        Ok(args) => args,
+        Err(message) => return Ok(tool_err(message.to_owned())),
+    };
+    let resolved = resolve_path(&config.workspace_dir, args.path());
     let content = client::read_file(host, config, &record.sandbox_id, &resolved).await?;
+    let output = match args.render(&content) {
+        Ok(output) => output,
+        Err(message) => return Ok(tool_err(message.to_owned())),
+    };
     Ok(InvokeToolRes {
         ok: true,
         summary: format!("read {resolved}"),
-        output: content,
+        output,
         file_path: Some(resolved),
         additions: 0,
         deletions: 0,

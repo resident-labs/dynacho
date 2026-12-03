@@ -209,13 +209,12 @@ fn sandbox_tools_exec_and_file_ops_keep_credentials_in_auth_header_only() {
         200,
         json!({ "exitCode": 0, "stdout": "hello\n", "stderr": "" }),
     );
-    host.set_http("GET", "/sandboxes/bx_2/files?path=/home/user/workspace/a.txt", 200, json!({ "content": "abc" }));
-
-    let listed: ListToolsRes =
-        decode(call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-2" })).unwrap())
-            .unwrap();
-    assert!(listed.tools.iter().any(|t| t.name == "run_command"));
-    assert!(listed.tools.iter().any(|t| t.name == "read_file"));
+    host.set_http(
+        "GET",
+        "/sandboxes/bx_2/files?path=/home/user/workspace/a.txt",
+        200,
+        json!({ "content": "one\r\nabc\r\nthree" }),
+    );
 
     let cmd_res: InvokeToolRes = decode(
         call(
@@ -240,14 +239,17 @@ fn sandbox_tools_exec_and_file_ops_keep_credentials_in_auth_header_only() {
             json!({
                 "session_id": "s-2",
                 "tool_name": "read_file",
-                "arguments": { "path": "a.txt" }
+                "arguments": { "path": "a.txt", "start_line": 2, "end_line": 2, "start_byte": 1 }
             }),
         )
         .unwrap(),
     )
     .unwrap();
     assert!(read_res.ok);
-    assert_eq!(read_res.output, "abc");
+    assert_eq!(
+        read_res.output,
+        "bc\r\n\n[read_file: line 2 byte 1 to line 2 byte 5 (exclusive); end of requested range]"
+    );
 
     for req in host.http_calls.lock().unwrap().iter() {
         assert_eq!(
@@ -259,6 +261,45 @@ fn sandbox_tools_exec_and_file_ops_keep_credentials_in_auth_header_only() {
             "API key must never appear in request body"
         );
     }
+}
+
+#[test]
+fn read_file_registers_the_paged_definition_and_treats_an_empty_file_as_eof() {
+    let host = FakeHost::default();
+    configure_host(&host);
+    host.set_http(
+        "POST", "/sandboxes", 200, json!({ "id": "bx_empty", "status": "ready" }),
+    );
+    host.set_http(
+        "GET", "/sandboxes/bx_empty", 200, json!({ "id": "bx_empty", "status": "running" }),
+    );
+    host.set_http(
+        "GET", "/sandboxes/bx_empty/files?path=/home/user/workspace/empty", 200, json!({ "content": "" }),
+    );
+
+    let listed: ListToolsRes =
+        decode(call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-empty" })).unwrap())
+            .unwrap();
+    assert!(listed.tools.iter().any(|t| t.name == "run_command"));
+    let read = listed.tools.iter().find(|t| t.name == "read_file").unwrap();
+    let definition = sandbox_file_page::definition();
+    assert_eq!(read.description, definition.description);
+    assert_eq!(read.parameters, definition.parameters);
+
+    let read: InvokeToolRes = decode(
+        call(
+            &host,
+            METHOD_SANDBOX_INVOKE_TOOL,
+            json!({ "session_id": "s-empty", "tool_name": "read_file", "arguments": { "path": "empty" } }),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(read.ok);
+    assert_eq!(
+        read.output,
+        "[read_file: no bytes returned; end of requested range]"
+    );
 }
 
 #[test]
