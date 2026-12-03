@@ -34,11 +34,25 @@ fn vibe_config_writes_explicit_disabled_tools_agent_toml_and_isolated_env() {
 
     let cfg = fs::read_to_string(dir.join("config.toml")).unwrap();
     assert!(!cfg.contains("disabled_tools = [\"*\"]"));
-    assert!(cfg.contains("default_approval_policy = \"auto-approve\""));
-    assert!(cfg.contains("default_agent = \"dyna\""));
-    assert!(cfg.contains("enable_update_checks = false"));
-    assert!(cfg.contains("enable_auto_update = false"));
-    assert!(cfg.contains("include_project_context = false"));
+    for line in [
+        "default_approval_policy = \"auto-approve\"",
+        "default_agent = \"dyna\"",
+        "enable_update_checks = false",
+        "enable_auto_update = false",
+        "enable_notifications = false",
+        "include_project_context = false",
+        "outside_workdir = \"deny\"",
+        "auto_worktree = false",
+        "enabled_agents = [\"dyna\", \"dyna-*\"]",
+        "disabled_skills = [\"*\"]",
+        "experimental_enable_registry_skills = false",
+        "disabled_plugins = [\"*\"]",
+        "experimental_enable_remote_plugins = false",
+        "experimental_enable_document_library_connector = false",
+        "experimental_enable_mistral_mcp_connector = false",
+    ] {
+        assert!(cfg.contains(line), "missing {line}");
+    }
     for tool in DISABLED_TOOLS {
         assert!(cfg.contains(&format!("\"{tool}\"")), "missing {tool}");
     }

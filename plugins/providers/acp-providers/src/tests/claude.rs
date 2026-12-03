@@ -263,6 +263,7 @@ fn claude_config_prepares_flags_and_private_session_files() {
     assert!(spec.clear_env);
     assert!(spec.args.windows(2).any(|w| w == ["--tools", ""]));
     assert!(spec.args.windows(2).any(|w| w == ["--setting-sources", ""]));
+    assert!(spec.args.iter().any(|a| a == "--disable-slash-commands"));
     assert!(spec.args.windows(2).any(|w| w == ["--model", "claude-sonnet-4-6"]));
     assert!(spec.args.iter().any(|a| a == "--session-id"));
     assert!(spec.args.iter().any(|a| a == "--mcp-config"));

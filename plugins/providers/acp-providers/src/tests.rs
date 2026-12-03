@@ -35,6 +35,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 mod acp_and_turn;
 mod agy;
 mod attachments;
+mod builtins_lockdown;
 mod claude;
 mod external_turn;
 mod installer;
