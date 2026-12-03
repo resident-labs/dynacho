@@ -206,12 +206,12 @@ impl PluginInstance for DynaGithubNativePlugin {
                 return Ok(InterceptOutcome::Pass(data));
             }
             let ctx = self.context()?;
-            let host = ContextHost {
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
                 ctx,
                 gate: Arc::clone(&self.gate),
-            };
+            });
             let value = request_json(&data)?;
-            let output = api::on_intercept(&self.state, &host, topic, value)
+            let output = api::on_intercept(&self.state, host, topic, value)
                 .await
                 .map_err(kernel_error)?;
             Ok(InterceptOutcome::Pass(Payload::json(&output)?))

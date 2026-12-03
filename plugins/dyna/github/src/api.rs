@@ -122,11 +122,11 @@ pub(crate) async fn on_event(
                 .filter_map(Value::as_str)
                 .map(str::to_owned)
                 .collect();
-            git_auth::revoke_session_tokens(state, host.as_ref(), &closed).await;
+            git_auth::revoke_session_tokens(host.as_ref(), &closed).await;
         }
     } else if topic == TOPIC_ROOM_DELETED {
         if let Some(room_id) = payload.get("room_id").and_then(Value::as_str) {
-            git_auth::revoke_room_tokens(state, host.as_ref(), room_id).await;
+            git_auth::revoke_room_tokens(host.as_ref(), room_id).await;
         }
     } else if topic == TOPIC_TICK {
         let _ = ops::poll(state, Arc::clone(&host)).await;
@@ -137,7 +137,7 @@ pub(crate) async fn on_event(
 
 pub(crate) async fn on_intercept(
     state: &PluginState,
-    host: &dyn Host,
+    host: Arc<dyn Host>,
     topic: &str,
     payload: Value,
 ) -> Result<Value, HostError> {
@@ -145,7 +145,7 @@ pub(crate) async fn on_intercept(
         return workspace::on_workspace_prepare(state, host, payload).await;
     }
     if topic == TOPIC_SYSTEM_PROMPT {
-        return workspace::on_system_prompt(host, payload).await;
+        return workspace::on_system_prompt(host.as_ref(), payload).await;
     }
     Ok(payload)
 }

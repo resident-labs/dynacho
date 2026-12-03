@@ -20,6 +20,12 @@ use crate::store::{
 };
 use crate::transport::NachoGitHubTransport;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
 #[derive(Default)]
 pub struct PluginState {
     pub(crate) token: Arc<RwLock<String>>,
@@ -27,7 +33,7 @@ pub struct PluginState {
     pub(crate) poller_state: SharedPollerState,
     pub(crate) api_base: Option<String>,
     pub(crate) git_base_url: RwLock<Option<String>>,
-    pub(crate) raw_git_tokens: Mutex<BTreeMap<String, String>>,
+    pub(crate) git_identity: RwLock<Option<GitIdentity>>,
     pub(crate) default_branches: Mutex<BTreeMap<String, String>>,
 }
 
@@ -51,26 +57,15 @@ impl PluginState {
             .clone()
     }
 
-    pub(crate) fn cached_git_token(&self, session_id: &str) -> Option<String> {
-        self.raw_git_tokens
-            .lock()
+    pub(crate) fn cached_git_identity(&self) -> Option<GitIdentity> {
+        self.git_identity
+            .read()
             .unwrap_or_else(|e| e.into_inner())
-            .get(session_id)
-            .cloned()
+            .clone()
     }
 
-    pub(crate) fn set_cached_git_token(&self, session_id: &str, token: String) {
-        self.raw_git_tokens
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(session_id.to_owned(), token);
-    }
-
-    pub(crate) fn drop_cached_git_token(&self, session_id: &str) {
-        self.raw_git_tokens
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id);
+    pub(crate) fn set_cached_git_identity(&self, identity: GitIdentity) {
+        *self.git_identity.write().unwrap_or_else(|e| e.into_inner()) = Some(identity);
     }
 
     pub(crate) fn cached_default_branch(&self, repo: &str) -> Option<String> {
@@ -93,6 +88,7 @@ impl PluginState {
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        *self.git_identity.write().unwrap_or_else(|e| e.into_inner()) = None;
         self.client_state.clear_viewer();
     }
 

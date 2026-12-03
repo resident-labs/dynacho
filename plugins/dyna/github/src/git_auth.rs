@@ -44,24 +44,14 @@ pub(crate) struct AuthorizeGitHttpRes {
     pub upstream: Option<String>,
 }
 
-pub(crate) async fn mint_or_get_token(
-    state: &PluginState,
+pub(crate) async fn mint_token(
     host: &dyn Host,
     session_id: &str,
     room_id: &str,
 ) -> Result<String, HostError> {
     let key = git_token_key(session_id);
-    if let Some(cached) = state.cached_git_token(session_id)
-        && let Some(stored) = get_kv::<_, StoredGitToken>(host, &key).await?
-        && stored.room_id == room_id
-        && constant_time_eq(
-            stored.token_hash.as_bytes(),
-            sha256_hex(cached.as_bytes()).as_bytes(),
-        )
-    {
-        return Ok(cached);
-    }
-    let raw = generate_token()?;
+    let secret = generate_secret()?;
+    let raw = format!("{session_id}.{secret}");
     let rec = StoredGitToken {
         session_id: session_id.to_owned(),
         room_id: room_id.to_owned(),
@@ -69,30 +59,23 @@ pub(crate) async fn mint_or_get_token(
     };
     let _hold = host.gate().hold().await;
     put_kv(host, &key, &rec).await?;
-    state.set_cached_git_token(session_id, raw.clone());
     Ok(raw)
 }
 
-pub(crate) async fn revoke_session_tokens(
-    state: &PluginState,
-    host: &dyn Host,
-    session_ids: &[String],
-) {
+pub(crate) async fn revoke_session_tokens(host: &dyn Host, session_ids: &[String]) {
     let _hold = host.gate().hold().await;
     for sid in session_ids {
-        state.drop_cached_git_token(sid);
         let _ = delete_kv(host, &git_token_key(sid)).await;
     }
 }
 
-pub(crate) async fn revoke_room_tokens(state: &PluginState, host: &dyn Host, room_id: &str) {
+pub(crate) async fn revoke_room_tokens(host: &dyn Host, room_id: &str) {
     let _hold = host.gate().hold().await;
     let Ok(entries) = list_kv::<_, StoredGitToken>(host, GIT_TOKEN_PREFIX).await else {
         return;
     };
     for (key, rec) in entries {
         if rec.room_id == room_id {
-            state.drop_cached_git_token(&rec.session_id);
             let _ = delete_kv(host, &key).await;
         }
     }
@@ -113,7 +96,7 @@ pub(crate) async fn authorize_git_http(
         return Ok(reject("unauthorized", "invalid session git token"));
     };
     let Some(node) = fetch_open_session(host.as_ref(), &tok_rec.session_id).await else {
-        revoke_session_tokens(state, host.as_ref(), &[tok_rec.session_id]).await;
+        revoke_session_tokens(host.as_ref(), &[tok_rec.session_id]).await;
         return Ok(reject("unauthorized", "session is closed"));
     };
     let repos = load_repos(host.as_ref()).await?;
@@ -229,12 +212,21 @@ async fn resolve_default_branch(
 }
 
 async fn find_token(host: &dyn Host, raw: &str) -> Result<Option<StoredGitToken>, HostError> {
+    let Some((session_id, secret)) = raw.split_once('.') else {
+        return Ok(None);
+    };
+    if session_id.is_empty() || secret.is_empty() {
+        return Ok(None);
+    }
+    let Some(rec) = get_kv::<_, StoredGitToken>(host, &git_token_key(session_id)).await? else {
+        return Ok(None);
+    };
     let want = sha256_hex(raw.as_bytes());
-    let entries: Vec<(String, StoredGitToken)> = list_kv(host, GIT_TOKEN_PREFIX).await?;
-    Ok(entries
-        .into_iter()
-        .map(|(_, rec)| rec)
-        .find(|rec| constant_time_eq(rec.token_hash.as_bytes(), want.as_bytes())))
+    if constant_time_eq(rec.token_hash.as_bytes(), want.as_bytes()) {
+        Ok(Some(rec))
+    } else {
+        Ok(None)
+    }
 }
 
 async fn fetch_open_session(host: &dyn Host, session_id: &str) -> Option<SessionTreeNode> {
@@ -250,7 +242,7 @@ async fn fetch_open_session(host: &dyn Host, session_id: &str) -> Option<Session
     Some(node)
 }
 
-fn generate_token() -> Result<String, HostError> {
+fn generate_secret() -> Result<String, HostError> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|err| HostError::new("rng_failed", err.to_string()))?;
     let mut out = String::with_capacity(64);

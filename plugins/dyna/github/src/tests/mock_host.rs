@@ -599,6 +599,13 @@ fn ok_json(val: Value) -> HttpResponse {
 
 fn serve_mock_rest(s: &MockState, method: &str, path: &str) -> HttpResponse {
     let clean = path.split('?').next().unwrap_or(path);
+    if method == "GET" && clean == "/user" {
+        return ok_json(json!({
+            "id": 42,
+            "login": "owner-account",
+            "name": "Owner Account"
+        }));
+    }
     let parts: Vec<&str> = clean.trim_matches('/').split('/').collect();
     if parts.len() < 3 || parts[0] != "repos" {
         return HttpResponse {
