@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -61,6 +61,8 @@ pub(crate) struct ToolCallTelemetry {
     pub name: String,
     pub backend_used: Option<String>,
     pub duration_ms: u64,
+    pub mcp_started_at_ms: u64,
+    pub mcp_finished_at_ms: u64,
 }
 
 #[derive(Clone)]
@@ -380,6 +382,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     auth: &SessionMcpAuth,
     params: Value,
 ) -> Result<Value, HostError> {
+    let mcp_started_at_ms = unix_ms();
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -416,15 +419,26 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         None => call_json(host, TOOLS_SERVICE, "invoke", &req).await?,
     };
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let reply = mcp_tool_result(&res);
+    let mcp_finished_at_ms = unix_ms();
     auth.telemetry
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .push_back(ToolCallTelemetry {
             name,
-            backend_used: res.backend_used.clone(),
+            backend_used: res.backend_used,
             duration_ms,
+            mcp_started_at_ms,
+            mcp_finished_at_ms,
         });
-    Ok(mcp_tool_result(&res))
+    Ok(reply)
+}
+
+fn unix_ms() -> u64 {
+    let elapsed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)
 }
 
 async fn list_and_cache_tools<H: Host + ?Sized>(

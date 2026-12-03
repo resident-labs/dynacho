@@ -92,7 +92,10 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             None,
             tx,
         );
-        let mut projection = TurnProjection::default();
+        let mut projection = TurnProjection {
+            mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
+            ..TurnProjection::default()
+        };
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
         if was_cancelled(ctx, &res) {
             drop(guard);

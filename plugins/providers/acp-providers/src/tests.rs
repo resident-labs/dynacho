@@ -453,6 +453,7 @@ struct FakeAcpLog {
     permission_replies: Mutex<Vec<Value>>,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     prompt_delay_ms: Mutex<u64>,
+    prompt_gate: Option<Arc<tokio::sync::Notify>>,
     ask_permissions: Mutex<Vec<Value>>,
 }
 
@@ -528,6 +529,9 @@ async fn handle_fake_prompt(
     log: &Arc<FakeAcpLog>,
     perm_id: &mut u64,
 ) {
+    if let Some(gate) = &log.prompt_gate {
+        gate.notified().await;
+    }
     let delay = *log.prompt_delay_ms.lock().unwrap();
     if delay > 0 {
         tokio::time::sleep(Duration::from_millis(delay)).await;

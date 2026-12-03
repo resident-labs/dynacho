@@ -333,6 +333,7 @@ async fn project_tool_result<H: Host + ?Sized>(
 }
 
 fn bare_tool_name(name: &str) -> &str {
+    let name = name.strip_prefix("Run ").unwrap_or(name);
     name.strip_prefix("mcp__sandbox__")
         .or_else(|| name.strip_prefix("mcp_sandbox_"))
         .or_else(|| name.strip_prefix("mcp_box_"))
@@ -373,6 +374,8 @@ fn build_tool_result_payload(
         }
         if let Some(info) = telemetry {
             obj.insert("duration_ms".to_owned(), json!(info.duration_ms));
+            obj.insert("mcp_started_at_ms".to_owned(), json!(info.mcp_started_at_ms));
+            obj.insert("mcp_finished_at_ms".to_owned(), json!(info.mcp_finished_at_ms));
             if let Some(backend) = info.backend_used.filter(|b| !b.is_empty()) {
                 obj.insert("backend_used".to_owned(), json!(backend));
             }
