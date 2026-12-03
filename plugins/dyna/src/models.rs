@@ -208,12 +208,6 @@ pub(crate) struct SetSessionPausedRes {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub(crate) struct MintTokenReq {
-    pub room_id: String,
-    pub session_id: String,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub(crate) struct CreateRoomReq {
     #[serde(default)]
     pub id: Option<String>,
@@ -236,9 +230,4 @@ pub(crate) struct CreateRoomReq {
 pub(crate) struct CreateRoomRes {
     pub room: RoomMeta,
     pub root_session: SessionRecord,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-pub(crate) struct RevokeTokenReq {
-    pub session_id: String,
 }

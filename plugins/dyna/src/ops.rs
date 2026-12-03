@@ -19,7 +19,6 @@ use serde_json::{Value, json};
 use crate::api::{RoomsState, run_approved};
 use crate::fold::{Standing, load_session, standing};
 use crate::host::{Host, HostError, decode, encode};
-use crate::link::{self, LinkMintRes, LinkRevokeRes};
 use crate::manifest::{ID, TOPIC_SESSION_CLOSED};
 use crate::models::{
     EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
@@ -52,8 +51,8 @@ pub(crate) struct MoveSessionRes {
 }
 
 pub(crate) use crate::models::{
-    MintTokenReq, PostInput, PostNoticeReq, PostReq, RevokeTokenReq, SetSessionPausedReq,
-    SetSessionPausedRes, SteerSessionReq, SteerSessionRes,
+    PostInput, PostNoticeReq, PostReq, SetSessionPausedReq, SetSessionPausedRes, SteerSessionReq,
+    SteerSessionRes,
 };
 
 pub(crate) async fn create_room<H: Host + ?Sized>(
@@ -424,7 +423,6 @@ async fn close_session_inner<H: Host + ?Sized>(
     let to_wake = notice_targets(&tree, &notices);
     for id in &res.closed {
         state.drop_gate(&sess_key(id));
-        let _ = link::revoke_session(host, id).await;
     }
     let _ = host
         .emit(
@@ -935,32 +933,6 @@ fn should_resume_on_unpause(rt: &SessionRuntime) -> bool {
     rt.open_deliveries
         .iter()
         .any(|d| d.state == DeliveryState::Pending && d.wake)
-}
-
-pub(crate) async fn mint_bridge_token<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    req: MintTokenReq,
-) -> Result<LinkMintRes, HostError> {
-    let room_tree = load_tree(host, &req.room_id).await?;
-    let Some(sess) = room_tree.sessions.get(&req.session_id) else {
-        return Err(HostError::new("not_found", "session not found in room"));
-    };
-    if sess.state == SessionState::Closed {
-        return Err(HostError::new(
-            "session_closed",
-            "cannot mint token for closed session",
-        ));
-    }
-    link::mint_token(host, &req.room_id, &req.session_id).await
-}
-
-pub(crate) async fn revoke_bridge_token<H: Host + ?Sized>(
-    _state: &RoomsState,
-    host: &H,
-    req: RevokeTokenReq,
-) -> Result<LinkRevokeRes, HostError> {
-    link::revoke_session(host, &req.session_id).await
 }
 
 pub(crate) async fn get_room<H: Host + ?Sized>(

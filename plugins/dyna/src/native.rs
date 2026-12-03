@@ -11,7 +11,6 @@ use crate::account_switch;
 use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
-use crate::link;
 use crate::manifest::{
     ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH, TOPIC_PRE_MODEL_APPLIED,
     TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
@@ -124,7 +123,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
-            let _ = ctx.subscribe(link::TOPIC_READY)?;
             let _ = ctx.subscribe(TOPIC_PRE_MODEL_APPLIED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
@@ -137,8 +135,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 ctx,
                 state: Arc::clone(&state),
             });
-            link::register_allowlist(&*host).await;
-            link::register_box_customizer(&state, &*host).await;
             tools::register_tools(&*host).await;
             commands::register(&*host).await;
             let _ = wake::reconcile_startup(&state, &*host).await;
@@ -159,7 +155,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                     ctx: mounted.ctx,
                     state: mounted.state,
                 };
-                link::unregister_box_customizer(&host.state, &host).await;
                 tools::unregister_tools(&host).await;
                 commands::unregister(&host).await;
                 wake::cancel_tick(&host).await;
@@ -199,7 +194,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 topic,
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
-                    | link::TOPIC_READY
                     | TOPIC_PRE_MODEL_APPLIED
                     | TOPIC_ACCOUNT_SWITCH
                     | TOPIC_SESSION_CLOSED
@@ -215,7 +209,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             };
             match topic {
-                link::TOPIC_READY => link::register_allowlist(&host).await,
                 TOPIC_PRE_MODEL_APPLIED => {
                     if let Ok(value) = data.parse_json() {
                         let _ = pre_model::on_applied(&state, &host, value).await;
