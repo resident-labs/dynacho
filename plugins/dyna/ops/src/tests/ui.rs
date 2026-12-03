@@ -33,7 +33,7 @@ fn render_ui_is_empty_when_nothing_pending() {
 #[test]
 fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
     let host = FakeHost::default();
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some("r1".to_owned());
+    host.select_room(Some("r1"));
     let op: OpSubmitRes = decode(
         call(&host, "op_submit", json!({
             "plugin_id": "dyna.rooms",
@@ -84,7 +84,7 @@ fn render_ui_lists_pending_ops_and_questions_and_updates_emit() {
 #[test]
 fn composer_banner_shows_session_names_not_ids() {
     let host = FakeHost::default();
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some("r1".to_owned());
+    host.select_room(Some("r1"));
     *host.sessions.lock().unwrap_or_else(|e| e.into_inner()) = vec![
         json!({"session": {"id": "worker", "name": "rooms-implementer", "parent": null, "state": "open"}}),
     ];
@@ -142,7 +142,7 @@ fn ui_action_rejects_unknown_actions() {
 #[test]
 fn ui_action_decides_drops_actor_session_and_answers_from_fields() {
     let host = FakeHost::default();
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some("r1".to_owned());
+    host.select_room(Some("r1"));
     let submitted: OpSubmitRes = decode(
         call(&host, "op_submit", json!({
             "plugin_id": "dyna.rooms",

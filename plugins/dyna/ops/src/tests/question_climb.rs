@@ -28,7 +28,7 @@ fn last_hold_label(host: &FakeHost) -> String {
 }
 
 fn status_text(host: &FakeHost) -> String {
-    *host.ui_room.lock().unwrap_or_else(|e| e.into_inner()) = Some("r1".to_owned());
+    host.select_room(Some("r1"));
     let pill = call(host, "render_ui", json!({"slot": "status_bar"})).unwrap();
     pill.to_string()
 }

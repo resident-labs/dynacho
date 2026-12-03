@@ -16,9 +16,8 @@ use crate::host::{Gate, Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::{OpState, Operation, QuestionRecord, QuestionState};
 use crate::question_climb;
-use crate::store::{get_op_bucket, get_room_questions};
+use crate::store::{get_active_room, get_op_bucket, get_room_questions, set_active_room};
 
-const UI_SERVICE: &str = "service.dyna_ui";
 const UI_SHELL: &str = "service.ui.shell";
 
 const STATUS_PROVIDER_ID: &str = "dyna.ops.status-pill";
@@ -29,12 +28,6 @@ const SLOT_COMPOSER_TOP: &str = "composer_top";
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenderSlotReq {
     slot: String,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct UiSelectionView {
-    #[serde(default)]
-    active_room_id: Option<String>,
 }
 
 pub(crate) async fn register_providers<H: Host + ?Sized>(host: &H) {
@@ -89,11 +82,27 @@ fn surface(id: &str, root: UiNode) -> UiSurface {
     }
 }
 
+pub(crate) async fn record_selection<H: Host + ?Sized>(host: &H, payload: &Value) {
+    if payload.get("kind").and_then(Value::as_str) != Some("selection") {
+        return;
+    }
+    let Some(field) = payload.get("active_room_id") else {
+        return;
+    };
+    let room_id = field
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let _ = set_active_room(host, room_id.as_deref()).await;
+}
+
 async fn fetch_active_room<H: Host + ?Sized>(host: &H) -> Option<String> {
-    let sel = call_json::<_, _, UiSelectionView>(host, UI_SERVICE, "get_selection", &Value::Null)
+    get_active_room(host)
         .await
-        .unwrap_or_default();
-    sel.active_room_id.filter(|s| !s.trim().is_empty())
+        .ok()
+        .flatten()
+        .filter(|s| !s.trim().is_empty())
 }
 
 async fn collect_room_ids<H: Host + ?Sized>(host: &H) -> Vec<String> {

@@ -220,12 +220,14 @@ pub(crate) async fn resolve_selection<H: Host + ?Sized>(
     else {
         return Ok(current);
     };
-    store::update_selection(host, |sel| {
+    let updated = store::update_selection(host, |sel| {
         if sel.active_room_id.is_none() {
             sel.active_room_id = Some(first.clone());
         }
     })
-    .await
+    .await?;
+    emit_selection_updated(host).await;
+    Ok(updated)
 }
 
 async fn reject_unknown_room<H: Host + ?Sized>(host: &H, room_id: &str) -> Option<UiActionRes> {
@@ -257,10 +259,16 @@ pub(crate) fn invalid_action(message: &str) -> UiActionRes {
 }
 
 pub(crate) async fn emit_selection_updated<H: Host + ?Sized>(host: &H) {
+    let selection = store::get_selection(host).await.unwrap_or_default();
     let _ = host
         .emit(
             topics::UI_UPDATED,
-            json!({ "kind": "selection", "plugin_id": ID }),
+            json!({
+                "kind": "selection",
+                "plugin_id": ID,
+                "active_room_id": selection.active_room_id,
+                "active_session_id": selection.active_session_id,
+            }),
         )
         .await;
 }

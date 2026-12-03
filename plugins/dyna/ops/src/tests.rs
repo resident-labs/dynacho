@@ -30,7 +30,6 @@ struct FakeHost {
     notices: Mutex<Vec<Value>>,
     events: Mutex<Vec<(String, Value)>>,
     executor: Mutex<Option<ExecFn>>,
-    ui_room: Mutex<Option<String>>,
     logs: Mutex<Vec<String>>,
 }
 
@@ -44,7 +43,6 @@ impl Default for FakeHost {
             notices: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             executor: Mutex::new(None),
-            ui_room: Mutex::new(None),
             logs: Mutex::new(Vec::new()),
         }
     }
@@ -66,6 +64,15 @@ impl FakeHost {
 
     fn set_executor(&self, f: ExecFn) {
         *self.executor.lock().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn select_room(&self, room_id: Option<&str>) {
+        block_on(api::on_event(
+            self,
+            &Gate::default(),
+            nacho_contracts::topics::UI_UPDATED,
+            json!({ "kind": "selection", "active_room_id": room_id }),
+        ));
     }
 
     fn entry_to_node(entry: &Value) -> SessionTreeNode {
@@ -116,9 +123,6 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::STORAGE, "kv_list") => self.kv_list(input),
-            ("service.dyna_ui", "get_selection") => Ok(json!({
-                "active_room_id": self.ui_room.lock().unwrap_or_else(|e| e.into_inner()).clone()
-            })),
             (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(&input),
             (SESSION_INBOX, METHOD_DELIVER) => {
                 let wake = input["wake"].as_bool().unwrap_or(false);
