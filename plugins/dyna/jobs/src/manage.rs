@@ -161,7 +161,7 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
     ))
 }
 
-pub(crate) async fn turn_cancelled(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
+pub(crate) async fn cancel_foreground(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
         if !job.wake_on_completion && job.state.in_flight() {
             request_stop(host, &job.id, true, "cancelled").await?;

@@ -1,9 +1,10 @@
-use nacho_contracts::topics::AGENT_CANCELLED;
+use nacho_contracts::tools::CancelTurnReq;
+use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode};
-use crate::manage::{session_closed, turn_cancelled};
+use crate::manage::{cancel_foreground, session_closed};
 use crate::manifest::{POLL_LOCAL_MS, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::poll::{poll, schedule};
 use crate::state::JobsState;
@@ -12,11 +13,6 @@ use crate::tools::invoke_tool;
 #[derive(Deserialize)]
 struct PollPayload {
     job_id: String,
-}
-
-#[derive(Deserialize)]
-struct CancelledPayload {
-    session_id: String,
 }
 
 pub(crate) async fn dispatch(
@@ -48,9 +44,9 @@ pub(crate) async fn on_event(host: &dyn Host, topic: &str, payload: Value) {
                 schedule(host, &event.job_id, POLL_LOCAL_MS).await;
             }
         }
-        AGENT_CANCELLED => {
-            if let Ok(event) = decode::<CancelledPayload>(payload) {
-                let _ = turn_cancelled(host, &event.session_id).await;
+        AGENT_CANCEL_REQUESTED => {
+            if let Ok(event) = decode::<CancelTurnReq>(payload) {
+                let _ = cancel_foreground(host, &event.session_id).await;
             }
         }
         TOPIC_SESSION_CLOSED => {
