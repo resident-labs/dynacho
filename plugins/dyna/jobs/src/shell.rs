@@ -28,11 +28,6 @@ struct ShellOut {
     exit_code: i32,
 }
 
-pub(crate) struct Started {
-    pub dir: String,
-    pub pgid: i64,
-}
-
 pub(crate) struct ExitInfo {
     pub code: i32,
     pub ended_ms: Option<i64>,
@@ -42,17 +37,20 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-pub(crate) fn start_command(id: &str, script: &str) -> String {
+pub(crate) fn start_command(dir: &str, script: &str) -> String {
+    let dir = quote(dir);
     let encoded = STANDARD.encode(script);
+    // Publish the process group before checking the marker. A concurrent Stop either
+    // finds the group or leaves a marker that prevents the user command from starting.
     format!(
-        "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{id}\"; export d; mkdir -p \"$d\" \
+        "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; \
-         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; \
-         rc=$?; printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' \
+         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; if [ -e \"$d/stop\" ]; then rc=130; else \
+         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; fi; \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' \
          >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
-         echo \"$d\"; cat \"$d/pid\""
+         test -s \"$d/pid\""
     )
 }
 
@@ -76,9 +74,19 @@ fn read_command(dir: &str, from: usize) -> String {
     )
 }
 
-fn kill_command(pgid: i64) -> String {
+pub(crate) fn kill_command(dir: &str) -> String {
+    let dir = quote(dir);
     format!(
-        "( kill -s TERM -- -{pgid}; sleep 5; kill -s KILL -- -{pgid} ) </dev/null >/dev/null 2>&1 &"
+        "d={dir}; mkdir -p \"$d\" && : >\"$d/stop\" || exit 1; \
+         if pid=$(cat \"$d/pid\" 2>/dev/null) && [ \"$pid\" -gt 1 ]; then \
+         ( kill -TERM \"-$pid\"; sleep 5; kill -KILL \"-$pid\" ) </dev/null >/dev/null 2>&1 & fi"
+    )
+}
+
+pub(crate) fn alive_command(dir: &str) -> String {
+    format!(
+        "pid=$(cat {} 2>/dev/null) && [ \"$pid\" -gt 1 ] && kill -0 \"-$pid\"",
+        quote(&format!("{dir}/pid")),
     )
 }
 
@@ -145,37 +153,30 @@ pub(crate) async fn wait_slice(
     })
 }
 
-fn parse_started(out: ShellOut) -> Result<Started, HostError> {
-    let mut lines = out.stdout.lines();
-    let dir = lines.next().unwrap_or("").trim().to_owned();
-    let pgid = lines
-        .next()
-        .and_then(|line| line.trim().parse().ok())
-        .filter(|pgid| *pgid > 1);
-    match pgid {
-        Some(pgid) if out.exit_code == 0 && !dir.is_empty() => Ok(Started { dir, pgid }),
-        _ => Err(HostError::new(
-            "start_failed",
-            format!(
-                "the command did not start (exit {}): {}",
-                out.exit_code, out.stdout
-            ),
-        )),
-    }
-}
-
 pub(crate) async fn start(
     host: &dyn Host,
     place: Place<'_>,
-    id: &str,
+    dir: &str,
     script: &str,
-) -> Result<Started, HostError> {
-    let out = run(host, place, start_command(id, script)).await?;
-    parse_started(out).map_err(|error| match place {
-        Place::Local(_) => error,
+) -> Result<(), HostError> {
+    let out = run(host, place, start_command(dir, script)).await?;
+    if out.exit_code == 0 {
+        return Ok(());
+    }
+    Err(match place {
+        Place::Local(_) => HostError::new(
+            "start_failed",
+            format!(
+                "the command did not start (exit {}): {}",
+                out.exit_code, out.stderr
+            ),
+        ),
         Place::Sandbox { .. } => HostError::new(
             "sandbox_jobs_unavailable",
-            format!("the sandbox could not start the detached shell runner (requires a Linux shell with setsid): {}", error.message),
+            format!(
+                "the sandbox could not start the detached shell runner (requires a Linux shell with setsid; exit {}): {}",
+                out.exit_code, out.stdout
+            ),
         ),
     })
 }
@@ -234,11 +235,11 @@ pub(crate) async fn remove(host: &dyn Host, place: Place<'_>, dir: &str) {
     }
 }
 
-pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, pgid: i64) {
-    let _ = run(host, place, kill_command(pgid)).await;
+pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, dir: &str) {
+    let _ = run(host, place, kill_command(dir)).await;
 }
 
-pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, pgid: i64) -> Result<bool, HostError> {
-    let result = run(host, place, format!("kill -s 0 -- -{pgid}")).await?;
+pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, dir: &str) -> Result<bool, HostError> {
+    let result = run(host, place, alive_command(dir)).await?;
     Ok(result.exit_code == 0)
 }

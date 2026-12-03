@@ -51,9 +51,9 @@ pub(crate) async fn invoke(
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
     let args: CodeArgs = decode(arguments)?;
-    let Some(service) = crate::sandbox::service(host, session_id).await? else {
+    if !crate::sandbox::is_bound(host, session_id).await? {
         return local(host, session_id, args).await;
-    };
+    }
     if args.code.trim().is_empty() {
         return Err(HostError::new("invalid", "code must not be empty"));
     }
@@ -89,7 +89,7 @@ pub(crate) async fn invoke(
         host,
         RunSpec {
             session_id,
-            sandbox_service: Some(service),
+            require_sandbox: true,
             args: run,
             script,
         },

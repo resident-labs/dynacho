@@ -10,6 +10,7 @@ use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
@@ -40,12 +41,20 @@ struct MockState {
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
     sandbox: Option<String>,
+    unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
 }
 
 pub(crate) struct MockHost {
     state: Mutex<MockState>,
     gate: Gate,
+    paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Pause {
+    pub entered: Notify,
+    pub resume: Notify,
 }
 
 fn quoted(command: &str) -> String {
@@ -87,14 +96,26 @@ impl MockHost {
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
                 sandbox: None,
+                unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
             }),
             gate: Gate::default(),
+            paused_command: Mutex::new(None),
         })
     }
 
     pub(crate) fn set_sandbox(&self, id: &str) {
         self.state.lock().unwrap().sandbox = Some(id.to_owned());
+    }
+
+    pub(crate) fn pause_next(&self, contains: &'static str) -> Arc<Pause> {
+        let pause = Arc::new(Pause::default());
+        *self.paused_command.lock().unwrap() = Some((contains, Arc::clone(&pause)));
+        pause
+    }
+
+    pub(crate) fn stop_sandbox(&self, service: &str) {
+        self.state.lock().unwrap().unavailable_sandbox = Some(service.to_owned());
     }
 
     pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
@@ -245,9 +266,11 @@ impl MockHost {
     }
 
     fn start(s: &mut MockState, command: &str) -> (String, i32) {
-        let after = command.split("dyna-jobs/").nth(1).unwrap_or("");
-        let id = after.split('"').next().unwrap_or("").to_owned();
-        let dir = format!("/tmp/dyna-jobs/{id}");
+        let dir = quoted(command);
+        let id = dir.rsplit('/').next().unwrap().to_owned();
+        if s.files.contains_key(&format!("{dir}/stop")) {
+            return (String::new(), 0);
+        }
         let pgid = s.next_pid;
         s.next_pid += 1;
         s.alive.insert(pgid);
@@ -259,7 +282,7 @@ impl MockHost {
             s.files.insert(format!("{dir}/out"), out);
             s.alive.remove(&pgid);
         }
-        (format!("{dir}\n{pgid}\n"), 0)
+        (String::new(), 0)
     }
 
     fn exec(s: &mut MockState, command: &str) -> (String, i32) {
@@ -285,14 +308,20 @@ impl MockHost {
             s.files.retain(|path, _| !path.starts_with(&dir));
             s.removed.push(dir);
             (String::new(), 0)
-        } else if command.starts_with("( kill -s TERM") {
-            let pgid = number_after(command, "TERM -- -");
-            s.kills.push(pgid);
-            s.alive.remove(&pgid);
+        } else if command.contains("kill -TERM") {
+            let dir = quoted(command);
+            s.files.insert(format!("{dir}/stop"), String::new());
+            let id = dir.rsplit('/').next().unwrap();
+            if let Some(pgid) = s.pgids.get(id).copied() {
+                s.kills.push(pgid);
+                s.alive.remove(&pgid);
+            }
             (String::new(), 0)
-        } else if command.starts_with("kill -s 0") {
-            let pgid = number_after(command, "-- -");
-            (String::new(), i32::from(!s.alive.contains(&pgid)))
+        } else if command.starts_with("pid=$(cat ") {
+            let path = quoted(command);
+            let id = path.trim_end_matches("/pid").rsplit('/').next().unwrap();
+            let alive = s.pgids.get(id).is_some_and(|pgid| s.alive.contains(pgid));
+            (String::new(), i32::from(!alive))
         } else {
             (String::new(), 127)
         }
@@ -379,11 +408,13 @@ impl MockHost {
     fn sandbox_exec(&self, service: &str, input: Value) -> Result<Value, HostError> {
         assert_eq!(input["tool_name"], "run_command");
         let session_id = input["session_id"].as_str().unwrap().to_owned();
-        self.state
-            .lock()
-            .unwrap()
-            .sandbox_calls
-            .push((service.to_owned(), session_id));
+        {
+            let mut s = self.state.lock().unwrap();
+            s.sandbox_calls.push((service.to_owned(), session_id));
+            if s.unavailable_sandbox.as_deref() == Some(service) {
+                return Err(HostError::new("unavailable", "sandbox is down"));
+            }
+        }
         let out = self.shell(&input["arguments"])?;
         Ok(json!({
             "ok": out["exit_code"] == 0,
@@ -411,7 +442,7 @@ impl MockHost {
                     "icon": "", "description": ""
                 }));
                 Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
-            },
+            }
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
                 Ok(json!({}))
@@ -459,14 +490,36 @@ impl Host for MockHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        let res = match (service, method) {
-            (services::STORAGE, _) => Ok(self.storage(method, &input)),
-            (services::SHELL_LOCAL, _) => self.shell(&input),
-            (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
-            (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
-            _ => self.other(service, method, input),
-        };
-        Box::pin(async move { res })
+        Box::pin(async move {
+            let pause = {
+                let mut paused = self.paused_command.lock().unwrap();
+                let args = if method == METHOD_SANDBOX_INVOKE_TOOL {
+                    &input["arguments"]
+                } else {
+                    &input
+                };
+                if paused.as_ref().is_some_and(|(pattern, _)| {
+                    args["command"]
+                        .as_str()
+                        .is_some_and(|cmd| cmd.contains(*pattern))
+                }) {
+                    paused.take().map(|(_, pause)| pause)
+                } else {
+                    None
+                }
+            };
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.resume.notified().await;
+            }
+            match (service, method) {
+                (services::STORAGE, _) => Ok(self.storage(method, &input)),
+                (services::SHELL_LOCAL, _) => self.shell(&input),
+                (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
+                (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
+                _ => self.other(service, method, input),
+            }
+        })
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {

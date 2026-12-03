@@ -62,37 +62,89 @@ async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
     }
 }
 
+async fn stop(host: &crate::tests::mock_host::MockHost) {
+    on_event(host, AGENT_CANCELLED, json!({ "session_id": "s1" })).await;
+}
+
 #[tokio::test]
-async fn stopping_a_turn_kills_its_foreground_sandbox_job_but_not_background_jobs() {
+async fn stopping_during_launch_prevents_a_late_sandbox_command() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
-    for _ in 0..2 {
-        assert!(
-            tool(
-                (&state, &host),
-                "s1",
-                "run_command",
-                json!({ "command": "sleep 90" })
-            )
+    let pause = host.pause_next("setsid");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let cancel = async {
+        pause.entered.notified().await;
+        let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+            .await
+            .unwrap();
+        assert_eq!(jobs.len(), 1);
+        let id = &jobs[0].id;
+        assert_eq!(host.row(id)["state"], "launching");
+        stop(host.as_ref()).await;
+        assert_eq!(host.row(id)["state"], "cancelled");
+        pause.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, cancel);
+    assert_eq!(result.output, "Command cancelled.");
+    assert!(host.started().is_empty());
+    assert!(host.timers().is_empty());
+}
+
+#[tokio::test]
+async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let args = json!({ "command": "sleep 90" });
+    assert!(
+        tool((&state, &host), "s1", "run_command", args.clone())
             .await
             .ok
-        );
-    }
+    );
+    let pause = host.pause_next("timeout 2");
+    let before = host.now_ms();
+    let run = tool((&state, &host), "s1", "run_command", args);
+    let cancel = async {
+        pause.entered.notified().await;
+        stop(host.as_ref()).await;
+        pause.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, cancel);
     let started = host.started();
-    let foreground = &started[1];
-    let mut job = host.row(foreground);
-    job["background"] = json!(false);
-    host.put_row(foreground, job);
-
-    on_event(
-        host.as_ref(),
-        AGENT_CANCELLED,
-        json!({ "session_id": "s1" }),
-    )
-    .await;
-    assert_eq!(host.kills(), [host.pgid(foreground)]);
-    assert_eq!(host.row(foreground)["state"], "cancelled");
+    assert_eq!(result.output, "Command cancelled.");
+    assert_eq!(host.now_ms() - before, 2000);
+    assert_eq!(host.kills(), [host.pgid(&started[1])]);
+    assert_eq!(host.row(&started[1])["state"], "cancelled");
     assert_eq!(host.row(&started[0])["state"], "running");
-    on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": foreground })).await;
+    on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": started[1] })).await;
     assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn remount_schedules_other_jobs_even_when_one_sandbox_is_unavailable() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let args = json!({ "command": "sleep 90" });
+    tool((&state, &host), "s1", "run_command", args.clone()).await;
+    host.set_sandbox("box-b");
+    tool((&state, &host), "s2", "run_command", args).await;
+    let started = host.started();
+    host.finish_job(&started[1], 0, "done");
+    host.stop_sandbox("service.fake.box-a");
+    let before = host.sandbox_calls().len();
+    mounted(host.as_ref()).await;
+    assert_eq!(host.sandbox_calls().len(), before);
+    for (timer, id) in host.timers().iter().rev().take(2).rev().zip(&started) {
+        assert_eq!(timer["input"]["payload"]["job_id"], *id);
+    }
+    for id in &started {
+        on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
+    }
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0]["dedupe_key"], started[1]);
 }

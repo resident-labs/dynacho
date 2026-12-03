@@ -12,7 +12,9 @@ use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEO
 use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, ExitInfo, Place, Slice};
 use crate::state::JobsState;
-use crate::store::{End, Job, JobState, finish, insert_job, prune_finished, session_jobs, update};
+use crate::store::{
+    End, Job, JobState, finish, get_job, insert_job, prune_finished, session_jobs, update,
+};
 use crate::text::{format_duration, tail_lossy};
 
 #[derive(Deserialize)]
@@ -28,7 +30,7 @@ pub(crate) struct RunArgs {
 
 pub(crate) struct RunSpec<'a> {
     pub(crate) session_id: &'a str,
-    pub(crate) sandbox_service: Option<String>,
+    pub(crate) require_sandbox: bool,
     pub(crate) args: RunArgs,
     pub(crate) script: Option<String>,
 }
@@ -84,7 +86,7 @@ pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<
     let running = session_jobs(host, session_id)
         .await?
         .iter()
-        .filter(|job| job.state == JobState::Running)
+        .filter(|job| job.state.active())
         .count();
     if running >= MAX_RUNNING {
         return Err(HostError::new(
@@ -107,16 +109,12 @@ pub(crate) async fn run_command(
     if args.command.trim().is_empty() {
         return Err(HostError::new("invalid", "command must not be empty"));
     }
-    #[cfg(any(feature = "native", test))]
-    let sandbox_service = crate::sandbox::service(host, session_id).await?;
-    #[cfg(not(any(feature = "native", test)))]
-    let sandbox_service = None;
     run_job(
         state,
         host,
         RunSpec {
             session_id,
-            sandbox_service,
+            require_sandbox: false,
             args,
             script: None,
         },
@@ -131,36 +129,21 @@ pub(crate) async fn run_job(
 ) -> Result<InvokeToolRes, HostError> {
     let RunSpec {
         session_id,
-        sandbox_service,
+        require_sandbox,
         args,
         script,
     } = spec;
     check_capacity(host, session_id).await?;
-    let cwd;
-    let place = if let Some(service) = sandbox_service.as_deref() {
-        Place::Sandbox {
-            service,
-            session_id,
-            cwd: args.cwd.as_deref(),
-        }
-    } else {
-        cwd = project_root(host, session_id).await?;
-        Place::Local(&cwd)
-    };
     let started_ms = host.now_ms();
-    let id = state.next_id(started_ms);
-    let started =
-        shell::start(host, place, &id, script.as_deref().unwrap_or(&args.command)).await?;
-    let job = Job {
-        id,
+    let mut job = Job {
+        id: state.next_id(started_ms),
         session_id: session_id.to_owned(),
         command: args.command,
         description: args.description.unwrap_or_default(),
         started_ms,
-        state: JobState::Running,
+        state: JobState::Launching,
         exit_code: None,
-        pgid: started.pgid,
-        dir: started.dir,
+        dir: None,
         background: false,
         woken: false,
         timeout_ms: args.timeout_ms.map(|ms| ms.clamp(1, TIMEOUT_CAP_MS)),
@@ -168,14 +151,94 @@ pub(crate) async fn run_job(
         ended_ms: None,
         read_offset: 0,
         polls: 0,
-        sandbox_service,
+        sandbox_service: None,
     };
     insert_job(host, &job).await?;
-    let mut response = wait_foreground(host, &job).await?;
+    let dir = format!("/tmp/dyna-jobs/{}", job.id);
+    match launch(
+        host,
+        &mut job,
+        &dir,
+        require_sandbox,
+        args.cwd.as_deref(),
+        script.as_deref(),
+    )
+    .await
+    {
+        Ok(false) => return Ok(cancelled_result()),
+        Ok(true) => {}
+        Err(error) => {
+            let failed = finish(
+                host,
+                &job.id,
+                End {
+                    state: JobState::Failed,
+                    code: None,
+                    cause: Some("launch"),
+                    ended_ms: None,
+                },
+            )
+            .await?;
+            let Some(failed) = failed else {
+                return Ok(cancelled_result());
+            };
+            if let Some(dir) = &failed.dir {
+                shell::kill(host, failed.place(), dir).await;
+            }
+            return Err(error);
+        }
+    }
+    let mut response = wait_foreground(host, &job, &dir).await?;
     if job.sandbox_service.is_some() {
         response.backend_used = Some("sandbox".to_owned());
     }
     Ok(response)
+}
+
+async fn launch(
+    host: &dyn Host,
+    job: &mut Job,
+    dir: &str,
+    require_sandbox: bool,
+    cwd: Option<&str>,
+    script: Option<&str>,
+) -> Result<bool, HostError> {
+    #[cfg(any(feature = "native", test))]
+    if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
+        job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
+    }
+    #[cfg(not(any(feature = "native", test)))]
+    let _ = require_sandbox;
+    let root;
+    let place = if let Some(service) = job.sandbox_service.as_deref() {
+        Place::Sandbox {
+            service,
+            session_id: &job.session_id,
+            cwd,
+        }
+    } else {
+        root = project_root(host, &job.session_id).await?;
+        Place::Local(&root)
+    };
+    // Publish the launch location before the first command can run. A Stop during
+    // readiness marks the reservation cancelled and prevents publication/launch.
+    if update(host, &job.id, |row| {
+        (row.state == JobState::Launching && !row.background).then(|| {
+            row.dir = Some(dir.to_owned());
+            row.sandbox_service.clone_from(&job.sandbox_service);
+        })
+    })
+    .await?
+    .is_none()
+    {
+        return Ok(false);
+    }
+    shell::start(host, place, dir, script.unwrap_or(&job.command)).await?;
+    Ok(update(host, &job.id, |row| {
+        (row.state == JobState::Launching && !row.background).then(|| row.state = JobState::Running)
+    })
+    .await?
+    .is_some())
 }
 
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
@@ -210,9 +273,10 @@ async fn expired(
     host: &dyn Host,
     job: &Job,
     now_ms: i64,
+    dir: &str,
 ) -> Option<Result<InvokeToolRes, HostError>> {
     if job.timed_out(now_ms) {
-        return Some(timed_out(host, job).await);
+        return Some(timed_out(host, job, dir).await);
     }
     if now_ms - job.started_ms >= FOREGROUND_MS {
         return Some(background(host, job, None).await);
@@ -220,20 +284,27 @@ async fn expired(
     None
 }
 
-pub(crate) async fn wait_foreground(
+async fn wait_foreground(
     host: &dyn Host,
     job: &Job,
+    dir: &str,
 ) -> Result<InvokeToolRes, HostError> {
     loop {
+        if !get_job(host, &job.id)
+            .await?
+            .is_some_and(|row| row.state == JobState::Running)
+        {
+            return Ok(cancelled_result());
+        }
         let now = host.now_ms();
-        if let Some(res) = expired(host, job, now).await {
+        if let Some(res) = expired(host, job, now, dir).await {
             return res;
         }
         let remaining = u64::try_from(foreground_deadline(job) - now).unwrap_or(0);
-        let outcome = within(remaining, foreground_check(host, job, remaining)).await;
+        let outcome = within(remaining, foreground_check(host, job, dir, remaining)).await;
         match outcome {
             None if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-                return timed_out(host, job).await;
+                return timed_out(host, job, dir).await;
             }
             None => return background(host, job, None).await,
             Some(Ok(Foreground::Waiting)) => {}
@@ -254,15 +325,20 @@ enum Foreground {
     Exited(ExitInfo, String),
 }
 
-async fn foreground_check(host: &dyn Host, job: &Job, ms: u64) -> Result<Foreground, HostError> {
+async fn foreground_check(
+    host: &dyn Host,
+    job: &Job,
+    dir: &str,
+    ms: u64,
+) -> Result<Foreground, HostError> {
     if let Some(who) = interrupted(host, &job.session_id).await {
         return Ok(Foreground::StepAside(who));
     }
     let slice = ms.div_ceil(1000).clamp(1, SLICE_SECS);
-    match shell::wait_slice(host, job.place(), &job.dir, &job.session_id, slice).await? {
+    match shell::wait_slice(host, job.place(), dir, &job.session_id, slice).await? {
         Slice::Waiting => Ok(Foreground::Waiting),
         Slice::Cancelled => Ok(Foreground::Cancelled),
-        Slice::Exited(info, output) => Ok(Foreground::Exited(info, format_output(job, &output))),
+        Slice::Exited(info, output) => Ok(Foreground::Exited(info, format_output(dir, &output))),
     }
 }
 
@@ -276,13 +352,10 @@ fn cancelled_result() -> InvokeToolRes {
     result(false, text.clone(), text, None)
 }
 
-fn format_output(job: &Job, raw: &[u8]) -> String {
+fn format_output(dir: &str, raw: &[u8]) -> String {
     let (shown, cut) = tail_lossy(raw, RESULT_TAIL);
     if cut {
-        format!(
-            "[output cut to the last 8 KiB; full output: {}]\n{shown}",
-            job.out_path()
-        )
+        format!("[output cut to the last 8 KiB; full output: {dir}/out]\n{shown}")
     } else {
         shown
     }
@@ -320,7 +393,7 @@ async fn exited(
     Ok(result(info.code == 0, summary, output, Some(info.code)))
 }
 
-async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+async fn timed_out(host: &dyn Host, job: &Job, dir: &str) -> Result<InvokeToolRes, HostError> {
     let stopped = finish(
         host,
         &job.id,
@@ -335,11 +408,11 @@ async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostErro
     if stopped.is_none() {
         return Ok(cancelled_result());
     }
-    shell::kill(host, job.place(), job.pgid).await;
+    shell::kill(host, job.place(), dir).await;
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");
-    let raw = shell::tail(host, job.place(), &job.dir, RESULT_TAIL + 1).await;
-    Ok(result(false, summary, format_output(job, &raw), None))
+    let raw = shell::tail(host, job.place(), dir, RESULT_TAIL + 1).await;
+    Ok(result(false, summary, format_output(dir, &raw), None))
 }
 
 async fn background(

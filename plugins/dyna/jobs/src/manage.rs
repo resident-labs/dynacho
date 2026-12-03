@@ -62,7 +62,10 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
         (state, None) => format!("{}, {lasted}", state.name()),
     };
-    let raw = shell::tail(host, job.place(), &job.dir, tail_bytes + 1).await;
+    let raw = match &job.dir {
+        Some(dir) => shell::tail(host, job.place(), dir, tail_bytes + 1).await,
+        None => Vec::new(),
+    };
     let (tail, _) = tail_lossy(&raw, tail_bytes);
     format!("job {} {how}: {}\n{tail}", job.id, clip(&job.command, 100))
 }
@@ -84,7 +87,10 @@ async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<S
 }
 
 async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    let bytes = shell::read_from(host, job.place(), &job.dir, job.read_offset).await?;
+    let bytes = match &job.dir {
+        Some(dir) => shell::read_from(host, job.place(), dir, job.read_offset).await?,
+        None => Vec::new(),
+    };
     let from = job.read_offset;
     let advanced = update(host, &job.id, |row| {
         (row.read_offset == from).then(|| {
@@ -123,7 +129,9 @@ pub(crate) async fn cancel(
     else {
         return Ok(false);
     };
-    shell::kill(host, job.place(), job.pgid).await;
+    if let Some(dir) = &job.dir {
+        shell::kill(host, job.place(), dir).await;
+    }
     Ok(true)
 }
 
@@ -142,7 +150,7 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn turn_cancelled(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.background && job.state == JobState::Running {
+        if !job.background && job.state.active() {
             cancel(host, &job.id, true).await?;
         }
     }

@@ -61,10 +61,7 @@ async fn a_poll_before_the_end_keeps_a_steady_two_second_cadence() {
     for _ in 0..5 {
         poll(&host, &id).await;
     }
-    assert_eq!(
-        delays(&host),
-        [2_000, 2_000, 2_000, 2_000, 2_000, 2_000]
-    );
+    assert_eq!(delays(&host), [2_000, 2_000, 2_000, 2_000, 2_000, 2_000]);
     assert!(host.notices().is_empty());
 }
 
@@ -108,12 +105,14 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
 }
 
 #[tokio::test]
-async fn a_row_whose_process_is_gone_becomes_lost_on_mount_and_wakes_once() {
+async fn a_recovered_row_whose_process_is_gone_becomes_lost_and_wakes_once() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
     host.write_out(&id, "partial\n");
     host.lose(&id);
     mounted(host.as_ref()).await;
+    assert!(host.notices().is_empty());
+    poll(&host, &id).await;
     assert_eq!(host.row(&id)["state"], "lost");
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
@@ -138,6 +137,8 @@ async fn mount_wakes_for_a_job_that_ended_meanwhile_and_adopts_a_foreground_row(
     row["background"] = json!(false);
     host.put_row(&waiting, row);
     mounted(host.as_ref()).await;
+    assert!(host.notices().is_empty());
+    poll(&host, &ended).await;
     assert_eq!(host.notices().len(), 1);
     assert_eq!(host.row(&waiting)["background"], true);
     assert_eq!(host.row(&waiting)["state"], "running");

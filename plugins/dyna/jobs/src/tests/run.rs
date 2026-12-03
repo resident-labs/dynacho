@@ -78,7 +78,7 @@ async fn the_command_is_written_as_base64_and_started_detached_in_the_project() 
     assert!(start.contains("setsid sh -c 'echo $$ >\"$d/pid\";"));
     assert!(start.contains("shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\";"));
     assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\"' >\"$d/out\" 2>&1 </dev/null & }"));
-    assert!(start.starts_with("d=\"${TMPDIR:-/tmp}/dyna-jobs/"));
+    assert!(start.starts_with("d='/tmp/dyna-jobs/"));
 }
 
 #[tokio::test]

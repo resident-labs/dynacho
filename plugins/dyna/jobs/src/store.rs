@@ -9,6 +9,7 @@ use crate::shell::{self, Place};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum JobState {
+    Launching,
     Running,
     Done,
     Failed,
@@ -17,8 +18,13 @@ pub(crate) enum JobState {
 }
 
 impl JobState {
+    pub(crate) fn active(self) -> bool {
+        matches!(self, Self::Launching | Self::Running)
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Launching => "launching",
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
@@ -37,8 +43,7 @@ pub(crate) struct Job {
     pub started_ms: i64,
     pub state: JobState,
     pub exit_code: Option<i32>,
-    pub pgid: i64,
-    pub dir: String,
+    pub dir: Option<String>,
     pub background: bool,
     pub woken: bool,
     pub timeout_ms: Option<i64>,
@@ -60,10 +65,6 @@ impl Job {
             },
             None => Place::Local("/"),
         }
-    }
-
-    pub(crate) fn out_path(&self) -> String {
-        format!("{}/out", self.dir)
     }
 
     pub(crate) fn label(&self) -> &str {
@@ -150,7 +151,7 @@ pub(crate) async fn finish_if(
 ) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
     update(host, id, |job| {
-        if job.state != JobState::Running || !applies(job) {
+        if !job.state.active() || !applies(job) {
             return None;
         }
         job.state = end.state;
@@ -193,7 +194,9 @@ pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostErr
         &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
     )
     .await?;
-    shell::remove(host, job.place(), &job.dir).await;
+    if let Some(dir) = &job.dir {
+        shell::remove(host, job.place(), dir).await;
+    }
     Ok(())
 }
 
@@ -201,7 +204,7 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
     let finished: Vec<Job> = session_jobs(host, session_id)
         .await?
         .into_iter()
-        .filter(|job| job.state != JobState::Running)
+        .filter(|job| !job.state.active())
         .collect();
     let excess = finished
         .len()
