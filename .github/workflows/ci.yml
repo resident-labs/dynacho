@@ -20,16 +20,16 @@ jobs:
           targets: wasm32-wasip2
       - uses: Swatinem/rust-cache@v2
       - name: Strict Clippy (workspace)
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Workspace Tests
-        run: cargo test --workspace
+        run: cargo test --locked --workspace
       - name: Strict Clippy (wasm32-wasip2 guest crates)
         run: |
           for manifest in plugins/*/Cargo.toml plugins/*/*/Cargo.toml; do
             if [ -f "$manifest" ] && grep -q 'crate-type = \[.*"cdylib"' "$manifest"; then
               dir="$(dirname "$manifest")"
               echo "=== $dir ==="
-              cargo clippy --manifest-path "$manifest" --target wasm32-wasip2 -- -D warnings
+              cargo clippy --locked --manifest-path "$manifest" --target wasm32-wasip2 -- -D warnings
             fi
           done
       - uses: actions/setup-go@v5
@@ -58,15 +58,15 @@ jobs:
       - name: Boot the host with the built Home plugin
         env:
           DYNA_HOME_WASM: ${{ github.workspace }}/wasm/dyna_home.wasm
-        run: cargo test -p dynacho-host --lib -- --ignored the_wasm_home_in_the_plugins_dir_is_active_after_boot
+        run: cargo test --locked -p dynacho-host --lib -- --ignored the_wasm_home_in_the_plugins_dir_is_active_after_boot
       - name: Boot the host with the built UI plugin
         env:
           DYNA_UI_WASM: ${{ github.workspace }}/wasm/dyna_ui.wasm
-        run: cargo test -p dynacho-host --lib -- --ignored the_wasm_ui_in_the_plugins_dir_is_active_after_boot
+        run: cargo test --locked -p dynacho-host --lib -- --ignored the_wasm_ui_in_the_plugins_dir_is_active_after_boot
       - name: Boot the host with the built rooms screens plugin
         env:
           DYNA_ROOMS_UI_WASM: ${{ github.workspace }}/wasm/dyna_rooms_ui.wasm
-        run: cargo test -p dynacho-host --lib -- --ignored the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot
+        run: cargo test --locked -p dynacho-host --lib -- --ignored the_wasm_rooms_screens_in_the_plugins_dir_are_active_after_boot
       - uses: actions/upload-artifact@v4
         with:
           name: dynacho-wasm-plugins
