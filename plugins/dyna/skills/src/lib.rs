@@ -212,3 +212,6 @@ impl PluginInstance for DynaSkillsNativePlugin {
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

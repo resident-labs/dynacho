@@ -14,6 +14,7 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 | `plugins/dyna/responsibilities` | `dyna.responsibilities` | wasm + native | `service.dyna_responsibilities` | `hold`, `progress`, `release`, `transfer`, `holder_of`, `list`, `checkin_tick`, `checkin_status` | `dyna.responsibilities.request`, `responsibilities.transfer`, `responsibilities.transferred`, `dyna.checkins.tick` |
 | `plugins/dyna/rooms-ui` | `dyna.rooms-ui` | wasm + native | `service.dyna_rooms_ui` | `render_ui`, `ui_action` | `ui.updated` |
 | `plugins/dyna/session-adapter` | `dyna.session-adapter` | native | `service.session_tree`, `service.session_inbox` | `get_node`, `list_nodes`, `deliver`, `interrupt_pending` | — |
+| `plugins/dyna/skills` | `dyna.skills` | native | `service.dyna_skills` | `invoke_tool`, `owner_save_global`, `owner_remove_global` | `agent.system_prompt` |
 | `plugins/dyna/subscriptions` | `dyna.subscriptions` | wasm + native | `service.dyna_subscriptions` | `add`, `update`, `remove`, `list`, `set_enabled`, `fire`, `state`, `tick`, `ingest_feed`, `deliver_event` | `dyna.subscriptions.tick`, `dyna.subscription.fired`, `dyna.session.closed` |
 | `plugins/dyna/ui` | `dyna.ui` | wasm + native | `service.dyna_ui` | `get_selection`, `render_ui`, `ui_action` | `dyna.room.paused`, `ui.updated` |
 | `plugins/dyna/workflows` | `dyna.workflows` | native | `service.dyna_workflows` | `run`, `list`, `status`, `pause`, `unpause`, `steer`, `reload`, `step`, `deliver_post`, `on_subscription_event`, `on_subscription_lifecycle`, `settings_get`, `settings_set` | `session.step`, `session.turn_settled`, `dyna.session.closed`, `responsibilities.transferred`, `dyna.workflows.tick` |
@@ -34,3 +35,13 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 ### `service.session_inbox` `deliver`
 
 `DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-adapter` ignores `immediate` because it has no batching.
+
+### Managed skills
+
+`skill` shows procedures for the invoking session, not files in its workspace. Three built-ins (`pull-requests`, `session-briefing`, `stuck-session`) ship with the plugin. A room root can save or remove its room's procedures. A same-name room skill overrides a global one, even if the room skill is hidden from children. Built-in names cannot be replaced or removed.
+
+A save supplies `name`, `skill_md` and an optional `companions` object mapping relative names to text. `SKILL.md` starts and ends its frontmatter with `---` lines. It accepts plain, single-line `name: value`, `description: value` and optional `dyna-audience: root` (default `all`); the procedure follows. Names are up to 64 lowercase ASCII letters and digits joined by single hyphens. Descriptions are 1–299 printable ASCII characters, without angle brackets. Companion paths are up to 160 ASCII letters, digits, periods, underscores, hyphens and `/` separators, with no empty, `.` or `..` components. Per scope: 32 saved skills. Per skill: up to 16 companions, 64 KiB of text per file and 128 KiB total.
+
+To publish for all rooms, use the host owner API: POST the save fields to `/owner/service/service.dyna_skills/owner_save_global`; POST `{"name":"…"}` to `/owner/service/service.dyna_skills/owner_remove_global`. These are trusted host service methods, not `skill` actions. Raw kernel service calls do not identify their caller. Never give agents raw service access in place of the session tool bridge.
+
+The prompt hook looks up the active session, then lists only header keys in the global and room namespaces. It includes sorted names and descriptions, not paths or bodies. `read` fetches only the winning pack and checks the audience of both the header and pack. Reads return text plus relative companion names; the host does not open supplied paths. Changes are visible on the next prompt probe; a body-only edit changes the next `read`, not the prompt. The plugin does not scan local or remote project trees.

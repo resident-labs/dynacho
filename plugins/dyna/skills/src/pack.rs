@@ -105,7 +105,12 @@ pub(crate) fn header(name: &str, md: &str) -> Result<Header, KernelError> {
     if fields.get("name").copied() != Some(name) {
         return Err(invalid("frontmatter name must match the skill name"));
     }
-    let description = fields.get("description").filter(|d| description_ok(d) && !d.trim().is_empty()).ok_or_else(|| invalid("expected a printable one-line description under 300 characters, without angle brackets"))?;
+    let description = fields
+        .get("description")
+        .filter(|d| description_ok(d) && !d.trim().is_empty())
+        .ok_or_else(|| {
+            invalid("expected a printable description of 1–299 characters without angle brackets")
+        })?;
     let root_only = match fields.get("dyna-audience").copied() {
         None | Some("all") => false,
         Some("root") => true,
@@ -126,19 +131,14 @@ impl Save {
         if self.companions.len() > 16 {
             return Err(invalid("at most 16 companion files are allowed"));
         }
-        let mut size = 0;
-        for (path, text) in self
-            .companions
-            .iter()
-            .map(|(k, v)| (Some(k), v))
-            .chain(std::iter::once((None, &self.skill_md)))
-        {
-            if let Some(path) = path {
-                check_path(path)?;
-                if path == SKILL_MD {
-                    return Err(invalid("SKILL.md is not a companion"));
-                }
+        for path in self.companions.keys() {
+            check_path(path)?;
+            if path == SKILL_MD {
+                return Err(invalid("SKILL.md is not a companion"));
             }
+        }
+        let mut size = 0;
+        for text in std::iter::once(&self.skill_md).chain(self.companions.values()) {
             if text.len() > MAX_FILE_BYTES || text.contains('\0') {
                 return Err(invalid(
                     "files must be text without NUL, at most 64 KiB each",
@@ -150,14 +150,12 @@ impl Save {
             return Err(invalid("file contents exceed 128 KiB per skill"));
         }
         let summary = header(&self.name, &self.skill_md)?;
-        Ok((
-            summary.clone(),
-            Pack {
-                root_only: summary.root_only,
-                skill_md: self.skill_md,
-                companions: self.companions,
-            },
-        ))
+        let pack = Pack {
+            root_only: summary.root_only,
+            skill_md: self.skill_md,
+            companions: self.companions,
+        };
+        Ok((summary, pack))
     }
 }
 
