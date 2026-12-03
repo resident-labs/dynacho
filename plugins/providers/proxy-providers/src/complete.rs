@@ -31,28 +31,39 @@ impl DynaModelPoolPlugin {
         vendor: Vendor,
         account_id: Option<&str>,
     ) -> Result<AccountRecord, KernelError> {
-        if let Some(id) = non_default_account_id(account_id) {
-            return self
-                .store
+        let account = if let Some(id) = non_default_account_id(account_id) {
+            self.store
                 .get_account(&id)
                 .map_err(store_to_kernel_err)?
                 .ok_or_else(|| {
                     KernelError::plugin("not_found", format!("missing credentials for {id}"))
-                });
-        }
-        if let Some(default) = self
+                })?
+        } else if let Some(default) = self
             .store
             .get_account(DEFAULT_ACCOUNT_ID)
             .map_err(store_to_kernel_err)?
         {
-            return Ok(default);
+            default
+        } else {
+            self.active_account_for(vendor).await.ok_or_else(|| {
+                KernelError::plugin(
+                    "not_found",
+                    format!("no credentials for provider '{}'", vendor.provider_id()),
+                )
+            })?
+        };
+        if account.vendor != vendor {
+            return Err(KernelError::plugin(
+                "account_vendor_mismatch",
+                format!(
+                    "account '{}' belongs to provider '{}', not '{}'",
+                    account.id,
+                    account.vendor.provider_id(),
+                    vendor.provider_id()
+                ),
+            ));
         }
-        self.active_account_for(vendor).await.ok_or_else(|| {
-            KernelError::plugin(
-                "not_found",
-                format!("no credentials for provider '{}'", vendor.provider_id()),
-            )
-        })
+        Ok(account)
     }
 
     async fn complete_with_refresh(

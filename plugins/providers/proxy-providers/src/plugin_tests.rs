@@ -17,6 +17,8 @@ use crate::vendor::{
     VendorAdapter, VendorError,
 };
 
+mod account_vendor;
+
 struct MockAdapter {
     vendor: Vendor,
     fail_with: Option<VendorError>,
