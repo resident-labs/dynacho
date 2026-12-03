@@ -318,7 +318,12 @@ async fn extract_exec_result<H: Host>(
         .get("return")
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
-        .unwrap_or(0);
+        .ok_or_else(|| {
+            HostError::new(
+                "incus_exec_no_exit_status",
+                "Incus did not report an exit status; the command may still be running",
+            )
+        })?;
     let stdout = match payload.get("output").and_then(|o| o.get("1")).and_then(Value::as_str) {
         Some(log_path) => fetch_log(host, config, log_path).await?,
         None => payload
