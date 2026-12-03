@@ -405,13 +405,13 @@ impl MockHost {
                 "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
                 "ready": true
             })),
-            (services::RUNTIMES, "list") => Ok(json!({
-                "runtimes": ["box-a", "box-b"].map(|id| json!({
+            (services::RUNTIMES, "list") => {
+                let runtimes = ["box-a", "box-b"].map(|id| json!({
                     "id": id, "label": id, "service": format!("service.fake.{id}"), "plugin_id": id,
                     "icon": "", "description": ""
-                })),
-                "default_runtime_id": "local"
-            })),
+                }));
+                Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+            },
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
                 Ok(json!({}))
