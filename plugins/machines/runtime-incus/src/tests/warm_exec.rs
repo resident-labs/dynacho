@@ -1,5 +1,17 @@
 use super::*;
 
+async fn setup_warm_instance(host: &FakeHost, gate: &Gate, sid: &str) -> String {
+    let name = setup_running_instance(host, gate, sid).await;
+    let _ = dispatch_ok(
+        host,
+        gate,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": sid }),
+    )
+    .await;
+    name
+}
+
 fn mock_ok_exec(host: &FakeHost, name: &str, stdout: &str) {
     host.set_http_json(
         "POST",
@@ -35,7 +47,7 @@ async fn warm_run_command_skips_instance_get() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-skip";
-    let name = setup_running_instance(&host, &gate, sid).await;
+    let name = setup_warm_instance(&host, &gate, sid).await;
     mock_ok_exec(&host, &name, "fast\n");
     host.http_calls.lock().unwrap().clear();
 
@@ -59,7 +71,7 @@ async fn warm_run_command_skips_instance_get() {
     let calls = host.http_calls.lock().unwrap();
     let instance_gets = calls
         .iter()
-        .filter(|c| c.method == "GET" && c.url.ends_with(&format!("/1.0/instances/{name}?project=default")))
+        .filter(|c| c.method == "GET" && c.url.ends_with(&format!("/1.0/instances/{name}")))
         .count();
     assert_eq!(instance_gets, 0);
 }
@@ -69,7 +81,7 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-recover";
-    let name = setup_running_instance(&host, &gate, sid).await;
+    let name = setup_warm_instance(&host, &gate, sid).await;
     mock_ok_exec(&host, &name, "recovered\n");
     host.push_http_once(
         "POST",
@@ -130,7 +142,7 @@ async fn warm_run_command_does_not_retry_on_500() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-no-retry";
-    let name = setup_running_instance(&host, &gate, sid).await;
+    let name = setup_warm_instance(&host, &gate, sid).await;
     host.set_http_text(
         "POST",
         &format!("/1.0/instances/{name}/exec"),
