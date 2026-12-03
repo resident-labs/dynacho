@@ -58,6 +58,7 @@ async fn handle_info_refs(
             url: &url,
             headers: &headers,
             gh_token: &gh_token,
+            content_encoding: None,
             body: None,
         },
     )
@@ -76,6 +77,7 @@ struct ProxyReq<'a> {
     url: &'a str,
     headers: &'a HeaderMap,
     gh_token: &'a str,
+    content_encoding: Option<&'a str>,
     body: Option<Vec<u8>>,
 }
 
@@ -147,6 +149,7 @@ async fn handle_upload_pack(
             url: &url,
             headers: &headers,
             gh_token: &gh_token,
+            content_encoding: headers.get(header::CONTENT_ENCODING).and_then(|v| v.to_str().ok()),
             body: Some(bytes.to_vec()),
         },
     )
@@ -196,6 +199,7 @@ async fn handle_receive_pack(
             url: &url,
             headers: &headers,
             gh_token: &gh_token,
+            content_encoding: None,
             body: Some(bytes.to_vec()),
         },
     )
@@ -328,6 +332,9 @@ async fn proxy_request(client: &wreq::Client, req_in: ProxyReq<'_>) -> Response 
             req = req.header(name, val);
         }
     }
+    if let Some(encoding) = req_in.content_encoding {
+        req = req.header("content-encoding", encoding);
+    }
     if let Some(bytes) = req_in.body {
         req = req.body(bytes);
     }
@@ -366,3 +373,6 @@ fn unauthorized(msg: &str) -> Response {
     )
         .into_response()
 }
+
+#[cfg(test)]
+mod tests;
