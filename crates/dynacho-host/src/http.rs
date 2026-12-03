@@ -168,16 +168,18 @@ where
         signal.await;
         let _ = tx.send(true);
     });
-    let main_srv = axum::serve(listener, router).with_graceful_shutdown(wait_shutdown(rx.clone()));
-    let connect_srv = async {
+    let rx_main = rx.clone();
+    let rx_connect = rx.clone();
+    let main_srv = axum::serve(listener, router).with_graceful_shutdown(wait_shutdown(rx_main));
+    let connect_srv = async move {
         match connect_listener {
             Some(l) => axum::serve(l, build_connect_router(host))
-                .with_graceful_shutdown(wait_shutdown(rx.clone()))
+                .with_graceful_shutdown(wait_shutdown(rx_connect))
                 .await,
             None => Ok(()),
         }
     };
-    let git_srv = async {
+    let git_srv = async move {
         match git_listener {
             Some(l) => axum::serve(l, crate::git_http::build_git_router(Arc::clone(&host.owner)))
                 .with_graceful_shutdown(wait_shutdown(rx))
