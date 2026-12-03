@@ -76,7 +76,18 @@ dynacho-host serve \
 
 `dynacho-host` refuses to bind a non-loopback address without a non-empty Bearer token (`--token` or `NACHO_API_TOKEN`).
 
-For repository access from session boxes, set `[host].git_bind` to the Git listener's address and port, and `[host].git_base_url` to the URL the boxes use to reach it. On a multi-member Incus cluster, every member's boxes must be able to reach that address; a bridge address local to the host is not enough. Use an address on a private network reachable from all members' boxes and restrict listener access to that network.
+For repository access from session boxes, configure the Git Smart HTTP proxy under `[host]` in `host.toml` (neither setting has a CLI flag, and both are optional and disabled when omitted or blank):
+
+```toml
+[host]
+git_bind = "100.64.0.1:7432"
+git_base_url = "http://100.64.0.1:7432"
+```
+
+- `git_bind`: `<ip>:<port>` socket address where `dynacho-host` binds its dedicated Git HTTP listener (`/git/{owner}/{repo}.git/{info/refs,git-upload-pack,git-receive-pack}`, request bodies up to 128 MiB). Each request authenticates with a per-session Git token (`Basic` password or `Bearer` token) validated via `dyna.github`, which enforces room repository membership and branch push policy and proxies upstream with the owner's GitHub credentials so boxes never hold GitHub tokens.
+- `git_base_url`: `http://` or `https://` base URL passed to `dyna.github` at boot and written into session boxes as `<scheme>://x-session@<authority>/git/<owner>/<repo>.git` alongside `$HOME/.git-credentials`. It is not derived from `git_bind`; both must be set for box workspace preparation to succeed (omitting `git_base_url` fails preparation with `git_proxy_unconfigured`).
+
+On a multi-member Incus cluster, every member's boxes must be able to reach that address; a bridge address local to the host is not enough. Use an address on a private network reachable from all members' boxes and restrict listener access to that network.
 
 As an interim owner front door, `dynacho-host` mounts a small `dyna.owner` bridge plugin and exposes `POST /owner/service/{service}/{method}` behind the same Bearer token middleware as `nacho-host-local`, dispatching through `dyna.owner`'s kernel context. Once `dyna-owner-plugin` (`service.dyna_owner`) is built, this route will forward to `service.dyna_owner` instead.
 
