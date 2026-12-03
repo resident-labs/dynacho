@@ -1,0 +1,89 @@
+use nacho_contracts::runtime::{
+    ListRuntimesRes, METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes,
+};
+use serde_json::{Value, json};
+
+use crate::api::RoomsState;
+use crate::fold::load_session;
+use crate::host::{Host, HostError, call_json};
+use crate::manifest::{RUNTIMES_SERVICE, TOPIC_WORKSPACE_PREPARE};
+use crate::store;
+
+pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> Result<(), HostError> {
+    {
+        let rt = load_session(state, host, room_id, session_id).await?;
+        if rt.value.workspace_ready {
+            return Ok(());
+        }
+    }
+    let Some(sandbox_service) = resolve_sandbox_service(host, session_id).await else {
+        return Ok(());
+    };
+    let ensure_req = SandboxEnsureReq {
+        session_id: session_id.to_owned(),
+    };
+    let ensured: SandboxEnsureRes =
+        call_json(host, &sandbox_service, METHOD_SANDBOX_ENSURE, &ensure_req).await?;
+    if !ensured.ready {
+        let detail = ensured
+            .detail
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("sandbox is not ready");
+        return Err(HostError::new("sandbox_not_ready", detail));
+    }
+    let session_name = session_name_in_room(host, room_id, session_id).await;
+    let payload = json!({
+        "session_id": session_id,
+        "room_id": room_id,
+        "session_name": session_name,
+    });
+    let _ = host
+        .emit_intercept(TOPIC_WORKSPACE_PREPARE, payload)
+        .await?;
+    let mut rt = load_session(state, host, room_id, session_id).await?;
+    rt.value.workspace_ready = true;
+    rt.save(host).await
+}
+
+async fn resolve_sandbox_service<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+    let val = host
+        .call(
+            RUNTIMES_SERVICE,
+            "get_thread_sandbox",
+            json!({ "session_id": session_id }),
+        )
+        .await
+        .ok()?;
+    let runtime_id = val
+        .get("runtime_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && *id != "local")?;
+    let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
+        .await
+        .ok()?;
+    listed
+        .runtimes
+        .into_iter()
+        .find(|rt| rt.id == runtime_id)
+        .map(|rt| rt.service)
+}
+
+async fn session_name_in_room<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) -> String {
+    store::get_tree(host, room_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|tree| tree.sessions.get(session_id).map(|s| s.name.clone()))
+        .unwrap_or_else(|| session_id.to_owned())
+}
