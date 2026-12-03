@@ -12,7 +12,7 @@ use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::interrupt;
 use crate::link::LinkEnvelope;
-use crate::manifest::{ID, OPS_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::RoomsConfig;
 use crate::ops::{
     self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
@@ -424,7 +424,7 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
         "class": "delegated",
         "execute_service": SERVICE
     });
-    let Ok(value) = host.call(OPS_SERVICE, "op_submit", payload).await else {
+    let Ok(value) = host.emit_intercept(TOPIC_APPROVAL_CHECK, payload).await else {
         return Err(HostError::new(
             "approval_required",
             format!("action '{action}' requires approval"),

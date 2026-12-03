@@ -85,6 +85,19 @@ impl Host for ContextHost {
         })
     }
 
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let payload = Payload::json(&data).map_err(host_error)?;
+            let response = ctx.emit(topic, payload).await.map_err(host_error)?;
+            response_json(&response)
+        })
+    }
+
     fn spawn_wake(&self, room_id: String, session_id: String) {
         let Ok(handle) = tokio::runtime::Handle::try_current() else {
             return;

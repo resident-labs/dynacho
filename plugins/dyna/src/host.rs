@@ -47,6 +47,14 @@ pub(crate) trait Host: Send + Sync {
         data: Value,
     ) -> HostFuture<'a, Result<(), HostError>>;
 
+    fn emit_intercept<'a>(
+        &'a self,
+        _topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        Box::pin(async move { Ok(data) })
+    }
+
     fn now_ms(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
