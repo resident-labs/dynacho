@@ -103,8 +103,10 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 ctx.managed
                     .running_step
                     .store(projection.steps, Ordering::Relaxed);
-                drop(guard);
-                return Ok(ok_result(projection.segment_text));
+                return Ok(match vendor.classify_completion(&projection.segment_text) {
+                    Some(message) => error_result("acp_turn_failed".to_owned(), message),
+                    None => ok_result(projection.segment_text),
+                });
             }
             Err(err) => {
                 let raw = format!("{}: {}", err.code, err.message);
