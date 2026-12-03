@@ -6,7 +6,7 @@ Dynacho rebuilds [Dyna](https://github.com/resident-labs/dyna) as plugins for [N
 
 ```text
 dynacho/
-├── Cargo.toml                  # Workspace root (all 38 Rust crates in [workspace] members)
+├── Cargo.toml                  # Workspace root (all 34 Rust crates in [workspace] members)
 ├── clippy.toml                 # Nacho-strict clippy limits, enforced by guardrails
 ├── wasm-plugins.txt            # Crates built by scripts/build-wasm-plugins.sh
 ├── docs/
@@ -17,7 +17,6 @@ dynacho/
 ├── crates/                     # Host binary + shared cross-plugin libraries/contracts ONLY
 │   ├── dynacho-host/           # Native host binary mounting Nacho + Dyna plugins
 │   ├── dyna-accounts-contracts/
-│   ├── dyna-compute-hosts-contracts/
 │   ├── dyna-room/
 │   ├── dyna-session-contracts/
 │   ├── dyna-ui-nodes/
@@ -41,12 +40,6 @@ dynacho/
     ├── files/
     │   └── office-preview/
     ├── machines/
-    │   ├── ci/
-    │   │   ├── core/           # Pure CI logic (single-owner sub-crate)
-    │   │   ├── egress/         # Per-host HTTPS egress proxy binary
-    │   │   └── scaleset/       # Go scale-set helper binary (dyna-ci-scaleset)
-    │   ├── images/
-    │   │   └── core/           # Pure image build logic (single-owner sub-crate)
     │   ├── runtime-boat/
     │   ├── runtime-incus/
     │   └── sandbox-router/
