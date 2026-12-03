@@ -353,13 +353,19 @@ async fn the_first_substantive_vendor_output_wins_over_bridge_text() {
         Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true),
     );
     let tool = "Run mcp_sandbox_read_file";
+    let mixed = json!([
+        {"type":"content","content":{"type":"text","text":"Updated file"}},
+        {"type":"diff","path":"a.rs","newText":"updated"},
+    ]);
+    let mixed_json = mixed.to_string();
     for (id, fields, expected) in [
         ("absent", json!({}), "bridge"),
         ("empty-content", json!({"content":[]}), "bridge"),
         ("empty-raw", json!({"rawOutput":{}}), "bridge"),
-        ("empty-wrapper", json!({"rawOutput":{"ok":true,"output":"","summary":""}}), "bridge"),
-        ("null-raw", json!({"rawOutput":null,"content":[{"type":"content","content":{"type":"text","text":"vendor"}}]}), "vendor"),
+        ("populated-wrapper", json!({"rawOutput":{"ok":true,"output":"","summary":""}}), ""),
+        ("null-raw", json!({"rawOutput":null,"content":[{"type":"text","text":"vendor"}]}), "vendor"),
         ("unknown-raw", json!({"rawOutput":{"data":"keep"}}), r#"{"data":"keep"}"#),
+        ("mixed", json!({"content":mixed}), mixed_json.as_str()),
     ] {
         telemetry.begin(invocation(id)).unwrap().set(recorded_output("bridge", 5)).unwrap();
         project_results(&host, &mut projection, [

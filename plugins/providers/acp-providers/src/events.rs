@@ -256,11 +256,7 @@ fn empty_output(value: &Value) -> bool {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
         Value::Array(items) => items.is_empty(),
-        Value::Object(fields) => fields.iter().all(|(key, value)| match key.as_str() {
-            "ok" => value.as_bool() == Some(true),
-            "output" | "summary" => empty_output(value),
-            _ => false,
-        }),
+        Value::Object(fields) => fields.is_empty(),
         _ => false,
     }
 }
@@ -318,11 +314,7 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
         Value::Array(items) => {
             let texts: Vec<&str> = items
                 .iter()
-                .filter_map(|item| {
-                    item.get("text")
-                        .or_else(|| item.get("content")?.get("text"))
-                        .and_then(Value::as_str)
-                })
+                .filter_map(|item| item.get("text").and_then(Value::as_str))
                 .collect();
             let output = if texts.is_empty() {
                 Value::Array(items).to_string()
