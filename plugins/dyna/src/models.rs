@@ -74,6 +74,8 @@ pub(crate) struct SessionRuntime {
     #[serde(default)]
     pub last_turn_ended_ms: i64,
     #[serde(default)]
+    pub last_turn_ended_seq: u64,
+    #[serde(default)]
     pub box_changed_ms: i64,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub last_context: String,

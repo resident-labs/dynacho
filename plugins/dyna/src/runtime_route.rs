@@ -269,6 +269,7 @@ async fn append_pending_steer<H: Host + ?Sized>(
     };
     store::append_post(host, room_id, &entry).await?;
     let _ = load_session(state, host, room_id, session_id).await?;
+    host.spawn_wake(room_id.to_owned(), session_id.to_owned());
     Ok(())
 }
 

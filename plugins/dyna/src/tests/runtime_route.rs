@@ -229,6 +229,8 @@ async fn mid_turn_steer_session_with_queued_zero_stays_pending_and_wakes_on_sett
     host.wakes.lock().unwrap().clear();
 
     assert!(steer_call(&state, &host, room_id, &cli.session.id, "next turn").await.queued);
+    assert!(host.wakes.lock().unwrap().iter().any(|(_, sid)| sid == &cli.session.id));
+    host.wakes.lock().unwrap().clear();
     let rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
     assert!(rt.queued_steers.is_empty());
     assert_eq!(rt.open_deliveries.len(), 1);
@@ -255,39 +257,27 @@ async fn mid_turn_dm_marks_delivery_taken_on_queued_one_and_pending_on_queued_ze
     with_agent_cli_profile(&host, "neon");
     let created = setup_room(&state, &host).await;
     let room_id = &created.room.id;
-    let cli = start_with_profile(
-        &state,
-        &host,
-        NewSession { room_id, parent: &created.root_session.id, name: "cli", profile: "neon", box_host: "" },
-    )
-    .await;
+    let spec = NewSession {
+        room_id,
+        parent: &created.root_session.id,
+        name: "cli",
+        profile: "neon",
+        box_host: "",
+    };
+    let cli = start_with_profile(&state, &host, spec).await;
     set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
 
     set_steer_reply(&host, Ok(json!({ "queued": 1 })));
-    owner_call(
-        &state,
-        &host,
-        "owner_dm",
-        json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "accepted" }),
-    )
-    .await
-    .unwrap();
+    let dm1 = json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "accepted" });
+    owner_call(&state, &host, "owner_dm", dm1).await.unwrap();
 
     set_steer_reply(&host, Ok(json!({ "queued": 0 })));
-    owner_call(
-        &state,
-        &host,
-        "owner_dm",
-        json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "deferred" }),
-    )
-    .await
-    .unwrap();
+    let dm2 = json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "deferred" });
+    owner_call(&state, &host, "owner_dm", dm2).await.unwrap();
 
-    {
-        let steers = host.runtime_steers.lock().unwrap();
-        assert!(steers[0]["content"].as_str().unwrap().starts_with("[Dyna]"));
-        assert!(steers[0]["content"].as_str().unwrap().contains("accepted"));
-    }
+    let steers = host.runtime_steers.lock().unwrap().clone();
+    assert!(steers[0]["content"].as_str().unwrap().starts_with("[Dyna]"));
+    assert!(steers[0]["content"].as_str().unwrap().contains("accepted"));
     let rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
     assert_eq!(rt.open_deliveries.len(), 2);
     assert_eq!(rt.open_deliveries[0].state, DeliveryState::Taken);
@@ -295,6 +285,29 @@ async fn mid_turn_dm_marks_delivery_taken_on_queued_one_and_pending_on_queued_ze
     assert!(rt.open_deliveries[0].steered);
     assert_eq!(rt.open_deliveries[1].state, DeliveryState::Pending);
     assert!(rt.open_deliveries[1].wake);
+
+    let settle = SettleRequest {
+        room_id: room_id.clone(),
+        session_id: cli.session.id.clone(),
+        turn_id: "turn_cli".to_owned(),
+        outcome: TurnOutcome::Completed,
+        cause: dyna_room::types::TurnCause::None,
+        final_text: "first turn done".to_owned(),
+        error: String::new(),
+    };
+    wake::settle_active_turn(&state, &host, settle).await.unwrap();
+    host.turn_reqs.lock().unwrap().clear();
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: cli.session.id.clone(),
+        turn_id: 2,
+        step: 1,
+        phase: LoopPhase::Completed { answer: "handled".to_owned() },
+        steps_executed: 1,
+    }));
+    wake::wake_session(&state, &host, room_id, &cli.session.id).await.unwrap();
+    let turns = host.turn_reqs.lock().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert!(turns[0].prompt.contains("deferred"));
 }
 
 #[tokio::test]

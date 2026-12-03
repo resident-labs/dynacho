@@ -504,11 +504,12 @@ fn batch_deadline_ms_and_serde_defaults() {
     let mut no_wake = batched.clone();
     no_wake.wake = false;
 
-    assert_eq!(batch_deadline_ms(0, 10_000, std::slice::from_ref(&batched)), None);
-    assert_eq!(batch_deadline_ms(10_000, 10_000 + INPUT_BATCH_WINDOW_MS, std::slice::from_ref(&batched)), None);
-    assert_eq!(batch_deadline_ms(10_000, 25_000, std::slice::from_ref(&no_wake)), None);
-    assert_eq!(batch_deadline_ms(10_000, 25_000, std::slice::from_ref(&batched)), Some(70_000));
-    assert_eq!(batch_deadline_ms(10_000, 25_000, &[batched, immediate]), None);
+    assert_eq!(batch_deadline_ms(0, 0, 10_000, std::slice::from_ref(&batched)), None);
+    assert_eq!(batch_deadline_ms(10_000, 0, 10_000 + INPUT_BATCH_WINDOW_MS, std::slice::from_ref(&batched)), None);
+    assert_eq!(batch_deadline_ms(10_000, 0, 25_000, std::slice::from_ref(&no_wake)), None);
+    assert_eq!(batch_deadline_ms(10_000, 0, 25_000, std::slice::from_ref(&batched)), Some(70_000));
+    assert_eq!(batch_deadline_ms(10_000, 1, 25_000, std::slice::from_ref(&batched)), None);
+    assert_eq!(batch_deadline_ms(10_000, 0, 25_000, &[batched, immediate]), None);
 
     let legacy_delivery: Delivery = serde_json::from_str(
         r#"{"seq":1,"to":{"kind":"session","session":"s1"},"surface":"feed","reply":{"kind":"none"},"wake":true}"#,

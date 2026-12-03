@@ -4,6 +4,7 @@ pub const INPUT_BATCH_WINDOW_MS: i64 = 60_000;
 
 pub fn batch_deadline_ms(
     last_turn_ended_ms: i64,
+    last_turn_ended_seq: u64,
     now_ms: i64,
     deliveries: &[Delivery],
 ) -> Option<i64> {
@@ -19,7 +20,7 @@ pub fn batch_deadline_ms(
         if d.state != DeliveryState::Pending || !d.wake {
             continue;
         }
-        if d.is_immediate() {
+        if d.is_immediate() || d.seq <= last_turn_ended_seq {
             return None;
         }
         has_pending_wake = true;

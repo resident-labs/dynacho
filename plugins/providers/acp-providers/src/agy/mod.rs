@@ -78,7 +78,7 @@ impl AcpVendor for AgyVendor {
     }
 
     fn supports_mid_turn_steer(&self) -> bool {
-        true
+        false
     }
 
     fn prepare_launch(&self, ctx: &LaunchContext<'_>) -> Result<VendorLaunchSpec, HostError> {
