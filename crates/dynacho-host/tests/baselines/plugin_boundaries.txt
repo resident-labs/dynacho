@@ -11,7 +11,6 @@ undeclared	plugins/dyna	service.tools	optional tool registration
 undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
 undeclared	plugins/dyna/ops	service.tools	optional tool registration
 undeclared	plugins/dyna/ops	service.ui.shell	optional UI registration
@@ -42,14 +41,10 @@ hardcoded_peer	plugins/dyna/ui	dyna.rooms	rooms-ops-profiles-ui untangling desig
 hardcoded_peer	plugins/dyna/ui	dyna.rooms-ui	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_rooms)--> plugins/dyna	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna/ops --(service.dyna_ui)--> plugins/dyna/ui --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops	rooms-ops-profiles-ui untangling design
 hardcoded_backend	crates/dynacho-host	agy	transitional: boot.rs CLI binary path (Track 3 provider unification)
 hardcoded_backend	crates/dynacho-host	anthropic	transitional: pool_import.rs legacy SQLite migration
 hardcoded_backend	crates/dynacho-host	claude	transitional: boot.rs CLI path and pool_import.rs legacy migration

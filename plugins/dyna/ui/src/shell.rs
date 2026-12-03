@@ -46,6 +46,11 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
             .await;
     }
     let _ = set_view(host, VIEW_HOME).await;
+    if let Ok(sel) = crate::store::get_selection(host).await
+        && sel.active_room_id.is_some()
+    {
+        crate::api::emit_selection_updated(host).await;
+    }
 }
 
 #[derive(Deserialize)]
