@@ -13,6 +13,8 @@ use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
 use crate::manifest::SERVICE;
 use crate::models::{ContextConfig, SystemPromptPayload};
 
+mod project_section;
+
 const NACHO_BASE: &str = "You are Nacho, an autonomous coding agent.";
 
 #[derive(Default)]

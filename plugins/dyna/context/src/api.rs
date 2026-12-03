@@ -59,6 +59,7 @@ pub(crate) async fn on_system_prompt<H: Host + ?Sized>(
     if let Some(facts) = fetch_session_facts(host, &payload.session_id).await {
         let config = store::load_config(host).await;
         payload.base = base::render(&facts, config.max_depth);
+        payload.sections.retain(|section| section.id != "nacho.projects");
     }
     encode(&payload)
 }
