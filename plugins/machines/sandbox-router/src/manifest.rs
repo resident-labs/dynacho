@@ -1,9 +1,9 @@
 use nacho_contracts::services;
-use sandbox_contracts::SANDBOX_ROUTER_SERVICE;
 
 pub(crate) const ID: &str = "dyna.sandbox-router";
 pub(crate) const VERSION: &str = "0.1.0";
-pub(crate) const SERVICE: &str = SANDBOX_ROUTER_SERVICE;
+pub(crate) const SERVICE: &str = "service.sandbox_router";
+pub(crate) const ERR_NEEDS_VM: &str = "needs_vm";
 pub(crate) const RUNTIME_ID: &str = "sandbox-router";
 pub(crate) const HOST_FALLBACK_RUNTIME_ID: &str = "host";
 pub(crate) const PROVIDES: [&str; 1] = [SERVICE];

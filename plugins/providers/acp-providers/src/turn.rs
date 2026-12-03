@@ -12,9 +12,10 @@ use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
-use sandbox_contracts::TOPIC_AGENT_CLI_MCP_SERVERS;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+
+pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
 
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
