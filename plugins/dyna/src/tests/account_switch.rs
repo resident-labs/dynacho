@@ -6,7 +6,6 @@ use serde_json::json;
 
 use super::*;
 use crate::account_switch;
-use crate::manifest::PODMAN_SERVICE;
 use crate::wake::SettleRequest;
 
 async fn setup_active_switch_turn(
@@ -100,7 +99,6 @@ fn transcript_keeps_full_text_and_args_and_truncates_large_tool_results() {
 async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
-    *host.podman_boxed.lock().unwrap() = true;
     let (room_id, root_id) =
         setup_active_switch_turn(&state, &host, "initial task", "claude").await;
     host.session_events.lock().unwrap().push(json!({
@@ -123,17 +121,17 @@ async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
         .unwrap()
         .len();
     assert_eq!(feed_after, feed_before);
-    let writes = host.podman_writes.lock().unwrap().clone();
+    let writes = host.local_writes.lock().unwrap().clone();
     assert_eq!(writes.len(), 1);
     let path = writes[0]["path"].as_str().unwrap().to_owned();
-    assert!(path.starts_with("/box/.dyna/transcripts/"));
+    assert!(path.starts_with(".dyna/transcripts/"));
     assert!(
         writes[0]["content"]
             .as_str()
             .unwrap()
             .contains("initial task")
     );
-    assert_eq!(host.clears.lock().unwrap()[0].0, PODMAN_SERVICE);
+    assert_eq!(host.clears.lock().unwrap()[0].0, services::LOOP);
     assert_eq!(
         host.wakes.lock().unwrap().clone(),
         vec![(room_id.clone(), root_id.clone())]

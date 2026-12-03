@@ -56,7 +56,6 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
-    box_stats: Mutex<Option<Result<Value, HostError>>>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
     profile_providers: Mutex<BTreeMap<String, String>>,
@@ -65,8 +64,6 @@ struct FakeHost {
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
-    podman_boxed: Mutex<bool>,
-    podman_writes: Mutex<Vec<Value>>,
     local_writes: Mutex<Vec<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     now_ms: Mutex<Option<i64>>,
@@ -130,27 +127,9 @@ impl FakeHost {
             (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
-            ("service.runtime.podman", "write_file") => self.record_podman_write(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
-            ("service.runtime.podman" | services::LOOP, "clear") => {
-                self.record_clear(service, input)
-            }
-            ("service.runtime.podman", "box_stats") => self
-                .box_stats
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-                .unwrap_or_else(|| {
-                    Err(HostError::new(
-                        "service_not_found",
-                        format!("{service}.{method}"),
-                    ))
-                }),
+            (services::LOOP, "clear") => self.record_clear(service, input),
             (svc, "deliver_post") => self.deliver_post(svc, input),
-            (crate::link::SERVICE, "mint_token") => Ok(json!({
-                "token": "tok_test",
-                "url": "http://127.0.0.1:7799"
-            })),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
             (OPS_SERVICE, "op_submit") => match &self.ops_submit {
                 Some(hook) => hook(input),
@@ -352,17 +331,6 @@ impl FakeHost {
             .unwrap_or_else(|| Err(HostError::new("service_not_found", "runtimes.steer")))
     }
 
-    fn record_podman_write(&self, input: Value) -> Result<Value, HostError> {
-        if !*self.podman_boxed.lock().unwrap_or_else(|e| e.into_inner()) {
-            return Err(HostError::new("not_found", "no box"));
-        }
-        self.podman_writes
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(input);
-        Ok(json!({ "ok": true }))
-    }
-
     fn record_local_write(&self, input: Value) -> Result<Value, HostError> {
         self.local_writes
             .lock()
@@ -373,11 +341,6 @@ impl FakeHost {
 
     fn record_clear(&self, service: &str, input: Value) -> Result<Value, HostError> {
         let session_id = input["session_id"].as_str().unwrap_or_default().to_owned();
-        if service == "service.runtime.podman"
-            && !*self.podman_boxed.lock().unwrap_or_else(|e| e.into_inner())
-        {
-            return Ok(json!({ "session_id": session_id, "cleared": false }));
-        }
         self.clears
             .lock()
             .unwrap_or_else(|e| e.into_inner())

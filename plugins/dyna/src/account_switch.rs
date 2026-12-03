@@ -8,12 +8,11 @@ use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionPr
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
-use crate::manifest::PODMAN_SERVICE;
 use crate::models::{SessionRecord, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree, put_kv};
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
@@ -101,8 +100,8 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
-    let (path, boxed) = export_transcript(host, &req.session_id).await?;
-    clear_conversation(host, &req.session_id, boxed).await;
+    let path = export_transcript(host, &req.session_id).await?;
+    clear_conversation(host, &req.session_id).await;
     clear_fresh(host, &req.session_id).await?;
     rt.value.queued_steers.insert(
         0,
@@ -145,25 +144,13 @@ pub(crate) fn handoff_prompt(path: &str) -> String {
 async fn export_transcript<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<(String, bool), HostError> {
+) -> Result<String, HostError> {
     let events = load_session_events(host, session_id).await;
     let markdown = render_transcript(&events);
     let stamp = utc_stamp(host.now_ms());
-    let box_path = format!("/box/.dyna/transcripts/{stamp}.md");
-    let podman_req = json!({
-        "session_id": session_id,
-        "path": &box_path,
-        "content": &markdown,
-    });
-    match host.call(PODMAN_SERVICE, "write_file", podman_req).await {
-        Ok(_) => Ok((box_path, true)),
-        Err(err) if is_host_fallback(&err) => {
-            let local_path = format!(".dyna/transcripts/{stamp}.md");
-            write_local_transcript(host, session_id, &local_path, markdown).await?;
-            Ok((local_path, false))
-        }
-        Err(err) => Err(err),
-    }
+    let local_path = format!(".dyna/transcripts/{stamp}.md");
+    write_local_transcript(host, session_id, &local_path, markdown).await?;
+    Ok(local_path)
 }
 
 async fn write_local_transcript<H: Host + ?Sized>(
@@ -193,24 +180,11 @@ async fn session_project_root<H: Host + ?Sized>(host: &H, session_id: &str) -> O
     res.project.map(|p| p.root_path)
 }
 
-async fn clear_conversation<H: Host + ?Sized>(host: &H, session_id: &str, boxed: bool) {
+async fn clear_conversation<H: Host + ?Sized>(host: &H, session_id: &str) {
     let req = ClearReq {
         session_id: session_id.to_owned(),
     };
-    if boxed
-        && let Ok(res) = call_json::<_, _, ClearRes>(host, PODMAN_SERVICE, "clear", &req).await
-        && res.cleared
-    {
-        return;
-    }
     let _ = call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await;
-}
-
-fn is_host_fallback(err: &HostError) -> bool {
-    matches!(
-        err.code.as_str(),
-        "not_found" | "service_not_found" | "unknown_service" | "unknown_method"
-    )
 }
 
 async fn load_session_events<H: Host + ?Sized>(host: &H, session_id: &str) -> Vec<SessionEvent> {

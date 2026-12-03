@@ -1,12 +1,10 @@
 undeclared	plugins/dyna	service.commands	optional slash-command registration
-undeclared	plugins/dyna	service.dyna_link	optional remote box bridge allowlist and customizer
 undeclared	plugins/dyna	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_profiles	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna	service.fs_local	optional local transcript export
 undeclared	plugins/dyna	service.loop	optional local loop fallback
 undeclared	plugins/dyna	service.projects	optional project context
-undeclared	plugins/dyna	service.runtime.podman	optional remote box runtime
 undeclared	plugins/dyna	service.runtimes	optional runtime routing
 undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
 undeclared	plugins/dyna	service.tools	optional tool registration
@@ -63,10 +61,7 @@ hardcoded_backend	plugins/providers/accounts	claude	transitional: migration.rs o
 hardcoded_backend	plugins/providers/accounts	codex	transitional: migration.rs one-time legacy KV migration
 hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs one-time legacy KV migration
 hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration
-legacy_dep	plugins/dyna	service.dyna_link	transitional: remove in Step 5 when link is deleted
-legacy_dep	plugins/dyna	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
 legacy_dep	plugins/machines/ci	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/ci	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/images	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/images	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
-sandbox_contract	plugins/dyna	direct_runtime_call:service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted

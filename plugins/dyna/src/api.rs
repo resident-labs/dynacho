@@ -11,7 +11,7 @@ use crate::commands;
 use crate::forward;
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::interrupt;
-use crate::link::{self, LinkEnvelope};
+use crate::link::LinkEnvelope;
 use crate::manifest::{ID, OPS_SERVICE, SERVICE};
 use crate::models::RoomsConfig;
 use crate::ops::{
@@ -102,9 +102,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_session_runtime"
         | "set_room_runtime"
         | "update_room"
-        | "read_feed"
-        | "mint_bridge_token"
-        | "revoke_bridge_token" => dispatch_owner(state, host, meta.method, input).await,
+        | "read_feed" => dispatch_owner(state, host, meta.method, input).await,
         "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
@@ -116,7 +114,6 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
             dispatch_satellite(host, meta.method, input).await
         }
         "interrupt_pending" => encode(&interrupt::interrupt_pending(host, decode(input)?).await?),
-        "customize_box" => encode(&link::customize_box(host, decode(input)?).await?),
         "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
             "unknown_method",
@@ -225,10 +222,6 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "read_feed" => {
             let req: ReadFeedReq = decode(input)?;
             encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
-        }
-        "mint_bridge_token" => encode(&ops::mint_bridge_token(state, host, decode(input)?).await?),
-        "revoke_bridge_token" => {
-            encode(&ops::revoke_bridge_token(state, host, decode(input)?).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
