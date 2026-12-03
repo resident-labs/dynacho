@@ -9,7 +9,9 @@ use dyna_accounts_contracts::{
 use serde_json::{Value, json};
 
 use crate::claude::ClaudeVendor;
-use crate::claude::usage::{fetch_claude_usage, parse_claude_get_usage, usage_probe_env};
+use crate::claude::usage::{
+    ClaudeUsageError, fetch_claude_usage, parse_claude_get_usage, usage_probe_env,
+};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::ACCOUNTS_SERVICE;
 use crate::tests::temp_data_dir;
@@ -20,7 +22,15 @@ use crate::usage_sync::{
     vibe_source_id,
 };
 use crate::vibe::VibeVendor;
-use crate::vibe::budget::{fetch_vibe_budget, parse_rfc3339_secs, parse_vibe_account};
+use crate::vibe::budget::{
+    VibeBudgetError, fetch_vibe_budget, parse_rfc3339_secs, parse_vibe_account,
+};
+
+#[cfg(unix)]
+const SILENT_USAGE_PROBE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/testdata/silent-usage-probe.sh"
+);
 
 struct SyncMockHost {
     accounts: Vec<AccountSummary>,
@@ -214,13 +224,15 @@ done
 #[tokio::test]
 async fn vibe_app_server_times_out_cleanly() {
     let data_dir = temp_data_dir("vibe-timeout");
-    let server_bin = data_dir.join("vibe-app-server");
-    write_executable_script(&server_bin, "#!/bin/sh\nsleep 10\n");
-    let err = fetch_vibe_budget(&server_bin, &data_dir, Duration::from_millis(120))
-        .await
-        .unwrap_err();
+    let err = fetch_vibe_budget(
+        Path::new(SILENT_USAGE_PROBE),
+        &data_dir,
+        Duration::from_millis(120),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, VibeBudgetError::TimedOut, "{}", err.message());
     assert_eq!(err.reason(), "probe_failed");
-    assert!(err.message().contains("Timed out"));
 }
 
 #[cfg(unix)]
@@ -289,13 +301,15 @@ done
 #[tokio::test]
 async fn claude_stdio_probe_times_out_and_handles_unavailable_rate_limits() {
     let data_dir = temp_data_dir("claude-timeout");
-    let claude_bin = data_dir.join("claude");
-    write_executable_script(&claude_bin, "#!/bin/sh\nsleep 10\n");
-    let err = fetch_claude_usage(&claude_bin, &data_dir, Duration::from_millis(120))
-        .await
-        .unwrap_err();
+    let err = fetch_claude_usage(
+        Path::new(SILENT_USAGE_PROBE),
+        &data_dir,
+        Duration::from_millis(120),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(err, ClaudeUsageError::TimedOut, "{}", err.message());
     assert_eq!(err.reason(), "probe_failed");
-    assert!(err.message().contains("Timed out"));
 
     let unavail = parse_claude_get_usage(&json!({
         "subscription_type": "pro",
