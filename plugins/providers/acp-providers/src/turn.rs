@@ -526,31 +526,16 @@ async fn sync_model(managed: &ManagedSession, model: &str) {
 }
 
 async fn compose_system_prompt<H: Host + ?Sized>(host: &H, session_id: &str) -> String {
-    let payload = SystemPromptPayload {
-        session_id: session_id.to_owned(),
-        base: String::new(),
-        sections: Vec::new(),
-    };
+    let payload = SystemPromptPayload::initial(session_id);
     let Ok(encoded) = encode(&payload) else {
         return String::new();
     };
     let Ok(raw) = host.emit(topics::AGENT_SYSTEM_PROMPT, encoded).await else {
         return String::new();
     };
-    let Ok(mut resolved) = decode::<SystemPromptPayload>(raw) else {
-        return String::new();
-    };
-    resolved.sections.sort_by_key(|s| s.priority);
-    let mut parts = Vec::new();
-    if !resolved.base.trim().is_empty() {
-        parts.push(resolved.base.trim().to_owned());
-    }
-    for section in resolved.sections {
-        if !section.content.trim().is_empty() {
-            parts.push(section.content.trim().to_owned());
-        }
-    }
-    parts.join("\n\n")
+    decode::<SystemPromptPayload>(raw)
+        .map(|resolved| resolved.render())
+        .unwrap_or_default()
 }
 
 fn register_session_mcp(

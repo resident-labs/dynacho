@@ -170,7 +170,7 @@ fn unchanged_prompt_is_a_noop() {
     ]);
     emit_prompt(&host);
     let (stored, version) = host.baseline(SESSION).unwrap();
-    assert_eq!(stored, "<time>10:00</time>\nrules");
+    assert_eq!(stored, "<time>10:00</time>\n\nrules");
 
     let output = pre_model(&host);
     assert!(appended(&output).is_empty());
@@ -354,4 +354,27 @@ fn status_reports_whether_a_thread_has_a_baseline() {
             baseline_bytes: 3
         }
     );
+}
+
+#[test]
+fn baseline_sorts_sections_by_priority_like_system_prompt_render() {
+    let host = FakeHost::default();
+    let payload = SystemPromptPayload {
+        session_id: SESSION.to_owned(),
+        base: "Base".to_owned(),
+        sections: vec![
+            SystemPromptSection {
+                id: "late".to_owned(),
+                priority: 20,
+                content: "Second".to_owned(),
+            },
+            SystemPromptSection {
+                id: "early".to_owned(),
+                priority: 10,
+                content: "First".to_owned(),
+            },
+        ],
+    };
+    block_on(handler::on_system_prompt(&host, encode(&payload).unwrap())).unwrap();
+    assert_eq!(host.baseline(SESSION).unwrap().0, "Base\n\nFirst\n\nSecond");
 }
