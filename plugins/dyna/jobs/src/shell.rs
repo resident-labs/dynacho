@@ -1,15 +1,22 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nacho_contracts::runtime::METHOD_SANDBOX_INVOKE_TOOL;
 use nacho_contracts::services;
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::READ_CAP;
+use crate::manifest::{READ_CAP, RUN_COMMAND};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
     Local(&'a str),
+    Sandbox {
+        service: &'a str,
+        session_id: &'a str,
+        cwd: Option<&'a str>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -21,11 +28,6 @@ struct ShellOut {
     exit_code: i32,
 }
 
-pub(crate) struct Started {
-    pub dir: String,
-    pub pgid: i64,
-}
-
 pub(crate) struct ExitInfo {
     pub code: i32,
     pub ended_ms: Option<i64>,
@@ -35,21 +37,20 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-pub(crate) fn start_command(id: &str, script: &str) -> String {
+pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
+    let dir = quote(dir);
     let encoded = STANDARD.encode(script);
+    let expiry_secs = expiry_ms.div_euclid(1000);
     format!(
-        "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{id}\"; export d; mkdir -p \"$d\" \
+        "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ ( setsid -w sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"' >\"$d/out\" 2>&1 </dev/null; \
-         rc=$?; printf '%s %s\\n' \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
-         i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
-         echo \"$d\"; cat \"$d/pid\""
+         && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
+         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
+         >\"$d/out\" 2>&1 </dev/null & }}; \
+         i=0; while {{ [ ! -f \"$d/pid\" ] || [ ! -s \"$d/pid\" ]; }} && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
+         test -f \"$d/pid\" && test -s \"$d/pid\""
     )
-}
-
-fn exit_command(dir: &str) -> String {
-    let path = quote(&format!("{dir}/exit"));
-    format!("test -f {path} && cat {path}")
 }
 
 fn tail_command(dir: &str, bytes: usize) -> String {
@@ -60,17 +61,58 @@ fn tail_command(dir: &str, bytes: usize) -> String {
 }
 
 fn read_command(dir: &str, from: usize) -> String {
+    let path = quote(&format!("{dir}/out"));
     format!(
-        "tail -c +{} {} | head -c {READ_CAP} | base64 -w0",
+        "test -e {path} || exit 0; tail -c +{} {path} | head -c {READ_CAP} | base64 -w0",
         from + 1,
-        quote(&format!("{dir}/out"))
     )
 }
 
-fn kill_command(pgid: i64) -> String {
+pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
+    let dir = quote(dir);
+    let signal = if stopping {
+        "kill -KILL \"-$pid\" 2>/dev/null || :; "
+    } else {
+        ""
+    };
     format!(
-        "( kill -TERM -- -{pgid}; sleep 5; kill -KILL -- -{pgid} ) </dev/null >/dev/null 2>&1 &"
+        "d={dir}; if [ -f \"$d/exit\" ]; then printf 'exit '; cat \"$d/exit\"; \
+         elif [ ! -s \"$d/pid\" ]; then echo pending; \
+         elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
+           if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
+         else exit 1; fi"
     )
+}
+
+pub(crate) enum Process {
+    Pending,
+    Alive,
+    Gone,
+    Exited(ExitInfo),
+}
+
+pub(crate) async fn probe(
+    host: &dyn Host,
+    place: Place<'_>,
+    dir: &str,
+    stopping: bool,
+) -> Result<Process, HostError> {
+    let out = run(host, place, probe_command(dir, stopping)).await?;
+    if out.exit_code == 0 {
+        match out.stdout.trim() {
+            "pending" => return Ok(Process::Pending),
+            "alive" => return Ok(Process::Alive),
+            "gone" => return Ok(Process::Gone),
+            status if status.starts_with("exit ") => {
+                return parse_exit(&status[5..]).map(Process::Exited);
+            }
+            _ => {}
+        }
+    }
+    Err(HostError::new(
+        "job_probe_failed",
+        "could not read the sandbox job state",
+    ))
 }
 
 async fn run_in(
@@ -79,14 +121,25 @@ async fn run_in(
     command: String,
     session_id: Option<&str>,
 ) -> Result<ShellOut, HostError> {
-    let Place::Local(cwd) = place;
-    call_json(
-        host,
-        services::SHELL_LOCAL,
-        "run",
-        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-    )
-    .await
+    match place {
+        Place::Local(cwd) => call_json(
+            host,
+            services::SHELL_LOCAL,
+            "run",
+            &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
+        ).await,
+        Place::Sandbox { service, session_id, cwd } => {
+            let req = InvokeToolReq {
+                session_id: session_id.to_owned(),
+                tool_name: RUN_COMMAND.to_owned(),
+                arguments: json!({ "cwd": cwd, "command": command }),
+                host_only: false,
+            };
+            let res: InvokeToolRes = call_json(host, service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?;
+            let exit_code = res.exit_code.ok_or_else(|| HostError::new("sandbox_exec", res.summary))?;
+            Ok(ShellOut { stdout: res.output, stderr: String::new(), exit_code })
+        }
+    }
 }
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
@@ -94,7 +147,7 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
 }
 
 pub(crate) enum Slice {
-    Exited,
+    Exited(ExitInfo, Vec<u8>),
     Waiting,
     Cancelled,
 }
@@ -107,59 +160,65 @@ pub(crate) async fn wait_slice(
     secs: u64,
 ) -> Result<Slice, HostError> {
     let exit = quote(&format!("{dir}/exit"));
-    let command =
-        format!("timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit}");
+    let tail = tail_command(dir, crate::manifest::RESULT_TAIL + 1);
+    let command = format!(
+        "timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit} && cat {exit} && {tail}"
+    );
     let out = run_in(host, place, command, Some(session_id)).await?;
     Ok(match out.exit_code {
-        0 => Slice::Exited,
+        0 => {
+            let (status, output) = out
+                .stdout
+                .split_once('\n')
+                .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
+            Slice::Exited(parse_exit(status)?, unpack(output)?)
+        }
         130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
         _ => Slice::Waiting,
     })
 }
 
-fn parse_started(out: ShellOut) -> Result<Started, HostError> {
-    let mut lines = out.stdout.lines();
-    let dir = lines.next().unwrap_or("").trim().to_owned();
-    let pgid = lines.next().and_then(|line| line.trim().parse().ok());
-    match pgid {
-        Some(pgid) if out.exit_code == 0 && !dir.is_empty() => Ok(Started { dir, pgid }),
-        _ => Err(HostError::new(
-            "start_failed",
-            format!(
-                "the command did not start (exit {}): {}",
-                out.exit_code, out.stdout
-            ),
-        )),
-    }
-}
-
 pub(crate) async fn start(
-    host: &dyn Host,
-    cwd: &str,
-    id: &str,
-    script: &str,
-) -> Result<Started, HostError> {
-    let out = run(host, Place::Local(cwd), start_command(id, script)).await?;
-    parse_started(out)
-}
-
-pub(crate) async fn exit_info(
     host: &dyn Host,
     place: Place<'_>,
     dir: &str,
-) -> Result<Option<ExitInfo>, HostError> {
-    let out = run(host, place, exit_command(dir)).await?;
-    if out.exit_code != 0 {
-        return Ok(None);
+    script: &str,
+    expiry_ms: i64,
+) -> Result<(), HostError> {
+    let out = run(host, place, start_command(dir, script, expiry_ms)).await?;
+    if out.exit_code == 0 {
+        return Ok(());
     }
-    let mut parts = out.stdout.split_whitespace();
-    let code = parts.next().and_then(|s| s.parse().ok()).unwrap_or(-1);
+    Err(match place {
+        Place::Local(_) => HostError::new(
+            "start_failed",
+            format!(
+                "the command did not start (exit {}): {}",
+                out.exit_code, out.stderr
+            ),
+        ),
+        Place::Sandbox { .. } => HostError::new(
+            "sandbox_jobs_unavailable",
+            format!(
+                "the sandbox could not start the detached shell runner (requires a Linux shell with setsid; exit {}): {}",
+                out.exit_code, out.stdout
+            ),
+        ),
+    })
+}
+
+fn parse_exit(status: &str) -> Result<ExitInfo, HostError> {
+    let mut parts = status.split_whitespace();
+    let code = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| HostError::new("exit_unavailable", "invalid job exit record"))?;
     let ended_ms = parts
         .next()
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|secs| *secs > 0)
         .map(|secs| secs.saturating_mul(1000));
-    Ok(Some(ExitInfo { code, ended_ms }))
+    Ok(ExitInfo { code, ended_ms })
 }
 
 fn unpack(stdout: &str) -> Result<Vec<u8>, HostError> {
@@ -181,21 +240,18 @@ pub(crate) async fn read_from(
     dir: &str,
     from: usize,
 ) -> Result<Vec<u8>, HostError> {
-    unpack(&run(host, place, read_command(dir, from)).await?.stdout)
+    let out = run(host, place, read_command(dir, from)).await?;
+    if out.exit_code != 0 || !out.stderr.is_empty() {
+        return Err(HostError::new(
+            "output_unreadable",
+            "could not read job output",
+        ));
+    }
+    unpack(&out.stdout)
 }
 
 pub(crate) async fn remove(host: &dyn Host, place: Place<'_>, dir: &str) {
     if dir.contains("/dyna-jobs/") {
         let _ = run(host, place, format!("rm -rf {}", quote(dir))).await;
     }
-}
-
-pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, pgid: i64) {
-    let _ = run(host, place, kill_command(pgid)).await;
-}
-
-pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, pgid: i64) -> bool {
-    run(host, place, format!("kill -0 -- -{pgid}"))
-        .await
-        .is_ok_and(|out| out.exit_code == 0)
 }

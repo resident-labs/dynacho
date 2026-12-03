@@ -1,14 +1,19 @@
 use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
+#[cfg(any(feature = "native", test))]
+use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use nacho_contracts::services;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
+use crate::manage::request_stop;
 use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
-use crate::shell::{self, ExitInfo};
-use crate::store::{End, Job, JobState, finish, get_job, list_jobs, update};
+use crate::shell::{self, ExitInfo, Process};
+use crate::store::{End, Job, JobState, finish, finish_if, get_job, list_jobs, update};
 use crate::text::{format_duration, tail_lossy};
+#[cfg(any(feature = "native", test))]
+use crate::{host::call_json, store::delete_job};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
     let req = json!({
@@ -46,16 +51,24 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         Some(row.polls)
     })
     .await?;
-    schedule(host, &job.id, capped(job, poll_interval(job), host.now_ms())).await;
+    schedule(
+        host,
+        &job.id,
+        capped(job, poll_interval(job), host.now_ms()),
+    )
+    .await;
     Ok(())
 }
 
 async fn notice_text(host: &dyn Host, job: &Job) -> String {
-    let raw = shell::tail(host, job.place(), &job.dir, WAKE_TAIL + 1).await;
-    let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
     let lasted = format_duration(job.ended_ms.unwrap_or(job.started_ms) - job.started_ms);
-    let path = job.out_path();
     let head = match (job.state, job.cause.as_deref(), job.exit_code) {
+        (_, Some("not_submitted"), _) => {
+            format!(
+                "job {} did not start: the command was not submitted to the sandbox",
+                job.id
+            )
+        }
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
         }
@@ -71,20 +84,21 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
             job.label()
         ),
     };
-    format!("{head}\n{tail}\nfull output: {path}")
+    let Some(dir) = &job.dir else {
+        return head;
+    };
+    let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
+    let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
+    format!("{head}\n{tail}\nfull output: {dir}/out")
 }
 
 pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> {
-    let claimed = update(host, &job.id, |row| {
-        (!row.woken).then(|| {
-            row.woken = true;
-        })
-    })
-    .await?;
-    if claimed.is_none() {
+    let Some(fresh) = get_job(host, &job.id).await? else {
+        return Ok(true);
+    };
+    if fresh.woken || !fresh.background {
         return Ok(true);
     }
-    let fresh = get_job(host, &job.id).await?.unwrap_or_else(|| job.clone());
     let text = notice_text(host, &fresh).await;
     let req = DeliverReq {
         session_id: fresh.session_id,
@@ -95,17 +109,14 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
         dedupe_key: Some(fresh.id),
         ..DeliverReq::default()
     };
-    let posted = call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
+    if call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
         .await
-        .is_ok();
-    if !posted {
-        update(host, &job.id, |row| {
-            row.woken = false;
-            Some(())
-        })
-        .await?;
+        .is_err()
+    {
+        return Ok(false);
     }
-    Ok(posted)
+    update(host, &job.id, |row| (!row.woken).then(|| row.woken = true)).await?;
+    Ok(true)
 }
 
 async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
@@ -115,13 +126,37 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
-    if how.cause == Some("timeout") {
-        shell::kill(host, job.place(), job.pgid).await;
+async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    #[cfg(any(feature = "native", test))]
+    {
+        let node: Result<SessionTreeNode, HostError> = call_json(
+            host,
+            SESSION_TREE,
+            METHOD_GET_NODE,
+            &GetNodeReq {
+                session_id: job.session_id.clone(),
+            },
+        )
+        .await;
+        let closed = match node {
+            Ok(node) => !node.active,
+            Err(error) if error.code == "session_not_found" => true,
+            Err(error) => return Err(error),
+        };
+        if closed {
+            return delete_job(host, job).await;
+        }
     }
+    if job.background && !job.woken && job.state != JobState::Cancelled {
+        wake_or_retry(host, job).await?;
+    }
+    Ok(())
+}
+
+async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
     match finish(host, &job.id, how).await? {
-        Some(row) => wake_or_retry(host, &row).await,
-        None => Ok(()),
+        Some(row) => settle_terminal(host, &row).await,
+        _ => Ok(()),
     }
 }
 
@@ -144,51 +179,97 @@ async fn ended(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<(), HostErr
     .await
 }
 
-async fn gone(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    host.sleep(GONE_RECHECK_MS).await;
-    match shell::exit_info(host, job.place(), &job.dir).await? {
-        Some(info) => ended(host, job, info).await,
-        None => {
-            end(
-                host,
-                job,
-                End {
-                    state: JobState::Lost,
-                    code: None,
-                    cause: None,
-                    ended_ms: None,
-                },
-            )
-            .await
-        }
-    }
+async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    end(
+        host,
+        job,
+        End {
+            state: JobState::Lost,
+            code: None,
+            cause: None,
+            ended_ms: None,
+        },
+    )
+    .await
 }
 
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.background {
         return Ok(());
     }
-    let alive = shell::alive(host, job.place(), job.pgid).await;
-    if let Some(info) = shell::exit_info(host, job.place(), &job.dir).await? {
-        return ended(host, job, info).await;
-    }
-    if job.timed_out(host.now_ms()) {
+    let Some(dir) = &job.dir else {
         return end(
             host,
             job,
             End {
                 state: JobState::Failed,
                 code: None,
-                cause: Some("timeout"),
+                cause: Some("not_submitted"),
                 ended_ms: None,
             },
         )
         .await;
+    };
+    let began_ms = host.now_ms();
+    let mut process = shell::probe(host, job.place(), dir, false).await?;
+    if matches!(process, Process::Gone) {
+        host.sleep(GONE_RECHECK_MS).await;
+        process = shell::probe(host, job.place(), dir, false).await?;
     }
-    if !alive {
-        return gone(host, job).await;
+    match process {
+        Process::Exited(info) => return ended(host, job, info).await,
+        Process::Gone => return lost(host, job).await,
+        Process::Pending if job.launch_expired(began_ms) => return lost(host, job).await,
+        _ => {}
+    }
+    if job.timed_out(host.now_ms()) {
+        request_stop(host, &job.id, false, "timeout").await?;
+        return Ok(());
+    }
+    if job.state == JobState::Launching && matches!(process, Process::Alive) {
+        update(host, &job.id, |row| {
+            (row.state == JobState::Launching).then(|| row.state = JobState::Running)
+        })
+        .await?;
     }
     reschedule(host, job).await
+}
+
+async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    let lost = if let Some(dir) = &job.dir {
+        let began_ms = host.now_ms();
+        match shell::probe(host, job.place(), dir, true).await? {
+            Process::Gone | Process::Exited(_) => false,
+            Process::Pending if job.launch_expired(began_ms) => true,
+            Process::Alive | Process::Pending => {
+                schedule(host, &job.id, POLL_LOCAL_MS).await;
+                return Ok(());
+            }
+        }
+    } else {
+        false
+    };
+    let state = if lost {
+        JobState::Lost
+    } else if job.cause.as_deref() == Some("cancelled") {
+        JobState::Cancelled
+    } else {
+        JobState::Failed
+    };
+    let outcome = End {
+        state,
+        code: None,
+        cause: job.cause.as_deref(),
+        ended_ms: None,
+    };
+    match finish_if(host, &job.id, outcome, |row| {
+        row.state == JobState::Stopping
+    })
+    .await?
+    {
+        Some(row) => settle_terminal(host, &row).await,
+        _ => Ok(()),
+    }
 }
 
 pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
@@ -196,23 +277,21 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
         return Ok(());
     };
     match job.state {
-        JobState::Running => poll_running(host, &job).await,
-        JobState::Cancelled => Ok(()),
-        _ if job.background && !job.woken => wake_or_retry(host, &job).await,
-        _ => Ok(()),
+        JobState::Launching | JobState::Running => poll_running(host, &job).await,
+        JobState::Stopping => poll_stopping(host, &job).await,
+        _ => settle_terminal(host, &job).await,
     }
 }
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
-        if job.state == JobState::Running && !job.background {
-            update(host, &job.id, |row| {
-                row.background = true;
-                Some(())
+        if job.state.in_flight() && !job.background {
+            let _ = update(host, &job.id, |row| {
+                row.state.in_flight().then(|| row.background = true)
             })
-            .await?;
+            .await;
         }
-        poll(host, &job.id).await?;
+        schedule(host, &job.id, 0).await;
     }
     Ok(())
 }

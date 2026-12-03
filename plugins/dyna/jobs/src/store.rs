@@ -9,7 +9,9 @@ use crate::shell::{self, Place};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum JobState {
+    Launching,
     Running,
+    Stopping,
     Done,
     Failed,
     Cancelled,
@@ -17,9 +19,19 @@ pub(crate) enum JobState {
 }
 
 impl JobState {
+    pub(crate) fn active(self) -> bool {
+        self.in_flight() || self == Self::Stopping
+    }
+
+    pub(crate) fn in_flight(self) -> bool {
+        matches!(self, Self::Launching | Self::Running)
+    }
+
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Self::Launching => "launching",
             Self::Running => "running",
+            Self::Stopping => "stopping",
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -37,8 +49,7 @@ pub(crate) struct Job {
     pub started_ms: i64,
     pub state: JobState,
     pub exit_code: Option<i32>,
-    pub pgid: i64,
-    pub dir: String,
+    pub dir: Option<String>,
     pub background: bool,
     pub woken: bool,
     pub timeout_ms: Option<i64>,
@@ -46,17 +57,20 @@ pub(crate) struct Job {
     pub ended_ms: Option<i64>,
     pub read_offset: usize,
     pub polls: u32,
-    #[serde(default)]
-    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_service: Option<String>,
 }
 
 impl Job {
     pub(crate) fn place(&self) -> Place<'_> {
-        Place::Local("/")
-    }
-
-    pub(crate) fn out_path(&self) -> String {
-        format!("{}/out", self.dir)
+        match self.sandbox_service.as_deref() {
+            Some(service) => Place::Sandbox {
+                service,
+                session_id: &self.session_id,
+                cwd: Some("/"),
+            },
+            None => Place::Local("/"),
+        }
     }
 
     pub(crate) fn label(&self) -> &str {
@@ -65,6 +79,18 @@ impl Job {
         } else {
             &self.description
         }
+    }
+
+    pub(crate) fn launch_expiry_ms(&self) -> i64 {
+        self.started_ms
+            .saturating_add(crate::manifest::LAUNCH_WINDOW_MS)
+    }
+
+    pub(crate) fn launch_expired(&self, probe_start_ms: i64) -> bool {
+        probe_start_ms
+            > self
+                .launch_expiry_ms()
+                .saturating_add(crate::manifest::LAUNCH_CLOCK_SKEW_MS)
     }
 
     pub(crate) fn timed_out(&self, now_ms: i64) -> bool {
@@ -132,9 +158,18 @@ pub(crate) async fn finish(
     id: &str,
     end: End<'_>,
 ) -> Result<Option<Job>, HostError> {
+    finish_if(host, id, end, |row| row.state.in_flight()).await
+}
+
+pub(crate) async fn finish_if(
+    host: &dyn Host,
+    id: &str,
+    end: End<'_>,
+    applies: impl FnOnce(&Job) -> bool,
+) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
     update(host, id, |job| {
-        if job.state != JobState::Running {
+        if !job.state.active() || !applies(job) {
             return None;
         }
         job.state = end.state;
@@ -170,14 +205,22 @@ pub(crate) async fn session_jobs(host: &dyn Host, session_id: &str) -> Result<Ve
 }
 
 pub(crate) async fn delete_job(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    call_void(
-        host,
-        services::STORAGE,
-        "kv_delete",
-        &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
-    )
-    .await?;
-    shell::remove(host, job.place(), &job.dir).await;
+    {
+        let _hold = host.gate().hold().await;
+        if !matches!(get_job(host, &job.id).await?, Some(current) if !current.state.active()) {
+            return Ok(());
+        }
+        call_void(
+            host,
+            services::STORAGE,
+            "kv_delete",
+            &json!({ "namespace": NAMESPACE, "key": job_key(&job.id) }),
+        )
+        .await?;
+    }
+    if let Some(dir) = &job.dir {
+        shell::remove(host, job.place(), dir).await;
+    }
     Ok(())
 }
 
@@ -185,7 +228,7 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
     let finished: Vec<Job> = session_jobs(host, session_id)
         .await?
         .into_iter()
-        .filter(|job| job.state != JobState::Running)
+        .filter(|job| !job.state.active())
         .collect();
     let excess = finished
         .len()

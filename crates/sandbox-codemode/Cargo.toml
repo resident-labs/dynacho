@@ -1,0 +1,9 @@
+[package]
+name = "sandbox-codemode"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Node workspace helpers for code executed inside a Linux sandbox."
+
+[lints]
+workspace = true

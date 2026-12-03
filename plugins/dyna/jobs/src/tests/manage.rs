@@ -62,10 +62,13 @@ async fn cancel_kills_the_process_group_and_sends_no_wake() {
     )
     .await;
     assert!(res.ok);
+    assert!(host.kills().is_empty());
+    assert_eq!(host.row(&id)["state"], "stopping");
+    for _ in 0..2 {
+        on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
+    }
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "cancelled");
-    host.finish_job(&id, 143, "");
-    on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
     assert!(host.notices().is_empty());
     let again = tool(
         (&state, &host),

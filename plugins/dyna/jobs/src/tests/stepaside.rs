@@ -20,10 +20,19 @@ async fn a_slice_cancelled_by_stop_kills_the_job_and_sends_no_wake() {
     assert!(!res.ok);
     assert_eq!(res.output, "Command cancelled.");
     let id = host.started()[0].clone();
+    assert_eq!(host.row(&id)["state"], "stopping");
+    assert!(host.kills().is_empty());
+    for _ in 0..2 {
+        crate::api::on_event(
+            host.as_ref(),
+            crate::manifest::TOPIC_POLL,
+            json!({ "job_id": id }),
+        )
+        .await;
+    }
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "cancelled");
     assert!(host.notices().is_empty());
-    assert!(host.timers().is_empty());
 }
 
 #[tokio::test]
@@ -39,14 +48,14 @@ async fn the_wait_runs_in_two_second_slices_that_carry_the_session_id() {
     assert_eq!(slices.len(), 15);
     let first = &shells[slices[0]];
     assert!(first.starts_with("timeout 2 sh -c "));
-    assert!(first.ends_with(&format!(" sh '/tmp/dyna-jobs/{id}/exit'")));
+    assert!(first.contains(&format!(" sh '/tmp/dyna-jobs/{id}/exit' && cat ")));
     assert!(
         slices
             .iter()
             .all(|at| sessions[*at].as_deref() == Some("s1"))
     );
     assert!(sessions[0].is_none());
-    assert_eq!(host.interrupt_calls().len(), 15);
+    assert_eq!(host.interrupt_calls().len(), 16);
     assert_eq!(host.interrupt_calls()[0], json!({ "session_id": "s1" }));
 }
 
@@ -55,7 +64,7 @@ async fn a_message_from_the_owner_a_parent_or_an_ancestor_moves_the_job_at_once(
     let cases = ["The owner", "Your parent lead", "root, above you,"];
     for who in cases {
         let (state, host) = rig();
-        host.set_interrupt(who);
+        host.interrupt_after_launch(who);
         let res = tool((&state, &host), "s1", "run_command", args()).await;
         let id = host.started()[0].clone();
         assert!(res.ok, "{who}");
@@ -112,18 +121,14 @@ async fn a_short_timeout_shortens_the_last_slice() {
 }
 
 #[tokio::test]
-async fn the_exit_file_is_read_only_after_a_slice_reports_it() {
-    let (state, host) = rig();
-    tool((&state, &host), "s1", "run_command", args()).await;
-    assert!(!host.shells().iter().any(|c| c.starts_with("test -f ")));
-
+async fn a_completed_foreground_slice_returns_exit_and_output_in_one_call() {
     let (state, host) = rig();
     host.finish_on_start(0, "hi");
-    tool((&state, &host), "s1", "run_command", args()).await;
-    let kinds: Vec<String> = host
-        .shells()
-        .iter()
-        .map(|c| c.split(' ').next().unwrap_or("").to_owned())
-        .collect();
-    assert_eq!(&kinds[1..3], ["timeout", "test"]);
+    let result = tool((&state, &host), "s1", "run_command", args()).await;
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.output, "hi");
+    let calls = host.shells();
+    assert_eq!(calls.len(), 2);
+    assert!(calls[1].contains(" && cat "));
+    assert!(calls[1].contains(" && tail -c "));
 }

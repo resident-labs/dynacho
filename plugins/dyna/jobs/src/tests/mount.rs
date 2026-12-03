@@ -15,12 +15,12 @@ async fn mount_registers_the_tools_then_hides_the_builtin_shell() {
         .filter(|(method, _)| method == "register_tool")
         .map(|(_, input)| input["def"]["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["run_command", "job"]);
+    assert_eq!(names, ["run_command", "job", "code_exec"]);
     assert_eq!(calls[0].1["plugin_id"], "dyna.jobs");
     assert_eq!(calls[0].1["service"], SERVICE);
     let last = calls.last().unwrap();
     assert_eq!(last.0, "set_disabled_builtins");
-    assert_eq!(last.1, json!({ "names": ["run_command"] }));
+    assert_eq!(last.1, json!({ "names": ["run_command", "code_exec"] }));
     let description = calls[0].1["def"]["description"].as_str().unwrap();
     assert!(description.contains("30 seconds"));
     assert!(!description.contains("cloud"));

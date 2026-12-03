@@ -4,14 +4,17 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dyna_session_contracts::{
-    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
+    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
+    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
+use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use crate::api;
-use crate::host::{Gate, Host, HostError, HostFuture};
+use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::SERVICE;
 use crate::state::JobsState;
 
@@ -29,6 +32,8 @@ struct MockState {
     sessions: Vec<Option<String>>,
     cancel_slices: usize,
     interrupt: Option<String>,
+    interrupt_after_launch: Option<String>,
+    closed_sessions: BTreeSet<String>,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
     next_pid: i64,
@@ -38,11 +43,21 @@ struct MockState {
     fail_notices: usize,
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
+    sandbox: Option<String>,
+    unavailable_sandbox: Option<String>,
+    sandbox_calls: Vec<(String, String)>,
 }
 
 pub(crate) struct MockHost {
     state: Mutex<MockState>,
     gate: Gate,
+    paused_command: Mutex<Option<(&'static str, Arc<Pause>)>>,
+}
+
+#[derive(Default)]
+pub(crate) struct Pause {
+    pub entered: Notify,
+    pub resume: Notify,
 }
 
 fn quoted(command: &str) -> String {
@@ -74,6 +89,8 @@ impl MockHost {
                 sessions: Vec::new(),
                 cancel_slices: 0,
                 interrupt: None,
+                interrupt_after_launch: None,
+                closed_sessions: BTreeSet::new(),
                 interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
                 next_pid: 4000,
@@ -83,9 +100,35 @@ impl MockHost {
                 fail_notices: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
+                sandbox: None,
+                unavailable_sandbox: None,
+                sandbox_calls: Vec::new(),
             }),
             gate: Gate::default(),
+            paused_command: Mutex::new(None),
         })
+    }
+
+    pub(crate) fn set_sandbox(&self, id: &str) {
+        self.state.lock().unwrap().sandbox = Some(id.to_owned());
+    }
+
+    pub(crate) fn pause_next(&self, contains: &'static str) -> Arc<Pause> {
+        let pause = Arc::new(Pause::default());
+        *self.paused_command.lock().unwrap() = Some((contains, Arc::clone(&pause)));
+        pause
+    }
+
+    pub(crate) fn stop_sandbox(&self, service: &str) {
+        self.state.lock().unwrap().unavailable_sandbox = Some(service.to_owned());
+    }
+
+    pub(crate) fn restore_sandbox(&self) {
+        self.state.lock().unwrap().unavailable_sandbox = None;
+    }
+
+    pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().sandbox_calls.clone()
     }
 
     pub(crate) fn set_project(&self, root: Option<&str>) {
@@ -171,6 +214,18 @@ impl MockHost {
         self.state.lock().unwrap().interrupt = Some(reason.to_owned());
     }
 
+    pub(crate) fn interrupt_after_launch(&self, reason: &str) {
+        self.state.lock().unwrap().interrupt_after_launch = Some(reason.to_owned());
+    }
+
+    pub(crate) fn mark_closed(&self, session: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .closed_sessions
+            .insert(session.to_owned());
+    }
+
     pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
         self.state.lock().unwrap().interrupt_calls.clone()
     }
@@ -232,32 +287,35 @@ impl MockHost {
     }
 
     fn start(s: &mut MockState, command: &str) -> (String, i32) {
-        let after = command.split("dyna-jobs/").nth(1).unwrap_or("");
-        let id = after.split('"').next().unwrap_or("").to_owned();
-        let dir = format!("/tmp/dyna-jobs/{id}");
+        let dir = quoted(command);
+        let id = dir.rsplit('/').next().unwrap().to_owned();
         let pgid = s.next_pid;
         s.next_pid += 1;
         s.alive.insert(pgid);
         s.pgids.insert(id.clone(), pgid);
         s.started.push(id.clone());
+        if let Some(interrupt) = s.interrupt_after_launch.take() {
+            s.interrupt = Some(interrupt);
+        }
         s.files.insert(format!("{dir}/out"), String::new());
-        if let Some((code, out)) = s.finish_on_start.clone() {
+        let expiry_sec = number_after(command, "' sh ");
+        let finish = if s.now_ms / 1000 >= expiry_sec {
+            Some((125, String::new()))
+        } else {
+            s.finish_on_start.clone()
+        };
+        if let Some((code, out)) = finish {
             s.files.insert(format!("{dir}/exit"), format!("{code}\n"));
             s.files.insert(format!("{dir}/out"), out);
             s.alive.remove(&pgid);
         }
-        (format!("{dir}\n{pgid}\n"), 0)
+        (String::new(), 0)
     }
 
     fn exec(s: &mut MockState, command: &str) -> (String, i32) {
         if command.contains("setsid") {
             Self::start(s, command)
-        } else if command.starts_with("test -f ") {
-            match s.files.get(&quoted(command)) {
-                Some(content) => (content.clone(), 0),
-                None => (String::new(), 1),
-            }
-        } else if command.starts_with("tail -c +") {
+        } else if command.contains("tail -c +") {
             (Self::tail_from(s, command), 0)
         } else if command.starts_with("tail -c ") {
             let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
@@ -272,17 +330,32 @@ impl MockHost {
             s.files.retain(|path, _| !path.starts_with(&dir));
             s.removed.push(dir);
             (String::new(), 0)
-        } else if command.starts_with("( kill -TERM") {
-            let pgid = number_after(command, "-TERM -- -");
-            s.kills.push(pgid);
-            s.alive.remove(&pgid);
-            (String::new(), 0)
-        } else if command.starts_with("kill -0") {
-            let pgid = number_after(command, "-- -");
-            (String::new(), i32::from(!s.alive.contains(&pgid)))
+        } else if command.contains("kill -0") {
+            Self::probe(s, command)
         } else {
             (String::new(), 127)
         }
+    }
+
+    fn probe(s: &mut MockState, command: &str) -> (String, i32) {
+        let dir = quoted(command);
+        let id = dir.rsplit('/').next().unwrap();
+        let status = if let Some(exit) = s.files.get(&format!("{dir}/exit")) {
+            format!("exit {exit}")
+        } else if let Some(pgid) = s.pgids.get(id).copied() {
+            if s.alive.contains(&pgid) {
+                if command.contains("kill -KILL") {
+                    s.kills.push(pgid);
+                    s.alive.remove(&pgid);
+                }
+                "alive".to_owned()
+            } else {
+                "gone".to_owned()
+            }
+        } else {
+            "pending".to_owned()
+        };
+        (status, 0)
     }
 
     fn tail_from(s: &MockState, command: &str) -> String {
@@ -299,12 +372,22 @@ impl MockHost {
             s.cancel_slices -= 1;
             return json!({ "stdout": "", "stderr": "Command cancelled.", "exit_code": 130 });
         }
-        let path = command.rsplit('\'').nth(1).unwrap_or("").to_owned();
-        if !s.files.contains_key(&path) {
+        let path = command
+            .split(" sh '")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        let Some(exit) = s.files.get(path) else {
             s.now_ms += number_after(command, "timeout ") * 1000;
             return json!({ "stdout": "", "stderr": "", "exit_code": 124 });
-        }
-        json!({ "stdout": "", "stderr": "", "exit_code": 0 })
+        };
+        let out_path = format!("{}/out", path.strip_suffix("/exit").unwrap());
+        let output = s.files[&out_path].as_bytes();
+        let keep = usize::try_from(number_after(command, "tail -c ")).unwrap();
+        let tail = STANDARD.encode(&output[output.len().saturating_sub(keep)..]);
+        json!({ "stdout": format!("{exit}{tail}"), "stderr": "", "exit_code": 0 })
     }
 
     fn shell(&self, input: &Value) -> Result<Value, HostError> {
@@ -314,11 +397,11 @@ impl MockHost {
         s.cwds.push(input["cwd"].as_str().unwrap_or("").to_owned());
         s.sessions
             .push(input["session_id"].as_str().map(str::to_owned));
+        if s.fail_exit_checks && (command.contains("kill -0") || command.starts_with("timeout ")) {
+            return Err(HostError::new("unavailable", "shell is down"));
+        }
         if command.starts_with("timeout ") {
             return Ok(Self::slice(&mut s, &command));
-        }
-        if s.fail_exit_checks && command.starts_with("test -f ") {
-            return Err(HostError::new("unavailable", "shell is down"));
         }
         let (mut stdout, code) = Self::exec(&mut s, &command);
         if stdout.len() > 65_536 {
@@ -351,9 +434,44 @@ impl MockHost {
         .unwrap())
     }
 
+    fn sandbox_exec(&self, service: &str, input: Value) -> Result<Value, HostError> {
+        assert_eq!(input["tool_name"], "run_command");
+        let session_id = input["session_id"].as_str().unwrap().to_owned();
+        {
+            let mut s = self.state.lock().unwrap();
+            s.sandbox_calls.push((service.to_owned(), session_id));
+            if s.unavailable_sandbox.as_deref() == Some(service) {
+                return Err(HostError::new("unavailable", "sandbox is down"));
+            }
+        }
+        let out = self.shell(&input["arguments"])?;
+        Ok(json!({
+            "ok": out["exit_code"] == 0,
+            "summary": "sandbox shell result",
+            "output": out["stdout"],
+            "backend_used": "fake",
+            "exit_code": out["exit_code"],
+        }))
+    }
+
     fn other(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
         match (service, method) {
+            (services::RUNTIMES, "get_thread_sandbox") => Ok(json!({
+                "session_id": input["session_id"], "runtime_id": s.sandbox
+            })),
+            (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => Ok(json!({
+                "session_id": input["session_id"],
+                "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
+                "ready": true
+            })),
+            (services::RUNTIMES, "list") => {
+                let runtimes = ["box-a", "box-b"].map(|id| json!({
+                    "id": id, "label": id, "service": format!("service.fake.{id}"), "plugin_id": id,
+                    "icon": "", "description": ""
+                }));
+                Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+            }
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
                 Ok(json!({}))
@@ -362,12 +480,24 @@ impl MockHost {
                 s.tool_calls.push((method.to_owned(), input));
                 Ok(json!({}))
             }
+            (services::CODEMODE, "run") => Ok(json!({
+                "stdout": input["code"], "stderr": "", "exit_code": 0,
+                "files_modified": [], "files_deleted": [], "backend_used": "bounded-test-interpreter"
+            })),
             (services::PROJECTS, _) => {
                 let project = s
                     .project
                     .as_ref()
                     .map(|root| json!({ "id": "p", "name": "p", "root_path": root }));
                 Ok(json!({ "session_id": input["session_id"], "project": project }))
+            }
+            (SESSION_TREE, METHOD_GET_NODE) => {
+                let session_id = input["session_id"].as_str().unwrap().to_owned();
+                encode(&SessionTreeNode {
+                    active: !s.closed_sessions.contains(&session_id),
+                    session_id,
+                    ..SessionTreeNode::default()
+                })
             }
             (SESSION_INBOX, METHOD_INTERRUPT_PENDING) => {
                 s.interrupt_calls.push(input);
@@ -397,13 +527,37 @@ impl Host for MockHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
-        let res = match (service, method) {
-            (services::STORAGE, _) => Ok(self.storage(method, &input)),
-            (services::SHELL_LOCAL, _) => self.shell(&input),
-            (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
-            _ => self.other(service, method, input),
-        };
-        Box::pin(async move { res })
+        Box::pin(async move {
+            let pause = {
+                let mut paused = self.paused_command.lock().unwrap();
+                let args = if method == METHOD_SANDBOX_INVOKE_TOOL {
+                    &input["arguments"]
+                } else {
+                    &input
+                };
+                if paused.as_ref().is_some_and(|(pattern, _)| {
+                    method == *pattern
+                        || args["command"]
+                            .as_str()
+                            .is_some_and(|cmd| cmd.contains(*pattern))
+                }) {
+                    paused.take().map(|(_, pause)| pause)
+                } else {
+                    None
+                }
+            };
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.resume.notified().await;
+            }
+            match (service, method) {
+                (services::STORAGE, _) => Ok(self.storage(method, &input)),
+                (services::SHELL_LOCAL, _) => self.shell(&input),
+                (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
+                (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
+                _ => self.other(service, method, input),
+            }
+        })
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {

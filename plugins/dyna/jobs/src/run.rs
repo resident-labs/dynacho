@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use dyna_session_contracts::{
     InterruptPendingReq, InterruptPendingRes, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
 };
@@ -6,12 +8,13 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
+use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
 use crate::poll::{capped, poll_interval, schedule};
-use crate::shell::{self, ExitInfo, Slice};
+use crate::shell::{self, ExitInfo, Place, Slice};
 use crate::state::JobsState;
 use crate::store::{
-    End, Job, JobState, finish, insert_job, prune_finished, session_jobs, update,
+    End, Job, JobState, finish, get_job, insert_job, prune_finished, session_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -22,6 +25,15 @@ pub(crate) struct RunArgs {
     pub(crate) description: Option<String>,
     #[serde(default)]
     pub(crate) timeout_ms: Option<i64>,
+    #[serde(default)]
+    pub(crate) cwd: Option<String>,
+}
+
+pub(crate) struct RunSpec<'a> {
+    pub(crate) session_id: &'a str,
+    pub(crate) require_sandbox: bool,
+    pub(crate) args: RunArgs,
+    pub(crate) script: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -71,11 +83,11 @@ async fn project_root(host: &dyn Host, session_id: &str) -> Result<String, HostE
         })
 }
 
-pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
+async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     let running = session_jobs(host, session_id)
         .await?
         .iter()
-        .filter(|job| job.state == JobState::Running)
+        .filter(|job| job.state.active())
         .count();
     if running >= MAX_RUNNING {
         return Err(HostError::new(
@@ -85,7 +97,7 @@ pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<
             ),
         ));
     }
-    prune_finished(host, session_id).await
+    Ok(())
 }
 
 pub(crate) async fn run_command(
@@ -98,20 +110,41 @@ pub(crate) async fn run_command(
     if args.command.trim().is_empty() {
         return Err(HostError::new("invalid", "command must not be empty"));
     }
-    let cwd = project_root(host, session_id).await?;
+    run_job(
+        state,
+        host,
+        RunSpec {
+            session_id,
+            require_sandbox: false,
+            args,
+            script: None,
+        },
+    )
+    .await
+}
+
+pub(crate) async fn run_job(
+    state: &JobsState,
+    host: &dyn Host,
+    spec: RunSpec<'_>,
+) -> Result<InvokeToolRes, HostError> {
+    let RunSpec {
+        session_id,
+        require_sandbox,
+        args,
+        script,
+    } = spec;
     check_capacity(host, session_id).await?;
-    let id = state.next_id(host.now_ms());
-    let started = shell::start(host, &cwd, &id, &args.command).await?;
-    let job = Job {
-        id,
+    let started_ms = host.now_ms();
+    let mut job = Job {
+        id: state.next_id(started_ms),
         session_id: session_id.to_owned(),
         command: args.command,
         description: args.description.unwrap_or_default(),
-        started_ms: host.now_ms(),
-        state: JobState::Running,
+        started_ms,
+        state: JobState::Launching,
         exit_code: None,
-        pgid: started.pgid,
-        dir: started.dir,
+        dir: None,
         background: false,
         woken: false,
         timeout_ms: args.timeout_ms.map(|ms| ms.clamp(1, TIMEOUT_CAP_MS)),
@@ -119,10 +152,119 @@ pub(crate) async fn run_command(
         ended_ms: None,
         read_offset: 0,
         polls: 0,
-        host: None,
+        sandbox_service: None,
     };
     insert_job(host, &job).await?;
-    wait_foreground(host, &job).await
+    let id = job.id.clone();
+    let deadline = foreground_deadline(&job);
+    let dir = match wait_work(
+        host,
+        &id,
+        session_id,
+        deadline,
+        launch(
+            host,
+            &mut job,
+            require_sandbox,
+            args.cwd.as_deref(),
+            script.as_deref(),
+        ),
+    )
+    .await
+    {
+        Ok(Ok(Some(dir))) => dir,
+        Ok(Ok(None)) => return Ok(cancelled_result()),
+        Ok(Err(error)) => return fail_launch(host, &id, error).await,
+        Err(reason) => return step_aside(host, &job, reason).await,
+    };
+    let mut response = wait_foreground(host, &job, &dir).await?;
+    if job.sandbox_service.is_some() {
+        response.backend_used = Some("sandbox".to_owned());
+    }
+    Ok(response)
+}
+
+async fn launch(
+    host: &dyn Host,
+    job: &mut Job,
+    require_sandbox: bool,
+    cwd: Option<&str>,
+    script: Option<&str>,
+) -> Result<Option<String>, HostError> {
+    prune_finished(host, &job.session_id).await?;
+    #[cfg(any(feature = "native", test))]
+    if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
+        job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
+    }
+    #[cfg(not(any(feature = "native", test)))]
+    let _ = require_sandbox;
+    let root;
+    let place = if let Some(service) = job.sandbox_service.as_deref() {
+        Place::Sandbox {
+            service,
+            session_id: &job.session_id,
+            cwd,
+        }
+    } else {
+        root = project_root(host, &job.session_id).await?;
+        Place::Local(&root)
+    };
+    let dir = format!("/tmp/dyna-jobs/{}", job.id);
+    if update(host, &job.id, |row| {
+        (row.state == JobState::Launching && !row.background).then(|| {
+            row.dir = Some(dir.clone());
+            row.sandbox_service.clone_from(&job.sandbox_service);
+        })
+    })
+    .await?
+    .is_none()
+    {
+        return Ok(None);
+    }
+    shell::start(
+        host,
+        place,
+        &dir,
+        script.unwrap_or(&job.command),
+        job.launch_expiry_ms(),
+    )
+    .await?;
+    Ok(update(host, &job.id, |row| {
+        (row.state == JobState::Launching && !row.background).then(|| row.state = JobState::Running)
+    })
+    .await?
+    .map(|()| dir))
+}
+
+async fn fail_launch(
+    host: &dyn Host,
+    id: &str,
+    error: HostError,
+) -> Result<InvokeToolRes, HostError> {
+    let Some(row) = get_job(host, id).await? else {
+        return Ok(cancelled_result());
+    };
+    let failed = if row.dir.is_some() {
+        request_stop(host, id, true, "launch").await?
+    } else {
+        finish(
+            host,
+            id,
+            End {
+                state: JobState::Failed,
+                code: None,
+                cause: Some("launch"),
+                ended_ms: None,
+            },
+        )
+        .await?
+        .is_some()
+    };
+    if failed {
+        Err(error)
+    } else {
+        Ok(cancelled_result())
+    }
 }
 
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
@@ -135,104 +277,127 @@ async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
     if res.pending { res.reason } else { None }
 }
 
-fn slice_secs(job: &Job, now_ms: i64) -> u64 {
-    let spent = now_ms - job.started_ms;
-    let left = job
-        .timeout_ms
-        .map_or(FOREGROUND_MS, |limit| limit.min(FOREGROUND_MS))
-        - spent;
-    u64::try_from((left + 999) / 1000)
-        .unwrap_or(1)
-        .clamp(1, SLICE_SECS)
+fn foreground_deadline(job: &Job) -> i64 {
+    job.started_ms + job.timeout_ms.unwrap_or(FOREGROUND_MS).min(FOREGROUND_MS)
 }
 
-async fn expired(
-    host: &dyn Host,
-    job: &Job,
-    now_ms: i64,
-) -> Option<Result<InvokeToolRes, HostError>> {
-    if job.timed_out(now_ms) {
-        return Some(timed_out(host, job).await);
-    }
-    if now_ms - job.started_ms >= FOREGROUND_MS {
-        return Some(background(host, job, None).await);
-    }
-    None
+enum WaitEnd {
+    Deadline,
+    Message(String),
+    Stopped,
 }
 
-pub(crate) async fn wait_foreground(
+async fn wait_work<T>(
     host: &dyn Host,
-    job: &Job,
-) -> Result<InvokeToolRes, HostError> {
-    loop {
-        let now = host.now_ms();
-        if let Some(res) = expired(host, job, now).await {
-            return res;
-        }
-        if let Some(who) = interrupted(host, &job.session_id).await {
-            return background(host, job, Some(&who)).await;
-        }
-        match shell::wait_slice(
-            host,
-            job.place(),
-            &job.dir,
-            &job.session_id,
-            slice_secs(job, now),
-        )
-        .await
+    id: &str,
+    session_id: &str,
+    deadline: i64,
+    work: impl Future<Output = T>,
+) -> Result<T, WaitEnd> {
+    let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
+    if remaining == 0 {
+        return Err(WaitEnd::Deadline);
+    }
+    let control = || async {
+        if matches!(get_job(host, id).await, Ok(row) if !row.as_ref().is_some_and(|job| job.state.in_flight()))
         {
-            Ok(Slice::Waiting) => {}
-            Ok(Slice::Cancelled) => return cancelled(host, job).await,
-            Ok(Slice::Exited) => return exit_found(host, job).await,
-            Err(_) => return background(host, job, None).await,
+            return Some(WaitEnd::Stopped);
         }
+        interrupted(host, session_id).await.map(WaitEnd::Message)
+    };
+    #[cfg(any(feature = "native", test))]
+    {
+        use std::time::Duration;
+        let watch = async {
+            loop {
+                if let Some(reason) = control().await {
+                    return reason;
+                }
+                tokio::time::sleep(Duration::from_secs(SLICE_SECS)).await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = tokio::time::sleep(Duration::from_millis(remaining)) => Err(WaitEnd::Deadline),
+            reason = watch => Err(reason),
+            value = work => Ok(value),
+        }
+    }
+    #[cfg(not(any(feature = "native", test)))]
+    match control().await {
+        Some(reason) => Err(reason),
+        None => Ok(work.await),
     }
 }
 
-async fn exit_found(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    match shell::exit_info(host, job.place(), &job.dir).await {
-        Ok(Some(info)) => exited(host, job, info).await,
-        _ => background(host, job, None).await,
+async fn step_aside(
+    host: &dyn Host,
+    job: &Job,
+    reason: WaitEnd,
+) -> Result<InvokeToolRes, HostError> {
+    match reason {
+        WaitEnd::Stopped => Ok(cancelled_result()),
+        WaitEnd::Message(sender) => background(host, job, Some(&sender)).await,
+        WaitEnd::Deadline if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
+            timed_out(host, job).await
+        }
+        WaitEnd::Deadline => background(host, job, None).await,
+    }
+}
+
+async fn wait_foreground(
+    host: &dyn Host,
+    job: &Job,
+    dir: &str,
+) -> Result<InvokeToolRes, HostError> {
+    let deadline = foreground_deadline(job);
+    loop {
+        let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
+        let slice = remaining.div_ceil(1000).clamp(1, SLICE_SECS);
+        let work = shell::wait_slice(host, job.place(), dir, &job.session_id, slice);
+        match wait_work(host, &job.id, &job.session_id, deadline, work).await {
+            Ok(Ok(Slice::Waiting)) => {}
+            Ok(Ok(Slice::Cancelled)) => return cancelled(host, job).await,
+            Ok(Ok(Slice::Exited(info, output))) => {
+                return exited(host, job, info, format_output(dir, &output)).await;
+            }
+            Ok(Err(_)) => return background(host, job, None).await,
+            Err(reason) => return step_aside(host, job, reason).await,
+        }
     }
 }
 
 async fn cancelled(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    shell::kill(host, job.place(), job.pgid).await;
-    finish(
-        host,
-        &job.id,
-        End {
-            state: JobState::Cancelled,
-            code: None,
-            cause: None,
-            ended_ms: None,
-        },
-    )
-    .await?;
-    let text = "Command cancelled.".to_owned();
-    Ok(result(false, text.clone(), text, None))
+    request_stop(host, &job.id, true, "cancelled").await?;
+    Ok(cancelled_result())
 }
 
-async fn output_of(host: &dyn Host, job: &Job) -> String {
-    let raw = shell::tail(host, job.place(), &job.dir, RESULT_TAIL + 1).await;
-    let (shown, cut) = tail_lossy(&raw, RESULT_TAIL);
+fn cancelled_result() -> InvokeToolRes {
+    let text = "Command cancelled.".to_owned();
+    result(false, text.clone(), text, None)
+}
+
+fn format_output(dir: &str, raw: &[u8]) -> String {
+    let (shown, cut) = tail_lossy(raw, RESULT_TAIL);
     if cut {
-        format!(
-            "[output cut to the last 8 KiB; full output: {}]\n{shown}",
-            job.out_path()
-        )
+        format!("[output cut to the last 8 KiB; full output: {dir}/out]\n{shown}")
     } else {
         shown
     }
 }
 
-async fn exited(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<InvokeToolRes, HostError> {
+async fn exited(
+    host: &dyn Host,
+    job: &Job,
+    info: ExitInfo,
+    output: String,
+) -> Result<InvokeToolRes, HostError> {
     let state = if info.code == 0 {
         JobState::Done
     } else {
         JobState::Failed
     };
-    finish(
+    let completed = finish(
         host,
         &job.id,
         End {
@@ -243,34 +408,23 @@ async fn exited(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<InvokeTool
         },
     )
     .await?;
+    if completed.is_none() {
+        return Ok(cancelled_result());
+    }
     let summary = match job.description.trim() {
         "" => format!("Command exited with code {}", info.code),
         text => text.to_owned(),
     };
-    Ok(result(
-        info.code == 0,
-        summary,
-        output_of(host, job).await,
-        Some(info.code),
-    ))
+    Ok(result(info.code == 0, summary, output, Some(info.code)))
 }
 
 async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    shell::kill(host, job.place(), job.pgid).await;
-    finish(
-        host,
-        &job.id,
-        End {
-            state: JobState::Failed,
-            code: None,
-            cause: Some("timeout"),
-            ended_ms: None,
-        },
-    )
-    .await?;
+    if !request_stop(host, &job.id, true, "timeout").await? {
+        return Ok(cancelled_result());
+    }
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");
-    Ok(result(false, summary, output_of(host, job).await, None))
+    Ok(result(false, summary.clone(), summary, None))
 }
 
 async fn background(
@@ -279,26 +433,44 @@ async fn background(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let moved = update(host, &job.id, |row| {
-        (row.state == JobState::Running).then(|| {
+        (row.state.in_flight()).then(|| {
             row.background = true;
+            row.state
         })
     })
     .await?;
-    if moved.is_some() {
-        schedule(host, &job.id, capped(job, poll_interval(job), host.now_ms())).await;
-    }
-    let keeps = "where it keeps running. job output reads its new output, and Dyna will wake you when it completes.";
-    let text = match sender {
-        None => format!("[job {}] moved to the background, {keeps}", job.id),
-        Some(who) => format!(
-            "[job {}] {who} sent you a message, so this command moved to the background, {keeps}",
-            job.id
-        ),
+    let Some(state) = moved else {
+        return Ok(cancelled_result());
+    };
+    schedule(
+        host,
+        &job.id,
+        capped(job, poll_interval(job), host.now_ms()),
+    )
+    .await;
+    let (summary, status) = if state == JobState::Launching {
+        let prefix = sender.map_or_else(String::new, |who| format!("{who} sent you a message; "));
+        (
+            "Launching in the background",
+            format!(
+                "{prefix}launching in the background. Dyna will wake you when it finishes or if it could not start."
+            ),
+        )
+    } else {
+        let prefix = sender.map_or_else(String::new, |who| {
+            format!("{who} sent you a message, so this command ")
+        });
+        (
+            "Moved to the background",
+            format!(
+                "{prefix}moved to the background, where it keeps running. job output reads its new output, and Dyna will wake you when it completes."
+            ),
+        )
     };
     Ok(result(
         true,
-        "Moved to the background".to_owned(),
-        text,
+        summary.to_owned(),
+        format!("[job {}] {status}", job.id),
         None,
     ))
 }

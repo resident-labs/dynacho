@@ -106,8 +106,6 @@ pub async fn dispatch<H: Host + ?Sized>(
         }
         "turn_status" => encode(&turn::turn_status(state, decode(input)?)),
         "clear" => encode(&turn::clear(state, host, decode(input)?).await?),
-        "set_session_sandbox" => sandbox::set_session_sandbox(host, decode(input)?).await,
-        "set_default_sandbox" => sandbox::set_default_sandbox(host, decode(input)?).await,
         "compute_status"
         | "sleep_compute"
         | "pull_changes"
