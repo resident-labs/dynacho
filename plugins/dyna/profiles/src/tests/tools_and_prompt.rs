@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::{FakeHost, call, profile, seed};
 use crate::host::{block_on, decode};
-use crate::manifest::{EDIT_KIND, ID, OPS_SERVICE, SERVICE};
+use crate::manifest::{EDIT_KIND, ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::prompt;
 
 fn invoke(host: &FakeHost, arguments: Value) -> Value {
@@ -23,7 +23,7 @@ fn the_tool_lists_profiles_without_asking_ops() {
     let res = invoke(&host, json!({ "action": "list" }));
     assert_eq!(res["ok"], true);
     assert!(res["output"].as_str().unwrap().contains("claude-opus-4-5"));
-    assert!(host.calls_to(OPS_SERVICE, "op_submit").is_empty());
+    assert!(host.emits_to(TOPIC_APPROVAL_CHECK).is_empty());
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
         json!({ "action": "create", "profile": profile("opus", "anthropic", "claude-opus-4-5") }),
     );
     assert_eq!(res["ok"], true);
-    let submitted = host.calls_to(OPS_SERVICE, "op_submit").remove(0);
+    let submitted = host.emits_to(TOPIC_APPROVAL_CHECK).remove(0);
     assert_eq!(submitted["kind"], EDIT_KIND);
     assert_eq!(submitted["plugin_id"], ID);
     assert_eq!(submitted["room_id"], "room_1");
@@ -74,6 +74,32 @@ fn a_pending_edit_tells_the_caller_it_waits() {
             .contains("approval_pending")
     );
     assert!(res["output"].as_str().unwrap().contains("op_1"));
+}
+
+#[test]
+fn an_unhandled_edit_fails_closed_with_approval_required() {
+    let host = FakeHost {
+        op_state: "",
+        ..FakeHost::new()
+    };
+    host.add_session("ses_worker", "room_1", "");
+    let res = call(
+        &host,
+        "invoke_tool",
+        json!({
+            "session_id": "ses_worker",
+            "tool_name": "profile",
+            "arguments": { "action": "remove", "name": "opus" }
+        }),
+    )
+    .unwrap();
+    assert_eq!(res["ok"], false);
+    assert!(
+        res["summary"]
+            .as_str()
+            .unwrap()
+            .contains("approval_required")
+    );
 }
 
 #[test]

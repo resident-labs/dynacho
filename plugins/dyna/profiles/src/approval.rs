@@ -2,8 +2,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::edit::apply_edit;
-use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::manifest::{EDIT_KIND, ID, OPS_SERVICE, SERVICE};
+use crate::host::{Host, HostError, decode, encode};
+use crate::manifest::{EDIT_KIND, ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::{Edit, ExecuteApprovedReq};
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +47,13 @@ pub(crate) async fn submit_edit<H: Host + ?Sized>(
         "class": "delegated",
         "execute_service": SERVICE,
     });
-    let res: SubmitRes = call_json(host, OPS_SERVICE, "op_submit", &payload).await?;
+    let value = host.emit_intercept(TOPIC_APPROVAL_CHECK, payload).await?;
+    let res: SubmitRes = decode(value).map_err(|_| {
+        HostError::new(
+            "approval_required",
+            format!("action '{EDIT_KIND}' requires approval"),
+        )
+    })?;
     let op = res.operation;
     match op.state.as_str() {
         "done" => Ok(op.result.map(|r| r.output).unwrap_or(Value::Null)),
