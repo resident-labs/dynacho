@@ -9,6 +9,7 @@ use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionT
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::model_catalog::{CatalogLookupReq, CatalogLookupRes};
+use nacho_contracts::providers::non_default_account_id;
 use nacho_contracts::services;
 use serde_json::Value;
 
@@ -113,24 +114,31 @@ async fn catalog_caps<H: Host + ?Sized>(
 
 pub(crate) async fn complete<H: Host + ?Sized>(
     host: &H,
-    req: CompleteReq,
+    mut req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
-    let session_id = req
-        .stream_session_id
-        .clone()
-        .filter(|id| !id.trim().is_empty())
-        .ok_or_else(|| {
-            HostError::new(
+    let profile = if let Some(session_id) = req.stream_session_id.as_deref() {
+        if session_id.trim().is_empty() {
+            return Err(HostError::new(
                 "no_session",
                 "a model call through dyna.profiles names its session in stream_session_id",
+            ));
+        }
+        match load_session(host, session_id).await {
+            Ok(session) => session_profile(host, session_id, &session).await?,
+            Err(err) if is_unregistered_session(&err) && !req.config.model.trim().is_empty() => {
+                require(host, req.config.model.trim()).await?
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        let account_id = non_default_account_id(req.config.account_id.as_deref()).ok_or_else(|| {
+            HostError::new(
+                "missing_pinned_account",
+                "a completion without stream_session_id requires a pinned account_id",
             )
         })?;
-    let profile = match load_session(host, &session_id).await {
-        Ok(session) => session_profile(host, &session_id, &session).await?,
-        Err(err) if is_unregistered_session(&err) && !req.config.model.trim().is_empty() => {
-            require(host, req.config.model.trim()).await?
-        }
-        Err(err) => return Err(err),
+        req.config.account_id = Some(account_id);
+        require(host, req.config.model.trim()).await?
     };
     dispatch(host, &profile, req).await
 }
