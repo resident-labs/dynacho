@@ -238,6 +238,7 @@ fn host_fallback_ensure_reply(session_id: &str) -> Result<Value, HostError> {
         session_id: session_id.to_owned(),
         runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
         ready: true,
+        instance_id: None,
         detail: Some("fallback_local".to_owned()),
     })
 }

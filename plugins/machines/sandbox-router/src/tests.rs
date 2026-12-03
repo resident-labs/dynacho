@@ -148,6 +148,7 @@ impl FakeHost {
             session_id: sid,
             runtime_id,
             ready: true,
+            instance_id: Some("box-1".to_owned()),
             detail: None,
         })
         .unwrap())

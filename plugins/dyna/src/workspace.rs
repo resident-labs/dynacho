@@ -42,12 +42,6 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     let Some(runtime_id) = resolve_sandbox_runtime_id(host, session_id).await else {
         return Ok(());
     };
-    {
-        let rt = load_session(state, host, room_id, session_id).await?;
-        if rt.value.prepared_runtime.as_deref() == Some(runtime_id.as_str()) {
-            return Ok(());
-        }
-    }
     let Some(sandbox_service) = resolve_runtime_service(host, &runtime_id).await else {
         return Ok(());
     };
@@ -64,6 +58,21 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
             .unwrap_or("sandbox is not ready");
         return Err(HostError::new("sandbox_not_ready", detail));
     }
+    let box_key = match ensured
+        .instance_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(id) => format!("{}:{id}", ensured.runtime_id),
+        None => ensured.runtime_id.clone(),
+    };
+    {
+        let rt = load_session(state, host, room_id, session_id).await?;
+        if rt.value.prepared_box.as_deref() == Some(box_key.as_str()) {
+            return Ok(());
+        }
+    }
     let session_name = session_name_in_room(host, room_id, session_id).await;
     let payload = json!({
         "session_id": session_id,
@@ -74,7 +83,7 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
         .emit_intercept(TOPIC_WORKSPACE_PREPARE, payload)
         .await?;
     let mut rt = load_session(state, host, room_id, session_id).await?;
-    rt.value.prepared_runtime = Some(runtime_id);
+    rt.value.prepared_box = Some(box_key);
     rt.save(host).await
 }
 

@@ -72,6 +72,7 @@ struct FakeHost {
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     sandbox_ensures: Mutex<Vec<(String, String)>>,
+    sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
 }
@@ -372,7 +373,17 @@ impl FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((svc.to_owned(), sid.clone()));
-        json!({ "session_id": sid, "runtime_id": rid, "ready": true })
+        let instance_id = self
+            .sandbox_instance_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        json!({
+            "session_id": sid,
+            "runtime_id": rid,
+            "ready": true,
+            "instance_id": instance_id,
+        })
     }
 
     fn record_runtime_steer(&self, input: Value) -> Result<Value, HostError> {

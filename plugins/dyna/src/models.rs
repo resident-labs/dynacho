@@ -82,7 +82,7 @@ pub(crate) struct SessionRuntime {
     #[serde(default)]
     pub paused: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepared_runtime: Option<String>,
+    pub prepared_box: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_steers: Vec<SteerItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

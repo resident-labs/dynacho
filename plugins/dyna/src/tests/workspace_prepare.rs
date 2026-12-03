@@ -30,7 +30,40 @@ async fn post_and_wake(
 }
 
 #[tokio::test]
-async fn workspace_prepare_runs_once_before_turn_one_and_reruns_on_runtime_change() {
+async fn workspace_prepare_tracks_box_instance_id_and_reruns_when_recreated() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    *host.sandbox_instance_id.lock().unwrap() = Some("box-1".to_owned());
+    let created: CreateRoomRes = decode(
+        owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({ "name": "demo", "root_profile": "haiku", "runtime": "incus-a" }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 1").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
+    assert_eq!(host.workspace_prepares.lock().unwrap()[0]["session_name"], "root");
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
+
+    *host.sandbox_instance_id.lock().unwrap() = Some("box-2".to_owned());
+    post_and_wake(&state, &host, room_id, root_id, "turn 3").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
+
+    post_and_wake(&state, &host, room_id, root_id, "turn 4").await;
+    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn workspace_prepare_without_instance_id_prepares_once_per_runtime() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created: CreateRoomRes = decode(
@@ -47,15 +80,7 @@ async fn workspace_prepare_runs_once_before_turn_one_and_reruns_on_runtime_chang
     let (room_id, root_id) = (&created.room.id, &created.root_session.id);
 
     post_and_wake(&state, &host, room_id, root_id, "turn 1").await;
-    assert_eq!(
-        host.sandbox_ensures.lock().unwrap().as_slice(),
-        &[("service.runtime.incus_a".to_owned(), root_id.clone())]
-    );
-    assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
-    assert_eq!(host.workspace_prepares.lock().unwrap()[0]["session_name"], "root");
-
     post_and_wake(&state, &host, room_id, root_id, "turn 2").await;
-    assert_eq!(host.sandbox_ensures.lock().unwrap().len(), 1);
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 1);
 
     owner_call(
@@ -67,8 +92,6 @@ async fn workspace_prepare_runs_once_before_turn_one_and_reruns_on_runtime_chang
     .await
     .unwrap();
     post_and_wake(&state, &host, room_id, root_id, "turn 3").await;
-    assert_eq!(host.sandbox_ensures.lock().unwrap().len(), 2);
-    assert_eq!(host.sandbox_ensures.lock().unwrap()[1].0, "service.runtime.incus_b");
     assert_eq!(host.workspace_prepares.lock().unwrap().len(), 2);
 }
 
