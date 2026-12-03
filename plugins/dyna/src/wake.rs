@@ -443,6 +443,7 @@ async fn commit_settle<H: Host + ?Sized>(
     let now = host.now_ms();
     rt.value.last_activity_ms = now;
     rt.value.last_turn_ended_ms = now;
+    rt.value.last_turn_ended_seq = rt.value.watermark;
     let reply_text = render_turn_ended(req.outcome, &req.final_text, &req.error);
     let batch = FinalReplyBatch {
         room_id: &req.room_id,
@@ -904,7 +905,12 @@ fn pending_batch_deadline(rt: &SessionRuntime, now_ms: i64) -> Option<i64> {
     if !rt.queued_steers.is_empty() {
         return None;
     }
-    batch_deadline_ms(rt.last_turn_ended_ms, now_ms, &rt.open_deliveries)
+    batch_deadline_ms(
+        rt.last_turn_ended_ms,
+        rt.last_turn_ended_seq,
+        now_ms,
+        &rt.open_deliveries,
+    )
 }
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {

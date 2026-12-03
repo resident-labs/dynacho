@@ -377,3 +377,146 @@ async fn restart_mid_window_schedules_remaining_delay_and_wakes_on_time() {
     assert_eq!(reqs.len(), 1);
     assert!(reqs[0].prompt.contains("mid-window result"));
 }
+
+fn settle_req(
+    room_id: &str,
+    session_id: &str,
+    turn_id: &str,
+    result: Result<&str, &str>,
+) -> wake::SettleRequest {
+    let (outcome, final_text, error) = match result {
+        Ok(text) => (dyna_room::types::TurnOutcome::Completed, text, ""),
+        Err(err) => (dyna_room::types::TurnOutcome::Failed, "", err),
+    };
+    wake::SettleRequest {
+        room_id: room_id.to_owned(),
+        session_id: session_id.to_owned(),
+        turn_id: turn_id.to_owned(),
+        outcome,
+        cause: dyna_room::types::TurnCause::None,
+        final_text: final_text.to_owned(),
+        error: error.to_owned(),
+    }
+}
+
+async fn start_briefed_child(
+    state: &RoomsState,
+    host: &FakeHost,
+    room_id: &str,
+    parent_id: &str,
+) -> StartSessionRes {
+    let req = dyna_room::api::StartSessionReq {
+        room_id: room_id.to_owned(),
+        name: "reviewer".to_owned(),
+        parent: Some(parent_id.to_owned()),
+        host: String::new(),
+        runtime: None,
+        profile: "test".to_owned(),
+        goal: String::new(),
+        done_when: String::new(),
+        brief: "review PR".to_owned(),
+        behavior: Default::default(),
+        handler_service: None,
+        handler_owner: None,
+        step_budget: None,
+    };
+    ops::start_session(state, host, Principal::session(parent_id), req)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn child_failure_and_notice_mid_parent_turn_wake_parent_immediately_on_settle() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+    let child = start_briefed_child(&state, &host, room_id, root_id).await;
+    host.set_now_ms(2_000_000);
+    let mut parent_rt = load_session(&state, &host, room_id, root_id).await.unwrap();
+    parent_rt.value.active_turn = Some(ActiveTurn {
+        turn_id: "turn_parent_1".to_owned(),
+        started_at_ms: 2_000_000,
+        start_feed_seq: parent_rt.value.watermark,
+        parked: false,
+        steps_completed: 0,
+    });
+    parent_rt.value.last_log_seq = 0;
+    parent_rt.save(&host).await.unwrap();
+    drop(parent_rt);
+
+    host.set_now_ms(2_010_000);
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: child.session.id.clone(),
+        turn_id: 1,
+        step: 1,
+        phase: LoopPhase::Failed { error: "max steps exceeded".to_owned() },
+        steps_executed: 1,
+    }));
+    wake::wake_session(&state, &host, room_id, &child.session.id).await.unwrap();
+    let notice = PostNoticeReq {
+        room_id: room_id.clone(),
+        target_session_id: Some(root_id.clone()),
+        text: "PR resident-labs/dynacho#334: CI passed.".to_owned(),
+        notice_kind: None,
+        client_id: None,
+        immediate: false,
+        attachments: Vec::new(),
+    };
+    ops::post_notice(&state, &host, notice).await.unwrap();
+    clear_logs(&host);
+
+    host.set_now_ms(2_050_000);
+    let parent_done = settle_req(room_id, root_id, "turn_parent_1", Ok("waiting for reviewer"));
+    let _ = wake::settle_active_turn(&state, &host, parent_done).await.unwrap();
+    let after = load_session(&state, &host, room_id, root_id).await.unwrap().value;
+    assert!(after.open_deliveries.iter().all(|d| !d.is_immediate()));
+    assert!(wakes(&host).contains(&(room_id.clone(), root_id.clone())));
+
+    push_completed_turn(&host, root_id, 2, "handled failure");
+    wake::wake_session(&state, &host, room_id, root_id).await.unwrap();
+    assert!(timers(&host).is_empty());
+    let reqs = turn_reqs(&host);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].prompt.contains("max steps exceeded"));
+    assert!(reqs[0].prompt.contains("PR resident-labs/dynacho#334: CI passed."));
+}
+
+#[tokio::test]
+async fn settle_uses_feed_watermark_not_session_log_seq_for_batch_cutoff() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    host.set_now_ms(3_000_000);
+    let mut rt = load_session(&state, &host, room_id, root_id).await.unwrap();
+    rt.value.last_log_seq = 500;
+    rt.value.active_turn = Some(ActiveTurn {
+        turn_id: "turn_hi_log".to_owned(),
+        started_at_ms: 3_000_000,
+        start_feed_seq: rt.value.watermark,
+        parked: false,
+        steps_completed: 0,
+    });
+    rt.save(&host).await.unwrap();
+    drop(rt);
+    let done = settle_req(room_id, root_id, "turn_hi_log", Ok("done"));
+    let _ = wake::settle_active_turn(&state, &host, done).await.unwrap();
+    clear_logs(&host);
+
+    host.set_now_ms(3_005_000);
+    let notice = PostNoticeReq {
+        room_id: room_id.clone(),
+        target_session_id: Some(root_id.clone()),
+        text: "post-turn batched notice".to_owned(),
+        notice_kind: None,
+        client_id: None,
+        immediate: false,
+        attachments: Vec::new(),
+    };
+    ops::post_notice(&state, &host, notice).await.unwrap();
+    wake::wake_session(&state, &host, room_id, root_id).await.unwrap();
+    assert!(turn_reqs(&host).is_empty(), "post-turn notice must batch even when last_log_seq >> feed seq");
+    assert_eq!(timers(&host).len(), 1);
+}
