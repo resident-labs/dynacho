@@ -33,6 +33,11 @@ pub(crate) struct ExitInfo {
     pub ended_ms: Option<i64>,
 }
 
+pub(crate) struct Completion {
+    pub info: ExitInfo,
+    pub output: Vec<u8>,
+}
+
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
@@ -147,9 +152,24 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
 }
 
 pub(crate) enum Slice {
-    Exited(ExitInfo, Vec<u8>),
+    Exited(Completion),
     Waiting,
     Cancelled,
+}
+
+fn collect_completion(dir: &str, exit: &str) -> String {
+    let tail = tail_command(dir, crate::manifest::RESULT_TAIL + 1);
+    format!("cat {exit} && {tail}")
+}
+
+fn parse_completion(stdout: &str) -> Result<Completion, HostError> {
+    let (status, output) = stdout
+        .split_once('\n')
+        .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
+    Ok(Completion {
+        info: parse_exit(status)?,
+        output: unpack(output)?,
+    })
 }
 
 pub(crate) async fn wait_slice(
@@ -160,20 +180,20 @@ pub(crate) async fn wait_slice(
     secs: u64,
 ) -> Result<Slice, HostError> {
     let exit = quote(&format!("{dir}/exit"));
-    let tail = tail_command(dir, crate::manifest::RESULT_TAIL + 1);
+    let collect = collect_completion(dir, &exit);
     let command = format!(
-        "timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit} && cat {exit} && {tail}"
+        "timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit} && {collect}"
     );
     let out = run_in(host, place, command, Some(session_id)).await?;
     Ok(match out.exit_code {
-        0 => {
-            let (status, output) = out
-                .stdout
-                .split_once('\n')
-                .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
-            Slice::Exited(parse_exit(status)?, unpack(output)?)
-        }
+        0 => Slice::Exited(parse_completion(&out.stdout)?),
         130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
+        code if code != 124 && matches!(place, Place::Sandbox { .. }) => {
+            return Err(HostError::new(
+                "sandbox_wait_failed",
+                format!("the sandbox job wait exited with code {code}"),
+            ));
+        }
         _ => Slice::Waiting,
     })
 }
@@ -184,10 +204,28 @@ pub(crate) async fn start(
     dir: &str,
     script: &str,
     expiry_ms: i64,
-) -> Result<(), HostError> {
-    let out = run(host, place, start_command(dir, script, expiry_ms)).await?;
+) -> Result<Option<Completion>, HostError> {
+    let launcher = start_command(dir, script, expiry_ms);
+    let command = match place {
+        Place::Local(_) => launcher,
+        Place::Sandbox { .. } => {
+            let exit = quote(&format!("{dir}/exit"));
+            let collect = collect_completion(dir, &exit);
+            format!(
+                "{launcher} && {{ if [ ! -e {exit} ]; then sleep 0.2; fi; if [ -e {exit} ]; then printf 'exit ' && {collect}; fi; }}"
+            )
+        }
+    };
+    let out = run(host, place, command).await?;
     if out.exit_code == 0 {
-        return Ok(());
+        return match place {
+            Place::Local(_) => Ok(None),
+            Place::Sandbox { .. } => out
+                .stdout
+                .strip_prefix("exit ")
+                .map(parse_completion)
+                .transpose(),
+        };
     }
     Err(match place {
         Place::Local(_) => HostError::new(

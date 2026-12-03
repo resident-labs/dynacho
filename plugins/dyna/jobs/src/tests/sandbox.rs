@@ -3,9 +3,51 @@ use serde_json::json;
 
 use crate::api::on_event;
 use crate::host::Host;
-use crate::manifest::{LAUNCH_CLOCK_SKEW_MS, LAUNCH_WINDOW_MS, TOPIC_POLL, TOPIC_SESSION_CLOSED};
+use crate::manifest::{
+    LAUNCH_CLOCK_SKEW_MS, LAUNCH_WINDOW_MS, RESULT_TAIL, TOPIC_POLL, TOPIC_SESSION_CLOSED,
+};
 use crate::tests::mock_host::{rig, tool};
 use crate::tools::mounted;
+
+#[tokio::test]
+async fn sandbox_start_returns_an_immediate_exit_and_bounded_tail_in_one_exec() {
+    let tail = "x".repeat(RESULT_TAIL);
+    for (code, output, expected_state) in [
+        (0, "quick\n".to_owned(), "done"),
+        (7, format!("old{tail}"), "failed"),
+    ] {
+        let (state, host) = rig();
+        host.set_sandbox("box-a");
+        host.finish_on_start(code, &output);
+        let result = tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "instant" }),
+        )
+        .await;
+        let started = host.started();
+        assert_eq!(started.len(), 1);
+        assert_eq!(host.sandbox_calls().len(), 1);
+        assert!(host.shells()[0].contains(&format!("tail -c {} ", RESULT_TAIL + 1)));
+        assert_eq!(result.exit_code, Some(code));
+        assert_eq!(result.ok, code == 0);
+        assert_eq!(result.backend_used.as_deref(), Some("sandbox"));
+        assert_eq!(host.row(&started[0])["state"], expected_state);
+        assert!(host.timers().is_empty());
+        if code == 0 {
+            assert_eq!(result.output, output);
+        } else {
+            assert_eq!(
+                result.output,
+                format!(
+                    "[output cut to the last 8 KiB; full output: /tmp/dyna-jobs/{}/out]\n{tail}",
+                    started[0]
+                )
+            );
+        }
+    }
+}
 
 #[tokio::test]
 async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
@@ -22,6 +64,8 @@ async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
     .await;
     assert_eq!(host.now_ms() - before, 30_000);
     assert!(result.ok && result.exit_code.is_none());
+    assert_eq!(host.sandbox_calls().len(), 2);
+    assert!(host.shells()[1].starts_with("timeout 30 "));
     let id = host.started()[0].clone();
     assert!(
         result
@@ -143,7 +187,7 @@ async fn no_pid_is_lost_only_after_launch_expiry_and_skew() {
     assert!(host.notices().is_empty());
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
@@ -153,18 +197,18 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
             .await
             .ok
     );
-    let pause = host.pause_next("timeout 2");
-    let before = host.now_ms();
+    let pause = host.pause_next("timeout ");
+    let before = tokio::time::Instant::now();
     let run = tool((&state, &host), "s1", "run_command", args);
     let cancel = async {
         pause.entered.notified().await;
         stop(host.as_ref()).await;
-        pause.resume.notify_one();
     };
     let (result, ()) = tokio::join!(run, cancel);
     let started = host.started();
     assert_eq!(result.output, "Command cancelled.");
-    assert_eq!(host.now_ms() - before, 2000);
+    assert!(before.elapsed().as_secs() < 30);
+    assert_eq!(host.sandbox_calls().len(), 3);
     assert!(host.kills().is_empty());
     assert_eq!(host.row(&started[1])["state"], "stopping");
     poll(host.as_ref(), &started[1]).await;
@@ -174,6 +218,95 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
     assert_eq!(host.row(&started[0])["state"], "running");
     on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": started[1] })).await;
     assert!(host.notices().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_hands_off_while_the_remote_wait_is_still_pending() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("timeout ");
+    let before = tokio::time::Instant::now();
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let message = async {
+        pause.entered.notified().await;
+        host.set_interrupt("The owner");
+    };
+    let (result, ()) = tokio::join!(run, message);
+    assert!(before.elapsed().as_secs() < 30);
+    assert!(result.output.contains("The owner sent you a message"));
+    assert!(result.output.contains("moved to the background"));
+    assert_eq!(host.row(&host.started()[0])["state"], "running");
+    assert_eq!(host.sandbox_calls().len(), 1);
+    assert!(host.kills().is_empty());
+}
+
+#[tokio::test]
+async fn a_sandbox_job_that_exits_during_the_wait_returns_inline() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("timeout ");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "do work" }),
+    );
+    let finish = async {
+        pause.entered.notified().await;
+        host.finish_job(&host.started()[0], 0, "finished\n");
+        pause.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, finish);
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.output, "finished\n");
+    assert_eq!(host.sandbox_calls().len(), 2);
+    assert!(host.timers().is_empty());
+}
+
+#[tokio::test]
+async fn the_single_sandbox_wait_uses_the_time_left_after_launch() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("setsid");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90", "timeout_ms": 12_000 }),
+    );
+    let launch = async {
+        pause.entered.notified().await;
+        host.advance(5_000);
+        pause.resume.notify_one();
+    };
+    let (result, ()) = tokio::join!(run, launch);
+    assert!(result.output.contains("stopped by its timeout after 12s"));
+    assert_eq!(host.sandbox_calls().len(), 2);
+    assert!(host.shells()[1].starts_with("timeout 7 "));
+}
+
+#[tokio::test]
+async fn a_raw_sandbox_wait_error_hands_off_without_another_wait() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    host.fail_exit_checks();
+    let before = host.now_ms();
+    let result = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    )
+    .await;
+    assert_eq!(host.now_ms(), before);
+    assert!(result.output.contains("moved to the background"));
+    assert_eq!(host.sandbox_calls().len(), 2);
+    assert_eq!(host.row(&host.started()[0])["state"], "running");
 }
 
 #[tokio::test]

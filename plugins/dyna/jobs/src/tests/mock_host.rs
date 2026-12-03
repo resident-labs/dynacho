@@ -305,9 +305,14 @@ impl MockHost {
             s.finish_on_start.clone()
         };
         if let Some((code, out)) = finish {
-            s.files.insert(format!("{dir}/exit"), format!("{code}\n"));
-            s.files.insert(format!("{dir}/out"), out);
+            let ended = format!("{code}\n");
+            s.files.insert(format!("{dir}/exit"), ended.clone());
+            let path = format!("{dir}/out");
+            s.files.insert(path.clone(), out);
             s.alive.remove(&pgid);
+            if command.contains("printf 'exit '") {
+                return (format!("exit {ended}{}", Self::tail(s, &path, command)), 0);
+            }
         }
         (String::new(), 0)
     }
@@ -318,13 +323,7 @@ impl MockHost {
         } else if command.contains("tail -c +") {
             (Self::tail_from(s, command), 0)
         } else if command.starts_with("tail -c ") {
-            let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
-            let content = s.files.get(&quoted(command)).cloned().unwrap_or_default();
-            let bytes = content.as_bytes();
-            (
-                STANDARD.encode(&bytes[bytes.len().saturating_sub(keep)..]),
-                0,
-            )
+            (Self::tail(s, &quoted(command), command), 0)
         } else if command.starts_with("rm -rf ") {
             let dir = quoted(command);
             s.files.retain(|path, _| !path.starts_with(&dir));
@@ -358,6 +357,12 @@ impl MockHost {
         (status, 0)
     }
 
+    fn tail(s: &MockState, path: &str, command: &str) -> String {
+        let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
+        let bytes = s.files.get(path).map_or(&[][..], |output| output.as_bytes());
+        STANDARD.encode(&bytes[bytes.len().saturating_sub(keep)..])
+    }
+
     fn tail_from(s: &MockState, command: &str) -> String {
         let from = usize::try_from(number_after(command, "tail -c +")).unwrap_or(1);
         let cap = usize::try_from(number_after(command, "head -c ")).unwrap_or(0);
@@ -384,9 +389,7 @@ impl MockHost {
             return json!({ "stdout": "", "stderr": "", "exit_code": 124 });
         };
         let out_path = format!("{}/out", path.strip_suffix("/exit").unwrap());
-        let output = s.files[&out_path].as_bytes();
-        let keep = usize::try_from(number_after(command, "tail -c ")).unwrap();
-        let tail = STANDARD.encode(&output[output.len().saturating_sub(keep)..]);
+        let tail = Self::tail(s, &out_path, command);
         json!({ "stdout": format!("{exit}{tail}"), "stderr": "", "exit_code": 0 })
     }
 
