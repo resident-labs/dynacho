@@ -1,12 +1,9 @@
 use nacho_contracts::runtime::{
-    ComputeSessionReq, ComputeState, ComputeStatus, ListRuntimesRes, RuntimeReadiness,
-    RuntimeTarget,
+    ComputeSessionReq, ComputeState, ComputeStatus, ListRuntimesRes, METHOD_SANDBOX_CAPACITY,
+    METHOD_SANDBOX_ENSURE, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes, SandboxEnsureReq,
+    SandboxEnsureRes,
 };
 use nacho_contracts::services;
-use sandbox_contracts::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, SandboxCapacityRes, SandboxEnsureReq,
-    SandboxEnsureRes, SandboxTier,
-};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_json, encode};
@@ -15,8 +12,8 @@ use crate::manifest::{
     TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK,
 };
 use crate::policy::{
-    MonthlyUsage, PinRecord, RouterPolicy, TierConfig, accrue_usage, elapsed_billable_secs,
-    is_over_budget, pin_key, usage_key,
+    MonthlyUsage, PinRecord, RouterPolicy, SandboxTier, TierConfig, accrue_usage,
+    elapsed_billable_secs, is_over_budget, pin_key, usage_key,
 };
 use crate::store;
 

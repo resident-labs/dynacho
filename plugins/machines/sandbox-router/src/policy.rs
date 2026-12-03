@@ -1,8 +1,15 @@
-use sandbox_contracts::SandboxTier;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::manifest::{PIN_PREFIX, USAGE_PREFIX};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SandboxTier {
+    Isolate,
+    #[default]
+    Vm,
+}
 
 const DEFAULT_VM_TOOLS: [&str; 4] = ["run_command", "shell", "bash", "exec_command"];
 
