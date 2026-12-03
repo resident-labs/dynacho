@@ -44,6 +44,14 @@ pub enum AccountState {
     Staged,
 }
 
+pub fn is_active_for_provider(
+    account_provider: &str,
+    state: AccountState,
+    requested_provider: &str,
+) -> bool {
+    account_provider == requested_provider && state == AccountState::Active
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderCapability {

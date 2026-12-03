@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use dyna_accounts_contracts::{
     AccountOutcome, AccountState, AccountSwitchEvent, AcquireAccountReq, AcquireAccountRes,
-    ReportOutcomeReq, ReportOutcomeRes, TOPIC_ACCOUNT_SWITCH,
+    ReportOutcomeReq, ReportOutcomeRes, TOPIC_ACCOUNT_SWITCH, is_active_for_provider,
 };
 use nacho_contracts::topics;
 use nacho_kernel::{Context, Payload};
@@ -36,7 +36,7 @@ impl QuotaRouter {
                 provider_id.to_owned(),
             )));
         };
-        if acc.provider_id != provider_id || acc.state != AccountState::Active {
+        if !is_active_for_provider(&acc.provider_id, acc.state, provider_id) {
             return Ok(ContinuingAccountStatus::Unusable(QuotaError::NoAccounts(
                 provider_id.to_owned(),
             )));
