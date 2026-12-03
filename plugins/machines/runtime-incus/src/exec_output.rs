@@ -26,15 +26,14 @@ impl Capture {
         // One hour is well beyond the operation wait. Reclaim at most 32 old captures per
         // command; never remove another invocation's fresh files, including on handoff.
         let command = format!(
-            r#"umask 077
-scratch={SCRATCH}
-mkdir -p "$scratch" || exit 125
+            r#"scratch={SCRATCH}
+(umask 077; mkdir -p "$scratch") || exit 125
 find "$scratch" -mindepth 1 -maxdepth 1 -type d -name 'exec-*' -mmin +60 -print 2>/dev/null |
     head -n 32 | while IFS= read -r old; do
         case "${{old##*/}}" in exec-*) rm -rf -- "$scratch/${{old##*/}}";; esac
     done
 dir={dir}
-mkdir "$dir" || exit 125
+(umask 077; mkdir "$dir") || exit 125
 sh -lc {command} >"$dir/out" 2>"$dir/err"
 rc=$?
 head -c {STREAM_LIMIT} "$dir/out" >"$dir/out.cap" &&
