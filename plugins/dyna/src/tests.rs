@@ -1128,7 +1128,7 @@ async fn pre_model_appends_only_the_new_delivery_once_per_step_and_keeps_earlier
         images: Vec::new(),
         attachments: Vec::new(),
         visible: false,
-        drop_on_compaction: false,
+        expire_on_compact: false,
     };
 
     let first = pre_model::on_pre_model_local(
