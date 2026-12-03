@@ -19,8 +19,8 @@ serde_json = { workspace = true }
 [dev-dependencies]
 dyna-rooms = { path = ".." }
 dyna-ui = { path = "../ui", features = ["native"] }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "00992edb" }
-session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "00992edb", features = ["native"] }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "a7f7cfd8" }
+session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "a7f7cfd8", features = ["native"] }
 nacho-kernel = { workspace = true }
 tokio = { workspace = true }
 
