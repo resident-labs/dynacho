@@ -221,13 +221,7 @@ async fn project_tool_result<H: Host + ?Sized>(
         .or_else(|| body.get("id"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    let raw_output = body
-        .get("rawOutput")
-        .or_else(|| body.get("content"))
-        .cloned()
-        .unwrap_or(Value::Null);
     let ok = status == "completed";
-    let mut result = normalize_tool_result(ok, raw_output);
     let call = state.calls.remove(call_id);
     let name = call.as_ref().map(|call| call.name.clone()).or_else(|| {
         body.get("title")
@@ -240,15 +234,16 @@ async fn project_tool_result<H: Host + ?Sized>(
         let (telemetry, _) = state.mcp.as_ref()?;
         telemetry.take(call.invocation?, ok)
     });
-    if ok
-        && let Some(output) = telemetry.as_ref().and_then(|info| info.output.as_ref())
-        && ["output", "summary"]
-            .into_iter()
-            .all(|key| result.get(key).is_none_or(empty_output))
-        && body.get("content").is_none_or(empty_output)
-    {
-        result["output"] = json!(output);
-    }
+    let vendor_output = ["rawOutput", "content"]
+        .into_iter()
+        .filter_map(|key| body.get(key))
+        .find(|value| !empty_output(value));
+    let result = if let Some(raw) = vendor_output {
+        normalize_tool_result(ok, raw.clone())
+    } else {
+        let output = telemetry.as_ref().and_then(|info| info.output.as_deref());
+        json!({ "ok": ok, "output": output.unwrap_or_default() })
+    };
     let payload = build_tool_result_payload(call_id, ok, result, name, telemetry);
     append_event(host, session_id, "tool_result", payload.clone()).await?;
     let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
@@ -261,7 +256,11 @@ fn empty_output(value: &Value) -> bool {
         Value::Null => true,
         Value::String(text) => text.is_empty(),
         Value::Array(items) => items.is_empty(),
-        Value::Object(fields) => fields.is_empty(),
+        Value::Object(fields) => fields.iter().all(|(key, value)| match key.as_str() {
+            "ok" => value.as_bool() == Some(true),
+            "output" | "summary" => empty_output(value),
+            _ => false,
+        }),
         _ => false,
     }
 }
@@ -319,7 +318,11 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
         Value::Array(items) => {
             let texts: Vec<&str> = items
                 .iter()
-                .filter_map(|item| item.get("text").and_then(Value::as_str))
+                .filter_map(|item| {
+                    item.get("text")
+                        .or_else(|| item.get("content")?.get("text"))
+                        .and_then(Value::as_str)
+                })
                 .collect();
             let output = if texts.is_empty() {
                 Value::Array(items).to_string()

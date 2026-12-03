@@ -346,6 +346,30 @@ async fn a_missing_acp_result_saves_the_exact_capped_mcp_reply() {
 }
 
 #[tokio::test]
+async fn the_first_substantive_vendor_output_wins_over_bridge_text() {
+    let host = FakeHost::new();
+    let telemetry = Arc::new(ToolTelemetry::default());
+    let mut projection = TurnProjection::with_mcp(
+        Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true),
+    );
+    let tool = "Run mcp_sandbox_read_file";
+    for (id, fields, expected) in [
+        ("absent", json!({}), "bridge"),
+        ("empty-content", json!({"content":[]}), "bridge"),
+        ("empty-raw", json!({"rawOutput":{}}), "bridge"),
+        ("empty-wrapper", json!({"rawOutput":{"ok":true,"output":"","summary":""}}), "bridge"),
+        ("null-raw", json!({"rawOutput":null,"content":[{"type":"content","content":{"type":"text","text":"vendor"}}]}), "vendor"),
+        ("unknown-raw", json!({"rawOutput":{"data":"keep"}}), r#"{"data":"keep"}"#),
+    ] {
+        telemetry.begin(invocation(id)).unwrap().set(recorded_output("bridge", 5)).unwrap();
+        project_results(&host, &mut projection, [
+            call(id, tool, json!({"path":id})), completion(id, fields),
+        ]).await;
+        assert_eq!(saved_results(&host).last().unwrap()["result"]["output"], expected);
+    }
+}
+
+#[tokio::test]
 async fn exact_arguments_keep_distinct_results_attached_to_their_own_calls() {
     let host = FakeHost::new();
     let telemetry = Arc::new(ToolTelemetry::default());
@@ -397,6 +421,32 @@ async fn identical_in_flight_invocations_do_not_borrow_output_or_timing() {
     assert_eq!(results[0]["result"]["output"], "");
     assert_eq!(results[1]["result"]["output"], "vendor failure");
     for result in results {
+        assert!(result.get("duration_ms").is_none());
+        assert!(result.get("backend_used").is_none());
+    }
+}
+
+#[tokio::test]
+async fn two_open_acp_calls_cannot_share_the_only_completed_bridge_reply() {
+    let host = FakeHost::new();
+    let telemetry = Arc::new(ToolTelemetry::default());
+    let mut projection = TurnProjection::with_mcp(
+        Some(Arc::clone(&telemetry)), FakeVendor::arc("fake-agy", true),
+    );
+    telemetry.begin(invocation("same")).unwrap().set(recorded_output("A", 40)).unwrap();
+    let tool = "Run mcp_sandbox_read_file";
+    project_results(&host, &mut projection, [
+        call("a", tool, json!({"path":"same"})),
+        call("b", tool, json!({"path":"same"})),
+        completion("b", json!({})),
+    ]).await;
+    assert!(telemetry.begin(invocation("same")).is_none());
+    project_results(&host, &mut projection, [completion("a", json!({}))]).await;
+
+    let results = saved_results(&host);
+    assert_eq!(results.len(), 2);
+    for result in results {
+        assert_eq!(result["result"]["output"], "");
         assert!(result.get("duration_ms").is_none());
         assert!(result.get("backend_used").is_none());
     }
