@@ -52,10 +52,7 @@ pub(crate) struct Job {
 
 impl Job {
     pub(crate) fn place(&self) -> Place<'_> {
-        match self.host.as_deref() {
-            Some(host_id) => Place::Remote(host_id),
-            None => Place::Local("/"),
-        }
+        Place::Local("/")
     }
 
     pub(crate) fn out_path(&self) -> String {

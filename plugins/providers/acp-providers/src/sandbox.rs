@@ -58,6 +58,9 @@ pub(crate) async fn resolve_sandbox_service<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Option<String> {
+    if let Some(bound) = thread_sandbox_id(host, session_id).await {
+        return resolve_runtime_id(host, &bound).await;
+    }
     let session_key = format!("{SANDBOX_PREFIX}{session_id}");
     if let Ok(Some(bound)) = kv_get::<H, String>(host, NS, &session_key).await {
         return resolve_runtime_id(host, &bound).await;
@@ -71,6 +74,22 @@ pub(crate) async fn resolve_sandbox_service<H: Host + ?Sized>(
         .into_iter()
         .find(|rt| rt.service == SANDBOX_ROUTER_SERVICE)
         .map(|rt| rt.service)
+}
+
+async fn thread_sandbox_id<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+    let val = host
+        .call(
+            RUNTIMES_SERVICE,
+            "get_thread_sandbox",
+            json!({ "session_id": session_id }),
+        )
+        .await
+        .ok()?;
+    val.get("runtime_id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) async fn clear_sandbox<H: Host + ?Sized>(host: &H, service: &str, session_id: &str) {
@@ -101,7 +120,7 @@ pub(crate) async fn forward_compute<H: Host + ?Sized>(
 
 async fn resolve_runtime_id<H: Host + ?Sized>(host: &H, runtime_id: &str) -> Option<String> {
     let trimmed = runtime_id.trim();
-    if trimmed.is_empty() || trimmed == RUNTIME_ID {
+    if trimmed.is_empty() || trimmed == RUNTIME_ID || trimmed == "local" {
         return None;
     }
     if trimmed.starts_with("service.") {

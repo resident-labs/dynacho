@@ -7,8 +7,6 @@ mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod host;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
-mod host_job;
-#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod manage;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 pub mod manifest;

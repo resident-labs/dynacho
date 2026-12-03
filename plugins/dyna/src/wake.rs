@@ -75,6 +75,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     let Some(action) = claim_turn(state, host, room_id, session_id).await? else {
         return Ok(());
     };
+    crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;
     let ids = (room_id, session_id);
     let settled = drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?;
@@ -109,9 +110,6 @@ async fn run_initial_slice<H: Host + ?Sized>(
         } => {
             let res = match profile::turn_model(host, session_id).await {
                 Ok(model) => {
-                    if crate::runtime_route::requires_local_loop(&model.model_config.provider) {
-                        crate::runtime_route::set_thread_runtime(host, session_id, "local").await;
-                    }
                     let req = RunTurnReq {
                         session_id: session_id.to_owned(),
                         prompt,

@@ -54,37 +54,24 @@ pub(crate) async fn steer_or_wake<H: Host + ?Sized>(
     Ok(())
 }
 
-pub(crate) fn requires_local_loop(provider: &str) -> bool {
-    provider.trim().starts_with("service.")
-}
-
-async fn resolve_profile_route<H: Host + ?Sized>(
+pub(crate) async fn profile_runtime_id<H: Host + ?Sized>(
     host: &H,
     profile: &str,
-) -> (Option<String>, bool) {
+) -> Option<String> {
     let name = profile.trim();
     if name.is_empty() {
-        return (None, false);
+        return None;
     }
     let Ok(model) =
         call_json::<_, _, TurnModel>(host, PROFILES_SERVICE, "resolve", &json!({ "name": name }))
             .await
     else {
-        return (None, false);
+        return None;
     };
-    let runtime_id = model
+    model
         .runtime_id
         .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty());
-    let local_only = runtime_id.is_none() && requires_local_loop(&model.model_config.provider);
-    (runtime_id, local_only)
-}
-
-pub(crate) async fn profile_runtime_id<H: Host + ?Sized>(
-    host: &H,
-    profile: &str,
-) -> Option<String> {
-    resolve_profile_route(host, profile).await.0
+        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
@@ -145,18 +132,7 @@ pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
-    let (profile_rt, local_only) = resolve_profile_route(host, &sess.profile).await;
-    let (sandbox_rt, explicit_local) =
-        resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
-    if let Some(runtime_id) = profile_rt.as_deref() {
-        set_thread_runtime(host, &sess.id, "local").await;
-        let sandbox = sandbox_rt.as_deref().unwrap_or("local");
-        set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
-    } else if local_only || explicit_local {
-        set_thread_runtime(host, &sess.id, "local").await;
-    } else if let Some(runtime_id) = sandbox_rt.as_deref() {
-        set_thread_runtime(host, &sess.id, runtime_id).await;
-    }
+    rebind_session_runtime(host, sess, room_runtime, remote_runtime).await;
 }
 
 pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
@@ -165,44 +141,46 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
-    let (profile_rt, local_only) = resolve_profile_route(host, &sess.profile).await;
     let (sandbox_rt, _) = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
-    if let Some(runtime_id) = profile_rt.as_deref() {
-        set_thread_runtime(host, &sess.id, "local").await;
-        let sandbox = sandbox_rt.as_deref().unwrap_or("local");
-        set_session_sandbox(host, runtime_id, &sess.id, sandbox).await;
-    } else if local_only {
-        set_thread_runtime(host, &sess.id, "local").await;
-    } else {
-        let runtime_id = sandbox_rt.unwrap_or_else(|| "local".to_owned());
-        set_thread_runtime(host, &sess.id, &runtime_id).await;
-    }
+    set_thread_runtime(host, &sess.id, "local").await;
+    let sandbox = sandbox_rt.as_deref().unwrap_or("local");
+    set_thread_sandbox(host, &sess.id, sandbox).await;
 }
 
-async fn set_session_sandbox<H: Host + ?Sized>(
+pub(crate) async fn rebind_session_in_room<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
-    runtime_id: &str,
+    room_id: &str,
     session_id: &str,
-    sandbox_runtime_id: &str,
 ) {
-    let Ok(listed) = call_json::<_, _, nacho_contracts::runtime::ListRuntimesRes>(
+    let Ok(Some(meta)) = store::get_meta(host, room_id).await else {
+        return;
+    };
+    let Ok(Some(tree)) = store::get_tree(host, room_id).await else {
+        return;
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return;
+    };
+    rebind_session_runtime(
         host,
-        RUNTIMES_SERVICE,
-        "list",
-        &serde_json::Value::Null,
+        sess,
+        meta.runtime.as_deref(),
+        state.config.remote_runtime.as_deref(),
     )
-    .await
-    else {
-        return;
-    };
-    let Some(target) = listed.runtimes.into_iter().find(|rt| rt.id == runtime_id) else {
-        return;
-    };
+    .await;
+}
+
+pub(crate) async fn set_thread_sandbox<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    runtime_id: &str,
+) {
     let _ = host
         .call(
-            &target.service,
-            "set_session_sandbox",
-            json!({ "session_id": session_id, "runtime_id": sandbox_runtime_id }),
+            RUNTIMES_SERVICE,
+            "set_thread_sandbox",
+            json!({ "session_id": session_id, "runtime_id": runtime_id }),
         )
         .await;
 }

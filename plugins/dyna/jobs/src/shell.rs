@@ -5,20 +5,11 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{COMPUTE_HOSTS_SERVICE, READ_CAP};
+use crate::manifest::READ_CAP;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
     Local(&'a str),
-    Remote(&'a str),
-}
-
-pub(crate) struct RemoteStart<'a> {
-    pub host_id: &'a str,
-    pub id: &'a str,
-    pub script: &'a str,
-    pub timeout_secs: u64,
-    pub use_systemd: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,30 +47,6 @@ pub(crate) fn start_command(id: &str, script: &str) -> String {
     )
 }
 
-pub(crate) fn start_remote_command(spec: &RemoteStart<'_>) -> String {
-    let encoded = STANDARD.encode(spec.script);
-    let inner = if spec.use_systemd {
-        format!(
-            "systemd-run --user --scope -p RuntimeMaxSec={} sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"'",
-            spec.timeout_secs
-        )
-    } else {
-        format!(
-            "sh -c 'echo $$ >\"$d/pid\"; exec timeout {} bash \"$d/cmd.sh\"'",
-            spec.timeout_secs
-        )
-    };
-    format!(
-        "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{}\"; export d; mkdir -p \"$d\" \
-         && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ ( setsid -w {inner} >\"$d/out\" 2>&1 </dev/null; \
-         rc=$?; printf '%s %s\\n' \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
-         i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
-         echo \"$d\"; cat \"$d/pid\"",
-        spec.id
-    )
-}
-
 fn exit_command(dir: &str) -> String {
     let path = quote(&format!("{dir}/exit"));
     format!("test -f {path} && cat {path}")
@@ -112,26 +79,14 @@ async fn run_in(
     command: String,
     session_id: Option<&str>,
 ) -> Result<ShellOut, HostError> {
-    match place {
-        Place::Local(cwd) => {
-            call_json(
-                host,
-                services::SHELL_LOCAL,
-                "run",
-                &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-            )
-            .await
-        }
-        Place::Remote(host_id) => {
-            call_json(
-                host,
-                COMPUTE_HOSTS_SERVICE,
-                "exec",
-                &json!({ "host_id": host_id, "argv": ["sh", "-c", command], "timeout_ms": 15_000 }),
-            )
-            .await
-        }
-    }
+    let Place::Local(cwd) = place;
+    call_json(
+        host,
+        services::SHELL_LOCAL,
+        "run",
+        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
+    )
+    .await
 }
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
@@ -186,29 +141,6 @@ pub(crate) async fn start(
 ) -> Result<Started, HostError> {
     let out = run(host, Place::Local(cwd), start_command(id, script)).await?;
     parse_started(out)
-}
-
-pub(crate) async fn start_remote(
-    host: &dyn Host,
-    spec: RemoteStart<'_>,
-) -> Result<Started, HostError> {
-    let out = run(
-        host,
-        Place::Remote(spec.host_id),
-        start_remote_command(&spec),
-    )
-    .await?;
-    parse_started(out)
-}
-
-pub(crate) async fn probe_systemd_user(host: &dyn Host, host_id: &str) -> bool {
-    run(
-        host,
-        Place::Remote(host_id),
-        "systemd-run --user --scope true".to_owned(),
-    )
-    .await
-    .is_ok_and(|out| out.exit_code == 0)
 }
 
 pub(crate) async fn exit_info(

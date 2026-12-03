@@ -10,7 +10,7 @@ use crate::poll::{cancel_timers, reconcile};
 use crate::run::run_command;
 use crate::state::JobsState;
 
-const RUN_DESCRIPTION: &str = "Run a shell command in the project and return its output. Always provide a concise human-readable description. The command waits up to 30 seconds; after that it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to 7200000); a command stopped by its timeout also wakes you. Pass host to run on a registered compute host instead of the box (requires a host.exec.<host> grant; default timeout 600 s, up to 7200 s).";
+const RUN_DESCRIPTION: &str = "Run a shell command in the project and return its output. Always provide a concise human-readable description. The command waits up to 30 seconds; after that it keeps running as a job and you are woken when it ends, so end your turn instead of polling it. The job tool reads a job's new output, shows its status and cancels it. Do not detach a command yourself (nohup, setsid, a trailing &): the job mechanism does that. timeout_ms stops the command after that many milliseconds (up to 7200000); a command stopped by its timeout also wakes you.";
 
 const JOB_DESCRIPTION: &str = "Manage commands that moved to the background. status shows one job (id) or all of this session's jobs with their state, running time and the end of their output; output returns what the job wrote since you last read it; cancel stops a job and sends no wake. It starts nothing: use run_command for that.";
 
@@ -24,8 +24,7 @@ fn tool_defs() -> Vec<ToolDef> {
                 "properties": {
                     "command": { "type": "string", "description": "Shell command to execute" },
                     "description": { "type": "string", "description": "Short 3-7 word description of what this command does" },
-                    "timeout_ms": { "type": "integer", "description": "Optional timeout in milliseconds (up to 7200000)" },
-                    "host": { "type": "string", "description": "Optional registered compute host id to run on (requires a host.exec.<host> grant; omit to run in the box)" }
+                    "timeout_ms": { "type": "integer", "description": "Optional timeout in milliseconds (up to 7200000)" }
                 },
                 "required": ["command", "description"]
             }),

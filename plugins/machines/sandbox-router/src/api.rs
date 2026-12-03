@@ -86,11 +86,10 @@ async fn dispatch_routed<H: Host>(
         METHOD_SANDBOX_LIST_TOOLS => list_tools(host, locks, decode(input)?).await,
         METHOD_SANDBOX_INVOKE_TOOL => invoke_tool(host, locks, input).await,
         METHOD_SANDBOX_CAPACITY => capacity(host).await,
-        "run_turn" | "resume" | "cancel_turn" => {
-            let sid = session_id_of(&input)?;
-            let (pin, _) = router::ensure_pinned(host, locks, &sid).await?;
-            host.call(&pin.service, method, input).await
-        }
+        "run_turn" | "resume" | "cancel_turn" => Err(HostError::new(
+            "unsupported_direct_turn",
+            "sandbox-router implements the sandbox seam (durable-loop runs locally)",
+        )),
         "sleep_compute" => sleep_compute(host, locks, input).await,
         "clear" => clear_session(host, locks, input).await,
         "compute_status" | "pull_changes" | "remote_git_status" | "remote_git_diff" => {
@@ -114,8 +113,18 @@ async fn list_tools<H: Host>(
         return list_tools_on_pin(host, &pin, &req).await;
     }
     match router::resolve_isolate_service(host, &policy).await {
-        Some(service) => host.call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?).await,
-        None => host.call(services::TOOLS, "list_defs", Value::Null).await,
+        Some(service) => {
+            host.call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
+                .await
+        }
+        None if router::allows_local_isolate(&policy) => {
+            host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
+                .await
+        }
+        None => {
+            let (pin, _) = router::ensure_pinned(host, locks, &req.session_id).await?;
+            list_tools_on_pin(host, &pin, &req).await
+        }
     }
 }
 
@@ -125,7 +134,8 @@ async fn list_tools_on_pin<H: Host>(
     req: &SandboxListToolsReq,
 ) -> Result<Value, HostError> {
     if pin.runtime_id == LOCAL_RUNTIME_ID {
-        host.call(services::TOOLS, "list_defs", Value::Null).await
+        host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
+            .await
     } else {
         host.call(&pin.service, METHOD_SANDBOX_LIST_TOOLS, encode(req)?)
             .await

@@ -61,6 +61,7 @@ struct FakeHost {
     profile_runtimes: Mutex<BTreeMap<String, String>>,
     profile_providers: Mutex<BTreeMap<String, String>>,
     thread_runtimes: Mutex<Vec<(String, String)>>,
+    thread_sandboxes: Mutex<Vec<(String, String)>>,
     runtime_steers: Mutex<Vec<Value>>,
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
@@ -126,6 +127,7 @@ impl FakeHost {
                 self.record_cancel(svc, input)
             }
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
+            (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             ("service.runtime.podman", "write_file") => self.record_podman_write(input),
@@ -322,6 +324,16 @@ impl FakeHost {
         let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
         let rid = input["runtime_id"].as_str().unwrap_or_default().to_owned();
         self.thread_runtimes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((sid, rid));
+        Value::Null
+    }
+
+    fn record_thread_sandbox(&self, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+        let rid = input["runtime_id"].as_str().unwrap_or_default().to_owned();
+        self.thread_sandboxes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((sid, rid));
