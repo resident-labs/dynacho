@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_accounts::DynaAccountsPlugin;
-use dyna_acp_providers::{AcpVendor, AgyVendor, ClaudeVendor, DynaAgentCliNativePlugin, VibeVendor};
+use dyna_acp_providers::{DynaAgentCliNativePlugin, VendorBinaryOverrides, default_vendors};
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
@@ -375,42 +375,19 @@ fn build_agent_cli(
         .clone()
         .or_else(|| nacho_db.and_then(Path::parent).map(|p| p.join("agent-cli")))
         .unwrap_or_else(|| std::env::temp_dir().join("dynacho-in-memory-agent-cli"));
-    let agy_bin = cfg
-        .agy_binary
-        .clone()
-        .unwrap_or_else(|| data_dir.join("cli").join("bin").join("agy"));
-    let agy_hook = cfg
-        .agy_hook_binary
-        .clone()
-        .unwrap_or_else(default_agy_hook_binary);
-    let vibe_bin = cfg
-        .vibe_binary
-        .clone()
-        .unwrap_or_else(|| data_dir.join("cli").join("bin").join("vibe-acp"));
-    let claude_bin = cfg
-        .claude_binary
-        .clone()
-        .unwrap_or_else(|| data_dir.join("cli").join("bin").join("claude"));
-    let vendors: Vec<Arc<dyn AcpVendor>> = vec![
-        Arc::new(AgyVendor::new(agy_bin, agy_hook)),
-        Arc::new(VibeVendor::new(vibe_bin)),
-        Arc::new(ClaudeVendor::new(claude_bin)),
-    ];
+    let overrides = VendorBinaryOverrides {
+        agy_binary: cfg.agy_binary.clone(),
+        agy_hook_binary: cfg.agy_hook_binary.clone(),
+        vibe_binary: cfg.vibe_binary.clone(),
+        claude_binary: cfg.claude_binary.clone(),
+    };
+    let vendors = default_vendors(&data_dir, &overrides);
     let plugin = Arc::new(DynaAgentCliNativePlugin::new(data_dir.clone(), vendors));
     let payload = json_payload(&json!({
         "data_dir": data_dir,
         "bind_addr": cfg.bind_addr,
     }))?;
     Ok((plugin, payload))
-}
-
-fn default_agy_hook_binary() -> String {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("dyna-agy-hook")))
-        .filter(|path| path.is_file())
-        .map(|path| path.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "dyna-agy-hook".to_owned())
 }
 
 async fn mount_stage_4_coordination(
