@@ -104,6 +104,10 @@ pub trait AcpVendor: Send + Sync {
 
     fn strip_tool_args(&self, args: Value) -> Value;
 
+    fn max_tool_result_bytes(&self) -> Option<usize> {
+        None
+    }
+
     fn pending_signin(&self) -> Option<PendingSignIn> {
         None
     }
