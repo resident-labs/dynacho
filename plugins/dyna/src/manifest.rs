@@ -20,4 +20,3 @@ pub const TOPIC_ROOMS_BATCH: &str = "dyna.rooms.batch";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 pub const TICK_TIMER_ID: &str = "dyna.rooms.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;
-pub const TOPIC_PRE_MODEL_APPLIED: &str = "dyna.link.pre_model_applied";

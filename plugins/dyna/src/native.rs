@@ -12,7 +12,7 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH, TOPIC_PRE_MODEL_APPLIED,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH,
     TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::models::RoomsConfig;
@@ -136,7 +136,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(topics::AGENT_PRE_MODEL, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
-            let _ = ctx.subscribe(TOPIC_PRE_MODEL_APPLIED)?;
             let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let state = Arc::new(RoomsState::new(cfg));
@@ -207,7 +206,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 topic,
                 TOPIC_ROOMS_TICK
                     | TOPIC_ROOMS_BATCH
-                    | TOPIC_PRE_MODEL_APPLIED
                     | TOPIC_ACCOUNT_SWITCH
                     | TOPIC_SESSION_CLOSED
             );
@@ -222,11 +220,6 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             };
             match topic {
-                TOPIC_PRE_MODEL_APPLIED => {
-                    if let Ok(value) = data.parse_json() {
-                        let _ = pre_model::on_applied(&state, &host, value).await;
-                    }
-                }
                 TOPIC_ACCOUNT_SWITCH => {
                     if let Ok(value) = data.parse_json() {
                         let _ = account_switch::on_account_switch(&host, value).await;

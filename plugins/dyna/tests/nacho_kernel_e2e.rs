@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "support/midturn_delivery.rs"]
+mod midturn_delivery;
 mod support;
 
 use std::collections::VecDeque;

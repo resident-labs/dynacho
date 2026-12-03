@@ -82,22 +82,40 @@ impl ReplyChannel {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "snake_case", from = "StoredDeliveryState")]
 pub enum DeliveryState {
     #[default]
     Pending,
     Taken,
-    Sent {
-        turn_id: u64,
-        step: u32,
-    },
     Read,
     Closed,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum StoredDeliveryState {
+    Pending,
+    Taken,
+    Read,
+    Closed,
+    #[serde(rename = "sent")]
+    RetiredLinkDelivery(serde::de::IgnoredAny),
+}
+
+impl From<StoredDeliveryState> for DeliveryState {
+    fn from(state: StoredDeliveryState) -> Self {
+        match state {
+            StoredDeliveryState::Pending => Self::Pending,
+            StoredDeliveryState::Taken => Self::Taken,
+            StoredDeliveryState::Read => Self::Read,
+            StoredDeliveryState::Closed | StoredDeliveryState::RetiredLinkDelivery(_) => Self::Closed,
+        }
+    }
+}
+
 impl DeliveryState {
     pub fn is_open(self) -> bool {
-        matches!(self, Self::Pending | Self::Taken | Self::Sent { .. })
+        matches!(self, Self::Pending | Self::Taken)
     }
 }
 

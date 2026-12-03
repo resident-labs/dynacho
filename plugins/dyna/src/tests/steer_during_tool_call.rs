@@ -100,7 +100,7 @@ async fn a_post_to_a_busy_session_wakes_it_and_the_wake_leaves_the_turn_alone() 
 
 async fn boxed_session() -> (RoomsState, FakeHost, String, String) {
     let config = RoomsConfig {
-        remote_runtime: Some("podman".to_owned()),
+        remote_runtime: Some("incus".to_owned()),
         ..RoomsConfig::default()
     };
     let state = RoomsState::new(config);
@@ -133,7 +133,7 @@ async fn state_of(
     delivery_of(state, host, ids.0, ids.1, text).await.state
 }
 
-async fn bridge_step(state: &RoomsState, host: &FakeHost, sid: &str) -> Vec<String> {
+async fn pre_model_step(state: &RoomsState, host: &FakeHost, sid: &str) -> Vec<String> {
     let payload = pre_model_payload(sid.to_owned(), 1, 1, Vec::new());
     let res = pre_model::on_pre_model_local(state, host, payload)
         .await
@@ -155,7 +155,7 @@ async fn settle_completed(state: &RoomsState, host: &FakeHost, room_id: &str, si
 }
 
 #[tokio::test]
-async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
+async fn a_boxed_session_collects_the_input_at_pre_model() {
     let (state, host, room_id, sid) = boxed_session().await;
     let ids = (room_id.as_str(), sid.as_str());
 
@@ -164,7 +164,7 @@ async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
         state_of(&state, &host, ids, "first").await,
         DeliveryState::Pending
     );
-    let appended = bridge_step(&state, &host, &sid).await;
+    let appended = pre_model_step(&state, &host, &sid).await;
 
     assert!(
         appended.iter().any(|content| {
@@ -174,7 +174,7 @@ async fn a_remote_bound_session_collects_the_dm_at_pre_model() {
     );
     assert_eq!(
         state_of(&state, &host, ids, "first").await,
-        DeliveryState::Sent { turn_id: 1, step: 1 }
+        DeliveryState::Taken
     );
     assert!(host.loop_steers.lock().unwrap().is_empty());
 }
@@ -184,7 +184,7 @@ async fn a_dm_left_at_turn_end_starts_the_next_turn() {
     let (state, host, room_id, sid) = boxed_session().await;
     let ids = (room_id.as_str(), sid.as_str());
     post_to_boxed(&state, &host, &room_id, "first").await;
-    bridge_step(&state, &host, &sid).await;
+    pre_model_step(&state, &host, &sid).await;
     post_to_boxed(&state, &host, &room_id, "second").await;
     host.wakes.lock().unwrap().clear();
 
@@ -192,7 +192,7 @@ async fn a_dm_left_at_turn_end_starts_the_next_turn() {
 
     assert_eq!(
         state_of(&state, &host, ids, "first").await,
-        DeliveryState::Sent { turn_id: 1, step: 1 }
+        DeliveryState::Read
     );
     assert_eq!(
         state_of(&state, &host, ids, "second").await,
