@@ -116,3 +116,6 @@ async fn git_router_rejects_compressed_receive_pack_and_bad_commands() {
     server.abort();
     host.shutdown().await;
 }
+
+#[path = "git_http/real_git.rs"]
+mod real_git;
