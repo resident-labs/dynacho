@@ -116,12 +116,11 @@ impl AcpVendor for AgyVendor {
             .map(|d| d.as_secs() as i64)
             .unwrap_or(0);
         let current = errors::classify_text(raw_error, now);
-        if matches!(current, TurnErrorKind::Other { .. })
-            && let Some(db_error) = session_db::read_last_error_step(account_dir, acp_session_id)
-        {
-            return errors::classify_text(&db_error, now);
+        if matches!(current, TurnErrorKind::Restricted { .. }) {
+            return current;
         }
-        current
+        session_db::read_last_error_step(account_dir, acp_session_id)
+            .map_or(current, |db_error| errors::classify_text(&db_error, now))
     }
 
     fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption> {
