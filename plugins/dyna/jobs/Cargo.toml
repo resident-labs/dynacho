@@ -12,6 +12,7 @@ base64 = { workspace = true }
 dyna-session-contracts = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
+sandbox-binding = { workspace = true, optional = true }
 sandbox-codemode = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,9 +23,10 @@ nacho-sdk = { workspace = true }
 
 [features]
 default = []
-native = ["dep:nacho-kernel", "dep:tokio"]
+native = ["dep:nacho-kernel", "dep:sandbox-binding", "dep:tokio"]
 
 [dev-dependencies]
+sandbox-binding = { workspace = true }
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]

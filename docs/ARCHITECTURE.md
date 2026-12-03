@@ -20,7 +20,8 @@ dynacho/
 │   ├── dyna-room/
 │   ├── dyna-session-contracts/
 │   ├── dyna-ui-nodes/
-│   └── sandbox-contracts/
+│   ├── sandbox-binding/       # Shared runtime registry lookup
+│   └── sandbox-codemode/
 └── plugins/                    # Grouped by domain; plugins outside dyna/ stay Dyna-independent
     ├── dyna/                   # dyna.rooms core + Dyna coordination & UI plugins
     │   ├── context/

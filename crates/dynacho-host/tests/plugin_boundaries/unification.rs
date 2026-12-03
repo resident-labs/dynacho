@@ -5,6 +5,12 @@ use crate::{collect_manifests, read, rel_path};
 
 use super::scan::{PluginInfo, plugin_non_test_files};
 
+#[doc = "The registry returns this value for an explicit local binding; reading it is not choosing a backend."]
+const ALLOWED_LOCAL_BINDING: (&str, &str) = (
+    "crates/sandbox-binding/src/lib.rs",
+    "const LOCAL_BINDING: &str = \"local\";",
+);
+
 const FORBIDDEN_BACKEND_LITERALS: [&str; 18] = [
     "podman",
     "incus",
@@ -74,10 +80,9 @@ pub(crate) fn hardcoded_backends(root: &Path, plugins: &[PluginInfo]) -> BTreeSe
     for dir in dirs {
         let rel = rel_path(root, &dir);
         for path in plugin_non_test_files(root, &dir) {
-            for lit in extract_string_literals(&read(&path)) {
-                if is_forbidden_backend_literal(&lit) {
-                    out.insert(format!("hardcoded_backend\t{rel}\t{lit}"));
-                }
+            let source = rel_path(root, &path);
+            for lit in forbidden_backend_literals(&source, &read(&path)) {
+                out.insert(format!("hardcoded_backend\t{rel}\t{lit}"));
             }
         }
     }
@@ -99,6 +104,19 @@ fn is_router_or_registry_dir(dir: &str) -> bool {
     }
     let name = dir.rsplit('/').next().unwrap_or(dir);
     name.contains("router") || name.contains("durable-loop") || name.contains("runtime-registry")
+}
+
+fn forbidden_backend_literals(source: &str, text: &str) -> Vec<String> {
+    let (allowed_source, allowed_line) = ALLOWED_LOCAL_BINDING;
+    let literals = if source == allowed_source {
+        extract_string_literals(&text.replacen(&format!("\n{allowed_line}\n"), "\n", 1))
+    } else {
+        extract_string_literals(text)
+    };
+    literals
+        .into_iter()
+        .filter(|lit| is_forbidden_backend_literal(lit))
+        .collect()
 }
 
 fn is_forbidden_backend_literal(lit: &str) -> bool {
@@ -272,9 +290,8 @@ fn hardcoded_backends_filters_exact_backend_and_provider_literals() {
         const D: &str = "claude-code";
         const E: &str = "service.runtimes";
     "#;
-    let found: BTreeSet<String> = extract_string_literals(sample)
+    let found: BTreeSet<String> = forbidden_backend_literals("crates/example/src/lib.rs", sample)
         .into_iter()
-        .filter(|lit| is_forbidden_backend_literal(lit))
         .collect();
     assert_eq!(
         found,
@@ -283,6 +300,19 @@ fn hardcoded_backends_filters_exact_backend_and_provider_literals() {
             "service.runtime.incus".to_owned(),
             "claude-code".to_owned(),
         ])
+    );
+}
+
+#[test]
+fn only_the_local_binding_declaration_is_allowed() {
+    let text = "\nconst LOCAL_BINDING: &str = \"local\";\nlet other = \"incus\";\nlet chosen = \"local\";\n";
+    assert_eq!(
+        forbidden_backend_literals("crates/sandbox-binding/src/lib.rs", text),
+        ["incus", "local"],
+    );
+    assert_eq!(
+        forbidden_backend_literals("crates/example/src/lib.rs", text),
+        ["local", "incus", "local"],
     );
 }
 

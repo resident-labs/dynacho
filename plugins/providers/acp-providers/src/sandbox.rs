@@ -1,39 +1,27 @@
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
-use nacho_contracts::runtime::{
-    ComputeState, ComputeStatus, GetThreadSandboxReq, ListRuntimesRes, PullChangesRes,
-    ThreadSandboxRes,
-};
+use nacho_contracts::runtime::{ComputeState, ComputeStatus, PullChangesRes};
+use sandbox_binding::{bound_runtime_id, registered_runtime_service};
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, encode};
-use crate::manifest::{RUNTIME_ID, RUNTIMES_SERVICE};
+use crate::host::{Host, HostError, encode};
+use crate::manifest::RUNTIME_ID;
 
 pub(crate) async fn resolve_sandbox_service<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Option<String> {
-    let bound = thread_sandbox_id(host, session_id).await?;
-    resolve_runtime_id(host, &bound).await
-}
-
-async fn thread_sandbox_id<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
     if session_id.trim().is_empty() {
         return None;
     }
-    let req = GetThreadSandboxReq {
-        session_id: session_id.to_owned(),
-    };
-    let res: ThreadSandboxRes = call_json(host, RUNTIMES_SERVICE, "get_thread_sandbox", &req)
-        .await
-        .ok()?;
-    res.runtime_id.and_then(|id| {
-        let trimmed = id.trim();
-        if trimmed.is_empty() {
-            None
-        } else {
-            Some(trimmed.to_owned())
-        }
-    })
+    let call = |svc, method, input| host.call(svc, method, input);
+    let runtime_id = bound_runtime_id(call, session_id).await.ok()??;
+    if runtime_id == RUNTIME_ID {
+        return None;
+    }
+    if runtime_id.starts_with("service.") {
+        return Some(runtime_id);
+    }
+    registered_runtime_service(call, &runtime_id).await.ok()?
 }
 
 pub(crate) async fn clear_sandbox<H: Host + ?Sized>(host: &H, service: &str, session_id: &str) {
@@ -60,28 +48,6 @@ pub(crate) async fn forward_compute<H: Host + ?Sized>(
         }
     }
     default_local_compute(method, &session_id)
-}
-
-async fn resolve_runtime_id<H: Host + ?Sized>(host: &H, runtime_id: &str) -> Option<String> {
-    let trimmed = runtime_id.trim();
-    if trimmed.is_empty() || trimmed == RUNTIME_ID || trimmed == "local" {
-        return None;
-    }
-    if trimmed.starts_with("service.") {
-        return Some(trimmed.to_owned());
-    }
-    let listed = list_runtimes(host).await?;
-    listed
-        .runtimes
-        .into_iter()
-        .find(|rt| rt.id == trimmed)
-        .map(|rt| rt.service)
-}
-
-async fn list_runtimes<H: Host + ?Sized>(host: &H) -> Option<ListRuntimesRes> {
-    call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
-        .await
-        .ok()
 }
 
 fn default_local_compute(method: &str, session_id: &str) -> Result<Value, HostError> {

@@ -1,23 +1,16 @@
-use nacho_contracts::runtime::{
-    GetThreadSandboxReq, ListRuntimesRes, METHOD_SANDBOX_ENSURE, SandboxEnsureReq,
-    SandboxEnsureRes, ThreadSandboxRes,
-};
+use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
 use nacho_contracts::services::RUNTIMES;
-use serde_json::Value;
+use sandbox_binding::{LookupError, bound_runtime_id, registered_runtime_service};
 
 use crate::host::{Host, HostError, call_json};
 
 pub(crate) async fn is_bound(host: &dyn Host, session_id: &str) -> Result<bool, HostError> {
-    let binding: ThreadSandboxRes = call_json(
-        host,
-        RUNTIMES,
-        "get_thread_sandbox",
-        &GetThreadSandboxReq {
-            session_id: session_id.to_owned(),
-        },
+    Ok(bound_runtime_id(
+        |svc, method, input| host.call(svc, method, input),
+        session_id,
     )
-    .await?;
-    Ok(binding.runtime_id.is_some_and(|id| id != "local"))
+    .await?
+    .is_some())
 }
 
 pub(crate) async fn ensure(host: &dyn Host, session_id: &str) -> Result<String, HostError> {
@@ -36,19 +29,27 @@ pub(crate) async fn ensure(host: &dyn Host, session_id: &str) -> Result<String, 
             "the sandbox is not ready",
         ));
     }
-    let registered: ListRuntimesRes = call_json(host, RUNTIMES, "list", &Value::Null).await?;
-    registered
-        .runtimes
-        .into_iter()
-        .find(|runtime| runtime.id == sandbox.runtime_id)
-        .map(|runtime| runtime.service)
-        .ok_or_else(|| {
-            HostError::new(
-                "sandbox_unavailable",
-                format!(
-                    "the execution sandbox '{}' is not registered",
-                    sandbox.runtime_id
-                ),
-            )
-        })
+    registered_runtime_service(
+        |svc, method, input| host.call(svc, method, input),
+        &sandbox.runtime_id,
+    )
+    .await?
+    .ok_or_else(|| {
+        HostError::new(
+            "sandbox_unavailable",
+            format!(
+                "the execution sandbox '{}' is not registered",
+                sandbox.runtime_id
+            ),
+        )
+    })
+}
+
+impl From<LookupError<HostError>> for HostError {
+    fn from(err: LookupError<HostError>) -> Self {
+        match err {
+            LookupError::Call(err) => err,
+            LookupError::Decode(err) => Self::new("deserialize", err.to_string()),
+        }
+    }
 }
