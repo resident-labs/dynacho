@@ -20,9 +20,9 @@ dyna-goals = { path = "goals", features = ["native"] }
 dyna-ops = { path = "ops", features = ["native"] }
 dyna-responsibilities = { path = "responsibilities", features = ["native"] }
 dyna-subscriptions = { path = "subscriptions", features = ["native"] }
-nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "5c32994d", features = ["native"] }
-nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "5c32994d", features = ["native"] }
-session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "5c32994d", features = ["native"] }
+nacho-durable-loop = { git = "https://github.com/resident-labs/nacho.git", rev = "6928ae8d", features = ["native"] }
+nacho-tools-core = { git = "https://github.com/resident-labs/nacho.git", rev = "6928ae8d", features = ["native"] }
+session-log = { git = "https://github.com/resident-labs/nacho.git", rev = "6928ae8d", features = ["native"] }
 
 [lints]
 workspace = true
