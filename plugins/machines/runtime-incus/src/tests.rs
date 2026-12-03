@@ -237,6 +237,8 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         202,
         json!({ "type": "async", "operation": "/1.0/operations/op-create" }),
     );
+    let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
+    host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
     host.set_http_json(
         "GET",
         "/1.0/operations/op-create/wait",
@@ -306,6 +308,8 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         202,
         json!({ "type": "async", "operation": "/1.0/operations/op-clone" }),
     );
+    let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
+    host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
     host.set_http_json(
         "GET",
         "/1.0/operations/op-clone/wait",
@@ -847,6 +851,12 @@ async fn sandbox_ensure_supports_local_and_registry_image_refs() {
         .await
         .unwrap();
         host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+        host.set_http_json(
+            "POST",
+            &format!("/1.0/instances/{name}/exec"),
+            200,
+            json!({ "type": "sync", "metadata": { "return": 0 } }),
+        );
         let _ = dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).await;
         let calls = host.http_calls.lock().unwrap();
         let create = calls
