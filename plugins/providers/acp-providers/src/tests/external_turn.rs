@@ -95,17 +95,21 @@ fn pre_turn_sets_external_loop_service_only_for_registered_vendors() {
 async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
     let host = FakeHost::new();
     seed_account(&host, "acct_1", "fake-agy", true).await;
-    let log = Arc::new(FakeAcpLog::default());
+    let gate = Arc::new(tokio::sync::Notify::new());
+    let log = Arc::new(FakeAcpLog {
+        prompt_gate: Some(Arc::clone(&gate)),
+        ..FakeAcpLog::default()
+    });
     log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Checking."}}}),
-        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"Run mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
         json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","status":"completed","rawOutput":"ok"}}),
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"Done "}}}),
         json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"now."}}}),
     ]));
     let state = test_state("ext_turn", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: ExternalTurnRes = decode(
+    let (res, ()) = tokio::join!(
         api::dispatch(
             &state,
             &host,
@@ -117,11 +121,24 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
                 None,
                 Some("system from durable-loop"),
             ),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
+        ),
+        async {
+            assert!(wait_for_method(&log, "session/prompt").await);
+            let queue = state.mcp_registry.session_telemetry("ses_ext").unwrap();
+            queue
+                .lock()
+                .unwrap()
+                .push_back(crate::mcp::ToolCallTelemetry {
+                    name: "read_file".to_owned(),
+                    backend_used: Some("incus".to_owned()),
+                    duration_ms: 42,
+                    mcp_started_at_ms: 1_000,
+                    mcp_finished_at_ms: 1_043,
+                });
+            gate.notify_one();
+        },
+    );
+    let res: ExternalTurnRes = decode(res.unwrap()).unwrap();
     assert_eq!(res.answer, "Done now.");
     assert_eq!(res.error, None);
     assert_eq!(res.error_code, None);
@@ -130,6 +147,12 @@ async fn run_external_turn_projects_tools_and_delegates_outer_lifecycle() {
     let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["assistant_message", "tool_call", "tool_result"]);
     assert_eq!(events[0]["payload"]["content"], "Checking.");
+    let result = &events[2]["payload"];
+    assert_eq!(result["name"], "Run mcp_sandbox_read_file");
+    assert_eq!(result["backend_used"], "incus");
+    assert_eq!(result["duration_ms"], 42);
+    assert_eq!(result["mcp_started_at_ms"], 1_000);
+    assert_eq!(result["mcp_finished_at_ms"], 1_043);
 
     let emitted_topics: Vec<String> = host
         .events

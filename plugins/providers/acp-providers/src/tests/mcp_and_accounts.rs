@@ -97,6 +97,10 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_for_remote_and_local_sessions() {
     let remote_text = remote_call["result"]["content"][0]["text"].as_str().unwrap();
     assert!(remote_text.contains("sandbox:\"read_file\"") && !remote_text.contains("toolSummary"));
     assert!(!host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_INVOKE_TOOL).is_empty());
+    let queue = registry.session_telemetry("s_remote").unwrap();
+    let timing = queue.lock().unwrap().pop_front().unwrap();
+    assert!(timing.mcp_started_at_ms > 0);
+    assert!(timing.mcp_finished_at_ms >= timing.mcp_started_at_ms);
 
     let local_url = format!("http://{}/mcp/s_local/sandbox", server.addr);
     let (_, local_call) = post_mcp(
@@ -274,6 +278,8 @@ async fn project_tool_result_attaches_name_backend_and_duration_from_mcp_telemet
             name: "code_exec".to_owned(),
             backend_used: Some("cf-container".to_owned()),
             duration_ms: 412,
+            mcp_started_at_ms: 1_000,
+            mcp_finished_at_ms: 1_450,
         },
     ])));
     let mut state = crate::events::TurnProjection {
@@ -330,6 +336,8 @@ async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telem
         name: "code_exec".to_owned(),
         backend_used: Some("cf-container".to_owned()),
         duration_ms: 99,
+        mcp_started_at_ms: 1_000,
+        mcp_finished_at_ms: 1_100,
     });
     let mut state = crate::events::TurnProjection {
         mcp_telemetry: Some(Arc::clone(&queue)),
@@ -365,6 +373,8 @@ async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telem
         name: "read_file".to_owned(),
         backend_used: Some("do-vfs".to_owned()),
         duration_ms: 5,
+        mcp_started_at_ms: 1_100,
+        mcp_finished_at_ms: 1_105,
     });
     let fresh = registry.reset_session_telemetry("ses_r").unwrap();
     assert!(fresh.lock().unwrap().is_empty());
