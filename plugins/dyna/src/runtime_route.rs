@@ -87,7 +87,7 @@ async fn configured_default_runtime<H: Host + ?Sized>(host: &H) -> Option<String
     .await
     .ok()?;
     let default_id = listed.default_runtime_id.trim();
-    if default_id.is_empty() || default_id == "local" || default_id == "agent-cli" {
+    if default_id.is_empty() || default_id == "local" {
         return None;
     }
     Some(default_id.to_owned())

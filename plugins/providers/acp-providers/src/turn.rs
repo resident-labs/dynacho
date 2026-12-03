@@ -5,11 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nacho_contracts::agent::{
-    ClearReq, ClearRes, PreModelPayload, ResumeReq, RunTurnReq, SteerReq, SteerRes,
-    SystemPromptPayload, TurnRes,
-};
-use nacho_contracts::llm::ImageAttachment;
+use nacho_contracts::agent::{ClearReq, ClearRes, PreModelPayload, ResumeReq, SteerReq, SteerRes, TurnRes};
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
@@ -18,7 +14,7 @@ use tokio::sync::mpsc;
 
 pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
 
-use crate::acp::{AcpClient, PromptInput};
+use crate::acp::AcpClient;
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
 use crate::client::SessionClient;
 use crate::events::{self, TurnProjection};
@@ -136,49 +132,7 @@ pub(crate) struct TurnLaunchInput<'a> {
     pub(crate) model: &'a str,
     pub(crate) prompt: &'a str,
     pub(crate) account_id: Option<&'a str>,
-    pub(crate) system_prompt: Option<&'a str>,
-}
-
-pub(crate) async fn run_turn<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    mut req: RunTurnReq,
-) -> Result<TurnRes, HostError> {
-    let supports_vision = req.supports_vision.unwrap_or(false);
-    let (suffix, extra_images) = crate::attachments::resolve_attachments(
-        host,
-        &req.session_id,
-        std::mem::take(&mut req.attachments),
-        supports_vision,
-        req.images.len(),
-    )
-    .await;
-    let user_prompt = crate::attachments::append_suffix(&req.prompt, &suffix);
-    req.images.extend(extra_images);
-    let turn_id =
-        events::append_user_message(host, &req.session_id, &user_prompt, &req.images).await?;
-    let input = TurnLaunchInput {
-        session_id: &req.session_id,
-        turn_id,
-        provider: &req.model_config.provider,
-        model: &req.model_config.model,
-        prompt: &user_prompt,
-        account_id: req.model_config.account_id.as_deref(),
-        system_prompt: None,
-    };
-    let ctx = prepare_turn(state, host, input).await?;
-    let vendor = vendor_for(state, &ctx.provider_id)?;
-    ctx.managed
-        .supports_vision
-        .store(supports_vision, Ordering::SeqCst);
-    execute_prompt_with_retries(
-        state,
-        host,
-        &vendor,
-        &ctx,
-        (&req.session_id, &ctx.effective_prompt, &req.images, turn_id),
-    )
-    .await
+    pub(crate) system_prompt: &'a str,
 }
 
 pub(crate) async fn resume<H: Host + ?Sized>(
@@ -284,18 +238,15 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     let model = input.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
     let account_id = resolve_single_account(state, &provider_id, input.account_id);
-    let system_prompt = match input.system_prompt {
-        Some(prompt) => prompt.to_owned(),
-        None => compose_system_prompt(host, input.session_id).await,
-    };
-    let prompt_meta = vendor.system_prompt_meta(&system_prompt);
+    let system_prompt = input.system_prompt;
+    let prompt_meta = vendor.system_prompt_meta(system_prompt);
     let mcp_bearer = random_hex(24)?;
     let launch = LaunchInputs {
         session_id: input.session_id,
         provider_id: &provider_id,
         account_id: &account_id,
         model: &model,
-        system_prompt: &system_prompt,
+        system_prompt,
         prompt_meta: prompt_meta.clone(),
     };
     let (managed, is_new) =
@@ -554,19 +505,6 @@ async fn sync_model(managed: &ManagedSession, model: &str) {
     }
 }
 
-async fn compose_system_prompt<H: Host + ?Sized>(host: &H, session_id: &str) -> String {
-    let payload = SystemPromptPayload::initial(session_id);
-    let Ok(encoded) = encode(&payload) else {
-        return String::new();
-    };
-    let Ok(raw) = host.emit(topics::AGENT_SYSTEM_PROMPT, encoded).await else {
-        return String::new();
-    };
-    decode::<SystemPromptPayload>(raw)
-        .map(|resolved| resolved.render())
-        .unwrap_or_default()
-}
-
 fn register_session_mcp(
     state: &AgentCliState,
     session_id: &str,
@@ -616,72 +554,6 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
     Ok((fresh, true))
 }
 
-async fn execute_prompt_with_retries<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    vendor: &Arc<dyn AcpVendor>,
-    ctx: &TurnContext,
-    turn: (&str, &str, &[ImageAttachment], u64),
-) -> Result<TurnRes, HostError> {
-    let (session_id, prompt, images, turn_id) = turn;
-    ctx.managed.cancel_requested.store(false, Ordering::SeqCst);
-    let guard = ctx.managed.enter_prompt();
-    events::emit_ui_updated(host, session_id).await;
-    let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
-    for attempt in 0..=state.retry_delays.len() {
-        let mut projection = TurnProjection {
-            mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
-            ..TurnProjection::default()
-        };
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let prompt_fut = ctx.managed.client.session_prompt(
-            &ctx.managed.acp_session_id,
-            PromptInput {
-                text: prompt,
-                images,
-            },
-            None,
-            tx,
-        );
-        let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
-        let cancelled = ctx.managed.cancel_requested.swap(false, Ordering::SeqCst)
-            || res
-                .as_ref()
-                .ok()
-                .and_then(|v| v.get("stopReason").and_then(Value::as_str))
-                == Some("cancelled");
-        if cancelled {
-            drop(guard);
-            return events::finish_cancelled(host, session_id, turn_id, projection).await;
-        }
-        match res {
-            Ok(_) => {
-                ctx.managed
-                    .running_step
-                    .store(projection.steps, Ordering::Relaxed);
-                drop(guard);
-                return events::finish_turn(host, session_id, turn_id, projection).await;
-            }
-            Err(err) => {
-                let raw = format!("{}: {}", err.code, err.message);
-                let kind =
-                    vendor.classify_error(&acct_dir, &ctx.managed.acp_session_id, &raw);
-                if matches!(kind, TurnErrorKind::Transient { .. })
-                    && attempt < state.retry_delays.len()
-                {
-                    tokio::time::sleep(state.retry_delays[attempt]).await;
-                    continue;
-                }
-                drop(guard);
-                return handle_terminal_error(host, (session_id, turn_id), kind).await;
-            }
-        }
-    }
-    drop(guard);
-    events::record_turn_error(host, session_id, turn_id, "exhausted retries", true).await;
-    Err(HostError::new("acp_turn_failed", "exhausted retries"))
-}
-
 pub(crate) async fn drive_prompt<H, F>(
     host: &H,
     session_id: &str,
@@ -725,17 +597,6 @@ pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'
         | TurnErrorKind::BrokenSession { message }
         | TurnErrorKind::Other { message } => ("acp_turn_failed", message),
     }
-}
-
-async fn handle_terminal_error<H: Host + ?Sized>(
-    host: &H,
-    turn: (&str, u64),
-    kind: TurnErrorKind,
-) -> Result<TurnRes, HostError> {
-    let (session_id, turn_id) = turn;
-    let (code, message) = classify_terminal_error(host.now_secs(), kind);
-    events::record_turn_error(host, session_id, turn_id, &message, true).await;
-    Err(HostError::new(code, message))
 }
 
 async fn mcp_server_specs<H: Host + ?Sized>(

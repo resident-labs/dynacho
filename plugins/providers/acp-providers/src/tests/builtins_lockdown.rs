@@ -45,10 +45,10 @@ fn capture_acp_factory(
 fn turn_req(sid: &str, provider: &str, model: &str) -> Value {
     json!({
         "session_id": sid,
+        "turn_id": 1,
         "prompt": "ping",
         "images": [],
         "model_config": { "provider": provider, "model": model },
-        "max_steps": 4,
     })
 }
 
@@ -74,7 +74,7 @@ async fn agy_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
     state.client_factory = Some(capture_acp_factory(Arc::clone(&log), Arc::clone(&specs)));
     let host = FakeHost::new();
 
-    api::dispatch(&state, &host, "run_turn", turn_req("s_agy", "antigravity", "gemini-3-pro"))
+    api::dispatch(&state, &host, "run_external_turn", turn_req("s_agy", "antigravity", "gemini-3-pro"))
         .await
         .unwrap();
 
@@ -119,7 +119,7 @@ async fn vibe_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
     state.client_factory = Some(capture_acp_factory(Arc::clone(&log), Arc::clone(&specs)));
     let host = FakeHost::new();
 
-    api::dispatch(&state, &host, "run_turn", turn_req("s_vibe", "mistral-vibe", "mistral-large-4-0"))
+    api::dispatch(&state, &host, "run_external_turn", turn_req("s_vibe", "mistral-vibe", "mistral-large-4-0"))
         .await
         .unwrap();
 

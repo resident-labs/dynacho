@@ -125,12 +125,6 @@ fn sample_runtimes() -> Value {
                     "active_instances": 1, "standby_instances": 2, "total_instances": 3,
                     "sleep_all_action": "sleep_all"
                 }
-            },
-            {
-                "id": "agent-cli", "plugin_id": "dyna.acp-agent",
-                "service": "service.dyna_agent_cli", "label": "Agent CLI",
-                "icon": "terminal", "description": "Internal ACP turn bridge",
-                "priority": 10, "readiness": "ready"
             }
         ]
     })
@@ -163,8 +157,6 @@ fn runtimes_tab_renders_registered_runtimes_plans_and_inventory() {
     assert!(rendered.contains("runtime-sleep-all-boat"));
     assert!(rendered.contains("runtime-default-boat"));
     assert!(rendered.contains("runtime-disconnect-boat"));
-    assert!(!rendered.contains("Agent CLI"));
-    assert!(!rendered.contains("agent-cli"));
 }
 
 #[test]

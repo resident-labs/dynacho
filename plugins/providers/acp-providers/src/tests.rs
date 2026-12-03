@@ -93,10 +93,6 @@ impl FakeHost {
         }
     }
 
-    fn set_system_prompt(&self, text: &str) {
-        *self.system_prompt.lock().unwrap() = Some(text.to_owned());
-    }
-
     fn calls_to(&self, service: &str, method: &str) -> Vec<Value> {
         self.calls
             .lock()

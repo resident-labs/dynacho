@@ -2,8 +2,6 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use nacho_contracts::agent::{LoopPhase, TurnRes};
-use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::session::{AppendEventReq, SessionEvent};
 use nacho_contracts::topics;
 use serde_json::{Value, json};
@@ -26,23 +24,6 @@ pub(crate) struct TurnProjection {
     pub call_names: HashMap<String, String>,
     pub mcp_telemetry: Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>>,
     pub last_stream_flush: Option<Instant>,
-}
-
-pub(crate) async fn append_user_message<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    content: &str,
-    images: &[ImageAttachment],
-) -> Result<u64, HostError> {
-    clear_stream(host, session_id).await;
-    let payload = if images.is_empty() {
-        json!({ "role": "user", "content": content })
-    } else {
-        json!({ "role": "user", "content": content, "images": images })
-    };
-    let seq = append_event(host, session_id, "user_message", payload).await?;
-    emit_ui_updated(host, session_id).await;
-    Ok(seq)
 }
 
 pub(crate) async fn project_update<H: Host + ?Sized>(
@@ -84,111 +65,6 @@ pub(crate) async fn flush_partial_assistant<H: Host + ?Sized>(
         .await?;
     }
     Ok(())
-}
-
-pub(crate) async fn finish_turn<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    turn_id: u64,
-    state: TurnProjection,
-) -> Result<TurnRes, HostError> {
-    clear_stream(host, session_id).await;
-    flush_partial_assistant(host, session_id, &state).await?;
-    if state.input_tokens > 0 || state.output_tokens > 0 {
-        append_event(
-            host,
-            session_id,
-            "model_usage",
-            json!({
-                "turn_id": turn_id,
-                "step": state.steps.max(1),
-                "usage": {
-                    "prompt_tokens": state.input_tokens,
-                    "completion_tokens": state.output_tokens,
-                    "cache_read": state.cached_read_tokens,
-                },
-            }),
-        )
-        .await?;
-    }
-    let done_payload = json!({
-        "session_id": session_id,
-        "turn_id": turn_id,
-        "answer": &state.answer,
-        "usage": {
-            "input_tokens": state.input_tokens,
-            "output_tokens": state.output_tokens,
-        },
-    });
-    let _ = host.emit(topics::AGENT_DONE, done_payload).await;
-    emit_ui_updated(host, session_id).await;
-    Ok(TurnRes {
-        session_id: session_id.to_owned(),
-        turn_id,
-        step: state.steps.max(1),
-        phase: LoopPhase::Completed {
-            answer: state.answer,
-        },
-        steps_executed: state.steps,
-    })
-}
-
-pub(crate) async fn finish_cancelled<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    turn_id: u64,
-    state: TurnProjection,
-) -> Result<TurnRes, HostError> {
-    clear_stream(host, session_id).await;
-    flush_partial_assistant(host, session_id, &state).await?;
-    let payload = json!({
-        "session_id": session_id,
-        "turn_id": turn_id,
-        "answer": "Stopped.",
-    });
-    append_event(host, session_id, "cancelled", payload.clone()).await?;
-    let _ = host.emit(topics::AGENT_CANCELLED, payload.clone()).await;
-    let _ = host.emit(topics::AGENT_DONE, payload).await;
-    emit_ui_updated(host, session_id).await;
-    Ok(TurnRes {
-        session_id: session_id.to_owned(),
-        turn_id,
-        step: state.steps.max(1),
-        phase: LoopPhase::Completed {
-            answer: "Stopped.".to_owned(),
-        },
-        steps_executed: state.steps,
-    })
-}
-
-pub(crate) async fn record_turn_error<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    turn_id: u64,
-    message: &str,
-    append_error_event: bool,
-) {
-    clear_stream(host, session_id).await;
-    if append_error_event {
-        let _ = append_event(
-            host,
-            session_id,
-            "error",
-            json!({ "role": "system", "content": message }),
-        )
-        .await;
-        let _ = host
-            .emit(
-                topics::AGENT_DONE,
-                json!({
-                    "session_id": session_id,
-                    "turn_id": turn_id,
-                    "error": message,
-                }),
-            )
-            .await;
-    }
-    emit_ui_updated(host, session_id).await;
 }
 
 pub(crate) async fn clear_stream<H: Host + ?Sized>(host: &H, session_id: &str) {

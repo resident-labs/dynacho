@@ -30,12 +30,13 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
         .unwrap()
         .parse_json()
         .unwrap();
-    let target = runtimes
-        .runtimes
-        .iter()
-        .find(|r| r.id == dyna_acp_providers::RUNTIME_ID)
-        .expect("agent-cli runtime registered");
-    assert_eq!(target.service, dyna_acp_providers::SERVICE);
+    assert!(
+        !runtimes
+            .runtimes
+            .iter()
+            .any(|r| r.id == dyna_acp_providers::RUNTIME_ID),
+        "agent-cli must not be registered as a direct runtime target"
+    );
 
     let providers: ListAccountProvidersRes = host
         .kernel

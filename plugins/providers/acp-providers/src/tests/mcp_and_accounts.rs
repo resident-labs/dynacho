@@ -49,10 +49,10 @@ fn make_mcp_auth() -> SessionMcpAuth {
 fn turn_req(sid: &str, provider: &str, model: &str) -> Value {
     json!({
         "session_id": sid,
+        "turn_id": 1,
         "prompt": "hi",
         "images": [],
         "model_config": { "provider": provider, "model": model },
-        "max_steps": 12,
     })
 }
 
@@ -563,7 +563,7 @@ async fn sandbox_routing_uses_thread_sandbox_binding_without_eager_ensure_or_fal
     host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
     host.thread_sandboxes.lock().unwrap().insert("s_explicit_local".to_owned(), "local".to_owned());
 
-    let _ = api::dispatch(&state, &host, "run_turn", turn_req("s_remote", "fake-agy", "m")).await.unwrap();
+    let _ = api::dispatch(&state, &host, "run_external_turn", turn_req("s_remote", "fake-agy", "m")).await.unwrap();
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE).is_empty());
 
     let status = api::dispatch(&state, &host, "compute_status", json!({ "session_id": "s_remote" })).await.unwrap();
@@ -592,10 +592,13 @@ async fn usage_limit_returns_structured_rate_limited_without_reporting() {
         .push_back(Err("QUOTA_RESET:1700003600".to_owned()));
     let state = test_state("switch", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_sw", "fake-agy", "m"))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "rate_limited");
+    let res: nacho_contracts::agent::ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_sw", "fake-agy", "m"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
     assert!(host.calls_to(ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT).is_empty());
 }
@@ -610,10 +613,13 @@ async fn restricted_error_returns_account_restricted_without_reporting() {
         .push_back(Err("RESTRICTED_403".to_owned()));
     let state = test_state("restrict", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let err = api::dispatch(&state, &host, "run_turn", turn_req("ses_q", "fake-agy", "m"))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "account_restricted");
+    let res: nacho_contracts::agent::ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", turn_req("ses_q", "fake-agy", "m"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("account_restricted"));
     assert!(host.calls_to(ACCOUNTS_SERVICE, REPORT_OUTCOME).is_empty());
 }
 

@@ -387,7 +387,6 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
     assert_eq!(session_agent_name(""), "dyna");
 
     let host = FakeHost::new();
-    host.set_system_prompt("Line 1 \"quoted\" \\ path\nLine 2");
     seed_account(&host, "vibe_acct_1", "mistral-vibe", true).await;
     let log = Arc::new(FakeAcpLog::default());
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(PathBuf::from("vibe-acp")));
@@ -396,17 +395,18 @@ async fn vibe_writes_per_session_agent_instructions_and_skips_turn_one_prepend()
     let _ = api::dispatch(
         &state,
         &host,
-        "run_turn",
+        "run_external_turn",
         json!({
             "session_id": "ses_v1",
+            "turn_id": 1,
             "prompt": "say hi",
             "images": [],
+            "system_prompt": "Line 1 \"quoted\" \\ path\nLine 2",
             "model_config": {
                 "provider": "mistral-vibe",
                 "model": "devstral-2",
                 "account_id": "vibe_acct_1"
             },
-            "max_steps": 12,
         }),
     )
     .await
