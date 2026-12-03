@@ -42,12 +42,25 @@ fn rejects_truncated_and_oversized_frames_and_mismatched_status() {
 }
 
 #[test]
-fn guest_wrapper_preserves_quotes_and_marks_overflow_without_deleting_fresh_results() {
+fn guest_wrapper_preserves_results_and_reports_overflow() {
     let first =
         Capture::new("printf '%s' \"one's output\"; printf '%s' stderr >&2; exit 7").unwrap();
     let second = Capture::new("head -c 262144 /dev/zero; head -c 400000 /dev/zero >&2").unwrap();
     assert_ne!(first.result_path, second.result_path);
     let scratch = std::env::temp_dir().join(first.result_path.split('/').nth_back(1).unwrap());
+    let active = scratch.join("exec-active");
+    let expired = scratch.join("exec-expired");
+    std::fs::create_dir_all(&active).unwrap();
+    std::fs::create_dir_all(&expired).unwrap();
+    std::fs::write(active.join("out"), "still running").unwrap();
+    std::fs::write(expired.join("result"), "0 0 0\n").unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(7200);
+    for path in [&active, &expired.join("result")] {
+        std::fs::File::open(path)
+            .unwrap()
+            .set_times(std::fs::FileTimes::new().set_modified(old))
+            .unwrap();
+    }
     let run = |capture: &Capture| {
         let command = capture
             .command
@@ -59,6 +72,11 @@ fn guest_wrapper_preserves_quotes_and_marks_overflow_without_deleting_fresh_resu
     };
     assert_eq!(run(&first).code(), Some(7));
     assert!(run(&second).success());
+    assert!(!expired.exists());
+    assert_eq!(
+        std::fs::read_to_string(active.join("out")).unwrap(),
+        "still running"
+    );
     let read = |capture: &Capture| HttpResponse {
         status: 200,
         headers: BTreeMap::new(),
