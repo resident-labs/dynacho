@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use dyna_accounts_contracts::is_active_for_provider;
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
@@ -34,10 +35,12 @@ impl DynaModelPoolPlugin {
         if let Some(id) = non_default_account_id(account_id) {
             let provider_id = vendor.provider_id();
             let accounts = self.registered_accounts(provider_id).await?;
-            if !accounts.iter().any(|account| account.id == id) {
+            if !accounts.iter().any(|account| {
+                account.id == id && is_active_for_provider(&account.provider_id, account.state, provider_id)
+            }) {
                 return Err(KernelError::plugin(
-                    "account_vendor_mismatch",
-                    format!("account '{id}' is not registered for provider '{provider_id}'"),
+                    "account_pin_unavailable",
+                    format!("pinned account '{id}' must be active and registered for provider '{provider_id}'"),
                 ));
             }
             return self
