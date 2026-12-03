@@ -54,6 +54,7 @@ toml = "0.8"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+dyna-rooms-ui = { path = "../../plugins/dyna/rooms-ui", features = ["native"] }
 ed25519-dalek = "2.2"
 http-body-util = "0.1"
 p256 = "0.13"

@@ -624,4 +624,5 @@ mod agent_cli_mount;
 mod connect_page;
 mod launcher_routes;
 mod office_preview;
+mod room_stop;
 mod wasm_sources;
