@@ -76,7 +76,7 @@ fn hidden(content: String) -> PreModelMessage {
         images: Vec::new(),
         attachments: Vec::new(),
         visible: false,
-        drop_on_compaction: true,
+        expire_on_compact: true,
     }
 }
 
