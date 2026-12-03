@@ -5,10 +5,9 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::integrations::{cancel_tick, register_link_allowlist, schedule_tick};
+use crate::integrations::{cancel_tick, schedule_tick};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
-    TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -98,7 +97,6 @@ impl PluginInstance for DynaOpsNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
-            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -106,7 +104,6 @@ impl PluginInstance for DynaOpsNativePlugin {
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
             let _ = api::reconcile_indexes(&host).await;
             let _ = api::recover_interrupted(&host, &self.gate).await;
-            register_link_allowlist(&host).await;
             tools::register_tools(&host).await;
             ui::register_providers(&host).await;
             schedule_tick(&host).await;

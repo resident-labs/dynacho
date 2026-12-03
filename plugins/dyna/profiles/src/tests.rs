@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, ID, LINK_SERVICE, OPS_SERVICE, POOL_SERVICE, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, OPS_SERVICE, POOL_SERVICE, SERVICE};
 
 mod account_providers;
 mod calls;
@@ -125,7 +125,7 @@ impl FakeHost {
             (ACCOUNTS_SERVICE, LIST_MODELS) => self.list_models(input),
             (POOL_SERVICE, "complete") => Ok(completion("from pool")),
             (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
-            (services::TOOLS, _) | (LINK_SERVICE, "allow") | (SHELL, _) => Ok(Value::Null),
+            (services::TOOLS, _) | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),

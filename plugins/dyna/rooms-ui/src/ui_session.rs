@@ -8,7 +8,7 @@ use nacho_contracts::ui::{NodeStyle, UiNode, UiSurface, UiTone};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::chat::{events, header, host::join2, nodes, stage};
+use crate::chat::{events, header, nodes, stage};
 use crate::host::{Host, HostError, call_json, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::panel;
@@ -77,12 +77,8 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let session_id = selected.session.id.as_str();
     let panel_open = panel::toggle::is_open(host).await;
     let (held, side) = if panel_open {
-        let (held, usage) = join2(
-            panel::github::load(host, &active.id, session_id),
-            panel::usage::load(host, session_id),
-        )
-        .await;
-        let side = panel::render::render(session_id, &sessions, &held, &usage);
+        let held = panel::github::load(host, &active.id, session_id).await;
+        let side = panel::render::render(session_id, &sessions, &held);
         (held, Some(side))
     } else {
         (panel::github::Held::default(), None)

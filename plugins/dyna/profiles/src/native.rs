@@ -11,10 +11,9 @@ use serde_json::Value;
 use crate::api;
 use crate::host::decode;
 use crate::host::{Host, HostError, HostFuture};
-use crate::link;
 use crate::manifest::{
     ID, PRE_TURN_RESOLVE_PRIORITY, PRE_TURN_RESTORE_PRIORITY, PROVIDES, REQUIRES, SERVICE,
-    SYSTEM_PROMPT_PRIORITY, TOPIC_LINK_READY, VERSION,
+    SYSTEM_PROMPT_PRIORITY, VERSION,
 };
 use crate::prompt;
 use crate::route;
@@ -95,10 +94,8 @@ impl PluginInstance for DynaProfilesNativePlugin {
             let _ = ctx.intercept(topics::AGENT_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESOLVE_PRIORITY)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_RESTORE_PRIORITY)?;
-            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let host = ContextHost { ctx: ctx.clone() };
             *self.ctx.lock().unwrap_or_else(|err| err.into_inner()) = Some(ctx);
-            link::register_allowlist(&host).await;
             tools::register_tools(&host).await;
             settings::register(&host).await;
             Ok(())
@@ -158,17 +155,10 @@ impl PluginInstance for DynaProfilesNativePlugin {
 
     fn on_event<'a>(
         &'a self,
-        topic: &'a str,
+        _topic: &'a str,
         _data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
-        Box::pin(async move {
-            if topic == TOPIC_LINK_READY
-                && let Ok(host) = self.host()
-            {
-                link::register_allowlist(&host).await;
-            }
-            Ok(())
-        })
+        Box::pin(async move { Ok(()) })
     }
 
     fn on_intercept<'a>(

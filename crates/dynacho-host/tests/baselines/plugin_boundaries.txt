@@ -10,7 +10,6 @@ undeclared	plugins/dyna	service.runtime.podman	optional remote box runtime
 undeclared	plugins/dyna	service.runtimes	optional runtime routing
 undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
 undeclared	plugins/dyna	service.tools	optional tool registration
-undeclared	plugins/dyna/github	service.dyna_link	optional remote box bridge allowlist
 undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/jobs	service.compute_hosts	optional remote host execution
@@ -18,13 +17,11 @@ undeclared	plugins/dyna/jobs	service.dyna_link	optional remote box bridge
 undeclared	plugins/dyna/jobs	service.dyna_link_client	optional remote box bridge
 undeclared	plugins/dyna/jobs	service.dyna_ops	optional approval gate
 undeclared	plugins/dyna/jobs	service.session_tree	optional ancestor lookup
-undeclared	plugins/dyna/ops	service.dyna_link	optional remote box bridge allowlist
 undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
 undeclared	plugins/dyna/ops	service.tools	optional tool registration
 undeclared	plugins/dyna/ops	service.ui.shell	optional UI registration
-undeclared	plugins/dyna/profiles	service.dyna_link	optional remote box bridge allowlist
 undeclared	plugins/dyna/profiles	service.dyna_model_pool	accounts-lead refactor
 undeclared	plugins/dyna/profiles	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/profiles	service.model_catalog	optional catalog lookup
@@ -36,7 +33,6 @@ undeclared	plugins/dyna/rooms-ui	service.dyna_github	optional PR/issue panel dat
 undeclared	plugins/dyna/rooms-ui	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/rooms-ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/rooms-ui	service.loop	optional turn status/cancel
-undeclared	plugins/dyna/rooms-ui	service.runtime.podman	optional box stats
 undeclared	plugins/dyna/rooms-ui	service.runtimes	optional turn cancel
 undeclared	plugins/dyna/rooms-ui	service.session	optional transcript events
 undeclared	plugins/dyna/rooms-ui	service.ui	optional UI redraw
@@ -74,16 +70,11 @@ hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs o
 hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration
 legacy_dep	plugins/dyna	service.dyna_link	transitional: remove in Step 5 when link is deleted
 legacy_dep	plugins/dyna	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
-legacy_dep	plugins/dyna/github	service.dyna_link	transitional: remove in Step 5 when link is deleted
 legacy_dep	plugins/dyna/jobs	service.compute_hosts	transitional: remove in Step 4 when hosts is deleted
 legacy_dep	plugins/dyna/jobs	service.dyna_link	transitional: remove in Step 5 when link is deleted
 legacy_dep	plugins/dyna/jobs	service.dyna_link_client	transitional: remove in Step 4 when link-client is deleted
-legacy_dep	plugins/dyna/ops	service.dyna_link	transitional: remove in Step 5 when link is deleted
-legacy_dep	plugins/dyna/profiles	service.dyna_link	transitional: remove in Step 5 when link is deleted
-legacy_dep	plugins/dyna/rooms-ui	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
 legacy_dep	plugins/machines/ci	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/ci	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/images	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/images	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
 sandbox_contract	plugins/dyna	direct_runtime_call:service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
-sandbox_contract	plugins/dyna/rooms-ui	direct_runtime_call:service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted

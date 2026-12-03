@@ -15,12 +15,11 @@ use crate::domain::{
 };
 use crate::host::{Gate, Host, HostError, decode, encode};
 use crate::integrations::{
-    emit_event, invoke_execute_approved, register_link_allowlist, resp_release_question,
-    schedule_tick,
+    emit_event, invoke_execute_approved, resp_release_question, schedule_tick,
 };
 use crate::manifest::{
-    SERVICE, TOPIC_LINK_READY, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN,
-    TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED,
+    SERVICE, TOPIC_OP_DECIDED, TOPIC_OP_RAN, TOPIC_QUESTION_WITHDRAWN, TOPIC_SESSION_CLOSED,
+    TOPIC_TICK, TOPIC_TRANSFERRED,
 };
 use crate::models::{
     ExecuteApprovedReq, LinkEnvelope, OpClass, OpExpireReq, OpExpireRes, OpGetReq, OpGetRes,
@@ -738,7 +737,6 @@ async fn handle_question_list<H: Host + ?Sized>(
 
 pub(crate) async fn on_event<H: Host + ?Sized>(host: &H, gate: &Gate, topic: &str, data: Value) {
     match topic {
-        TOPIC_LINK_READY => register_link_allowlist(host).await,
         TOPIC_TICK => {
             let _ = handle_op_expire(host, gate, OpExpireReq::default()).await;
             schedule_tick(host).await;

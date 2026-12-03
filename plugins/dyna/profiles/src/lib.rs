@@ -4,7 +4,6 @@ mod api;
 mod approval;
 mod edit;
 mod host;
-mod link;
 mod manifest;
 mod models;
 mod native;

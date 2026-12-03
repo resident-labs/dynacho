@@ -7,7 +7,6 @@ pub const SERVICE: &str = "service.dyna_github";
 pub const NAMESPACE: &str = "dyna.github";
 pub const RESPONSIBILITIES_SERVICE: &str = "service.dyna_responsibilities";
 pub const OPS_SERVICE: &str = "service.dyna_ops";
-pub const LINK_SERVICE: &str = "service.dyna_link";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 8] = [
@@ -22,7 +21,6 @@ pub const REQUIRES: [&str; 8] = [
 ];
 
 pub const TOPIC_TICK: &str = "dyna.github.tick";
-pub const TOPIC_LINK_READY: &str = "dyna.link.ready";
 pub const TOPIC_TRANSFERRED: &str = "responsibilities.transferred";
 pub const TICK_TIMER_ID: &str = "dyna.github.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;

@@ -8,8 +8,7 @@ use crate::api_unit;
 use crate::gate;
 use crate::host::{Host, HostError, decode, encode};
 use crate::integrations::{handle_transferred, schedule_tick};
-use crate::link;
-use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_LINK_READY, TOPIC_TICK, TOPIC_TRANSFERRED};
+use crate::manifest::{SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED};
 use crate::open_gate;
 use crate::ops::{self, PluginState, Principal};
 use crate::ops_api;
@@ -102,8 +101,6 @@ pub(crate) async fn on_event(
 ) -> Result<(), HostError> {
     if topic == topics::GITHUB_UPDATED {
         state.clear_token();
-    } else if topic == TOPIC_LINK_READY {
-        link::register_allowlist(host.as_ref()).await;
     } else if topic == TOPIC_TRANSFERRED {
         handle_transferred(host.as_ref(), payload).await?;
     } else if topic == TOPIC_TICK {

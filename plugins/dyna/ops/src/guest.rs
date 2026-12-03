@@ -3,10 +3,9 @@ use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
-use crate::integrations::{register_link_allowlist, schedule_tick};
+use crate::integrations::schedule_tick;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_SESSION_CLOSED, TOPIC_TICK,
-    TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -66,14 +65,12 @@ impl NachoPlugin for DynaOpsPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
-        let _ = ctx.subscribe(TOPIC_LINK_READY)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
         let host = WasmHost { ctx };
         let _ = block_on(api::reconcile_indexes(&host));
         let _ = block_on(api::recover_interrupted(&host, &Gate));
-        block_on(register_link_allowlist(&host));
         block_on(tools::register_tools(&host));
         block_on(ui::register_providers(&host));
         block_on(schedule_tick(&host));
