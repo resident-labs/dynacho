@@ -154,40 +154,19 @@ pub(crate) async fn run_job(
         sandbox_service: None,
     };
     insert_job(host, &job).await?;
-    let dir = format!("/tmp/dyna-jobs/{}", job.id);
-    match launch(
+    let dir = match launch(
         host,
         &mut job,
-        &dir,
         require_sandbox,
         args.cwd.as_deref(),
         script.as_deref(),
     )
     .await
     {
-        Ok(false) => return Ok(cancelled_result()),
-        Ok(true) => {}
-        Err(error) => {
-            let failed = finish(
-                host,
-                &job.id,
-                End {
-                    state: JobState::Failed,
-                    code: None,
-                    cause: Some("launch"),
-                    ended_ms: None,
-                },
-            )
-            .await?;
-            let Some(failed) = failed else {
-                return Ok(cancelled_result());
-            };
-            if let Some(dir) = &failed.dir {
-                shell::kill(host, failed.place(), dir).await;
-            }
-            return Err(error);
-        }
-    }
+        Ok(None) => return Ok(cancelled_result()),
+        Ok(Some(dir)) => dir,
+        Err(error) => return fail_launch(host, &job.id, error).await,
+    };
     let mut response = wait_foreground(host, &job, &dir).await?;
     if job.sandbox_service.is_some() {
         response.backend_used = Some("sandbox".to_owned());
@@ -198,11 +177,10 @@ pub(crate) async fn run_job(
 async fn launch(
     host: &dyn Host,
     job: &mut Job,
-    dir: &str,
     require_sandbox: bool,
     cwd: Option<&str>,
     script: Option<&str>,
-) -> Result<bool, HostError> {
+) -> Result<Option<String>, HostError> {
     #[cfg(any(feature = "native", test))]
     if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
         job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
@@ -220,25 +198,51 @@ async fn launch(
         root = project_root(host, &job.session_id).await?;
         Place::Local(&root)
     };
+    let dir = format!("/tmp/dyna-jobs/{}", job.id);
     // Publish the launch location before the first command can run. A Stop during
     // readiness marks the reservation cancelled and prevents publication/launch.
     if update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.background).then(|| {
-            row.dir = Some(dir.to_owned());
+            row.dir = Some(dir.clone());
             row.sandbox_service.clone_from(&job.sandbox_service);
         })
     })
     .await?
     .is_none()
     {
-        return Ok(false);
+        return Ok(None);
     }
-    shell::start(host, place, dir, script.unwrap_or(&job.command)).await?;
+    shell::start(host, place, &dir, script.unwrap_or(&job.command)).await?;
     Ok(update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.background).then(|| row.state = JobState::Running)
     })
     .await?
-    .is_some())
+    .map(|()| dir))
+}
+
+async fn fail_launch(
+    host: &dyn Host,
+    id: &str,
+    error: HostError,
+) -> Result<InvokeToolRes, HostError> {
+    let failed = finish(
+        host,
+        id,
+        End {
+            state: JobState::Failed,
+            code: None,
+            cause: Some("launch"),
+            ended_ms: None,
+        },
+    )
+    .await?;
+    let Some(failed) = failed else {
+        return Ok(cancelled_result());
+    };
+    if let Some(dir) = &failed.dir {
+        shell::kill(host, failed.place(), dir).await;
+    }
+    Err(error)
 }
 
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
