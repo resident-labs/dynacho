@@ -99,7 +99,7 @@ impl AcpVendor for AgyVendor {
         ));
         Ok(VendorLaunchSpec {
             program: self.binary_path.to_string_lossy().into_owned(),
-            args: config::acp_args(ctx.account_dir, &[]),
+            args: config::acp_args(ctx.account_dir, &["--agent", config::DYNA_AGENT_NAME]),
             env,
             clear_env: true,
         })
