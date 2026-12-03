@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::projects::{GitDiffRes, GitStatusRes};
 use nacho_contracts::runtime::{
@@ -20,6 +21,13 @@ use crate::client::instance_name_for_session;
 use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
 use crate::sweep;
+
+const CAPTURE_URL: &str = "/files?path=/tmp/.nacho-incus-exec/";
+
+fn capture_body(code: i32, stdout: &[u8], stderr: &[u8]) -> String {
+    let encoded = STANDARD.encode([stdout, stderr].concat());
+    format!("{code} {} {}\n{encoded}", stdout.len(), stderr.len())
+}
 
 #[derive(Default)]
 struct FakeHost {
@@ -58,6 +66,10 @@ impl FakeHost {
                 body: body.to_owned(),
             },
         );
+    }
+
+    fn mock_capture(&self, code: i32, stdout: &str) {
+        self.set_http_text("GET", CAPTURE_URL, 200, &capture_body(code, stdout.as_bytes(), b""));
     }
 
     fn set_http_resp(&self, method: &str, url_contains: &str, resp: HttpResponse) {
@@ -262,6 +274,7 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
     );
     let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
     host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
+    host.mock_capture(0, "");
     host.set_http_json(
         "GET",
         "/1.0/operations/op-create/wait",
@@ -300,7 +313,8 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         .unwrap();
     let exec_body: Value = serde_json::from_str(exec.body.as_deref().unwrap()).unwrap();
     assert_eq!(exec_body["cwd"], "/");
-    assert_eq!(exec_body["command"][2], "mkdir -p -- '/workspace'");
+    assert_eq!(exec_body["record-output"], false);
+    assert!(exec_body["command"][2].as_str().unwrap().contains("mkdir -p -- '\\''/workspace'\\''"));
 }
 
 #[tokio::test]
@@ -333,6 +347,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
     );
     let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
     host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
+    host.mock_capture(0, "");
     host.set_http_json(
         "GET",
         "/1.0/operations/op-clone/wait",
@@ -404,17 +419,12 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
                 "id": "op-exec",
                 "err": "",
                 "metadata": {
-                    "return": 0,
-                    "output": {
-                        "1": format!("/1.0/instances/{name}/logs/exec_1.stdout"),
-                        "2": format!("/1.0/instances/{name}/logs/exec_1.stderr")
-                    }
+                    "return": 0
                 }
             }
         }),
     );
-    host.set_http_text("GET", "exec_1.stdout", 200, "hello incus\n");
-    host.set_http_text("GET", "exec_1.stderr", 200, "");
+    host.mock_capture(0, "hello incus\n");
 
     let defs: ListToolsRes = decode(
         dispatch_ok(&host, &gate, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "ses-exec" })).await,
@@ -443,10 +453,10 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
     assert_eq!(cmd_res.backend_used.as_deref(), Some("incus"));
 
     let calls = host.http_calls.lock().unwrap();
-    assert!(calls.iter().any(|c| c.method == "DELETE" && c.url.contains("exec_1.stdout")));
-    assert!(calls.iter().any(|c| c.method == "DELETE" && c.url.contains("exec_1.stderr")));
+    assert!(!calls.iter().any(|c| c.method == "DELETE" || c.url.contains("/logs/")));
 }
 
+mod exec_output;
 mod exec_wait;
 mod warm_exec;
 
@@ -633,8 +643,9 @@ async fn remote_git_and_clear_work_end_to_end() {
         "POST",
         &format!("/1.0/instances/{name}/exec"),
         200,
-        json!({ "type": "sync", "metadata": { "return": 0, "stdout": "## main\n M src/lib.rs\n" } }),
+        json!({ "type": "sync", "metadata": { "return": 0 } }),
     );
+    host.mock_capture(0, "## main\n M src/lib.rs\n");
     let git: GitStatusRes = decode(
         dispatch_ok(&host, &gate, "remote_git_status", json!({ "session_id": "ses-git" })).await,
     )
@@ -647,8 +658,9 @@ async fn remote_git_and_clear_work_end_to_end() {
         "POST",
         &format!("/1.0/instances/{name}/exec"),
         200,
-        json!({ "type": "sync", "metadata": { "return": 0, "stdout": "+added\n-removed\n" } }),
+        json!({ "type": "sync", "metadata": { "return": 0 } }),
     );
+    host.mock_capture(0, "+added\n-removed\n");
     let diff: GitDiffRes = decode(
         dispatch_ok(
             &host,
@@ -667,7 +679,7 @@ async fn remote_git_and_clear_work_end_to_end() {
 }
 
 #[tokio::test]
-async fn decodes_base64_octet_stream_for_exec_logs_and_read_file() {
+async fn decodes_base64_octet_stream_for_exec_result_and_read_file() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let name = setup_running_instance(&host, &gate, "ses-b64").await;
@@ -690,17 +702,17 @@ async fn decodes_base64_octet_stream_for_exec_logs_and_read_file() {
             "metadata": {
                 "id": "op-b64",
                 "err": "",
-                "metadata": { "return": 0, "output": { "1": format!("/1.0/instances/{name}/logs/exec_b64.stdout") } }
+                "metadata": { "return": 0 }
             }
         }),
     );
     host.set_http_resp(
         "GET",
-        "exec_b64.stdout",
+        CAPTURE_URL,
         HttpResponse {
             status: 200,
             headers: headers.clone(),
-            body: "TkFNRT0iQWxwaW5lIExpbnV4IgpJRD1hbHBpbmUK".to_owned(),
+            body: STANDARD.encode(capture_body(0, b"NAME=\"Alpine Linux\"\nID=alpine\n", b"")),
         },
     );
     host.set_http_resp(
@@ -794,19 +806,11 @@ async fn code_exec_writes_helper_script_and_runs_node_inside_incus_instance() {
             "metadata": {
                 "id": "op-code",
                 "err": "",
-                "metadata": { "return": 0, "output": { "1": format!("/1.0/instances/{name}/logs/exec_code.stdout") } }
+                "metadata": { "return": 0 }
             }
         }),
     );
-    host.set_http_resp(
-        "GET",
-        "exec_code.stdout",
-        HttpResponse {
-            status: 200,
-            headers: BTreeMap::new(),
-            body: "42\n".to_owned(),
-        },
-    );
+    host.mock_capture(0, "42\n");
 
     let code_res: InvokeToolRes = decode(
         dispatch_ok(
@@ -881,6 +885,7 @@ async fn sandbox_ensure_supports_local_and_registry_image_refs() {
             200,
             json!({ "type": "sync", "metadata": { "return": 0 } }),
         );
+        host.mock_capture(0, "");
         let _ = dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).await;
         let calls = host.http_calls.lock().unwrap();
         let create = calls
