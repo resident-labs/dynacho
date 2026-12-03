@@ -3,12 +3,12 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, decode};
-use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
+use crate::manifest::{OUTPUT_PAGE_BYTES, STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
 use crate::store::{Job, JobState, delete_job, get_job, list_jobs, session_jobs, update};
-use crate::text::{clip, format_duration, tail_lossy};
+use crate::text::{clip, format_duration, output_page, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
 
@@ -90,14 +90,14 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
         Some(dir) => shell::read_from(host, job.place(), dir, job.read_offset).await?,
         None => Vec::new(),
     };
+    let (fresh, consumed, has_more) = output_page(&bytes, OUTPUT_PAGE_BYTES, job.state.active());
     let from = job.read_offset;
     let advanced = update(host, &job.id, |row| {
         (row.read_offset == from).then(|| {
-            row.read_offset += bytes.len();
+            row.read_offset += consumed;
         })
     })
     .await?;
-    let fresh = String::from_utf8_lossy(&bytes);
     let note = match job.state {
         JobState::Running => "\n[the job is still running]".to_owned(),
         state => format!("\n[the job is {}]", state.name()),
@@ -110,7 +110,12 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
     if fresh.is_empty() {
         return Ok(format!("no new output{note}"));
     }
-    Ok(format!("{fresh}{note}"))
+    let more = if has_more {
+        "\n[more output available; call job output again]"
+    } else {
+        ""
+    };
+    Ok(format!("{fresh}{more}{note}"))
 }
 
 pub(crate) async fn request_stop(
