@@ -7,9 +7,9 @@ use serde_json::{Value, json};
 use crate::gate::{Request, room_repos, submit};
 use crate::host::{Host, HostError, call_json};
 use crate::ops::PluginState;
-use crate::ops_api::send;
+use crate::ops_api::{fetch, shape};
 use crate::rest::{Normalised, classify};
-use crate::transport::NachoGitHubTransport;
+use crate::transport::{ApiResponse, NachoGitHubTransport};
 
 pub(crate) fn quota_guard(client: &GitHubClient<NachoGitHubTransport>) -> Result<(), HostError> {
     let (reset_ms, low) = client.low();
@@ -35,10 +35,38 @@ pub(crate) async fn read(
     let Some(repo) = norm.repo() else {
         return read_other(host.as_ref(), ids, norm).await;
     };
-    if !room_repos(host.as_ref(), ids.1).await?.contains(&repo) {
-        require_public(state, &host, &repo).await?;
+    let response = read_repo_raw(state, host, ids.1, &repo, norm).await?;
+    Ok(shape(&response))
+}
+
+pub(crate) async fn read_raw(
+    state: &PluginState,
+    host: Arc<dyn Host>,
+    room_id: &str,
+    norm: &Normalised,
+) -> Result<ApiResponse, HostError> {
+    quota_guard(&state.client(Arc::clone(&host)).1)?;
+    let Some(repo) = norm.repo() else {
+        return Err(HostError::new("invalid", "path must name a repository"));
+    };
+    read_repo_raw(state, host, room_id, &repo, norm).await
+}
+
+async fn read_repo_raw(
+    state: &PluginState,
+    host: Arc<dyn Host>,
+    room_id: &str,
+    repo: &str,
+    norm: &Normalised,
+) -> Result<ApiResponse, HostError> {
+    if !room_repos(host.as_ref(), room_id)
+        .await?
+        .iter()
+        .any(|r| r == repo)
+    {
+        require_public(state, &host, repo).await?;
     }
-    send(state, host, norm).await
+    fetch(state, host, norm).await
 }
 
 async fn require_public(

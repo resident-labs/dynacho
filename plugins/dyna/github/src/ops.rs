@@ -366,7 +366,7 @@ pub(crate) async fn pr_track(
         session_id: owner_session.clone(),
         room_id: owner_room,
         head_repo: pull.head_repo,
-        head_branch: String::new(),
+        head_branch: pull.head_branch,
         baseline: true,
         meta: pull.meta,
         ..TrackedPr::default()
@@ -385,7 +385,7 @@ pub(crate) async fn pr_track(
     Ok(PrTrackRes {
         pr: pr_for(principal.is_session(), &row, &state.viewer()),
         session_id: owner_session,
-        head_branch: String::new(),
+        head_branch: row.head_branch,
     })
 }
 

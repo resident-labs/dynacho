@@ -79,6 +79,8 @@ pub enum PrMerge {
     #[default]
     Unknown,
     Clean,
+    Unstable,
+    Draft,
     Conflict,
     Blocked,
     Behind,

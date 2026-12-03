@@ -182,3 +182,29 @@ fn test_gql_pull_deserializes_explicit_null_fields() {
     assert_eq!(seen.reviews.len(), 1);
     assert_eq!(seen.reviews[0].id, 0);
 }
+
+#[test]
+fn test_merge_state_distinguishes_unstable_draft_and_failing_ci() {
+    let fail = r#"{"state":"FAILURE","contexts":{"nodes":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"FAILURE"}]}}"#;
+    let pass = r#"{"state":"SUCCESS","contexts":{"nodes":[{"__typename":"CheckRun","name":"ci","status":"COMPLETED","conclusion":"SUCCESS"}]}}"#;
+    let pending = r#"{"state":"PENDING","contexts":{"nodes":[{"__typename":"CheckRun","name":"ci","status":"IN_PROGRESS","conclusion":null}]}}"#;
+    let cases = [
+        ("MERGEABLE", "UNSTABLE", fail, PrCI::Failure, PrMerge::Unstable),
+        ("MERGEABLE", "CLEAN", fail, PrCI::Failure, PrMerge::Unstable),
+        ("MERGEABLE", "BLOCKED", fail, PrCI::Failure, PrMerge::Blocked),
+        ("MERGEABLE", "BEHIND", pass, PrCI::Success, PrMerge::Behind),
+        ("MERGEABLE", "DRAFT", pass, PrCI::Success, PrMerge::Draft),
+        ("CONFLICTING", "DIRTY", fail, PrCI::Failure, PrMerge::Conflict),
+        ("MERGEABLE", "UNKNOWN", pending, PrCI::Pending, PrMerge::Unknown),
+        ("MERGEABLE", "CLEAN", pass, PrCI::Success, PrMerge::Clean),
+        ("MERGEABLE", "HAS_HOOKS", pass, PrCI::Success, PrMerge::Clean),
+    ];
+    for (mergeable, merge_state, rollup, want_ci, want_merge) in cases {
+        let mut pull = pull_json(rollup, "null", "");
+        pull.mergeable = mergeable.to_string();
+        pull.merge_state_status = merge_state.to_string();
+        let seen = pull.observed("me", 0);
+        assert_eq!(seen.ci, want_ci, "{mergeable}/{merge_state}");
+        assert_eq!(seen.merge, want_merge, "{mergeable}/{merge_state}");
+    }
+}

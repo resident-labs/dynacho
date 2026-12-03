@@ -261,7 +261,7 @@ async fn test_link_calls_block_managed_and_subtree_session_spoofing() {
         .unwrap(),
     )
     .unwrap();
-    assert!(tracked.head_branch.is_empty());
+    assert_eq!(tracked.head_branch, "victim-branch");
 }
 
 #[tokio::test]

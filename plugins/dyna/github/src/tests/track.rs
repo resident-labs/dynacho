@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use dyna_github_core::{IssueSummary, PrState, PrSummary, TrackedIssue, TrackedPr};
+use dyna_github_core::{
+    IssueSummary, PrCI, PrMerge, PrState, PrSummary, TrackedIssue, TrackedPr,
+};
 use serde_json::json;
 
 use crate::manifest::KEY_PRS;
@@ -197,7 +199,7 @@ async fn test_pr_authority() {
 }
 
 #[tokio::test]
-async fn test_tracking_pr_gives_no_push_right() {
+async fn test_pr_track_and_status_preserve_head_branch() {
     let (state, host) = setup_rig().await;
     host.add_pull(MockPull {
         repo: "owner/repo".to_owned(),
@@ -217,7 +219,68 @@ async fn test_tracking_pr_gives_no_push_right() {
         .unwrap(),
     )
     .unwrap();
-    assert!(res.head_branch.is_empty());
+    assert_eq!(res.head_branch, "feature");
+    let status: PrStatusRes = serde_json::from_value(
+        call_session(
+            &state,
+            &host,
+            ("child", "room1"),
+            "pr_status",
+            json!({ "repo": "owner/repo", "number": 2 }),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status.head_branch, "feature");
+}
+
+#[tokio::test]
+async fn test_pr_status_reports_unstable_merge_beside_failing_ci_and_clean_after_pass() {
+    let (state, host) = setup_rig().await;
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 334,
+        head: "e125f312".to_owned(),
+        head_branch: "rooms-lead-unload-nacho-github".to_owned(),
+        rollup: "FAILURE".to_owned(),
+        merge_state: "UNSTABLE".to_owned(),
+        ..MockPull::default()
+    });
+    let args = json!({ "repo": "owner/repo", "number": 334 });
+    let tracked: PrTrackRes = serde_json::from_value(
+        call_session(&state, &host, ("child", "room1"), "pr_track", args.clone())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(tracked.head_branch, "rooms-lead-unload-nacho-github");
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    let failing: PrStatusRes = serde_json::from_value(
+        call_session(&state, &host, ("child", "room1"), "pr_status", args.clone())
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(failing.head_branch, "rooms-lead-unload-nacho-github");
+    assert_eq!(failing.pr.ci, PrCI::Failure);
+    assert_eq!(failing.pr.merge, PrMerge::Unstable);
+    host.edit_pull("owner/repo", 334, |p| {
+        p.head = "35b79789".to_owned();
+        p.rollup = "SUCCESS".to_owned();
+        p.merge_state = "CLEAN".to_owned();
+    });
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    let passing: PrStatusRes = serde_json::from_value(
+        call_session(&state, &host, ("child", "room1"), "pr_status", args)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(passing.head_branch, "rooms-lead-unload-nacho-github");
+    assert_eq!(passing.pr.head, "35b79789");
+    assert_eq!(passing.pr.ci, PrCI::Success);
+    assert_eq!(passing.pr.merge, PrMerge::Clean);
 }
 
 #[tokio::test]

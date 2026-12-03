@@ -521,7 +521,8 @@ impl GqlPull {
             .head_repository
             .as_ref()
             .map_or_else(String::new, |r| r.name_with_owner.clone());
-        let merge = parse_merge(&self.mergeable, &self.merge_state_status);
+        let (ci, failed_checks) = observe_commit_ci(self, now_ms);
+        let merge = parse_merge(&self.mergeable, &self.merge_state_status, ci);
         let mut review = parse_review(self);
         let mut own_review = is_own_opinionated_review(self, review, viewer);
         if let Some(verdict) = latest_verdict(self, viewer)
@@ -530,7 +531,6 @@ impl GqlPull {
             review = verdict;
             own_review = true;
         }
-        let (ci, failed_checks) = observe_commit_ci(self, now_ms);
         Observed {
             own_review,
             number: self.number,
@@ -546,17 +546,21 @@ impl GqlPull {
     }
 }
 
-fn parse_merge(mergeable: &str, merge_state: &str) -> PrMerge {
+fn parse_merge(mergeable: &str, merge_state: &str, ci: PrCI) -> PrMerge {
     if mergeable == "CONFLICTING" || merge_state == "DIRTY" {
-        PrMerge::Conflict
-    } else if mergeable == "MERGEABLE" && merge_state == "BLOCKED" {
-        PrMerge::Blocked
-    } else if mergeable == "MERGEABLE" && merge_state == "BEHIND" {
-        PrMerge::Behind
-    } else if mergeable == "MERGEABLE" {
-        PrMerge::Clean
-    } else {
-        PrMerge::Unknown
+        return PrMerge::Conflict;
+    }
+    if mergeable != "MERGEABLE" {
+        return PrMerge::Unknown;
+    }
+    match merge_state {
+        "BLOCKED" => PrMerge::Blocked,
+        "BEHIND" => PrMerge::Behind,
+        "DRAFT" => PrMerge::Draft,
+        "UNSTABLE" => PrMerge::Unstable,
+        "CLEAN" | "HAS_HOOKS" | "" if ci == PrCI::Failure => PrMerge::Unstable,
+        "CLEAN" | "HAS_HOOKS" | "" => PrMerge::Clean,
+        _ => PrMerge::Unknown,
     }
 }
 

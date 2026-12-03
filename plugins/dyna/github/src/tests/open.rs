@@ -234,7 +234,7 @@ async fn test_draft_open_untrack_and_parent_retrack() {
     )
     .unwrap();
     assert_eq!(status.session_id, "parent");
-    assert!(status.head_branch.is_empty());
+    assert_eq!(status.head_branch, "pr-worker");
 }
 
 #[tokio::test]

@@ -291,3 +291,118 @@ async fn an_omitted_repo_is_the_rooms_only_repository() {
     assert_eq!(none.code, "invalid_input");
     assert_eq!(seen.lock().unwrap().len(), 1);
 }
+
+fn bloated_pr_json(body: &str) -> String {
+    let mut repo_urls = serde_json::Map::new();
+    repo_urls.insert("full_name".to_owned(), json!("owner/repo"));
+    for i in 0..100 {
+        repo_urls.insert(
+            format!("extra_{i}_url"),
+            json!(format!("https://api.github.com/repos/owner/repo/extra/{i}/{{+path}}")),
+        );
+    }
+    json!({
+        "url": "https://api.github.com/repos/owner/repo/pulls/334",
+        "id": 99999,
+        "node_id": "PR_kwDOABC",
+        "html_url": "https://github.com/owner/repo/pull/334",
+        "diff_url": "https://github.com/owner/repo/pull/334.diff",
+        "patch_url": "https://github.com/owner/repo/pull/334.patch",
+        "commits_url": "https://api.github.com/repos/owner/repo/pulls/334/commits",
+        "statuses_url": "https://api.github.com/repos/owner/repo/statuses/dc5ce1f3",
+        "number": 334,
+        "state": "open",
+        "draft": false,
+        "title": "fix(host): compact </outside> pr",
+        "body": body,
+        "user": { "login": "alice", "followers_url": "https://api.github.com/users/alice/followers", "avatar_url": "https://example.com/a.png" },
+        "head": { "ref": "rooms-lead-unload-nacho-github", "sha": "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c", "repo": Value::Object(repo_urls.clone()) },
+        "base": { "ref": "main", "sha": "2ebffb96f32f0c905b722862de84f588392fb506", "repo": Value::Object(repo_urls) },
+        "merged": false,
+        "mergeable": true,
+        "mergeable_state": "unstable",
+        "labels": [{ "name": "bug", "url": "https://api.github.com/repos/owner/repo/labels/bug" }],
+        "assignees": [{ "login": "bob", "followers_url": "https://api.github.com/users/bob/followers" }],
+        "requested_reviewers": [{ "login": "carol", "repos_url": "https://api.github.com/users/carol/repos" }],
+        "milestone": { "title": "v1", "url": "https://api.github.com/repos/owner/repo/milestones/1" },
+        "commits": 1,
+        "additions": 7,
+        "deletions": 3,
+        "changed_files": 2,
+        "created_at": "2026-12-03T16:14:02Z",
+        "updated_at": "2026-12-03T16:23:00Z",
+        "_links": { "self": { "href": "https://api.github.com/repos/owner/repo/pulls/334" } }
+    })
+    .to_string()
+}
+
+fn unwrap_outside(wrapped: &str, author: &str) -> Value {
+    let prefix = format!("<outside source=\"github\" author=\"@{author}\">\n");
+    let inner = wrapped
+        .strip_prefix(&prefix)
+        .and_then(|rest| rest.strip_suffix("\n</outside>"))
+        .unwrap();
+    serde_json::from_str(inner).unwrap()
+}
+
+#[tokio::test]
+async fn pr_read_returns_compact_wrapped_pr_without_raw_url_tables() {
+    let (state, host) = rig().await;
+    let raw = bloated_pr_json("Compact description.");
+    assert!(raw.len() > 14_000, "fixture should resemble raw 17 KB GitHub PR JSON");
+    host.set_http_hook(Arc::new(move |_| {
+        Some(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: raw.clone(),
+        })
+    }));
+    let out = typed((&state, &host), "worker", "pr_read", json!({"repo": "owner/repo", "number": 334}))
+        .await
+        .unwrap();
+    assert_eq!(out["status"], 200);
+    let wrapped = out["body"].as_str().unwrap();
+    assert!(wrapped.len() < 2_500, "expected compact output, got {} bytes", wrapped.len());
+    assert!(!wrapped.contains("extra_0_url"));
+    assert!(!wrapped.contains("_links"));
+    assert!(!wrapped.contains("diff_url"));
+    assert!(!wrapped.contains("followers_url"));
+    let pr = unwrap_outside(wrapped, "alice");
+    assert_eq!(pr["number"], 334);
+    assert_eq!(pr["title"], "fix(host): compact ‹/outside> pr");
+    assert_eq!(pr["user"]["login"], "alice");
+    assert_eq!(pr["head"]["ref"], "rooms-lead-unload-nacho-github");
+    assert_eq!(pr["head"]["sha"], "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c");
+    assert_eq!(pr["head"]["repo"]["full_name"], "owner/repo");
+    assert_eq!(pr["base"]["ref"], "main");
+    assert_eq!(pr["base"]["sha"], "2ebffb96f32f0c905b722862de84f588392fb506");
+    assert_eq!(pr["mergeable"], true);
+    assert_eq!(pr["mergeable_state"], "unstable");
+    assert_eq!(pr["changed_files"], 2);
+    assert_eq!(pr["labels"], json!(["bug"]));
+    assert_eq!(pr["assignees"], json!(["bob"]));
+    assert_eq!(pr["requested_reviewers"], json!(["carol"]));
+    assert_eq!(pr["milestone"], "v1");
+}
+
+#[tokio::test]
+async fn pr_read_truncates_oversized_body_while_preserving_head_sha() {
+    let (state, host) = rig().await;
+    let raw = bloated_pr_json(&"x".repeat(20_000));
+    host.set_http_hook(Arc::new(move |_| {
+        Some(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: raw.clone(),
+        })
+    }));
+    let out = typed((&state, &host), "worker", "pr_read", json!({"repo": "owner/repo", "number": 334}))
+        .await
+        .unwrap();
+    let wrapped = out["body"].as_str().unwrap();
+    assert!(wrapped.len() < 8 * 1024, "expected bounded output, got {} bytes", wrapped.len());
+    let pr = unwrap_outside(wrapped, "alice");
+    assert_eq!(pr["body_truncated"], true);
+    assert!(pr["body"].as_str().unwrap().ends_with('…'));
+    assert_eq!(pr["head"]["sha"], "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c");
+}
