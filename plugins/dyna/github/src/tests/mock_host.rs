@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::manifest::{LINK_SERVICE, OPS_SERVICE, RESPONSIBILITIES_SERVICE, SERVICE};
+use crate::manifest::{OPS_SERVICE, RESPONSIBILITIES_SERVICE, SERVICE};
 use crate::ops::PluginState;
 
 pub(crate) type HttpHook = dyn Fn(&HttpRequest) -> Option<HttpResponse> + Send + Sync;
@@ -87,7 +87,6 @@ struct MockState {
     submitted: Vec<Value>,
     ops_mounted: bool,
     tool_calls: Vec<(String, Value)>,
-    link_calls: Vec<Value>,
 }
 
 impl MockState {
@@ -110,7 +109,6 @@ impl MockState {
             submitted: Vec::new(),
             ops_mounted: true,
             tool_calls: Vec::new(),
-            link_calls: Vec::new(),
         }
     }
 
@@ -173,10 +171,6 @@ impl MockHost {
 
     pub(crate) fn tool_calls(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().tool_calls.clone()
-    }
-
-    pub(crate) fn link_calls(&self) -> Vec<Value> {
-        self.state.lock().unwrap().link_calls.clone()
     }
 
     fn tree_node(s: &MockState, room: &str, id: &str, name: &str) -> SessionTreeNode {
@@ -472,10 +466,6 @@ impl Host for MockHost {
                     .unwrap()
                     .tool_calls
                     .push((method.to_owned(), input));
-                Ok(json!({}))
-            }
-            LINK_SERVICE => {
-                self.state.lock().unwrap().link_calls.push(input);
                 Ok(json!({}))
             }
             _ => Err(HostError::new("service_not_found", service)),

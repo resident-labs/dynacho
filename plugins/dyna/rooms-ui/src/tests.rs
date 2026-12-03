@@ -135,7 +135,6 @@ struct FakeHost {
     loop_running: Mutex<bool>,
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
-    box_stats: Mutex<Option<Result<Value, HostError>>>,
     owner_offset: Mutex<i32>,
 }
 
@@ -246,14 +245,6 @@ impl FakeHost {
             {
                 self.cancels.lock().unwrap().push((svc.to_owned(), input));
                 Ok(Value::Null)
-            }
-            ("service.runtime.podman", "box_stats") => {
-                self.box_stats.lock().unwrap().clone().unwrap_or_else(|| {
-                    Err(HostError::new(
-                        "service_not_found",
-                        format!("{service}.{method}"),
-                    ))
-                })
             }
             _ => Err(HostError::new(
                 "service_not_found",

@@ -13,22 +13,11 @@ use serde_json::{Value, json};
 
 use crate::domain::RoomTreeSnapshot;
 use crate::host::{Host, HostError, call_json, encode};
-use crate::manifest::{
-    ID, LINK_SERVICE, RESP_SERVICE, SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK,
-};
+use crate::manifest::{ID, RESP_SERVICE, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK};
 use crate::models::ExecuteApprovedReq;
 
 pub(crate) fn is_service_not_found(err: &HostError) -> bool {
     err.code == "service_not_found"
-}
-
-pub(crate) async fn register_link_allowlist<H: Host + ?Sized>(host: &H) {
-    let req = json!({
-        "plugin_id": ID,
-        "service": SERVICE,
-        "methods": ["link_op", "link_question", "link_tool", "link_tool_defs"]
-    });
-    let _ = host.call(LINK_SERVICE, "allow", req).await;
 }
 
 pub(crate) async fn schedule_tick<H: Host + ?Sized>(host: &H) {

@@ -86,21 +86,3 @@ fn each_profile_is_a_row_with_provider_and_model() {
     assert!(find(&root, "field_id", "profiles_search_0").is_some());
     assert!(!has(&root, "ROOM DEFAULTS"));
 }
-
-#[test]
-fn the_owner_methods_stay_off_the_link_allowlist() {
-    let host = FakeHost::new();
-    block_on(crate::link::register_allowlist(&host));
-    let allow = host
-        .calls_to(crate::manifest::LINK_SERVICE, "allow")
-        .remove(0);
-    let methods: Vec<&str> = allow["methods"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|m| m.as_str().unwrap())
-        .collect();
-    for owner in ["create", "remove", "ui_action"] {
-        assert!(!methods.contains(&owner), "{owner}");
-    }
-}

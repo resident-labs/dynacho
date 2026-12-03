@@ -41,22 +41,6 @@ pub(crate) fn card(children: Vec<UiNode>) -> UiNode {
     }
 }
 
-pub(crate) fn figure(label: &str, value: &str) -> UiNode {
-    boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(6),
-            ..NodeStyle::default()
-        },
-        vec![
-            text(label, TextSize::Xs, UiTone::Muted),
-            mono(value, TextSize::Xs, UiTone::Muted),
-        ],
-    )
-}
-
 pub(crate) fn mono(value: impl Into<String>, size: TextSize, tone: UiTone) -> UiNode {
     UiNode::RichText {
         value: value.into(),

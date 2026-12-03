@@ -63,128 +63,6 @@ fn find_text<'a>(node: &'a Value, value: &str) -> Option<&'a Value> {
     find(node, "value", value)
 }
 
-fn set_reading(host: &FakeHost, session_id: &str) {
-    *host.box_stats.lock().unwrap() = Some(Ok(json!({
-        "session_id": session_id,
-        "reading": {
-            "cpu_used": 0.25,
-            "cpu_limit": 1.0,
-            "mem_used_bytes": 86_u64 * 1024 * 1024,
-            "mem_limit_bytes": 2048_u64 * 1024 * 1024,
-            "disk_used_bytes": 4_509_715_660_u64,
-            "measured_at_ms": 1,
-        },
-    })));
-}
-
-#[tokio::test]
-async fn a_box_with_a_reading_shows_its_reserved_size_meters_and_disk() {
-    let host = FakeHost::default();
-    let lead = selected_lead(&host).await;
-    open_panel(&host);
-    set_reading(&host, &lead);
-    let rendered = page(&host).await;
-    let text = rendered.to_string();
-    assert!(text.contains("dyna.rooms.panel-scroll"));
-    assert!(text.contains("Details"));
-    assert_eq!(
-        find_text(&rendered, "Box · Awake").unwrap()["tone"],
-        "success"
-    );
-    assert!(find_text(&rendered, "Reserved").is_some());
-    assert_eq!(
-        find_text(&rendered, "1000m CPU / 2048MB").unwrap()["mono"],
-        json!(true)
-    );
-    let cpu = find(&rendered, "label", "CPU (millicores)").unwrap();
-    assert_eq!(cpu["type"], "progress");
-    assert_eq!(
-        (cpu["value"].clone(), cpu["max"].clone()),
-        (json!(250), json!(1000))
-    );
-    let memory = find(&rendered, "label", "Memory (MB)").unwrap();
-    assert_eq!(
-        (memory["value"].clone(), memory["max"].clone()),
-        (json!(86), json!(2048))
-    );
-    assert!(find_text(&rendered, "Disk (box only)").is_some());
-    assert!(find_text(&rendered, "4.2 GB").is_some());
-    assert!(find_text(&rendered, "Box not running").is_none());
-    assert!(!text.contains("Unavailable"));
-    assert!(!text.contains("sleep_compute"));
-}
-
-#[tokio::test]
-async fn without_a_running_box_the_block_is_one_muted_line() {
-    let host = FakeHost::default();
-    let lead = selected_lead(&host).await;
-    open_panel(&host);
-    let rendered = page(&host).await;
-    assert_eq!(
-        find_text(&rendered, "Box not running").unwrap()["tone"],
-        "muted"
-    );
-    assert!(find_text(&rendered, "Reserved").is_none());
-
-    *host.box_stats.lock().unwrap() = Some(Ok(json!({ "session_id": &lead, "reading": null })));
-    let rendered = page(&host).await;
-    assert_eq!(
-        find_text(&rendered, "Box not running").unwrap()["tone"],
-        "muted"
-    );
-    assert!(find_text(&rendered, "Reserved").is_none());
-    assert!(find(&rendered, "type", "progress").is_none());
-}
-
-#[tokio::test]
-async fn an_unreadable_box_says_unavailable_without_meters() {
-    let host = FakeHost::default();
-    selected_lead(&host).await;
-    open_panel(&host);
-    for code in ["host_unavailable", "box_stats_failed"] {
-        *host.box_stats.lock().unwrap() = Some(Err(HostError::new(code, "no reading")));
-        let rendered = page(&host).await;
-        assert_eq!(
-            find_text(&rendered, "Box · Unavailable").unwrap()["tone"],
-            "muted"
-        );
-        assert!(find_text(&rendered, "Reserved").is_none());
-        assert!(find(&rendered, "type", "progress").is_none());
-        assert!(find_text(&rendered, "Box not running").is_none());
-    }
-}
-
-#[tokio::test]
-async fn a_pending_box_shows_loading_and_requests_cached_only() {
-    let seen_cached_only = Arc::new(Mutex::new(None));
-    let seen = Arc::clone(&seen_cached_only);
-    let host = FakeHost {
-        services: Some(Box::new(move |service, method, input| {
-            if service == "service.runtime.podman" && method == "box_stats" {
-                *seen.lock().unwrap() = input.get("cached_only").and_then(Value::as_bool);
-                return Some(Ok(json!({
-                    "session_id": input["session_id"],
-                    "reading": null,
-                    "pending": true,
-                })));
-            }
-            None
-        })),
-        ..FakeHost::default()
-    };
-    selected_lead(&host).await;
-    open_panel(&host);
-    let rendered = page(&host).await;
-    assert_eq!(*seen_cached_only.lock().unwrap(), Some(true));
-    assert_eq!(
-        find_text(&rendered, "Box · Loading…").unwrap()["tone"],
-        "muted"
-    );
-    assert!(find_text(&rendered, "Reserved").is_none());
-    assert!(find(&rendered, "type", "progress").is_none());
-    assert!(find_text(&rendered, "Box not running").is_none());
-}
-
 #[tokio::test]
 async fn the_panel_renders_without_dyna_ui_available() {
     let host = FakeHost::default();
@@ -196,7 +74,7 @@ async fn the_panel_renders_without_dyna_ui_available() {
     assert_eq!(err.code, "service_not_found");
     let rendered = page(&host).await;
     assert!(rendered.to_string().contains("dyna.rooms.panel-scroll"));
-    assert!(find_text(&rendered, "Box not running").is_some());
+    assert!(find_text(&rendered, "Holds").is_some());
 }
 
 #[tokio::test]
@@ -205,7 +83,6 @@ async fn the_panel_starts_closed_with_its_show_toggle() {
     selected_lead(&host).await;
     let text = page(&host).await.to_string();
     assert!(!text.contains("dyna.rooms.panel-scroll"));
-    assert!(!text.contains("Box not running"));
     assert!(!text.contains("Child sessions"));
     assert!(text.contains("dyna.rooms.panel.show"));
     assert!(text.contains("Show details"));
@@ -230,7 +107,6 @@ async fn the_toggle_flips_the_stored_key_and_the_panel_comes_and_goes() {
     }));
     let text = page(&host).await.to_string();
     assert!(text.contains("dyna.rooms.panel-scroll"));
-    assert!(text.contains("Box not running"));
     assert!(text.contains("Holds"));
     assert!(text.contains("Child sessions"));
     assert!(text.contains("dyna.rooms.panel.hide"));

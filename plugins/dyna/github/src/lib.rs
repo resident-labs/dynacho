@@ -13,8 +13,6 @@ mod host;
 #[cfg(any(feature = "native", test))]
 mod integrations;
 #[cfg(any(feature = "native", test))]
-mod link;
-#[cfg(any(feature = "native", test))]
 pub mod manifest;
 #[cfg(feature = "native")]
 mod native;

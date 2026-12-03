@@ -1,13 +1,7 @@
-use std::sync::Arc;
-
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
 
-use crate::api;
-use crate::host::Host;
-use crate::link;
-use crate::manifest::TOPIC_LINK_READY;
 use crate::ops::PluginState;
 use crate::tests::mock_host::{MockHost, call_owner, call_session};
 
@@ -56,29 +50,6 @@ async fn link_tool_defs_returns_the_tools() {
     .unwrap();
     let names: Vec<&str> = defs.iter().map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["pr", "issue", "github"]);
-}
-
-#[tokio::test]
-async fn the_allowlist_carries_exactly_the_tool_methods_and_returns_on_link_ready() {
-    let state = PluginState::new();
-    let host = MockHost::new();
-    link::register_allowlist(host.as_ref()).await;
-    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    api::on_event(&state, h, TOPIC_LINK_READY, Value::Null)
-        .await
-        .unwrap();
-    let calls = host.link_calls();
-    assert_eq!(calls.len(), 2);
-    for call in calls {
-        assert_eq!(
-            call,
-            json!({
-                "plugin_id": "dyna.github",
-                "service": "service.dyna_github",
-                "methods": ["link_tool", "link_tool_defs"]
-            })
-        );
-    }
 }
 
 #[tokio::test]
