@@ -30,8 +30,8 @@ use crate::replies::{FinalReplyBatch, deliver_end_posts, deliver_turn_replies};
 use crate::resp;
 use crate::stopped;
 use crate::store::{
-    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree, put_kv,
-    room_key, sess_key,
+    self, NS_INDEX, NS_SESS, del_kv, generate_id, get_kv, get_meta, get_room_ids, get_tree_for_room,
+    put_kv, room_key, sess_key,
 };
 pub(crate) use crate::waiting::compute_waits;
 use crate::waiting::{find_child_at_work, has_pending_wake, wake_stranded_owed};
@@ -224,7 +224,7 @@ async fn check_slice_stop<H: Host + ?Sized>(
     let Some(meta) = get_meta(host, room_id).await? else {
         return Ok(SliceStop::Closed);
     };
-    let Some(tree) = get_tree(host, room_id).await? else {
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
         return Ok(SliceStop::Closed);
     };
     let Some(sess) = tree.sessions.get(session_id) else {
@@ -269,7 +269,7 @@ async fn claim_turn<H: Host + ?Sized>(
     let Some(meta) = get_meta(host, room_id).await? else {
         return Ok(None);
     };
-    let Some(tree) = get_tree(host, room_id).await? else {
+    let Some(tree) = get_tree_for_room(host, &meta).await? else {
         return Ok(None);
     };
     if meta.paused {
@@ -434,7 +434,7 @@ async fn commit_settle<H: Host + ?Sized>(
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
-    let tree = get_tree(host, &req.room_id)
+    let tree = get_tree_for_room(host, &meta)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
@@ -616,7 +616,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
         let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
-        let Some(tree) = get_tree(host, &room_id).await? else {
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
         for sess in tree.sessions.values() {
@@ -951,7 +951,7 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
         if meta.paused {
             continue;
         }
-        let Some(tree) = get_tree(host, &room_id).await? else {
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &meta).await? else {
             continue;
         };
         for sess in tree.sessions.values() {

@@ -14,7 +14,7 @@ use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::models::{SessionRecord, SteerItem};
-use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree, put_kv};
+use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
@@ -91,7 +91,7 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
-    let tree = get_tree(host, &req.room_id)
+    let tree = get_tree_for_room(host, &meta)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;

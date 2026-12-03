@@ -113,20 +113,44 @@ impl From<&RoomTree> for StoredRoomTree {
 }
 
 impl StoredRoomTree {
-    pub(crate) fn into_room_tree(self, parents: &HashMap<SessionId, Option<SessionId>>) -> RoomTree {
-        let sessions = self
-            .sessions
-            .into_iter()
-            .map(|(id, rec)| {
-                let parent = parents.get(&id).cloned().flatten();
-                (id, rec.into_record(parent))
-            })
-            .collect();
-        RoomTree { sessions }
+    pub(crate) fn into_room_tree(
+        self,
+        parents: &HashMap<SessionId, Option<SessionId>>,
+        root_id: &str,
+    ) -> Result<RoomTree, HostError> {
+        let mut sessions = BTreeMap::new();
+        for (id, rec) in self.sessions {
+            let parent = parents.get(&id).cloned();
+            let parent = validate_parent(&id, root_id, parent)?;
+            sessions.insert(id, rec.into_record(parent));
+        }
+        Ok(RoomTree { sessions })
     }
 }
 
-pub(crate) fn subagent_parent(meta: &SessionMeta) -> Option<SessionId> {
+pub(crate) const MISSING_METADATA: &str = "session_metadata_missing";
+
+pub(crate) const MISSING_PARENT: &str = "session_parent_missing";
+
+fn validate_parent(
+    session_id: &str,
+    root_id: &str,
+    parent: Option<Option<SessionId>>,
+) -> Result<Option<SessionId>, HostError> {
+    match parent {
+        Some(None) if session_id != root_id => Err(HostError::new(
+            MISSING_PARENT,
+            format!("non-root session '{session_id}' has no parent"),
+        )),
+        Some(parent) => Ok(parent),
+        None => Err(HostError::new(
+            MISSING_METADATA,
+            format!("metadata is missing for session '{session_id}'"),
+        )),
+    }
+}
+
+fn subagent_parent(meta: &SessionMeta) -> Option<SessionId> {
     meta.parent_session_id
         .as_deref()
         .filter(|p| !p.is_empty() && meta.is_subagent())
@@ -173,12 +197,13 @@ pub(crate) async fn create_child<H: Host + ?Sized>(
 pub(crate) async fn get_parent<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
+    root_id: &str,
 ) -> Result<Option<SessionId>, HostError> {
     let req = GetSessionReq {
         id: session_id.to_owned(),
     };
     let res: GetSessionRes = call_json(host, services::SESSION, "get_session", &req).await?;
-    Ok(res.session.as_ref().and_then(subagent_parent))
+    validate_parent(session_id, root_id, res.session.as_ref().map(subagent_parent))
 }
 
 pub(crate) async fn list_parents<H: Host + ?Sized>(
@@ -254,12 +279,10 @@ async fn migrate_record<H: Host + ?Sized>(
         }
         return Ok(());
     }
-    if existing.is_none() {
-        let title = match meta {
-            Some(room) if room.root_session_id == rec.id => root_title(&room.name, &rec.name),
-            _ => rec.name.clone(),
-        };
-        create_root(host, &rec.id, &title).await?;
+    if existing.is_none()
+        && let Some(room) = meta.filter(|room| room.root_session_id == rec.id)
+    {
+        create_root(host, &rec.id, &root_title(&room.name, &rec.name)).await?;
     }
     Ok(())
 }

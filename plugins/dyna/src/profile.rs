@@ -51,7 +51,8 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
         .await?
         .ok_or_else(missing)?;
     let rec = stored.sessions.get(session_id).cloned().ok_or_else(missing)?;
-    let parent = session_meta::get_parent(host, session_id).await?;
+    let room = store::get_meta(host, &room_id).await?.ok_or_else(missing)?;
+    let parent = session_meta::get_parent(host, session_id, &room.root_session_id).await?;
     Ok(rec.into_record(parent))
 }
 
