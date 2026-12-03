@@ -75,6 +75,27 @@ async fn rooms_session_inbox_delivers_and_dedupes() {
 }
 
 #[tokio::test]
+async fn rooms_session_inbox_does_not_write_dedupe_key_when_notice_append_fails() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let missing = json!({
+        "scope_id": "room_missing",
+        "text": "job done",
+        "kind": "job",
+        "wake": true,
+        "dedupe_key": "j_fail"
+    });
+    assert!(inbox_call(&state, &host, METHOD_DELIVER, missing).await.is_err());
+    let key = "inbox_dedupe:scope:room_missing:j_fail";
+    assert!(
+        store::get_kv::<_, Value>(&host, store::NS_INDEX, key)
+            .await
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn rooms_session_inbox_link_deliver_and_interrupts() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
