@@ -616,7 +616,7 @@ pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
         let Some(meta) = get_meta(host, &room_id).await? else {
             continue;
         };
-        let Some(tree) = get_tree(host, &room_id).await? else {
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &room_id).await? else {
             continue;
         };
         for sess in tree.sessions.values() {
@@ -951,7 +951,7 @@ async fn reconcile_pending_wakes<H: Host + ?Sized>(
         if meta.paused {
             continue;
         }
-        let Some(tree) = get_tree(host, &room_id).await? else {
+        let Some(tree) = store::get_tree_for_wake_reconciliation(host, &room_id).await? else {
             continue;
         };
         for sess in tree.sessions.values() {

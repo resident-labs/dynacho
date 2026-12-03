@@ -113,20 +113,26 @@ impl From<&RoomTree> for StoredRoomTree {
 }
 
 impl StoredRoomTree {
-    pub(crate) fn into_room_tree(self, parents: &HashMap<SessionId, Option<SessionId>>) -> RoomTree {
-        let sessions = self
-            .sessions
-            .into_iter()
-            .map(|(id, rec)| {
-                let parent = parents.get(&id).cloned().flatten();
-                (id, rec.into_record(parent))
-            })
-            .collect();
-        RoomTree { sessions }
+    pub(crate) fn into_room_tree(
+        self,
+        parents: &HashMap<SessionId, Option<SessionId>>,
+    ) -> Result<RoomTree, HostError> {
+        let mut sessions = BTreeMap::new();
+        for (id, rec) in self.sessions {
+            let parent = parents.get(&id).ok_or_else(|| missing_metadata(&id))?;
+            sessions.insert(id, rec.into_record(parent.clone()));
+        }
+        Ok(RoomTree { sessions })
     }
 }
 
-pub(crate) fn subagent_parent(meta: &SessionMeta) -> Option<SessionId> {
+pub(crate) const MISSING_METADATA: &str = "session_metadata_missing";
+
+fn missing_metadata(session_id: &str) -> HostError {
+    HostError::new(MISSING_METADATA, format!("metadata is missing for session '{session_id}'"))
+}
+
+fn subagent_parent(meta: &SessionMeta) -> Option<SessionId> {
     meta.parent_session_id
         .as_deref()
         .filter(|p| !p.is_empty() && meta.is_subagent())
@@ -178,7 +184,8 @@ pub(crate) async fn get_parent<H: Host + ?Sized>(
         id: session_id.to_owned(),
     };
     let res: GetSessionRes = call_json(host, services::SESSION, "get_session", &req).await?;
-    Ok(res.session.as_ref().and_then(subagent_parent))
+    let meta = res.session.ok_or_else(|| missing_metadata(session_id))?;
+    Ok(subagent_parent(&meta))
 }
 
 pub(crate) async fn list_parents<H: Host + ?Sized>(
@@ -254,12 +261,10 @@ async fn migrate_record<H: Host + ?Sized>(
         }
         return Ok(());
     }
-    if existing.is_none() {
-        let title = match meta {
-            Some(room) if room.root_session_id == rec.id => root_title(&room.name, &rec.name),
-            _ => rec.name.clone(),
-        };
-        create_root(host, &rec.id, &title).await?;
+    if existing.is_none()
+        && let Some(room) = meta.filter(|room| room.root_session_id == rec.id)
+    {
+        create_root(host, &rec.id, &root_title(&room.name, &rec.name)).await?;
     }
     Ok(())
 }

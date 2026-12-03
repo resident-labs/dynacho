@@ -218,6 +218,38 @@ async fn rooms_session_tree_returns_ancestors_children_and_scopes() {
 }
 
 #[tokio::test]
+async fn missing_session_metadata_is_not_a_root_at_lookup_or_after_restart() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let child = start_child(&state, &host, room_id, "lead", &created.root_session.id).await;
+    let sid = &child.session.id;
+    host.sessions.lock().unwrap().remove(sid);
+
+    for after_restart in [false, true] {
+        if after_restart {
+            crate::wake::reconcile_startup(&state, &host).await.unwrap();
+            assert!(!host.sessions.lock().unwrap().contains_key(sid));
+        }
+
+        let node = tree_call(&state, &host, METHOD_GET_NODE, json!({ "session_id": sid }))
+            .await
+            .unwrap_err();
+        let listing = tree_call(&state, &host, METHOD_LIST_NODES, json!({ "scope_id": room_id }))
+            .await
+            .unwrap_err();
+        let session = owner_call(&state, &host, "get_session", json!({ "session_id": sid }))
+            .await
+            .unwrap_err();
+        for error in [node, listing, session] {
+            assert_eq!(error.code, "session_metadata_missing");
+            assert!(error.message.contains(sid));
+        }
+    }
+}
+
+#[tokio::test]
 async fn rooms_session_seams_include_inactive_and_scope_deliver() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();

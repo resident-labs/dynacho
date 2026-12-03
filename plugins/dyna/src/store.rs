@@ -131,7 +131,17 @@ pub(crate) async fn get_tree<H: Host + ?Sized>(
         return Ok(None);
     };
     let parents = session_meta::list_parents(host).await?;
-    Ok(Some(stored.into_room_tree(&parents)))
+    Ok(Some(stored.into_room_tree(&parents)?))
+}
+
+pub(crate) async fn get_tree_for_wake_reconciliation<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+) -> Result<Option<RoomTree>, HostError> {
+    match get_tree(host, room_id).await {
+        Err(err) if err.code == session_meta::MISSING_METADATA => Ok(None),
+        result => result,
+    }
 }
 
 pub(crate) async fn put_tree<H: Host + ?Sized>(
