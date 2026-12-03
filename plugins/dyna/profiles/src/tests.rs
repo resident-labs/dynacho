@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use crate::api;
 use crate::host::{Host, HostError, HostFuture, block_on, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, ID, OPS_SERVICE, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, SERVICE, TOPIC_APPROVAL_CHECK};
 
 pub(super) const TEST_POOL_SERVICE: &str = "service.test_model_pool";
 
@@ -32,6 +32,7 @@ struct FakeHost {
     kv: Mutex<BTreeMap<(String, String), Value>>,
     sessions: Mutex<BTreeMap<String, (SessionTreeNode, bool)>>,
     calls: Mutex<Vec<(String, String, Value)>>,
+    emits: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
     models: Mutex<BTreeMap<String, Vec<ModelOption>>>,
     op_state: &'static str,
@@ -59,6 +60,7 @@ impl FakeHost {
             kv: Mutex::new(BTreeMap::new()),
             sessions: Mutex::new(BTreeMap::new()),
             calls: Mutex::new(Vec::new()),
+            emits: Mutex::new(Vec::new()),
             account_providers: Mutex::new(Some(default_providers)),
             models: Mutex::new(BTreeMap::new()),
             op_state: "done",
@@ -131,6 +133,16 @@ impl FakeHost {
             .collect()
     }
 
+    fn emits_to(&self, topic: &str) -> Vec<Value> {
+        self.emits
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(t, _)| t == topic)
+            .map(|(_, data)| data.clone())
+            .collect()
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             (services::STORAGE, _) => self.storage(method, input),
@@ -145,7 +157,6 @@ impl FakeHost {
             (svc, "complete") if svc.starts_with("service.custom_") => {
                 Ok(completion(&format!("from {svc}")))
             }
-            (OPS_SERVICE, "op_submit") => Ok(self.op_submit()),
             (services::TOOLS, _) | (SHELL, _) => Ok(Value::Null),
             _ => Err(HostError::new(
                 "service_not_found",
@@ -251,6 +262,23 @@ impl Host for FakeHost {
             .unwrap()
             .push((service.to_owned(), method.to_owned(), input.clone()));
         let result = self.handle(service, method, input);
+        Box::pin(async move { result })
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        self.emits
+            .lock()
+            .unwrap()
+            .push((topic.to_owned(), data.clone()));
+        let result = if topic == TOPIC_APPROVAL_CHECK && !self.op_state.is_empty() {
+            Ok(self.op_submit())
+        } else {
+            Ok(data)
+        };
         Box::pin(async move { result })
     }
 }
