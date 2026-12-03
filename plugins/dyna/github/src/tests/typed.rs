@@ -346,7 +346,7 @@ fn bloated_pr_json(body: &str) -> String {
 }
 
 #[tokio::test]
-async fn pr_edit_returns_a_short_receipt_and_leaves_a_queued_request_pending() {
+async fn pr_edit_returns_a_short_receipt_immediately_and_after_approval() {
     let (state, host) = rig().await;
     let raw = bloated_pr_json(&"body ".repeat(1_000));
     assert!(raw.len() > 18_000);
@@ -365,12 +365,10 @@ async fn pr_edit_returns_a_short_receipt_and_leaves_a_queued_request_pending() {
         .unwrap();
     assert_eq!(root["ok"], true);
     let output = root["output"].as_str().unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(output).unwrap(),
-        json!({
-            "status": 200, "number": 334, "url": "https://github.com/owner/repo/pull/334"
-        })
-    );
+    let receipt = json!({
+        "status": 200, "number": 334, "url": "https://github.com/owner/repo/pull/334"
+    });
+    assert_eq!(serde_json::from_str::<Value>(output).unwrap(), receipt);
 
     let worker = typed((&state, &host), "worker", "tool", call)
         .await
@@ -379,6 +377,35 @@ async fn pr_edit_returns_a_short_receipt_and_leaves_a_queued_request_pending() {
     assert_eq!(queued["state"], "pending");
     assert!(queued["op_id"].is_string());
     assert!(queued.get("url").is_none());
+    let submitted = host.submitted_ops();
+    assert_eq!(submitted[1]["kind"], "github.edit.foreign");
+    let approved = host.run_approved_op(&submitted[1]).await;
+    assert_eq!(approved["state"], "done");
+    assert_eq!(approved["result"]["output"], receipt);
+}
+
+#[tokio::test]
+async fn raw_rest_patch_keeps_the_full_result_even_with_a_typed_reply_field() {
+    let (state, host) = rig().await;
+    let raw = bloated_pr_json("Full description");
+    host.set_http_hook(Arc::new(move |_| {
+        Some(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: raw.clone(),
+        })
+    }));
+    let result = typed((&state, &host), "root1", "github_api", json!({
+        "method": "PATCH", "path": "/repos/owner/repo/pulls/334", "body": {"title": "new"}, "reply": "PrEdit"
+    })).await.unwrap();
+    assert_eq!(result["status"], 200);
+    assert!(
+        result["body"]
+            .as_str()
+            .unwrap()
+            .contains("Full description")
+    );
+    assert!(result.get("url").is_none());
 }
 
 fn unwrap_outside(wrapped: &str, author: &str) -> Value {

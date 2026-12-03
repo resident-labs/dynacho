@@ -9,6 +9,7 @@ use crate::host::{Host, HostError, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::open_gate::{SessionName, failure, room_sessions, submit_op};
 use crate::ops::{PluginState, Principal};
+use crate::ops_api::StoredArgs;
 use crate::rest::{Classified, Normalised, classify, normalise};
 use crate::rest_card::describe;
 use crate::store::{load_issues, load_prs, load_repos};
@@ -25,6 +26,15 @@ pub(crate) struct GithubApiReq {
     query: Value,
     #[serde(default)]
     body: Value,
+    #[serde(skip)]
+    reply: Reply,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) enum Reply {
+    #[default]
+    Rest,
+    PrEdit,
 }
 
 impl GithubApiReq {
@@ -34,6 +44,14 @@ impl GithubApiReq {
             path,
             query: Value::Null,
             body,
+            reply: Reply::Rest,
+        }
+    }
+
+    pub(crate) fn pr_edit(path: String, body: Value) -> Self {
+        Self {
+            reply: Reply::PrEdit,
+            ..Self::new("PATCH", path, body)
         }
     }
 }
@@ -43,6 +61,7 @@ pub(crate) struct Request<'a> {
     pub norm: &'a Normalised,
     pub group: &'static str,
     pub kind: String,
+    pub reply: Reply,
 }
 
 pub(crate) async fn github_api(
@@ -66,7 +85,7 @@ pub(crate) async fn github_api(
     if norm.method == "GET" {
         gate_read::read(state, host, ids, &norm).await
     } else {
-        write(&host, ids, &norm).await
+        write(&host, ids, &norm, req.reply).await
     }
 }
 
@@ -108,6 +127,7 @@ async fn write(
     host: &Arc<dyn Host>,
     ids: (&str, &str),
     norm: &Normalised,
+    reply: Reply,
 ) -> Result<Value, HostError> {
     check_scope(host.as_ref(), ids.1, norm).await?;
     let sessions = room_sessions(host.as_ref(), ids.1).await?;
@@ -132,6 +152,7 @@ async fn write(
         norm,
         group: class.group,
         kind: class.kind(owned),
+        reply,
     };
     submit(host.as_ref(), &request).await
 }
@@ -191,7 +212,12 @@ pub(crate) async fn submit_edit(
 
 pub(crate) async fn submit(host: &dyn Host, req: &Request<'_>) -> Result<Value, HostError> {
     let (summary, card) = describe(req.norm, req.group);
-    let args = encode(req.norm)?;
+    let args = match req.reply {
+        Reply::Rest => encode(req.norm)?,
+        Reply::PrEdit => encode(&StoredArgs::PrEdit {
+            pr_edit: req.norm.clone(),
+        })?,
+    };
     submit_payload(host, req.ids, &req.kind, (summary, card, args)).await
 }
 

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dyna_github_core::{OutsideOrigin, wrap_outside};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::gate::check_scope;
@@ -28,10 +28,11 @@ const PR_TEXT_FIELDS: [(&str, usize); 8] = [
     ("closed_at", 32),
 ];
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(untagged)]
-enum StoredArgs {
+pub(crate) enum StoredArgs {
     Ready(ready::ReadyArgs),
+    PrEdit { pr_edit: Normalised },
     Rest(Normalised),
 }
 
@@ -44,9 +45,10 @@ pub(crate) async fn execute_approved(
         return encode(&execute_open(state, host, approved).await?);
     }
     check_requested_by(&approved)?;
-    let stored = match decode::<StoredArgs>(approved.args.clone())? {
+    let (stored, pr_edit) = match decode::<StoredArgs>(approved.args.clone())? {
         StoredArgs::Ready(args) => return ready::execute(state, host, approved, args).await,
-        StoredArgs::Rest(stored) => stored,
+        StoredArgs::PrEdit { pr_edit } => (pr_edit, true),
+        StoredArgs::Rest(stored) => (stored, false),
     };
     let norm = normalise(
         &stored.method,
@@ -68,7 +70,28 @@ pub(crate) async fn execute_approved(
     if norm.method != "GET" {
         check_scope(host.as_ref(), &approved.room_id, &norm).await?;
     }
+    if pr_edit {
+        let (Some(repo), Some(number)) = (norm.repo(), class.number) else {
+            return Err(invalid_pr_edit());
+        };
+        if class.group != "edit" || norm.method != "PATCH" {
+            return Err(invalid_pr_edit());
+        }
+        let response = fetch(state, host, &norm).await?;
+        if (200..=299).contains(&response.status) {
+            let url = format!("https://github.com/{repo}/pull/{number}");
+            return Ok(json!({ "status": response.status, "number": number, "url": url }));
+        }
+        return shape(&response);
+    }
     send(state, host, &norm).await
+}
+
+fn invalid_pr_edit() -> HostError {
+    HostError::new(
+        "forbidden",
+        "stored PR edit must name a pull request and an edit",
+    )
 }
 
 pub(crate) async fn fetch(

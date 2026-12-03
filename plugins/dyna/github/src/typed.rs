@@ -124,14 +124,14 @@ fn pr_edit(a: &TypedArgs) -> Result<Vec<GithubApiReq>, HostError> {
     let mut sent = Vec::new();
     let pull = fields(vec![("title", some(&a.title)), ("body", some(&a.body))]);
     if pull.as_object().is_some_and(|m| !m.is_empty()) {
-        sent.push(request("PATCH", a.item("pulls")?, pull));
+        sent.push(GithubApiReq::pr_edit(a.item("pulls")?, pull));
     }
     let extra = fields(vec![
         ("labels", some(&a.labels)),
         ("assignees", some(&a.assignees)),
     ]);
     if extra.as_object().is_some_and(|m| !m.is_empty()) {
-        sent.push(request("PATCH", a.item("issues")?, extra));
+        sent.push(GithubApiReq::pr_edit(a.item("issues")?, extra));
     }
     if sent.is_empty() {
         return Err(invalid("edit needs title, body, labels or assignees"));
@@ -255,25 +255,15 @@ pub(crate) async fn run(
         let path = args.item("pulls")?;
         return ready::run(state, host, principal, (&path, action)).await;
     }
-    let compact = |response: Value| {
-        if method == "pr_edit"
-            && let Some(number) = args.number
-            && let Some(status @ 200..=299) = response["status"].as_u64()
-        {
-            let url = format!("https://github.com/{}/pull/{number}", args.repo);
-            return json!({ "status": status, "number": number, "url": url });
-        }
-        response
-    };
     let reqs = match <[GithubApiReq; 1]>::try_from(build(method, &args)?) {
-        Ok([only]) => return github_api(state, host, principal, only).await.map(compact),
+        Ok([only]) => return github_api(state, host, principal, only).await,
         Err(many) => many,
     };
     let mut results = Vec::new();
     for req in reqs {
         results.push(
             match github_api(state, Arc::clone(&host), principal, req).await {
-                Ok(result) => json!({ "ok": true, "result": compact(result) }),
+                Ok(result) => json!({ "ok": true, "result": result }),
                 Err(err) => json!({ "ok": false, "code": err.code, "message": err.message }),
             },
         );

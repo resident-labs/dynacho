@@ -4,7 +4,7 @@ use dyna_github_core::{GitHubClient, format_rfc3339_ms};
 use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
 use serde_json::{Value, json};
 
-use crate::gate::{Request, room_repos, submit};
+use crate::gate::{Reply, Request, room_repos, submit};
 use crate::host::{Host, HostError, call_json};
 use crate::ops::PluginState;
 use crate::ops_api::{fetch, shape};
@@ -115,6 +115,7 @@ async fn read_other(
         norm,
         group: class.group,
         kind: class.kind(true),
+        reply: Reply::Rest,
     };
     submit(host, &request).await
 }
