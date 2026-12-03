@@ -1,6 +1,6 @@
 use dyna_session_contracts::{
     DeliverReq, DeliverRes, InterruptPendingReq, InterruptPendingRes, METHOD_DELIVER,
-    METHOD_INTERRUPT_PENDING, SESSION_INBOX,
+    METHOD_INTERRUPT_PENDING, SESSION_INBOX, UNBOUNDED_TURN_MAX_STEPS,
 };
 use nacho_contracts::agent::{RunTurnReq, SteerReq, SteerRes};
 use nacho_contracts::providers::ResolveModelRes;
@@ -12,8 +12,6 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::DEDUPE_NS;
-
-const DEFAULT_MAX_STEPS: u32 = 12;
 
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
@@ -168,7 +166,7 @@ async fn wake_idle<H: Host + ?Sized>(
         images: Vec::new(),
         attachments,
         model_config: resolved.config,
-        max_steps: DEFAULT_MAX_STEPS,
+        max_steps: UNBOUNDED_TURN_MAX_STEPS,
         step_budget: None,
         supports_vision: Some(resolved.supports_vision),
         context_window: resolved.context_window,

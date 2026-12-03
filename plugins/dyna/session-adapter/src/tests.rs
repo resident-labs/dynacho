@@ -244,6 +244,10 @@ async fn deliver_steers_running_session_and_falls_through_when_queued_zero() {
     assert!(res2.delivered && res2.woke);
     assert_eq!(host.spawned.lock().unwrap().len(), 1);
     assert_eq!(host.spawned.lock().unwrap()[0].prompt, "raced finish");
+    assert_eq!(
+        host.spawned.lock().unwrap()[0].max_steps,
+        dyna_session_contracts::UNBOUNDED_TURN_MAX_STEPS
+    );
 }
 
 #[tokio::test]

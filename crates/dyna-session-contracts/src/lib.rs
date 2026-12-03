@@ -11,6 +11,7 @@ pub const METHOD_LINK_DELIVER: &str = "link_deliver";
 pub const METHOD_LINK_INTERRUPT: &str = "link_interrupt";
 pub const METHOD_GET_NODE: &str = "get_node";
 pub const METHOD_LIST_NODES: &str = "list_nodes";
+pub const UNBOUNDED_TURN_MAX_STEPS: u32 = u32::MAX;
 
 pub use nacho_contracts::file_store::AttachmentRef;
 
