@@ -1,17 +1,5 @@
 use super::*;
 
-async fn setup_warm_instance(host: &FakeHost, gate: &Gate, sid: &str) -> String {
-    let name = setup_running_instance(host, gate, sid).await;
-    let _ = dispatch_ok(
-        host,
-        gate,
-        METHOD_SANDBOX_ENSURE,
-        json!({ "session_id": sid }),
-    )
-    .await;
-    name
-}
-
 fn mock_ok_exec(host: &FakeHost, name: &str, stdout: &str) {
     host.set_http_json(
         "POST",
@@ -42,7 +30,7 @@ async fn warm_run_command_skips_instance_get() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-skip";
-    let name = setup_warm_instance(&host, &gate, sid).await;
+    let name = setup_running_instance(&host, &gate, sid).await;
     mock_ok_exec(&host, &name, "fast\n");
     host.http_calls.lock().unwrap().clear();
 
@@ -81,13 +69,8 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-recover";
-    let name = setup_warm_instance(&host, &gate, sid).await;
-    host.set_http_json(
-        "GET",
-        &format!("/1.0/instances/{name}"),
-        200,
-        json!({ "type": "sync", "metadata": { "name": name, "status": "Stopped", "type": "container" } }),
-    );
+    let name = setup_running_instance(&host, &gate, sid).await;
+    host.mock_incus_instance(&name, "Stopped");
     host.set_http_json(
         "PUT",
         &format!("/1.0/instances/{name}/state"),
@@ -146,7 +129,7 @@ async fn warm_exec_reports_definite_refusals_without_claiming_dispatch() {
         let host = FakeHost::default();
         let gate = Gate::default();
         let sid = "ses-warm-refused";
-        let name = setup_warm_instance(&host, &gate, sid).await;
+        let name = setup_running_instance(&host, &gate, sid).await;
         host.set_http_json(
             "POST",
             &format!("/1.0/instances/{name}/exec"),
@@ -185,7 +168,7 @@ async fn warm_run_command_does_not_retry_unrecognized_post_errors() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let sid = "ses-warm-no-retry";
-    let name = setup_warm_instance(&host, &gate, sid).await;
+    let name = setup_running_instance(&host, &gate, sid).await;
     for status in [404, 500] {
         host.set_http_text(
             "POST",

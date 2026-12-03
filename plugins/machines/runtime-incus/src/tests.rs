@@ -22,6 +22,8 @@ use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
 use crate::sweep;
 
+const CREATED_AT: &str = "2026-12-02T00:00:00Z";
+
 const CAPTURE_URL: &str = "/files?path=/tmp/.nacho-incus-exec/";
 
 fn capture_body(code: i32, stdout: &[u8], stderr: &[u8]) -> String {
@@ -70,6 +72,20 @@ impl FakeHost {
 
     fn mock_capture(&self, code: i32, stdout: &str) {
         self.set_http_text("GET", CAPTURE_URL, 200, &capture_body(code, stdout.as_bytes(), b""));
+    }
+
+    fn mock_incus_instance(&self, name: &str, status: &str) {
+        self.set_http_json(
+            "GET",
+            &format!("/1.0/instances/{name}"),
+            200,
+            json!({ "type": "sync", "metadata": { "name": name, "status": status, "created_at": CREATED_AT } }),
+        );
+    }
+
+    fn mock_new_instance(&self, name: &str) {
+        self.push_http_once("GET", &format!("/1.0/instances/{name}"), 404, "{}");
+        self.mock_incus_instance(name, "Running");
     }
 
     fn set_http_resp(&self, method: &str, url_contains: &str, resp: HttpResponse) {
@@ -265,7 +281,7 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
     api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
         .await
         .unwrap();
-    host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+    host.mock_new_instance(&name);
     host.set_http_json(
         "POST",
         "/1.0/instances",
@@ -338,7 +354,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
     )
     .await
     .unwrap();
-    host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+    host.mock_new_instance(&name);
     host.set_http_json(
         "POST",
         "/1.0/instances",
@@ -385,12 +401,16 @@ async fn setup_running_instance(host: &FakeHost, gate: &Gate, session_id: &str) 
     api::dispatch(host, gate, SERVICE, "configure", configure_payload())
         .await
         .unwrap();
-    host.set_http_json(
-        "GET",
-        &format!("/1.0/instances/{name}"),
+    host.mock_incus_instance(&name, "Running");
+    host.push_http_once(
+        "POST",
+        &format!("/1.0/instances/{name}/exec"),
         200,
-        json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container" } }),
+        r#"{"type":"sync","metadata":{"return":0}}"#,
     );
+    host.push_http_once("GET", CAPTURE_URL, 200, &capture_body(0, b"", b""));
+    dispatch_ok(host, gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": session_id })).await;
+    host.http_calls.lock().unwrap().clear();
     name
 }
 
@@ -462,9 +482,11 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
 
 mod exec_output;
 mod exec_wait;
+mod readiness_clear;
 mod search;
 mod warm_exec;
 mod workspace;
+mod workspace_readiness;
 
 #[tokio::test]
 async fn sandbox_tools_read_and_write_files_roundtrip() {
@@ -534,27 +556,8 @@ async fn sandbox_tools_read_and_write_files_roundtrip() {
 async fn idle_sweep_stops_stale_instances_and_ensure_starts_stopped() {
     let host = FakeHost::default();
     let gate = Gate::default();
-    let name = instance_name_for_session("ses-idle");
-
     *host.now_ms.lock().unwrap() = 1_000;
-    api::dispatch(&host, &gate, SERVICE, "configure", configure_payload())
-        .await
-        .unwrap();
-    host.set_http_json(
-        "GET",
-        &format!("/1.0/instances/{name}"),
-        200,
-        json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container" } }),
-    );
-    let _ = api::dispatch(
-        &host,
-        &gate,
-        SERVICE,
-        METHOD_SANDBOX_ENSURE,
-        json!({ "session_id": "ses-idle" }),
-    )
-    .await
-    .unwrap();
+    let name = setup_running_instance(&host, &gate, "ses-idle").await;
 
     *host.now_ms.lock().unwrap() = 400_000;
     sweep::on_event(&host, &gate, TOPIC_SWEEP).await;
@@ -569,12 +572,7 @@ async fn idle_sweep_stops_stale_instances_and_ensure_starts_stopped() {
     assert_eq!(cap.active_sessions, 0);
     assert_eq!(cap.available_slots, Some(4));
 
-    host.set_http_json(
-        "GET",
-        &format!("/1.0/instances/{name}"),
-        200,
-        json!({ "type": "sync", "metadata": { "name": name, "status": "Stopped", "type": "container" } }),
-    );
+    host.mock_incus_instance(&name, "Stopped");
     let _ = api::dispatch(
         &host,
         &gate,
@@ -887,7 +885,7 @@ async fn sandbox_ensure_supports_local_and_registry_image_refs() {
         )
         .await
         .unwrap();
-        host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+        host.mock_new_instance(&name);
         host.set_http_json(
             "POST",
             &format!("/1.0/instances/{name}/exec"),

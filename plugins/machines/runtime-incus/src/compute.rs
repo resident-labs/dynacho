@@ -13,7 +13,7 @@ use crate::api::{
 use crate::client;
 use crate::host::{Gate, Host, HostError, encode};
 use crate::manifest::{INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID};
-use crate::store;
+use crate::{readiness, store};
 use crate::tools::shell_quote;
 
 pub(crate) fn map_incus_status(status: &str) -> ComputeState {
@@ -101,15 +101,15 @@ pub(crate) async fn clear<H: Host>(
     gate: &Gate,
     req: ClearReq,
 ) -> Result<Value, HostError> {
-    if let Some(record) = load_instance(host, &req.session_id).await? {
-        if let Ok(config) = load_config(host).await
-            && config.is_configured()
-        {
-            let _ = client::stop_instance(host, &config, &record.instance_name).await;
-            let _ = client::delete_instance(host, &config, &record.instance_name).await;
-        }
+    {
         let _hold = gate.hold().await;
-        let _ = store::delete(host, NAMESPACE, &instance_key(&req.session_id)).await;
+        if let Some(record) = load_instance(host, &req.session_id).await? {
+            readiness::forget(host, &req.session_id).await?;
+            let config = load_config(host).await?;
+            let _ = client::stop_instance(host, &config, &record.instance_name).await;
+            client::delete_instance(host, &config, &record.instance_name).await?;
+            store::delete(host, NAMESPACE, &instance_key(&req.session_id)).await?;
+        }
     }
     emit_updated(host).await?;
     encode(&ClearRes {
