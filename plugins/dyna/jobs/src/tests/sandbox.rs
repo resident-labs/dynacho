@@ -497,19 +497,16 @@ async fn a_definite_sandbox_refusal_fails_immediately_without_a_timer() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
     host.refuse_sandbox_launch();
-    let err = crate::api::dispatch(
-        &state,
-        host.as_ref(),
-        (crate::manifest::SERVICE, "invoke_tool"),
-        json!({
-            "session_id": "s1",
-            "tool_name": "run_command",
-            "arguments": { "command": "do work" }
-        }),
+    let result = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "do work" }),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, crate::shell::SANDBOX_EXEC_NOT_DISPATCHED);
+    .await;
+    assert!(!result.ok);
+    assert_eq!(result.summary, "error [sandbox_exec_not_dispatched]");
+    assert_eq!(result.output, "sandbox refused the launch");
     let jobs = crate::store::session_jobs(host.as_ref(), "s1")
         .await
         .unwrap();

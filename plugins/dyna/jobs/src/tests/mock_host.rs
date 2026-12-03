@@ -18,6 +18,11 @@ use crate::host::{Gate, Host, HostError, HostFuture, encode};
 use crate::manifest::SERVICE;
 use crate::state::JobsState;
 
+enum SandboxLaunchFault {
+    Refused,
+    LostReply,
+}
+
 struct MockState {
     kv: BTreeMap<(String, String), Value>,
     now_ms: i64,
@@ -39,8 +44,7 @@ struct MockState {
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
-    lose_sandbox_launch_reply: bool,
-    refuse_sandbox_launch: bool,
+    sandbox_launch_fault: Option<SandboxLaunchFault>,
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
@@ -99,8 +103,7 @@ impl MockHost {
                 next_pid: 4000,
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
-                lose_sandbox_launch_reply: false,
-                refuse_sandbox_launch: false,
+                sandbox_launch_fault: None,
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
@@ -150,11 +153,11 @@ impl MockHost {
     }
 
     pub(crate) fn lose_sandbox_launch_reply(&self) {
-        self.state.lock().unwrap().lose_sandbox_launch_reply = true;
+        self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::LostReply);
     }
 
     pub(crate) fn refuse_sandbox_launch(&self) {
-        self.state.lock().unwrap().refuse_sandbox_launch = true;
+        self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::Refused);
     }
 
     pub(crate) fn finish_job(&self, id: &str, code: i32, out: &str) {
@@ -476,14 +479,19 @@ impl MockHost {
         let launch = arguments["command"]
             .as_str()
             .is_some_and(|command| command.contains("setsid"));
-        if launch && std::mem::take(&mut self.state.lock().unwrap().refuse_sandbox_launch) {
+        let fault = if launch {
+            self.state.lock().unwrap().sandbox_launch_fault.take()
+        } else {
+            None
+        };
+        if matches!(fault, Some(SandboxLaunchFault::Refused)) {
             return Err(HostError::new(
                 crate::shell::SANDBOX_EXEC_NOT_DISPATCHED,
                 "sandbox refused the launch",
             ));
         }
         let out = self.shell(arguments)?;
-        if launch && std::mem::take(&mut self.state.lock().unwrap().lose_sandbox_launch_reply) {
+        if matches!(fault, Some(SandboxLaunchFault::LostReply)) {
             return Err(HostError::new("unavailable", "sandbox reply was lost"));
         }
         Ok(json!({
