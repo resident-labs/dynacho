@@ -11,12 +11,11 @@ use dyna_accounts_contracts::{
     REPORT_OUTCOME, ReportOutcomeReq, ReportOutcomeRes, SET_ACCOUNT_STATE, SetAccountStateReq,
     UNREGISTER_PLUGIN, UPSERT_ACCOUNT, UpsertAccountReq,
 };
+use nacho_contracts::runtime::{
+    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
+};
 use nacho_contracts::storage::{
     KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
-};
-use sandbox_contracts::{
-    METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
-    TOPIC_AGENT_CLI_MCP_SERVERS,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -27,7 +26,7 @@ use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
     ACCOUNTS_SERVICE, RUNTIMES_SERVICE, SERVICE, SESSION_SERVICE, STORAGE_SERVICE, TOOLS_SERVICE,
 };
-use crate::turn::{AgentCliState, ClientFactory};
+use crate::turn::{AgentCliState, ClientFactory, TOPIC_AGENT_CLI_MCP_SERVERS};
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec};
 
 const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
@@ -56,6 +55,7 @@ struct FakeHost {
     tool_defs: Mutex<Vec<Value>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
+    pre_model_messages: Mutex<Vec<String>>,
     system_prompt: Mutex<Option<String>>,
     now: AtomicI64,
 }
@@ -87,6 +87,7 @@ impl FakeHost {
             })]),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
+            pre_model_messages: Mutex::new(Vec::new()),
             system_prompt: Mutex::new(None),
             now: AtomicI64::new(1_700_000_000),
         }
@@ -110,8 +111,26 @@ impl FakeHost {
         match (service, method) {
             (STORAGE_SERVICE, _) => self.storage(method, input),
             (SESSION_SERVICE, "append_event") => {
-                self.session_events.lock().unwrap().push(input);
-                Ok(Value::Null)
+                let mut events = self.session_events.lock().unwrap();
+                let sid = input["session_id"].as_str().unwrap_or_default().to_owned();
+                let kind = input["kind"].as_str().unwrap_or_default().to_owned();
+                let payload = input.get("payload").cloned().unwrap_or(Value::Null);
+                let seq = u64::try_from(
+                    events
+                        .iter()
+                        .filter(|e| e["session_id"].as_str() == Some(sid.as_str()))
+                        .count(),
+                )
+                .unwrap_or(0)
+                    + 1;
+                events.push(input);
+                Ok(json!({
+                    "seq": seq,
+                    "session_id": sid,
+                    "kind": kind,
+                    "payload": payload,
+                    "created_at": 0,
+                }))
             }
             (FAKE_SANDBOX_SERVICE, METHOD_SANDBOX_ENSURE) => Ok(json!({
                 "session_id": input["session_id"],
@@ -375,6 +394,16 @@ impl Host for FakeHost {
             let extra = self.extra_mcp_servers.lock().unwrap().clone();
             if let Some(servers) = out.get_mut("servers").and_then(Value::as_array_mut) {
                 servers.extend(extra);
+            }
+            return Box::pin(async move { Ok(out) });
+        }
+        if topic == nacho_contracts::topics::AGENT_PRE_MODEL {
+            let mut out = data;
+            let extra = self.pre_model_messages.lock().unwrap().clone();
+            if let Some(msgs) = out.get_mut("messages").and_then(Value::as_array_mut) {
+                for content in extra {
+                    msgs.push(json!({ "content": content, "visible": false }));
+                }
             }
             return Box::pin(async move { Ok(out) });
         }

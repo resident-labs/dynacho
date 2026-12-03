@@ -42,6 +42,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     });
     let input = TurnLaunchInput {
         session_id: &req.session_id,
+        turn_id: req.turn_id,
         provider: &req.model_config.provider,
         model: &req.model_config.model,
         prompt: &req.prompt,

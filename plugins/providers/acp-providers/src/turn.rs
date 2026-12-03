@@ -6,15 +6,17 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nacho_contracts::agent::{
-    ClearReq, ClearRes, ResumeReq, RunTurnReq, SteerReq, SteerRes, SystemPromptPayload, TurnRes,
+    ClearReq, ClearRes, PreModelPayload, ResumeReq, RunTurnReq, SteerReq, SteerRes,
+    SystemPromptPayload, TurnRes,
 };
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
-use sandbox_contracts::TOPIC_AGENT_CLI_MCP_SERVERS;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
+
+pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
 
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
@@ -47,7 +49,6 @@ pub struct AgentCliState {
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
     ui_notifier: Mutex<Option<UiNotifier>>,
-    turn_counter: AtomicU32,
 }
 
 impl AgentCliState {
@@ -66,7 +67,6 @@ impl AgentCliState {
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
             ui_notifier: Mutex::new(None),
-            turn_counter: AtomicU32::new(1),
         }
     }
 
@@ -131,6 +131,7 @@ pub(crate) struct TurnContext {
 
 pub(crate) struct TurnLaunchInput<'a> {
     pub(crate) session_id: &'a str,
+    pub(crate) turn_id: u64,
     pub(crate) provider: &'a str,
     pub(crate) model: &'a str,
     pub(crate) prompt: &'a str,
@@ -143,20 +144,7 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
     host: &H,
     mut req: RunTurnReq,
 ) -> Result<TurnRes, HostError> {
-    let input = TurnLaunchInput {
-        session_id: &req.session_id,
-        provider: &req.model_config.provider,
-        model: &req.model_config.model,
-        prompt: &req.prompt,
-        account_id: req.model_config.account_id.as_deref(),
-        system_prompt: None,
-    };
-    let ctx = prepare_turn(state, host, input).await?;
-    let vendor = vendor_for(state, &ctx.provider_id)?;
     let supports_vision = req.supports_vision.unwrap_or(false);
-    ctx.managed
-        .supports_vision
-        .store(supports_vision, Ordering::SeqCst);
     let (suffix, extra_images) = crate::attachments::resolve_attachments(
         host,
         &req.session_id,
@@ -166,16 +154,29 @@ pub(crate) async fn run_turn<H: Host + ?Sized>(
     )
     .await;
     let user_prompt = crate::attachments::append_suffix(&req.prompt, &suffix);
-    let prompt = crate::attachments::append_suffix(&ctx.effective_prompt, &suffix);
     req.images.extend(extra_images);
-    events::append_user_message(host, &req.session_id, &user_prompt, &req.images).await?;
-    let turn_id = u64::from(state.turn_counter.fetch_add(1, Ordering::Relaxed));
+    let turn_id =
+        events::append_user_message(host, &req.session_id, &user_prompt, &req.images).await?;
+    let input = TurnLaunchInput {
+        session_id: &req.session_id,
+        turn_id,
+        provider: &req.model_config.provider,
+        model: &req.model_config.model,
+        prompt: &user_prompt,
+        account_id: req.model_config.account_id.as_deref(),
+        system_prompt: None,
+    };
+    let ctx = prepare_turn(state, host, input).await?;
+    let vendor = vendor_for(state, &ctx.provider_id)?;
+    ctx.managed
+        .supports_vision
+        .store(supports_vision, Ordering::SeqCst);
     execute_prompt_with_retries(
         state,
         host,
         &vendor,
         &ctx,
-        (&req.session_id, &prompt, &req.images, turn_id),
+        (&req.session_id, &ctx.effective_prompt, &req.images, turn_id),
     )
     .await
 }
@@ -300,7 +301,7 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     let (managed, is_new) =
         ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
-    let effective_prompt = if is_new
+    let base_prompt = if is_new
         && prompt_meta.is_none()
         && !has_session_agent
         && !vendor.passes_system_prompt_at_launch()
@@ -310,12 +311,40 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     } else {
         input.prompt.to_owned()
     };
+    let effective_prompt = match collect_pre_model_prefix(host, input.session_id, input.turn_id).await {
+        Some(prefix) if !base_prompt.is_empty() => format!("{prefix}\n\n{base_prompt}"),
+        Some(prefix) => prefix,
+        None => base_prompt,
+    };
     Ok(TurnContext {
         provider_id,
         account_id,
         managed,
         effective_prompt,
     })
+}
+
+async fn collect_pre_model_prefix<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    turn_id: u64,
+) -> Option<String> {
+    let payload = PreModelPayload {
+        session_id: session_id.to_owned(),
+        turn_id,
+        step: 0,
+        messages: Vec::new(),
+    };
+    let encoded = encode(&payload).ok()?;
+    let raw = host.emit(topics::AGENT_PRE_MODEL, encoded).await.ok()?;
+    let resolved: PreModelPayload = decode(raw).ok()?;
+    let parts: Vec<&str> = resolved
+        .messages
+        .iter()
+        .map(|msg| msg.content.trim())
+        .filter(|text| !text.is_empty())
+        .collect();
+    (!parts.is_empty()).then(|| parts.join("\n\n"))
 }
 
 fn resolve_single_account(

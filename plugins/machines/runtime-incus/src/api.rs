@@ -1,16 +1,13 @@
 use nacho_contracts::runtime::{
-    ComputeState, RegisterRuntimeReq, RuntimeDeployedResource, RuntimeDeploymentInventory,
-    RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
+    ComputeState, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
+    METHOD_SANDBOX_LIST_TOOLS, RegisterRuntimeReq, RuntimeDeployedResource,
+    RuntimeDeploymentInventory, RuntimeReadiness, RuntimeTarget, SandboxCapacityRes,
+    SandboxEnsureReq, SandboxEnsureRes, SandboxListToolsReq, UnregisterRuntimeReq,
 };
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolReq;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{UiActionReq, UiActionRes};
-use sandbox_contracts::{
-    METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
-    METHOD_SANDBOX_LIST_TOOLS, SandboxCapacityRes, SandboxEnsureReq, SandboxEnsureRes,
-    SandboxListToolsReq,
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -398,8 +395,24 @@ async fn sandbox_invoke_tool<H: Host>(
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
     let config = load_config(host).await?;
-    let mut record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-    let res = tools::invoke(host, &config, &record, req).await?;
+    let (mut record, res) = if req.tool_name == "run_command"
+        && let Some(cached) = load_instance(host, &req.session_id).await?
+        && cached.awake
+    {
+        match tools::invoke(host, &config, &cached, req.clone()).await {
+            Ok(res) => (cached, res),
+            Err(err) if err.code == client::ERR_INSTANCE_UNAVAILABLE => {
+                let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+                let res = tools::invoke(host, &config, &ensured, req).await?;
+                (ensured, res)
+            }
+            Err(err) => return Err(err),
+        }
+    } else {
+        let ensured = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+        let res = tools::invoke(host, &config, &ensured, req).await?;
+        (ensured, res)
+    };
     record.last_active_ms = host.now_ms();
     save_instance(host, gate, &record).await?;
     encode(&res)

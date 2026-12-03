@@ -5,11 +5,12 @@ use std::sync::atomic::AtomicUsize;
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountState, AccountSummary, REPORT_OUTCOME,
 };
-use sandbox_contracts::{
+use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL, METHOD_SANDBOX_LIST_TOOLS,
-    SANDBOX_ROUTER_SERVICE,
 };
 use serde_json::{Value, json};
+
+const SANDBOX_ROUTER_SERVICE: &str = "service.sandbox_router";
 
 use super::*;
 use crate::accounts::{reconcile_missing_credentials, record_signin_completed};

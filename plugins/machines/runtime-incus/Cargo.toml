@@ -13,7 +13,6 @@ base64 = { workspace = true }
 dyna-ui-nodes = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
-sandbox-contracts = { workspace = true }
 sandbox-codemode = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
