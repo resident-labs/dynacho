@@ -346,6 +346,61 @@ async fn a_missing_acp_result_saves_the_exact_capped_mcp_reply() {
 }
 
 #[tokio::test]
+async fn uncapped_mcp_replies_are_retained_for_success_and_failure_within_the_bound() {
+    let host = Arc::new(FakeHost::new());
+    host.session_tool_modes
+        .lock()
+        .unwrap()
+        .insert("ses_r".to_owned(), "normal".to_owned());
+    let registry = Arc::new(McpRegistry::default());
+    let mut auth = make_mcp_auth();
+    auth.vendor = FakeVendor::arc("fake-vibe", false);
+    let vendor = Arc::clone(&auth.vendor);
+    registry.insert("ses_r".to_owned(), auth);
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    let url = format!("http://{}/mcp/ses_r/sandbox", server.addr);
+    let mut projection = TurnProjection::with_mcp(registry.session_telemetry("ses_r"), vendor);
+    for (tool, arguments, ok, retained) in [
+        ("read_file", json!({"path":"short"}), true, true),
+        ("code_exec", json!({"code":"1+1"}), false, true),
+        ("read_file", json!({"path":"🦊".repeat(8_000)}), true, false),
+    ] {
+        let (_, response) = post_mcp(
+            &url,
+            "secret123",
+            json!({
+                "jsonrpc":"2.0", "id":1, "method":"tools/call",
+                "params":{"name":tool, "arguments":arguments},
+            }),
+        )
+        .await;
+        assert_eq!(response["result"]["isError"], !ok);
+        let reply = response["result"]["content"][0]["text"].as_str().unwrap();
+        let name = format!("Run mcp_sandbox_{tool}");
+        let status = if ok { "completed" } else { "failed" };
+        project_results(
+            &host,
+            &mut projection,
+            [
+                call("sandbox", &name, arguments),
+                completion("sandbox", json!({"status":status})),
+            ],
+        )
+        .await;
+        let results = saved_results(&host);
+        let saved = results.last().unwrap();
+        assert_eq!(saved["result"]["ok"], ok);
+        assert!(saved["duration_ms"].is_u64());
+        assert_eq!(saved["result"]["output"], if retained { reply } else { "" });
+        if !retained {
+            assert!(reply.len() > 16 * 1024);
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_first_substantive_vendor_output_wins_over_bridge_text() {
     let host = FakeHost::new();
     let telemetry = Arc::new(ToolTelemetry::default());

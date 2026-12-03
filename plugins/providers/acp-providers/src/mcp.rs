@@ -20,6 +20,8 @@ use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::AcpVendor;
 
+const MAX_TELEMETRY_OUTPUT_BYTES: usize = 16 * 1024;
+
 pub(crate) fn allowed_mcp_server_names(mcp_servers: &[Value]) -> Vec<String> {
     let mut names = Vec::new();
     for spec in mcp_servers {
@@ -385,12 +387,11 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let cap = auth.vendor.max_tool_result_bytes();
-    let (reply, text) = mcp_tool_result(&res, cap);
+    let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
     if let Some(pending) = pending {
         let _ = pending.set(ToolCallTelemetry {
             ok: res.ok,
-            output: (res.ok && cap.is_some()).then(|| text.into_owned()),
+            output: (text.len() <= MAX_TELEMETRY_OUTPUT_BYTES).then(|| text.into_owned()),
             backend_used: res.backend_used,
             duration_ms,
             mcp_started_at_ms,
