@@ -182,7 +182,10 @@ async fn invoke_isolate_or_promote<H: Host>(
             host.call(service, METHOD_SANDBOX_INVOKE_TOOL, input.clone())
                 .await
         }
-        None => host.call(services::TOOLS, "invoke", input.clone()).await,
+        None => {
+            host.call(services::TOOLS, "invoke", with_host_only(input.clone()))
+                .await
+        }
     };
     match first {
         Ok(val) => Ok(val),
@@ -203,11 +206,19 @@ async fn invoke_on_pin<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     if pin.runtime_id == LOCAL_RUNTIME_ID {
-        host.call(services::TOOLS, "invoke", input).await
+        host.call(services::TOOLS, "invoke", with_host_only(input))
+            .await
     } else {
         host.call(&pin.service, METHOD_SANDBOX_INVOKE_TOOL, input)
             .await
     }
+}
+
+fn with_host_only(mut input: Value) -> Value {
+    if let Some(map) = input.as_object_mut() {
+        map.insert("host_only".to_owned(), Value::Bool(true));
+    }
+    input
 }
 
 fn is_promotion_error(err: &HostError) -> bool {

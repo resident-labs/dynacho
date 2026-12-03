@@ -190,8 +190,14 @@ impl Host for FakeHost {
             })),
             (services::RUNTIMES, "register" | "unregister")
             | (services::TIMER, "schedule" | "cancel") => Ok(Value::Null),
-            (services::TOOLS, "list_defs") => Ok(json!({ "tools": [{ "name": "local_read" }] })),
-            (services::TOOLS, "invoke") => Ok(json!({ "ok": true, "summary": "local", "output": "local_ok" })),
+            (services::TOOLS, "list_defs") => {
+                assert_eq!(input["host_only"], Value::Bool(true));
+                Ok(json!({ "tools": [{ "name": "local_read" }] }))
+            }
+            (services::TOOLS, "invoke") => {
+                assert_eq!(input["host_only"], Value::Bool(true));
+                Ok(json!({ "ok": true, "summary": "local", "output": "local_ok" }))
+            }
             _ => self.handle_backend(service, method, input),
         };
         Box::pin(async move { res })

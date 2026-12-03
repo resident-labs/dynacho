@@ -102,28 +102,20 @@ async fn resolve_sandbox_runtime<H: Host + ?Sized>(
     sess: &SessionRecord,
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
-) -> (Option<String>, bool) {
+) -> Option<String> {
     if let Some(rt) = normalize_runtime(sess.runtime.as_deref()) {
-        return if rt == "local" {
-            (None, true)
-        } else {
-            (Some(rt), false)
-        };
+        return (rt != "local").then_some(rt);
     }
     if sess.host.trim() == "local" {
-        return (None, configured_default_runtime(host).await.is_some());
+        return None;
     }
     if let Some(rt) = normalize_runtime(room_runtime) {
-        return if rt == "local" {
-            (None, true)
-        } else {
-            (Some(rt), false)
-        };
+        return (rt != "local").then_some(rt);
     }
     if let Some(default_rt) = configured_default_runtime(host).await {
-        return (Some(default_rt), false);
+        return Some(default_rt);
     }
-    (box_runtime(remote_runtime, &sess.host).map(str::to_owned), false)
+    box_runtime(remote_runtime, &sess.host).map(str::to_owned)
 }
 
 pub(crate) async fn bind_session_runtime<H: Host + ?Sized>(
@@ -141,7 +133,7 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     room_runtime: Option<&str>,
     remote_runtime: Option<&str>,
 ) {
-    let (sandbox_rt, _) = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
+    let sandbox_rt = resolve_sandbox_runtime(host, sess, room_runtime, remote_runtime).await;
     set_thread_runtime(host, &sess.id, "local").await;
     let sandbox = sandbox_rt.as_deref().unwrap_or("local");
     set_thread_sandbox(host, &sess.id, sandbox).await;
