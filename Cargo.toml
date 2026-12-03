@@ -2,7 +2,6 @@
 resolver = "3"
 members = [
     "crates/dyna-accounts-contracts",
-    "crates/dyna-compute-hosts-contracts",
     "crates/dyna-room",
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
@@ -24,11 +23,6 @@ members = [
     "plugins/dyna/workflows",
     "plugins/dyna/workflows/core",
     "plugins/files/office-preview",
-    "plugins/machines/ci",
-    "plugins/machines/ci/core",
-    "plugins/machines/ci/egress",
-    "plugins/machines/images",
-    "plugins/machines/images/core",
     "plugins/machines/runtime-boat",
     "plugins/machines/runtime-incus",
     "plugins/machines/sandbox-router",
@@ -67,10 +61,7 @@ dbg_macro = "deny"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
-dyna-compute-hosts-contracts = { path = "crates/dyna-compute-hosts-contracts" }
-dyna-ci-core = { path = "plugins/machines/ci/core" }
 dyna-github-core = { path = "plugins/dyna/github/core" }
-dyna-images-core = { path = "plugins/machines/images/core" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-session-contracts = { path = "crates/dyna-session-contracts" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }

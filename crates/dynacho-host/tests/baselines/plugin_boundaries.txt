@@ -11,7 +11,3 @@ hardcoded_backend	plugins/providers/accounts	claude	transitional: migration.rs o
 hardcoded_backend	plugins/providers/accounts	codex	transitional: migration.rs one-time legacy KV migration
 hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs one-time legacy KV migration
 hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration
-legacy_dep	plugins/machines/ci	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
-legacy_dep	plugins/machines/ci	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
-legacy_dep	plugins/machines/images	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
-legacy_dep	plugins/machines/images	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
