@@ -7,6 +7,7 @@ pub mod compare;
 pub mod error;
 pub mod excerpt;
 pub mod feeds;
+pub mod git_http;
 pub mod outside;
 pub mod poller;
 pub mod render;

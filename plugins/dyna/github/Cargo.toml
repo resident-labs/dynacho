@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 dyna-github-core = { workspace = true }
 dyna-session-contracts = { workspace = true }
+getrandom = { workspace = true }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
 serde = { workspace = true }

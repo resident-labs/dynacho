@@ -1,12 +1,14 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use dyna_github_core::{
     GitHubClient, IssueState, IssueSummary, ItemMeta, OutsideOrigin, Poller, PrState, PrSummary,
     RoomPrWatch, SharedClientState, SharedPollerState, TrackedIssue, TrackedPr, valid_repo,
     wrap_outside,
 };
+use nacho_contracts::topics;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::gate_read::quota_guard;
 use crate::host::{Host, HostError};
@@ -18,12 +20,21 @@ use crate::store::{
 };
 use crate::transport::NachoGitHubTransport;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitIdentity {
+    pub name: String,
+    pub email: String,
+}
+
 #[derive(Default)]
 pub struct PluginState {
     pub(crate) token: Arc<RwLock<String>>,
     pub(crate) client_state: SharedClientState,
     pub(crate) poller_state: SharedPollerState,
     pub(crate) api_base: Option<String>,
+    pub(crate) git_base_url: RwLock<Option<String>>,
+    pub(crate) git_identity: RwLock<Option<GitIdentity>>,
+    pub(crate) default_branches: Mutex<BTreeMap<String, String>>,
 }
 
 impl PluginState {
@@ -32,11 +43,52 @@ impl PluginState {
         Self::default()
     }
 
+    pub(crate) fn set_git_base_url(&self, url: Option<String>) {
+        let normalized = url
+            .map(|s| s.trim().trim_end_matches('/').to_owned())
+            .filter(|s| !s.is_empty());
+        *self.git_base_url.write().unwrap_or_else(|e| e.into_inner()) = normalized;
+    }
+
+    pub(crate) fn git_base_url(&self) -> Option<String> {
+        self.git_base_url
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn cached_git_identity(&self) -> Option<GitIdentity> {
+        self.git_identity
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_cached_git_identity(&self, identity: GitIdentity) {
+        *self.git_identity.write().unwrap_or_else(|e| e.into_inner()) = Some(identity);
+    }
+
+    pub(crate) fn cached_default_branch(&self, repo: &str) -> Option<String> {
+        self.default_branches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(repo)
+            .cloned()
+    }
+
+    pub(crate) fn set_cached_default_branch(&self, repo: &str, branch: String) {
+        self.default_branches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(repo.to_owned(), branch);
+    }
+
     pub(crate) fn clear_token(&self) {
         self.token
             .write()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        *self.git_identity.write().unwrap_or_else(|e| e.into_inner()) = None;
         self.client_state.clear_viewer();
     }
 
@@ -216,6 +268,24 @@ pub(crate) struct UnregisterRepoReq {
     pub repo: String,
     #[serde(default)]
     pub room_id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub(crate) struct ListReposReq {
+    #[serde(default)]
+    pub room_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct RoomRepoInfo {
+    pub repo: String,
+    pub room_id: String,
+    pub pr_events: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ListReposRes {
+    pub repos: Vec<RoomRepoInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -699,24 +769,66 @@ pub(crate) async fn register_repo(
     if !valid_repo(&req.repo) {
         return Err(HostError::new("invalid", "repo must be owner/name"));
     }
-    let reg_id = format!("reg_{}", host.now_ms());
-    let _hold = host.gate().hold().await;
-    let mut repos = load_repos(host).await?;
-    repos.insert(
-        req.repo.clone(),
-        RegisteredRepo {
-            repo: req.repo.clone(),
-            room_id: req.room_id.clone(),
-            registration: reg_id,
-            pr_events: req.pr_events,
-        },
-    );
-    put_kv(host, KEY_REPOS, &repos).await?;
-    let mut watches = load_room_watches(host).await?;
-    if sync_repo_watches(&mut watches, &req.repo, repos.get(&req.repo)) {
-        put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
+    if req.room_id.trim().is_empty() {
+        return Err(HostError::new("invalid", "room_id is required"));
     }
+    let reg_id = format!("reg_{}", host.now_ms());
+    {
+        let _hold = host.gate().hold().await;
+        let mut repos = load_repos(host).await?;
+        if let Some(existing) = repos
+            .values()
+            .find(|r| r.repo.eq_ignore_ascii_case(&req.repo) && r.room_id != req.room_id)
+        {
+            return Err(HostError::new(
+                "conflict",
+                format!(
+                    "repository {} is already registered to room {}",
+                    existing.repo, existing.room_id
+                ),
+            ));
+        }
+        repos.insert(
+            req.repo.clone(),
+            RegisteredRepo {
+                repo: req.repo.clone(),
+                room_id: req.room_id.clone(),
+                registration: reg_id,
+                pr_events: req.pr_events,
+            },
+        );
+        put_kv(host, KEY_REPOS, &repos).await?;
+        let mut watches = load_room_watches(host).await?;
+        if sync_repo_watches(&mut watches, &req.repo, repos.get(&req.repo)) {
+            put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
+        }
+    }
+    let _ = host
+        .emit(
+            topics::UI_UPDATED,
+            json!({ "kind": "github_repos", "room_id": req.room_id }),
+        )
+        .await;
     Ok(())
+}
+
+pub(crate) async fn list_repos(
+    host: &dyn Host,
+    principal: &Principal,
+    req: ListReposReq,
+) -> Result<ListReposRes, HostError> {
+    let target_room = resolve_list_room(principal, &req.room_id)?;
+    let repos = load_repos(host).await?;
+    let list = repos
+        .into_values()
+        .filter(|r| target_room.is_empty() || r.room_id == target_room)
+        .map(|r| RoomRepoInfo {
+            repo: r.repo,
+            room_id: r.room_id,
+            pr_events: r.pr_events,
+        })
+        .collect();
+    Ok(ListReposRes { repos: list })
 }
 
 fn sync_repo_watches(
@@ -747,18 +859,33 @@ pub(crate) async fn unregister_repo(
     host: &dyn Host,
     req: UnregisterRepoReq,
 ) -> Result<(), HostError> {
-    let _hold = host.gate().hold().await;
-    let mut repos = load_repos(host).await?;
-    repos.remove(&req.repo);
-    put_kv(host, KEY_REPOS, &repos).await?;
-    let mut watches = load_room_watches(host).await?;
-    if let Some(list) = watches.get_mut(&req.repo) {
-        list.retain(|w| !req.room_id.is_empty() && w.room != req.room_id);
-        if list.is_empty() {
-            watches.remove(&req.repo);
+    let removed_room = {
+        let _hold = host.gate().hold().await;
+        let mut repos = load_repos(host).await?;
+        let removed_room = repos.remove(&req.repo).map(|r| r.room_id);
+        put_kv(host, KEY_REPOS, &repos).await?;
+        let mut watches = load_room_watches(host).await?;
+        if let Some(list) = watches.get_mut(&req.repo) {
+            list.retain(|w| !req.room_id.is_empty() && w.room != req.room_id);
+            if list.is_empty() {
+                watches.remove(&req.repo);
+            }
         }
-    }
-    put_kv(host, KEY_ROOM_WATCHES, &watches).await
+        put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
+        removed_room
+    };
+    let room_id = if !req.room_id.is_empty() {
+        req.room_id
+    } else {
+        removed_room.unwrap_or_default()
+    };
+    let _ = host
+        .emit(
+            topics::UI_UPDATED,
+            json!({ "kind": "github_repos", "room_id": room_id }),
+        )
+        .await;
+    Ok(())
 }
 
 pub(crate) async fn reconcile_room_watches(host: &dyn Host) {

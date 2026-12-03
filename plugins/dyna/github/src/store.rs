@@ -7,7 +7,9 @@ use dyna_github_core::{
     RepoState, RoomPrWatch, TrackedIssue, TrackedPr, render_issue_changed, render_pr_changed,
 };
 use nacho_contracts::services;
-use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
+use nacho_contracts::storage::{
+    KvDeleteReq, KvGetReq, KvGetRes, KvListReq, KvListRes, KvPutReq,
+};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +78,33 @@ where
         value: encode(value)?,
     };
     call_void(host, services::STORAGE, "kv_put", &req).await
+}
+
+pub(crate) async fn delete_kv<H: Host + ?Sized>(host: &H, key: &str) -> Result<(), HostError> {
+    let req = KvDeleteReq {
+        namespace: NAMESPACE.to_owned(),
+        key: key.to_owned(),
+    };
+    call_void(host, services::STORAGE, "kv_delete", &req).await
+}
+
+pub(crate) async fn list_kv<H, T>(host: &H, prefix: &str) -> Result<Vec<(String, T)>, HostError>
+where
+    H: Host + ?Sized,
+    T: DeserializeOwned,
+{
+    let req = KvListReq {
+        namespace: NAMESPACE.to_owned(),
+        prefix: prefix.to_owned(),
+    };
+    let res: KvListRes = call_json(host, services::STORAGE, "kv_list", &req).await?;
+    let mut out = Vec::with_capacity(res.entries.len());
+    for entry in res.entries {
+        let parsed = serde_json::from_value(entry.value)
+            .map_err(|error| HostError::new("storage_decode", error.to_string()))?;
+        out.push((entry.key, parsed));
+    }
+    Ok(out)
 }
 
 pub(crate) async fn modify<H, T, R, F>(host: &H, key: &str, mutate: F) -> Result<R, HostError>

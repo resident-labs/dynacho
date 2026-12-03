@@ -89,6 +89,10 @@ struct MockState {
     submitted: Vec<Value>,
     ops_mounted: bool,
     tool_calls: Vec<(String, Value)>,
+    sandbox_runtime_id: Option<String>,
+    sandbox_calls: Vec<(String, Value)>,
+    sandbox_fail_msg: Option<String>,
+    session_tree_fail: Option<String>,
 }
 
 impl MockState {
@@ -111,6 +115,10 @@ impl MockState {
             submitted: Vec::new(),
             ops_mounted: true,
             tool_calls: Vec::new(),
+            sandbox_runtime_id: None,
+            sandbox_calls: Vec::new(),
+            sandbox_fail_msg: None,
+            session_tree_fail: None,
         }
     }
 
@@ -175,6 +183,75 @@ impl MockHost {
         self.state.lock().unwrap().tool_calls.clone()
     }
 
+    pub(crate) fn set_sandbox_runtime(&self, runtime_id: Option<&str>) {
+        self.state.lock().unwrap().sandbox_runtime_id = runtime_id.map(str::to_owned);
+    }
+
+    pub(crate) fn set_sandbox_fail(&self, msg: Option<&str>) {
+        self.state.lock().unwrap().sandbox_fail_msg = msg.map(str::to_owned);
+    }
+
+    pub(crate) fn set_session_tree_fail(&self, msg: Option<&str>) {
+        self.state.lock().unwrap().session_tree_fail = msg.map(str::to_owned);
+    }
+
+    pub(crate) fn sandbox_calls(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().sandbox_calls.clone()
+    }
+
+    fn handle_runtimes(&self, method: &str, input: &Value) -> Result<Value, HostError> {
+        let s = self.state.lock().unwrap();
+        match method {
+            "get_thread_sandbox" => {
+                let sid = input["session_id"].as_str().unwrap_or("");
+                Ok(json!({ "session_id": sid, "runtime_id": s.sandbox_runtime_id }))
+            }
+            "list" => {
+                let runtimes = s
+                    .sandbox_runtime_id
+                    .as_ref()
+                    .map(|id| {
+                        vec![json!({
+                            "id": id,
+                            "plugin_id": "test.sandbox",
+                            "service": "service.test_sandbox",
+                            "label": "Test Sandbox",
+                            "icon": "box",
+                            "description": "test",
+                            "readiness": "ready"
+                        })]
+                    })
+                    .unwrap_or_default();
+                Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+            }
+            _ => Err(HostError::new("unknown_method", method)),
+        }
+    }
+
+    fn handle_test_sandbox(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let mut s = self.state.lock().unwrap();
+        s.sandbox_calls.push((method.to_owned(), input));
+        if let Some(ref msg) = s.sandbox_fail_msg {
+            Ok(json!({
+                "ok": false,
+                "summary": "exit 1",
+                "output": msg,
+                "additions": 0,
+                "deletions": 0,
+                "exit_code": 1
+            }))
+        } else {
+            Ok(json!({
+                "ok": true,
+                "summary": "exit 0",
+                "output": "ok",
+                "additions": 0,
+                "deletions": 0,
+                "exit_code": 0
+            }))
+        }
+    }
+
     fn tree_node(s: &MockState, room: &str, id: &str, name: &str) -> SessionTreeNode {
         let parent_id = s.parents.get(id).cloned().or_else(|| {
             s.roots
@@ -193,6 +270,9 @@ impl MockHost {
 
     fn handle_session_tree(&self, method: &str, input: &Value) -> Result<Value, HostError> {
         let s = self.state.lock().unwrap();
+        if let Some(msg) = s.session_tree_fail.as_deref() {
+            return Err(HostError::new("transient", msg));
+        }
         match method {
             METHOD_GET_NODE => {
                 let req: GetNodeReq = serde_json::from_value(input.clone()).unwrap();
@@ -381,6 +461,17 @@ impl MockHost {
                 s.kv.remove(&(req.namespace, req.key));
                 Ok(json!({}))
             }
+            "kv_list" => {
+                let ns = input.get("namespace").and_then(Value::as_str).unwrap_or("");
+                let prefix = input.get("prefix").and_then(Value::as_str).unwrap_or("");
+                let entries: Vec<Value> = s
+                    .kv
+                    .iter()
+                    .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
+                    .map(|((_, k), v)| json!({ "key": k, "value": v }))
+                    .collect();
+                Ok(json!({ "entries": entries }))
+            }
             _ => Err(HostError::new("unknown_method", method)),
         }
     }
@@ -470,6 +561,8 @@ impl Host for MockHost {
                     .push((method.to_owned(), input));
                 Ok(json!({}))
             }
+            services::RUNTIMES => self.handle_runtimes(method, &input),
+            "service.test_sandbox" => self.handle_test_sandbox(method, input),
             _ => Err(HostError::new("service_not_found", service)),
         };
         Box::pin(async move { res })
@@ -517,6 +610,13 @@ fn ok_json(val: Value) -> HttpResponse {
 
 fn serve_mock_rest(s: &MockState, method: &str, path: &str) -> HttpResponse {
     let clean = path.split('?').next().unwrap_or(path);
+    if method == "GET" && clean == "/user" {
+        return ok_json(json!({
+            "id": 42,
+            "login": "owner-account",
+            "name": "Owner Account"
+        }));
+    }
     let parts: Vec<&str> = clean.trim_matches('/').split('/').collect();
     if parts.len() < 3 || parts[0] != "repos" {
         return HttpResponse {

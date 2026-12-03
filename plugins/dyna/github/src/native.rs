@@ -1,17 +1,28 @@
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::topics;
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_timers, schedule_tick};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TICK_INTERVAL_MS, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, SYSTEM_PROMPT_PRIORITY, TICK_INTERVAL_MS, TOPIC_ROOM_DELETED,
+    TOPIC_SESSION_CLOSED, TOPIC_SYSTEM_PROMPT, TOPIC_TICK, TOPIC_TRANSFERRED,
+    TOPIC_WORKSPACE_PREPARE, VERSION, WORKSPACE_PREPARE_PRIORITY,
 };
 use crate::ops::{PluginState, reconcile_room_watches};
 use crate::tools;
+
+#[derive(Debug, Default, Deserialize)]
+struct MountConfig {
+    #[serde(default)]
+    git_base_url: Option<String>,
+}
 
 pub struct DynaGithubNativePlugin {
     ctx: Mutex<Option<Context>>,
@@ -73,6 +84,17 @@ impl Host for ContextHost {
             response_json(&response)
         })
     }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        let ctx = self.ctx.clone();
+        Box::pin(async move {
+            let payload = Payload::json(&data).map_err(host_error)?;
+            ctx.emit(topic, payload)
+                .await
+                .map(|_| ())
+                .map_err(host_error)
+        })
+    }
 }
 
 impl PluginInstance for DynaGithubNativePlugin {
@@ -88,13 +110,22 @@ impl PluginInstance for DynaGithubNativePlugin {
     fn mount<'a>(
         &'a self,
         ctx: Context,
-        _config: Payload,
+        config: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            if !config.body.is_empty()
+                && let Ok(cfg) = config.parse_json::<MountConfig>()
+            {
+                self.state.set_git_base_url(cfg.git_base_url);
+            }
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(topics::GITHUB_UPDATED)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
+            let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
+            let _ = ctx.subscribe(TOPIC_ROOM_DELETED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
+            let _ = ctx.intercept(TOPIC_WORKSPACE_PREPARE, WORKSPACE_PREPARE_PRIORITY)?;
+            let _ = ctx.intercept(TOPIC_SYSTEM_PROMPT, SYSTEM_PROMPT_PRIORITY)?;
             let host = ContextHost {
                 ctx: ctx.clone(),
                 gate: Arc::clone(&self.gate),
@@ -162,6 +193,28 @@ impl PluginInstance for DynaGithubNativePlugin {
             let value = request_json(&data).unwrap_or(Value::Null);
             let _ = api::on_event(&self.state, host, topic, value).await;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_WORKSPACE_PREPARE && topic != TOPIC_SYSTEM_PROMPT {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let ctx = self.context()?;
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx,
+                gate: Arc::clone(&self.gate),
+            });
+            let value = request_json(&data)?;
+            let output = api::on_intercept(&self.state, host, topic, value)
+                .await
+                .map_err(kernel_error)?;
+            Ok(InterceptOutcome::Pass(Payload::json(&output)?))
         })
     }
 }
