@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::{
-    self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AccountState, AuthKind,
+    self as contracts, ACCOUNTS_SERVICE, AccountIdReq, AccountProvider, AccountState, AccountSummary,
+    AuthKind,
     LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, ListModelsReq, ListModelsRes, ModelOption,
     PendingSignIn, ProviderCapability, REGISTER_PROVIDER, RegisterProviderReq, SignInCancelReq,
     SignInFinishReq, SignInFinishRes, SignInPendingRes, SignInStartReq, SignInStep,
@@ -303,17 +304,7 @@ impl DynaModelPoolPlugin {
     }
 
     pub(crate) async fn active_account_for(&self, vendor: Vendor) -> Option<AccountRecord> {
-        let ctx = self.ctx.get()?;
-        let req = ListAccountsReq {
-            provider_id: Some(vendor.provider_id().to_owned()),
-        };
-        let payload = Payload::json(&req).ok()?;
-        let out = ctx
-            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
-            .await
-            .ok()?;
-        let res: ListAccountsRes = out.parse_json().ok()?;
-        for account in res.accounts {
+        for account in self.registered_accounts(vendor.provider_id()).await.ok()? {
             if account.state != AccountState::Active {
                 continue;
             }
@@ -324,21 +315,23 @@ impl DynaModelPoolPlugin {
         None
     }
 
+    pub(crate) async fn registered_accounts(
+        &self,
+        provider_id: &str,
+    ) -> Result<Vec<AccountSummary>, KernelError> {
+        let ctx = self.ctx.get().ok_or_else(|| {
+            KernelError::plugin("not_mounted", "the model pool is not mounted")
+        })?;
+        let req = ListAccountsReq { provider_id: Some(provider_id.to_owned()) };
+        let res: ListAccountsRes = ctx
+            .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, Payload::json(&req)?)
+            .await?
+            .parse_json()?;
+        Ok(res.accounts)
+    }
+
     async fn count_provider_accounts(&self, provider_id: &str) -> usize {
-        let Some(ctx) = self.ctx.get() else {
-            return 0;
-        };
-        let req = ListAccountsReq {
-            provider_id: Some(provider_id.to_owned()),
-        };
-        let Ok(payload) = Payload::json(&req) else {
-            return 0;
-        };
-        ctx.call_service(ACCOUNTS_SERVICE, LIST_ACCOUNTS, payload)
-            .await
-            .ok()
-            .and_then(|out| out.parse_json::<ListAccountsRes>().ok())
-            .map_or(0, |res| res.accounts.len())
+        self.registered_accounts(provider_id).await.map_or(0, |accounts| accounts.len())
     }
 
     fn cancel_active_signin(&self) {

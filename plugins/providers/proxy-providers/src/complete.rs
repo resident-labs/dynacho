@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
-use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
+use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
 use nacho_kernel::KernelError;
 
 use crate::now_unix_secs;
@@ -31,39 +31,29 @@ impl DynaModelPoolPlugin {
         vendor: Vendor,
         account_id: Option<&str>,
     ) -> Result<AccountRecord, KernelError> {
-        let account = if let Some(id) = non_default_account_id(account_id) {
-            self.store
+        if let Some(id) = non_default_account_id(account_id) {
+            let provider_id = vendor.provider_id();
+            let accounts = self.registered_accounts(provider_id).await?;
+            if !accounts.iter().any(|account| account.id == id) {
+                return Err(KernelError::plugin(
+                    "account_vendor_mismatch",
+                    format!("account '{id}' is not registered for provider '{provider_id}'"),
+                ));
+            }
+            return self
+                .store
                 .get_account(&id)
                 .map_err(store_to_kernel_err)?
                 .ok_or_else(|| {
                     KernelError::plugin("not_found", format!("missing credentials for {id}"))
-                })?
-        } else if let Some(default) = self
-            .store
-            .get_account(DEFAULT_ACCOUNT_ID)
-            .map_err(store_to_kernel_err)?
-        {
-            default
-        } else {
-            self.active_account_for(vendor).await.ok_or_else(|| {
-                KernelError::plugin(
-                    "not_found",
-                    format!("no credentials for provider '{}'", vendor.provider_id()),
-                )
-            })?
-        };
-        if account.vendor != vendor {
-            return Err(KernelError::plugin(
-                "account_vendor_mismatch",
-                format!(
-                    "account '{}' belongs to provider '{}', not '{}'",
-                    account.id,
-                    account.vendor.provider_id(),
-                    vendor.provider_id()
-                ),
-            ));
+                });
         }
-        Ok(account)
+        self.active_account_for(vendor).await.ok_or_else(|| {
+            KernelError::plugin(
+                "not_found",
+                format!("no credentials for provider '{}'", vendor.provider_id()),
+            )
+        })
     }
 
     async fn complete_with_refresh(
