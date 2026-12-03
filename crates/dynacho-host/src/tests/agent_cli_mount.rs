@@ -20,7 +20,6 @@ async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
     let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
     {
         let host = DynachoHost::boot(&config).await.unwrap();
-        // Reproduce storage left behind when the old ACP plugin did not unmount.
         let legacy = json!({ "target": {
             "id": dyna_acp_providers::RUNTIME_ID,
             "plugin_id": dyna_acp_providers::ID,

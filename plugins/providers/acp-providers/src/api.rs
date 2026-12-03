@@ -18,7 +18,6 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
 ) -> Result<(), HostError> {
-    // Clear the persisted direct runtime target left by older hosts.
     call_void(
         host,
         RUNTIMES_SERVICE,
