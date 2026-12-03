@@ -50,7 +50,8 @@ pub(crate) struct Job {
     pub state: JobState,
     pub exit_code: Option<i32>,
     pub dir: Option<String>,
-    pub background: bool,
+    #[serde(rename = "background")]
+    pub wake_on_completion: bool,
     pub woken: bool,
     pub timeout_ms: Option<i64>,
     pub cause: Option<String>,

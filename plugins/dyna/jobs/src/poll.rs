@@ -96,7 +96,7 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     let Some(fresh) = get_job(host, &job.id).await? else {
         return Ok(true);
     };
-    if fresh.woken || !fresh.background {
+    if fresh.woken || !fresh.wake_on_completion {
         return Ok(true);
     }
     let text = notice_text(host, &fresh).await;
@@ -147,7 +147,7 @@ async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
             return delete_job(host, job).await;
         }
     }
-    if job.background && !job.woken && job.state != JobState::Cancelled {
+    if job.wake_on_completion && !job.woken && job.state != JobState::Cancelled {
         wake_or_retry(host, job).await?;
     }
     Ok(())
@@ -194,7 +194,7 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
-    if !job.background {
+    if !job.wake_on_completion {
         return Ok(());
     }
     let Some(dir) = &job.dir else {
@@ -285,9 +285,9 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
-        if job.state.in_flight() && !job.background {
+        if job.state.in_flight() && !job.wake_on_completion {
             let _ = update(host, &job.id, |row| {
-                row.state.in_flight().then(|| row.background = true)
+                row.state.in_flight().then(|| row.wake_on_completion = true)
             })
             .await;
         }
