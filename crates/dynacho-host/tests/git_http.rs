@@ -6,7 +6,6 @@ use axum::http::{Request, StatusCode, header};
 use axum::routing::{get, post};
 use dynacho_host::{DynachoHost, PluginsConfig, build_git_router_with_upstream};
 use http_body_util::BodyExt as _;
-use serde_json::json;
 use tower::ServiceExt as _;
 
 fn pkt(s: &str) -> Vec<u8> {
@@ -113,7 +112,6 @@ async fn git_router_rejects_compressed_receive_pack_and_bad_commands() {
     let resp = app.clone().oneshot(bad_cmd).await.unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 
-    let _ = json!({});
     let _ = resp.into_body().collect().await;
     server.abort();
     host.shutdown().await;
