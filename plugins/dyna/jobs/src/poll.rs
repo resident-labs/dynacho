@@ -46,7 +46,12 @@ async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         Some(row.polls)
     })
     .await?;
-    schedule(host, &job.id, capped(job, poll_interval(job), host.now_ms())).await;
+    schedule(
+        host,
+        &job.id,
+        capped(job, poll_interval(job), host.now_ms()),
+    )
+    .await;
     Ok(())
 }
 
@@ -168,7 +173,7 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.background {
         return Ok(());
     }
-    let alive = shell::alive(host, job.place(), job.pgid).await;
+    let alive = shell::alive(host, job.place(), job.pgid).await?;
     if let Some(info) = shell::exit_info(host, job.place(), &job.dir).await? {
         return ended(host, job, info).await;
     }

@@ -16,6 +16,8 @@ mod native;
 mod poll;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod run;
+#[cfg(any(feature = "native", test))]
+mod sandbox;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod shell;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

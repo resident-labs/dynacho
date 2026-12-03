@@ -7,7 +7,7 @@ use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::run::result;
 use crate::shell;
 use crate::store::{
-    End, Job, JobState, delete_job, finish, get_job, list_jobs, session_jobs, update,
+    End, Job, JobState, delete_job, finish_if, get_job, list_jobs, session_jobs, update,
 };
 use crate::text::{clip, format_duration, tail_lossy};
 
@@ -62,17 +62,9 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         (state, Some(code)) => format!("{}, exit {code}, {lasted}", state.name()),
         (state, None) => format!("{}, {lasted}", state.name()),
     };
-    let on = job
-        .host
-        .as_deref()
-        .map_or_else(String::new, |host_id| format!(" on {host_id}"));
     let raw = shell::tail(host, job.place(), &job.dir, tail_bytes + 1).await;
     let (tail, _) = tail_lossy(&raw, tail_bytes);
-    format!(
-        "job {} {how}{on}: {}\n{tail}",
-        job.id,
-        clip(&job.command, 100)
-    )
+    format!("job {} {how}: {}\n{tail}", job.id, clip(&job.command, 100))
 }
 
 async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<String, HostError> {
@@ -116,14 +108,19 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
     Ok(format!("{fresh}{note}"))
 }
 
-pub(crate) async fn cancel(host: &dyn Host, id: &str) -> Result<bool, HostError> {
+pub(crate) async fn cancel(
+    host: &dyn Host,
+    id: &str,
+    foreground_only: bool,
+) -> Result<bool, HostError> {
     let end = End {
         state: JobState::Cancelled,
         code: None,
         cause: None,
         ended_ms: None,
     };
-    let Some(job) = finish(host, id, end).await? else {
+    let Some(job) = finish_if(host, id, end, |job| !foreground_only || !job.background).await?
+    else {
         return Ok(false);
     };
     shell::kill(host, job.place(), job.pgid).await;
@@ -131,7 +128,7 @@ pub(crate) async fn cancel(host: &dyn Host, id: &str) -> Result<bool, HostError>
 }
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    if cancel(host, &job.id).await? {
+    if cancel(host, &job.id, false).await? {
         return Ok(format!(
             "job {} cancelled; you will not be woken for it",
             job.id
@@ -143,6 +140,15 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
     ))
 }
 
+pub(crate) async fn turn_cancelled(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
+    for job in session_jobs(host, session_id).await? {
+        if !job.background && job.state == JobState::Running {
+            cancel(host, &job.id, true).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<(), HostError> {
     #[derive(Deserialize)]
     struct Closed {
@@ -152,7 +158,7 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
     let event: Closed = decode(payload)?;
     for job in list_jobs(host).await? {
         if event.closed.contains(&job.session_id) {
-            cancel(host, &job.id).await?;
+            cancel(host, &job.id, false).await?;
             delete_job(host, &job).await?;
         }
     }

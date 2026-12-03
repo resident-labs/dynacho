@@ -6,6 +6,7 @@ use base64::engine::general_purpose::STANDARD;
 use dyna_session_contracts::{
     DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_INTERRUPT_PENDING, SESSION_INBOX,
 };
+use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use nacho_contracts::services;
 use nacho_contracts::tools::InvokeToolRes;
 use serde_json::{Value, json};
@@ -38,6 +39,8 @@ struct MockState {
     fail_notices: usize,
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
+    sandbox: Option<String>,
+    sandbox_calls: Vec<(String, String)>,
 }
 
 pub(crate) struct MockHost {
@@ -83,9 +86,19 @@ impl MockHost {
                 fail_notices: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
+                sandbox: None,
+                sandbox_calls: Vec::new(),
             }),
             gate: Gate::default(),
         })
+    }
+
+    pub(crate) fn set_sandbox(&self, id: &str) {
+        self.state.lock().unwrap().sandbox = Some(id.to_owned());
+    }
+
+    pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
+        self.state.lock().unwrap().sandbox_calls.clone()
     }
 
     pub(crate) fn set_project(&self, root: Option<&str>) {
@@ -272,12 +285,12 @@ impl MockHost {
             s.files.retain(|path, _| !path.starts_with(&dir));
             s.removed.push(dir);
             (String::new(), 0)
-        } else if command.starts_with("( kill -TERM") {
-            let pgid = number_after(command, "-TERM -- -");
+        } else if command.starts_with("( kill -s TERM") {
+            let pgid = number_after(command, "TERM -- -");
             s.kills.push(pgid);
             s.alive.remove(&pgid);
             (String::new(), 0)
-        } else if command.starts_with("kill -0") {
+        } else if command.starts_with("kill -s 0") {
             let pgid = number_after(command, "-- -");
             (String::new(), i32::from(!s.alive.contains(&pgid)))
         } else {
@@ -351,9 +364,42 @@ impl MockHost {
         .unwrap())
     }
 
+    fn sandbox_exec(&self, service: &str, input: Value) -> Result<Value, HostError> {
+        assert_eq!(input["tool_name"], "run_command");
+        let session_id = input["session_id"].as_str().unwrap().to_owned();
+        self.state
+            .lock()
+            .unwrap()
+            .sandbox_calls
+            .push((service.to_owned(), session_id));
+        let out = self.shell(&input["arguments"])?;
+        Ok(json!({
+            "ok": out["exit_code"] == 0,
+            "summary": "sandbox shell result",
+            "output": out["stdout"],
+            "backend_used": "fake",
+            "exit_code": out["exit_code"],
+        }))
+    }
+
     fn other(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
         match (service, method) {
+            (services::RUNTIMES, "get_thread_sandbox") => Ok(json!({
+                "session_id": input["session_id"], "runtime_id": s.sandbox
+            })),
+            (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => Ok(json!({
+                "session_id": input["session_id"],
+                "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
+                "ready": true
+            })),
+            (services::RUNTIMES, "list") => Ok(json!({
+                "runtimes": ["box-a", "box-b"].map(|id| json!({
+                    "id": id, "label": id, "service": format!("service.fake.{id}"), "plugin_id": id,
+                    "icon": "", "description": ""
+                })),
+                "default_runtime_id": "local"
+            })),
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
                 Ok(json!({}))
@@ -401,6 +447,7 @@ impl Host for MockHost {
             (services::STORAGE, _) => Ok(self.storage(method, &input)),
             (services::SHELL_LOCAL, _) => self.shell(&input),
             (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
+            (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
             _ => self.other(service, method, input),
         };
         Box::pin(async move { res })

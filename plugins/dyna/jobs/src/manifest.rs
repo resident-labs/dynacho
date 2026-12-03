@@ -8,12 +8,13 @@ pub const NAMESPACE: &str = "dyna.jobs";
 pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 6] = [
+pub const REQUIRES: [&str; 7] = [
     services::STORAGE,
     services::TIMER,
     services::TOOLS,
     services::SHELL_LOCAL,
     services::PROJECTS,
+    services::RUNTIMES,
     SESSION_INBOX,
 ];
 pub const GUEST_REQUIRES: [&str; 5] = [

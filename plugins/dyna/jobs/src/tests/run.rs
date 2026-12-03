@@ -75,9 +75,9 @@ async fn the_command_is_written_as_base64_and_started_detached_in_the_project() 
     let start = host.shells()[0].clone();
     assert_eq!(host.cwds()[0], "/work");
     assert!(start.contains("printf %s ZWNobyAnaGkn | base64 -d >\"$d/cmd.sh\""));
-    assert!(start.contains("setsid -w sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"'"));
-    assert!(start.contains(">\"$d/out\" 2>&1 </dev/null;"));
-    assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }"));
+    assert!(start.contains("setsid sh -c 'echo $$ >\"$d/pid\";"));
+    assert!(start.contains("shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\";"));
+    assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\"' >\"$d/out\" 2>&1 </dev/null & }"));
     assert!(start.starts_with("d=\"${TMPDIR:-/tmp}/dyna-jobs/"));
 }
 

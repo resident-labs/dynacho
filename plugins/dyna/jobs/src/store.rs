@@ -46,13 +46,20 @@ pub(crate) struct Job {
     pub ended_ms: Option<i64>,
     pub read_offset: usize,
     pub polls: u32,
-    #[serde(default)]
-    pub host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_service: Option<String>,
 }
 
 impl Job {
     pub(crate) fn place(&self) -> Place<'_> {
-        Place::Local("/")
+        match self.sandbox_service.as_deref() {
+            Some(service) => Place::Sandbox {
+                service,
+                session_id: &self.session_id,
+                cwd: Some("/"),
+            },
+            None => Place::Local("/"),
+        }
     }
 
     pub(crate) fn out_path(&self) -> String {
@@ -132,9 +139,18 @@ pub(crate) async fn finish(
     id: &str,
     end: End<'_>,
 ) -> Result<Option<Job>, HostError> {
+    finish_if(host, id, end, |_| true).await
+}
+
+pub(crate) async fn finish_if(
+    host: &dyn Host,
+    id: &str,
+    end: End<'_>,
+    applies: impl FnOnce(&Job) -> bool,
+) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
     update(host, id, |job| {
-        if job.state != JobState::Running {
+        if job.state != JobState::Running || !applies(job) {
             return None;
         }
         job.state = end.state;

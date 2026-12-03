@@ -1,15 +1,22 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
+use nacho_contracts::runtime::METHOD_SANDBOX_INVOKE_TOOL;
 use nacho_contracts::services;
+use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::READ_CAP;
+use crate::manifest::{READ_CAP, RUN_COMMAND};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
     Local(&'a str),
+    Sandbox {
+        service: &'a str,
+        session_id: &'a str,
+        cwd: Option<&'a str>,
+    },
 }
 
 #[derive(Deserialize)]
@@ -40,8 +47,10 @@ pub(crate) fn start_command(id: &str, script: &str) -> String {
     format!(
         "d=\"${{TMPDIR:-/tmp}}/dyna-jobs/{id}\"; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ ( setsid -w sh -c 'echo $$ >\"$d/pid\"; exec bash \"$d/cmd.sh\"' >\"$d/out\" 2>&1 </dev/null; \
-         rc=$?; printf '%s %s\\n' \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\" ) </dev/null >/dev/null 2>&1 & }}; \
+         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; \
+         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; \
+         rc=$?; printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' \
+         >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          echo \"$d\"; cat \"$d/pid\""
     )
@@ -69,7 +78,7 @@ fn read_command(dir: &str, from: usize) -> String {
 
 fn kill_command(pgid: i64) -> String {
     format!(
-        "( kill -TERM -- -{pgid}; sleep 5; kill -KILL -- -{pgid} ) </dev/null >/dev/null 2>&1 &"
+        "( kill -s TERM -- -{pgid}; sleep 5; kill -s KILL -- -{pgid} ) </dev/null >/dev/null 2>&1 &"
     )
 }
 
@@ -79,14 +88,25 @@ async fn run_in(
     command: String,
     session_id: Option<&str>,
 ) -> Result<ShellOut, HostError> {
-    let Place::Local(cwd) = place;
-    call_json(
-        host,
-        services::SHELL_LOCAL,
-        "run",
-        &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-    )
-    .await
+    match place {
+        Place::Local(cwd) => call_json(
+            host,
+            services::SHELL_LOCAL,
+            "run",
+            &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
+        ).await,
+        Place::Sandbox { service, session_id, cwd } => {
+            let req = InvokeToolReq {
+                session_id: session_id.to_owned(),
+                tool_name: RUN_COMMAND.to_owned(),
+                arguments: json!({ "cwd": cwd, "command": command }),
+                host_only: false,
+            };
+            let res: InvokeToolRes = call_json(host, service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?;
+            let exit_code = res.exit_code.ok_or_else(|| HostError::new("sandbox_exec", res.summary))?;
+            Ok(ShellOut { stdout: res.output, stderr: String::new(), exit_code })
+        }
+    }
 }
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
@@ -120,7 +140,10 @@ pub(crate) async fn wait_slice(
 fn parse_started(out: ShellOut) -> Result<Started, HostError> {
     let mut lines = out.stdout.lines();
     let dir = lines.next().unwrap_or("").trim().to_owned();
-    let pgid = lines.next().and_then(|line| line.trim().parse().ok());
+    let pgid = lines
+        .next()
+        .and_then(|line| line.trim().parse().ok())
+        .filter(|pgid| *pgid > 1);
     match pgid {
         Some(pgid) if out.exit_code == 0 && !dir.is_empty() => Ok(Started { dir, pgid }),
         _ => Err(HostError::new(
@@ -135,12 +158,18 @@ fn parse_started(out: ShellOut) -> Result<Started, HostError> {
 
 pub(crate) async fn start(
     host: &dyn Host,
-    cwd: &str,
+    place: Place<'_>,
     id: &str,
     script: &str,
 ) -> Result<Started, HostError> {
-    let out = run(host, Place::Local(cwd), start_command(id, script)).await?;
-    parse_started(out)
+    let out = run(host, place, start_command(id, script)).await?;
+    parse_started(out).map_err(|error| match place {
+        Place::Local(_) => error,
+        Place::Sandbox { .. } => HostError::new(
+            "sandbox_jobs_unavailable",
+            format!("the sandbox could not start the detached shell runner (requires a Linux shell with setsid): {}", error.message),
+        ),
+    })
 }
 
 pub(crate) async fn exit_info(
@@ -194,8 +223,7 @@ pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, pgid: i64) {
     let _ = run(host, place, kill_command(pgid)).await;
 }
 
-pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, pgid: i64) -> bool {
-    run(host, place, format!("kill -0 -- -{pgid}"))
-        .await
-        .is_ok_and(|out| out.exit_code == 0)
+pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, pgid: i64) -> Result<bool, HostError> {
+    let result = run(host, place, format!("kill -s 0 -- -{pgid}")).await?;
+    Ok(result.exit_code == 0)
 }
