@@ -85,16 +85,13 @@ pub(crate) fn decode(resp: &HttpResponse, exit_code: i32) -> Result<IncusExecRes
     let (header, encoded) = body.split_once('\n').ok_or_else(invalid)?;
     let mut fields = header.split_whitespace();
     let status = fields.next().and_then(|v| v.parse::<i32>().ok());
-    let stdout_len = fields
-        .next()
-        .and_then(|v| v.parse::<usize>().ok())
-        .ok_or_else(invalid)?;
-    let stderr_len = fields
-        .next()
-        .and_then(|v| v.parse::<usize>().ok())
-        .ok_or_else(invalid)?;
+    let mut lengths = fields.map(str::parse::<usize>);
+    let (Some(Ok(stdout_len)), Some(Ok(stderr_len)), None) =
+        (lengths.next(), lengths.next(), lengths.next())
+    else {
+        return Err(invalid());
+    };
     if status != Some(exit_code)
-        || fields.next().is_some()
         || stdout_len > STREAM_WITH_OVERFLOW_BYTE
         || stderr_len > STREAM_WITH_OVERFLOW_BYTE
     {
