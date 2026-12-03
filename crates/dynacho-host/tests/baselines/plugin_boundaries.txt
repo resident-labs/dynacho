@@ -1,9 +1,2 @@
 undeclared	plugins/dyna	service.dyna_profiles	rooms-ops-profiles-ui untangling design
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
-hardcoded_backend	crates/dynacho-host	anthropic	transitional: pool_import.rs legacy SQLite migration
-hardcoded_backend	crates/dynacho-host	claude	transitional: pool_import.rs legacy SQLite migration
-hardcoded_backend	plugins/providers/accounts	anthropic	transitional: migration.rs one-time legacy KV migration
-hardcoded_backend	plugins/providers/accounts	claude	transitional: migration.rs one-time legacy KV migration
-hardcoded_backend	plugins/providers/accounts	codex	transitional: migration.rs one-time legacy KV migration
-hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs one-time legacy KV migration
-hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration

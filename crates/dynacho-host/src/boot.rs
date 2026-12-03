@@ -38,7 +38,6 @@ use thiserror::Error;
 
 use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
-use crate::pool_import::import_legacy_pool;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
 const REPLACED_NACHO_PLUGINS: [&str; 5] = [
@@ -80,7 +79,6 @@ impl DynachoHost {
         ensure_parent_dir(&config.nacho_db_path)?;
         Self::boot_internal(
             Some(config.nacho_db_path.as_path()),
-            Some(config.model_pool_db_path.as_path()),
             Some(config.plugins_dir.as_path()),
             config.safe_mode,
             &config.plugins,
@@ -92,7 +90,7 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         safe_mode: bool,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, None, None, safe_mode, plugins).await
+        Self::boot_internal(None, None, safe_mode, plugins).await
     }
 
     #[cfg(test)]
@@ -100,22 +98,11 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         plugins_dir: &Path,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, None, Some(plugins_dir), false, plugins).await
-    }
-
-    #[cfg(test)]
-    pub(crate) async fn boot_with_legacy_pool(
-        nacho_db: &Path,
-        legacy_pool_db: &Path,
-        plugins: &PluginsConfig,
-    ) -> Result<Self, BootError> {
-        ensure_parent_dir(nacho_db)?;
-        Self::boot_internal(Some(nacho_db), Some(legacy_pool_db), None, false, plugins).await
+        Self::boot_internal(None, Some(plugins_dir), false, plugins).await
     }
 
     async fn boot_internal(
         nacho_db: Option<&Path>,
-        legacy_pool_db: Option<&Path>,
         wasm_dir: Option<&Path>,
         safe_mode: bool,
         plugins: &PluginsConfig,
@@ -131,8 +118,7 @@ impl DynachoHost {
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
         let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner) =
-            mount_all_stages(&kernel, plugins, legacy_pool_db, nacho_db, &mut mounted_ids)
-                .await?;
+            mount_all_stages(&kernel, plugins, nacho_db, &mut mounted_ids).await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }
@@ -176,12 +162,10 @@ type MountedCore = (
 async fn mount_all_stages(
     kernel: &Kernel,
     plugins: &PluginsConfig,
-    legacy_pool_db: Option<&Path>,
     nacho_db: Option<&Path>,
     mounted_ids: &mut Vec<String>,
 ) -> Result<MountedCore, BootError> {
-    let model_pool = mount_stage_2_core(kernel, plugins, mounted_ids).await?;
-    import_legacy_pool_file(kernel, &model_pool, legacy_pool_db).await;
+    mount_stage_2_core(kernel, plugins, mounted_ids).await?;
     let ephemeral_files_dir = mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) =
         mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
@@ -202,7 +186,7 @@ async fn mount_stage_2_core(
     kernel: &Kernel,
     plugins: &PluginsConfig,
     mounted: &mut Vec<String>,
-) -> Result<Arc<DynaModelPoolPlugin>, BootError> {
+) -> Result<(), BootError> {
     register(
         kernel,
         Arc::new(DynaAccountsPlugin::new()),
@@ -224,10 +208,9 @@ async fn mount_stage_2_core(
         mounted,
     )
     .await?;
-    let model_pool = Arc::new(build_model_pool(&plugins.model_pool)?);
     register(
         kernel,
-        Arc::clone(&model_pool) as Arc<dyn PluginInstance>,
+        Arc::new(build_model_pool(&plugins.model_pool)?),
         Payload::empty(),
         mounted,
     )
@@ -246,7 +229,7 @@ async fn mount_stage_2_core(
         mounted,
     )
     .await?;
-    Ok(model_pool)
+    Ok(())
 }
 
 async fn mount_stage_3_infra(
@@ -447,18 +430,6 @@ async fn mount_stage_5_prompt_hooks(
     )
     .await?;
     Ok(())
-}
-
-async fn import_legacy_pool_file(
-    kernel: &Kernel,
-    model_pool: &DynaModelPoolPlugin,
-    legacy_pool_db: Option<&Path>,
-) {
-    if let Some(path) = legacy_pool_db.filter(|path| path.exists())
-        && let Err(err) = import_legacy_pool(kernel, model_pool, path).await
-    {
-        eprintln!("warning: {err}; the file was left in place");
-    }
 }
 
 fn build_model_pool(config: &ModelPoolHostConfig) -> Result<DynaModelPoolPlugin, BootError> {

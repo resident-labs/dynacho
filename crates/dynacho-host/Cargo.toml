@@ -44,7 +44,6 @@ nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", r
 nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "00992edb" }
 nacho-kernel = { workspace = true }
 nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "00992edb" }
-rusqlite = { workspace = true }
 rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "00992edb" }
 serde = { workspace = true }
 serde_json = { workspace = true }
