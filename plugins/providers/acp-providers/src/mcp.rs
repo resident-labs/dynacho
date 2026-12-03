@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -393,7 +394,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    let reply = mcp_tool_result(&res);
+    let reply = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
     let mcp_finished_at_ms = unix_ms();
     auth.telemetry
         .lock()
@@ -423,14 +424,48 @@ fn mcp_tool_json(def: ToolDef) -> Value {
     })
 }
 
-fn mcp_tool_result(res: &InvokeToolRes) -> Value {
+fn mcp_tool_result(res: &InvokeToolRes, max_bytes: Option<usize>) -> Value {
     let text = if res.output.is_empty() {
-        res.summary.clone()
+        res.summary.as_str()
     } else {
-        res.output.clone()
+        res.output.as_str()
+    };
+    let text = match max_bytes {
+        Some(limit) if text.len() > limit => Cow::Owned(shorten_tool_result(text, limit)),
+        _ => Cow::Borrowed(text),
     };
     json!({
         "content": [{ "type": "text", "text": text }],
         "isError": !res.ok,
     })
 }
+
+fn shorten_tool_result(text: &str, limit: usize) -> String {
+    const NEWLINE_WINDOW: usize = 64;
+    let total = text.len();
+    let notice = |omitted| {
+        format!(
+            "\n[Tool output shortened: {total} bytes total; {omitted} bytes omitted. Ask for a narrower range or page.]\n"
+        )
+    };
+    let longest_notice = notice(total);
+    let Some(keep) = limit.checked_sub(longest_notice.len()) else {
+        return longest_notice[..longest_notice.floor_char_boundary(limit)].to_owned();
+    };
+    let head_end = text.floor_char_boundary(keep / 2);
+    let tail_start = text.ceil_char_boundary(total - keep.div_ceil(2));
+    let head_window = text.ceil_char_boundary(head_end.saturating_sub(NEWLINE_WINDOW));
+    let tail_window = text.floor_char_boundary((tail_start + NEWLINE_WINDOW).min(total));
+    let head_end = text[head_window..head_end]
+        .rfind('\n')
+        .map_or(head_end, |at| head_window + at);
+    let tail_start = text[tail_start..tail_window]
+        .find('\n')
+        .map_or(tail_start, |at| tail_start + at + 1);
+    let notice = notice(tail_start - head_end);
+    format!("{}{notice}{}", &text[..head_end], &text[tail_start..])
+}
+
+#[cfg(test)]
+#[path = "tests/mcp_result.rs"]
+mod result_tests;

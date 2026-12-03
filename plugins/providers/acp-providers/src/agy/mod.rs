@@ -154,6 +154,10 @@ impl AcpVendor for AgyVendor {
         args
     }
 
+    fn max_tool_result_bytes(&self) -> Option<usize> {
+        Some(9_000)
+    }
+
     fn pending_signin(&self) -> Option<PendingSignIn> {
         self.installer.pending().or_else(|| self.login.pending())
     }
