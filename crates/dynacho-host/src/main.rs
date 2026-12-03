@@ -50,6 +50,9 @@ async fn run_serve(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(port) = host.connect_port {
         println!("dynacho-host connect listening on http://127.0.0.1:{port}");
     }
+    if let Some(git_bind) = host.git_bind {
+        println!("dynacho-host git listening on http://{git_bind}");
+    }
     serve(resolved.bind_addr, host, resolved.token).await?;
     Ok(())
 }
