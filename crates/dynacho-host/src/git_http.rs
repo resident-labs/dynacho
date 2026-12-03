@@ -45,7 +45,7 @@ async fn handle_info_refs(
     };
     let auth = match authorize(&state, &token, &repo, "read", &[]).await {
         Ok(auth) => auth,
-        Err(resp) => return resp,
+        Err(err) => return err.into_response(),
     };
     let Some((upstream, gh_token)) = allow_credentials(&state, auth) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response();
@@ -130,7 +130,7 @@ async fn handle_upload_pack(
     };
     let auth = match authorize(&state, &token, &repo, "read", &[]).await {
         Ok(auth) => auth,
-        Err(resp) => return resp,
+        Err(err) => return err.into_response(),
     };
     let Some((upstream, gh_token)) = allow_credentials(&state, auth) else {
         return (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response();
@@ -162,7 +162,7 @@ async fn handle_receive_pack(
     let Some(repo) = parse_repo(&owner, &repo_git) else {
         return (StatusCode::BAD_REQUEST, "invalid repository path").into_response();
     };
-    if let Err(resp) = check_identity_encoding(&headers) {
+    if let Some(resp) = reject_non_identity_encoding(&headers) {
         return resp;
     }
     let Some(token) = extract_session_token(&headers) else {
@@ -180,7 +180,7 @@ async fn handle_receive_pack(
     };
     let auth = match authorize(&state, &token, &repo, "push", &parsed.refs).await {
         Ok(auth) => auth,
-        Err(resp) => return resp,
+        Err(err) => return err.into_response(),
     };
     if auth.status == "deny_push" {
         return refuse_push(&parsed.refs, auth.reason.as_deref(), parsed.sideband);
@@ -202,7 +202,7 @@ async fn handle_receive_pack(
     .await
 }
 
-fn check_identity_encoding(headers: &HeaderMap) -> Result<(), Response> {
+fn reject_non_identity_encoding(headers: &HeaderMap) -> Option<Response> {
     if let Some(enc) = headers
         .get(header::CONTENT_ENCODING)
         .and_then(|v| v.to_str().ok())
@@ -210,11 +210,11 @@ fn check_identity_encoding(headers: &HeaderMap) -> Result<(), Response> {
         && !enc.is_empty()
         && !enc.eq_ignore_ascii_case("identity")
     {
-        return Err(
+        return Some(
             (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported content encoding").into_response(),
         );
     }
-    Ok(())
+    None
 }
 
 fn refuse_push(refs: &[String], reason: Option<&str>, sideband: bool) -> Response {
@@ -254,41 +254,55 @@ fn extract_session_token(headers: &HeaderMap) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
+enum AuthError {
+    Unauthorized(String),
+    Forbidden(String),
+    Unavailable(&'static str),
+    Internal(&'static str),
+}
+
+impl AuthError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Unauthorized(msg) => unauthorized(&msg),
+            Self::Forbidden(msg) => (StatusCode::FORBIDDEN, msg).into_response(),
+            Self::Unavailable(msg) => (StatusCode::SERVICE_UNAVAILABLE, msg).into_response(),
+            Self::Internal(msg) => (StatusCode::INTERNAL_SERVER_ERROR, msg).into_response(),
+        }
+    }
+}
+
 async fn authorize(
     state: &GitHttpState,
     token: &str,
     repo: &str,
     op: &str,
     refs: &[String],
-) -> Result<AuthorizeRes, Response> {
+) -> Result<AuthorizeRes, AuthError> {
     let payload = Payload::json(&json!({
         "token": token,
         "repo": repo,
         "op": op,
         "refs": refs,
     }))
-    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
+    .map_err(|_| AuthError::Internal("failed to encode authorization request"))?;
     let raw = state
         .owner
         .call_service(GITHUB_SERVICE, "authorize_git_http", payload)
         .await
-        .map_err(|_| {
-            (StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response()
-        })?;
-    let res: AuthorizeRes = raw.parse_json().map_err(|_| {
-        (StatusCode::INTERNAL_SERVER_ERROR, "invalid authorization response").into_response()
-    })?;
+        .map_err(|_| AuthError::Unavailable("repository access unavailable"))?;
+    let res: AuthorizeRes = raw
+        .parse_json()
+        .map_err(|_| AuthError::Internal("invalid authorization response"))?;
     match res.status.as_str() {
         "allow" | "deny_push" => Ok(res),
-        "unauthorized" => Err(unauthorized(
-            res.reason.as_deref().unwrap_or("unauthorized"),
+        "unauthorized" => Err(AuthError::Unauthorized(
+            res.reason.unwrap_or_else(|| "unauthorized".to_owned()),
         )),
-        "forbidden" => Err((
-            StatusCode::FORBIDDEN,
+        "forbidden" => Err(AuthError::Forbidden(
             res.reason.unwrap_or_else(|| "forbidden".to_owned()),
-        )
-            .into_response()),
-        _ => Err((StatusCode::SERVICE_UNAVAILABLE, "repository access unavailable").into_response()),
+        )),
+        _ => Err(AuthError::Unavailable("repository access unavailable")),
     }
 }
 
