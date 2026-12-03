@@ -29,17 +29,12 @@ fn mock_ok_exec(host: &FakeHost, name: &str, stdout: &str) {
                 "id": "op-warm",
                 "err": "",
                 "metadata": {
-                    "return": 0,
-                    "output": {
-                        "1": format!("/1.0/instances/{name}/logs/warm.stdout"),
-                        "2": format!("/1.0/instances/{name}/logs/warm.stderr")
-                    }
+                    "return": 0
                 }
             }
         }),
     );
-    host.set_http_text("GET", "warm.stdout", 200, stdout);
-    host.set_http_text("GET", "warm.stderr", 200, "");
+    host.mock_capture(0, stdout);
 }
 
 #[tokio::test]
@@ -69,11 +64,16 @@ async fn warm_run_command_skips_instance_get() {
     assert_eq!(res.output, "fast\n");
 
     let calls = host.http_calls.lock().unwrap();
-    let instance_gets = calls
-        .iter()
-        .filter(|c| c.method == "GET" && c.url.ends_with(&format!("/1.0/instances/{name}")))
-        .count();
-    assert_eq!(instance_gets, 0);
+    let [exec, wait, files] = calls.as_slice() else {
+        panic!("expected exactly POST exec, GET wait and GET files");
+    };
+    assert_eq!(exec.method, "POST");
+    assert!(exec.url.ends_with("/exec"));
+    assert_eq!(wait.method, "GET");
+    assert!(wait.url.contains("/op-warm/wait?"));
+    assert_eq!(files.method, "GET");
+    assert!(files.url.contains(CAPTURE_URL));
+    assert_eq!(files.headers["range"], crate::exec_output::Capture::range());
 }
 
 #[tokio::test]

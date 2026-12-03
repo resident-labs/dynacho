@@ -6,6 +6,8 @@ mod client;
 mod cluster;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod compute;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod exec_output;
 #[cfg(all(target_arch = "wasm32", target_os = "wasi"))]
 mod guest;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]

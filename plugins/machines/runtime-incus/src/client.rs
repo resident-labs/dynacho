@@ -232,13 +232,14 @@ pub(crate) async fn exec_command<H: Host>(
     command: &str,
     cwd: &str,
 ) -> Result<IncusExecRes, HostError> {
+    let capture = crate::exec_output::Capture::new(command)?;
     let path = with_project(&format!("/1.0/instances/{name}/exec"), &config.project);
     let body = json!({
-        "command": ["sh", "-lc", command],
+        "command": ["sh", "-c", capture.command],
         "cwd": cwd,
         "environment": {},
         "wait-for-websocket": false,
-        "record-output": true,
+        "record-output": false,
         "interactive": false,
     });
     let serialized = serde_json::to_string(&body)
@@ -265,7 +266,24 @@ pub(crate) async fn exec_command<H: Host>(
     ensure_ok(&path, &resp)?;
     let env = parse_envelope(&resp.body)?;
     let meta = finish_envelope(host, config, env).await?;
-    extract_exec_result(host, config, &meta).await
+    let exit_code = extract_exec_exit_code(&meta)?;
+    // A result fetch is after dispatch. Even an instance-not-found here cannot replay exec.
+    let path = with_query(
+        &format!("/1.0/instances/{name}/files"),
+        &[("path", &capture.result_path), ("project", &config.project)],
+    );
+    let resp = send_raw(
+        host,
+        config,
+        RawReq {
+            method: "GET",
+            path: &path,
+            headers: BTreeMap::from([("range".to_owned(), crate::exec_output::Capture::range())]),
+            body: None,
+        },
+    )
+    .await?;
+    crate::exec_output::decode(&resp, exit_code)
 }
 
 fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
@@ -403,13 +421,9 @@ fn split_oci_registry(image: &str) -> Option<(&str, &str)> {
     }
 }
 
-async fn extract_exec_result<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    meta: &Value,
-) -> Result<IncusExecRes, HostError> {
+fn extract_exec_exit_code(meta: &Value) -> Result<i32, HostError> {
     let payload = meta.get("metadata").unwrap_or(meta);
-    let exit_code = payload
+    payload
         .get("return")
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
@@ -418,63 +432,7 @@ async fn extract_exec_result<H: Host>(
                 "incus_exec_no_exit_status",
                 "Incus did not report an exit status; the command may still be running",
             )
-        })?;
-    let stdout = match payload.get("output").and_then(|o| o.get("1")).and_then(Value::as_str) {
-        Some(log_path) => fetch_log(host, config, log_path).await?,
-        None => payload
-            .get("stdout")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
-    };
-    let stderr = match payload.get("output").and_then(|o| o.get("2")).and_then(Value::as_str) {
-        Some(log_path) => fetch_log(host, config, log_path).await?,
-        None => payload
-            .get("stderr")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned(),
-    };
-    Ok(IncusExecRes {
-        exit_code,
-        stdout,
-        stderr,
-    })
-}
-
-async fn fetch_log<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    log_path: &str,
-) -> Result<String, HostError> {
-    let path = with_project(log_path, &config.project);
-    let resp = send_raw(
-        host,
-        config,
-        RawReq {
-            method: "GET",
-            path: &path,
-            headers: BTreeMap::new(),
-            body: None,
-        },
-    )
-    .await?;
-    if resp.status == 404 {
-        return Ok(String::new());
-    }
-    ensure_ok(&path, &resp)?;
-    let _ = send_raw(
-        host,
-        config,
-        RawReq {
-            method: "DELETE",
-            path: &path,
-            headers: BTreeMap::new(),
-            body: None,
-        },
-    )
-    .await;
-    Ok(decode_http_body(&resp))
+        })
 }
 
 pub(crate) async fn get_json<H: Host>(
@@ -639,7 +597,7 @@ fn parse_envelope(body: &str) -> Result<IncusEnvelope, HostError> {
     serde_json::from_str(body).map_err(|err| HostError::new("incus_decode", err.to_string()))
 }
 
-fn decode_http_body(resp: &HttpResponse) -> String {
+pub(crate) fn decode_http_body(resp: &HttpResponse) -> String {
     let is_binary = resp
         .headers
         .iter()
