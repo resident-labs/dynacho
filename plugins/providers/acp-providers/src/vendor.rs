@@ -94,6 +94,10 @@ pub trait AcpVendor: Send + Sync {
         raw_error: &str,
     ) -> TurnErrorKind;
 
+    fn classify_completion(&self, _answer: &str) -> Option<String> {
+        None
+    }
+
     fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption>;
 
     fn system_prompt_meta(&self, system_prompt: &str) -> Option<Value>;

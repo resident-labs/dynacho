@@ -123,6 +123,10 @@ impl AcpVendor for AgyVendor {
             .map_or(current, |db_error| errors::classify_text(&db_error, now))
     }
 
+    fn classify_completion(&self, answer: &str) -> Option<String> {
+        errors::classify_completion(answer)
+    }
+
     fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption> {
         if let Some(dir) = account_dir
             && let Some(models) = read_cached_models(dir)

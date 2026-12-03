@@ -93,9 +93,12 @@ async fn execute_external_prompt<H: Host + ?Sized>(
             Ok(response) => drive_prompt(host, session_id, response, &mut rx, &mut projection).await,
             Err(err) => Err(err),
         };
+        let completion_error = vendor.classify_completion(&projection.segment_text);
         if was_cancelled(ctx, &res) {
             drop(guard);
-            events::flush_partial_assistant(host, session_id, &projection).await?;
+            if completion_error.is_none() {
+                events::flush_partial_assistant(host, session_id, &projection).await?;
+            }
             return Ok(ok_result("Stopped.".to_owned()));
         }
         match res {
@@ -103,8 +106,10 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 ctx.managed
                     .running_step
                     .store(projection.steps, Ordering::Relaxed);
-                drop(guard);
-                return Ok(ok_result(projection.segment_text));
+                return Ok(match completion_error {
+                    Some(message) => error_result("acp_turn_failed".to_owned(), message),
+                    None => ok_result(projection.segment_text),
+                });
             }
             Err(err) => {
                 let raw = format!("{}: {}", err.code, err.message);

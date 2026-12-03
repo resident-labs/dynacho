@@ -37,6 +37,27 @@ const SECRET_KEYS: [&str; 7] = [
     "token",
 ];
 
+pub(super) fn classify_completion(answer: &str) -> Option<String> {
+    let warning = answer.trim().strip_prefix('⚠')?;
+    let warning = warning.strip_prefix('\u{fe0f}').unwrap_or(warning);
+    let countdown = warning
+        .strip_prefix(" Individual quota reached. Please upgrade your subscription to increase your limits. Resets in ")?
+        .strip_suffix('.')?;
+    let mut remaining = countdown;
+    for unit in ['h', 'm', 's'] {
+        if let Some((digits, tail)) = remaining.split_once(unit) {
+            if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            remaining = tail;
+        }
+    }
+    if !remaining.is_empty() || parse_go_duration_secs(countdown).is_none() {
+        return None;
+    }
+    Some(format!("Antigravity reports that your individual quota was reached and will reset in {countdown}."))
+}
+
 pub fn classify_text(text: &str, now_secs: i64) -> TurnErrorKind {
     let redacted = safe_message(text);
     if is_restricted(text) {

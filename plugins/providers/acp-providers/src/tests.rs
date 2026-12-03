@@ -34,6 +34,7 @@ const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
 mod agy;
+mod agy_quota_warning;
 mod attachments;
 mod builtins_lockdown;
 mod claude;
@@ -508,6 +509,7 @@ struct FakeAcpLog {
     requests: Mutex<Vec<(String, Value)>>,
     permission_replies: Mutex<Vec<Value>>,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
+    prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
     prompt_gate: Option<Arc<tokio::sync::Notify>>,
     ask_permissions: Mutex<Vec<Value>>,
@@ -616,7 +618,8 @@ async fn handle_fake_prompt(
                 )
                 .await;
             }
-            send_json(writer, json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":"end_turn"}})).await;
+            let stop_reason = log.prompt_stop_reason.unwrap_or("end_turn");
+            send_json(writer, json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop_reason}})).await;
         }
         Err(message) => {
             send_json(
