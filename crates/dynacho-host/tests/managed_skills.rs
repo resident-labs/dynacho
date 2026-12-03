@@ -78,8 +78,7 @@ async fn model_step(host: &DynachoHost, session: &str) -> Vec<ChatMessage> {
     checkpoint.messages
 }
 
-#[tokio::test]
-async fn room_skills_reach_the_model_as_headers_then_updates() {
+async fn room_with_mock_child() -> (DynachoHost, String, String) {
     let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
         .await
         .unwrap();
@@ -100,7 +99,6 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
     )
     .await;
     let root = room(&host, "home").await;
-    let other = room(&host, "away").await;
     let started: Value = call(
         &host,
         ROOMS,
@@ -110,16 +108,22 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
     .await
     .parse_json()
     .unwrap();
-    let child = started["session"]["id"].as_str().unwrap();
+    let child = started["session"]["id"].as_str().unwrap().to_owned();
+    (host, root, child)
+}
 
-    let initial = model_step(&host, child).await;
+#[tokio::test]
+async fn room_skills_reach_the_model_as_headers_then_updates() {
+    let (host, root, child) = room_with_mock_child().await;
+    let other = room(&host, "away").await;
+    let initial = model_step(&host, &child).await;
     let prompt = &initial
         .iter()
         .find(|msg| msg.role == "system")
         .unwrap()
         .content;
     for name in ["session-briefing", "pull-requests", "stuck-session"] {
-        let read = skill(&host, child, json!({"action":"read","name":name})).await;
+        let read = skill(&host, &child, json!({"action":"read","name":name})).await;
         assert!(read.ok, "{}", read.output);
         let pack: Value = serde_json::from_str(&read.output).unwrap();
         let text = pack["text"].as_str().unwrap();
@@ -137,7 +141,7 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
     )
     .await;
     assert!(saved.ok, "{}", saved.output);
-    let added = model_step(&host, child).await;
+    let added = model_step(&host, &child).await;
     assert!(added[initial.len()..].iter().any(|msg| {
         msg.content
             .lines()
@@ -162,7 +166,7 @@ async fn room_skills_reach_the_model_as_headers_then_updates() {
 
     let removed = skill(&host, &root, json!({"action":"remove","name":"room-check"})).await;
     assert!(removed.ok, "{}", removed.output);
-    let after = model_step(&host, child).await;
+    let after = model_step(&host, &child).await;
     assert!(after[added.len()..].iter().any(|msg| {
         msg.content
             .lines()
