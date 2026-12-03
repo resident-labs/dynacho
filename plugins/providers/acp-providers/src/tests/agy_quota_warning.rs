@@ -33,11 +33,20 @@ async fn quoting_the_warning_does_not_fail_the_turn() {
 }
 
 #[tokio::test]
-async fn cancellation_takes_precedence_over_warning_classification() {
+async fn cancellation_keeps_ordinary_partial_text_but_not_the_warning() {
     let host = FakeHost::new();
     let turn = run_prompt(&host, "cancelled", vec![chunk(WARNING)]).await;
     assert_eq!(turn.answer, "Stopped.");
     assert_eq!(turn.error, None);
+    assert!(host.session_events.lock().unwrap().is_empty());
+
+    let turn = run_prompt(&host, "cancelled", vec![chunk("Still working.")]).await;
+    assert_eq!(turn.answer, "Stopped.");
+    assert_eq!(turn.error, None);
+    let events = host.session_events.lock().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["kind"], "assistant_message");
+    assert_eq!(events[0]["payload"]["content"], "Still working.");
 }
 
 #[tokio::test]
