@@ -5,15 +5,19 @@ use super::{Arc, MockPromptProvider, NEW, OLD, Ordering, boot, close, create_ses
 const HEADER: &str = "[System context updated]\n";
 
 pub(super) fn set_sections(prompt: &mut SystemPromptPayload, changed: bool) {
-    prompt.sections = [(30, "Third"), (10, "First"), (20, "Second")]
-        .into_iter()
-        .filter(|&(priority, _)| priority != 20 || changed)
-        .map(|(priority, text)| SystemPromptSection {
-            id: text.to_owned(),
-            priority,
-            content: text.to_owned(),
-        })
-        .collect();
+    prompt
+        .sections
+        .retain(|section| section.content.trim().is_empty());
+    prompt.sections.extend(
+        [(30, "Third"), (10, "First"), (20, "Second")]
+            .into_iter()
+            .filter(|&(priority, _)| priority != 20 || changed)
+            .map(|(priority, text)| SystemPromptSection {
+                id: text.to_owned(),
+                priority,
+                content: text.to_owned(),
+            }),
+    );
 }
 
 #[tokio::test]
@@ -33,17 +37,21 @@ async fn delivered_updates_reconstruct_the_current_prompt_from_the_first_system_
         let requests = provider.requests.lock().unwrap();
         assert_eq!(requests.len(), 4);
         let first = &requests[0].messages[0];
-        assert_eq!(first.role, "system");
         for (request, (changed, count)) in
             requests
                 .iter()
                 .zip([(false, 0), (true, 1), (true, 1), (false, 2)])
         {
+            assert_eq!(request.messages[0].role, "system");
             assert_eq!(&request.messages[0].content, &first.content);
             let updates: Vec<_> = request
                 .messages
                 .iter()
-                .filter_map(|msg| msg.content.strip_prefix(HEADER))
+                .filter_map(|msg| {
+                    let update = msg.content.strip_prefix(HEADER)?;
+                    assert_eq!(msg.role, "user");
+                    Some(update)
+                })
                 .collect();
             assert_eq!(updates.len(), count);
             let reconstructed = updates
