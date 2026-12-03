@@ -80,6 +80,29 @@ struct Backend {
     requests: Mutex<Vec<PackRequest>>,
 }
 
+impl Backend {
+    fn assert_clone_and_push_requests(&self) {
+        let requests = self.requests.lock().unwrap();
+        assert!(
+            requests.iter().any(|req| {
+                req.path.ends_with("/git-upload-pack") && req.encoding.as_deref() == Some("gzip")
+            }),
+            "{requests:?}"
+        );
+        let pushes: Vec<_> = requests
+            .iter()
+            .filter(|req| req.path.ends_with("/git-receive-pack"))
+            .collect();
+        assert_eq!(pushes.len(), 1, "{requests:?}");
+        assert!(pushes[0].length > 1024, "{pushes:?}");
+        assert!(
+            matches!(pushes[0].encoding.as_deref(), None | Some("identity")),
+            "{pushes:?}"
+        );
+        eprintln!("Git upstream POST requests: {requests:?}");
+    }
+}
+
 async fn http_backend(State(backend): State<Arc<Backend>>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let bytes = to_bytes(body, 1024 * 1024).await.unwrap();
@@ -277,23 +300,7 @@ async fn clone_and_push_through_the_git_listener() {
         git(&clone, &["rev-parse", "HEAD"]).await,
         git(&bare, &["rev-parse", "refs/heads/main"]).await
     );
-    let requests = backend.requests.lock().unwrap();
-    assert!(
-        requests.iter().any(|req| {
-            req.path.ends_with("/git-upload-pack") && req.encoding.as_deref() == Some("gzip")
-        }),
-        "{requests:?}"
-    );
-    let pushes: Vec<_> = requests
-        .iter()
-        .filter(|req| req.path.ends_with("/git-receive-pack"))
-        .collect();
-    assert_eq!(pushes.len(), 1, "{requests:?}");
-    assert!(pushes[0].length > 1024, "{pushes:?}");
-    assert!(
-        matches!(pushes[0].encoding.as_deref(), None | Some("identity")),
-        "{pushes:?}"
-    );
+    backend.assert_clone_and_push_requests();
     listener_task.abort();
     backend_task.abort();
 }
