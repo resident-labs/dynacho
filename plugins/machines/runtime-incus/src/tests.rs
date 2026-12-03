@@ -414,6 +414,8 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
     assert!(calls.iter().any(|c| c.method == "DELETE" && c.url.contains("exec_1.stderr")));
 }
 
+mod exec_wait;
+
 #[tokio::test]
 async fn sandbox_tools_read_and_write_files_roundtrip() {
     let host = FakeHost::default();
