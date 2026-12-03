@@ -100,7 +100,23 @@ pub fn write_account_config(
         }
     });
     write_json(&config_dir.join("hooks.json"), &hooks)?;
+    write_skill_exclusions(&config_dir)?;
     write_json(&app_dir.join("settings.json"), &settings)
+}
+
+fn write_skill_exclusions(config_dir: &Path) -> Result<(), HostError> {
+    let skills = json!({
+        "exclude": [
+            "agy-customizations",
+            "antigravity_guide",
+            "antigravity-guide",
+            "conversations",
+            "run-workflow",
+            "swarm_monitor",
+            "swarm_pane"
+        ]
+    });
+    write_json(&config_dir.join("skills.json"), &skills)
 }
 
 pub fn build_clean_env(

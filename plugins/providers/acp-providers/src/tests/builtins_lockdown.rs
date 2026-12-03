@@ -89,6 +89,12 @@ async fn agy_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
     assert!(spec.env.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
 
     let acct = dir.join("antigravity/accounts/default");
+    let skills: Value =
+        serde_json::from_slice(&fs::read(acct.join("config/skills.json")).unwrap()).unwrap();
+    assert_eq!(skills, json!({ "exclude": [
+        "agy-customizations", "antigravity_guide", "antigravity-guide", "conversations",
+        "run-workflow", "swarm_monitor", "swarm_pane"
+    ] }));
     let hooks: Value =
         serde_json::from_slice(&fs::read(acct.join("config/hooks.json")).unwrap()).unwrap();
     assert_eq!(hooks["dyna-deny-builtins"]["PreToolUse"][0]["matcher"], "*");
