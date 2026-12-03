@@ -31,6 +31,7 @@ mod store;
 mod tools;
 mod waiting;
 mod wake;
+mod workspace;
 
 #[cfg(test)]
 mod tests;
