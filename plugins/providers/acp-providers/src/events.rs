@@ -184,6 +184,13 @@ async fn project_tool_result<H: Host + ?Sized>(
         .unwrap_or(Value::Null);
     let ok = status == "completed";
     let result = normalize_tool_result(ok, raw_output);
+    if ok && result["output"].as_str() == Some("") {
+        eprintln!(
+            "[dyna.acp-agent][debug] empty successful tool result: rawOutput={} content={}",
+            output_shape(body.get("rawOutput")),
+            output_shape(body.get("content")),
+        );
+    }
     let name = state.call_names.remove(call_id).or_else(|| {
         body.get("title")
             .or_else(|| body.get("name"))
@@ -197,6 +204,17 @@ async fn project_tool_result<H: Host + ?Sized>(
     let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
     emit_ui_updated(host, session_id).await;
     Ok(())
+}
+
+fn output_shape(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "absent",
+        Some(Value::Null) => "null",
+        Some(Value::String(text)) if text.is_empty() => "empty",
+        Some(Value::Array(items)) if items.is_empty() => "empty",
+        Some(Value::Object(fields)) if fields.is_empty() => "empty",
+        Some(_) => "non-empty",
+    }
 }
 
 fn bare_tool_name(name: &str) -> &str {
