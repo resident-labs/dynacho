@@ -71,6 +71,9 @@ struct FakeHost {
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
+    sandbox_ensures: Mutex<Vec<(String, String)>>,
+    workspace_prepares: Mutex<Vec<Value>>,
+    workspace_prepare_error: Mutex<Option<String>>,
 }
 
 impl FakeHost {
@@ -125,6 +128,21 @@ impl FakeHost {
             }
             (services::RUNTIMES, "set_thread_runtime") => Ok(self.record_thread_runtime(&input)),
             (services::RUNTIMES, "set_thread_sandbox") => Ok(self.record_thread_sandbox(&input)),
+            (services::RUNTIMES, "get_thread_sandbox") => Ok(self.get_thread_sandbox(&input)),
+            (services::RUNTIMES, "list") => Ok(json!({
+                "runtimes": [
+                    { "id": "incus-a", "name": "Incus A", "service": "service.runtime.incus_a", "kind": "sandbox", "ready": true },
+                    { "id": "incus-b", "name": "Incus B", "service": "service.runtime.incus_b", "kind": "sandbox", "ready": true }
+                ]
+            })),
+            (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
+                let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+                self.sandbox_ensures
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((svc.to_owned(), sid));
+                Ok(json!({ "ready": true }))
+            }
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
@@ -312,6 +330,19 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((sid, rid));
         Value::Null
+    }
+
+    fn get_thread_sandbox(&self, input: &Value) -> Value {
+        let sid = input["session_id"].as_str().unwrap_or_default();
+        let rid = self
+            .thread_sandboxes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .rev()
+            .find(|(s, _)| s == sid)
+            .map(|(_, r)| r.clone());
+        json!({ "runtime_id": rid })
     }
 
     fn record_runtime_steer(&self, input: Value) -> Result<Value, HostError> {
@@ -539,6 +570,21 @@ impl Host for FakeHost {
                 .unwrap_or("")
                 .to_owned();
             self.profiles_call(&method, data)
+        } else if topic == crate::manifest::TOPIC_WORKSPACE_PREPARE {
+            self.workspace_prepares
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(data.clone());
+            if let Some(msg) = self
+                .workspace_prepare_error
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+            {
+                Err(HostError::new("workspace_prepare_failed", msg))
+            } else {
+                Ok(data)
+            }
         } else {
             Ok(data)
         };
@@ -1463,3 +1509,4 @@ mod turn_redraw;
 mod waiting_notice;
 mod waiting_owed;
 mod wake_false;
+mod workspace_prepare;

@@ -15,13 +15,16 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     room_id: &str,
     session_id: &str,
 ) -> Result<(), HostError> {
+    let Some(runtime_id) = resolve_sandbox_runtime_id(host, session_id).await else {
+        return Ok(());
+    };
     {
         let rt = load_session(state, host, room_id, session_id).await?;
-        if rt.value.workspace_ready {
+        if rt.value.prepared_runtime.as_deref() == Some(runtime_id.as_str()) {
             return Ok(());
         }
     }
-    let Some(sandbox_service) = resolve_sandbox_service(host, session_id).await else {
+    let Some(sandbox_service) = resolve_runtime_service(host, &runtime_id).await else {
         return Ok(());
     };
     let ensure_req = SandboxEnsureReq {
@@ -47,11 +50,14 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
         .emit_intercept(TOPIC_WORKSPACE_PREPARE, payload)
         .await?;
     let mut rt = load_session(state, host, room_id, session_id).await?;
-    rt.value.workspace_ready = true;
+    rt.value.prepared_runtime = Some(runtime_id);
     rt.save(host).await
 }
 
-async fn resolve_sandbox_service<H: Host + ?Sized>(host: &H, session_id: &str) -> Option<String> {
+async fn resolve_sandbox_runtime_id<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Option<String> {
     let val = host
         .call(
             RUNTIMES_SERVICE,
@@ -60,11 +66,14 @@ async fn resolve_sandbox_service<H: Host + ?Sized>(host: &H, session_id: &str) -
         )
         .await
         .ok()?;
-    let runtime_id = val
-        .get("runtime_id")
+    val.get("runtime_id")
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|id| !id.is_empty() && *id != "local")?;
+        .filter(|id| !id.is_empty() && *id != "local")
+        .map(str::to_owned)
+}
+
+async fn resolve_runtime_service<H: Host + ?Sized>(host: &H, runtime_id: &str) -> Option<String> {
     let listed: ListRuntimesRes = call_json(host, RUNTIMES_SERVICE, "list", &Value::Null)
         .await
         .ok()?;
