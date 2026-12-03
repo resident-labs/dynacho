@@ -91,8 +91,6 @@ impl PluginInstance for MockPromptProvider {
 }
 
 async fn boot(db: Option<&Path>, provider: &Arc<MockPromptProvider>) -> Kernel {
-    // Standard native durable-loop, session-log, SQLite, and LLM router. A mock registered
-    // service goes through the real system-prompt path, which provider = "mock" skips.
     let (kernel, _) = nacho_host_local::boot_full_kernel_with_options(db, true)
         .await
         .unwrap();
