@@ -9,8 +9,8 @@ mod tool;
 use std::sync::Mutex;
 
 use nacho_contracts::agent::{SystemPromptPayload, SystemPromptSection};
-use nacho_contracts::services;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, RegisterToolReq};
+use nacho_contracts::{services, topics};
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
@@ -19,7 +19,7 @@ use tokio::sync::Mutex as WriteGate;
 
 use catalog::Catalog;
 pub use manifest::{ID, SERVICE};
-use manifest::{PRIORITY, PROVIDES, REQUIRES, SYSTEM_PROMPT};
+use manifest::{PRIORITY, PROVIDES, REQUIRES};
 use pack::{SKILL_MD, Save, check_name};
 use tool::{Action, Remove};
 
@@ -106,7 +106,7 @@ impl PluginInstance for DynaSkillsNativePlugin {
         Box::pin(async move {
             let catalog = Catalog::new(ctx.clone())?;
             ctx.provide_service(SERVICE)?;
-            ctx.intercept(SYSTEM_PROMPT, PRIORITY)?;
+            ctx.intercept(topics::AGENT_SYSTEM_PROMPT, PRIORITY)?;
             let req = RegisterToolReq {
                 plugin_id: ID.into(),
                 service: SERVICE.into(),
@@ -189,7 +189,7 @@ impl PluginInstance for DynaSkillsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != SYSTEM_PROMPT {
+            if topic != topics::AGENT_SYSTEM_PROMPT {
                 return Ok(InterceptOutcome::Pass(data));
             }
             let mut prompt: SystemPromptPayload = data.parse_json()?;

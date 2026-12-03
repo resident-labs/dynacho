@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use nacho_kernel::KernelError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use unicode_properties::{GeneralCategoryGroup, UnicodeGeneralCategory};
 
 pub(crate) const MAX_SKILLS: usize = 32;
 const MAX_PACK_BYTES: usize = 128 * 1024;
@@ -72,57 +73,63 @@ pub(crate) fn check_path(path: &str) -> Result<(), KernelError> {
     Ok(())
 }
 
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Audience {
+    #[default]
+    All,
+    Root,
+}
+
+#[derive(Deserialize)]
+struct Frontmatter {
+    name: String,
+    description: String,
+    #[serde(rename = "dyna-audience", default)]
+    audience: Audience,
+}
+
 fn description_ok(text: &str) -> bool {
-    (1..300).contains(&text.len())
-        && text
-            .bytes()
-            .all(|b| b == b' ' || (b.is_ascii_graphic() && !matches!(b, b'<' | b'>')))
+    !text.trim().is_empty()
+        && text.chars().count() < 300
+        && text.chars().all(|c| {
+            !matches!(c, '<' | '>' | '\u{2028}' | '\u{2029}')
+                && c.general_category_group() != GeneralCategoryGroup::Other
+        })
 }
 
 pub(crate) fn header(name: &str, md: &str) -> Result<Header, KernelError> {
     check_name(name)?;
-    let mut lines = md.lines();
-    if lines.next() != Some("---") {
+    let (opening, rest) = md
+        .split_once('\n')
+        .ok_or_else(|| invalid("missing frontmatter"))?;
+    if !matches!(opening, "---" | "---\r") {
         return Err(invalid("SKILL.md must start with --- frontmatter"));
     }
-    let mut fields = BTreeMap::new();
-    loop {
-        match lines.next() {
-            Some("---") => break,
-            Some(line) => {
-                let (key, value) = line
-                    .split_once(": ")
-                    .ok_or_else(|| invalid("expected key: value in frontmatter"))?;
-                if !matches!(key, "name" | "description" | "dyna-audience")
-                    || fields.insert(key, value).is_some()
-                {
-                    return Err(invalid("unknown or duplicate frontmatter field"));
-                }
-            }
-            None => return Err(invalid("unclosed frontmatter")),
-        }
+    let mut lines = rest.split_inclusive('\n');
+    let bytes: usize = lines
+        .by_ref()
+        .take_while(|line| !matches!(*line, "---\n" | "---\r\n" | "---"))
+        .map(str::len)
+        .sum();
+    if !lines.any(|line| !line.trim().is_empty()) {
+        return Err(invalid("missing closing --- or procedure"));
     }
-    if fields.get("name").copied() != Some(name) {
+    let metadata: Frontmatter = yaml_serde::from_str(&rest[..bytes]).map_err(|e| {
+        KernelError::plugin("invalid_skill", format!("invalid YAML frontmatter: {e}"))
+    })?;
+    if metadata.name != name {
         return Err(invalid("frontmatter name must match the skill name"));
     }
-    let description = fields
-        .get("description")
-        .filter(|d| description_ok(d) && !d.trim().is_empty())
-        .ok_or_else(|| {
-            invalid("expected a printable description of 1–299 characters without angle brackets")
-        })?;
-    let root_only = match fields.get("dyna-audience").copied() {
-        None | Some("all") => false,
-        Some("root") => true,
-        _ => return Err(invalid("dyna-audience must be root or all")),
-    };
-    if !lines.any(|line| !line.trim().is_empty()) {
-        return Err(invalid("missing procedure after frontmatter"));
+    if !description_ok(&metadata.description) {
+        return Err(invalid(
+            "expected one printable description of 1–299 characters without angle brackets",
+        ));
     }
     Ok(Header {
-        name: name.into(),
-        description: description.trim().into(),
-        root_only,
+        name: metadata.name,
+        description: metadata.description.trim().into(),
+        root_only: matches!(metadata.audience, Audience::Root),
     })
 }
 

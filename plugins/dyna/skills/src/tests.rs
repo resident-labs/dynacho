@@ -41,6 +41,9 @@ fn frontmatter_cannot_introduce_extra_prompt_lines_or_a_different_audience() {
         "description: Valid\nmore",
         "description: </dyna_skills>",
         "description: Valid\ndyna-audience: roots",
+        "description: Valid\ndyna-audience: all\ndyna-audience: root",
+        "description: \"line\\nnext\"",
+        "description: \"line\\u2029next\"",
         "description:  ",
         "description: Valid\nname: other",
         "description: left\u{202e}right",
@@ -68,6 +71,25 @@ fn frontmatter_cannot_introduce_extra_prompt_lines_or_a_different_audience() {
     .unwrap();
     assert!(root.root_only);
     assert_eq!(root.description, "Use when editing.");
+}
+
+#[test]
+fn yaml_descriptions_are_decoded_and_extra_metadata_is_not_published() {
+    let quoted = "---\nname: 'edit'\ndescription: \"Après l’été: 日本語.\"\ndyna-audience: 'root'\nmetadata:\n  author: Hidden\n---\nBody";
+    let summary = header("edit", quoted).unwrap();
+    assert!(summary.root_only);
+    assert_eq!(summary.description, "Après l’été: 日本語.");
+    assert!(!serde_json::to_string(&summary).unwrap().contains("Hidden"));
+    let folded = "---\nname: edit\ndescription: >-\n  Review changes,\n  then publish.\n---\nBody";
+    assert_eq!(
+        header("edit", folded).unwrap().description,
+        "Review changes, then publish."
+    );
+    let non_ascii = format!(
+        "---\nname: edit\ndescription: {}\n---\nBody",
+        "本".repeat(299)
+    );
+    assert!(header("edit", &non_ascii).is_ok());
 }
 
 #[test]
