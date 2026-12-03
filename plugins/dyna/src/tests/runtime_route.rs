@@ -117,8 +117,11 @@ async fn start_session_binds_agent_cli_runtime_from_profile() {
     .await;
 
     let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(cli.session.id, "local".to_owned())));
-    assert!(bound.contains(&(pod.session.id, "podman".to_owned())));
+    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
+    assert!(bound.contains(&(cli.session.id.clone(), "local".to_owned())));
+    assert!(bound.contains(&(pod.session.id.clone(), "local".to_owned())));
+    assert!(sandboxes.contains(&(cli.session.id, "podman".to_owned())));
+    assert!(sandboxes.contains(&(pod.session.id, "podman".to_owned())));
 }
 
 #[tokio::test]
@@ -146,13 +149,22 @@ async fn set_profile_rebinds_between_agent_cli_podman_and_local() {
     )
     .await;
     host.thread_runtimes.lock().unwrap().clear();
+    host.thread_sandboxes.lock().unwrap().clear();
 
     apply_profile(&state, &host, (room_id, parent, &boxed.session.id), "test").await;
     apply_profile(&state, &host, (room_id, parent, &local.session.id), "test").await;
 
     let rebound = host.thread_runtimes.lock().unwrap().clone();
+    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
     assert_eq!(
         rebound,
+        vec![
+            (boxed.session.id.clone(), "local".to_owned()),
+            (local.session.id.clone(), "local".to_owned()),
+        ]
+    );
+    assert_eq!(
+        sandboxes,
         vec![
             (boxed.session.id, "podman".to_owned()),
             (local.session.id, "local".to_owned()),
@@ -343,9 +355,13 @@ async fn empty_host_defaults_to_remote_runtime_while_explicit_local_stays_unboxe
     .await;
 
     let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(created.root_session.id, "podman".to_owned())));
-    assert!(bound.contains(&(default_child.session.id, "podman".to_owned())));
-    assert!(!bound.iter().any(|(id, _)| id == &local_child.session.id));
+    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
+    assert!(bound.contains(&(created.root_session.id.clone(), "local".to_owned())));
+    assert!(bound.contains(&(default_child.session.id.clone(), "local".to_owned())));
+    assert!(bound.contains(&(local_child.session.id.clone(), "local".to_owned())));
+    assert!(sandboxes.contains(&(created.root_session.id, "podman".to_owned())));
+    assert!(sandboxes.contains(&(default_child.session.id, "podman".to_owned())));
+    assert!(sandboxes.contains(&(local_child.session.id, "local".to_owned())));
 }
 
 #[tokio::test]
@@ -367,8 +383,11 @@ async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
     assert_eq!(child.session.runtime.as_deref(), Some("boat"));
 
     let bound = host.thread_runtimes.lock().unwrap().clone();
-    assert!(bound.contains(&(root_id.clone(), "cloudflare".to_owned())));
-    assert!(bound.contains(&(child.session.id.clone(), "boat".to_owned())));
+    let sandboxes = host.thread_sandboxes.lock().unwrap().clone();
+    assert!(bound.contains(&(root_id.clone(), "local".to_owned())));
+    assert!(bound.contains(&(child.session.id.clone(), "local".to_owned())));
+    assert!(sandboxes.contains(&(root_id.clone(), "cloudflare".to_owned())));
+    assert!(sandboxes.contains(&(child.session.id.clone(), "boat".to_owned())));
 
     let set_room = json!({ "room_id": room_id, "runtime": "sandbox-router" });
     let updated_room: crate::models::RoomMeta = decode(owner_call(&state, &host, "set_room_runtime", set_room).await.unwrap()).unwrap();
@@ -379,12 +398,16 @@ async fn room_and_session_runtime_overrides_and_setters_follow_precedence() {
     assert_eq!(cleared.runtime, None);
     assert_eq!(
         host.thread_runtimes.lock().unwrap().last(),
+        Some(&(child.session.id.clone(), "local".to_owned()))
+    );
+    assert_eq!(
+        host.thread_sandboxes.lock().unwrap().last(),
         Some(&(child.session.id.clone(), "sandbox-router".to_owned()))
     );
 }
 
 #[tokio::test]
-async fn service_backed_profile_binds_local_loop_even_with_remote_runtime() {
+async fn service_backed_profile_binds_local_loop_and_honest_sandbox_runtime() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     with_agent_cli_profile(&host, "haiku");
@@ -398,27 +421,34 @@ async fn service_backed_profile_binds_local_loop_even_with_remote_runtime() {
         decode(owner_call(&state, &host, "create_room", create_in).await.unwrap()).unwrap();
     let (room_id, root_id) = (&created.room.id, &created.root_session.id);
     assert_eq!(host.thread_runtimes.lock().unwrap().last(), Some(&(root_id.clone(), "local".to_owned())));
+    assert_eq!(host.thread_sandboxes.lock().unwrap().last(), Some(&(root_id.clone(), "sandbox-router".to_owned())));
 
     host.thread_runtimes.lock().unwrap().clear();
+    host.thread_sandboxes.lock().unwrap().clear();
     let set_astra = json!({ "room_id": room_id, "session_id": root_id, "profile": "astra" });
     owner_call(&state, &host, "owner_set_profile", set_astra).await.unwrap();
     assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
+    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "sandbox-router".to_owned())]);
 
     host.thread_runtimes.lock().unwrap().clear();
+    host.thread_sandboxes.lock().unwrap().clear();
     let set_cf = json!({ "room_id": room_id, "session_id": root_id, "runtime": "cloudflare" });
     let updated: crate::models::SessionRecord =
         decode(owner_call(&state, &host, "owner_set_session_runtime", set_cf).await.unwrap()).unwrap();
     assert_eq!(updated.runtime.as_deref(), Some("cloudflare"));
     assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
+    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "cloudflare".to_owned())]);
 
     host.thread_runtimes.lock().unwrap().clear();
+    host.thread_sandboxes.lock().unwrap().clear();
     let set_haiku = json!({ "room_id": room_id, "session_id": root_id, "profile": "haiku" });
     owner_call(&state, &host, "owner_set_profile", set_haiku).await.unwrap();
     assert_eq!(host.thread_runtimes.lock().unwrap().as_slice(), &[(root_id.clone(), "local".to_owned())]);
+    assert_eq!(host.thread_sandboxes.lock().unwrap().as_slice(), &[(root_id.clone(), "cloudflare".to_owned())]);
 }
 
 #[tokio::test]
-async fn wake_rebinds_service_backed_profile_to_local_loop_before_run_turn() {
+async fn wake_rebinds_local_loop_and_sandbox_before_run_turn() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     host.profile_providers
@@ -436,6 +466,7 @@ async fn wake_rebinds_service_backed_profile_to_local_loop_before_run_turn() {
     let (room_id, root_id) = (&created.room.id, &created.root_session.id);
 
     host.thread_runtimes.lock().unwrap().clear();
+    host.thread_sandboxes.lock().unwrap().clear();
     owner_call(
         &state,
         &host,
@@ -460,6 +491,10 @@ async fn wake_rebinds_service_backed_profile_to_local_loop_before_run_turn() {
     assert_eq!(
         host.thread_runtimes.lock().unwrap().as_slice(),
         &[(root_id.clone(), "local".to_owned())]
+    );
+    assert_eq!(
+        host.thread_sandboxes.lock().unwrap().as_slice(),
+        &[(root_id.clone(), "sandbox-router".to_owned())]
     );
     let turns = host.turn_reqs.lock().unwrap();
     assert_eq!(turns.len(), 1);

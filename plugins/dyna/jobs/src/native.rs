@@ -6,9 +6,8 @@ use serde_json::Value;
 
 use crate::api;
 use crate::host::{Gate, Host, HostError, HostFuture};
-use crate::host_job;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_LINK_READY, TOPIC_POLL, TOPIC_SESSION_CLOSED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_POLL, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::state::JobsState;
 use crate::tools;
@@ -101,11 +100,9 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_POLL)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
-            let _ = ctx.subscribe(TOPIC_LINK_READY)?;
             let host = self.host(ctx.clone());
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             tools::mounted(&host).await;
-            host_job::register_allowlist(&host).await;
             Ok(())
         })
     }

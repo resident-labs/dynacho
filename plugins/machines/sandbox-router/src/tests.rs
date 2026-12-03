@@ -504,7 +504,7 @@ fn non_js_code_exec_and_container_backend_hint_promote_to_vm() {
 }
 
 #[test]
-fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy() {
+fn disallowed_local_without_isolate_runtime_pins_vm_for_list_and_invoke() {
     let host = FakeHost::default();
     *host.now_ms.lock().unwrap() = 1_764_633_600_000;
     host.add_runtime("podman", "service.runtime.podman", RuntimeReadiness::Ready);
@@ -521,9 +521,10 @@ fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy()
     .unwrap();
 
     let tools = call(&host, METHOD_SANDBOX_LIST_TOOLS, json!({ "session_id": "s-strict" })).unwrap();
-    assert_eq!(tools["tools"][0]["name"], "local_read");
+    assert_eq!(tools["tools"][0]["name"], "run_command");
     let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
-    assert!(pins.is_empty());
+    assert_eq!(pins.len(), 1);
+    assert_eq!(pins[0].runtime_id, "podman");
 
     let read = call(
         &host,
@@ -532,9 +533,8 @@ fn disallowed_local_without_isolate_runtime_promotes_tools_but_keeps_list_lazy()
     )
     .unwrap();
     assert_eq!(read["summary"], "service.runtime.podman");
-    let pins: Vec<PinRecord> = decode(call(&host, "list_pins", Value::Null).unwrap()).unwrap();
-    assert_eq!(pins.len(), 1);
-    assert_eq!(pins[0].runtime_id, "podman");
+    let turn_err = call(&host, "run_turn", json!({ "session_id": "s-strict" })).unwrap_err();
+    assert_eq!(turn_err.code, "unsupported_direct_turn");
 }
 
 #[test]

@@ -75,6 +75,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     let Some(action) = claim_turn(state, host, room_id, session_id).await? else {
         return Ok(());
     };
+    rebind_wake_runtime(state, host, room_id, session_id).await;
     let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;
     let ids = (room_id, session_id);
     let settled = drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?;
@@ -94,6 +95,30 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     Ok(())
 }
 
+async fn rebind_wake_runtime<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) {
+    let Ok(Some(meta)) = get_meta(host, room_id).await else {
+        return;
+    };
+    let Ok(Some(tree)) = get_tree(host, room_id).await else {
+        return;
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return;
+    };
+    crate::runtime_route::rebind_session_runtime(
+        host,
+        sess,
+        meta.runtime.as_deref(),
+        state.config.remote_runtime.as_deref(),
+    )
+    .await;
+}
+
 async fn run_initial_slice<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
@@ -109,9 +134,6 @@ async fn run_initial_slice<H: Host + ?Sized>(
         } => {
             let res = match profile::turn_model(host, session_id).await {
                 Ok(model) => {
-                    if crate::runtime_route::requires_local_loop(&model.model_config.provider) {
-                        crate::runtime_route::set_thread_runtime(host, session_id, "local").await;
-                    }
                     let req = RunTurnReq {
                         session_id: session_id.to_owned(),
                         prompt,

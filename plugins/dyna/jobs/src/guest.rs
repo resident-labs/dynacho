@@ -46,10 +46,6 @@ impl Host for WasmHost<'_> {
             std::thread::sleep(Duration::from_millis(ms));
         })
     }
-
-    fn is_guest(&self) -> bool {
-        true
-    }
 }
 
 #[derive(Default)]

@@ -424,7 +424,14 @@ async fn list_and_cache_tools<H: Host + ?Sized>(
 }
 
 async fn fetch_host_tools<H: Host + ?Sized>(host: &H) -> Result<ListToolsRes, HostError> {
-    match call_json(host, TOOLS_SERVICE, "list_defs", &Value::Null).await {
+    match call_json(
+        host,
+        TOOLS_SERVICE,
+        "list_defs",
+        &json!({ "host_only": true }),
+    )
+    .await
+    {
         Ok(listed) => Ok(listed),
         Err(err) if err.code == "service_not_found" => Ok(ListToolsRes::default()),
         Err(err) => Err(err),

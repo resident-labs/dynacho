@@ -4,8 +4,7 @@ use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
-    GONE_RECHECK_MS, ID, POLL_LOCAL_MS, POLL_REMOTE_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL,
-    timer_id,
+    GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
 use crate::shell::{self, ExitInfo};
 use crate::store::{End, Job, JobState, finish, get_job, list_jobs, update};
@@ -37,12 +36,8 @@ pub(crate) fn capped(job: &Job, delay_ms: u64, now_ms: i64) -> u64 {
     }
 }
 
-pub(crate) fn poll_interval(job: &Job) -> u64 {
-    if job.host.is_some() {
-        POLL_REMOTE_MS
-    } else {
-        POLL_LOCAL_MS
-    }
+pub(crate) fn poll_interval(_job: &Job) -> u64 {
+    POLL_LOCAL_MS
 }
 
 async fn reschedule(host: &dyn Host, job: &Job) -> Result<(), HostError> {

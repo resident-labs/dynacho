@@ -6,11 +6,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
-use crate::host_job;
-use crate::manifest::{
-    FOREGROUND_MS, LINK_CLIENT_SERVICE, MAX_RUNNING, RESULT_TAIL, SERVICE, SLICE_SECS,
-    TIMEOUT_CAP_MS,
-};
+use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
 use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, ExitInfo, Slice};
 use crate::state::JobsState;
@@ -26,8 +22,6 @@ pub(crate) struct RunArgs {
     pub(crate) description: Option<String>,
     #[serde(default)]
     pub(crate) timeout_ms: Option<i64>,
-    #[serde(default)]
-    pub(crate) host: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -94,47 +88,15 @@ pub(crate) async fn check_capacity(host: &dyn Host, session_id: &str) -> Result<
     prune_finished(host, session_id).await
 }
 
-async fn run_on_host(
-    host: &dyn Host,
-    session_id: &str,
-    target: String,
-    args: RunArgs,
-    arguments: Value,
-) -> Result<InvokeToolRes, HostError> {
-    if host.is_guest() {
-        return call_json(
-            host,
-            LINK_CLIENT_SERVICE,
-            "call",
-            &json!({
-                "service": SERVICE,
-                "method": "link_host_job",
-                "payload": arguments,
-            }),
-        )
-        .await;
-    }
-    host_job::submit_host_command(host, session_id, target, args).await
-}
-
 pub(crate) async fn run_command(
     state: &JobsState,
     host: &dyn Host,
     session_id: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let args: RunArgs = decode(arguments.clone())?;
+    let args: RunArgs = decode(arguments)?;
     if args.command.trim().is_empty() {
         return Err(HostError::new("invalid", "command must not be empty"));
-    }
-    if let Some(target) = args
-        .host
-        .as_deref()
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .map(str::to_owned)
-    {
-        return run_on_host(host, session_id, target, args, arguments).await;
     }
     let cwd = project_root(host, session_id).await?;
     check_capacity(host, session_id).await?;

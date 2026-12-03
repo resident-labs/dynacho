@@ -1,9 +1,9 @@
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::host::{Host, HostError, call_json, decode};
-use crate::manifest::{LINK_CLIENT_SERVICE, SERVICE, STATUS_TAIL, STATUS_TAIL_ONE};
+use crate::host::{Host, HostError, decode};
+use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
 use crate::run::result;
 use crate::shell;
 use crate::store::{
@@ -20,20 +20,6 @@ struct JobArgs {
     id: Option<String>,
 }
 
-async fn forward_manage(host: &dyn Host, arguments: Value) -> Result<InvokeToolRes, HostError> {
-    call_json(
-        host,
-        LINK_CLIENT_SERVICE,
-        "call",
-        &json!({
-            "service": SERVICE,
-            "method": "link_host_manage",
-            "payload": arguments,
-        }),
-    )
-    .await
-}
-
 async fn own_job(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<Job, HostError> {
     let id = id.ok_or_else(|| HostError::new("invalid", "id is required"))?;
     match get_job(host, id).await? {
@@ -45,26 +31,12 @@ async fn own_job(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<
     }
 }
 
-async fn merge_guest_status(host: &dyn Host, local: String, arguments: Value) -> String {
-    let Ok(remote) = forward_manage(host, arguments).await else {
-        return local;
-    };
-    if !remote.ok || remote.output.is_empty() || remote.output == NO_JOBS {
-        return local;
-    }
-    if local == NO_JOBS {
-        remote.output
-    } else {
-        format!("{local}\n\n{}", remote.output)
-    }
-}
-
 pub(crate) async fn job_tool(
     host: &dyn Host,
     session_id: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let args: JobArgs = decode(arguments.clone())?;
+    let args: JobArgs = decode(arguments)?;
     if !matches!(args.action.as_str(), "status" | "output" | "cancel") {
         return Err(HostError::new(
             "invalid",
@@ -74,21 +46,8 @@ pub(crate) async fn job_tool(
             ),
         ));
     }
-    if host.is_guest()
-        && let Some(id) = args.id.as_deref()
-        && get_job(host, id).await?.is_none()
-    {
-        return forward_manage(host, arguments).await;
-    }
     let text = match args.action.as_str() {
-        "status" => {
-            let local = status(host, session_id, args.id.as_deref()).await?;
-            if host.is_guest() && args.id.is_none() {
-                merge_guest_status(host, local, arguments).await
-            } else {
-                local
-            }
-        }
+        "status" => status(host, session_id, args.id.as_deref()).await?,
         "output" => output(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
         _ => cancel_one(host, own_job(host, session_id, args.id.as_deref()).await?).await?,
     };
