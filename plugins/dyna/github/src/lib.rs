@@ -9,6 +9,8 @@ mod gate;
 #[cfg(any(feature = "native", test))]
 mod gate_read;
 #[cfg(any(feature = "native", test))]
+mod git_auth;
+#[cfg(any(feature = "native", test))]
 mod host;
 #[cfg(any(feature = "native", test))]
 mod integrations;
@@ -38,6 +40,8 @@ mod tools;
 mod transport;
 #[cfg(any(feature = "native", test))]
 mod typed;
+#[cfg(any(feature = "native", test))]
+mod workspace;
 
 #[cfg(test)]
 mod tests;

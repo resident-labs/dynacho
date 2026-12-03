@@ -1,5 +1,6 @@
 mod gate;
 mod gate_read;
+mod git_auth;
 mod link;
 mod list_session;
 mod mock_host;

@@ -87,6 +87,9 @@ struct MockState {
     submitted: Vec<Value>,
     ops_mounted: bool,
     tool_calls: Vec<(String, Value)>,
+    sandbox_runtime_id: Option<String>,
+    sandbox_calls: Vec<(String, Value)>,
+    sandbox_fail_msg: Option<String>,
 }
 
 impl MockState {
@@ -109,6 +112,9 @@ impl MockState {
             submitted: Vec::new(),
             ops_mounted: true,
             tool_calls: Vec::new(),
+            sandbox_runtime_id: None,
+            sandbox_calls: Vec::new(),
+            sandbox_fail_msg: None,
         }
     }
 
@@ -171,6 +177,26 @@ impl MockHost {
 
     pub(crate) fn tool_calls(&self) -> Vec<(String, Value)> {
         self.state.lock().unwrap().tool_calls.clone()
+    }
+
+    pub(crate) fn set_sandbox_runtime(&self, runtime_id: Option<&str>) {
+        self.state.lock().unwrap().sandbox_runtime_id = runtime_id.map(str::to_owned);
+    }
+
+    pub(crate) fn set_sandbox_fail(&self, msg: Option<&str>) {
+        self.state.lock().unwrap().sandbox_fail_msg = msg.map(str::to_owned);
+    }
+
+    pub(crate) fn sandbox_calls(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().sandbox_calls.clone()
+    }
+
+    pub(crate) fn remove_session(&self, session_id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .sessions
+            .retain(|(_, sid, _)| sid != session_id);
     }
 
     fn tree_node(s: &MockState, room: &str, id: &str, name: &str) -> SessionTreeNode {
@@ -379,6 +405,17 @@ impl MockHost {
                 s.kv.remove(&(req.namespace, req.key));
                 Ok(json!({}))
             }
+            "kv_list" => {
+                let ns = input.get("namespace").and_then(Value::as_str).unwrap_or("");
+                let prefix = input.get("prefix").and_then(Value::as_str).unwrap_or("");
+                let entries: Vec<Value> = s
+                    .kv
+                    .iter()
+                    .filter(|((n, k), _)| n == ns && k.starts_with(prefix))
+                    .map(|((_, k), v)| json!({ "key": k, "value": v }))
+                    .collect();
+                Ok(json!({ "entries": entries }))
+            }
             _ => Err(HostError::new("unknown_method", method)),
         }
     }
@@ -467,6 +504,57 @@ impl Host for MockHost {
                     .tool_calls
                     .push((method.to_owned(), input));
                 Ok(json!({}))
+            }
+            services::RUNTIMES => {
+                let s = self.state.lock().unwrap();
+                match method {
+                    "get_thread_sandbox" => {
+                        let sid = input["session_id"].as_str().unwrap_or("");
+                        Ok(json!({ "session_id": sid, "runtime_id": s.sandbox_runtime_id }))
+                    }
+                    "list" => {
+                        let runtimes = s
+                            .sandbox_runtime_id
+                            .as_ref()
+                            .map(|id| {
+                                vec![json!({
+                                    "id": id,
+                                    "plugin_id": "test.sandbox",
+                                    "service": "service.test_sandbox",
+                                    "label": "Test Sandbox",
+                                    "icon": "box",
+                                    "description": "test",
+                                    "readiness": "ready"
+                                })]
+                            })
+                            .unwrap_or_default();
+                        Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+                    }
+                    _ => Err(HostError::new("unknown_method", method)),
+                }
+            }
+            "service.test_sandbox" => {
+                let mut s = self.state.lock().unwrap();
+                s.sandbox_calls.push((method.to_owned(), input));
+                if let Some(ref msg) = s.sandbox_fail_msg {
+                    Ok(json!({
+                        "ok": false,
+                        "summary": "exit 1",
+                        "output": msg,
+                        "additions": 0,
+                        "deletions": 0,
+                        "exit_code": 1
+                    }))
+                } else {
+                    Ok(json!({
+                        "ok": true,
+                        "summary": "exit 0",
+                        "output": "ok",
+                        "additions": 0,
+                        "deletions": 0,
+                        "exit_code": 0
+                    }))
+                }
             }
             _ => Err(HostError::new("service_not_found", service)),
         };

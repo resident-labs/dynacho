@@ -23,6 +23,12 @@ pub const REQUIRES: [&str; 9] = [
 
 pub const TOPIC_TICK: &str = "dyna.github.tick";
 pub const TOPIC_TRANSFERRED: &str = "responsibilities.transferred";
+pub const TOPIC_SESSION_CLOSED: &str = "dyna.session.closed";
+pub const TOPIC_ROOM_DELETED: &str = "dyna.room.deleted";
+pub const TOPIC_WORKSPACE_PREPARE: &str = "dyna.workspace.prepare";
+pub const TOPIC_SYSTEM_PROMPT: &str = "agent.system_prompt";
+pub const WORKSPACE_PREPARE_PRIORITY: i32 = 50;
+pub const SYSTEM_PROMPT_PRIORITY: i32 = 50;
 pub const TICK_TIMER_ID: &str = "dyna.github.tick";
 pub const TICK_INTERVAL_MS: u64 = 60_000;
 
@@ -31,6 +37,11 @@ pub const KEY_ISSUES: &str = "issues";
 pub const KEY_REPOS: &str = "repos";
 pub const KEY_POLL_STATUS: &str = "poll_status";
 pub const KEY_ROOM_WATCHES: &str = "room_watches";
+pub const GIT_TOKEN_PREFIX: &str = "git_token:";
+
+pub fn git_token_key(session_id: &str) -> String {
+    format!("{GIT_TOKEN_PREFIX}{session_id}")
+}
 
 pub fn feeds_key(repo: &str) -> String {
     format!("feeds:{repo}")

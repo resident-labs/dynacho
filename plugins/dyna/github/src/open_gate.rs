@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dyna_github_core::git_http::{is_protected_branch, takes_name as branch_takes_name};
 use dyna_github_core::valid_repo;
 use dyna_session_contracts::{ListNodesReq, ListNodesRes, METHOD_LIST_NODES, SESSION_TREE};
 use serde::Deserialize;
@@ -120,7 +121,7 @@ pub(crate) async fn room_sessions(
 }
 
 pub(crate) fn takes_name(head: &str, name: &str) -> bool {
-    head == name || head.starts_with(&format!("{name}-"))
+    !is_protected_branch(head, None) && branch_takes_name(head, name)
 }
 
 pub(crate) struct CheckedOpen {
