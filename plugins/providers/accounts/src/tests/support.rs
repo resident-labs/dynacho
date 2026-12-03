@@ -44,28 +44,6 @@ impl FakeStorage {
         self.entries.lock().unwrap()
     }
 
-    pub(crate) fn seed(&self, namespace: &str, key: &str, value: Value) {
-        self.locked()
-            .insert((namespace.to_owned(), key.to_owned()), value);
-    }
-
-    pub(crate) fn get(&self, namespace: &str, key: &str) -> Option<Value> {
-        self.locked()
-            .get(&(namespace.to_owned(), key.to_owned()))
-            .cloned()
-    }
-
-    pub(crate) fn keys_in(&self, namespace: &str) -> Vec<String> {
-        let mut keys: Vec<String> = self
-            .locked()
-            .keys()
-            .filter(|(ns, _)| ns == namespace)
-            .map(|(_, k)| k.clone())
-            .collect();
-        keys.sort();
-        keys
-    }
-
     fn call(&self, method: &str, input: Payload) -> Result<Payload, KernelError> {
         match method {
             "kv_get" => {

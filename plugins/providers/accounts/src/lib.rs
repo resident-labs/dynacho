@@ -1,5 +1,4 @@
 pub mod context_cell;
-pub mod migration;
 pub mod quota;
 pub mod registry;
 pub mod store;
@@ -428,9 +427,6 @@ impl PluginInstance for DynaAccountsPlugin {
                     "[{PLUGIN_ID}][warn] account {id} has a value this build cannot read; its keys were left as they are"
                 );
             }
-            migration::run_migrations(&ctx, &self.store, now_unix_secs())
-                .await
-                .map_err(store_to_kernel_err)?;
             ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             ctx.subscribe(topics::PLUGIN_DEACTIVATED)?;
             ui::register(&ctx).await;
