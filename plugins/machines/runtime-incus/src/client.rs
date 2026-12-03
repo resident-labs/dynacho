@@ -267,7 +267,6 @@ pub(crate) async fn exec_command<H: Host>(
     let env = parse_envelope(&resp.body)?;
     let meta = finish_envelope(host, config, env).await?;
     let exit_code = extract_exec_exit_code(&meta)?;
-    // A result fetch is after dispatch. Even an instance-not-found here cannot replay exec.
     let path = with_query(
         &format!("/1.0/instances/{name}/files"),
         &[("path", &capture.result_path), ("project", &config.project)],

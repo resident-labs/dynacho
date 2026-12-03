@@ -1,5 +1,3 @@
-//! Capture both streams in the guest and fetch one complete, bounded result.
-
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use nacho_contracts::http::HttpResponse;
 
@@ -18,13 +16,10 @@ pub(crate) struct Capture {
 
 impl Capture {
     pub(crate) fn new(command: &str) -> Result<Self, HostError> {
-        // Unlike a host counter, this is also unique across WASM instances and host restarts.
         let mut id = [0; 16];
         getrandom::fill(&mut id).map_err(|err| HostError::new("rng_failed", err.to_string()))?;
         let dir = format!("{SCRATCH}/exec-{:032x}", u128::from_le_bytes(id));
         let command = shell_quote(command);
-        // One hour is well beyond the operation wait. Reclaim at most 32 old captures per
-        // command; never remove another invocation's fresh files, including on handoff.
         let command = format!(
             r#"scratch={SCRATCH}
 (umask 077; mkdir -p "$scratch") || exit 125
@@ -69,7 +64,6 @@ pub(crate) fn decode(resp: &HttpResponse, exit_code: i32) -> Result<IncusExecRes
             format!("Incus exec result file unavailable (HTTP {})", resp.status),
         ));
     }
-    // Nacho also base64-encodes octet-stream HTTP bodies. Bound that form before decoding.
     if resp.body.len() > RESULT_LIMIT.div_ceil(3) * 4 {
         return Err(invalid());
     }
