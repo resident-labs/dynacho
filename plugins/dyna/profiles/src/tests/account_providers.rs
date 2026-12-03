@@ -3,9 +3,9 @@ use nacho_contracts::ui::UiActionReq;
 use serde_json::{Value, json};
 
 use super::settings::{find, render, texts};
-use super::{FakeHost, call, create, edit, profile};
+use super::{FakeHost, TEST_POOL_SERVICE, call, create, edit, profile};
 use crate::host::block_on;
-use crate::manifest::{ID, POOL_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::settings::{self, ACTION_NEW, Ui};
 
 fn provider(id: &str, name: &str, icon: &str, runtime_id: Option<&str>) -> AccountProvider {
@@ -86,7 +86,7 @@ fn complete_refuses_runtime_backed_profile_without_calling_pool() {
     let err = call(&host, "complete", complete_req("ses_1")).unwrap_err();
     assert_eq!(err.code, "runtime_profile");
     assert!(err.message.contains("agent-cli"), "{}", err.message);
-    assert!(host.calls_to(POOL_SERVICE, "complete").is_empty());
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
 }
 
 #[test]

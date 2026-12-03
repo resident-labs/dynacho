@@ -8,7 +8,6 @@ pub const REQUIRES: [&str; 2] = [services::STORAGE, ACCOUNTS_SERVICE];
 
 pub const NAMESPACE: &str = "dyna_profiles";
 pub const ACCOUNTS_SERVICE: &str = dyna_accounts_contracts::ACCOUNTS_SERVICE;
-pub const POOL_SERVICE: &str = "service.dyna_model_pool";
 pub const OPS_SERVICE: &str = "service.dyna_ops";
 pub const EDIT_KIND: &str = "profiles.edit";
 pub const SYSTEM_PROMPT_PRIORITY: i32 = 55;

@@ -15,7 +15,6 @@ undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling des
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
 undeclared	plugins/dyna/ops	service.tools	optional tool registration
 undeclared	plugins/dyna/ops	service.ui.shell	optional UI registration
-undeclared	plugins/dyna/profiles	service.dyna_model_pool	accounts-lead refactor
 undeclared	plugins/dyna/profiles	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/profiles	service.model_catalog	optional catalog lookup
 undeclared	plugins/dyna/profiles	service.tools	optional tool registration

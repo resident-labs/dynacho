@@ -1,8 +1,9 @@
+use dyna_accounts_contracts::{AccountProvider, AuthKind};
 use nacho_contracts::services;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, create, profile, seed};
-use crate::manifest::{POOL_SERVICE, SERVICE};
+use super::{FakeHost, TEST_POOL_SERVICE, call, create, profile, seed};
+use crate::manifest::SERVICE;
 
 fn complete_req(session: Option<&str>) -> Value {
     json!({
@@ -36,7 +37,7 @@ fn an_accounts_profile_runs_on_the_pool_with_its_own_provider_and_model() {
     host.add_session("ses_1", "room_1", "opus");
     let res = call(&host, "complete", complete_req(Some("ses_1"))).unwrap();
     assert_eq!(res["content"], "from pool");
-    let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete").remove(0);
     assert_eq!(sent["config"]["provider"], "anthropic");
     assert_eq!(sent["config"]["model"], "claude-opus-4-5");
     assert_eq!(sent["config"]["reasoning_effort"], "high");
@@ -52,7 +53,7 @@ fn an_opencode_go_accounts_profile_runs_on_the_pool_as_opencode_go() {
     host.add_session("ses_2", "room_1", "go");
     let res = call(&host, "complete", complete_req(Some("ses_2"))).unwrap();
     assert_eq!(res["content"], "from pool");
-    let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete").remove(0);
     assert_eq!(sent["config"]["provider"], "opencode-go");
     assert_eq!(sent["config"]["model"], "glm-5.3");
 }
@@ -95,7 +96,7 @@ fn a_box_call_runs_on_the_link_sessions_own_profile() {
     let env = json!({ "session_id": "ses_box", "room_id": "room_1", "payload": payload });
     let res = call(&host, "link_complete", env).unwrap();
     assert_eq!(res["content"], "from pool");
-    let sent = host.calls_to(POOL_SERVICE, "complete").remove(0);
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete").remove(0);
     assert_eq!(sent["stream_session_id"], "ses_box");
 }
 
@@ -108,5 +109,26 @@ fn a_box_call_from_another_room_is_refused() {
         json!({ "session_id": "ses_box", "room_id": "room_2", "payload": complete_req(None) });
     let err = call(&host, "link_complete", env).unwrap_err();
     assert_eq!(err.code, "unauthorized");
-    assert!(host.calls_to(POOL_SERVICE, "complete").is_empty());
+    assert!(host.calls_to(TEST_POOL_SERVICE, "complete").is_empty());
+}
+
+#[test]
+fn complete_routes_to_the_providers_registered_service() {
+    let host = FakeHost::new();
+    host.set_account_providers(vec![AccountProvider {
+        id: "custom-vendor".to_owned(),
+        name: "Custom Vendor".to_owned(),
+        icon: "sparkles".to_owned(),
+        service: "service.custom_vendor".to_owned(),
+        runtime_id: None,
+        auth_kind: AuthKind::ApiKey,
+        capabilities: Vec::new(),
+    }]);
+    create(&host, profile("custom", "custom-vendor", "custom-1"));
+    host.add_session("ses_c", "room_1", "custom");
+    let res = call(&host, "complete", complete_req(Some("ses_c"))).unwrap();
+    assert_eq!(res["content"], "from service.custom_vendor");
+    let sent = host.calls_to("service.custom_vendor", "complete").remove(0);
+    assert_eq!(sent["config"]["provider"], "custom-vendor");
+    assert_eq!(sent["config"]["model"], "custom-1");
 }
