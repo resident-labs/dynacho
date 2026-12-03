@@ -1,3 +1,5 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use nacho_contracts::agent::{LoopPhase, TurnRes};
@@ -8,6 +10,7 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_void, kv_delete, kv_put};
 use crate::manifest::SESSION_SERVICE;
+use crate::mcp::ToolCallTelemetry;
 
 pub(crate) const STREAM_NS: &str = "loop_stream";
 const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
@@ -19,6 +22,9 @@ pub(crate) struct TurnProjection {
     pub steps: u32,
     pub input_tokens: u64,
     pub output_tokens: u64,
+    pub cached_read_tokens: u64,
+    pub call_names: HashMap<String, String>,
+    pub mcp_telemetry: Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>>,
     pub last_stream_flush: Option<Instant>,
 }
 
@@ -54,7 +60,7 @@ pub(crate) async fn project_update<H: Host + ?Sized>(
         "agent_message_chunk" => project_delta(host, session_id, body, state).await,
         "agent_thought_chunk" => project_thinking(host, session_id, body).await,
         "tool_call" => project_tool_call(host, session_id, body, state).await,
-        "tool_call_update" => project_tool_result(host, session_id, body).await,
+        "tool_call_update" => project_tool_result(host, session_id, body, state).await,
         "usage_update" => {
             record_usage(body, state);
             Ok(())
@@ -88,6 +94,23 @@ pub(crate) async fn finish_turn<H: Host + ?Sized>(
 ) -> Result<TurnRes, HostError> {
     clear_stream(host, session_id).await;
     flush_partial_assistant(host, session_id, &state).await?;
+    if state.input_tokens > 0 || state.output_tokens > 0 {
+        append_event(
+            host,
+            session_id,
+            "model_usage",
+            json!({
+                "turn_id": turn_id,
+                "step": state.steps.max(1),
+                "usage": {
+                    "prompt_tokens": state.input_tokens,
+                    "completion_tokens": state.output_tokens,
+                    "cache_read": state.cached_read_tokens,
+                },
+            }),
+        )
+        .await?;
+    }
     let done_payload = json!({
         "session_id": session_id,
         "turn_id": turn_id,
@@ -248,6 +271,11 @@ async fn project_tool_call<H: Host + ?Sized>(
         .or_else(|| body.get("name"))
         .and_then(Value::as_str)
         .unwrap_or_default();
+    if !call_id.is_empty() && !name.is_empty() {
+        state
+            .call_names
+            .insert(call_id.to_owned(), name.to_owned());
+    }
     let arguments = body
         .get("rawInput")
         .or_else(|| body.get("arguments"))
@@ -268,6 +296,7 @@ async fn project_tool_result<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     body: &Value,
+    state: &mut TurnProjection,
 ) -> Result<(), HostError> {
     let status = body
         .get("status")
@@ -288,15 +317,68 @@ async fn project_tool_result<H: Host + ?Sized>(
         .unwrap_or(Value::Null);
     let ok = status == "completed";
     let result = normalize_tool_result(ok, raw_output);
-    let payload = json!({
-        "call_id": call_id,
-        "ok": ok,
-        "result": result,
+    let name = state.call_names.remove(call_id).or_else(|| {
+        body.get("title")
+            .or_else(|| body.get("name"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
     });
+    let telemetry = take_telemetry(state, name.as_deref());
+    let payload = build_tool_result_payload(call_id, ok, result, name, telemetry);
     append_event(host, session_id, "tool_result", payload.clone()).await?;
     let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
     emit_ui_updated(host, session_id).await;
     Ok(())
+}
+
+fn bare_tool_name(name: &str) -> &str {
+    name.strip_prefix("mcp__sandbox__")
+        .or_else(|| name.strip_prefix("mcp_sandbox_"))
+        .or_else(|| name.strip_prefix("mcp_box_"))
+        .or_else(|| name.strip_prefix("sandbox_"))
+        .or_else(|| name.strip_prefix("sandbox:"))
+        .or_else(|| name.strip_prefix("sandbox/"))
+        .unwrap_or(name)
+}
+
+fn take_telemetry(state: &TurnProjection, name: Option<&str>) -> Option<ToolCallTelemetry> {
+    let queue = state.mcp_telemetry.as_ref()?;
+    let mut guard = queue.lock().unwrap_or_else(|e| e.into_inner());
+    match name.map(bare_tool_name) {
+        Some(target) => {
+            let idx = guard.iter().position(|item| item.name == target)?;
+            guard.remove(idx)
+        }
+        None => guard.pop_front(),
+    }
+}
+
+fn build_tool_result_payload(
+    call_id: &str,
+    ok: bool,
+    result: Value,
+    name: Option<String>,
+    telemetry: Option<ToolCallTelemetry>,
+) -> Value {
+    let mut payload = json!({
+        "call_id": call_id,
+        "ok": ok,
+        "result": result,
+    });
+    if let Some(obj) = payload.as_object_mut() {
+        let resolved_name = name.or_else(|| telemetry.as_ref().map(|t| t.name.clone()));
+        if let Some(tool_name) = resolved_name {
+            obj.insert("name".to_owned(), json!(tool_name));
+        }
+        if let Some(info) = telemetry {
+            obj.insert("duration_ms".to_owned(), json!(info.duration_ms));
+            if let Some(backend) = info.backend_used.filter(|b| !b.is_empty()) {
+                obj.insert("backend_used".to_owned(), json!(backend));
+            }
+        }
+    }
+    payload
 }
 
 fn normalize_tool_result(ok: bool, raw: Value) -> Value {
@@ -338,6 +420,7 @@ fn record_usage(body: &Value, state: &mut TurnProjection) {
         .unwrap_or(0);
     state.input_tokens = state.input_tokens.saturating_add(input + cached);
     state.output_tokens = state.output_tokens.saturating_add(output);
+    state.cached_read_tokens = state.cached_read_tokens.saturating_add(cached);
 }
 
 fn extract_text(body: &Value) -> &str {

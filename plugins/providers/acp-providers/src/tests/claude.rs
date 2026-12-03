@@ -313,6 +313,20 @@ fn claude_clean_env_strips_host_session_and_credential_vars() {
     assert!(clean.iter().any(|(k, v)| k == "DISABLE_AUTOUPDATER" && v == "1"));
 }
 
+fn assert_model_usage(host: &FakeHost, prompt: u64, completion: u64, cache_read: u64) {
+    let usage_ev = host
+        .session_events
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e["kind"] == "model_usage")
+        .cloned()
+        .unwrap();
+    assert_eq!(usage_ev["payload"]["usage"]["prompt_tokens"], prompt);
+    assert_eq!(usage_ev["payload"]["usage"]["completion_tokens"], completion);
+    assert_eq!(usage_ev["payload"]["usage"]["cache_read"], cache_read);
+}
+
 #[tokio::test]
 async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_prompt() {
     let host = FakeHost::new();
@@ -342,8 +356,15 @@ async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_pro
         .collect();
     assert_eq!(
         kinds,
-        ["user_message", "assistant_message", "tool_call", "tool_result"]
+        [
+            "user_message",
+            "assistant_message",
+            "tool_call",
+            "tool_result",
+            "model_usage"
+        ]
     );
+    assert_model_usage(&host, 190, 20, 50);
     let done = host
         .events
         .lock()

@@ -132,3 +132,16 @@ fn complete_routes_to_the_providers_registered_service() {
     assert_eq!(sent["config"]["provider"], "custom-vendor");
     assert_eq!(sent["config"]["model"], "custom-1");
 }
+
+#[test]
+fn complete_falls_back_to_request_model_when_session_is_not_in_a_room() {
+    let host = FakeHost::new();
+    seed(&host);
+    let mut req = complete_req(Some("ses_standalone"));
+    req["config"]["model"] = json!("sol");
+    let res = call(&host, "complete", req).unwrap();
+    assert_eq!(res["content"], "from pool");
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete").remove(0);
+    assert_eq!(sent["config"]["provider"], "openai");
+    assert_eq!(sent["config"]["model"], "gpt-5-codex");
+}

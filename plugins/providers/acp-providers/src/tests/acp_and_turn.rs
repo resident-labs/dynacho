@@ -47,17 +47,16 @@ async fn run_turn_projects_acp_updates_into_session_events_and_returns_turn_res(
         .iter()
         .map(|e| e["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        kinds,
-        ["user_message", "tool_call", "tool_result", "assistant_message"]
-    );
+    assert_eq!(kinds, ["user_message", "tool_call", "tool_result", "assistant_message", "model_usage"]);
     assert_eq!(events[0]["payload"]["role"], "user");
     assert_eq!(events[0]["payload"]["content"], "hi");
     assert_eq!(events[1]["payload"]["call_id"], "tc_1");
     assert_eq!(events[2]["payload"]["call_id"], "tc_1");
+    assert_eq!(events[2]["payload"]["name"], "mcp_box_read_file");
     assert_eq!(events[2]["payload"]["result"], json!({ "ok": true, "output": "ok" }));
     assert_eq!(events[3]["payload"]["role"], "assistant");
     assert_eq!(events[3]["payload"]["content"], "hello world");
+    assert_eq!(events[4]["payload"]["usage"], json!({ "prompt_tokens": 150, "completion_tokens": 20, "cache_read": 50 }));
 
     let done = host
         .events
