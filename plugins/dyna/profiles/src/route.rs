@@ -125,9 +125,21 @@ pub(crate) async fn complete<H: Host + ?Sized>(
                 "a model call through dyna.profiles names its session in stream_session_id",
             )
         })?;
-    let session = load_session(host, &session_id).await?;
-    let profile = session_profile(host, &session_id, &session).await?;
+    let profile = match load_session(host, &session_id).await {
+        Ok(session) => session_profile(host, &session_id, &session).await?,
+        Err(err) if is_unregistered_session(&err) && !req.config.model.trim().is_empty() => {
+            require(host, req.config.model.trim()).await?
+        }
+        Err(err) => return Err(err),
+    };
     dispatch(host, &profile, req).await
+}
+
+fn is_unregistered_session(err: &HostError) -> bool {
+    matches!(
+        err.code.as_str(),
+        "not_found" | "session_not_found" | "service_not_found"
+    ) || err.message.contains("not registered in any room")
 }
 
 pub(crate) async fn link_complete<H: Host + ?Sized>(

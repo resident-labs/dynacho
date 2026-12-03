@@ -40,6 +40,7 @@ fn make_mcp_auth(sandbox_service: Option<&str>) -> SessionMcpAuth {
         in_flight: Arc::new(AtomicUsize::new(0)),
         excluded_tools: Vec::new(),
         routes: Arc::new(std::sync::RwLock::new(None)),
+        telemetry: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
     }
 }
 
@@ -263,6 +264,110 @@ async fn mcp_sandbox_fails_closed_when_tool_mode_lookup_errors() {
             .unwrap()
             .contains("tool mode storage unavailable")
     );
+}
+
+#[tokio::test]
+async fn project_tool_result_attaches_name_backend_and_duration_from_mcp_telemetry() {
+    let host = FakeHost::new();
+    let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+        mcp::ToolCallTelemetry {
+            name: "code_exec".to_owned(),
+            backend_used: Some("cf-container".to_owned()),
+            duration_ms: 412,
+        },
+    ])));
+    let mut state = crate::events::TurnProjection {
+        mcp_telemetry: Some(queue),
+        ..crate::events::TurnProjection::default()
+    };
+    crate::events::project_update(
+        &host,
+        "ses_t",
+        &json!({
+            "update": {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc_1",
+                "title": "mcp__sandbox__code_exec",
+                "rawInput": { "code": "1+1" }
+            }
+        }),
+        &mut state,
+    )
+    .await
+    .unwrap();
+    crate::events::project_update(
+        &host,
+        "ses_t",
+        &json!({
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc_1",
+                "status": "completed",
+                "rawOutput": "2"
+            }
+        }),
+        &mut state,
+    )
+    .await
+    .unwrap();
+    let events = host.session_events.lock().unwrap();
+    let tool_res = events
+        .iter()
+        .find(|e| e["kind"] == "tool_result")
+        .unwrap();
+    assert_eq!(tool_res["payload"]["name"], "mcp__sandbox__code_exec");
+    assert_eq!(tool_res["payload"]["backend_used"], "cf-container");
+    assert_eq!(tool_res["payload"]["duration_ms"], 412);
+}
+
+#[tokio::test]
+async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telemetry() {
+    let host = FakeHost::new();
+    let registry = McpRegistry::default();
+    registry.insert("ses_r".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+    let queue = registry.session_telemetry("ses_r").unwrap();
+    queue.lock().unwrap().push_back(mcp::ToolCallTelemetry {
+        name: "code_exec".to_owned(),
+        backend_used: Some("cf-container".to_owned()),
+        duration_ms: 99,
+    });
+    let mut state = crate::events::TurnProjection {
+        mcp_telemetry: Some(Arc::clone(&queue)),
+        ..crate::events::TurnProjection::default()
+    };
+    for update in [
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_other","title":"mcp__dyna__post","rawInput":{}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_other","status":"completed","rawOutput":"ok"}}),
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_box","title":"mcp__sandbox__code_exec","rawInput":{}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_box","status":"completed","rawOutput":"2"}}),
+    ] {
+        crate::events::project_update(&host, "ses_r", &update, &mut state)
+            .await
+            .unwrap();
+    }
+    let results: Vec<Value> = host
+        .session_events
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| e["kind"] == "tool_result")
+        .cloned()
+        .collect();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["payload"]["name"], "mcp__dyna__post");
+    assert!(results[0]["payload"].get("backend_used").is_none());
+    assert!(results[0]["payload"].get("duration_ms").is_none());
+    assert_eq!(results[1]["payload"]["name"], "mcp__sandbox__code_exec");
+    assert_eq!(results[1]["payload"]["backend_used"], "cf-container");
+    assert_eq!(results[1]["payload"]["duration_ms"], 99);
+
+    queue.lock().unwrap().push_back(mcp::ToolCallTelemetry {
+        name: "read_file".to_owned(),
+        backend_used: Some("do-vfs".to_owned()),
+        duration_ms: 5,
+    });
+    let fresh = registry.reset_session_telemetry("ses_r").unwrap();
+    assert!(fresh.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

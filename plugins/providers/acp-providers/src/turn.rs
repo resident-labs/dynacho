@@ -577,6 +577,7 @@ fn register_session_mcp(
             in_flight: Arc::clone(&in_flight),
             excluded_tools,
             routes: Arc::new(std::sync::RwLock::new(None)),
+            telemetry: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
         },
     );
     in_flight
@@ -623,6 +624,10 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
     events::emit_ui_updated(host, session_id).await;
     let acct_dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
     for attempt in 0..=state.retry_delays.len() {
+        let mut projection = TurnProjection {
+            mcp_telemetry: state.mcp_registry.reset_session_telemetry(session_id),
+            ..TurnProjection::default()
+        };
         let (tx, mut rx) = mpsc::unbounded_channel();
         let prompt_fut = ctx.managed.client.session_prompt(
             &ctx.managed.acp_session_id,
@@ -633,7 +638,6 @@ async fn execute_prompt_with_retries<H: Host + ?Sized>(
             None,
             tx,
         );
-        let mut projection = TurnProjection::default();
         let res = drive_prompt(host, session_id, prompt_fut, &mut rx, &mut projection).await;
         let cancelled = ctx.managed.cancel_requested.swap(false, Ordering::SeqCst)
             || res

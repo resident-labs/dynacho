@@ -1,8 +1,8 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -56,6 +56,13 @@ pub(crate) enum ToolRoutes {
     Split { host_tools: HashSet<String> },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ToolCallTelemetry {
+    pub name: String,
+    pub backend_used: Option<String>,
+    pub duration_ms: u64,
+}
+
 #[derive(Clone)]
 pub(crate) struct SessionMcpAuth {
     pub bearer: String,
@@ -64,6 +71,7 @@ pub(crate) struct SessionMcpAuth {
     pub in_flight: Arc<AtomicUsize>,
     pub excluded_tools: Vec<String>,
     pub routes: Arc<RwLock<Option<ToolRoutes>>>,
+    pub telemetry: Arc<Mutex<VecDeque<ToolCallTelemetry>>>,
 }
 
 pub(crate) async fn discover_extra_mcp_tools(mcp_servers: &[Value]) -> Vec<String> {
@@ -188,6 +196,22 @@ impl McpRegistry {
             .unwrap_or_else(|e| e.into_inner())
             .get(session_id)
             .cloned()
+    }
+
+    pub(crate) fn session_telemetry(
+        &self,
+        session_id: &str,
+    ) -> Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>> {
+        self.get(session_id).map(|auth| Arc::clone(&auth.telemetry))
+    }
+
+    pub(crate) fn reset_session_telemetry(
+        &self,
+        session_id: &str,
+    ) -> Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>> {
+        let queue = self.session_telemetry(session_id)?;
+        queue.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        Some(queue)
     }
 }
 
@@ -386,10 +410,20 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         host_only: false,
     };
     let target = resolve_call_target(host, sid, auth, &name).await?;
+    let started = Instant::now();
     let res: InvokeToolRes = match target {
         Some(service) => call_json(host, &service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?,
         None => call_json(host, TOOLS_SERVICE, "invoke", &req).await?,
     };
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    auth.telemetry
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(ToolCallTelemetry {
+            name,
+            backend_used: res.backend_used.clone(),
+            duration_ms,
+        });
     Ok(mcp_tool_result(&res))
 }
 
