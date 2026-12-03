@@ -22,7 +22,7 @@ use crate::host::{Gate, Host, HostError, call_void, decode, encode};
 use crate::manifest::{
     CONFIG_KEY, DEFAULT_IDLE_STOP_SECS, DEFAULT_IMAGE, DEFAULT_IMAGE_SERVER,
     DEFAULT_MAX_CONCURRENT, DEFAULT_PROFILE, DEFAULT_PROJECT, DEFAULT_WORKSPACE_DIR, ID,
-    INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE,
+    INSTANCE_KEY_PREFIX, NAMESPACE, RUNTIME_ID, SERVICE, TOPIC_TOOL_TIMING,
 };
 use crate::store;
 use crate::sweep;
@@ -342,7 +342,7 @@ async fn sandbox_ensure<H: Host>(
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
     let config = load_config(host).await?;
-    let record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
+    let (record, _) = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
     let kind = if record.vm { "vm" } else { "container" };
     encode(&SandboxEnsureRes {
         session_id: req.session_id,
@@ -357,18 +357,107 @@ fn sandbox_list_tools(req: SandboxListToolsReq) -> Result<Value, HostError> {
     encode(&tools::list_defs())
 }
 
+struct ToolTimingReport<'a> {
+    session_id: &'a str,
+    tool_name: &'a str,
+    ok: bool,
+    exit_code: Option<i32>,
+    ensure_state: &'static str,
+    total_ms: u64,
+    ensure_ms: u64,
+    invoke_ms: u64,
+    save_ms: u64,
+    exec: Option<client::ExecTimings>,
+}
+
 async fn sandbox_invoke_tool<H: Host>(
     host: &H,
     gate: &Gate,
     req: InvokeToolReq,
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
+    let started_ms = host.now_ms();
+    let session_id = req.session_id.clone();
+    let tool_name = req.tool_name.clone();
     let config = load_config(host).await?;
-    let mut record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
-    let res = tools::invoke(host, &config, &record, req).await?;
-    record.last_active_ms = host.now_ms();
+    let ensure_started = host.now_ms();
+    let (mut record, ensure_state) =
+        ensure_instance_ready(host, gate, &config, &session_id).await?;
+    let ensure_ms = host.now_ms().saturating_sub(ensure_started);
+    let invoke_started = host.now_ms();
+    let (res, exec) = tools::invoke(host, &config, &record, req).await?;
+    let invoke_ms = host.now_ms().saturating_sub(invoke_started);
+    let save_started = host.now_ms();
+    record.last_active_ms = save_started;
     save_instance(host, gate, &record).await?;
+    let save_ms = host.now_ms().saturating_sub(save_started);
+    let total_ms = host.now_ms().saturating_sub(started_ms);
+    emit_tool_timing(
+        host,
+        &ToolTimingReport {
+            session_id: &session_id,
+            tool_name: &tool_name,
+            ok: res.ok,
+            exit_code: res.exit_code,
+            ensure_state,
+            total_ms,
+            ensure_ms,
+            invoke_ms,
+            save_ms,
+            exec,
+        },
+    )
+    .await;
     encode(&res)
+}
+
+async fn emit_tool_timing<H: Host>(host: &H, report: &ToolTimingReport<'_>) {
+    let mut payload = json!({
+        "session_id": report.session_id,
+        "tool": report.tool_name,
+        "ok": report.ok,
+        "exit_code": report.exit_code,
+        "ensure_state": report.ensure_state,
+        "total_ms": report.total_ms,
+        "ensure_ms": report.ensure_ms,
+        "invoke_ms": report.invoke_ms,
+        "save_ms": report.save_ms,
+    });
+    let mut line = format!(
+        "tool_timing session={} tool={} ok={} ensure_state={} total_ms={} ensure_ms={} invoke_ms={} save_ms={}",
+        report.session_id,
+        report.tool_name,
+        report.ok,
+        report.ensure_state,
+        report.total_ms,
+        report.ensure_ms,
+        report.invoke_ms,
+        report.save_ms,
+    );
+    if let Some(code) = report.exit_code {
+        line.push_str(&format!(" exit={code}"));
+    }
+    if let Some(exec) = report.exec {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("exec_post_ms".to_owned(), json!(exec.post_ms));
+            obj.insert("exec_wait_ms".to_owned(), json!(exec.wait_ms));
+            obj.insert("log_get_ms".to_owned(), json!(exec.log_get_ms));
+            obj.insert("log_delete_ms".to_owned(), json!(exec.log_delete_ms));
+            obj.insert("stdout_bytes".to_owned(), json!(exec.stdout_bytes));
+            obj.insert("stderr_bytes".to_owned(), json!(exec.stderr_bytes));
+        }
+        line.push_str(&format!(
+            " exec_post_ms={} exec_wait_ms={} log_get_ms={} log_delete_ms={} stdout_bytes={} stderr_bytes={}",
+            exec.post_ms,
+            exec.wait_ms,
+            exec.log_get_ms,
+            exec.log_delete_ms,
+            exec.stdout_bytes,
+            exec.stderr_bytes,
+        ));
+    }
+    host.log("info", &line);
+    let _ = host.emit(TOPIC_TOOL_TIMING, payload).await;
 }
 
 async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
@@ -392,27 +481,34 @@ async fn ensure_instance_ready<H: Host>(
     gate: &Gate,
     config: &IncusRuntimeConfig,
     session_id: &str,
-) -> Result<InstanceRecord, HostError> {
+) -> Result<(InstanceRecord, &'static str), HostError> {
     let _hold = gate.hold().await;
     if let Some(mut existing) = load_instance(host, session_id).await?
         && let Some(remote) = client::get_instance(host, config, &existing.instance_name).await?
     {
-        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
+        let ensure_state = if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
             client::start_instance(host, config, &existing.instance_name).await?;
-        }
+            "started"
+        } else {
+            "running"
+        };
         existing.awake = true;
         existing.last_active_ms = host.now_ms();
         store::put(host, NAMESPACE, &instance_key(session_id), &existing).await?;
-        return Ok(existing);
+        return Ok((existing, ensure_state));
     }
     let name = instance_name_for_session(session_id);
-    if let Some(remote) = client::get_instance(host, config, &name).await? {
+    let ensure_state = if let Some(remote) = client::get_instance(host, config, &name).await? {
         if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
             client::start_instance(host, config, &name).await?;
+            "reattached_started"
+        } else {
+            "reattached_running"
         }
     } else {
         client::create_instance(host, config, &name).await?;
-    }
+        "created"
+    };
     let record = InstanceRecord {
         session_id: session_id.to_owned(),
         instance_name: name,
@@ -425,7 +521,7 @@ async fn ensure_instance_ready<H: Host>(
         last_active_ms: host.now_ms(),
     };
     store::put(host, NAMESPACE, &instance_key(session_id), &record).await?;
-    Ok(record)
+    Ok((record, ensure_state))
 }
 
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {

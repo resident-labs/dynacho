@@ -274,6 +274,7 @@ async fn project_tool_result_attaches_name_backend_and_duration_from_mcp_telemet
             name: "code_exec".to_owned(),
             backend_used: Some("cf-container".to_owned()),
             duration_ms: 412,
+            ..Default::default()
         },
     ])));
     let mut state = crate::events::TurnProjection {
@@ -330,6 +331,7 @@ async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telem
         name: "code_exec".to_owned(),
         backend_used: Some("cf-container".to_owned()),
         duration_ms: 99,
+        ..Default::default()
     });
     let mut state = crate::events::TurnProjection {
         mcp_telemetry: Some(Arc::clone(&queue)),
@@ -365,9 +367,106 @@ async fn project_tool_result_ignores_unrelated_tool_and_reset_clears_stale_telem
         name: "read_file".to_owned(),
         backend_used: Some("do-vfs".to_owned()),
         duration_ms: 5,
+        ..Default::default()
     });
     let fresh = registry.reset_session_telemetry("ses_r").unwrap();
     assert!(fresh.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn project_tool_result_matches_run_prefixed_acp_titles_and_emits_stage_timing() {
+    let host = FakeHost::new();
+    let queue = Arc::new(std::sync::Mutex::new(std::collections::VecDeque::from([
+        mcp::ToolCallTelemetry {
+            name: "run_command".to_owned(),
+            backend_used: Some("incus".to_owned()),
+            duration_ms: 9_120,
+            mcp_setup_ms: 4,
+            backend_ms: 9_116,
+            started_at_ms: 1_796_316_762_000,
+            finished_at_ms: 1_796_316_771_120,
+            in_flight: 1,
+            target: Some("sandbox".to_owned()),
+        },
+        mcp::ToolCallTelemetry {
+            name: "pr".to_owned(),
+            duration_ms: 1_015,
+            mcp_setup_ms: 2,
+            backend_ms: 1_013,
+            in_flight: 1,
+            target: Some("host".to_owned()),
+            ..Default::default()
+        },
+    ])));
+    let mut state = crate::events::TurnProjection {
+        mcp_telemetry: Some(queue),
+        ..crate::events::TurnProjection::default()
+    };
+    for update in [
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_cmd","title":"Run mcp_sandbox_run_command","rawInput":{"command":"echo SECRET_CMD"}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_cmd","status":"completed","rawOutput":null}}),
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_pr","title":"Run mcp_sandbox_pr","rawInput":{"action":"status"}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_pr","status":"completed","rawOutput":null}}),
+    ] {
+        crate::events::project_update(&host, "ses_agy", &update, &mut state).await.unwrap();
+    }
+    let results: Vec<Value> = host.session_events.lock().unwrap().iter()
+        .filter(|e| e["kind"] == "tool_result").cloned().collect();
+    assert_eq!(results.len(), 2);
+    let cmd = &results[0]["payload"];
+    assert_eq!(cmd["backend_used"], "incus");
+    assert_eq!(cmd["duration_ms"], 9_120);
+    assert_eq!(cmd["timing"]["mcp_setup_ms"], 4);
+    assert_eq!(cmd["timing"]["backend_ms"], 9_116);
+    assert_eq!(cmd["timing"]["started_at_ms"], 1_796_316_762_000_u64);
+    assert_eq!(cmd["timing"]["finished_at_ms"], 1_796_316_771_120_u64);
+    assert_eq!(cmd["timing"]["in_flight"], 1);
+    assert_eq!(cmd["timing"]["target"], "sandbox");
+    assert!(cmd["timing"]["acp_ms"].is_u64());
+    assert!(!cmd["timing"].to_string().contains("SECRET_CMD"));
+    assert_eq!(results[1]["payload"]["duration_ms"], 1_015);
+    assert_eq!(results[1]["payload"]["timing"]["target"], "host");
+}
+
+#[tokio::test]
+async fn mcp_tools_call_records_stage_telemetry_and_in_flight_count() {
+    let host = Arc::new(FakeHost::new());
+    host.tool_defs.lock().unwrap().push(json!({
+        "name": "pr",
+        "description": "pr tool",
+        "parameters": {}
+    }));
+    let registry = Arc::new(McpRegistry::default());
+    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
+        .await
+        .unwrap();
+    registry.insert("s_tel".to_owned(), make_mcp_auth(Some(FAKE_SANDBOX_SERVICE)));
+
+    let url = format!("http://{}/mcp/s_tel/sandbox", server.addr);
+    let _ = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file","arguments":{"path":"a.rs"}}}),
+    )
+    .await;
+    let _ = post_mcp(
+        &url,
+        "secret123",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"pr","arguments":{"action":"status"}}}),
+    )
+    .await;
+
+    let queue = registry.session_telemetry("s_tel").unwrap();
+    let entries: Vec<mcp::ToolCallTelemetry> = queue.lock().unwrap().iter().cloned().collect();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].name, "read_file");
+    assert_eq!(entries[0].target.as_deref(), Some("sandbox"));
+    assert_eq!(entries[0].in_flight, 1);
+    assert!(entries[0].started_at_ms > 0);
+    assert!(entries[0].finished_at_ms >= entries[0].started_at_ms);
+    assert_eq!(entries[1].name, "pr");
+    assert_eq!(entries[1].target.as_deref(), Some("host"));
+    assert_eq!(entries[1].in_flight, 1);
 }
 
 #[tokio::test]

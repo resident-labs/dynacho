@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 use crate::api;
 use crate::client::instance_name_for_session;
 use crate::host::{Gate, Host, HostError, HostFuture, decode};
-use crate::manifest::{SERVICE, TOPIC_SWEEP};
+use crate::manifest::{SERVICE, TOPIC_SWEEP, TOPIC_TOOL_TIMING};
 use crate::sweep;
 
 #[derive(Default)]
@@ -26,11 +26,20 @@ struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
     http_calls: Mutex<Vec<HttpRequest>>,
     http_replies: Mutex<Vec<(String, String, HttpResponse)>>,
+    http_delays_ms: Mutex<Vec<(String, String, u64)>>,
+    emitted: Mutex<Vec<(String, Value)>>,
+    logs: Mutex<Vec<(String, String)>>,
     registered: Mutex<Vec<RegisterRuntimeReq>>,
     now_ms: Mutex<u64>,
 }
 
 impl FakeHost {
+    fn set_http_delay(&self, method: &str, url_contains: &str, delay_ms: u64) {
+        self.http_delays_ms
+            .lock()
+            .unwrap()
+            .push((method.to_owned(), url_contains.to_owned(), delay_ms));
+    }
     fn set_http_json(&self, method: &str, url_contains: &str, status: u16, body: Value) {
         self.set_http_text(method, url_contains, status, &body.to_string());
     }
@@ -56,6 +65,18 @@ impl FakeHost {
     fn handle_http(&self, input: Value) -> Result<Value, HostError> {
         let req: HttpRequest = decode(input)?;
         self.http_calls.lock().unwrap().push(req.clone());
+        let delay = self
+            .http_delays_ms
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(m, pat, _)| m == &req.method && req.url.contains(pat.as_str()))
+            .map_or(0, |(_, _, ms)| *ms);
+        if delay > 0 {
+            let mut now = self.now_ms.lock().unwrap();
+            *now = now.saturating_add(delay);
+        }
         let replies = self.http_replies.lock().unwrap();
         let resp = replies
             .iter()
@@ -122,11 +143,17 @@ impl Host for FakeHost {
         Box::pin(async move { res })
     }
 
-    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.emitted.lock().unwrap().push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
     }
 
-    fn log(&self, _level: &str, _message: &str) {}
+    fn log(&self, level: &str, message: &str) {
+        self.logs
+            .lock()
+            .unwrap()
+            .push((level.to_owned(), message.to_owned()));
+    }
 
     fn now_ms(&self) -> u64 {
         *self.now_ms.lock().unwrap()
@@ -798,4 +825,54 @@ async fn code_exec_writes_helper_script_and_runs_node_inside_incus_instance() {
         .unwrap();
     assert!(wrote_script.contains("const read_file ="));
     assert!(wrote_script.contains("return 42;"));
+}
+
+#[tokio::test]
+async fn sandbox_invoke_tool_emits_stage_timings_without_command_or_credentials() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let name = setup_running_instance(&host, &gate, "ses-timing").await;
+    host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 202, json!({ "type": "async", "operation": "/1.0/operations/op-t" }));
+    host.set_http_json("GET", "/1.0/operations/op-t/wait", 200, json!({
+        "type": "sync",
+        "metadata": { "id": "op-t", "err": "", "metadata": { "return": 0, "output": {
+            "1": format!("/1.0/instances/{name}/logs/exec_t.stdout"),
+            "2": format!("/1.0/instances/{name}/logs/exec_t.stderr"),
+        }}}
+    }));
+    host.set_http_text("GET", "exec_t.stdout", 200, "secret-out\n");
+    host.set_http_text("GET", "exec_t.stderr", 200, "");
+    host.set_http_delay("GET", &format!("/1.0/instances/{name}"), 110);
+    host.set_http_delay("POST", "/exec", 220);
+    host.set_http_delay("GET", "/wait", 330);
+    host.set_http_delay("GET", "exec_t.stdout", 440);
+    host.set_http_delay("DELETE", "exec_t.stdout", 550);
+    host.set_http_delay("GET", "exec_t.stderr", 660);
+    host.set_http_delay("DELETE", "exec_t.stderr", 770);
+
+    let req = json!({ "session_id": "ses-timing", "tool_name": "run_command", "arguments": { "command": "echo SUPER_SECRET_CMD" } });
+    let res: InvokeToolRes = decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_INVOKE_TOOL, req).await).unwrap();
+    assert!(res.ok);
+
+    let event = host.emitted.lock().unwrap().iter()
+        .find(|(topic, _)| topic == TOPIC_TOOL_TIMING).map(|(_, data)| data.clone()).unwrap();
+    assert_eq!(event["tool"], "run_command");
+    assert_eq!(event["ensure_state"], "reattached_running");
+    assert_eq!(event["ensure_ms"], 110);
+    assert_eq!(event["exec_post_ms"], 220);
+    assert_eq!(event["exec_wait_ms"], 330);
+    assert_eq!(event["log_get_ms"], 1_100);
+    assert_eq!(event["log_delete_ms"], 1_320);
+    assert_eq!(event["invoke_ms"], 2_970);
+    assert_eq!(event["total_ms"], 3_080);
+    assert_eq!(event["stdout_bytes"], "secret-out\n".len());
+    assert_eq!(event["stderr_bytes"], 0);
+
+    let log_line = host.logs.lock().unwrap().iter()
+        .find(|(_, msg)| msg.starts_with("tool_timing ")).map(|(_, msg)| msg.clone()).unwrap();
+    for raw in [event.to_string(), log_line] {
+        assert!(!raw.contains("SUPER_SECRET_CMD"));
+        assert!(!raw.contains("incus-secret-token"));
+        assert!(!raw.contains("secret-out"));
+    }
 }

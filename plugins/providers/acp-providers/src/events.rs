@@ -24,6 +24,7 @@ pub(crate) struct TurnProjection {
     pub output_tokens: u64,
     pub cached_read_tokens: u64,
     pub call_names: HashMap<String, String>,
+    pub call_started: HashMap<String, Instant>,
     pub mcp_telemetry: Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>>,
     pub last_stream_flush: Option<Instant>,
 }
@@ -271,10 +272,13 @@ async fn project_tool_call<H: Host + ?Sized>(
         .or_else(|| body.get("name"))
         .and_then(Value::as_str)
         .unwrap_or_default();
-    if !call_id.is_empty() && !name.is_empty() {
-        state
-            .call_names
-            .insert(call_id.to_owned(), name.to_owned());
+    if !call_id.is_empty() {
+        state.call_started.insert(call_id.to_owned(), Instant::now());
+        if !name.is_empty() {
+            state
+                .call_names
+                .insert(call_id.to_owned(), name.to_owned());
+        }
     }
     let arguments = body
         .get("rawInput")
@@ -324,8 +328,12 @@ async fn project_tool_result<H: Host + ?Sized>(
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
     });
+    let acp_ms = state
+        .call_started
+        .remove(call_id)
+        .map(|started| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX));
     let telemetry = take_telemetry(state, name.as_deref());
-    let payload = build_tool_result_payload(call_id, ok, result, name, telemetry);
+    let payload = build_tool_result_payload(call_id, ok, result, name, (telemetry, acp_ms));
     append_event(host, session_id, "tool_result", payload.clone()).await?;
     let _ = host.emit(topics::AGENT_TOOL_RESULT, payload).await;
     emit_ui_updated(host, session_id).await;
@@ -333,13 +341,20 @@ async fn project_tool_result<H: Host + ?Sized>(
 }
 
 fn bare_tool_name(name: &str) -> &str {
-    name.strip_prefix("mcp__sandbox__")
-        .or_else(|| name.strip_prefix("mcp_sandbox_"))
-        .or_else(|| name.strip_prefix("mcp_box_"))
-        .or_else(|| name.strip_prefix("sandbox_"))
-        .or_else(|| name.strip_prefix("sandbox:"))
-        .or_else(|| name.strip_prefix("sandbox/"))
-        .unwrap_or(name)
+    let trimmed = name.trim();
+    let without_verb = trimmed
+        .strip_prefix("Run ")
+        .or_else(|| trimmed.strip_prefix("run "))
+        .map(str::trim)
+        .unwrap_or(trimmed);
+    without_verb
+        .strip_prefix("mcp__sandbox__")
+        .or_else(|| without_verb.strip_prefix("mcp_sandbox_"))
+        .or_else(|| without_verb.strip_prefix("mcp_box_"))
+        .or_else(|| without_verb.strip_prefix("sandbox_"))
+        .or_else(|| without_verb.strip_prefix("sandbox:"))
+        .or_else(|| without_verb.strip_prefix("sandbox/"))
+        .unwrap_or(without_verb)
 }
 
 fn take_telemetry(state: &TurnProjection, name: Option<&str>) -> Option<ToolCallTelemetry> {
@@ -359,8 +374,9 @@ fn build_tool_result_payload(
     ok: bool,
     result: Value,
     name: Option<String>,
-    telemetry: Option<ToolCallTelemetry>,
+    timing_inputs: (Option<ToolCallTelemetry>, Option<u64>),
 ) -> Value {
+    let (telemetry, acp_ms) = timing_inputs;
     let mut payload = json!({
         "call_id": call_id,
         "ok": ok,
@@ -371,6 +387,9 @@ fn build_tool_result_payload(
         if let Some(tool_name) = resolved_name {
             obj.insert("name".to_owned(), json!(tool_name));
         }
+        if let Some(timing) = build_timing_object(telemetry.as_ref(), acp_ms) {
+            obj.insert("timing".to_owned(), timing);
+        }
         if let Some(info) = telemetry {
             obj.insert("duration_ms".to_owned(), json!(info.duration_ms));
             if let Some(backend) = info.backend_used.filter(|b| !b.is_empty()) {
@@ -379,6 +398,33 @@ fn build_tool_result_payload(
         }
     }
     payload
+}
+
+fn build_timing_object(
+    telemetry: Option<&ToolCallTelemetry>,
+    acp_ms: Option<u64>,
+) -> Option<Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(ms) = acp_ms {
+        map.insert("acp_ms".to_owned(), json!(ms));
+    }
+    if let Some(info) = telemetry {
+        map.insert("mcp_setup_ms".to_owned(), json!(info.mcp_setup_ms));
+        map.insert("backend_ms".to_owned(), json!(info.backend_ms));
+        if info.started_at_ms > 0 {
+            map.insert("started_at_ms".to_owned(), json!(info.started_at_ms));
+        }
+        if info.finished_at_ms > 0 {
+            map.insert("finished_at_ms".to_owned(), json!(info.finished_at_ms));
+        }
+        if info.in_flight > 0 {
+            map.insert("in_flight".to_owned(), json!(info.in_flight));
+        }
+        if let Some(target) = info.target.as_deref().filter(|t| !t.is_empty()) {
+            map.insert("target".to_owned(), json!(target));
+        }
+    }
+    (!map.is_empty()).then_some(Value::Object(map))
 }
 
 fn normalize_tool_result(ok: bool, raw: Value) -> Value {

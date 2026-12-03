@@ -26,5 +26,6 @@ pub(crate) const DEFAULT_IDLE_STOP_SECS: u64 = 600;
 pub(crate) const DEFAULT_MAX_CONCURRENT: u32 = 8;
 pub(crate) const DEFAULT_OPERATION_TIMEOUT_SECS: u64 = 60;
 pub(crate) const TOPIC_SWEEP: &str = "runtime_incus.sweep";
+pub(crate) const TOPIC_TOOL_TIMING: &str = "runtime_incus.tool_timing";
 pub(crate) const SWEEP_TIMER_ID: &str = "runtime_incus.sweep";
 pub(crate) const SWEEP_INTERVAL_MS: u64 = 60_000;

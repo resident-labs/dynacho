@@ -22,11 +22,23 @@ pub(crate) struct IncusInstance {
     pub location: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub(crate) struct ExecTimings {
+    pub post_ms: u64,
+    pub wait_ms: u64,
+    pub log_get_ms: u64,
+    pub log_delete_ms: u64,
+    pub stdout_bytes: usize,
+    pub stderr_bytes: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct IncusExecRes {
     pub exit_code: i32,
     pub stdout: String,
     pub stderr: String,
+    #[serde(default)]
+    pub timings: ExecTimings,
 }
 
 #[derive(Debug, Deserialize)]
@@ -212,8 +224,12 @@ pub(crate) async fn exec_command<H: Host>(
         "record-output": true,
         "interactive": false,
     });
-    let meta = send_incus_json(host, config, "POST", &path, Some(&body)).await?;
-    extract_exec_result(host, config, &meta).await
+    let (meta, post_ms, wait_ms) =
+        send_incus_json_timed(host, config, "POST", &path, Some(&body)).await?;
+    let mut res = extract_exec_result(host, config, &meta).await?;
+    res.timings.post_ms = post_ms;
+    res.timings.wait_ms = wait_ms;
+    Ok(res)
 }
 
 pub(crate) async fn read_file<H: Host>(
@@ -319,8 +335,15 @@ async fn extract_exec_result<H: Host>(
         .and_then(Value::as_i64)
         .and_then(|v| i32::try_from(v).ok())
         .unwrap_or(0);
+    let mut log_get_ms = 0u64;
+    let mut log_delete_ms = 0u64;
     let stdout = match payload.get("output").and_then(|o| o.get("1")).and_then(Value::as_str) {
-        Some(log_path) => fetch_log(host, config, log_path).await?,
+        Some(log_path) => {
+            let (text, get_ms, delete_ms) = fetch_log(host, config, log_path).await?;
+            log_get_ms = log_get_ms.saturating_add(get_ms);
+            log_delete_ms = log_delete_ms.saturating_add(delete_ms);
+            text
+        }
         None => payload
             .get("stdout")
             .and_then(Value::as_str)
@@ -328,17 +351,31 @@ async fn extract_exec_result<H: Host>(
             .to_owned(),
     };
     let stderr = match payload.get("output").and_then(|o| o.get("2")).and_then(Value::as_str) {
-        Some(log_path) => fetch_log(host, config, log_path).await?,
+        Some(log_path) => {
+            let (text, get_ms, delete_ms) = fetch_log(host, config, log_path).await?;
+            log_get_ms = log_get_ms.saturating_add(get_ms);
+            log_delete_ms = log_delete_ms.saturating_add(delete_ms);
+            text
+        }
         None => payload
             .get("stderr")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_owned(),
     };
+    let timings = ExecTimings {
+        post_ms: 0,
+        wait_ms: 0,
+        log_get_ms,
+        log_delete_ms,
+        stdout_bytes: stdout.len(),
+        stderr_bytes: stderr.len(),
+    };
     Ok(IncusExecRes {
         exit_code,
         stdout,
         stderr,
+        timings,
     })
 }
 
@@ -346,8 +383,9 @@ async fn fetch_log<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
     log_path: &str,
-) -> Result<String, HostError> {
+) -> Result<(String, u64, u64), HostError> {
     let path = with_project(log_path, &config.project);
+    let get_started = host.now_ms();
     let resp = send_raw(
         host,
         config,
@@ -359,10 +397,12 @@ async fn fetch_log<H: Host>(
         },
     )
     .await?;
+    let get_ms = host.now_ms().saturating_sub(get_started);
     if resp.status == 404 {
-        return Ok(String::new());
+        return Ok((String::new(), get_ms, 0));
     }
     ensure_ok(&path, &resp)?;
+    let del_started = host.now_ms();
     let _ = send_raw(
         host,
         config,
@@ -374,7 +414,8 @@ async fn fetch_log<H: Host>(
         },
     )
     .await;
-    Ok(decode_http_body(&resp))
+    let delete_ms = host.now_ms().saturating_sub(del_started);
+    Ok((decode_http_body(&resp), get_ms, delete_ms))
 }
 
 pub(crate) async fn get_json<H: Host>(
@@ -416,6 +457,17 @@ async fn send_incus_json<H: Host>(
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, HostError> {
+    let (meta, _, _) = send_incus_json_timed(host, config, method, path, body).await?;
+    Ok(meta)
+}
+
+async fn send_incus_json_timed<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<(Value, u64, u64), HostError> {
     let mut headers = BTreeMap::new();
     let serialized = body
         .map(serde_json::to_string)
@@ -424,6 +476,7 @@ async fn send_incus_json<H: Host>(
     if serialized.is_some() {
         headers.insert("content-type".to_owned(), "application/json".to_owned());
     }
+    let post_started = host.now_ms();
     let resp = send_raw(
         host,
         config,
@@ -437,7 +490,11 @@ async fn send_incus_json<H: Host>(
     .await?;
     ensure_ok(path, &resp)?;
     let env = parse_envelope(&resp.body)?;
-    finish_envelope(host, config, env).await
+    let post_ms = host.now_ms().saturating_sub(post_started);
+    let wait_started = host.now_ms();
+    let meta = finish_envelope(host, config, env).await?;
+    let wait_ms = host.now_ms().saturating_sub(wait_started);
+    Ok((meta, post_ms, wait_ms))
 }
 
 async fn finish_envelope<H: Host>(

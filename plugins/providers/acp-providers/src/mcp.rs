@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
@@ -56,11 +56,72 @@ pub(crate) enum ToolRoutes {
     Split { host_tools: HashSet<String> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ToolCallTelemetry {
     pub name: String,
     pub backend_used: Option<String>,
     pub duration_ms: u64,
+    pub mcp_setup_ms: u64,
+    pub backend_ms: u64,
+    pub started_at_ms: u64,
+    pub finished_at_ms: u64,
+    pub in_flight: usize,
+    pub target: Option<String>,
+}
+
+struct TelemetryTimer {
+    mcp_started: Instant,
+    backend_started: Instant,
+    started_at_ms: u64,
+    in_flight: usize,
+}
+
+impl TelemetryTimer {
+    fn start(in_flight: &AtomicUsize) -> Self {
+        let now = Instant::now();
+        Self {
+            mcp_started: now,
+            backend_started: now,
+            started_at_ms: now_epoch_ms(),
+            in_flight: in_flight.load(Ordering::SeqCst),
+        }
+    }
+
+    fn mark_backend_start(&mut self) {
+        self.backend_started = Instant::now();
+    }
+
+    fn finish(self, name: String, target: &str, backend_used: Option<String>) -> ToolCallTelemetry {
+        let mcp_setup_ms = u64::try_from(
+            self.backend_started
+                .saturating_duration_since(self.mcp_started)
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        ToolCallTelemetry {
+            name,
+            backend_used,
+            duration_ms: elapsed_ms(self.mcp_started),
+            mcp_setup_ms,
+            backend_ms: elapsed_ms(self.backend_started),
+            started_at_ms: self.started_at_ms,
+            finished_at_ms: now_epoch_ms(),
+            in_flight: self.in_flight,
+            target: Some(target.to_owned()),
+        }
+    }
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|d| u64::try_from(d.as_millis()).ok())
+        .unwrap_or(0)
 }
 
 #[derive(Clone)]
@@ -380,6 +441,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     auth: &SessionMcpAuth,
     params: Value,
 ) -> Result<Value, HostError> {
+    let mut timer = TelemetryTimer::start(&auth.in_flight);
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -410,20 +472,17 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         host_only: false,
     };
     let target = resolve_call_target(host, sid, auth, &name).await?;
-    let started = Instant::now();
+    let target_label = if target.is_some() { "sandbox" } else { "host" };
+    timer.mark_backend_start();
     let res: InvokeToolRes = match target {
         Some(service) => call_json(host, &service, METHOD_SANDBOX_INVOKE_TOOL, &req).await?,
         None => call_json(host, TOOLS_SERVICE, "invoke", &req).await?,
     };
-    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    let entry = timer.finish(name, target_label, res.backend_used.clone());
     auth.telemetry
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back(ToolCallTelemetry {
-            name,
-            backend_used: res.backend_used.clone(),
-            duration_ms,
-        });
+        .push_back(entry);
     Ok(mcp_tool_result(&res))
 }
 

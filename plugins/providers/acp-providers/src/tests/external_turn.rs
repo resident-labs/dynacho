@@ -255,3 +255,72 @@ async fn cancel_external_turn_forwards_session_cancel() {
     assert_eq!(res.error, None);
     assert!(wait_for_method(&log, "session/cancel").await);
 }
+
+#[tokio::test]
+async fn run_external_turn_attaches_mcp_telemetry_to_tool_result_events() {
+    let host = Arc::new(FakeHost::new());
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    *log.prompt_delay_ms.lock().unwrap() = 50;
+    log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"Run mcp_sandbox_run_command","rawInput":{"command":"date"}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","status":"completed","rawOutput":null}}),
+        json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"text":"done"}}}),
+    ]));
+    let state = Arc::new(test_state("ext_timing", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log)));
+    let (run_state, run_host) = (Arc::clone(&state), Arc::clone(&host));
+    let task = tokio::spawn(async move {
+        api::dispatch(&run_state, &*run_host, "run_external_turn", external_req("ses_ext_t", "fake-agy", "probe", None, Some(""))).await
+    });
+
+    assert!(wait_for_method(&log, "session/prompt").await);
+    let queue = state.mcp_registry.session_telemetry("ses_ext_t").unwrap();
+    queue.lock().unwrap().push_back(crate::mcp::ToolCallTelemetry {
+        name: "run_command".to_owned(),
+        backend_used: Some("incus".to_owned()),
+        duration_ms: 850,
+        mcp_setup_ms: 5,
+        backend_ms: 845,
+        started_at_ms: 1_796_316_762_000,
+        finished_at_ms: 1_796_316_762_850,
+        in_flight: 1,
+        target: Some("sandbox".to_owned()),
+    });
+
+    let res: ExternalTurnRes = decode(task.await.unwrap().unwrap()).unwrap();
+    assert_eq!(res.answer, "done");
+    let first = host.session_events.lock().unwrap().iter()
+        .find(|e| e["kind"] == "tool_result").cloned().unwrap();
+    assert_eq!(first["payload"]["duration_ms"], 850);
+    assert_eq!(first["payload"]["backend_used"], "incus");
+    assert_eq!(first["payload"]["timing"]["backend_ms"], 845);
+    assert_eq!(first["payload"]["timing"]["target"], "sandbox");
+}
+
+#[tokio::test]
+async fn run_external_turn_resets_stale_mcp_telemetry_between_turns() {
+    let host = FakeHost::new();
+    seed_account(&host, "acct_1", "fake-agy", true).await;
+    let log = Arc::new(FakeAcpLog::default());
+    log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![]));
+    let state = test_state("ext_reset", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_req("ses_ext_r", "fake-agy", "t1", None, Some(""))).await.unwrap();
+
+    let queue = state.mcp_registry.session_telemetry("ses_ext_r").unwrap();
+    queue.lock().unwrap().push_back(crate::mcp::ToolCallTelemetry {
+        name: "run_command".to_owned(),
+        backend_used: Some("stale".to_owned()),
+        duration_ms: 999,
+        ..Default::default()
+    });
+    log.prompt_outcomes.lock().unwrap().push_back(Ok(vec![
+        json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_2","title":"Run mcp_sandbox_run_command","rawInput":{"command":"date"}}}),
+        json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_2","status":"completed","rawOutput":null}}),
+    ]));
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_req("ses_ext_r", "fake-agy", "t2", None, Some(""))).await.unwrap();
+
+    let res = host.session_events.lock().unwrap().iter()
+        .find(|e| e["kind"] == "tool_result").cloned().unwrap();
+    assert!(res["payload"].get("duration_ms").is_none());
+    assert!(res["payload"].get("backend_used").is_none());
+}

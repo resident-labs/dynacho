@@ -5,7 +5,7 @@ use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsRes};
 use serde_json::{Value, json};
 
 use crate::api::{IncusRuntimeConfig, InstanceRecord};
-use crate::client;
+use crate::client::{self, ExecTimings};
 use crate::host::{Host, HostError};
 use crate::manifest::RUNTIME_ID;
 
@@ -127,16 +127,22 @@ pub(crate) async fn invoke<H: Host>(
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     req: InvokeToolReq,
-) -> Result<InvokeToolRes, HostError> {
+) -> Result<(InvokeToolRes, Option<ExecTimings>), HostError> {
     match req.tool_name.as_str() {
         "run_command" => run_command(host, config, record, &req.arguments).await,
-        "read_file" => read_file(host, config, record, &req.arguments).await,
-        "write_file" => write_file(host, config, record, &req.arguments).await,
-        "edit_file" => edit_file(host, config, record, &req.arguments).await,
+        "read_file" => read_file(host, config, record, &req.arguments)
+            .await
+            .map(|res| (res, None)),
+        "write_file" => write_file(host, config, record, &req.arguments)
+            .await
+            .map(|res| (res, None)),
+        "edit_file" => edit_file(host, config, record, &req.arguments)
+            .await
+            .map(|res| (res, None)),
         "list_files" => list_files(host, config, record, &req.arguments).await,
         "grep" => grep(host, config, record, &req.arguments).await,
         "code_exec" => code_exec(host, config, record, &req.arguments).await,
-        other => Ok(tool_err(format!("unknown incus sandbox tool '{other}'"))),
+        other => Ok((tool_err(format!("unknown incus sandbox tool '{other}'")), None)),
     }
 }
 
@@ -145,24 +151,27 @@ async fn run_command<H: Host>(
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     args: &Value,
-) -> Result<InvokeToolRes, HostError> {
+) -> Result<(InvokeToolRes, Option<ExecTimings>), HostError> {
     let command = str_arg(args, "command");
     if command.is_empty() {
-        return Ok(tool_err("command is required".to_owned()));
+        return Ok((tool_err("command is required".to_owned()), None));
     }
     let cwd = non_empty_arg(args, "cwd").unwrap_or(&config.workspace_dir);
     let res = client::exec_command(host, config, &record.instance_name, command, cwd).await?;
     let combined = combine_output(&res.stdout, &res.stderr);
-    Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("exit {}", res.exit_code),
-        output: combined,
-        file_path: None,
-        additions: 0,
-        deletions: 0,
-        backend_used: Some(RUNTIME_ID.to_owned()),
-        exit_code: Some(res.exit_code),
-    })
+    Ok((
+        InvokeToolRes {
+            ok: res.exit_code == 0,
+            summary: format!("exit {}", res.exit_code),
+            output: combined,
+            file_path: None,
+            additions: 0,
+            deletions: 0,
+            backend_used: Some(RUNTIME_ID.to_owned()),
+            exit_code: Some(res.exit_code),
+        },
+        Some(res.timings),
+    ))
 }
 
 async fn read_file<H: Host>(
@@ -307,7 +316,7 @@ async fn code_exec<H: Host>(
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     args: &Value,
-) -> Result<InvokeToolRes, HostError> {
+) -> Result<(InvokeToolRes, Option<ExecTimings>), HostError> {
     let code = args
         .get("code")
         .or_else(|| args.get("command"))
@@ -315,7 +324,7 @@ async fn code_exec<H: Host>(
         .unwrap_or("")
         .trim();
     if code.is_empty() {
-        return Ok(tool_err("code is required".to_owned()));
+        return Ok((tool_err("code is required".to_owned()), None));
     }
     let seq = CODEMODE_SEQ.fetch_add(1, Ordering::Relaxed);
     let script_path = format!("/tmp/.nacho_codemode_{seq}.cjs");
@@ -331,16 +340,19 @@ async fn code_exec<H: Host>(
     )
     .await?;
     let combined = combine_output(&res.stdout, &res.stderr);
-    Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("exit {}", res.exit_code),
-        output: combined,
-        file_path: None,
-        additions: 0,
-        deletions: 0,
-        backend_used: Some(RUNTIME_ID.to_owned()),
-        exit_code: Some(res.exit_code),
-    })
+    Ok((
+        InvokeToolRes {
+            ok: res.exit_code == 0,
+            summary: format!("exit {}", res.exit_code),
+            output: combined,
+            file_path: None,
+            additions: 0,
+            deletions: 0,
+            backend_used: Some(RUNTIME_ID.to_owned()),
+            exit_code: Some(res.exit_code),
+        },
+        Some(res.timings),
+    ))
 }
 
 async fn list_files<H: Host>(
@@ -348,7 +360,7 @@ async fn list_files<H: Host>(
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     args: &Value,
-) -> Result<InvokeToolRes, HostError> {
+) -> Result<(InvokeToolRes, Option<ExecTimings>), HostError> {
     let dir = non_empty_arg(args, "path")
         .map(|p| resolve_path(&config.workspace_dir, p))
         .unwrap_or_else(|| config.workspace_dir.clone());
@@ -361,16 +373,19 @@ async fn list_files<H: Host>(
         &config.workspace_dir,
     )
     .await?;
-    Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("listed {dir}"),
-        output: combine_output(&res.stdout, &res.stderr),
-        file_path: Some(dir),
-        additions: 0,
-        deletions: 0,
-        backend_used: Some(RUNTIME_ID.to_owned()),
-        exit_code: Some(res.exit_code),
-    })
+    Ok((
+        InvokeToolRes {
+            ok: res.exit_code == 0,
+            summary: format!("listed {dir}"),
+            output: combine_output(&res.stdout, &res.stderr),
+            file_path: Some(dir),
+            additions: 0,
+            deletions: 0,
+            backend_used: Some(RUNTIME_ID.to_owned()),
+            exit_code: Some(res.exit_code),
+        },
+        Some(res.timings),
+    ))
 }
 
 async fn grep<H: Host>(
@@ -378,10 +393,10 @@ async fn grep<H: Host>(
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     args: &Value,
-) -> Result<InvokeToolRes, HostError> {
+) -> Result<(InvokeToolRes, Option<ExecTimings>), HostError> {
     let query = str_arg(args, "query");
     if query.is_empty() {
-        return Ok(tool_err("query is required".to_owned()));
+        return Ok((tool_err("query is required".to_owned()), None));
     }
     let dir = non_empty_arg(args, "path")
         .map(|p| resolve_path(&config.workspace_dir, p))
@@ -399,16 +414,19 @@ async fn grep<H: Host>(
         &config.workspace_dir,
     )
     .await?;
-    Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("searched {dir}"),
-        output: combine_output(&res.stdout, &res.stderr),
-        file_path: Some(dir),
-        additions: 0,
-        deletions: 0,
-        backend_used: Some(RUNTIME_ID.to_owned()),
-        exit_code: Some(res.exit_code),
-    })
+    Ok((
+        InvokeToolRes {
+            ok: res.exit_code == 0,
+            summary: format!("searched {dir}"),
+            output: combine_output(&res.stdout, &res.stderr),
+            file_path: Some(dir),
+            additions: 0,
+            deletions: 0,
+            backend_used: Some(RUNTIME_ID.to_owned()),
+            exit_code: Some(res.exit_code),
+        },
+        Some(res.timings),
+    ))
 }
 
 fn tool(name: &str, description: &str, parameters: Value) -> ToolDef {
