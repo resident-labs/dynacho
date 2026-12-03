@@ -13,6 +13,7 @@ nacho-sdk = { workspace = true }
 nacho-kernel = { workspace = true, optional = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+similar = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 
