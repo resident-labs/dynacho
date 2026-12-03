@@ -28,7 +28,7 @@ async fn local_first_call_returns_context_and_records_delivery() {
     assert!(!out.messages[0].visible);
     let rt = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(rt.last_context, out.messages[0].content);
-    let delivery = rt.last_pre_model.unwrap();
+    let delivery = rt.pre_model_cache.unwrap();
     assert_eq!((delivery.turn_id, delivery.step), (1, 1));
     assert_eq!(delivery.append, out.messages);
 }
@@ -47,7 +47,7 @@ async fn local_replay_of_same_step_returns_identical_append() {
     assert_eq!(replay.messages, first.messages);
     let after = runtime(&state, &host, &room_id, &sid).await;
     assert_eq!(after.last_context, before.last_context);
-    assert_eq!(after.last_pre_model, before.last_pre_model);
+    assert_eq!(after.pre_model_cache, before.pre_model_cache);
 }
 
 #[tokio::test]
@@ -60,13 +60,13 @@ async fn local_new_step_with_unchanged_context_returns_nothing() {
         .await
         .unwrap();
     assert!(next.messages.is_empty());
-    let delivery = runtime(&state, &host, &room_id, &sid).await.last_pre_model.unwrap();
+    let delivery = runtime(&state, &host, &room_id, &sid).await.pre_model_cache.unwrap();
     assert_eq!(delivery.append, first.messages);
     assert_eq!(delivery.step, 1);
 }
 
 #[tokio::test]
-async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
+async fn local_hook_claims_steers_once_and_replays_them_for_the_same_step() {
     let (state, host, room_id, sid) = worker_host().await;
     set_active_turn(&state, &host, &room_id, &sid, "turn_1").await;
     owner_call(
@@ -95,6 +95,30 @@ async fn bridge_claims_steers_once_and_replays_them_for_the_same_step() {
         .await
         .unwrap();
     assert!(next.messages.is_empty());
+}
+
+#[tokio::test]
+async fn a_saved_link_delivery_and_its_cached_input_are_not_replayed_on_upgrade() {
+    let (state, host, room_id, sid) = worker_host().await;
+    set_active_turn(&state, &host, &room_id, &sid, "turn_1").await;
+    owner_call(&state, &host, "owner_dm", json!({
+        "room_id":room_id, "session_id":sid, "text":"old link input",
+    })).await.unwrap();
+    let mut stored = encode(&runtime(&state, &host, &room_id, &sid).await).unwrap();
+    stored["open_deliveries"][0]["state"] = json!({"sent":{"turn_id":1,"step":1}});
+    stored["open_deliveries"][0]["turn"] = json!("turn_1");
+    stored["last_pre_model"] = json!({
+        "turn_id":1, "step":1, "append":[{"content":"old link input","visible":true}],
+    });
+    store::put_kv(&host, store::NS_SESS, &store::sess_key(&sid), &stored)
+        .await.unwrap();
+
+    let rt = runtime(&state, &host, &room_id, &sid).await;
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Closed);
+    assert!(rt.pre_model_cache.is_none());
+    let payload = pre_model_payload(sid, 1, 1, Vec::new());
+    let next = pre_model::on_pre_model_local(&state, &host, payload).await.unwrap();
+    assert!(next.messages.iter().all(|message| !message.visible));
 }
 
 #[test]

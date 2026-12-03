@@ -14,7 +14,6 @@ pub(crate) struct Claim<'a> {
     pub tree: &'a RoomTree,
     pub turn_id: &'a str,
     pub steered: bool,
-    pub sent_at: Option<(u64, u32)>,
 }
 
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
@@ -23,14 +22,11 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     claim: &Claim<'_>,
 ) -> Result<Vec<SteerItem>, HostError> {
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
-    let resendable = |d: &Delivery| {
-        (d.state == DeliveryState::Pending && (!claim.steered || d.wake))
-            || (claim.sent_at.is_some() && matches!(d.state, DeliveryState::Sent { .. }))
-    };
+    let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
     let min_seq = rt
         .open_deliveries
         .iter()
-        .filter(|d| resendable(d))
+        .filter(|d| claimable(d))
         .map(|d| d.seq)
         .min();
     let Some(min_seq) = min_seq else {
@@ -46,15 +42,10 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         mark_superseded_notices(&mut rt.open_deliveries, claim.viewer, &kinds);
     }
     for delivery in &mut rt.open_deliveries {
-        if !resendable(delivery) {
+        if !claimable(delivery) {
             continue;
         }
-        delivery.state = claim
-            .sent_at
-            .map_or(DeliveryState::Taken, |(turn_id, step)| DeliveryState::Sent {
-                turn_id,
-                step,
-            });
+        delivery.state = DeliveryState::Taken;
         delivery.turn = Some(claim.turn_id.to_owned());
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {

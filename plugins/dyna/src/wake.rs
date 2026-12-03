@@ -341,7 +341,6 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         tree,
         turn_id,
         steered: false,
-        sent_at: None,
     };
     let items = claim_pending_steers(host, &mut rt.value, &claim).await?;
     rt.value.active_turn = Some(ActiveTurn {
@@ -749,7 +748,7 @@ async fn recover_unposted_orphan<H: Host + ?Sized>(
     orphan: &Orphan<'_>,
 ) -> Result<(bool, bool), HostError> {
     for d in &mut rt.value.open_deliveries {
-        if matches!(d.state, DeliveryState::Taken | DeliveryState::Sent { .. })
+        if d.state == DeliveryState::Taken
             && d.turn.as_deref() == Some(orphan.active.turn_id.as_str())
         {
             d.state = DeliveryState::Pending;
@@ -772,7 +771,7 @@ async fn recover_posted_orphan<H: Host + ?Sized>(
     let (turn_posts, ended_posts) = posts;
     let mut turn_inputs = Vec::new();
     for d in &mut rt.value.open_deliveries {
-        if matches!(d.state, DeliveryState::Taken | DeliveryState::Sent { .. })
+        if d.state == DeliveryState::Taken
             && d.turn.as_deref() == Some(orphan.active.turn_id.as_str())
         {
             d.state = DeliveryState::Read;

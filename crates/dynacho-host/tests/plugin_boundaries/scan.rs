@@ -327,7 +327,6 @@ fn is_topic_literal(lit: &str, own_id: &str) -> bool {
             ".batch",
             ".transferred",
             ".account_switch",
-            ".pre_model_applied",
             ".feed",
         ]
         .iter()

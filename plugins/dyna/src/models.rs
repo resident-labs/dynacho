@@ -86,7 +86,7 @@ pub(crate) struct SessionRuntime {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub queued_steers: Vec<SteerItem>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_pre_model: Option<PreModelDelivery>,
+    pub pre_model_cache: Option<PreModelDelivery>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
