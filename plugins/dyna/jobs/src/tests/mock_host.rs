@@ -312,12 +312,22 @@ impl MockHost {
             s.cancel_slices -= 1;
             return json!({ "stdout": "", "stderr": "Command cancelled.", "exit_code": 130 });
         }
-        let path = command.rsplit('\'').nth(1).unwrap_or("").to_owned();
-        if !s.files.contains_key(&path) {
+        let path = command
+            .split(" sh '")
+            .nth(1)
+            .unwrap()
+            .split('\'')
+            .next()
+            .unwrap();
+        let Some(exit) = s.files.get(path) else {
             s.now_ms += number_after(command, "timeout ") * 1000;
             return json!({ "stdout": "", "stderr": "", "exit_code": 124 });
-        }
-        json!({ "stdout": "", "stderr": "", "exit_code": 0 })
+        };
+        let out_path = format!("{}/out", path.strip_suffix("/exit").unwrap());
+        let output = s.files[&out_path].as_bytes();
+        let keep = usize::try_from(number_after(command, "tail -c ")).unwrap();
+        let tail = STANDARD.encode(&output[output.len().saturating_sub(keep)..]);
+        json!({ "stdout": format!("{exit}{tail}"), "stderr": "", "exit_code": 0 })
     }
 
     fn shell(&self, input: &Value) -> Result<Value, HostError> {
@@ -327,11 +337,13 @@ impl MockHost {
         s.cwds.push(input["cwd"].as_str().unwrap_or("").to_owned());
         s.sessions
             .push(input["session_id"].as_str().map(str::to_owned));
+        if s.fail_exit_checks
+            && (command.starts_with("test -f ") || command.starts_with("timeout "))
+        {
+            return Err(HostError::new("unavailable", "shell is down"));
+        }
         if command.starts_with("timeout ") {
             return Ok(Self::slice(&mut s, &command));
-        }
-        if s.fail_exit_checks && command.starts_with("test -f ") {
-            return Err(HostError::new("unavailable", "shell is down"));
         }
         let (mut stdout, code) = Self::exec(&mut s, &command);
         if stdout.len() > 65_536 {

@@ -262,12 +262,7 @@ async fn foreground_check(host: &dyn Host, job: &Job, ms: u64) -> Result<Foregro
     match shell::wait_slice(host, job.place(), &job.dir, &job.session_id, slice).await? {
         Slice::Waiting => Ok(Foreground::Waiting),
         Slice::Cancelled => Ok(Foreground::Cancelled),
-        Slice::Exited => {
-            let info = shell::exit_info(host, job.place(), &job.dir)
-                .await?
-                .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
-            Ok(Foreground::Exited(info, output_of(host, job).await))
-        }
+        Slice::Exited(info, output) => Ok(Foreground::Exited(info, format_output(job, &output))),
     }
 }
 
@@ -281,9 +276,8 @@ fn cancelled_result() -> InvokeToolRes {
     result(false, text.clone(), text, None)
 }
 
-async fn output_of(host: &dyn Host, job: &Job) -> String {
-    let raw = shell::tail(host, job.place(), &job.dir, RESULT_TAIL + 1).await;
-    let (shown, cut) = tail_lossy(&raw, RESULT_TAIL);
+fn format_output(job: &Job, raw: &[u8]) -> String {
+    let (shown, cut) = tail_lossy(raw, RESULT_TAIL);
     if cut {
         format!(
             "[output cut to the last 8 KiB; full output: {}]\n{shown}",
@@ -344,7 +338,8 @@ async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostErro
     shell::kill(host, job.place(), job.pgid).await;
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");
-    Ok(result(false, summary, output_of(host, job).await, None))
+    let raw = shell::tail(host, job.place(), &job.dir, RESULT_TAIL + 1).await;
+    Ok(result(false, summary, format_output(job, &raw), None))
 }
 
 async fn background(

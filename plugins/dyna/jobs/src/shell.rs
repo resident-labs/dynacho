@@ -114,7 +114,7 @@ async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<Shell
 }
 
 pub(crate) enum Slice {
-    Exited,
+    Exited(ExitInfo, Vec<u8>),
     Waiting,
     Cancelled,
 }
@@ -127,11 +127,19 @@ pub(crate) async fn wait_slice(
     secs: u64,
 ) -> Result<Slice, HostError> {
     let exit = quote(&format!("{dir}/exit"));
-    let command =
-        format!("timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit}");
+    let tail = tail_command(dir, crate::manifest::RESULT_TAIL + 1);
+    let command = format!(
+        "timeout {secs} sh -c 'while [ ! -e \"$1\" ]; do sleep 0.2; done' sh {exit} && cat {exit} && {tail}"
+    );
     let out = run_in(host, place, command, Some(session_id)).await?;
     Ok(match out.exit_code {
-        0 => Slice::Exited,
+        0 => {
+            let (status, output) = out
+                .stdout
+                .split_once('\n')
+                .ok_or_else(|| HostError::new("exit_unavailable", "job exit record unavailable"))?;
+            Slice::Exited(parse_exit(status)?, unpack(output)?)
+        }
         130 if out.stderr.contains("Command cancelled.") => Slice::Cancelled,
         _ => Slice::Waiting,
     })
@@ -181,14 +189,21 @@ pub(crate) async fn exit_info(
     if out.exit_code != 0 {
         return Ok(None);
     }
-    let mut parts = out.stdout.split_whitespace();
-    let code = parts.next().and_then(|s| s.parse().ok()).unwrap_or(-1);
+    parse_exit(&out.stdout).map(Some)
+}
+
+fn parse_exit(status: &str) -> Result<ExitInfo, HostError> {
+    let mut parts = status.split_whitespace();
+    let code = parts
+        .next()
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| HostError::new("exit_unavailable", "invalid job exit record"))?;
     let ended_ms = parts
         .next()
         .and_then(|s| s.parse::<i64>().ok())
         .filter(|secs| *secs > 0)
         .map(|secs| secs.saturating_mul(1000));
-    Ok(Some(ExitInfo { code, ended_ms }))
+    Ok(ExitInfo { code, ended_ms })
 }
 
 fn unpack(stdout: &str) -> Result<Vec<u8>, HostError> {
