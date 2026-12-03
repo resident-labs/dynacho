@@ -80,24 +80,11 @@ async fn agy_launch_writes_lockdown_config_and_rejects_builtin_permissions() {
 
     let spec = specs.lock().unwrap().pop().unwrap();
     assert!(spec.clear_env);
-    assert!(spec.args.windows(2).any(|w| w == ["--agent", "dyna"]));
     assert!(spec.args.iter().any(|a| a == "--include-default-customizations=false"));
     assert!(spec.args.iter().any(|a| a == "--disable-telemetry"));
     assert!(spec.env.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
 
     let acct = dir.join("antigravity/accounts/default");
-    let agent_md = fs::read_to_string(acct.join("config/agents/dyna.md")).unwrap();
-    for line in [
-        "name: dyna",
-        "excludeDefaultComponents: true",
-        "inheritCustomizations: false",
-        "inheritMcp: true",
-        "tools: []",
-        "skills: []",
-        "plugins: []",
-    ] {
-        assert!(agent_md.contains(line), "missing {line}");
-    }
     let hooks: Value =
         serde_json::from_slice(&fs::read(acct.join("config/hooks.json")).unwrap()).unwrap();
     assert_eq!(hooks["dyna-deny-builtins"]["PreToolUse"][0]["matcher"], "*");

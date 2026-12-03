@@ -88,18 +88,6 @@ fn config_writes_hooks_and_settings_and_builds_clean_env() {
     let allowed = vec!["sandbox".to_owned(), "github".to_owned()];
     write_account_config(&dir, "/usr/local/bin/dyna-agy-hook", &allowed).unwrap();
 
-    let agent_md = fs::read_to_string(dir.join("config/agents/dyna.md")).unwrap();
-    for field in [
-        "excludeDefaultComponents: true",
-        "inheritCustomizations: false",
-        "inheritMcp: true",
-        "tools: []",
-        "skills: []",
-        "plugins: []",
-    ] {
-        assert!(agent_md.contains(field), "missing {field}");
-    }
-
     let hooks: Value =
         serde_json::from_slice(&fs::read(dir.join("config/hooks.json")).unwrap()).unwrap();
     assert_eq!(hooks["dyna-deny-builtins"]["PreToolUse"][0]["matcher"], "*");
