@@ -84,7 +84,7 @@ fn edit_file_def() -> ToolDef {
 fn list_files_def() -> ToolDef {
     tool(
         "list_files",
-        "List files under a directory inside the Incus sandbox instance.",
+        "List files inside the Incus sandbox instance. Omit path to list the configured workspace; relative paths start there.",
         json!({
             "type": "object",
             "properties": { "path": { "type": "string" } }
