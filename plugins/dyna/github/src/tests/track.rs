@@ -284,6 +284,46 @@ async fn test_pr_status_reports_unstable_merge_beside_failing_ci_and_clean_after
 }
 
 #[tokio::test]
+async fn test_old_row_backfills_head_branch_on_normal_poll_without_wake_and_keeps_clean_with_ci_failure() {
+    let (state, host) = setup_rig().await;
+    seed_open_pr(&host, "owner/repo", 335, "PR 335").await;
+    let mut prs = load_prs(host.as_ref()).await.unwrap();
+    let row = prs.get_mut("owner/repo#335").unwrap();
+    row.pr.author = "owner-account".to_owned();
+    row.pr.head = "head1".to_owned();
+    row.pr.ci = PrCI::Pending;
+    row.pr.merge = PrMerge::Clean;
+    put_kv(host.as_ref(), KEY_PRS, &prs).await.unwrap();
+    host.add_pull(MockPull {
+        repo: "owner/repo".to_owned(),
+        number: 335,
+        head: "head1".to_owned(),
+        head_branch: "legacy-branch".to_owned(),
+        rollup: "PENDING".to_owned(),
+        merge_state: "CLEAN".to_owned(),
+        ..MockPull::default()
+    });
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    assert!(host.notices().is_empty());
+    let args = json!({ "repo": "owner/repo", "number": 335 });
+    let pending: PrStatusRes = serde_json::from_value(
+        call_session(&state, &host, ("child", "room1"), "pr_status", args.clone()).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!((pending.head_branch.as_str(), pending.pr.ci, pending.pr.merge), ("legacy-branch", PrCI::Pending, PrMerge::Clean));
+    host.edit_pull("owner/repo", 335, |p| {
+        p.rollup = "FAILURE".to_owned();
+        p.merge_state = "CLEAN".to_owned();
+    });
+    call_owner(&state, &host, "poll", json!({})).await.unwrap();
+    let failed_clean: PrStatusRes = serde_json::from_value(
+        call_session(&state, &host, ("child", "room1"), "pr_status", args).await.unwrap(),
+    )
+    .unwrap();
+    assert_eq!((failed_clean.head_branch.as_str(), failed_clean.pr.ci, failed_clean.pr.merge), ("legacy-branch", PrCI::Failure, PrMerge::Clean));
+}
+
+#[tokio::test]
 async fn test_outside_text_reaches_session_wrapped() {
     let (state, host) = setup_rig().await;
     host.add_pull(MockPull {

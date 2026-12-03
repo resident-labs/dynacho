@@ -804,6 +804,7 @@ fn mock_pull_gql(p: &MockPull) -> Value {
         "state": p.state,
         "merged": p.state == "MERGED",
         "headRefOid": p.head,
+        "headRefName": p.head_branch,
         "headRepository": { "nameWithOwner": p.head_repo },
         "mergeable": if p.mergeable.is_empty() { "MERGEABLE" } else { p.mergeable.as_str() },
         "mergeStateStatus": if p.merge_state.is_empty() { "CLEAN" } else { p.merge_state.as_str() },

@@ -285,6 +285,9 @@ fn apply_tracked_updates(s: &mut StoreState, pass: &GitHubPass) {
         let session_id = if let Some(row) = s.tracked_prs.get_mut(&key) {
             row.pr = update.pr.clone();
             row.head_repo = update.head_repo.clone();
+            if !update.head_branch.is_empty() {
+                row.head_branch = update.head_branch.clone();
+            }
             row.ci_told = update.ci_told.clone();
             row.seen_reviews = update.seen_reviews;
             row.own_wake_at = update.own_wake_at;

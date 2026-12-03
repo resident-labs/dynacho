@@ -26,6 +26,8 @@ struct TypedArgs {
     commit_title: Option<String>,
     commit_message: Option<String>,
     reason: Option<String>,
+    #[serde(default)]
+    include_body: bool,
 }
 
 fn invalid(message: impl Into<String>) -> HostError {
@@ -225,7 +227,7 @@ async fn pr_read(
     let path = args.item("pulls")?;
     let norm = normalise("GET", &path, &Value::Null, &Value::Null)?;
     let response = gate_read::read_raw(state, host, room_id, &norm).await?;
-    Ok(ops_api::shape_pr(&response))
+    Ok(ops_api::shape_pr(&response, args.include_body))
 }
 
 pub(crate) async fn run(

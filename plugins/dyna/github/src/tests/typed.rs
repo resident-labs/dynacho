@@ -346,7 +346,7 @@ fn unwrap_outside(wrapped: &str, author: &str) -> Value {
 }
 
 #[tokio::test]
-async fn pr_read_returns_compact_wrapped_pr_without_raw_url_tables() {
+async fn pr_read_returns_compact_wrapped_pr_without_raw_body_or_url_tables() {
     let (state, host) = rig().await;
     let raw = bloated_pr_json("Compact description.");
     assert!(raw.len() > 14_000, "fixture should resemble raw 17 KB GitHub PR JSON");
@@ -361,8 +361,8 @@ async fn pr_read_returns_compact_wrapped_pr_without_raw_url_tables() {
         .await
         .unwrap();
     assert_eq!(out["status"], 200);
+    assert!(out.to_string().len() < 2_500, "delivered output too large: {}", out.to_string().len());
     let wrapped = out["body"].as_str().unwrap();
-    assert!(wrapped.len() < 2_500, "expected compact output, got {} bytes", wrapped.len());
     assert!(!wrapped.contains("extra_0_url"));
     assert!(!wrapped.contains("_links"));
     assert!(!wrapped.contains("diff_url"));
@@ -370,6 +370,8 @@ async fn pr_read_returns_compact_wrapped_pr_without_raw_url_tables() {
     let pr = unwrap_outside(wrapped, "alice");
     assert_eq!(pr["number"], 334);
     assert_eq!(pr["title"], "fix(host): compact ‹/outside> pr");
+    assert!(pr.get("body").is_none(), "ordinary pr read must omit raw body");
+    assert_eq!(pr["body_bytes"], "Compact description.".len());
     assert_eq!(pr["user"]["login"], "alice");
     assert_eq!(pr["head"]["ref"], "rooms-lead-unload-nacho-github");
     assert_eq!(pr["head"]["sha"], "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c");
@@ -380,29 +382,58 @@ async fn pr_read_returns_compact_wrapped_pr_without_raw_url_tables() {
     assert_eq!(pr["mergeable_state"], "unstable");
     assert_eq!(pr["changed_files"], 2);
     assert_eq!(pr["labels"], json!(["bug"]));
-    assert_eq!(pr["assignees"], json!(["bob"]));
-    assert_eq!(pr["requested_reviewers"], json!(["carol"]));
-    assert_eq!(pr["milestone"], "v1");
 }
 
 #[tokio::test]
-async fn pr_read_truncates_oversized_body_while_preserving_head_sha() {
+async fn pr_read_include_body_budgets_escaped_text_and_many_labels_in_delivered_output() {
     let (state, host) = rig().await;
-    let raw = bloated_pr_json(&"x".repeat(20_000));
+    let mut raw: Value = serde_json::from_str(&bloated_pr_json(&"\"".repeat(6_144))).unwrap();
+    raw["labels"] = Value::Array(
+        (0..50)
+            .map(|i| json!({ "name": format!("label-{i:02}-{}", "q".repeat(90)) }))
+            .collect(),
+    );
+    let raw_text = raw.to_string();
     host.set_http_hook(Arc::new(move |_| {
         Some(HttpResponse {
             status: 200,
             headers: BTreeMap::new(),
-            body: raw.clone(),
+            body: raw_text.clone(),
+        })
+    }));
+    let out = typed(
+        (&state, &host),
+        "worker",
+        "pr_read",
+        json!({"repo": "owner/repo", "number": 334, "include_body": true}),
+    )
+    .await
+    .unwrap();
+    let delivered = out.to_string();
+    assert!(delivered.len() <= 8 * 1024, "delivered output exceeded 8 KiB: {}", delivered.len());
+    let pr = unwrap_outside(out["body"].as_str().unwrap(), "alice");
+    assert_eq!(pr["body_truncated"], true);
+    assert_eq!(pr["labels_truncated"], true);
+    assert!(pr["labels"].as_array().unwrap().len() <= 10);
+    assert_eq!(pr["head"]["sha"], "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c");
+}
+
+#[tokio::test]
+async fn pr_read_never_falls_back_to_large_raw_payload_on_unexpected_data() {
+    let (state, host) = rig().await;
+    let huge = format!("[{}]", "\"x\",".repeat(20_000).trim_end_matches(','));
+    host.set_http_hook(Arc::new(move |_| {
+        Some(HttpResponse {
+            status: 200,
+            headers: BTreeMap::new(),
+            body: huge.clone(),
         })
     }));
     let out = typed((&state, &host), "worker", "pr_read", json!({"repo": "owner/repo", "number": 334}))
         .await
         .unwrap();
+    assert!(out.to_string().len() < 512);
     let wrapped = out["body"].as_str().unwrap();
-    assert!(wrapped.len() < 8 * 1024, "expected bounded output, got {} bytes", wrapped.len());
-    let pr = unwrap_outside(wrapped, "alice");
-    assert_eq!(pr["body_truncated"], true);
-    assert!(pr["body"].as_str().unwrap().ends_with('…'));
-    assert_eq!(pr["head"]["sha"], "dc5ce1f3a6ae6c5a5d4b28d1d7b85df3801aa18c");
+    assert!(wrapped.starts_with("<outside source=\"github\" author=\"@github\">"));
+    assert!(wrapped.contains("unexpected non-object PR payload"));
 }

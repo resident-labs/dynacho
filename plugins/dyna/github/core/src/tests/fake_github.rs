@@ -1321,6 +1321,7 @@ fn pull_node(p: &FakePull) -> Value {
         "state": p.state,
         "merged": p.state == "MERGED",
         "headRefOid": p.head,
+        "headRefName": p.head_branch,
         "headRepository": { "nameWithOwner": p.head_repo },
         "mergeable": p.mergeable,
         "mergeStateStatus": p.merge_state,

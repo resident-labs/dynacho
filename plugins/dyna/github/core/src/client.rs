@@ -29,7 +29,7 @@ const CI_RUNS_READ: usize = 100;
 
 const SUITE_FIELDS: &str = "checkSuites(first:100){totalCount pageInfo{hasNextPage} nodes{status conclusion app{slug} createdAt checkRuns{totalCount} workflowRun{event workflow{name}}}}";
 
-const PULL_FIELDS: &str = "number state merged headRefOid headRepository{nameWithOwner} mergeable mergeStateStatus reviewDecision
+const PULL_FIELDS: &str = "number state merged headRefOid headRefName headRepository{nameWithOwner} mergeable mergeStateStatus reviewDecision
 latestOpinionatedReviews(first:20,writersOnly:true){nodes{state author{login}}}
 commits(last:1){nodes{commit{oid checkSuites(first:100){totalCount pageInfo{hasNextPage} nodes{status conclusion app{slug} createdAt checkRuns{totalCount} workflowRun{event workflow{name}}}} statusCheckRollup{state contexts(first:50){totalCount pageInfo{hasNextPage} nodes{__typename ...on CheckRun{name status conclusion checkSuite{conclusion matchingPullRequests(first:2){nodes{number}} workflowRun{event runNumber workflow{id}}}} ...on StatusContext{context state}}}}}}}
 reviews(last:20){nodes{fullDatabaseId state body url author{login} submittedAt lastEditedAt}}

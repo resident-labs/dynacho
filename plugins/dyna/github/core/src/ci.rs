@@ -258,6 +258,8 @@ pub struct GqlPull {
     pub merged: bool,
     #[serde(rename = "headRefOid", default)]
     pub head_ref_oid: String,
+    #[serde(rename = "headRefName", default)]
+    pub head_ref_name: String,
     #[serde(rename = "headRepository", default)]
     pub head_repository: Option<GqlHeadRepo>,
     #[serde(default)]
@@ -521,8 +523,7 @@ impl GqlPull {
             .head_repository
             .as_ref()
             .map_or_else(String::new, |r| r.name_with_owner.clone());
-        let (ci, failed_checks) = observe_commit_ci(self, now_ms);
-        let merge = parse_merge(&self.mergeable, &self.merge_state_status, ci);
+        let merge = parse_merge(&self.mergeable, &self.merge_state_status);
         let mut review = parse_review(self);
         let mut own_review = is_own_opinionated_review(self, review, viewer);
         if let Some(verdict) = latest_verdict(self, viewer)
@@ -531,12 +532,14 @@ impl GqlPull {
             review = verdict;
             own_review = true;
         }
+        let (ci, failed_checks) = observe_commit_ci(self, now_ms);
         Observed {
             own_review,
             number: self.number,
             state,
             head: self.head_ref_oid.clone(),
             head_repo,
+            head_branch: self.head_ref_name.clone(),
             review,
             ci,
             merge,
@@ -546,7 +549,7 @@ impl GqlPull {
     }
 }
 
-fn parse_merge(mergeable: &str, merge_state: &str, ci: PrCI) -> PrMerge {
+fn parse_merge(mergeable: &str, merge_state: &str) -> PrMerge {
     if mergeable == "CONFLICTING" || merge_state == "DIRTY" {
         return PrMerge::Conflict;
     }
@@ -558,7 +561,6 @@ fn parse_merge(mergeable: &str, merge_state: &str, ci: PrCI) -> PrMerge {
         "BEHIND" => PrMerge::Behind,
         "DRAFT" => PrMerge::Draft,
         "UNSTABLE" => PrMerge::Unstable,
-        "CLEAN" | "HAS_HOOKS" | "" if ci == PrCI::Failure => PrMerge::Unstable,
         "CLEAN" | "HAS_HOOKS" | "" => PrMerge::Clean,
         _ => PrMerge::Unknown,
     }
