@@ -32,6 +32,8 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 | `plugins/remote/connect` | `dyna.connect` | native | `service.connect` | `status`, `start_link`, `cancel_link`, `unlink`, `get_routes`, `set_settings`, `list_devices`, `approve_device`, `revoke_device`, `list_sessions`, `revoke_session` | `dyna.connect.sweep` |
 | `plugins/ui/home` | `dyna.home` | wasm + native | `service.dyna_home` | `render_ui` | — |
 
+Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
+
 ### `service.session_inbox` `deliver`
 
 `DeliverReq` accepts an explicit `immediate: bool` (default `false`): `dyna.rooms` forwards it to `PostNoticeReq.immediate` so callers can bypass the 60 s input-batching window for own job ends and hook subscription wakes while feed wakes, cron wakes, and engine notices batch; stock `dyna.session-adapter` ignores `immediate` because it has no batching.
