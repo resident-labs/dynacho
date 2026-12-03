@@ -20,10 +20,19 @@ async fn a_slice_cancelled_by_stop_kills_the_job_and_sends_no_wake() {
     assert!(!res.ok);
     assert_eq!(res.output, "Command cancelled.");
     let id = host.started()[0].clone();
+    assert_eq!(host.row(&id)["state"], "stopping");
+    assert!(host.kills().is_empty());
+    for _ in 0..2 {
+        crate::api::on_event(
+            host.as_ref(),
+            crate::manifest::TOPIC_POLL,
+            json!({ "job_id": id }),
+        )
+        .await;
+    }
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "cancelled");
     assert!(host.notices().is_empty());
-    assert!(host.timers().is_empty());
 }
 
 #[tokio::test]

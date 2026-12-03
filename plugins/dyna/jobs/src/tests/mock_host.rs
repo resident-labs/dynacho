@@ -118,6 +118,10 @@ impl MockHost {
         self.state.lock().unwrap().unavailable_sandbox = Some(service.to_owned());
     }
 
+    pub(crate) fn restore_sandbox(&self) {
+        self.state.lock().unwrap().unavailable_sandbox = None;
+    }
+
     pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().sandbox_calls.clone()
     }
@@ -268,16 +272,19 @@ impl MockHost {
     fn start(s: &mut MockState, command: &str) -> (String, i32) {
         let dir = quoted(command);
         let id = dir.rsplit('/').next().unwrap().to_owned();
-        if s.files.contains_key(&format!("{dir}/stop")) {
-            return (String::new(), 0);
-        }
         let pgid = s.next_pid;
         s.next_pid += 1;
         s.alive.insert(pgid);
         s.pgids.insert(id.clone(), pgid);
         s.started.push(id.clone());
         s.files.insert(format!("{dir}/out"), String::new());
-        if let Some((code, out)) = s.finish_on_start.clone() {
+        let expiry_sec = number_after(command, "' sh ");
+        let finish = if s.now_ms / 1000 >= expiry_sec {
+            Some((125, String::new()))
+        } else {
+            s.finish_on_start.clone()
+        };
+        if let Some((code, out)) = finish {
             s.files.insert(format!("{dir}/exit"), format!("{code}\n"));
             s.files.insert(format!("{dir}/out"), out);
             s.alive.remove(&pgid);
@@ -288,12 +295,7 @@ impl MockHost {
     fn exec(s: &mut MockState, command: &str) -> (String, i32) {
         if command.contains("setsid") {
             Self::start(s, command)
-        } else if command.starts_with("test -f ") {
-            match s.files.get(&quoted(command)) {
-                Some(content) => (content.clone(), 0),
-                None => (String::new(), 1),
-            }
-        } else if command.starts_with("tail -c +") {
+        } else if command.contains("tail -c +") {
             (Self::tail_from(s, command), 0)
         } else if command.starts_with("tail -c ") {
             let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
@@ -308,23 +310,32 @@ impl MockHost {
             s.files.retain(|path, _| !path.starts_with(&dir));
             s.removed.push(dir);
             (String::new(), 0)
-        } else if command.contains("kill -TERM") {
-            let dir = quoted(command);
-            s.files.insert(format!("{dir}/stop"), String::new());
-            let id = dir.rsplit('/').next().unwrap();
-            if let Some(pgid) = s.pgids.get(id).copied() {
-                s.kills.push(pgid);
-                s.alive.remove(&pgid);
-            }
-            (String::new(), 0)
-        } else if command.starts_with("pid=$(cat ") {
-            let path = quoted(command);
-            let id = path.trim_end_matches("/pid").rsplit('/').next().unwrap();
-            let alive = s.pgids.get(id).is_some_and(|pgid| s.alive.contains(pgid));
-            (String::new(), i32::from(!alive))
+        } else if command.contains("kill -0") {
+            Self::probe(s, command)
         } else {
             (String::new(), 127)
         }
+    }
+
+    fn probe(s: &mut MockState, command: &str) -> (String, i32) {
+        let dir = quoted(command);
+        let id = dir.rsplit('/').next().unwrap();
+        let status = if let Some(exit) = s.files.get(&format!("{dir}/exit")) {
+            format!("exit {exit}")
+        } else if let Some(pgid) = s.pgids.get(id).copied() {
+            if s.alive.contains(&pgid) {
+                if command.contains("kill -KILL") {
+                    s.kills.push(pgid);
+                    s.alive.remove(&pgid);
+                }
+                "alive".to_owned()
+            } else {
+                "gone".to_owned()
+            }
+        } else {
+            "pending".to_owned()
+        };
+        (status, 0)
     }
 
     fn tail_from(s: &MockState, command: &str) -> String {
@@ -366,9 +377,7 @@ impl MockHost {
         s.cwds.push(input["cwd"].as_str().unwrap_or("").to_owned());
         s.sessions
             .push(input["session_id"].as_str().map(str::to_owned));
-        if s.fail_exit_checks
-            && (command.starts_with("test -f ") || command.starts_with("timeout "))
-        {
+        if s.fail_exit_checks && (command.contains("kill -0") || command.starts_with("timeout ")) {
             return Err(HostError::new("unavailable", "shell is down"));
         }
         if command.starts_with("timeout ") {

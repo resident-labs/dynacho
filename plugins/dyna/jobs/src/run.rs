@@ -8,6 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
+use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
 use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, ExitInfo, Place, Slice};
@@ -154,18 +155,26 @@ pub(crate) async fn run_job(
         sandbox_service: None,
     };
     insert_job(host, &job).await?;
-    let dir = match launch(
-        host,
-        &mut job,
-        require_sandbox,
-        args.cwd.as_deref(),
-        script.as_deref(),
+    let launch_budget = u64::try_from(foreground_deadline(&job) - host.now_ms()).unwrap_or(0);
+    let dir = match within(
+        launch_budget,
+        launch(
+            host,
+            &mut job,
+            require_sandbox,
+            args.cwd.as_deref(),
+            script.as_deref(),
+        ),
     )
     .await
     {
-        Ok(None) => return Ok(cancelled_result()),
-        Ok(Some(dir)) => dir,
-        Err(error) => return fail_launch(host, &job.id, error).await,
+        Some(Ok(None)) => return Ok(cancelled_result()),
+        Some(Ok(Some(dir))) => dir,
+        Some(Err(error)) => return fail_launch(host, &job.id, error).await,
+        None if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
+            return timed_out(host, &job).await;
+        }
+        None => return background(host, &job, None).await,
     };
     let mut response = wait_foreground(host, &job, &dir).await?;
     if job.sandbox_service.is_some() {
@@ -212,7 +221,14 @@ async fn launch(
     {
         return Ok(None);
     }
-    shell::start(host, place, &dir, script.unwrap_or(&job.command)).await?;
+    shell::start(
+        host,
+        place,
+        &dir,
+        script.unwrap_or(&job.command),
+        job.launch_expiry_ms(),
+    )
+    .await?;
     Ok(update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.background).then(|| row.state = JobState::Running)
     })
@@ -225,24 +241,31 @@ async fn fail_launch(
     id: &str,
     error: HostError,
 ) -> Result<InvokeToolRes, HostError> {
-    let failed = finish(
-        host,
-        id,
-        End {
-            state: JobState::Failed,
-            code: None,
-            cause: Some("launch"),
-            ended_ms: None,
-        },
-    )
-    .await?;
-    let Some(failed) = failed else {
+    let Some(row) = get_job(host, id).await? else {
         return Ok(cancelled_result());
     };
-    if let Some(dir) = &failed.dir {
-        shell::kill(host, failed.place(), dir).await;
+    // A transport error is not proof the sandbox rejected the launch.
+    let failed = if row.dir.is_some() {
+        request_stop(host, id, true, "launch").await?
+    } else {
+        finish(
+            host,
+            id,
+            End {
+                state: JobState::Failed,
+                code: None,
+                cause: Some("launch"),
+                ended_ms: None,
+            },
+        )
+        .await?
+        .is_some()
+    };
+    if failed {
+        Err(error)
+    } else {
+        Ok(cancelled_result())
     }
-    Err(error)
 }
 
 async fn interrupted(host: &dyn Host, session_id: &str) -> Option<String> {
@@ -277,10 +300,9 @@ async fn expired(
     host: &dyn Host,
     job: &Job,
     now_ms: i64,
-    dir: &str,
 ) -> Option<Result<InvokeToolRes, HostError>> {
     if job.timed_out(now_ms) {
-        return Some(timed_out(host, job, dir).await);
+        return Some(timed_out(host, job).await);
     }
     if now_ms - job.started_ms >= FOREGROUND_MS {
         return Some(background(host, job, None).await);
@@ -301,14 +323,14 @@ async fn wait_foreground(
             return Ok(cancelled_result());
         }
         let now = host.now_ms();
-        if let Some(res) = expired(host, job, now, dir).await {
+        if let Some(res) = expired(host, job, now).await {
             return res;
         }
         let remaining = u64::try_from(foreground_deadline(job) - now).unwrap_or(0);
         let outcome = within(remaining, foreground_check(host, job, dir, remaining)).await;
         match outcome {
             None if job.timeout_ms.is_some_and(|ms| ms <= FOREGROUND_MS) => {
-                return timed_out(host, job, dir).await;
+                return timed_out(host, job).await;
             }
             None => return background(host, job, None).await,
             Some(Ok(Foreground::Waiting)) => {}
@@ -347,7 +369,7 @@ async fn foreground_check(
 }
 
 async fn cancelled(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
-    crate::manage::cancel(host, &job.id, true).await?;
+    request_stop(host, &job.id, true, "cancelled").await?;
     Ok(cancelled_result())
 }
 
@@ -397,26 +419,13 @@ async fn exited(
     Ok(result(info.code == 0, summary, output, Some(info.code)))
 }
 
-async fn timed_out(host: &dyn Host, job: &Job, dir: &str) -> Result<InvokeToolRes, HostError> {
-    let stopped = finish(
-        host,
-        &job.id,
-        End {
-            state: JobState::Failed,
-            code: None,
-            cause: Some("timeout"),
-            ended_ms: None,
-        },
-    )
-    .await?;
-    if stopped.is_none() {
+async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
+    if !request_stop(host, &job.id, true, "timeout").await? {
         return Ok(cancelled_result());
     }
-    shell::kill(host, job.place(), dir).await;
     let lasted = format_duration(host.now_ms() - job.started_ms);
     let summary = format!("Command stopped by its timeout after {lasted}");
-    let raw = shell::tail(host, job.place(), dir, RESULT_TAIL + 1).await;
-    Ok(result(false, summary, format_output(dir, &raw), None))
+    Ok(result(false, summary.clone(), summary, None))
 }
 
 async fn background(
@@ -425,7 +434,7 @@ async fn background(
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
     let moved = update(host, &job.id, |row| {
-        (row.state == JobState::Running).then(|| {
+        (row.state.in_flight()).then(|| {
             row.background = true;
         })
     })

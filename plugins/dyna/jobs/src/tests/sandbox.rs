@@ -3,7 +3,7 @@ use serde_json::json;
 
 use crate::api::on_event;
 use crate::host::Host;
-use crate::manifest::TOPIC_POLL;
+use crate::manifest::{LAUNCH_CLOCK_SKEW_MS, LAUNCH_WINDOW_MS, TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::tests::mock_host::{rig, tool};
 use crate::tools::mounted;
 
@@ -66,8 +66,53 @@ async fn stop(host: &crate::tests::mock_host::MockHost) {
     on_event(host, AGENT_CANCELLED, json!({ "session_id": "s1" })).await;
 }
 
+async fn poll(host: &crate::tests::mock_host::MockHost, id: &str) {
+    on_event(host, TOPIC_POLL, json!({ "job_id": id })).await;
+}
+
 #[tokio::test]
-async fn stopping_during_launch_prevents_a_late_sandbox_command() {
+async fn closing_during_launch_keeps_the_row_until_the_timer_stops_the_group() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("setsid");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let close = async {
+        pause.entered.notified().await;
+        let jobs = crate::store::session_jobs(host.as_ref(), "s1")
+            .await
+            .unwrap();
+        let id = jobs[0].id.clone();
+        assert_eq!(host.row(&id)["state"], "launching");
+        on_event(
+            host.as_ref(),
+            TOPIC_SESSION_CLOSED,
+            json!({ "closed": ["s1"] }),
+        )
+        .await;
+        poll(host.as_ref(), &id).await;
+        assert_eq!(host.row(&id)["state"], "stopping");
+        assert!(host.removed().is_empty());
+        pause.resume.notify_one();
+        id
+    };
+    let (result, id) = tokio::join!(run, close);
+    assert_eq!(result.output, "Command cancelled.");
+    assert!(host.kills().is_empty());
+    poll(host.as_ref(), &id).await;
+    assert_eq!(host.kills(), [host.pgid(&id)]);
+    assert_eq!(host.row(&id)["state"], "stopping");
+    poll(host.as_ref(), &id).await;
+    assert_eq!(host.row(&id)["state"], "cancelled");
+    assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn no_pid_is_lost_only_after_launch_expiry_and_skew() {
     let (state, host) = rig();
     host.set_sandbox("box-a");
     let pause = host.pause_next("setsid");
@@ -82,17 +127,19 @@ async fn stopping_during_launch_prevents_a_late_sandbox_command() {
         let jobs = crate::store::session_jobs(host.as_ref(), "s1")
             .await
             .unwrap();
-        assert_eq!(jobs.len(), 1);
         let id = &jobs[0].id;
-        assert_eq!(host.row(id)["state"], "launching");
         stop(host.as_ref()).await;
-        assert_eq!(host.row(id)["state"], "cancelled");
+        host.advance(LAUNCH_WINDOW_MS + LAUNCH_CLOCK_SKEW_MS);
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.row(id)["state"], "stopping");
+        host.advance(1);
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.row(id)["state"], "lost");
         pause.resume.notify_one();
     };
     let (result, ()) = tokio::join!(run, cancel);
     assert_eq!(result.output, "Command cancelled.");
-    assert!(host.started().is_empty());
-    assert!(host.timers().is_empty());
+    assert!(host.notices().is_empty());
 }
 
 #[tokio::test]
@@ -117,7 +164,11 @@ async fn stopping_during_a_wait_ends_it_without_touching_background_jobs() {
     let started = host.started();
     assert_eq!(result.output, "Command cancelled.");
     assert_eq!(host.now_ms() - before, 2000);
+    assert!(host.kills().is_empty());
+    assert_eq!(host.row(&started[1])["state"], "stopping");
+    poll(host.as_ref(), &started[1]).await;
     assert_eq!(host.kills(), [host.pgid(&started[1])]);
+    poll(host.as_ref(), &started[1]).await;
     assert_eq!(host.row(&started[1])["state"], "cancelled");
     assert_eq!(host.row(&started[0])["state"], "running");
     on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": started[1] })).await;
@@ -147,4 +198,43 @@ async fn remount_schedules_other_jobs_even_when_one_sandbox_is_unavailable() {
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
     assert_eq!(notices[0]["dedupe_key"], started[1]);
+}
+
+#[tokio::test]
+async fn transient_stop_failure_is_retried_after_remount() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    )
+    .await;
+    let id = &host.started()[0];
+    tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "cancel", "id": id }),
+    )
+    .await;
+    host.stop_sandbox("service.fake.box-a");
+    poll(host.as_ref(), id).await;
+    assert_eq!(host.row(id)["state"], "stopping");
+    assert!(host.kills().is_empty());
+    let before = host.sandbox_calls().len();
+    mounted(host.as_ref()).await;
+    assert_eq!(host.sandbox_calls().len(), before);
+    assert_eq!(
+        host.timers().last().unwrap()["input"]["payload"]["job_id"],
+        *id
+    );
+    host.restore_sandbox();
+    poll(host.as_ref(), id).await;
+    assert_eq!(host.kills(), [host.pgid(id)]);
+    assert_eq!(host.row(id)["state"], "stopping");
+    poll(host.as_ref(), id).await;
+    assert_eq!(host.row(id)["state"], "cancelled");
+    assert!(host.notices().is_empty());
 }

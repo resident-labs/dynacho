@@ -4,11 +4,10 @@ use serde_json::Value;
 
 use crate::host::{Host, HostError, decode};
 use crate::manifest::{STATUS_TAIL, STATUS_TAIL_ONE};
+use crate::poll::schedule;
 use crate::run::result;
 use crate::shell;
-use crate::store::{
-    End, Job, JobState, delete_job, finish_if, get_job, list_jobs, session_jobs, update,
-};
+use crate::store::{Job, JobState, get_job, list_jobs, session_jobs, update};
 use crate::text::{clip, format_duration, tail_lossy};
 
 const NO_JOBS: &str = "no jobs in this session";
@@ -114,31 +113,31 @@ async fn output(host: &dyn Host, job: Job) -> Result<String, HostError> {
     Ok(format!("{fresh}{note}"))
 }
 
-pub(crate) async fn cancel(
+pub(crate) async fn request_stop(
     host: &dyn Host,
     id: &str,
     foreground_only: bool,
+    cause: &str,
 ) -> Result<bool, HostError> {
-    let end = End {
-        state: JobState::Cancelled,
-        code: None,
-        cause: None,
-        ended_ms: None,
-    };
-    let Some(job) = finish_if(host, id, end, |job| !foreground_only || !job.background).await?
-    else {
-        return Ok(false);
-    };
-    if let Some(dir) = &job.dir {
-        shell::kill(host, job.place(), dir).await;
+    let updated = update(host, id, |row| {
+        (row.state.in_flight() && (!foreground_only || !row.background)).then(|| {
+            row.state = JobState::Stopping;
+            row.cause = Some(cause.to_owned());
+            row.background &= cause == "timeout";
+        })
+    })
+    .await?
+    .is_some();
+    if updated {
+        schedule(host, id, 0).await;
     }
-    Ok(true)
+    Ok(updated)
 }
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    if cancel(host, &job.id, false).await? {
+    if request_stop(host, &job.id, false, "cancelled").await? {
         return Ok(format!(
-            "job {} cancelled; you will not be woken for it",
+            "job {} is stopping; you will not be woken for it",
             job.id
         ));
     }
@@ -150,8 +149,8 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn turn_cancelled(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.background && job.state.active() {
-            cancel(host, &job.id, true).await?;
+        if !job.background && job.state.in_flight() {
+            request_stop(host, &job.id, true, "cancelled").await?;
         }
     }
     Ok(())
@@ -166,8 +165,7 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
     let event: Closed = decode(payload)?;
     for job in list_jobs(host).await? {
         if event.closed.contains(&job.session_id) {
-            cancel(host, &job.id, false).await?;
-            delete_job(host, &job).await?;
+            request_stop(host, &job.id, false, "cancelled").await?;
         }
     }
     Ok(())

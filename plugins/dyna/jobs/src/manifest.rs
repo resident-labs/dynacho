@@ -33,6 +33,9 @@ pub const RUN_COMMAND: &str = "run_command";
 pub const JOB: &str = "job";
 
 pub const FOREGROUND_MS: i64 = 30_000;
+pub const LAUNCH_WINDOW_MS: i64 = 60_000;
+// The client may poll a sandbox whose clock lags behind the controller.
+pub const LAUNCH_CLOCK_SKEW_MS: i64 = 5_000;
 pub const SLICE_SECS: u64 = 2;
 pub const GONE_RECHECK_MS: u64 = 500;
 pub const POLL_LOCAL_MS: u64 = 2_000;

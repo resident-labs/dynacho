@@ -11,6 +11,7 @@ use crate::shell::{self, Place};
 pub(crate) enum JobState {
     Launching,
     Running,
+    Stopping,
     Done,
     Failed,
     Cancelled,
@@ -19,6 +20,10 @@ pub(crate) enum JobState {
 
 impl JobState {
     pub(crate) fn active(self) -> bool {
+        self.in_flight() || self == Self::Stopping
+    }
+
+    pub(crate) fn in_flight(self) -> bool {
         matches!(self, Self::Launching | Self::Running)
     }
 
@@ -26,6 +31,7 @@ impl JobState {
         match self {
             Self::Launching => "launching",
             Self::Running => "running",
+            Self::Stopping => "stopping",
             Self::Done => "done",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
@@ -73,6 +79,18 @@ impl Job {
         } else {
             &self.description
         }
+    }
+
+    pub(crate) fn launch_expiry_ms(&self) -> i64 {
+        self.started_ms
+            .saturating_add(crate::manifest::LAUNCH_WINDOW_MS)
+    }
+
+    pub(crate) fn launch_expired(&self, probe_start_ms: i64) -> bool {
+        probe_start_ms
+            > self
+                .launch_expiry_ms()
+                .saturating_add(crate::manifest::LAUNCH_CLOCK_SKEW_MS)
     }
 
     pub(crate) fn timed_out(&self, now_ms: i64) -> bool {
@@ -140,7 +158,7 @@ pub(crate) async fn finish(
     id: &str,
     end: End<'_>,
 ) -> Result<Option<Job>, HostError> {
-    finish_if(host, id, end, |_| true).await
+    finish_if(host, id, end, |row| row.state.in_flight()).await
 }
 
 pub(crate) async fn finish_if(

@@ -3,11 +3,12 @@ use nacho_contracts::services;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
+use crate::manage::request_stop;
 use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
-use crate::shell::{self, ExitInfo};
-use crate::store::{End, Job, JobState, finish, get_job, list_jobs, update};
+use crate::shell::{self, ExitInfo, Process};
+use crate::store::{End, Job, JobState, finish, finish_if, get_job, list_jobs, update};
 use crate::text::{format_duration, tail_lossy};
 
 pub(crate) async fn schedule(host: &dyn Host, id: &str, delay_ms: u64) {
@@ -123,14 +124,9 @@ async fn wake_or_retry(host: &dyn Host, job: &Job) -> Result<(), HostError> {
 }
 
 async fn end(host: &dyn Host, job: &Job, how: End<'_>) -> Result<(), HostError> {
-    if how.cause == Some("timeout")
-        && let Some(dir) = &job.dir
-    {
-        shell::kill(host, job.place(), dir).await;
-    }
     match finish(host, &job.id, how).await? {
-        Some(row) => wake_or_retry(host, &row).await,
-        None => Ok(()),
+        Some(row) if row.background => wake_or_retry(host, &row).await,
+        _ => Ok(()),
     }
 }
 
@@ -167,21 +163,6 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     .await
 }
 
-async fn gone(host: &dyn Host, job: &Job, dir: &str) -> Result<(), HostError> {
-    host.sleep(GONE_RECHECK_MS).await;
-    if let Some(info) = shell::exit_info(host, job.place(), dir).await? {
-        return ended(host, job, info).await;
-    }
-    // A launch request from the old controller may still reach the sandbox.
-    if job.state == JobState::Launching {
-        if shell::alive(host, job.place(), dir).await? {
-            return reschedule(host, job).await;
-        }
-        shell::kill(host, job.place(), dir).await;
-    }
-    lost(host, job).await
-}
-
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.background {
         return Ok(());
@@ -189,27 +170,25 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let Some(dir) = &job.dir else {
         return lost(host, job).await;
     };
-    let alive = shell::alive(host, job.place(), dir).await?;
-    if let Some(info) = shell::exit_info(host, job.place(), dir).await? {
-        return ended(host, job, info).await;
+    // Use the time before the probe is sent. A slow response reporting no PID
+    // doesn't disprove a launch that was still allowed when the probe ran.
+    let began_ms = host.now_ms();
+    let mut process = shell::probe(host, job.place(), dir, false).await?;
+    if matches!(process, Process::Gone) {
+        host.sleep(GONE_RECHECK_MS).await;
+        process = shell::probe(host, job.place(), dir, false).await?;
+    }
+    match process {
+        Process::Exited(info) => return ended(host, job, info).await,
+        Process::Gone => return lost(host, job).await,
+        Process::Pending if job.launch_expired(began_ms) => return lost(host, job).await,
+        _ => {}
     }
     if job.timed_out(host.now_ms()) {
-        return end(
-            host,
-            job,
-            End {
-                state: JobState::Failed,
-                code: None,
-                cause: Some("timeout"),
-                ended_ms: None,
-            },
-        )
-        .await;
+        request_stop(host, &job.id, false, "timeout").await?;
+        return Ok(());
     }
-    if !alive {
-        return gone(host, job, dir).await;
-    }
-    if job.state == JobState::Launching {
+    if job.state == JobState::Launching && matches!(process, Process::Alive) {
         update(host, &job.id, |row| {
             (row.state == JobState::Launching).then(|| row.state = JobState::Running)
         })
@@ -218,12 +197,52 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     reschedule(host, job).await
 }
 
+async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    let lost = if let Some(dir) = &job.dir {
+        let began_ms = host.now_ms();
+        // The probe signals only a group it has observed to be alive. A later
+        // probe must acknowledge disappearance or exit before the row is terminal.
+        match shell::probe(host, job.place(), dir, true).await? {
+            Process::Gone | Process::Exited(_) => false,
+            Process::Pending if job.launch_expired(began_ms) => true,
+            Process::Alive | Process::Pending => {
+                schedule(host, &job.id, POLL_LOCAL_MS).await;
+                return Ok(());
+            }
+        }
+    } else {
+        false
+    };
+    let state = if lost {
+        JobState::Lost
+    } else if job.cause.as_deref() == Some("cancelled") {
+        JobState::Cancelled
+    } else {
+        JobState::Failed
+    };
+    let outcome = End {
+        state,
+        code: None,
+        cause: job.cause.as_deref(),
+        ended_ms: None,
+    };
+    match finish_if(host, &job.id, outcome, |row| {
+        row.state == JobState::Stopping
+    })
+    .await?
+    {
+        Some(row) if row.background => wake_or_retry(host, &row).await,
+        _ => Ok(()),
+    }
+}
+
 pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
     let Some(job) = get_job(host, id).await? else {
         return Ok(());
     };
     match job.state {
         JobState::Launching | JobState::Running => poll_running(host, &job).await,
+        JobState::Stopping => poll_stopping(host, &job).await,
         JobState::Cancelled => Ok(()),
         _ if job.background && !job.woken => wake_or_retry(host, &job).await,
         _ => Ok(()),
@@ -232,9 +251,9 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
-        if job.state.active() && !job.background {
+        if job.state.in_flight() && !job.background {
             let _ = update(host, &job.id, |row| {
-                row.state.active().then(|| row.background = true)
+                row.state.in_flight().then(|| row.background = true)
             })
             .await;
         }

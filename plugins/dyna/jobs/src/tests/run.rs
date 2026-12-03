@@ -77,7 +77,8 @@ async fn the_command_is_written_as_base64_and_started_detached_in_the_project() 
     assert!(start.contains("printf %s ZWNobyAnaGkn | base64 -d >\"$d/cmd.sh\""));
     assert!(start.contains("setsid sh -c 'echo $$ >\"$d/pid\";"));
     assert!(start.contains("shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\";"));
-    assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\"' >\"$d/out\" 2>&1 </dev/null & }"));
+    assert!(start.contains("mv \"$d/exit.tmp\" \"$d/exit\"' sh "));
+    assert!(start.contains(">\"$d/out\" 2>&1 </dev/null & }"));
     assert!(start.starts_with("d='/tmp/dyna-jobs/"));
 }
 
@@ -93,6 +94,16 @@ async fn timeout_ms_stops_a_foreground_command_without_a_wake() {
         res.summary
     );
     let id = host.started()[0].clone();
+    assert_eq!(host.row(&id)["state"], "stopping");
+    assert!(host.kills().is_empty());
+    for _ in 0..2 {
+        crate::api::on_event(
+            host.as_ref(),
+            crate::manifest::TOPIC_POLL,
+            json!({ "job_id": id }),
+        )
+        .await;
+    }
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "failed");
     assert_eq!(host.row(&id)["cause"], "timeout");

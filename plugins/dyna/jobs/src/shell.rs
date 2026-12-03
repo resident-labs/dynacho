@@ -37,26 +37,22 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-pub(crate) fn start_command(dir: &str, script: &str) -> String {
+pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     let dir = quote(dir);
     let encoded = STANDARD.encode(script);
-    // Publish the process group before checking the marker. A concurrent Stop either
-    // finds the group or leaves a marker that prevents the user command from starting.
+    let expiry_secs = expiry_ms.div_euclid(1000);
+    // Publish the PID before checking expiry, so any launch allowed to start is
+    // observable by a probe the controller sends after expiry plus clock skew.
     format!(
         "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; if [ -e \"$d/stop\" ]; then rc=130; else \
-         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; fi; \
-         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' \
+         && {{ setsid sh -c 'echo $$ >\"$d/pid\"; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
+         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while [ ! -s \"$d/pid\" ] && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          test -s \"$d/pid\""
     )
-}
-
-fn exit_command(dir: &str) -> String {
-    let path = quote(&format!("{dir}/exit"));
-    format!("test -f {path} && cat {path}")
 }
 
 fn tail_command(dir: &str, bytes: usize) -> String {
@@ -67,27 +63,58 @@ fn tail_command(dir: &str, bytes: usize) -> String {
 }
 
 fn read_command(dir: &str, from: usize) -> String {
+    let path = quote(&format!("{dir}/out"));
     format!(
-        "tail -c +{} {} | head -c {READ_CAP} | base64 -w0",
+        "test -e {path} || exit 0; tail -c +{} {path} | head -c {READ_CAP} | base64 -w0",
         from + 1,
-        quote(&format!("{dir}/out"))
     )
 }
 
-pub(crate) fn kill_command(dir: &str) -> String {
+pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
+    let signal = if stopping {
+        "kill -KILL \"-$pid\" 2>/dev/null || :; "
+    } else {
+        ""
+    };
     format!(
-        "d={dir}; mkdir -p \"$d\" && : >\"$d/stop\" || exit 1; \
-         if pid=$(cat \"$d/pid\" 2>/dev/null) && [ \"$pid\" -gt 1 ]; then \
-         ( kill -TERM \"-$pid\"; sleep 5; kill -KILL \"-$pid\" ) </dev/null >/dev/null 2>&1 & fi"
+        "d={dir}; if [ -f \"$d/exit\" ]; then printf 'exit '; cat \"$d/exit\"; \
+         elif [ ! -s \"$d/pid\" ]; then echo pending; \
+         elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
+           if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
+         else exit 1; fi"
     )
 }
 
-pub(crate) fn alive_command(dir: &str) -> String {
-    format!(
-        "pid=$(cat {} 2>/dev/null) && [ \"$pid\" -gt 1 ] && kill -0 \"-$pid\"",
-        quote(&format!("{dir}/pid")),
-    )
+pub(crate) enum Process {
+    Pending,
+    Alive,
+    Gone,
+    Exited(ExitInfo),
+}
+
+pub(crate) async fn probe(
+    host: &dyn Host,
+    place: Place<'_>,
+    dir: &str,
+    stopping: bool,
+) -> Result<Process, HostError> {
+    let out = run(host, place, probe_command(dir, stopping)).await?;
+    if out.exit_code == 0 {
+        match out.stdout.trim() {
+            "pending" => return Ok(Process::Pending),
+            "alive" => return Ok(Process::Alive),
+            "gone" => return Ok(Process::Gone),
+            status if status.starts_with("exit ") => {
+                return parse_exit(&status[5..]).map(Process::Exited);
+            }
+            _ => {}
+        }
+    }
+    Err(HostError::new(
+        "job_probe_failed",
+        "could not read the sandbox job state",
+    ))
 }
 
 async fn run_in(
@@ -158,8 +185,9 @@ pub(crate) async fn start(
     place: Place<'_>,
     dir: &str,
     script: &str,
+    expiry_ms: i64,
 ) -> Result<(), HostError> {
-    let out = run(host, place, start_command(dir, script)).await?;
+    let out = run(host, place, start_command(dir, script, expiry_ms)).await?;
     if out.exit_code == 0 {
         return Ok(());
     }
@@ -179,18 +207,6 @@ pub(crate) async fn start(
             ),
         ),
     })
-}
-
-pub(crate) async fn exit_info(
-    host: &dyn Host,
-    place: Place<'_>,
-    dir: &str,
-) -> Result<Option<ExitInfo>, HostError> {
-    let out = run(host, place, exit_command(dir)).await?;
-    if out.exit_code != 0 {
-        return Ok(None);
-    }
-    parse_exit(&out.stdout).map(Some)
 }
 
 fn parse_exit(status: &str) -> Result<ExitInfo, HostError> {
@@ -226,20 +242,18 @@ pub(crate) async fn read_from(
     dir: &str,
     from: usize,
 ) -> Result<Vec<u8>, HostError> {
-    unpack(&run(host, place, read_command(dir, from)).await?.stdout)
+    let out = run(host, place, read_command(dir, from)).await?;
+    if out.exit_code != 0 || !out.stderr.is_empty() {
+        return Err(HostError::new(
+            "output_unreadable",
+            "could not read job output",
+        ));
+    }
+    unpack(&out.stdout)
 }
 
 pub(crate) async fn remove(host: &dyn Host, place: Place<'_>, dir: &str) {
     if dir.contains("/dyna-jobs/") {
         let _ = run(host, place, format!("rm -rf {}", quote(dir))).await;
     }
-}
-
-pub(crate) async fn kill(host: &dyn Host, place: Place<'_>, dir: &str) {
-    let _ = run(host, place, kill_command(dir)).await;
-}
-
-pub(crate) async fn alive(host: &dyn Host, place: Place<'_>, dir: &str) -> Result<bool, HostError> {
-    let result = run(host, place, alive_command(dir)).await?;
-    Ok(result.exit_code == 0)
 }

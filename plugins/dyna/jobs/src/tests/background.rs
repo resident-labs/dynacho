@@ -17,6 +17,22 @@ async fn poll(host: &Arc<MockHost>, id: &str) {
     on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
 }
 
+async fn assert_step_after_close(host: &Arc<MockHost>, id: &str) {
+    assert_eq!(host.row(id)["state"], "stopping");
+    poll(host, id).await;
+    assert_eq!(host.row(id)["state"], "stopping");
+    poll(host, id).await;
+    assert_eq!(host.row(id)["state"], "cancelled");
+}
+
+async fn assert_stopped(host: &Arc<MockHost>, id: &str) {
+    poll(host, id).await;
+    assert_eq!(host.row(id)["state"], "stopping");
+    poll(host, id).await;
+    assert_eq!(host.row(id)["state"], "stopping");
+    poll(host, id).await;
+}
+
 fn delays(host: &Arc<MockHost>) -> Vec<Value> {
     host.timers()
         .iter()
@@ -93,7 +109,7 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
     tool((&state, &host), "s1", "run_command", args).await;
     let id = host.started()[0].clone();
     host.advance(31_000);
-    poll(&host, &id).await;
+    assert_stopped(&host, &id).await;
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "failed");
     assert_eq!(host.row(&id)["cause"], "timeout");
@@ -155,9 +171,11 @@ async fn a_closed_session_cancels_its_jobs_and_never_wakes() {
         json!({ "room_id": "room1", "closed": ["s1"] }),
     )
     .await;
+    assert!(host.kills().is_empty());
+    assert_step_after_close(&host, &id).await;
     assert_eq!(host.kills(), [host.pgid(&id)]);
-    assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{id}")]);
-    assert_eq!(host.row_count(), 0);
+    assert!(host.removed().is_empty());
+    assert_eq!(host.row_count(), 1);
     assert!(host.notices().is_empty());
 }
 
@@ -184,7 +202,7 @@ async fn a_poll_never_runs_later_than_the_timeout() {
     poll(&host, &id).await;
     assert_eq!(delays(&host).last().unwrap(), 500);
     host.advance(500);
-    poll(&host, &id).await;
+    assert_stopped(&host, &id).await;
     assert_eq!(host.row(&id)["cause"], "timeout");
     assert_eq!(host.notices().len(), 1);
 }
@@ -207,7 +225,7 @@ async fn a_shell_error_while_waiting_moves_the_job_to_the_background() {
 }
 
 #[tokio::test]
-async fn closing_a_session_removes_its_finished_rows_and_directories_too() {
+async fn closing_a_session_leaves_terminal_jobs_for_normal_retention() {
     let (state, host) = rig();
     let running = slow(&state, &host, "s1").await;
     let other = slow(&state, &host, "s2").await;
@@ -218,12 +236,10 @@ async fn closing_a_session_removes_its_finished_rows_and_directories_too() {
     assert_eq!(host.row_count(), 3);
     let closed = json!({ "room_id": "room1", "closed": ["s1"] });
     on_event(host.as_ref(), TOPIC_SESSION_CLOSED, closed).await;
-    assert_eq!(host.row_count(), 1);
+    assert_eq!(host.row_count(), 3);
     assert_eq!(host.row(&other)["state"], "running");
-    let mut removed = host.removed();
-    removed.sort();
-    let mut expected = [running, finished].map(|id| format!("/tmp/dyna-jobs/{id}"));
-    expected.sort();
-    assert_eq!(removed, expected);
+    assert_eq!(host.row(&finished)["state"], "done");
+    assert!(host.removed().is_empty());
+    assert_step_after_close(&host, &running).await;
     assert_eq!(host.kills().len(), 1);
 }
