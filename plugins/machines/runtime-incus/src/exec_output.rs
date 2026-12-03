@@ -24,8 +24,9 @@ impl Capture {
         let command = format!(
             r#"scratch={SCRATCH}
 (umask 077; mkdir -p "$scratch") || exit 125
-find "$scratch" -mindepth 1 -maxdepth 1 -type d -name 'exec-*' -mmin +60 -print 2>/dev/null |
-    head -n 32 | while IFS= read -r old; do
+find "$scratch" -mindepth 2 -maxdepth 2 -type f -path "$scratch/exec-*/result" -mmin +60 -print 2>/dev/null |
+    head -n 32 | while IFS= read -r result; do
+        old=${{result%/result}}
         case "${{old##*/}}" in exec-*) rm -rf -- "$scratch/${{old##*/}}";; esac
     done
 dir={dir}
