@@ -8,12 +8,7 @@ use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq,
     ListAccountsRes, UPSERT_ACCOUNT, UpsertAccountReq,
 };
-use nacho_contracts::browser_auth::{
-    AwaitLoopbackReq, AwaitLoopbackRes, CancelLoopbackReq, OpenUrlReq, StartLoopbackReq,
-    StartLoopbackRes,
-};
-use nacho_contracts::services;
-use nacho_kernel::{Context, KernelError, Payload};
+use nacho_kernel::Payload;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -572,51 +567,6 @@ pub fn parse_callback_input(raw: &str) -> Result<(String, Option<String>), OAuth
         return Ok((code.trim().to_owned(), st));
     }
     Ok((trimmed.to_owned(), None))
-}
-
-pub async fn start_loopback_via_ctx(
-    ctx: &Context,
-    path: Option<String>,
-) -> Result<StartLoopbackRes, KernelError> {
-    let input = Payload::json(&StartLoopbackReq { path })?;
-    let out = ctx
-        .call_service(services::BROWSER_AUTH, "start_loopback", input)
-        .await?;
-    out.parse_json()
-}
-
-pub async fn open_url_via_ctx(ctx: &Context, url: String) -> Result<(), KernelError> {
-    let input = Payload::json(&OpenUrlReq { url })?;
-    let _ = ctx
-        .call_service(services::BROWSER_AUTH, "open_url", input)
-        .await?;
-    Ok(())
-}
-
-pub async fn await_loopback_via_ctx(
-    ctx: &Context,
-    callback_id: String,
-    timeout_ms: Option<u64>,
-) -> Result<AwaitLoopbackRes, KernelError> {
-    let input = Payload::json(&AwaitLoopbackReq {
-        callback_id,
-        timeout_ms,
-    })?;
-    let out = ctx
-        .call_service(services::BROWSER_AUTH, "await_loopback", input)
-        .await?;
-    out.parse_json()
-}
-
-pub async fn cancel_loopback_via_ctx(
-    ctx: &Context,
-    callback_id: String,
-) -> Result<(), KernelError> {
-    let input = Payload::json(&CancelLoopbackReq { callback_id })?;
-    let _ = ctx
-        .call_service(services::BROWSER_AUTH, "cancel_loopback", input)
-        .await?;
-    Ok(())
 }
 
 fn default_redirect_uri(vendor: Vendor) -> &'static str {
