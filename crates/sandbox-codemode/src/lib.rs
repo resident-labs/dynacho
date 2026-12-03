@@ -26,15 +26,26 @@ const run_command = (command, cwd) => {
   });
   return { exit_code: r.status ?? 1, stdout: r.stdout || '', stderr: r.stderr || '' };
 };
-const grep = (query, p) => {
-  const r = cp.spawnSync('grep', ['-rn', '--', String(query), _res(p)], {
+const search_files = (query, p) => {
+  if (typeof query !== 'string' || query.length === 0) {
+    throw new Error('query must be non-empty literal text');
+  }
+  if (query.includes('\n') || query.includes('\0')) {
+    throw new Error('query must be one line of literal text without NUL; use the shell for other searches');
+  }
+  const target = _res(p);
+  if (target.includes('\0')) throw new Error('search path must not contain NUL');
+  const r = cp.spawnSync('grep', ['-F', '-rin', '--', query, target], {
     cwd: WORKSPACE,
     encoding: 'utf8',
     maxBuffer: 10 * 1024 * 1024,
   });
+  if (r.error) throw r.error;
+  if (r.status !== 0 && r.status !== 1) {
+    throw new Error(`search failed (${r.signal || `exit ${r.status}`}): ${r.stderr?.trim() || ''}`);
+  }
   return r.stdout || '';
 };
-const search_files = grep;
 (async () => {
   const __result = await (async () => {
 "#;

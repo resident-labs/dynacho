@@ -19,7 +19,6 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "edit_file",
     "list_files",
     "search_files",
-    "grep",
     "run_command",
     "code_exec",
     "job",
@@ -192,6 +191,12 @@ async fn sessions_on_every_runtime_expose_only_allowed_tools() {
             names.iter().any(|n| n == "post") && names.iter().any(|n| n == "session"),
             "{label}: missing core dyna tools in {names:?}"
         );
+        if matches!(label, "incus" | "boat") {
+            assert!(
+                names.iter().any(|n| n == "search_files"),
+                "{label}: missing search_files in {names:?}"
+            );
+        }
         if label == "cloudflare" {
             assert!(
                 names.iter().any(|n| n == "read_file") && names.iter().any(|n| n == "code_exec"),

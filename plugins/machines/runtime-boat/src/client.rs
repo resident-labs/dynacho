@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use nacho_contracts::http::{HttpRequest, HttpResponse};
 use nacho_contracts::services;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::api::BoatRuntimeConfig;
@@ -17,12 +17,16 @@ pub(crate) struct BoatSandbox {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct BoatCommandRes {
-    #[serde(default, alias = "exitCode")]
-    pub exit_code: i32,
+    #[serde(default, alias = "exitCode", deserialize_with = "command_exit_code")]
+    pub exit_code: Option<i32>,
     #[serde(default)]
     pub stdout: String,
     #[serde(default)]
     pub stderr: String,
+}
+
+fn command_exit_code<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<i32>, D::Error> {
+    i32::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
@@ -136,22 +140,6 @@ pub(crate) async fn write_file<H: Host>(
     });
     let _ = send_json(host, config, "PUT", &path, Some(&body)).await?;
     Ok(())
-}
-
-pub(crate) async fn search_files<H: Host>(
-    host: &H,
-    config: &BoatRuntimeConfig,
-    sandbox_id: &str,
-    query: &str,
-    search_path: &str,
-) -> Result<String, HostError> {
-    let path = format!(
-        "/sandboxes/{sandbox_id}/files/search?q={}&path={}",
-        percent_encode(query),
-        percent_encode(search_path),
-    );
-    let resp = send_json(host, config, "GET", &path, None).await?;
-    Ok(resp.body)
 }
 
 async fn send_json<H: Host>(

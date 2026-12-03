@@ -17,7 +17,7 @@ pub(crate) fn list_defs() -> ListToolsRes {
             write_file_def(),
             edit_file_def(),
             list_files_def(),
-            grep_def(),
+            search_files_def(),
             code_exec_def(),
         ],
     }
@@ -80,10 +80,10 @@ fn list_files_def() -> ToolDef {
     )
 }
 
-fn grep_def() -> ToolDef {
+fn search_files_def() -> ToolDef {
     tool(
-        "grep",
-        "Search file contents inside the Incus sandbox instance.",
+        "search_files",
+        "Search file contents for literal text, case-insensitively. Use grep -E or rg in the shell for patterns.",
         json!({
             "type": "object",
             "properties": {
@@ -98,7 +98,7 @@ fn grep_def() -> ToolDef {
 fn code_exec_def() -> ToolDef {
     tool(
         "code_exec",
-        "Execute JavaScript inside the Incus sandbox instance with workspace helpers: read_file(path), write_file(path, content), edit_file(path, old_text, new_text), list_files(path?), grep(query, path?), search_files(query, path?), and run_command(command, cwd?). Supports top-level await and returning a value.",
+        "Execute JavaScript inside the Incus sandbox instance with workspace helpers: read_file(path), write_file(path, content), edit_file(path, old_text, new_text), list_files(path?), search_files(query, path?) for case-insensitive literal text, and run_command(command, cwd?). Use grep -E or rg in the shell for patterns. Supports top-level await and returning a value.",
         json!({
             "type": "object",
             "properties": {
@@ -122,7 +122,7 @@ pub(crate) async fn invoke<H: Host>(
         "write_file" => write_file(host, config, record, &req.arguments).await,
         "edit_file" => edit_file(host, config, record, &req.arguments).await,
         "list_files" => list_files(host, config, record, &req.arguments).await,
-        "grep" => grep(host, config, record, &req.arguments).await,
+        "search_files" => search_files(host, config, record, &req.arguments).await,
         "code_exec" => code_exec(host, config, record, &req.arguments).await,
         other => Ok(tool_err(format!("unknown incus sandbox tool '{other}'"))),
     }
@@ -313,24 +313,30 @@ async fn list_files<H: Host>(
     })
 }
 
-async fn grep<H: Host>(
+async fn search_files<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
     record: &InstanceRecord,
     args: &Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let query = str_arg(args, "query");
-    if query.is_empty() {
-        return Ok(tool_err("query is required".to_owned()));
+    let Some(query) = args["query"].as_str().filter(|query| !query.is_empty()) else {
+        return Ok(tool_err("query must be non-empty literal text".to_owned()));
+    };
+    if query.contains(['\n', '\0']) {
+        return Ok(tool_err(
+            "query must be one line of literal text without NUL; use the shell for other searches"
+                .to_owned(),
+        ));
     }
-    let dir = non_empty_arg(args, "path")
+    let dir = args["path"]
+        .as_str()
+        .filter(|p| !p.is_empty())
         .map(|p| resolve_path(&config.workspace_dir, p))
         .unwrap_or_else(|| config.workspace_dir.clone());
-    let cmd = format!(
-        "grep -rn -- {} {} || true",
-        shell_quote(query),
-        shell_quote(&dir)
-    );
+    if dir.contains('\0') {
+        return Ok(tool_err("search path must not contain NUL".to_owned()));
+    }
+    let cmd = format!("grep -F -rin -- {} {}", shell_quote(query), shell_quote(&dir));
     let res = client::exec_command(
         host,
         config,
@@ -340,8 +346,12 @@ async fn grep<H: Host>(
     )
     .await?;
     Ok(InvokeToolRes {
-        ok: res.exit_code == 0,
-        summary: format!("searched {dir}"),
+        ok: matches!(res.exit_code, 0 | 1),
+        summary: match res.exit_code {
+            0 => format!("searched {dir}"),
+            1 => format!("no matches in {dir}"),
+            code => format!("search failed in {dir} (exit {code})"),
+        },
         output: combine_output(&res.stdout, &res.stderr),
         file_path: Some(dir),
         additions: 0,

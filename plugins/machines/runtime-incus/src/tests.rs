@@ -462,6 +462,7 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
 
 mod exec_output;
 mod exec_wait;
+mod search;
 mod warm_exec;
 
 #[tokio::test]
