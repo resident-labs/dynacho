@@ -12,7 +12,6 @@ undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless te
 undeclared	plugins/dyna	service.tools	optional tool registration
 undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
-undeclared	plugins/dyna/jobs	service.dyna_link_client	optional remote box bridge
 undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/ops	service.dyna_ui	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
@@ -66,7 +65,6 @@ hardcoded_backend	plugins/providers/accounts	openai	transitional: migration.rs o
 hardcoded_backend	plugins/providers/accounts	opencode-go	transitional: migration.rs one-time legacy KV migration
 legacy_dep	plugins/dyna	service.dyna_link	transitional: remove in Step 5 when link is deleted
 legacy_dep	plugins/dyna	service.runtime.podman	transitional: remove in Step 4 when runtime-podman is deleted
-legacy_dep	plugins/dyna/jobs	service.dyna_link_client	transitional: remove in Step 4 when link-client is deleted
 legacy_dep	plugins/machines/ci	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/ci	service.compute_hosts	transitional: migrate off compute-hosts in Step 4
 legacy_dep	plugins/machines/images	dyna-compute-hosts-contracts	transitional: migrate off compute-hosts in Step 4

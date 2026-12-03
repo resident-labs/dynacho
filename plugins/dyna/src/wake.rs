@@ -75,7 +75,7 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     let Some(action) = claim_turn(state, host, room_id, session_id).await? else {
         return Ok(());
     };
-    rebind_wake_runtime(state, host, room_id, session_id).await;
+    crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;
     let ids = (room_id, session_id);
     let settled = drive_turn_slices(state, host, ids, (&turn_id, step_budget), initial).await?;
@@ -93,30 +93,6 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
     };
     let _ = settle_active_turn(state, host, settle_req).await?;
     Ok(())
-}
-
-async fn rebind_wake_runtime<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-) {
-    let Ok(Some(meta)) = get_meta(host, room_id).await else {
-        return;
-    };
-    let Ok(Some(tree)) = get_tree(host, room_id).await else {
-        return;
-    };
-    let Some(sess) = tree.sessions.get(session_id) else {
-        return;
-    };
-    crate::runtime_route::rebind_session_runtime(
-        host,
-        sess,
-        meta.runtime.as_deref(),
-        state.config.remote_runtime.as_deref(),
-    )
-    .await;
 }
 
 async fn run_initial_slice<H: Host + ?Sized>(

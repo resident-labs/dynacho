@@ -147,6 +147,30 @@ pub(crate) async fn rebind_session_runtime<H: Host + ?Sized>(
     set_thread_sandbox(host, &sess.id, sandbox).await;
 }
 
+pub(crate) async fn rebind_session_in_room<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    session_id: &str,
+) {
+    let Ok(Some(meta)) = store::get_meta(host, room_id).await else {
+        return;
+    };
+    let Ok(Some(tree)) = store::get_tree(host, room_id).await else {
+        return;
+    };
+    let Some(sess) = tree.sessions.get(session_id) else {
+        return;
+    };
+    rebind_session_runtime(
+        host,
+        sess,
+        meta.runtime.as_deref(),
+        state.config.remote_runtime.as_deref(),
+    )
+    .await;
+}
+
 pub(crate) async fn set_thread_sandbox<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
