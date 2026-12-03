@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::{ID, SERVICE};
 
-pub(crate) const UI_SHELL: &str = "service.ui.shell";
+pub(crate) use crate::manifest::UI_SHELL;
 pub(crate) const SHELL_ID: &str = "nacho.ui.shell";
 pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
 pub(crate) const SLOT_HOME_NOTICES: &str = "home_notices";

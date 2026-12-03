@@ -9,13 +9,14 @@ pub const RESPONSIBILITIES_SERVICE: &str = "service.dyna_responsibilities";
 pub const OPS_SERVICE: &str = "service.dyna_ops";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
-pub const REQUIRES: [&str; 8] = [
+pub const REQUIRES: [&str; 9] = [
     services::STORAGE,
     services::HTTP,
     services::TIMER,
     services::GITHUB,
     services::TOOLS,
     RESPONSIBILITIES_SERVICE,
+    OPS_SERVICE,
     SESSION_TREE,
     SESSION_INBOX,
 ];

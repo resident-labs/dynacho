@@ -7,30 +7,11 @@ undeclared	plugins/dyna	service.projects	optional project context
 undeclared	plugins/dyna	service.runtimes	optional runtime routing
 undeclared	plugins/dyna	service.timer	optional tick/batch scheduler (headless test kernels omit timer)
 undeclared	plugins/dyna	service.tools	optional tool registration
-undeclared	plugins/dyna/github	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/goals	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/ops	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna/ops	service.timer	optional approval expiry timer
 undeclared	plugins/dyna/ops	service.tools	optional tool registration
 undeclared	plugins/dyna/ops	service.ui.shell	optional UI registration
 undeclared	plugins/dyna/profiles	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/profiles	service.model_catalog	optional catalog lookup
-undeclared	plugins/dyna/profiles	service.tools	optional tool registration
-undeclared	plugins/dyna/profiles	service.ui.shell	optional UI registration
-undeclared	plugins/dyna/rooms-ui	service.commands	optional slash-command invocation
-undeclared	plugins/dyna/rooms-ui	service.dyna_context	optional owner clock lookup
-undeclared	plugins/dyna/rooms-ui	service.dyna_github	optional PR/issue panel data
-undeclared	plugins/dyna/rooms-ui	service.dyna_ops	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/rooms-ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/rooms-ui	service.loop	optional turn status/cancel
-undeclared	plugins/dyna/rooms-ui	service.runtimes	optional turn cancel
-undeclared	plugins/dyna/rooms-ui	service.session	optional transcript events
-undeclared	plugins/dyna/rooms-ui	service.ui	optional UI redraw
-undeclared	plugins/dyna/ui	service.dyna_profiles	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
-undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
-undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
-undeclared	plugins/remote/connect	service.ui.shell	optional UI registration
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)
