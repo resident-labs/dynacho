@@ -13,6 +13,8 @@ use nacho_kernel::{
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
+mod replay;
+
 const SESSION: &str = "context-events";
 const PROVIDER: &str = "service.test_context_events_provider";
 const OLD: &str = "Use the old instructions.";
@@ -21,6 +23,7 @@ const DIFF: &str = "[System context updated]\n@@ -1,1 +1,1 @@\n-Use the old inst
 
 #[derive(Default)]
 struct MockPromptProvider {
+    controlled_sections: bool,
     changed: AtomicBool,
     fail_next: AtomicBool,
     requests: Mutex<Vec<CompleteReq>>,
@@ -43,7 +46,7 @@ impl PluginInstance for MockPromptProvider {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             ctx.provide_service(PROVIDER)?;
-            ctx.intercept(topics::AGENT_SYSTEM_PROMPT, 0)?;
+            ctx.intercept(topics::AGENT_SYSTEM_PROMPT, 50)?;
             Ok(())
         })
     }
@@ -56,11 +59,11 @@ impl PluginInstance for MockPromptProvider {
         Box::pin(async move {
             assert_eq!(topic, topics::AGENT_SYSTEM_PROMPT);
             let mut prompt: SystemPromptPayload = input.parse_json()?;
-            prompt.base = if self.changed.load(Ordering::Relaxed) {
-                NEW.to_owned()
-            } else {
-                OLD.to_owned()
-            };
+            let changed = self.changed.load(Ordering::Relaxed);
+            prompt.base = if changed { NEW } else { OLD }.to_owned();
+            if self.controlled_sections {
+                replay::set_sections(&mut prompt, changed);
+            }
             Ok(InterceptOutcome::Pass(Payload::json(&prompt)?))
         })
     }
