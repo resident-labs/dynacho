@@ -244,18 +244,9 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         json!({ "type": "sync", "metadata": { "id": "op-create", "err": "" } }),
     );
 
-    let ensured: SandboxEnsureRes = decode(
-        api::dispatch(
-            &host,
-            &gate,
-            SERVICE,
-            METHOD_SANDBOX_ENSURE,
-            json!({ "session_id": "ses-oci" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
+    let ensured: SandboxEnsureRes =
+        decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": "ses-oci" })).await)
+            .unwrap();
     assert!(ensured.ready);
     assert_eq!(ensured.runtime_id, "incus");
     assert!(ensured.detail.unwrap().contains(&name));
@@ -301,6 +292,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         json!({
             "endpoint": "http://127.0.0.1:8443",
             "vm": true,
+            "cpu_milli": 1500,
             "base_snapshot": "golden-box/v1",
             "image": ""
         }),
@@ -340,8 +332,9 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
     assert_eq!(body["type"], "virtual-machine");
     assert_eq!(body["source"]["type"], "copy");
     assert_eq!(body["source"]["source"], "golden-box/v1");
-    assert_eq!(body["config"]["limits.cpu"], "4");
+    assert_eq!(body["config"]["limits.cpu"], "2");
     assert_eq!(body["config"]["limits.memory"], "8192MiB");
+    assert!(body["config"].get("limits.cpu.allowance").is_none());
     assert!(body["config"].get("limits.processes").is_none());
 }
 
@@ -875,12 +868,20 @@ async fn sandbox_ensure_supports_local_snapshot_and_registry_image_refs() {
 }
 
 #[tokio::test]
-async fn configure_rejects_zero_resource_limits() {
+async fn configure_rejects_zero_resource_limits_and_empty_prefixed_images() {
     let host = FakeHost::default();
     let gate = Gate::default();
     for field in ["cpu_milli", "memory_mb", "pids"] {
         let mut cfg = configure_payload();
         cfg[field] = json!(0);
+        let err = api::dispatch(&host, &gate, SERVICE, "configure", cfg)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+    }
+    for bad_image in ["local:", "local:   ", "snapshot:", "snapshot: "] {
+        let mut cfg = configure_payload();
+        cfg["image"] = json!(bad_image);
         let err = api::dispatch(&host, &gate, SERVICE, "configure", cfg)
             .await
             .unwrap_err();

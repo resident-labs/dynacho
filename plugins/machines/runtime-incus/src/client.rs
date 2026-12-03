@@ -316,13 +316,13 @@ fn build_instance_limits(config: &IncusRuntimeConfig) -> BTreeMap<String, String
     let mut limits = BTreeMap::new();
     let cpus = config.cpu_milli.div_ceil(1_000).max(1);
     limits.insert("limits.cpu".to_owned(), cpus.to_string());
-    let cap_milli = u64::from(cpus) * 1_000;
-    if u64::from(config.cpu_milli) < cap_milli {
-        let pct = (u64::from(config.cpu_milli) * 100 / cap_milli).max(1);
-        limits.insert("limits.cpu.allowance".to_owned(), format!("{pct}%"));
-    }
     limits.insert("limits.memory".to_owned(), format!("{}MiB", config.memory_mb));
     if !config.vm {
+        let cap_milli = u64::from(cpus) * 1_000;
+        if u64::from(config.cpu_milli) < cap_milli {
+            let pct = (u64::from(config.cpu_milli) * 100 / cap_milli).max(1);
+            limits.insert("limits.cpu.allowance".to_owned(), format!("{pct}%"));
+        }
         limits.insert("limits.processes".to_owned(), config.pids.to_string());
     }
     limits
@@ -373,7 +373,7 @@ fn copy_source(source: &str) -> Value {
 
 fn split_oci_registry(image: &str) -> Option<(&str, &str)> {
     let (host, rest) = image.split_once('/')?;
-    if rest.is_empty() {
+    if rest.is_empty() || rest.starts_with('/') || host.ends_with(':') {
         return None;
     }
     if host == "localhost" || host.contains('.') || host.contains(':') {
