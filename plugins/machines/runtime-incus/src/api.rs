@@ -443,26 +443,7 @@ async fn ensure_instance_ready<H: Host>(
         return Ok(existing);
     }
     let name = instance_name_for_session(session_id);
-    let created_at = if let Some(remote) = client::get_instance(host, config, &name).await? {
-        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
-            client::start_instance(host, config, &name).await?;
-        }
-        if !remote.created_at.is_empty() {
-            remote.created_at
-        } else {
-            host.now_ms().to_string()
-        }
-    } else {
-        client::create_instance(host, config, &name).await?;
-        client::ensure_workspace_dir(host, config, &name).await?;
-        client::get_instance(host, config, &name)
-            .await
-            .ok()
-            .flatten()
-            .map(|r| r.created_at)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| host.now_ms().to_string())
-    };
+    let created_at = adopt_or_create_instance(host, config, &name).await?;
     let record = InstanceRecord {
         session_id: session_id.to_owned(),
         instance_name: name,
@@ -477,6 +458,36 @@ async fn ensure_instance_ready<H: Host>(
     };
     store::put(host, NAMESPACE, &instance_key(session_id), &record).await?;
     Ok(record)
+}
+
+async fn adopt_or_create_instance<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    name: &str,
+) -> Result<String, HostError> {
+    if let Some(remote) = client::get_instance(host, config, name).await? {
+        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
+            client::start_instance(host, config, name).await?;
+        }
+        return Ok(non_empty_created_at(remote.created_at, host.now_ms()));
+    }
+    client::create_instance(host, config, name).await?;
+    client::ensure_workspace_dir(host, config, name).await?;
+    let created_at = client::get_instance(host, config, name)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.created_at)
+        .unwrap_or_default();
+    Ok(non_empty_created_at(created_at, host.now_ms()))
+}
+
+fn non_empty_created_at(raw: String, fallback_ms: u64) -> String {
+    if raw.is_empty() {
+        fallback_ms.to_string()
+    } else {
+        raw
+    }
 }
 
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {

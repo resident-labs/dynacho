@@ -60,14 +60,6 @@ enum WakeAction {
     },
 }
 
-impl WakeAction {
-    fn turn_id(&self) -> &str {
-        match self {
-            Self::Start { turn_id, .. } | Self::Resume { turn_id, .. } => turn_id,
-        }
-    }
-}
-
 enum SliceStop {
     Continue,
     Park,
@@ -84,7 +76,8 @@ pub(crate) async fn wake_session<H: Host + ?Sized>(
         return Ok(());
     };
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
-    if !crate::workspace::prepare_or_fail(state, host, (room_id, session_id, action.turn_id())).await? {
+    let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
+    if !crate::workspace::prepare_or_fail(state, host, (room_id, session_id, turn_id)).await? {
         return Ok(());
     }
     let (turn_id, step_budget, initial) = run_initial_slice(host, session_id, action).await;
