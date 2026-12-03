@@ -464,6 +464,7 @@ mod exec_output;
 mod exec_wait;
 mod search;
 mod warm_exec;
+mod workspace;
 
 #[tokio::test]
 async fn sandbox_tools_read_and_write_files_roundtrip() {
