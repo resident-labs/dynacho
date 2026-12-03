@@ -11,7 +11,7 @@ use crate::host::{Host, HostError, call_json, decode};
 use crate::manage::request_stop;
 use crate::manifest::{FOREGROUND_MS, MAX_RUNNING, RESULT_TAIL, SLICE_SECS, TIMEOUT_CAP_MS};
 use crate::poll::{capped, poll_interval, schedule};
-use crate::shell::{self, ExitInfo, Place, Slice};
+use crate::shell::{self, Completion, Place, Slice};
 use crate::state::JobsState;
 use crate::store::{
     End, Job, JobState, finish, get_job, insert_job, prune_finished, session_jobs, update,
@@ -157,31 +157,32 @@ pub(crate) async fn run_job(
     insert_job(host, &job).await?;
     let id = job.id.clone();
     let deadline = foreground_deadline(&job);
-    let dir = match wait_work(
+    let work = launch(
         host,
-        &id,
-        session_id,
-        deadline,
-        launch(
-            host,
-            &mut job,
-            require_sandbox,
-            args.cwd.as_deref(),
-            script.as_deref(),
-        ),
-    )
-    .await
-    {
-        Ok(Ok(Some(dir))) => dir,
+        &mut job,
+        require_sandbox,
+        args.cwd.as_deref(),
+        script.as_deref(),
+    );
+    let launched = match wait_work(host, &id, session_id, deadline, work).await {
+        Ok(Ok(Some(launched))) => launched,
         Ok(Ok(None)) => return Ok(cancelled_result()),
         Ok(Err(error)) => return fail_launch(host, &id, error).await,
         Err(reason) => return step_aside(host, &job, reason).await,
     };
-    let mut response = wait_foreground(host, &job, &dir).await?;
+    let mut response = match launched.completion {
+        Some(completion) => exited(host, &job, &launched.dir, completion).await?,
+        None => wait_foreground(host, &job, &launched.dir).await?,
+    };
     if job.sandbox_service.is_some() {
         response.backend_used = Some("sandbox".to_owned());
     }
     Ok(response)
+}
+
+struct Launched {
+    dir: String,
+    completion: Option<Completion>,
 }
 
 async fn launch(
@@ -190,7 +191,7 @@ async fn launch(
     require_sandbox: bool,
     cwd: Option<&str>,
     script: Option<&str>,
-) -> Result<Option<String>, HostError> {
+) -> Result<Option<Launched>, HostError> {
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
@@ -221,7 +222,7 @@ async fn launch(
     {
         return Ok(None);
     }
-    shell::start(
+    let completion = shell::start(
         host,
         place,
         &dir,
@@ -229,12 +230,16 @@ async fn launch(
         job.launch_expiry_ms(),
     )
     .await?;
+    let launched = Launched { dir, completion };
+    if launched.completion.is_some() {
+        return Ok(Some(launched));
+    }
     Ok(update(host, &job.id, |row| {
         (row.state == JobState::Launching && !row.wake_on_completion)
             .then(|| row.state = JobState::Running)
     })
     .await?
-    .map(|()| dir))
+    .map(|()| launched))
 }
 
 async fn fail_launch(
@@ -352,16 +357,23 @@ async fn wait_foreground(
     dir: &str,
 ) -> Result<InvokeToolRes, HostError> {
     let deadline = foreground_deadline(job);
+    let sandbox = job.sandbox_service.is_some();
     loop {
         let remaining = u64::try_from(deadline - host.now_ms()).unwrap_or(0);
-        let slice = remaining.div_ceil(1000).clamp(1, SLICE_SECS);
+        let seconds = remaining.div_ceil(1000).max(1);
+        let slice = if sandbox {
+            seconds
+        } else {
+            seconds.min(SLICE_SECS)
+        };
         let work = shell::wait_slice(host, job.place(), dir, &job.session_id, slice);
         match wait_work(host, &job.id, &job.session_id, deadline, work).await {
+            Ok(Ok(Slice::Waiting)) if sandbox => {
+                return step_aside(host, job, WaitEnd::Deadline).await;
+            }
             Ok(Ok(Slice::Waiting)) => {}
             Ok(Ok(Slice::Cancelled)) => return cancelled(host, job).await,
-            Ok(Ok(Slice::Exited(info, output))) => {
-                return exited(host, job, info, format_output(dir, &output)).await;
-            }
+            Ok(Ok(Slice::Exited(completion))) => return exited(host, job, dir, completion).await,
             Ok(Err(_)) => return background(host, job, None).await,
             Err(reason) => return step_aside(host, job, reason).await,
         }
@@ -390,8 +402,8 @@ fn format_output(dir: &str, raw: &[u8]) -> String {
 async fn exited(
     host: &dyn Host,
     job: &Job,
-    info: ExitInfo,
-    output: String,
+    dir: &str,
+    Completion { info, output }: Completion,
 ) -> Result<InvokeToolRes, HostError> {
     let state = if info.code == 0 {
         JobState::Done
@@ -416,7 +428,12 @@ async fn exited(
         "" => format!("Command exited with code {}", info.code),
         text => text.to_owned(),
     };
-    Ok(result(info.code == 0, summary, output, Some(info.code)))
+    Ok(result(
+        info.code == 0,
+        summary,
+        format_output(dir, &output),
+        Some(info.code),
+    ))
 }
 
 async fn timed_out(host: &dyn Host, job: &Job) -> Result<InvokeToolRes, HostError> {
