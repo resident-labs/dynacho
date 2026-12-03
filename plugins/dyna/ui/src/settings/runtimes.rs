@@ -21,7 +21,6 @@ pub(crate) const ACTION_SET_DEFAULT: &str = "ui.set_default_runtime";
 
 const DEFAULT_ID: &str = "local";
 const DEFAULT_ICON: &str = "laptop";
-const HIDDEN_RUNTIME_IDS: [&str; 1] = ["agent-cli"];
 
 pub(crate) async fn list<H: Host + ?Sized>(host: &H) -> ListRuntimesRes {
     match call_json::<_, _, ListRuntimesRes>(host, services::RUNTIMES, "list", &Value::Null).await {
@@ -165,8 +164,6 @@ fn fallback_list() -> ListRuntimesRes {
 }
 
 fn normalize(mut list: ListRuntimesRes) -> ListRuntimesRes {
-    list.runtimes
-        .retain(|target| !HIDDEN_RUNTIME_IDS.contains(&target.id.as_str()));
     if list.runtimes.is_empty() {
         list.runtimes.push(default_target());
     }

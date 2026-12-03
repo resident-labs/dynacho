@@ -9,7 +9,7 @@ use dyna_accounts_contracts::{
     AccountState, PendingSignIn, SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_START, SignInFinishRes,
     SignInStep,
 };
-use nacho_contracts::agent::{ClearRes, LoopPhase, SteerRes, TurnRes};
+use nacho_contracts::agent::{ClearRes, ExternalTurnRes, SteerRes};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
@@ -150,10 +150,10 @@ fn claude_turn_input(sid: &str, model: &str, prompt: &str) -> Value {
     };
     json!({
         "session_id": sid,
+        "turn_id": 1,
         "prompt": prompt,
         "images": [],
         "model_config": { "provider": "claude-code", "model": resolved },
-        "max_steps": 12,
     })
 }
 
@@ -314,72 +314,38 @@ fn claude_clean_env_strips_host_session_and_credential_vars() {
     assert!(clean.iter().any(|(k, v)| k == "DISABLE_AUTOUPDATER" && v == "1"));
 }
 
-fn assert_model_usage(host: &FakeHost, prompt: u64, completion: u64, cache_read: u64) {
-    let usage_ev = host
-        .session_events
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e["kind"] == "model_usage")
-        .cloned()
-        .unwrap();
-    assert_eq!(usage_ev["payload"]["usage"]["prompt_tokens"], prompt);
-    assert_eq!(usage_ev["payload"]["usage"]["completion_tokens"], completion);
-    assert_eq!(usage_ev["payload"]["usage"]["cache_read"], cache_read);
-}
-
 #[tokio::test]
-async fn claude_stream_projects_events_folds_cache_creation_and_skips_double_prompt() {
+async fn claude_stream_projects_events_and_switches_model() {
     let host = FakeHost::new();
-    host.set_system_prompt("dyna composed prompt");
     seed_account(&host, "c1", "claude-code", true).await;
 
     let log = Arc::new(FakeClaudeLog::default());
     log.outcomes.lock().unwrap().push_back(streamed_turn_frames());
     let (state, _dir) = claude_test_state("claude-turn", Arc::clone(&log));
 
-    let res: TurnRes = decode(
-        api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_c1", "sonnet", "say hi"))
+    let mut req = claude_turn_input("ses_c1", "sonnet", "say hi");
+    req["system_prompt"] = json!("dyna composed prompt");
+    let res: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", req)
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(res.phase, LoopPhase::Completed { answer: "hello world".to_owned() });
-    assert_eq!(res.steps_executed, 1);
+    assert_eq!(res.answer, "");
+    assert!(res.error.is_none());
     assert_eq!(log.user_messages.lock().unwrap()[0]["message"]["content"], "say hi");
 
-    let kinds: Vec<String> = host
-        .session_events
-        .lock()
-        .unwrap()
+    let events = host.session_events.lock().unwrap().clone();
+    let kinds: Vec<&str> = events
         .iter()
-        .map(|e| e["kind"].as_str().unwrap().to_owned())
+        .map(|e| e["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(
-        kinds,
-        [
-            "user_message",
-            "assistant_message",
-            "tool_call",
-            "tool_result",
-            "model_usage"
-        ]
-    );
-    assert_model_usage(&host, 190, 20, 50);
-    let done = host
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(topic, _)| topic == nacho_contracts::topics::AGENT_DONE)
-        .map(|(_, data)| data.clone())
-        .unwrap();
-    assert_eq!(done["usage"]["input_tokens"], 190);
-    assert_eq!(done["usage"]["output_tokens"], 20);
+    assert_eq!(kinds, ["assistant_message", "tool_call", "tool_result"]);
+    assert_eq!(events[0]["payload"]["content"], "hello world");
     assert!(!state.supervisor.turn_status("ses_c1").running);
     assert!(log.control_requests.lock().unwrap().iter().all(|r| r["subtype"] != "set_model"));
 
-    let _ = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_c1", "opus", "switch"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_c1", "opus", "switch"))
         .await
         .unwrap();
     let set_models: Vec<String> = log
@@ -400,7 +366,7 @@ async fn claude_steer_and_cancel_send_user_and_interrupt() {
     let log = Arc::new(FakeClaudeLog::default());
     let (state, _dir) = claude_test_state("claude-sc", Arc::clone(&log));
 
-    let _ = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_s", "sonnet", "t1"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_s", "sonnet", "t1"))
         .await
         .unwrap();
     let guard = state.supervisor.get("ses_s").unwrap().enter_prompt();
@@ -427,7 +393,7 @@ async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_fil
     let log = Arc::new(FakeClaudeLog::default());
     let (state, dir) = claude_test_state("claude-res", Arc::clone(&log));
 
-    let _ = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_r", "sonnet", "t1"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_r", "sonnet", "t1"))
         .await
         .unwrap();
     let sid_1 = crate::supervisor::persisted_acp_session(&host, "ses_r")
@@ -438,7 +404,7 @@ async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_fil
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
     *log.fail_resume_init.lock().unwrap() = true;
-    let _ = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_r", "sonnet", "t2"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_r", "sonnet", "t2"))
         .await
         .unwrap();
 
@@ -580,10 +546,13 @@ async fn claude_errors_and_rate_limit_trigger_account_switch() {
         }),
     ]);
     let (state, _dir) = claude_test_state("claude-rl", Arc::clone(&log));
-    let err = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_rl", "sonnet", "hi"))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "rate_limited");
+    let res: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_rl", "sonnet", "hi"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("rate_limited"));
 }
 
 #[tokio::test]
@@ -727,18 +696,22 @@ async fn claude_ignores_allowed_rate_limit_and_keeps_unstreamed_text_after_think
     ]);
     let (state, _dir) = claude_test_state("claude-mix", Arc::clone(&log));
 
-    let ok: TurnRes = decode(
-        api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_mix", "sonnet", "go"))
+    let ok: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_mix", "sonnet", "go"))
             .await
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(ok.phase, LoopPhase::Completed { answer: "final answer".to_owned() });
+    assert_eq!(ok.answer, "final answer");
+    assert!(ok.error.is_none());
 
-    let err = api::dispatch(&state, &host, "run_turn", claude_turn_input("ses_mix", "sonnet", "fail"))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, "acp_turn_failed");
+    let err: ExternalTurnRes = decode(
+        api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_mix", "sonnet", "fail"))
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(err.error_code.as_deref(), Some("acp_turn_failed"));
 }
 
 #[test]

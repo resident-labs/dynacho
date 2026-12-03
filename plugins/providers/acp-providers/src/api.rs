@@ -3,9 +3,7 @@ use dyna_accounts_contracts::{
     SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
     SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
-use nacho_contracts::runtime::{
-    RegisterRuntimeReq, RuntimeReadiness, RuntimeTarget, UnregisterRuntimeReq,
-};
+use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
 
 use crate::accounts;
@@ -20,28 +18,11 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
 ) -> Result<(), HostError> {
-    let target = RuntimeTarget {
-        id: RUNTIME_ID.to_owned(),
-        plugin_id: ID.to_owned(),
-        service: SERVICE.to_owned(),
-        label: "Agent CLI".to_owned(),
-        icon: "terminal".to_owned(),
-        description: "Runs vendor agent CLIs over ACP with Dyna MCP tools".to_owned(),
-        priority: 40,
-        readiness: RuntimeReadiness::Ready,
-        status_detail: None,
-        connect_action: None,
-        connect_label: None,
-        disconnect_action: None,
-        deploy_plan: None,
-        auth_prompt: None,
-        inventory: None,
-    };
     call_void(
         host,
         RUNTIMES_SERVICE,
-        "register",
-        &RegisterRuntimeReq { target },
+        "unregister",
+        &UnregisterRuntimeReq { id: RUNTIME_ID.to_owned() },
     )
     .await?;
     let mut providers: Vec<_> = state.vendors.values().map(|v| v.provider()).collect();
@@ -65,15 +46,6 @@ pub(crate) async fn unregister_services<H: Host + ?Sized>(
     state.supervisor.stop_all().await;
     let _ = call_void(
         host,
-        RUNTIMES_SERVICE,
-        "unregister",
-        &UnregisterRuntimeReq {
-            id: RUNTIME_ID.to_owned(),
-        },
-    )
-    .await;
-    let _ = call_void(
-        host,
         ACCOUNTS_SERVICE,
         UNREGISTER_PLUGIN,
         &UnregisterPluginReq {
@@ -90,7 +62,6 @@ pub async fn dispatch<H: Host + ?Sized>(
     input: Value,
 ) -> Result<Value, HostError> {
     match method {
-        "run_turn" => encode(&turn::run_turn(state, host, decode(input)?).await?),
         "run_external_turn" => {
             encode(&external_turn::run_external_turn(state, host, decode(input)?).await?)
         }

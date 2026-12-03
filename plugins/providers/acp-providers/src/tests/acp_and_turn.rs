@@ -2,24 +2,24 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
-use nacho_contracts::agent::{ClearRes, LoopPhase, SteerRes, TurnRes};
+use nacho_contracts::agent::{ClearRes, ExternalTurnRes, SteerRes};
 use serde_json::json;
 
 use super::*;
 use crate::api;
 
-fn run_turn_input(sid: &str, provider: &str, model: &str, prompt: &str) -> Value {
+fn external_turn_input(sid: &str, provider: &str, model: &str, prompt: &str) -> Value {
     json!({
         "session_id": sid,
+        "turn_id": 1,
         "prompt": prompt,
         "images": [],
         "model_config": { "provider": provider, "model": model },
-        "max_steps": 12,
     })
 }
 
 #[tokio::test]
-async fn run_turn_projects_acp_updates_into_session_events_and_returns_turn_res() {
+async fn run_external_turn_projects_acp_updates_into_session_events_and_returns_answer() {
     let host = FakeHost::new();
     seed_account(&host, "acct_1", "fake-agy", true).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -33,48 +33,30 @@ async fn run_turn_projects_acp_updates_into_session_events_and_returns_turn_res(
     ]));
     let state = test_state("turn", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let res: TurnRes = decode(
-        api::dispatch(&state, &host, "run_turn", run_turn_input("ses_1", "fake-agy", "fake-model", "hi"))
-            .await
-            .unwrap(),
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            external_turn_input("ses_1", "fake-agy", "fake-model", "hi"),
+        )
+        .await
+        .unwrap(),
     )
     .unwrap();
-    assert_eq!(res.phase, LoopPhase::Completed { answer: "hello world".to_owned() });
-    assert_eq!(res.steps_executed, 1);
+    assert_eq!(res.answer, "hello world");
+    assert!(res.error.is_none());
 
     let events = host.session_events.lock().unwrap().clone();
     let kinds: Vec<&str> = events
         .iter()
         .map(|e| e["kind"].as_str().unwrap())
         .collect();
-    assert_eq!(kinds, ["user_message", "tool_call", "tool_result", "assistant_message", "model_usage"]);
-    assert_eq!(events[0]["payload"]["role"], "user");
-    assert_eq!(events[0]["payload"]["content"], "hi");
+    assert_eq!(kinds, ["tool_call", "tool_result"]);
+    assert_eq!(events[0]["payload"]["call_id"], "tc_1");
     assert_eq!(events[1]["payload"]["call_id"], "tc_1");
-    assert_eq!(events[2]["payload"]["call_id"], "tc_1");
-    assert_eq!(events[2]["payload"]["name"], "mcp_box_read_file");
-    assert_eq!(events[2]["payload"]["result"], json!({ "ok": true, "output": "ok" }));
-    assert_eq!(events[3]["payload"]["role"], "assistant");
-    assert_eq!(events[3]["payload"]["content"], "hello world");
-    assert_eq!(events[4]["payload"]["usage"], json!({ "prompt_tokens": 150, "completion_tokens": 20, "cache_read": 50 }));
-
-    let done = host
-        .events
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|(topic, _)| topic == nacho_contracts::topics::AGENT_DONE)
-        .map(|(_, data)| data.clone())
-        .unwrap();
-    assert_eq!(done["usage"]["input_tokens"], 150);
-    assert_eq!(done["usage"]["output_tokens"], 20);
-    assert!(
-        host.kv
-            .lock()
-            .unwrap()
-            .get(&(crate::events::STREAM_NS.to_owned(), "ses_1".to_owned()))
-            .is_none()
-    );
+    assert_eq!(events[1]["payload"]["name"], "mcp_box_read_file");
+    assert_eq!(events[1]["payload"]["result"], json!({ "ok": true, "output": "ok" }));
     assert!(!state.supervisor.turn_status("ses_1").running);
 }
 
@@ -128,10 +110,10 @@ async fn steer_returns_queued_one_when_supported_and_zero_when_unsupported() {
         Arc::clone(&log),
     );
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("s_agy", "fake-agy", "m", "hi"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("s_agy", "fake-agy", "m", "hi"))
         .await
         .unwrap();
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("s_vibe", "fake-vibe", "m", "hi"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("s_vibe", "fake-vibe", "m", "hi"))
         .await
         .unwrap();
     let g1 = state.supervisor.get("s_agy").unwrap().enter_prompt();
@@ -161,7 +143,7 @@ async fn cancel_turn_sends_cancel_and_clear_drops_acp_session_id() {
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("cancel", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_c", "fake-agy", "m", "go"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_c", "fake-agy", "m", "go"))
         .await
         .unwrap();
     let _ = api::dispatch(&state, &host, "cancel_turn", json!({"session_id":"ses_c"}))
@@ -187,7 +169,7 @@ async fn guarded_idle_reaper_skips_in_flight_reaps_idle_and_next_turn_resumes() 
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("reap", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_r", "fake-agy", "m", "turn 1"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_r", "fake-agy", "m", "turn 1"))
         .await
         .unwrap();
     let managed = state.supervisor.get("ses_r").unwrap();
@@ -199,7 +181,7 @@ async fn guarded_idle_reaper_skips_in_flight_reaps_idle_and_next_turn_resumes() 
     assert_eq!(reaped, vec!["ses_r".to_owned()]);
     assert!(state.supervisor.get("ses_r").is_none());
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_r", "fake-agy", "m", "turn 2"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_r", "fake-agy", "m", "turn 2"))
         .await
         .unwrap();
     assert!(log.methods.lock().unwrap().iter().any(|m| m == "session/resume"));
@@ -208,7 +190,6 @@ async fn guarded_idle_reaper_skips_in_flight_reaps_idle_and_next_turn_resumes() 
 #[tokio::test]
 async fn system_prompt_forwards_meta_and_prepends_when_vendor_returns_no_meta() {
     let host = FakeHost::new();
-    host.set_system_prompt("use box tools");
     seed_account(&host, "a1", "fake-agy", true).await;
     seed_account(&host, "v1", "fake-vibe", true).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -218,34 +199,30 @@ async fn system_prompt_forwards_meta_and_prepends_when_vendor_returns_no_meta() 
         Arc::clone(&log),
     );
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("s_meta", "fake-agy", "m1", "hello"))
+    let with_sys = |sid: &str, prov: &str, model: &str, prompt: &str| {
+        let mut req = external_turn_input(sid, prov, model, prompt);
+        req["system_prompt"] = json!("use box tools");
+        req
+    };
+    let _ = api::dispatch(&state, &host, "run_external_turn", with_sys("s_meta", "fake-agy", "m1", "hello"))
         .await
         .unwrap();
     let new_calls = log.params_for("session/new");
     assert_eq!(new_calls[0]["_meta"]["systemPrompt"], "use box tools");
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("s_meta", "fake-agy", "m1", "again"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", with_sys("s_meta", "fake-agy", "m1", "again"))
         .await
         .unwrap();
     let resume_calls = log.params_for("session/resume");
     assert_eq!(resume_calls[0]["_meta"]["systemPrompt"], "use box tools");
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("s_pre", "fake-vibe", "m2", "hello"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", with_sys("s_pre", "fake-vibe", "m2", "hello"))
         .await
         .unwrap();
     let prompt_calls = log.params_for("session/prompt");
     let last_text = prompt_calls.last().unwrap()["prompt"][0]["text"].as_str().unwrap();
     assert!(last_text.starts_with("use box tools\n\nhello"), "{last_text}");
-    let user_msg = host
-        .session_events
-        .lock()
-        .unwrap()
-        .iter()
-        .rfind(|e| e["session_id"] == "s_pre" && e["kind"] == "user_message")
-        .cloned()
-        .unwrap();
-    assert_eq!(user_msg["payload"]["content"], "hello");
 }
 
 #[tokio::test]
@@ -255,13 +232,13 @@ async fn warm_session_updates_model_on_profile_switch_and_skips_cross_account_re
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("model", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_m", "fake-agy", "model-fast", "t1"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_m", "fake-agy", "model-fast", "t1"))
         .await
         .unwrap();
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_m", "fake-agy", "model-fast", "t2"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_m", "fake-agy", "model-fast", "t2"))
         .await
         .unwrap();
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_m", "fake-agy", "model-deep", "t3"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_m", "fake-agy", "model-deep", "t3"))
         .await
         .unwrap();
 
@@ -276,7 +253,7 @@ async fn warm_session_updates_model_on_profile_switch_and_skips_cross_account_re
     crate::supervisor::save_acp_session(&host, "ses_m", "other_acct", "stale_sid")
         .await
         .unwrap();
-    let _ = api::dispatch(&state, &host, "run_turn", run_turn_input("ses_m", "fake-agy", "model-deep", "t4"))
+    let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_m", "fake-agy", "model-deep", "t4"))
         .await
         .unwrap();
     assert!(log.params_for("session/resume").is_empty());
@@ -290,7 +267,7 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("imgs", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
 
-    let mut turn_input = run_turn_input("ses_img", "fake-agy", "m", "look at this");
+    let mut turn_input = external_turn_input("ses_img", "fake-agy", "m", "look at this");
     turn_input["images"] = json!([
         {
             "id": "att_1",
@@ -300,7 +277,7 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
             "data_base64": "iVBORw0KGgo="
         }
     ]);
-    let _ = api::dispatch(&state, &host, "run_turn", turn_input)
+    let _ = api::dispatch(&state, &host, "run_external_turn", turn_input)
         .await
         .unwrap();
 
@@ -348,7 +325,7 @@ async fn session_prompt_and_steer_emit_text_and_image_blocks() {
 }
 
 #[tokio::test]
-async fn turn_error_appends_error_event_clears_stream_and_running_status() {
+async fn turn_error_returns_error_result_and_clears_running_status() {
     let host = FakeHost::new();
     seed_account(&host, "a1", "fake-agy", true).await;
     let log = Arc::new(FakeAcpLog::default());
@@ -357,35 +334,24 @@ async fn turn_error_appends_error_event_clears_stream_and_running_status() {
         .unwrap()
         .push_back(Err("fatal backend boom".to_owned()));
     let state = test_state("err-ev", vec![FakeVendor::arc("fake-agy", true)], Arc::clone(&log));
-    host.kv.lock().unwrap().insert(
-        (crate::events::STREAM_NS.to_owned(), "ses_err".to_owned()),
-        json!("stale draft"),
-    );
 
-    let err = api::dispatch(
-        &state,
-        &host,
-        "run_turn",
-        run_turn_input("ses_err", "fake-agy", "m", "fail me"),
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            external_turn_input("ses_err", "fake-agy", "m", "fail me"),
+        )
+        .await
+        .unwrap(),
     )
-    .await
-    .unwrap_err();
-    assert_eq!(err.code, "acp_turn_failed");
-    assert!(!state.supervisor.turn_status("ses_err").running);
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("acp_turn_failed"));
     assert!(
-        host.kv
-            .lock()
-            .unwrap()
-            .get(&(crate::events::STREAM_NS.to_owned(), "ses_err".to_owned()))
-            .is_none()
-    );
-    let events = host.session_events.lock().unwrap().clone();
-    let kinds: Vec<&str> = events.iter().map(|e| e["kind"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["user_message", "error"]);
-    assert!(
-        events[1]["payload"]["content"]
-            .as_str()
-            .unwrap()
+        res.error
+            .as_deref()
+            .unwrap_or_default()
             .contains("fatal backend boom")
     );
+    assert!(!state.supervisor.turn_status("ses_err").running);
 }

@@ -47,7 +47,7 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         model: &req.model_config.model,
         prompt: &req.prompt,
         account_id: preferred_account,
-        system_prompt: Some(req.system_prompt.as_deref().unwrap_or_default()),
+        system_prompt: req.system_prompt.as_deref().unwrap_or_default(),
     };
     let ctx = prepare_turn(state, host, input).await?;
     let vendor = vendor_for(state, &ctx.provider_id)?;

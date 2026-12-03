@@ -161,7 +161,7 @@ pub(super) fn runtime_picker(
     for target in runtimes
         .runtimes
         .iter()
-        .filter(|rt| rt.readiness == RuntimeReadiness::Ready && rt.id != "agent-cli")
+        .filter(|rt| rt.readiness == RuntimeReadiness::Ready)
     {
         let active = chosen == Some(target.id.as_str());
         items.push(runtime_item(

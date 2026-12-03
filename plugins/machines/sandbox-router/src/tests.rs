@@ -570,12 +570,6 @@ fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
         RuntimeReadiness::Ready,
         50,
     );
-    host.add_non_sandbox_runtime_with_priority(
-        "agent-cli",
-        "service.dyna_acp_agent",
-        RuntimeReadiness::Ready,
-        90,
-    );
     host.add_runtime_with_priority(
         "cloudflare",
         "service.runtime.cloudflare",
