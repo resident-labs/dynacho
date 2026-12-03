@@ -18,6 +18,7 @@ const PR_OUTPUT_CAP: usize = 8 * 1024;
 const PR_MAX_LABELS: usize = 10;
 const PR_LABEL_CAP: usize = 64;
 const PR_TITLE_CAP: usize = 300;
+const PR_ERROR_MESSAGE_CAP: usize = 256;
 const PR_SCALAR_KEYS: [&str; 15] = [
     "number",
     "html_url",
@@ -90,17 +91,6 @@ pub(crate) async fn fetch(
         .request(&norm.method, &norm.target(), body)
         .await?;
     state.sync_token_from(&transport);
-    if response.status >= 400 {
-        let shaped = shape(&response);
-        return Err(HostError::new(
-            "github_failed",
-            format!(
-                "GitHub HTTP {}: {}",
-                response.status,
-                shaped["body"].as_str().unwrap_or("")
-            ),
-        ));
-    }
     Ok(response)
 }
 
@@ -110,31 +100,53 @@ pub(crate) async fn send(
     norm: &Normalised,
 ) -> Result<Value, HostError> {
     let response = fetch(state, host, norm).await?;
-    Ok(shape(&response))
+    shape(&response)
 }
 
-pub(crate) fn shape_pr(response: &ApiResponse, include_body: bool) -> Value {
-    let origin = OutsideOrigin::GitHub(author_of(&response.body));
-    let Ok(parsed) = serde_json::from_str::<Value>(&response.body) else {
-        return render_pr(
+pub(crate) fn shape_pr(response: &ApiResponse, include_body: bool) -> Result<Value, HostError> {
+    let parsed = serde_json::from_str::<Value>(&response.body);
+    let github = OutsideOrigin::GitHub("github".to_owned());
+    if response.status >= 400 {
+        let mut message = format!("GitHub HTTP {}", response.status);
+        if let Ok(payload) = parsed
+            && let Some(detail) = payload.get("message").and_then(Value::as_str)
+            && !detail.is_empty()
+        {
+            let (short, _) = clip_utf8(detail, PR_ERROR_MESSAGE_CAP);
+            message.push_str(": ");
+            message.push_str(&wrap_outside(&github, &short));
+        }
+        return Err(HostError::new("github_failed", message));
+    }
+    let malformed = |error| {
+        Ok(render_pr(
             response.status,
-            &origin,
-            &json!({ "error": "unexpected non-JSON PR payload" }),
-        );
+            &github,
+            &json!({ "error": error }),
+        ))
+    };
+    let Ok(parsed) = parsed else {
+        return malformed("unexpected non-JSON PR payload");
     };
     let Some(map) = parsed.as_object() else {
-        return render_pr(
-            response.status,
-            &origin,
-            &json!({ "error": "unexpected non-object PR payload" }),
-        );
+        return malformed("unexpected non-object PR payload");
+    };
+    let login = author_of(&parsed);
+    let origin = if login.len() <= 64 {
+        OutsideOrigin::GitHub(login.to_owned())
+    } else {
+        github.clone()
     };
     let mut out = compact_pr_map(&parsed, map);
     let body = include_body
         .then(|| map.get("body").and_then(Value::as_str))
         .flatten();
     fit_pr_output(response.status, &origin, &mut out, body);
-    render_pr(response.status, &origin, &Value::Object(out))
+    let rendered = render_pr(response.status, &origin, &Value::Object(out));
+    if rendered.to_string().len() > PR_OUTPUT_CAP {
+        return malformed("PR metadata exceeds the output limit");
+    }
+    Ok(rendered)
 }
 
 fn render_pr(status: u16, origin: &OutsideOrigin, payload: &Value) -> Value {
@@ -166,7 +178,7 @@ fn compact_pr_map(parsed: &Value, map: &Map<String, Value>) -> Map<String, Value
     let mut out = Map::new();
     for key in PR_SCALAR_KEYS {
         if let Some(value) = map.get(key)
-            && !value.is_null()
+            && (value.is_string() || value.is_number() || value.is_boolean())
         {
             out.insert(key.to_owned(), value.clone());
         }
@@ -221,13 +233,15 @@ fn fit_pr_field(
     field: (&str, &str, &str),
 ) {
     let (key, flag, raw) = field;
-    out.insert(key.to_owned(), json!(raw));
-    if rendered_pr_len(status, origin, out) <= PR_OUTPUT_CAP {
-        return;
+    if raw.len() <= PR_OUTPUT_CAP {
+        out.insert(key.to_owned(), json!(raw));
+        if rendered_pr_len(status, origin, out) <= PR_OUTPUT_CAP {
+            return;
+        }
     }
     out.insert(flag.to_owned(), json!(true));
     let mut lo = 0usize;
-    let mut hi = raw.len();
+    let mut hi = raw.len().min(PR_OUTPUT_CAP);
     let mut best: Option<usize> = None;
     while lo <= hi {
         let mid = lo + (hi - lo) / 2;
@@ -312,7 +326,7 @@ fn copy_pr_labels(map: &Map<String, Value>, out: &mut Map<String, Value>) {
     }
 }
 
-pub(crate) fn shape(response: &ApiResponse) -> Value {
+pub(crate) fn shape(response: &ApiResponse) -> Result<Value, HostError> {
     let mut text = response.body.clone();
     let truncated = text.len() > BODY_CAP;
     if truncated {
@@ -322,19 +336,26 @@ pub(crate) fn shape(response: &ApiResponse) -> Value {
         }
         text.truncate(end);
     }
-    let origin = OutsideOrigin::GitHub(author_of(&response.body));
-    let mut out = json!({ "status": response.status, "body": wrap_outside(&origin, &text) });
+    let parsed: Value = serde_json::from_str(&response.body).unwrap_or(Value::Null);
+    let origin = OutsideOrigin::GitHub(author_of(&parsed).to_owned());
+    let wrapped = wrap_outside(&origin, &text);
+    if response.status >= 400 {
+        return Err(HostError::new(
+            "github_failed",
+            format!("GitHub HTTP {}: {wrapped}", response.status),
+        ));
+    }
+    let mut out = json!({ "status": response.status, "body": wrapped });
     if truncated {
         out["note"] = json!("the response was cut at 100 KB; ask for the next page with `next`");
     }
     if let Some(next) = next_link(&response.headers) {
         out["next"] = json!(next);
     }
-    out
+    Ok(out)
 }
 
-fn author_of(body: &str) -> String {
-    let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
+fn author_of(parsed: &Value) -> &str {
     ["user", "author", "owner"]
         .iter()
         .find_map(|key| {
@@ -349,7 +370,6 @@ fn author_of(body: &str) -> String {
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '[' | ']'))
         })
         .unwrap_or("github")
-        .to_owned()
 }
 
 fn next_link(headers: &BTreeMap<String, String>) -> Option<String> {

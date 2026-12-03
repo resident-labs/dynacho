@@ -36,7 +36,7 @@ pub(crate) async fn read(
         return read_other(host.as_ref(), ids, norm).await;
     };
     let response = read_repo_raw(state, host, ids.1, &repo, norm).await?;
-    Ok(shape(&response))
+    shape(&response)
 }
 
 pub(crate) async fn read_raw(
