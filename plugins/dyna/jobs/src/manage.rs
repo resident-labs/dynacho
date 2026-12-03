@@ -120,17 +120,17 @@ pub(crate) async fn request_stop(
     cause: &str,
 ) -> Result<bool, HostError> {
     let updated = update(host, id, |row| {
-        if foreground_only && row.background {
+        if foreground_only && row.wake_on_completion {
             return None;
         }
         if row.state.in_flight() {
             row.state = JobState::Stopping;
             row.cause = Some(cause.to_owned());
-            row.background &= cause == "timeout";
+            row.wake_on_completion &= cause == "timeout";
             return Some(());
         }
-        if row.state == JobState::Stopping && row.background && cause == "cancelled" {
-            row.background = false;
+        if row.state == JobState::Stopping && row.wake_on_completion && cause == "cancelled" {
+            row.wake_on_completion = false;
             return Some(());
         }
         None
@@ -158,7 +158,7 @@ async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
 
 pub(crate) async fn turn_cancelled(host: &dyn Host, session_id: &str) -> Result<(), HostError> {
     for job in session_jobs(host, session_id).await? {
-        if !job.background && job.state.in_flight() {
+        if !job.wake_on_completion && job.state.in_flight() {
             request_stop(host, &job.id, true, "cancelled").await?;
         }
     }

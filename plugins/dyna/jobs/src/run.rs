@@ -145,7 +145,7 @@ pub(crate) async fn run_job(
         state: JobState::Launching,
         exit_code: None,
         dir: None,
-        background: false,
+        wake_on_completion: false,
         woken: false,
         timeout_ms: args.timeout_ms.map(|ms| ms.clamp(1, TIMEOUT_CAP_MS)),
         cause: None,
@@ -211,7 +211,7 @@ async fn launch(
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     if update(host, &job.id, |row| {
-        (row.state == JobState::Launching && !row.background).then(|| {
+        (row.state == JobState::Launching && !row.wake_on_completion).then(|| {
             row.dir = Some(dir.clone());
             row.sandbox_service.clone_from(&job.sandbox_service);
         })
@@ -230,7 +230,8 @@ async fn launch(
     )
     .await?;
     Ok(update(host, &job.id, |row| {
-        (row.state == JobState::Launching && !row.background).then(|| row.state = JobState::Running)
+        (row.state == JobState::Launching && !row.wake_on_completion)
+            .then(|| row.state = JobState::Running)
     })
     .await?
     .map(|()| dir))
@@ -434,7 +435,7 @@ async fn background(
 ) -> Result<InvokeToolRes, HostError> {
     let moved = update(host, &job.id, |row| {
         (row.state.in_flight()).then(|| {
-            row.background = true;
+            row.wake_on_completion = true;
             row.state
         })
     })
