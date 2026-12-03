@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json};
-use crate::manifest::{READ_CAP, RESULT_TAIL, RUN_COMMAND};
+use crate::manifest::{OUTPUT_PAGE_BYTES, RESULT_TAIL, RUN_COMMAND};
 
 pub(crate) const SANDBOX_EXEC_NOT_DISPATCHED: &str = "sandbox_exec_not_dispatched";
 
@@ -69,8 +69,9 @@ fn tail_command(dir: &str, bytes: usize) -> String {
 
 fn read_command(dir: &str, from: usize) -> String {
     let path = quote(&format!("{dir}/out"));
+    let read_bytes = OUTPUT_PAGE_BYTES + char::MAX.len_utf8();
     format!(
-        "test -e {path} || exit 0; tail -c +{} {path} | head -c {READ_CAP} | base64 -w0",
+        "test -e {path} || exit 0; tail -c +{} {path} | head -c {read_bytes} | base64 -w0",
         from + 1,
     )
 }

@@ -6,6 +6,37 @@ pub(crate) fn tail_lossy(bytes: &[u8], n: usize) -> (String, bool) {
     )
 }
 
+pub(crate) fn output_page(bytes: &[u8], budget: usize, active: bool) -> (String, usize, bool) {
+    let mut text = String::new();
+    let mut consumed = 0;
+    for chunk in bytes.utf8_chunks() {
+        let valid = chunk.valid();
+        let end = valid.floor_char_boundary(budget - text.len());
+        text.push_str(&valid[..end]);
+        consumed += end;
+        if end < valid.len() {
+            return (text, consumed, true);
+        }
+        let invalid = chunk.invalid();
+        if invalid.is_empty() {
+            continue;
+        }
+        if active
+            && consumed + invalid.len() == bytes.len()
+            && std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
+        {
+            break;
+        }
+        let replacement = char::REPLACEMENT_CHARACTER;
+        if budget - text.len() < replacement.len_utf8() {
+            return (text, consumed, true);
+        }
+        text.push(replacement);
+        consumed += invalid.len();
+    }
+    (text, consumed, false)
+}
+
 pub(crate) fn clip(text: &str, n: usize) -> String {
     let mut out: String = text.chars().take(n).collect();
     if text.chars().count() > n {

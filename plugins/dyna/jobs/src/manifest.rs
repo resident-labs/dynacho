@@ -47,7 +47,7 @@ pub const RESULT_TAIL: usize = 8 * 1024;
 pub const WAKE_TAIL: usize = 2000;
 pub const STATUS_TAIL: usize = 300;
 pub const STATUS_TAIL_ONE: usize = 2000;
-pub const READ_CAP: usize = 45 * 1024;
+pub const OUTPUT_PAGE_BYTES: usize = 8 * 1024;
 
 pub const JOB_PREFIX: &str = "job:";
 

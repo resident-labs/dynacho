@@ -1,9 +1,10 @@
 use serde_json::json;
 
 use crate::api::on_event;
-use crate::manifest::TOPIC_POLL;
+use crate::manifest::{OUTPUT_PAGE_BYTES, TOPIC_POLL};
 use crate::state::JobsState;
 use crate::tests::mock_host::{MockHost, rig, tool};
+use crate::text::output_page;
 use std::sync::Arc;
 
 async fn slow(state: &JobsState, host: &Arc<MockHost>, session: &str) -> String {
@@ -102,14 +103,19 @@ async fn a_session_cannot_see_or_cancel_another_sessions_job() {
 }
 
 #[tokio::test]
-async fn a_200_kib_output_is_read_in_pieces_with_every_byte_once_and_in_order() {
+async fn large_output_is_read_in_pages_with_every_byte_once_and_in_order() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
-    let full: String = (0..30_000).map(|n| format!("{n:06}\n")).collect();
+    let full = format!(
+        "{}🙂{}",
+        "a".repeat(OUTPUT_PAGE_BYTES - 1),
+        (0..20_000)
+            .map(|n| format!("{n:06}é\n"))
+            .collect::<String>()
+    );
     host.write_out(&id, &full);
     let mut got = String::new();
-    let mut calls = 0;
-    loop {
+    while got.len() < full.len() {
         let res = tool(
             (&state, &host),
             "s1",
@@ -118,20 +124,57 @@ async fn a_200_kib_output_is_read_in_pieces_with_every_byte_once_and_in_order() 
         )
         .await;
         assert!(res.ok);
-        let chunk = res
+        assert!(res.output.len() < 9_000);
+        let page = res
             .output
             .strip_suffix("\n[the job is still running]")
             .unwrap();
-        if chunk == "no new output" {
-            break;
-        }
-        assert!(chunk.len() <= 45 * 1024, "{}", chunk.len());
+        let more = page.strip_suffix("\n[more output available; call job output again]");
+        let chunk = more.unwrap_or(page);
+        assert!(!chunk.is_empty() && chunk.len() <= OUTPUT_PAGE_BYTES);
         got.push_str(chunk);
-        calls += 1;
+        assert_eq!(host.row(&id)["read_offset"], got.len());
+        assert_eq!(more.is_some(), got.len() < full.len());
     }
-    assert!(calls >= 5, "{calls}");
     assert_eq!(got, full);
-    assert_eq!(host.row(&id)["read_offset"], full.len());
+    let exhausted = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "output", "id": id }),
+    )
+    .await;
+    assert_eq!(
+        exhausted.output,
+        "no new output\n[the job is still running]"
+    );
+}
+
+#[test]
+fn job_output_page_counts_lossy_replacements_in_its_text_budget() {
+    let bytes = [b'a', 0xff, 0xe2, 0x82, b'b'];
+    assert_eq!(output_page(&bytes, 6, false), ("a�".to_owned(), 2, true));
+    assert_eq!(
+        output_page(&bytes[2..], 6, false),
+        ("�b".to_owned(), 3, false)
+    );
+}
+
+#[test]
+fn job_output_page_waits_for_the_rest_of_a_character_on_an_active_job() {
+    let bytes = "a🙂".as_bytes();
+    assert_eq!(
+        output_page(&bytes[..4], 8, true),
+        ("a".to_owned(), 1, false)
+    );
+    assert_eq!(
+        output_page(&bytes[..4], 8, false),
+        ("a�".to_owned(), 4, false)
+    );
+    assert_eq!(
+        output_page(&bytes[1..], 8, true),
+        ("🙂".to_owned(), 4, false)
+    );
 }
 
 #[tokio::test]
