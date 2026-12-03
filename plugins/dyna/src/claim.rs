@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
-use dyna_room::render::{input_frame_for_delivery, render_input};
+use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
-use dyna_room::types::{Delivery, DeliveryState};
+use dyna_room::types::{Delivery, DeliveryState, ReplyKind};
 
 use crate::host::{Host, HostError};
 use crate::models::{FeedEntry, RoomTree, SessionRuntime, SteerItem};
@@ -58,7 +58,12 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.turn = Some(claim.turn_id.to_owned());
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
-            let frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
+            let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
+            if delivery.reply.kind == ReplyKind::None
+                && let Some(owed) = rt.replies_owed.iter().find(|r| r.kind == ReplyKind::Final)
+            {
+                frame.reply = frame_reply(claim.tree, claim.viewer, owed);
+            }
             items.push(SteerItem {
                 prompt: render_input(&frame, &entry.post),
                 images: Vec::new(),

@@ -200,7 +200,7 @@ pub fn frame_principal(tree: &RoomTree, viewer: &str, principal: &Principal) -> 
     }
 }
 
-fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> String {
+pub fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> String {
     match reply.kind {
         ReplyKind::Final => {
             let target_label = reply

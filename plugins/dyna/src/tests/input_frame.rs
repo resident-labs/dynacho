@@ -124,3 +124,63 @@ async fn wake_prompt_frames_child_feed_post_and_owner_dm() {
         "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.\n\nprivate note"
     );
 }
+
+#[tokio::test]
+async fn child_result_inherits_owed_owner_dm_reply_target_in_frame() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room_id, root_id) = (&created.room.id, &created.root_session.id);
+
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({"room_id": room_id, "session_id": root_id, "text": "review PR"}),
+    )
+    .await
+    .unwrap();
+    let child_req = StartSessionReq {
+        room_id: room_id.clone(),
+        name: "reviewer".to_owned(),
+        parent: Some(root_id.clone()),
+        host: String::new(),
+        runtime: None,
+        profile: "test".to_owned(),
+        goal: String::new(),
+        done_when: String::new(),
+        brief: "check diff".to_owned(),
+        behavior: Default::default(),
+        handler_service: None,
+        handler_owner: None,
+        step_budget: None,
+    };
+    let child = ops::start_session(&state, &host, Principal::session(root_id), child_req)
+        .await
+        .unwrap();
+    queue_ok(&host, root_id, 1, "waiting for reviewer");
+    wake::wake_session(&state, &host, room_id, root_id).await.unwrap();
+
+    queue_ok(&host, &child.session.id, 1, "all good");
+    wake::wake_session(&state, &host, room_id, &child.session.id)
+        .await
+        .unwrap();
+
+    host.turn_reqs.lock().unwrap().clear();
+    host.set_now_ms(1_700_000_060_000);
+    queue_ok(&host, root_id, 2, "PR looks good");
+    wake::wake_session(&state, &host, room_id, root_id).await.unwrap();
+
+    assert_eq!(
+        host.turn_reqs.lock().unwrap()[0].prompt,
+        "[Dyna] From your child \"reviewer\", as a session brief or result. Your final response goes to the owner in your DM.\n\nall good"
+    );
+    let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
+    let reply = feed.iter().find(|e| e.post.text == "PR looks good").unwrap();
+    assert_eq!(
+        reply.post.home,
+        dyna_room::types::Conversation::Dm {
+            session: root_id.clone(),
+        }
+    );
+}
