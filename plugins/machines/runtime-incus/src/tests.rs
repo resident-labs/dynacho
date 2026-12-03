@@ -394,6 +394,18 @@ async fn setup_running_instance(host: &FakeHost, gate: &Gate, session_id: &str) 
     name
 }
 
+async fn setup_warm_instance(host: &FakeHost, gate: &Gate, sid: &str) -> String {
+    let name = setup_running_instance(host, gate, sid).await;
+    let _ = dispatch_ok(
+        host,
+        gate,
+        METHOD_SANDBOX_ENSURE,
+        json!({ "session_id": sid }),
+    )
+    .await;
+    name
+}
+
 async fn dispatch_ok(host: &FakeHost, gate: &Gate, method: &str, input: Value) -> Value {
     api::dispatch(host, gate, SERVICE, method, input).await.unwrap()
 }
@@ -459,12 +471,14 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
 mod exec_output;
 mod exec_wait;
 mod warm_exec;
+mod warm_files;
 
 #[tokio::test]
-async fn sandbox_tools_read_and_write_files_roundtrip() {
+async fn warm_read_and_write_file_only_issue_file_requests() {
     let host = FakeHost::default();
     let gate = Gate::default();
-    let _ = setup_running_instance(&host, &gate, "ses-files").await;
+    let _ = setup_warm_instance(&host, &gate, "ses-files").await;
+    host.http_calls.lock().unwrap().clear();
     host.set_http_text("GET", "/files?path=/workspace/src/main.rs", 200, "fn main() {}");
     host.set_http_text("POST", "/files?path=/workspace/out.txt", 200, "");
 
@@ -506,10 +520,13 @@ async fn sandbox_tools_read_and_write_files_roundtrip() {
     assert!(write_res.ok);
 
     let calls = host.http_calls.lock().unwrap();
-    let write_call = calls
-        .iter()
-        .find(|c| c.method == "POST" && c.url.contains("/files?path=/workspace/out.txt"))
-        .unwrap();
+    let [read_call, write_call] = calls.as_slice() else {
+        panic!("expected one HTTP request per file operation");
+    };
+    assert_eq!(read_call.method, "GET");
+    assert!(read_call.url.contains("/files?path=/workspace/src/main.rs"));
+    assert_eq!(write_call.method, "POST");
+    assert!(write_call.url.contains("/files?path=/workspace/out.txt"));
     assert_eq!(
         write_call.headers.get("x-incus-type").map(String::as_str),
         Some("file")

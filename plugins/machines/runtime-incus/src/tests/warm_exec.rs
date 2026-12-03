@@ -1,17 +1,5 @@
 use super::*;
 
-async fn setup_warm_instance(host: &FakeHost, gate: &Gate, sid: &str) -> String {
-    let name = setup_running_instance(host, gate, sid).await;
-    let _ = dispatch_ok(
-        host,
-        gate,
-        METHOD_SANDBOX_ENSURE,
-        json!({ "session_id": sid }),
-    )
-    .await;
-    name
-}
-
 fn mock_ok_exec(host: &FakeHost, name: &str, stdout: &str) {
     host.set_http_json(
         "POST",

@@ -257,11 +257,8 @@ pub(crate) async fn exec_command<H: Host>(
         },
     )
     .await?;
-    if is_pre_exec_instance_unavailable(&resp) {
-        return Err(HostError::new(
-            ERR_INSTANCE_UNAVAILABLE,
-            format!("Incus instance {name} is unavailable (HTTP {})", resp.status),
-        ));
+    if is_missing_instance(&resp) || is_incus_error(&resp, 400, "Instance is not running") {
+        return Err(instance_unavailable(name, resp.status));
     }
     ensure_ok(&path, &resp)?;
     let env = parse_envelope(&resp.body)?;
@@ -285,14 +282,28 @@ pub(crate) async fn exec_command<H: Host>(
     crate::exec_output::decode(&resp, exit_code)
 }
 
-fn is_pre_exec_instance_unavailable(resp: &HttpResponse) -> bool {
-    let expected = match resp.status {
-        400 => "Instance is not running",
-        404 => "Instance not found",
-        _ => return false,
-    };
-    parse_envelope(&resp.body)
-        .is_ok_and(|envelope| envelope.kind == "error" && envelope.error == expected)
+fn is_missing_instance(resp: &HttpResponse) -> bool {
+    is_incus_error(resp, 404, "Instance not found")
+}
+
+fn is_incus_error(resp: &HttpResponse, status: u16, message: &str) -> bool {
+    resp.status == status
+        && parse_envelope(&resp.body)
+            .is_ok_and(|envelope| envelope.kind == "error" && envelope.error == message)
+}
+
+fn instance_unavailable(name: &str, status: u16) -> HostError {
+    HostError::new(
+        ERR_INSTANCE_UNAVAILABLE,
+        format!("Incus instance {name} is unavailable (HTTP {status})"),
+    )
+}
+
+fn ensure_file_response(path: &str, name: &str, resp: &HttpResponse) -> Result<(), HostError> {
+    if is_missing_instance(resp) {
+        return Err(instance_unavailable(name, resp.status));
+    }
+    ensure_ok(path, resp)
 }
 
 pub(crate) async fn read_file<H: Host>(
@@ -316,7 +327,7 @@ pub(crate) async fn read_file<H: Host>(
         },
     )
     .await?;
-    ensure_ok(&path, &resp)?;
+    ensure_file_response(&path, name, &resp)?;
     Ok(decode_http_body(&resp))
 }
 
@@ -347,7 +358,7 @@ pub(crate) async fn write_file<H: Host>(
         },
     )
     .await?;
-    ensure_ok(&path, &resp)
+    ensure_file_response(&path, name, &resp)
 }
 
 async fn set_instance_state<H: Host>(

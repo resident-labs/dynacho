@@ -403,7 +403,8 @@ async fn sandbox_invoke_tool<H: Host>(
     };
     validate_session_id(&req.session_id).map_err(before_dispatch)?;
     let config = load_config(host).await.map_err(before_dispatch)?;
-    let (mut record, outcome) = if run_command
+    let use_awake_instance = run_command || matches!(req.tool_name.as_str(), "read_file" | "write_file");
+    let (mut record, outcome) = if use_awake_instance
         && let Some(cached) = load_instance(host, &req.session_id)
             .await
             .map_err(before_dispatch)?
