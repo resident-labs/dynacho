@@ -237,6 +237,8 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         202,
         json!({ "type": "async", "operation": "/1.0/operations/op-create" }),
     );
+    let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
+    host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
     host.set_http_json(
         "GET",
         "/1.0/operations/op-create/wait",
@@ -244,18 +246,9 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         json!({ "type": "sync", "metadata": { "id": "op-create", "err": "" } }),
     );
 
-    let ensured: SandboxEnsureRes = decode(
-        api::dispatch(
-            &host,
-            &gate,
-            SERVICE,
-            METHOD_SANDBOX_ENSURE,
-            json!({ "session_id": "ses-oci" }),
-        )
-        .await
-        .unwrap(),
-    )
-    .unwrap();
+    let ensured: SandboxEnsureRes =
+        decode(dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": "ses-oci" })).await)
+            .unwrap();
     assert!(ensured.ready);
     assert_eq!(ensured.runtime_id, "incus");
     assert!(ensured.detail.unwrap().contains(&name));
@@ -275,6 +268,16 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
     assert_eq!(body["source"]["type"], "image");
     assert_eq!(body["source"]["protocol"], "oci");
     assert_eq!(body["source"]["alias"], "ubuntu:24.04");
+    assert_eq!(body["config"]["limits.cpu"], "4");
+    assert_eq!(body["config"]["limits.memory"], "8192MiB");
+    assert_eq!(body["config"]["limits.processes"], "4096");
+    let exec = calls
+        .iter()
+        .find(|c| c.method == "POST" && c.url.ends_with(&format!("/1.0/instances/{name}/exec")))
+        .unwrap();
+    let exec_body: Value = serde_json::from_str(exec.body.as_deref().unwrap()).unwrap();
+    assert_eq!(exec_body["cwd"], "/");
+    assert_eq!(exec_body["command"][2], "mkdir -p -- '/workspace'");
 }
 
 #[tokio::test]
@@ -291,6 +294,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         json!({
             "endpoint": "http://127.0.0.1:8443",
             "vm": true,
+            "cpu_milli": 1500,
             "base_snapshot": "golden-box/v1",
             "image": ""
         }),
@@ -304,6 +308,8 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         202,
         json!({ "type": "async", "operation": "/1.0/operations/op-clone" }),
     );
+    let exec_ok = json!({ "type": "sync", "metadata": { "return": 0 } });
+    host.set_http_json("POST", &format!("/1.0/instances/{name}/exec"), 200, exec_ok);
     host.set_http_json(
         "GET",
         "/1.0/operations/op-clone/wait",
@@ -330,6 +336,10 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
     assert_eq!(body["type"], "virtual-machine");
     assert_eq!(body["source"]["type"], "copy");
     assert_eq!(body["source"]["source"], "golden-box/v1");
+    assert_eq!(body["config"]["limits.cpu"], "2");
+    assert_eq!(body["config"]["limits.memory"], "8192MiB");
+    assert!(body["config"].get("limits.cpu.allowance").is_none());
+    assert!(body["config"].get("limits.processes").is_none());
 }
 
 async fn setup_running_instance(host: &FakeHost, gate: &Gate, session_id: &str) -> String {
@@ -800,4 +810,86 @@ async fn code_exec_writes_helper_script_and_runs_node_inside_incus_instance() {
         .unwrap();
     assert!(wrote_script.contains("const read_file ="));
     assert!(wrote_script.contains("return 42;"));
+}
+
+#[tokio::test]
+async fn sandbox_ensure_supports_local_and_registry_image_refs() {
+    let cases = [
+        (
+            "ses-local",
+            "local:dynacho-dev",
+            json!({ "type": "image", "alias": "dynacho-dev" }),
+        ),
+        (
+            "ses-ghcr",
+            "ghcr.io/resident-labs/dynacho-dev:latest",
+            json!({
+                "type": "image",
+                "protocol": "oci",
+                "server": "https://ghcr.io",
+                "alias": "resident-labs/dynacho-dev:latest"
+            }),
+        ),
+    ];
+    for (sid, image, expected_source) in cases {
+        let host = FakeHost::default();
+        let gate = Gate::default();
+        let name = instance_name_for_session(sid);
+        api::dispatch(
+            &host,
+            &gate,
+            SERVICE,
+            "configure",
+            json!({
+                "endpoint": "http://127.0.0.1:8443",
+                "image": image,
+                "cpu_milli": 1500,
+                "memory_mb": 4096,
+                "pids": 2048
+            }),
+        )
+        .await
+        .unwrap();
+        host.set_http_json("GET", &format!("/1.0/instances/{name}"), 404, json!({}));
+        host.set_http_json(
+            "POST",
+            &format!("/1.0/instances/{name}/exec"),
+            200,
+            json!({ "type": "sync", "metadata": { "return": 0 } }),
+        );
+        let _ = dispatch_ok(&host, &gate, METHOD_SANDBOX_ENSURE, json!({ "session_id": sid })).await;
+        let calls = host.http_calls.lock().unwrap();
+        let create = calls
+            .iter()
+            .find(|c| c.method == "POST" && c.url.ends_with("/1.0/instances"))
+            .unwrap();
+        let body: Value = serde_json::from_str(create.body.as_deref().unwrap()).unwrap();
+        assert_eq!(body["source"], expected_source);
+        assert_eq!(body["config"]["limits.cpu"], "2");
+        assert!(body["config"].get("limits.cpu.allowance").is_none());
+        assert_eq!(body["config"]["limits.memory"], "4096MiB");
+        assert_eq!(body["config"]["limits.processes"], "2048");
+    }
+}
+
+#[tokio::test]
+async fn configure_rejects_zero_resource_limits_and_empty_local_images() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    for field in ["cpu_milli", "memory_mb", "pids"] {
+        let mut cfg = configure_payload();
+        cfg[field] = json!(0);
+        let err = api::dispatch(&host, &gate, SERVICE, "configure", cfg)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+    }
+    for bad_image in ["local:", "local:   "] {
+        let mut cfg = configure_payload();
+        cfg["image"] = json!(bad_image);
+        let err = api::dispatch(&host, &gate, SERVICE, "configure", cfg)
+            .await
+            .unwrap_err();
+        assert_eq!(err.code, "invalid_config");
+    }
 }
