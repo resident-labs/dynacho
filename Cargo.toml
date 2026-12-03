@@ -18,6 +18,7 @@ members = [
     "plugins/dyna/responsibilities",
     "plugins/dyna/rooms-ui",
     "plugins/dyna/session-adapter",
+    "plugins/dyna/skills",
     "plugins/dyna/subscriptions",
     "plugins/dyna/ui",
     "plugins/dyna/workflows",

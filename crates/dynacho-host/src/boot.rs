@@ -26,6 +26,7 @@ use dyna_rooms::DynaRoomsNativePlugin;
 use dyna_runtime_boat::RuntimeBoatNativePlugin;
 use dyna_runtime_incus::RuntimeIncusNativePlugin;
 use dyna_sandbox_router::SandboxRouterNativePlugin;
+use dyna_skills::DynaSkillsNativePlugin;
 use dyna_subscriptions::DynaSubscriptionsNativePlugin;
 use dyna_workflows::DynaWorkflowsNativePlugin;
 use nacho_file_store_local::FileStoreLocalNativePlugin;
@@ -429,6 +430,13 @@ async fn mount_stage_5_prompt_hooks(
         kernel,
         Arc::new(DynaContextNativePlugin::new()),
         json_payload(&plugins.context)?,
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(DynaSkillsNativePlugin::default()),
+        Payload::empty(),
         mounted,
     )
     .await?;
