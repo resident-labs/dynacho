@@ -31,8 +31,6 @@ undeclared	plugins/dyna/ui	service.dyna_profiles	rooms-ops-profiles-ui untanglin
 undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
-undeclared	plugins/providers/proxy-providers	service.browser_auth	accounts-lead refactor (split OAuth/UI from pool)
-undeclared	plugins/providers/proxy-providers	service.provider.opencode-go	accounts-lead refactor (split vendor contributors)
 undeclared	plugins/remote/connect	service.ui.shell	optional UI registration
 hardcoded_peer	plugins/dyna/rooms-ui	dyna.rooms	rooms-ops-profiles-ui untangling design
 hardcoded_peer	plugins/dyna/rooms-ui	dyna.ui	rooms-ops-profiles-ui untangling design
