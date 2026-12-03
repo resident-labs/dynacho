@@ -23,11 +23,10 @@ use crate::ui_session;
 use crate::ui_sessions;
 use crate::ui_view;
 
-pub(crate) const UI_PLUGIN_ID: &str = "dyna.ui";
 const UI_STATE_NAMESPACE: &str = "dyna_ui_state";
 const UI_SELECTION_KEY: &str = "selection";
 pub(crate) const UI_SERVICE: &str = "service.dyna_ui";
-const ROOMS_VIEW_ID: &str = "dyna.rooms";
+const ROOMS_VIEW_ID: &str = "dyna.room";
 
 #[derive(Debug, Deserialize)]
 pub(crate) struct RenderSlotReq {

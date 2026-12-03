@@ -55,7 +55,7 @@ fn selecting_a_room_and_home_update_the_selection_and_the_view() {
     );
     act(&host, "ui.select_room", json!({ "room_id": "r2" }));
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r2"));
-    assert_eq!(last_view(&host), "dyna.rooms");
+    assert_eq!(last_view(&host), "dyna.room");
 
     act(
         &host,
@@ -169,7 +169,7 @@ fn the_rail_still_draws_when_the_sidebar_is_closed_and_has_no_panel() {
     seed_sessions_slot(&host);
     seed_studio(
         &host,
-        json!({ "sidebar_open": false, "active_view": "dyna.rooms" }),
+        json!({ "sidebar_open": false, "active_view": "dyna.room" }),
     );
     assert_eq!(sessions_panel_children(&host), 0);
     let rendered = serde_json::to_string(&render(&host, "left_rail")).unwrap();
@@ -181,7 +181,7 @@ fn the_rail_still_draws_when_the_sidebar_is_closed_and_has_no_panel() {
 fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
     let host = FakeHost::default();
     seed_sessions_slot(&host);
-    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    seed_studio(&host, json!({ "active_view": "dyna.room" }));
     assert_eq!(sessions_panel_children(&host), 1);
     seed_studio(&host, json!({ "active_view": "dyna.session" }));
     assert_eq!(sessions_panel_children(&host), 1);
@@ -194,7 +194,7 @@ fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
 #[test]
 fn no_panel_when_the_sessions_slot_has_nothing() {
     let host = FakeHost::default();
-    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    seed_studio(&host, json!({ "active_view": "dyna.room" }));
     assert_eq!(sessions_panel_children(&host), 0);
 }
 
@@ -229,7 +229,7 @@ fn a_missing_studio_key_means_an_open_sidebar_and_a_malformed_one_errors() {
 fn tile_and_home_highlights_follow_the_active_view() {
     let host = FakeHost::default();
     let _ = selection(&host);
-    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    seed_studio(&host, json!({ "active_view": "dyna.room" }));
     let rooms_open = render(&host, "left_rail");
     assert_eq!(
         variant_of(&rooms_open, "dyna.ui.rail.room.r1"),
@@ -289,7 +289,7 @@ fn tile<'a>(nodes: &'a [UiNode], room_id: &str) -> Option<&'a UiNode> {
 fn rooms_rail() -> UiSurface {
     let host = FakeHost::default();
     let _ = selection(&host);
-    seed_studio(&host, json!({ "active_view": "dyna.rooms" }));
+    seed_studio(&host, json!({ "active_view": "dyna.room" }));
     render(&host, "left_rail")
 }
 

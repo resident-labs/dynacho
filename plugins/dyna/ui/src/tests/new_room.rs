@@ -161,7 +161,7 @@ fn create_sends_the_name_and_root_profile_then_opens_the_room() {
     );
     assert!(modal(&host).is_none());
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r9"));
-    assert_eq!(last_view(&host), "dyna.rooms");
+    assert_eq!(last_view(&host), "dyna.room");
     let released = calls(&host, "register_keybindings");
     assert_eq!(released.last().unwrap()["bindings"], json!([]));
 }

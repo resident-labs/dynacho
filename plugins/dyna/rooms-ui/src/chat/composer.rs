@@ -9,7 +9,7 @@ use serde_json::json;
 
 use super::nodes::Action;
 use crate::manifest::{ID, SERVICE};
-use crate::ui::{UI_PLUGIN_ID, UI_SERVICE};
+use crate::ui::UI_SERVICE;
 
 pub(crate) struct ComposerData {
     pub(crate) field_id: String,
@@ -130,7 +130,7 @@ fn configure_profiles_item(session_id: &str, divider: bool) -> DropdownItem {
         disabled: false,
         tone: UiTone::Default,
         service: UI_SERVICE.to_owned(),
-        plugin_id: UI_PLUGIN_ID.to_owned(),
+        plugin_id: ID.to_owned(),
         action_id: "ui.set_settings_tab".to_owned(),
         payload: json!({ "tab": "profiles" }),
         pin: None,
@@ -254,7 +254,7 @@ fn configure_runtimes_item(session_id: &str) -> DropdownItem {
         disabled: false,
         tone: UiTone::Default,
         service: UI_SERVICE.to_owned(),
-        plugin_id: UI_PLUGIN_ID.to_owned(),
+        plugin_id: ID.to_owned(),
         action_id: "ui.set_settings_tab".to_owned(),
         payload: json!({ "tab": "runtimes" }),
         pin: None,

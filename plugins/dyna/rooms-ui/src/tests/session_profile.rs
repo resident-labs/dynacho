@@ -131,7 +131,7 @@ fn assert_configure_entry(item: &DropdownItem, session_id: &str) {
     assert_eq!(item.icon.as_deref(), Some("sliders-horizontal"));
     assert_eq!(item.divider, MenuDivider::Before);
     assert_eq!(item.service, "service.dyna_ui");
-    assert_eq!(item.plugin_id, "dyna.ui");
+    assert_eq!(item.plugin_id, ID);
     assert_eq!(item.action_id, "ui.set_settings_tab");
     assert_eq!(item.payload, json!({ "tab": "profiles" }));
 }
