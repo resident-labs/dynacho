@@ -220,7 +220,11 @@ async fn dispatch_sandbox<H: Host>(
     }
 }
 
-async fn ui_action<H: Host>(host: &H, gate: &Gate, req: UiActionReq) -> Result<Value, HostError> {
+async fn ui_action<H: Host>(
+    host: &H,
+    gate: &Gate,
+    req: UiActionReq,
+) -> Result<Value, HostError> {
     match req.action_id.as_str() {
         "configure" => {
             let cfg = if req.payload.is_null() {
@@ -243,7 +247,10 @@ async fn ui_action<H: Host>(host: &H, gate: &Gate, req: UiActionReq) -> Result<V
     }
 }
 
-async fn configure<H: Host>(host: &H, config: IncusRuntimeConfig) -> Result<Value, HostError> {
+async fn configure<H: Host>(
+    host: &H,
+    config: IncusRuntimeConfig,
+) -> Result<Value, HostError> {
     let has_snapshot = config
         .base_snapshot
         .as_deref()
@@ -437,8 +444,8 @@ async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
     let records: Vec<(String, InstanceRecord)> = store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX)
         .await
         .unwrap_or_default();
-    let active_sessions =
-        u32::try_from(records.iter().filter(|(_, r)| r.awake).count()).unwrap_or(u32::MAX);
+    let active_sessions = u32::try_from(records.iter().filter(|(_, r)| r.awake).count())
+        .unwrap_or(u32::MAX);
     let available_slots = configured.then(|| config.max_concurrent.saturating_sub(active_sessions));
     encode(&SandboxCapacityRes {
         available_slots,
@@ -640,8 +647,8 @@ async fn build_inventory<H: Host>(
             store::list(host, NAMESPACE, INSTANCE_KEY_PREFIX)
                 .await
                 .unwrap_or_default();
-        let active =
-            u32::try_from(records.iter().filter(|(_, r)| r.awake).count()).unwrap_or(u32::MAX);
+        let active = u32::try_from(records.iter().filter(|(_, r)| r.awake).count())
+            .unwrap_or(u32::MAX);
         let total = u32::try_from(records.len()).unwrap_or(u32::MAX);
         (active, total, Vec::new())
     };
@@ -679,8 +686,5 @@ fn validate_session_id(session_id: &str) -> Result<(), HostError> {
 }
 
 fn unknown(service: &str, method: &str) -> HostError {
-    HostError::new(
-        "unknown_method",
-        format!("unsupported call {service}.{method}"),
-    )
+    HostError::new("unknown_method", format!("unsupported call {service}.{method}"))
 }

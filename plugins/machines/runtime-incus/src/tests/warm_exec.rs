@@ -134,11 +134,7 @@ async fn warm_run_command_recovers_on_pre_exec_not_running() {
             .count(),
         2
     );
-    assert!(
-        calls
-            .iter()
-            .any(|c| c.method == "PUT" && c.url.contains("/state"))
-    );
+    assert!(calls.iter().any(|c| c.method == "PUT" && c.url.contains("/state")));
 }
 
 #[tokio::test]

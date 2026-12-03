@@ -384,10 +384,7 @@ impl MockHost {
 
     fn tail(s: &MockState, path: &str, command: &str) -> String {
         let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
-        let bytes = s
-            .files
-            .get(path)
-            .map_or(&[][..], |output| output.as_bytes());
+        let bytes = s.files.get(path).map_or(&[][..], |output| output.as_bytes());
         STANDARD.encode(&bytes[bytes.len().saturating_sub(keep)..])
     }
 
