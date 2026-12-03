@@ -215,6 +215,7 @@ async fn invoke_session_tool(
             session_id: session_id.to_owned(),
             tool_name: tool_name.to_owned(),
             arguments,
+            host_only: false,
         }),
     )
     .await

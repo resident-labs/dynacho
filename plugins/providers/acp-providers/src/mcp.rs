@@ -373,6 +373,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
         session_id: sid.to_owned(),
         tool_name: name.clone(),
         arguments: auth.vendor.strip_tool_args(raw_args),
+        host_only: false,
     };
     let target = resolve_call_target(host, sid, auth, &name).await?;
     let res: InvokeToolRes = match target {
