@@ -9,7 +9,7 @@ use dyna_accounts_contracts::{
 use serde_json::{Value, json};
 
 use crate::claude::ClaudeVendor;
-use crate::claude::usage::{fetch_claude_usage, parse_claude_get_usage};
+use crate::claude::usage::{fetch_claude_usage, parse_claude_get_usage, usage_probe_env};
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::ACCOUNTS_SERVICE;
 use crate::tests::temp_data_dir;
@@ -237,7 +237,7 @@ while IFS= read -r line; do
       printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_init","response":{}}}\n'
       ;;
     *'"subtype":"get_usage"'*)
-      if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$DISABLE_AUTOUPDATER" != "1" ] || [ "$DISABLE_TELEMETRY" != "1" ]; then
+      if [ -z "$CLAUDE_CONFIG_DIR" ] || [ "$DISABLE_AUTOUPDATER" != "1" ] || [ "$DISABLE_TELEMETRY" != "1" ] || [ -n "${CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:-}" ]; then
         printf '{"type":"control_response","response":{"subtype":"error","request_id":"req_usage","error":"bad env"}}\n'
       else
         printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_usage","response":{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":22,"resets_at":"2026-12-07T15:00:00Z"},"seven_day":{"utilization":40,"utilization_precise":40.5,"resets_at":"2026-12-07T21:59:59.814979+00:00"},"seven_day_opus":{"utilization":15,"resets_at":"2026-12-07T21:59:59Z"},"seven_day_sonnet":null,"extra_usage":{"is_enabled":true,"monthly_limit":10000,"used_credits":2500,"utilization":25}}}}}\n'
@@ -385,4 +385,28 @@ fn rfc3339_reset_at_parser_handles_utc_and_offsets() {
         Some(1_798_761_600)
     );
     assert_eq!(parse_rfc3339_secs("not-a-date"), None);
+}
+
+#[test]
+fn claude_usage_probe_env_strips_nonessential_traffic_flag() {
+    let base = vec![
+        ("PATH".to_owned(), "/usr/bin".to_owned()),
+        (
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_owned(),
+            "1".to_owned(),
+        ),
+    ];
+    let env = usage_probe_env(&base, Path::new("/tmp/acct"), Path::new("/tmp/acct/tmp"));
+    assert!(
+        !env.iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"))
+    );
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "DISABLE_AUTOUPDATER" && v == "1")
+    );
+    assert!(
+        env.iter()
+            .any(|(k, v)| k == "DISABLE_TELEMETRY" && v == "1")
+    );
 }
