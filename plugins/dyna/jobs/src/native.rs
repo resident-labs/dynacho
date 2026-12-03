@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nacho_contracts::topics::AGENT_CANCELLED;
+use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
@@ -99,7 +99,7 @@ impl PluginInstance for DynaJobsNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_POLL)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
-            let _ = ctx.subscribe(AGENT_CANCELLED)?;
+            let _ = ctx.subscribe(AGENT_CANCEL_REQUESTED)?;
             let host = self.host(ctx.clone());
             *self.ctx.lock().unwrap_or_else(|error| error.into_inner()) = Some(ctx);
             tools::mounted(&host).await;

@@ -1,4 +1,4 @@
-use nacho_contracts::topics::AGENT_CANCELLED;
+use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use serde_json::json;
 
 use crate::api::on_event;
@@ -156,7 +156,7 @@ async fn sandbox_job_returns_at_thirty_seconds_and_wakes_once_after_restart() {
 }
 
 async fn stop(host: &crate::tests::mock_host::MockHost) {
-    on_event(host, AGENT_CANCELLED, json!({ "session_id": "s1" })).await;
+    on_event(host, AGENT_CANCEL_REQUESTED, json!({ "session_id": "s1" })).await;
 }
 
 async fn poll(host: &crate::tests::mock_host::MockHost, id: &str) {
