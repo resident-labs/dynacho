@@ -3,77 +3,37 @@ use serde_json::json;
 use crate::{
     ERR_NEEDS_VM, METHOD_SANDBOX_CAPACITY, METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL,
     METHOD_SANDBOX_LIST_TOOLS, SANDBOX_ROUTER_SERVICE, SandboxCapacityRes, SandboxEnsureReq,
-    SandboxEnsureRes, SandboxListToolsReq, SandboxTier,
+    SandboxEnsureRes, SandboxListToolsReq, SandboxTier, TOPIC_AGENT_CLI_MCP_SERVERS,
 };
 
 #[test]
-fn sandbox_ensure_roundtrip_preserves_fields() {
-    let req = SandboxEnsureReq {
-        session_id: "s-1".to_owned(),
-    };
-    let raw = serde_json::to_value(&req).unwrap();
-    assert_eq!(raw, json!({ "session_id": "s-1" }));
-    assert_eq!(serde_json::from_value::<SandboxEnsureReq>(raw).unwrap(), req);
-
-    let res = SandboxEnsureRes {
-        session_id: "s-1".to_owned(),
-        runtime_id: "podman".to_owned(),
-        ready: true,
-        detail: Some("nacho-box-s1 on local".to_owned()),
-    };
-    let raw_res = serde_json::to_value(&res).unwrap();
+fn reexports_match_nacho_contracts_runtime() {
     assert_eq!(
-        serde_json::from_value::<SandboxEnsureRes>(raw_res).unwrap(),
-        res
+        METHOD_SANDBOX_ENSURE,
+        nacho_contracts::runtime::METHOD_SANDBOX_ENSURE
     );
-
-    let minimal = SandboxEnsureRes {
-        session_id: "s-2".to_owned(),
-        runtime_id: "boat".to_owned(),
-        ready: true,
-        detail: None,
-    };
-    let raw_min = serde_json::to_value(&minimal).unwrap();
-    assert!(raw_min.get("detail").is_none());
     assert_eq!(
-        serde_json::from_value::<SandboxEnsureRes>(raw_min).unwrap(),
-        minimal
+        METHOD_SANDBOX_LIST_TOOLS,
+        nacho_contracts::runtime::METHOD_SANDBOX_LIST_TOOLS
     );
+    assert_eq!(
+        METHOD_SANDBOX_INVOKE_TOOL,
+        nacho_contracts::runtime::METHOD_SANDBOX_INVOKE_TOOL
+    );
+    assert_eq!(
+        METHOD_SANDBOX_CAPACITY,
+        nacho_contracts::runtime::METHOD_SANDBOX_CAPACITY
+    );
+    let _: fn(SandboxEnsureReq) -> nacho_contracts::runtime::SandboxEnsureReq = |x| x;
+    let _: fn(SandboxEnsureRes) -> nacho_contracts::runtime::SandboxEnsureRes = |x| x;
+    let _: fn(SandboxListToolsReq) -> nacho_contracts::runtime::SandboxListToolsReq = |x| x;
+    let _: fn(SandboxCapacityRes) -> nacho_contracts::runtime::SandboxCapacityRes = |x| x;
 }
 
 #[test]
-fn sandbox_list_tools_and_capacity_roundtrip() {
-    let list_req = SandboxListToolsReq {
-        session_id: "s-3".to_owned(),
-    };
-    let raw_list = serde_json::to_value(&list_req).unwrap();
-    assert_eq!(
-        serde_json::from_value::<SandboxListToolsReq>(raw_list).unwrap(),
-        list_req
-    );
-
-    let cap = SandboxCapacityRes {
-        available_slots: Some(4),
-        active_sessions: 2,
-        healthy: true,
-    };
-    let raw_cap = serde_json::to_value(&cap).unwrap();
-    assert_eq!(
-        serde_json::from_value::<SandboxCapacityRes>(raw_cap).unwrap(),
-        cap
-    );
-
-    let empty_cap: SandboxCapacityRes = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(empty_cap, SandboxCapacityRes::default());
-}
-
-#[test]
-fn contract_constants_match_service_and_method_names() {
+fn dynacho_sandbox_constants_and_tier_roundtrip() {
     assert_eq!(SANDBOX_ROUTER_SERVICE, "service.sandbox_router");
-    assert_eq!(METHOD_SANDBOX_ENSURE, "sandbox_ensure");
-    assert_eq!(METHOD_SANDBOX_LIST_TOOLS, "sandbox_list_tools");
-    assert_eq!(METHOD_SANDBOX_INVOKE_TOOL, "sandbox_invoke_tool");
-    assert_eq!(METHOD_SANDBOX_CAPACITY, "sandbox_capacity");
+    assert_eq!(TOPIC_AGENT_CLI_MCP_SERVERS, "agent_cli.mcp_servers");
     assert_eq!(ERR_NEEDS_VM, "needs_vm");
     assert_eq!(SandboxTier::default(), SandboxTier::Vm);
     assert_eq!(
