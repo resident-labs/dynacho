@@ -115,9 +115,17 @@ pub(crate) struct PinRecord {
     pub runtime_id: String,
     pub service: String,
     #[serde(default)]
+    pub host_fallback: bool,
+    #[serde(default)]
     pub pinned_at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_since_ms: Option<u64>,
+}
+
+impl PinRecord {
+    pub(crate) fn is_host_fallback(&self) -> bool {
+        self.host_fallback || self.service.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
