@@ -250,9 +250,9 @@ async fn ui_action<H: Host>(
 async fn configure<H: Host>(
     host: &H,
     gate: &Gate,
-    config: IncusRuntimeConfig,
+    mut config: IncusRuntimeConfig,
 ) -> Result<Value, HostError> {
-    let config = normalize_workspace(config)?;
+    config.workspace_dir = workspace_dir(&config.workspace_dir).to_owned();
     let has_snapshot = config
         .base_snapshot
         .as_deref()
@@ -303,7 +303,7 @@ async fn save_config<H: Host>(
     if previous.is_none_or(|old| {
         old.endpoint != config.endpoint
             || old.project != config.project
-            || old.workspace_dir.trim() != config.workspace_dir
+            || workspace_dir(&old.workspace_dir) != config.workspace_dir
     }) {
         readiness::forget_all(host).await?;
     }
@@ -421,7 +421,7 @@ async fn sandbox_invoke_tool<H: Host>(
     };
     validate_session_id(&req.session_id).map_err(before_dispatch)?;
     let (mut record, outcome) = if run_command
-        && let Some((config, cached)) = readiness::awake(host, gate, &req.session_id)
+        && let Some((config, cached)) = readiness::awake(host, &req.session_id)
             .await
             .map_err(before_dispatch)?
     {
@@ -471,23 +471,16 @@ async fn sandbox_capacity<H: Host>(host: &H) -> Result<Value, HostError> {
 }
 
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {
-    normalize_workspace(
-        store::get(host, NAMESPACE, CONFIG_KEY)
-            .await?
-            .unwrap_or_default(),
-    )
+    let mut config: IncusRuntimeConfig = store::get(host, NAMESPACE, CONFIG_KEY)
+        .await?
+        .unwrap_or_default();
+    config.workspace_dir = workspace_dir(&config.workspace_dir).to_owned();
+    Ok(config)
 }
 
-fn normalize_workspace(mut config: IncusRuntimeConfig) -> Result<IncusRuntimeConfig, HostError> {
-    let dir = config.workspace_dir.trim();
-    if dir.is_empty() {
-        return Err(HostError::new(
-            "invalid_config",
-            "Incus workspace directory must not be empty",
-        ));
-    }
-    config.workspace_dir = dir.to_owned();
-    Ok(config)
+fn workspace_dir(value: &str) -> &str {
+    let dir = value.trim();
+    if dir.is_empty() { DEFAULT_WORKSPACE_DIR } else { dir }
 }
 
 pub(crate) async fn load_instance<H: Host>(

@@ -24,16 +24,15 @@ impl ReadyInstance {
 
 pub(crate) async fn awake<H: Host>(
     host: &H,
-    gate: &Gate,
     session_id: &str,
 ) -> Result<Option<(IncusRuntimeConfig, InstanceRecord)>, HostError> {
-    let _hold = gate.hold().await;
+    let config = load_config(host).await?;
     let Some(record) = load_instance(host, session_id).await?.filter(|r| r.awake) else {
         return Ok(None);
     };
     let proof: Option<ReadyInstance> = store::get(host, NAMESPACE, &ready_key(session_id)).await?;
     if proof.is_some_and(|proof| proof.matches(&record.instance_name, &record.created_at)) {
-        return Ok(Some((load_config(host).await?, record)));
+        return Ok(Some((config, record)));
     }
     Ok(None)
 }

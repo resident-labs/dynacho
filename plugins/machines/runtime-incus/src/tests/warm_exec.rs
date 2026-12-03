@@ -1,3 +1,6 @@
+use std::future::Future;
+use std::task::{Context, Waker};
+
 use super::*;
 
 fn mock_ok_exec(host: &FakeHost, name: &str, stdout: &str) {
@@ -62,6 +65,38 @@ async fn warm_run_command_skips_instance_get() {
     assert_eq!(files.method, "GET");
     assert!(files.url.contains(CAPTURE_URL));
     assert_eq!(files.headers["range"], crate::exec_output::Capture::range());
+}
+
+#[tokio::test]
+async fn warm_run_command_dispatches_while_lifecycle_gate_is_held() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let sid = "ses-warm-while-cold";
+    let name = setup_running_instance(&host, &gate, sid).await;
+    mock_ok_exec(&host, &name, "warm\n");
+    let lifecycle = gate.hold().await;
+    let mut invocation = std::pin::pin!(dispatch_ok(
+        &host,
+        &gate,
+        METHOD_SANDBOX_INVOKE_TOOL,
+        json!({ "session_id": sid, "tool_name": "run_command", "arguments": { "command": "echo warm" } }),
+    ));
+
+    assert!(
+        invocation
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_pending()
+    );
+    {
+        let calls = host.http_calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].method, "POST");
+        assert!(calls[0].url.ends_with("/exec"));
+    }
+    drop(lifecycle);
+    let result: InvokeToolRes = decode(invocation.await).unwrap();
+    assert_eq!(result.output, "warm\n");
 }
 
 #[tokio::test]

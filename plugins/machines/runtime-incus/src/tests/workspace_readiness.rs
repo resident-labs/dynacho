@@ -1,4 +1,5 @@
 use super::*;
+use crate::manifest::{CONFIG_KEY, DEFAULT_WORKSPACE_DIR, NAMESPACE};
 
 #[tokio::test]
 async fn cold_adoption_retries_workspace_setup_after_failed_create() {
@@ -119,10 +120,7 @@ fn ready(host: &FakeHost, sid: &str) -> Option<Value> {
     host.store
         .lock()
         .unwrap()
-        .get(&(
-            crate::manifest::NAMESPACE.to_owned(),
-            format!("ready:{sid}"),
-        ))
+        .get(&(NAMESPACE.to_owned(), format!("ready:{sid}")))
         .cloned()
 }
 
@@ -217,15 +215,27 @@ async fn switching_projects_invalidates_readiness_before_a_warm_command() {
 }
 
 #[tokio::test]
-async fn an_empty_workspace_path_is_rejected_at_configuration() {
+async fn a_blank_workspace_uses_the_default_on_mount_and_configure() {
     let host = FakeHost::default();
     let gate = Gate::default();
     let mut config = configure_payload();
     config["workspace_dir"] = json!("  ");
-    let error = api::dispatch(&host, &gate, SERVICE, "configure", config)
+    crate::store::put(&host, NAMESPACE, CONFIG_KEY, &config)
         .await
-        .unwrap_err();
-    assert_eq!(error.code, "invalid_config");
+        .unwrap();
+
+    api::mount(&host).await.unwrap();
+    assert_eq!(
+        api::load_config(&host).await.unwrap().workspace_dir,
+        DEFAULT_WORKSPACE_DIR
+    );
+
+    dispatch_ok(&host, &gate, "configure", config).await;
+    let saved: Value = crate::store::get(&host, NAMESPACE, CONFIG_KEY)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(saved["workspace_dir"], DEFAULT_WORKSPACE_DIR);
 }
 
 #[tokio::test]
