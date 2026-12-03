@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
 use nacho_contracts::runtime::{ComputeState, ComputeStatus, RuntimeReadiness, RuntimeTarget};
@@ -22,6 +22,7 @@ struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
     runtimes: Mutex<Vec<RuntimeTarget>>,
     capacities: Mutex<BTreeMap<String, SandboxCapacityRes>>,
+    non_sandbox: Mutex<BTreeSet<String>>,
     ensure_failures: Mutex<BTreeMap<String, String>>,
     invoke_failures: Mutex<BTreeMap<(String, String), String>>,
     compute_states: Mutex<BTreeMap<String, ComputeState>>,
@@ -41,11 +42,33 @@ impl FakeHost {
         readiness: RuntimeReadiness,
         priority: i32,
     ) {
-        self.add_non_sandbox_runtime_with_priority(id, service, readiness, priority);
+        self.add_sandbox_without_capacity(id, service, readiness, priority);
         self.set_capacity(service, None, true);
     }
 
+    fn add_sandbox_without_capacity(
+        &self,
+        id: &str,
+        service: &str,
+        readiness: RuntimeReadiness,
+        priority: i32,
+    ) {
+        self.push_runtime_target(id, service, readiness, priority);
+        self.non_sandbox.lock().unwrap().remove(service);
+    }
+
     fn add_non_sandbox_runtime_with_priority(
+        &self,
+        id: &str,
+        service: &str,
+        readiness: RuntimeReadiness,
+        priority: i32,
+    ) {
+        self.push_runtime_target(id, service, readiness, priority);
+        self.non_sandbox.lock().unwrap().insert(service.to_owned());
+    }
+
+    fn push_runtime_target(
         &self,
         id: &str,
         service: &str,
@@ -132,10 +155,19 @@ impl FakeHost {
     }
 
     fn handle_ensure(&self, service: &str, input: &Value) -> Result<Value, HostError> {
+        if self.non_sandbox.lock().unwrap().contains(service) {
+            return Err(HostError::new(
+                "unknown_method",
+                format!("{service}.{METHOD_SANDBOX_ENSURE}"),
+            ));
+        }
         if let Some(code) = self.ensure_failures.lock().unwrap().get(service) {
             return Err(HostError::new(code.clone(), "capacity exhausted"));
         }
         let sid = input["session_id"].as_str().unwrap_or("").to_owned();
+        if sid.is_empty() {
+            return Err(HostError::new("invalid_input", "session_id must be non-empty"));
+        }
         let runtime_id = self
             .runtimes
             .lock()
@@ -601,4 +633,42 @@ fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
     let second: SandboxEnsureRes =
         decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s2" })).unwrap()).unwrap();
     assert_eq!(second.runtime_id, "boat");
+}
+
+#[test]
+fn ready_sandbox_without_optional_capacity_is_discovered_and_pinned() {
+    let host = FakeHost::default();
+    *host.now_ms.lock().unwrap() = 1_764_633_600_000;
+    host.add_non_sandbox_runtime_with_priority(
+        "local",
+        "service.runtime.local",
+        RuntimeReadiness::Ready,
+        50,
+    );
+    host.add_non_sandbox_runtime_with_priority(
+        "agent-cli",
+        "service.dyna_acp_agent",
+        RuntimeReadiness::Ready,
+        90,
+    );
+    host.add_sandbox_without_capacity(
+        "cloudflare",
+        "service.runtime.cloudflare",
+        RuntimeReadiness::Ready,
+        100,
+    );
+
+    let cap: SandboxCapacityRes =
+        decode(call(&host, METHOD_SANDBOX_CAPACITY, Value::Null).unwrap()).unwrap();
+    assert!(cap.healthy);
+
+    let placed: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-cf" })).unwrap())
+            .unwrap();
+    assert_eq!(placed.runtime_id, "cloudflare");
+
+    let woken: SandboxEnsureRes =
+        decode(call(&host, METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-cf" })).unwrap())
+            .unwrap();
+    assert_eq!(woken.runtime_id, "cloudflare");
 }

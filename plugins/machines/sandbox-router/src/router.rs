@@ -38,6 +38,34 @@ pub(crate) async fn list_pins<H: Host>(host: &H) -> Result<Vec<PinRecord>, HostE
     Ok(entries.into_iter().map(|(_, rec)| rec).collect())
 }
 
+fn is_unsupported_method(err: &HostError) -> bool {
+    matches!(
+        err.code.as_str(),
+        "unknown_method" | "unknown_service" | "service_not_found"
+    )
+}
+
+async fn supports_sandbox_seam<H: Host>(host: &H, rt: &RuntimeTarget) -> bool {
+    match call_json::<_, _, SandboxCapacityRes>(
+        host,
+        &rt.service,
+        METHOD_SANDBOX_CAPACITY,
+        &Value::Null,
+    )
+    .await
+    {
+        Ok(_) => true,
+        Err(err) if err.code == "unknown_method" => {
+            let probe = json!({ "session_id": "" });
+            match host.call(&rt.service, METHOD_SANDBOX_ENSURE, probe).await {
+                Ok(_) => true,
+                Err(ensure_err) => !is_unsupported_method(&ensure_err),
+            }
+        }
+        Err(_) => false,
+    }
+}
+
 pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget> {
     let Ok(listed) = call_json::<_, _, ListRuntimesRes>(host, services::RUNTIMES, "list", &Value::Null).await else {
         return Vec::new();
@@ -46,19 +74,12 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
     for rt in listed.runtimes {
         if rt.readiness != RuntimeReadiness::Ready
             || rt.id == RUNTIME_ID
+            || rt.id == HOST_FALLBACK_RUNTIME_ID
             || rt.service == SERVICE
         {
             continue;
         }
-        if call_json::<_, _, SandboxCapacityRes>(
-            host,
-            &rt.service,
-            METHOD_SANDBOX_CAPACITY,
-            &Value::Null,
-        )
-        .await
-        .is_ok()
-        {
+        if supports_sandbox_seam(host, &rt).await {
             capable.push(rt);
         }
     }
