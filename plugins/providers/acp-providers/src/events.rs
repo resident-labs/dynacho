@@ -283,7 +283,7 @@ fn extract_text(body: &Value) -> &str {
         .unwrap_or_default()
 }
 
-async fn append_event<H: Host + ?Sized>(
+pub(crate) async fn append_event<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     kind: &str,
