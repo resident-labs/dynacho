@@ -1,5 +1,7 @@
 pub mod codex;
 mod codex_error;
+mod codex_oauth;
+mod codex_request;
 mod codex_stream;
 pub mod models;
 pub mod opencode_go;

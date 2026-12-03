@@ -2,6 +2,7 @@
 
 pub mod ci;
 pub mod client;
+mod client_wire;
 pub mod compare;
 pub mod error;
 pub mod excerpt;
