@@ -70,21 +70,33 @@ pub struct DynachoHost {
     pub owner: Arc<OwnerBridgePlugin>,
     pub connect: Arc<DynaConnectNativePlugin>,
     pub connect_port: Option<u16>,
+    pub git_bind: Option<std::net::SocketAddr>,
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
     mounted_ids: Vec<String>,
 }
 
+struct BootOpts<'a> {
+    nacho_db: Option<&'a Path>,
+    wasm_dir: Option<&'a Path>,
+    safe_mode: bool,
+    plugins: &'a PluginsConfig,
+    git_bind: Option<std::net::SocketAddr>,
+    git_base_url: Option<&'a str>,
+}
+
 impl DynachoHost {
     pub async fn boot(config: &ResolvedConfig) -> Result<Self, BootError> {
         ensure_parent_dir(&config.nacho_db_path)?;
-        Self::boot_internal(
-            Some(config.nacho_db_path.as_path()),
-            Some(config.plugins_dir.as_path()),
-            config.safe_mode,
-            &config.plugins,
-        )
+        Self::boot_internal(BootOpts {
+            nacho_db: Some(config.nacho_db_path.as_path()),
+            wasm_dir: Some(config.plugins_dir.as_path()),
+            safe_mode: config.safe_mode,
+            plugins: &config.plugins,
+            git_bind: config.git_bind,
+            git_base_url: config.git_base_url.as_deref(),
+        })
         .await
     }
 
@@ -92,7 +104,15 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         safe_mode: bool,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, None, safe_mode, plugins).await
+        Self::boot_internal(BootOpts {
+            nacho_db: None,
+            wasm_dir: None,
+            safe_mode,
+            plugins,
+            git_bind: None,
+            git_base_url: None,
+        })
+        .await
     }
 
     #[cfg(test)]
@@ -100,15 +120,26 @@ impl DynachoHost {
         plugins: &PluginsConfig,
         plugins_dir: &Path,
     ) -> Result<Self, BootError> {
-        Self::boot_internal(None, Some(plugins_dir), false, plugins).await
+        Self::boot_internal(BootOpts {
+            nacho_db: None,
+            wasm_dir: Some(plugins_dir),
+            safe_mode: false,
+            plugins,
+            git_bind: None,
+            git_base_url: None,
+        })
+        .await
     }
 
-    async fn boot_internal(
-        nacho_db: Option<&Path>,
-        wasm_dir: Option<&Path>,
-        safe_mode: bool,
-        plugins: &PluginsConfig,
-    ) -> Result<Self, BootError> {
+    async fn boot_internal(opts: BootOpts<'_>) -> Result<Self, BootError> {
+        let BootOpts {
+            nacho_db,
+            wasm_dir,
+            safe_mode,
+            plugins,
+            git_bind,
+            git_base_url,
+        } = opts;
         let (kernel, rpc) =
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
         for plugin_id in REPLACED_NACHO_PLUGINS {
@@ -129,7 +160,7 @@ impl DynachoHost {
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
         let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner) =
-            mount_all_stages(&kernel, plugins, nacho_db, &mut mounted_ids).await?;
+            mount_all_stages(&kernel, plugins, nacho_db, git_base_url, &mut mounted_ids).await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }
@@ -139,6 +170,7 @@ impl DynachoHost {
             owner,
             connect,
             connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
+            git_bind,
             app_path: crate::http::app_path(),
             ephemeral_connect_dir,
             ephemeral_files_dir,
@@ -174,13 +206,14 @@ async fn mount_all_stages(
     kernel: &Kernel,
     plugins: &PluginsConfig,
     nacho_db: Option<&Path>,
+    git_base_url: Option<&str>,
     mounted_ids: &mut Vec<String>,
 ) -> Result<MountedCore, BootError> {
     mount_stage_2_core(kernel, plugins, mounted_ids).await?;
     let ephemeral_files_dir = mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) =
         mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
-    mount_stage_4_coordination(kernel, plugins, mounted_ids).await?;
+    mount_stage_4_coordination(kernel, plugins, git_base_url, mounted_ids).await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
     register(
@@ -387,6 +420,7 @@ fn build_agent_cli(
 async fn mount_stage_4_coordination(
     kernel: &Kernel,
     plugins: &PluginsConfig,
+    git_base_url: Option<&str>,
     mounted: &mut Vec<String>,
 ) -> Result<(), BootError> {
     register(
@@ -400,15 +434,28 @@ async fn mount_stage_4_coordination(
         mounted,
     )
     .await?;
-    let defaults: [Arc<dyn PluginInstance>; 6] = [
-        Arc::new(DynaJobsNativePlugin::new()),
+    for plugin in [
+        Arc::new(DynaJobsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaOpsNativePlugin::new()),
+    ] {
+        register(kernel, plugin, Payload::empty(), mounted).await?;
+    }
+    let github_payload = match git_base_url {
+        Some(url) => json_payload(&json!({ "git_base_url": url }))?,
+        None => Payload::empty(),
+    };
+    register(
+        kernel,
         Arc::new(DynaGithubNativePlugin::new()),
-        Arc::new(DynaSubscriptionsNativePlugin::new()),
+        github_payload,
+        mounted,
+    )
+    .await?;
+    for plugin in [
+        Arc::new(DynaSubscriptionsNativePlugin::new()) as Arc<dyn PluginInstance>,
         Arc::new(DynaWorkflowsNativePlugin::new()),
         Arc::new(DynaGoalsNativePlugin::new()),
-    ];
-    for plugin in defaults {
+    ] {
         register(kernel, plugin, Payload::empty(), mounted).await?;
     }
     Ok(())

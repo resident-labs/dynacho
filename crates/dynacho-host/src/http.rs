@@ -131,41 +131,62 @@ where
     validate_bind_security(addr, token.as_deref())?;
     let router = build_router(&host, token);
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    let serve_result = match host.connect_port {
-        Some(port) => serve_dual(listener, router, &host, port, signal).await,
-        None => axum::serve(listener, router)
+    let serve_result = match (host.connect_port, host.git_bind) {
+        (None, None) => axum::serve(listener, router)
             .with_graceful_shutdown(signal)
             .await,
+        _ => serve_multi(listener, router, &host, signal).await,
     };
     host.shutdown().await;
     serve_result?;
     Ok(())
 }
 
-async fn serve_dual<F>(
+async fn serve_multi<F>(
     listener: tokio::net::TcpListener,
     router: Router,
     host: &DynachoHost,
-    connect_port: u16,
     signal: F,
 ) -> Result<(), std::io::Error>
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let connect_addr = SocketAddr::from((Ipv4Addr::LOCALHOST, connect_port));
-    let connect_listener = tokio::net::TcpListener::bind(connect_addr).await?;
-    let connect_router = build_connect_router(host);
+    let connect_listener = match host.connect_port {
+        Some(port) => Some(tokio::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port))).await?),
+        None => None,
+    };
+    let git_listener = match host.git_bind {
+        Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),
+        None => None,
+    };
     let (tx, rx) = tokio::sync::watch::channel(false);
     tokio::spawn(async move {
         signal.await;
         let _ = tx.send(true);
     });
-    let main_srv = axum::serve(listener, router).with_graceful_shutdown(wait_shutdown(rx.clone()));
-    let connect_srv =
-        axum::serve(connect_listener, connect_router).with_graceful_shutdown(wait_shutdown(rx));
-    let (main_res, connect_res) = tokio::join!(main_srv, connect_srv);
+    let rx_main = rx.clone();
+    let rx_connect = rx.clone();
+    let main_srv = axum::serve(listener, router).with_graceful_shutdown(wait_shutdown(rx_main));
+    let connect_srv = async move {
+        match connect_listener {
+            Some(l) => axum::serve(l, build_connect_router(host))
+                .with_graceful_shutdown(wait_shutdown(rx_connect))
+                .await,
+            None => Ok(()),
+        }
+    };
+    let git_srv = async move {
+        match git_listener {
+            Some(l) => axum::serve(l, crate::git_http::build_git_router(Arc::clone(&host.owner)))
+                .with_graceful_shutdown(wait_shutdown(rx))
+                .await,
+            None => Ok(()),
+        }
+    };
+    let (main_res, connect_res, git_res) = tokio::join!(main_srv, connect_srv, git_srv);
     main_res?;
-    connect_res
+    connect_res?;
+    git_res
 }
 
 async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {

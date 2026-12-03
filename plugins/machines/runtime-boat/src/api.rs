@@ -233,6 +233,7 @@ async fn sandbox_ensure<H: Host>(
         session_id: req.session_id,
         runtime_id: RUNTIME_ID.to_owned(),
         ready: true,
+        instance_id: Some(record.sandbox_id.clone()),
         detail: Some(format!("boat VM {} ({})", record.sandbox_id, record.instance_type)),
     })
 }

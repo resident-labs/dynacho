@@ -20,6 +20,8 @@ pub(crate) struct IncusInstance {
     pub instance_type: String,
     #[serde(default)]
     pub location: String,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

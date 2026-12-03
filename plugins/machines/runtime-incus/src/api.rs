@@ -147,6 +147,8 @@ pub(crate) struct InstanceRecord {
     pub awake: bool,
     #[serde(default)]
     pub last_active_ms: u64,
+    #[serde(default)]
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -370,10 +372,16 @@ async fn sandbox_ensure<H: Host>(
     let config = load_config(host).await?;
     let record = ensure_instance_ready(host, gate, &config, &req.session_id).await?;
     let kind = if record.vm { "vm" } else { "container" };
+    let instance_id = if record.created_at.is_empty() {
+        record.instance_name.clone()
+    } else {
+        format!("{}@{}", record.instance_name, record.created_at)
+    };
     encode(&SandboxEnsureRes {
         session_id: req.session_id,
         runtime_id: RUNTIME_ID.to_owned(),
         ready: true,
+        instance_id: Some(instance_id),
         detail: Some(format!("Incus {kind} {}", record.instance_name)),
     })
 }
@@ -426,20 +434,16 @@ async fn ensure_instance_ready<H: Host>(
         if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
             client::start_instance(host, config, &existing.instance_name).await?;
         }
+        if !remote.created_at.is_empty() {
+            existing.created_at = remote.created_at;
+        }
         existing.awake = true;
         existing.last_active_ms = host.now_ms();
         store::put(host, NAMESPACE, &instance_key(session_id), &existing).await?;
         return Ok(existing);
     }
     let name = instance_name_for_session(session_id);
-    if let Some(remote) = client::get_instance(host, config, &name).await? {
-        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
-            client::start_instance(host, config, &name).await?;
-        }
-    } else {
-        client::create_instance(host, config, &name).await?;
-        client::ensure_workspace_dir(host, config, &name).await?;
-    }
+    let created_at = adopt_or_create_instance(host, config, &name).await?;
     let record = InstanceRecord {
         session_id: session_id.to_owned(),
         instance_name: name,
@@ -450,9 +454,40 @@ async fn ensure_instance_ready<H: Host>(
         vm: config.vm,
         awake: true,
         last_active_ms: host.now_ms(),
+        created_at,
     };
     store::put(host, NAMESPACE, &instance_key(session_id), &record).await?;
     Ok(record)
+}
+
+async fn adopt_or_create_instance<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    name: &str,
+) -> Result<String, HostError> {
+    if let Some(remote) = client::get_instance(host, config, name).await? {
+        if compute::map_incus_status(&remote.status) == ComputeState::Sleeping {
+            client::start_instance(host, config, name).await?;
+        }
+        return Ok(non_empty_created_at(remote.created_at, host.now_ms()));
+    }
+    client::create_instance(host, config, name).await?;
+    client::ensure_workspace_dir(host, config, name).await?;
+    let created_at = client::get_instance(host, config, name)
+        .await
+        .ok()
+        .flatten()
+        .map(|r| r.created_at)
+        .unwrap_or_default();
+    Ok(non_empty_created_at(created_at, host.now_ms()))
+}
+
+fn non_empty_created_at(raw: String, fallback_ms: u64) -> String {
+    if raw.is_empty() {
+        fallback_ms.to_string()
+    } else {
+        raw
+    }
 }
 
 pub(crate) async fn load_config<H: Host>(host: &H) -> Result<IncusRuntimeConfig, HostError> {
