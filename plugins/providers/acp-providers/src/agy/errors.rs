@@ -58,7 +58,9 @@ pub fn classify_text(text: &str, now_secs: i64) -> TurnErrorKind {
 }
 
 fn is_restricted(text: &str) -> bool {
-    RESTRICTED_MARKERS.iter().any(|m| text.contains(m)) || has_http_code(text, "403")
+    text.starts_with("acp_403:")
+        || RESTRICTED_MARKERS.iter().any(|m| text.contains(m))
+        || has_http_code(text, "403")
 }
 
 fn is_broken_session(text: &str) -> bool {

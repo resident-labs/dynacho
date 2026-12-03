@@ -27,6 +27,8 @@ use crate::agy::{AgyVendor, DISABLED_TOOLS_NOTE};
 use crate::api;
 use crate::vendor::TurnErrorKind;
 
+mod rpc_restriction;
+
 fn write_error_db(account_dir: &Path, acp_sid: &str, step_type: i64, payload: &str) {
     let conv_dir = account_dir.join(APP_DATA_DIR).join("conversations");
     fs::create_dir_all(&conv_dir).unwrap();
