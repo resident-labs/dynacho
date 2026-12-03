@@ -101,7 +101,6 @@ impl FakeHost {
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             ("service.ui.shell" | services::UI, _) => self.shell_call(method, input),
-            (crate::profile::PROFILES_SERVICE, _) => self.profiles_call(method, input),
             (services::COMMANDS, _) => Ok(self.commands_call(method, input)),
             (services::TIMER, "schedule") => self.schedule_timer(input),
             (services::STORAGE, "kv_get") => self.kv_get(input),
@@ -533,6 +532,13 @@ impl Host for FakeHost {
                 "list" => self.list_resp_holds(&params),
                 _ => Ok(data),
             }
+        } else if topic == crate::profile::TOPIC_PROFILES_LOOKUP {
+            let method = data
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            self.profiles_call(&method, data)
         } else {
             Ok(data)
         };

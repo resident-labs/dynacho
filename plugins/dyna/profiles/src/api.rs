@@ -8,6 +8,30 @@ use crate::route;
 use crate::store;
 use crate::tools;
 
+#[derive(serde::Deserialize)]
+struct LookupReq {
+    method: String,
+    name: String,
+}
+
+pub(crate) async fn on_lookup<H: Host + ?Sized>(
+    host: &H,
+    input: Value,
+) -> Result<Value, HostError> {
+    let req: LookupReq = decode(input)?;
+    match req.method.as_str() {
+        "resolve" => encode(&route::resolve(host, &req.name).await?),
+        "get" => {
+            let profile = require(host, req.name.trim()).await?;
+            encode(&ProfileRes { profile })
+        }
+        other => Err(HostError::new(
+            "unknown_method",
+            format!("unsupported lookup method '{other}'"),
+        )),
+    }
+}
+
 pub(crate) async fn dispatch<H: Host + ?Sized>(
     host: &H,
     method: &str,

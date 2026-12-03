@@ -13,7 +13,9 @@ use nacho_contracts::storage::{
     KvListReq, KvListRes, KvPutReq, LogAppendReq, LogAppendRes, LogEntry, LogReadReq, LogReadRes,
 };
 use nacho_durable_loop::DurableLoopNativePlugin;
-use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, Kernel, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use session_log::SessionLogNativePlugin;
@@ -299,7 +301,27 @@ impl PluginInstance for MockProfilesPlugin {
     fn mount<'a>(&'a self, ctx: Context, _config: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE_PROFILES)?;
+            let _ = ctx.intercept("dyna.profiles.lookup", 0)?;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != "dyna.profiles.lookup" {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let input: Value = if data.body.is_empty() { Value::Null } else { data.parse_json()? };
+            let out = match input["method"].as_str().unwrap_or_default() {
+                "resolve" => json!({ "model_config": mock_model_config() }),
+                "get" => json!({ "profile": { "name": input["name"] } }),
+                other => return Err(KernelError::plugin("unknown_method", other)),
+            };
+            Ok(InterceptOutcome::Halt(Payload::json(&out)?))
         })
     }
 
