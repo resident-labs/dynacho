@@ -4,6 +4,8 @@ use nacho_contracts::runtime::{ListRuntimesRes, ThreadSandboxRes};
 use nacho_contracts::services::RUNTIMES;
 use serde_json::{Value, json};
 
+const LOCAL_BINDING: &str = "local";
+
 #[derive(Debug)]
 pub enum LookupError<E> {
     Call(E),
@@ -27,7 +29,7 @@ where
     let binding: ThreadSandboxRes = serde_json::from_value(value).map_err(LookupError::Decode)?;
     Ok(binding
         .runtime_id
-        .filter(|id| !id.is_empty() && id != "local"))
+        .filter(|id| !id.is_empty() && id != LOCAL_BINDING))
 }
 
 pub async fn registered_runtime_service<E, F>(
