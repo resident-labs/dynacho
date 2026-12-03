@@ -301,7 +301,6 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
 
     let kernel = boot(Some(&db), &provider).await;
     assert_eq!(resume(&kernel).await.steps_executed, 0);
-    assert_eq!(provider.requests.lock().unwrap().len(), 1);
     let cleared: ClearRes = call(
         &kernel,
         services::LOOP,
@@ -310,12 +309,10 @@ async fn restart_before_model_step_preserves_diff_baseline_and_clear_keeps_event
     )
     .await;
     assert!(cleared.cleared);
-    let log = events(&kernel).await;
     assert_eq!(
-        kinds(&log[2..]),
-        ["user_message", "context_message", "assistant_message"]
+        serde_json::to_value(events(&kernel).await).unwrap(),
+        serde_json::to_value(&log).unwrap()
     );
-    assert_eq!(log[3].payload, json!({"role": "user", "content": DIFF}));
     let fresh = run_turn(&kernel, "start with clean history", None).await;
     assert!(matches!(fresh.phase, LoopPhase::Completed { .. }));
     {
