@@ -79,6 +79,8 @@ pub enum PrMerge {
     #[default]
     Unknown,
     Clean,
+    Unstable,
+    Draft,
     Conflict,
     Blocked,
     Behind,
@@ -527,6 +529,8 @@ pub struct Observed {
     pub state: PrState,
     pub head: String,
     pub head_repo: String,
+    #[serde(default)]
+    pub head_branch: String,
     pub review: PrReview,
     pub ci: PrCI,
     pub merge: PrMerge,
@@ -565,6 +569,8 @@ pub struct PrUpdate {
     pub pr: PrSummary,
     pub was: PrState,
     pub head_repo: String,
+    #[serde(default)]
+    pub head_branch: String,
     pub ci_told: String,
     pub seen_reviews: i64,
     pub own_wake_at: i64,

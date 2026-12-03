@@ -181,6 +181,7 @@ pub fn compare_pr(
     let mut update = PrUpdate {
         was: row.pr.state,
         head_repo: row.head_repo.clone(),
+        head_branch: row.head_branch.clone(),
         ci_told: row.ci_told.clone(),
         seen_reviews: row.seen_reviews,
         own_wake_at: row.own_wake_at,
@@ -277,6 +278,9 @@ fn apply_pr_observed(
     }
     target.meta.cancelled_checks = target.next.cancelled_checks.clone();
     target.update.head_repo = seen.head_repo.clone();
+    if !seen.head_branch.is_empty() {
+        target.update.head_branch = seen.head_branch.clone();
+    }
     if seen.merge != PrMerge::Unknown {
         target.next.merge = seen.merge;
     }
@@ -389,7 +393,9 @@ fn finalize_pr_update(
         && fin.update.ci_told == row.ci_told
         && !tell;
     if unchanged {
-        let dirty = fin.update.seen_reviews != row.seen_reviews || fin.update.meta != row.meta;
+        let dirty = fin.update.seen_reviews != row.seen_reviews
+            || fin.update.meta != row.meta
+            || fin.update.head_branch != row.head_branch;
         return (fin.update, dirty);
     }
     let mut change = PrChange {

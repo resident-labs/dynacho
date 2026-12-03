@@ -558,3 +558,13 @@ fn test_own_kinds_are_per_kind_and_keep_mixed_outside_comments() {
         assert_eq!(change.own_kinds.contains(&PrChangeKind::Comment), !outside);
     }
 }
+
+#[test]
+fn test_head_branch_updates_without_waking() {
+    let row = tracked(|r| r.head_branch.clear());
+    let seen = observed(|o| o.head_branch = "feat-branch".to_string());
+    let (update, dirty) = compare_pr(&row, &[], None, Some(&seen), ctx(at_ms()));
+    assert!(dirty);
+    assert_eq!(update.head_branch, "feat-branch");
+    assert!(update.change.is_none());
+}

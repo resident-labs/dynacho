@@ -258,6 +258,8 @@ pub struct GqlPull {
     pub merged: bool,
     #[serde(rename = "headRefOid", default)]
     pub head_ref_oid: String,
+    #[serde(rename = "headRefName", default)]
+    pub head_ref_name: String,
     #[serde(rename = "headRepository", default)]
     pub head_repository: Option<GqlHeadRepo>,
     #[serde(default)]
@@ -537,6 +539,7 @@ impl GqlPull {
             state,
             head: self.head_ref_oid.clone(),
             head_repo,
+            head_branch: self.head_ref_name.clone(),
             review,
             ci,
             merge,
@@ -548,15 +551,18 @@ impl GqlPull {
 
 fn parse_merge(mergeable: &str, merge_state: &str) -> PrMerge {
     if mergeable == "CONFLICTING" || merge_state == "DIRTY" {
-        PrMerge::Conflict
-    } else if mergeable == "MERGEABLE" && merge_state == "BLOCKED" {
-        PrMerge::Blocked
-    } else if mergeable == "MERGEABLE" && merge_state == "BEHIND" {
-        PrMerge::Behind
-    } else if mergeable == "MERGEABLE" {
-        PrMerge::Clean
-    } else {
-        PrMerge::Unknown
+        return PrMerge::Conflict;
+    }
+    if mergeable != "MERGEABLE" {
+        return PrMerge::Unknown;
+    }
+    match merge_state {
+        "BLOCKED" => PrMerge::Blocked,
+        "BEHIND" => PrMerge::Behind,
+        "DRAFT" => PrMerge::Draft,
+        "UNSTABLE" => PrMerge::Unstable,
+        "CLEAN" | "HAS_HOOKS" | "" => PrMerge::Clean,
+        _ => PrMerge::Unknown,
     }
 }
 

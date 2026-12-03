@@ -433,6 +433,7 @@ fn build_one_room_pass(
         pass.rows.push(TrackedPr {
             pr: update.pr,
             head_repo: update.head_repo,
+            head_branch: update.head_branch,
             ci_told: update.ci_told,
             seen_reviews: update.seen_reviews,
             own_wake_at: update.own_wake_at,

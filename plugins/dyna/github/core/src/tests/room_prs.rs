@@ -41,6 +41,7 @@ async fn test_room_pr_census_and_untracked_changes() {
             repo: "owner/repo".to_string(),
             number: n,
             title: n.to_string(),
+            head_branch: format!("topic-{n}"),
             author: "writer".to_string(),
             rollup: "SUCCESS".to_string(),
             ..FakePull::default()
@@ -50,6 +51,7 @@ async fn test_room_pr_census_and_untracked_changes() {
     poller.pass().await.unwrap();
     let watches = store.watches_for("owner/repo");
     assert_eq!(watches[0].rows.len(), 101);
+    assert_eq!(watches[0].rows[&101].head_branch, "topic-101");
     assert_ne!(watches[0].census_at, 0);
     assert!(store.pr_changed_events().is_empty());
     server.advance_clock(11 * MINUTE_MS);

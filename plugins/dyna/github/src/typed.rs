@@ -5,9 +5,12 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::gate::{GithubApiReq, github_api, room_repos};
+use crate::gate_read;
 use crate::host::{Host, HostError, decode};
 use crate::ops::{PluginState, Principal};
+use crate::ops_api;
 use crate::ready;
+use crate::rest::normalise;
 
 #[derive(Debug, Default, Deserialize)]
 struct TypedArgs {
@@ -23,6 +26,8 @@ struct TypedArgs {
     commit_title: Option<String>,
     commit_message: Option<String>,
     reason: Option<String>,
+    #[serde(default)]
+    include_body: bool,
 }
 
 fn invalid(message: impl Into<String>) -> HostError {
@@ -171,7 +176,6 @@ fn read(a: &TypedArgs, kind: &str) -> Result<Vec<GithubApiReq>, HostError> {
 
 fn build(method: &str, a: &TypedArgs) -> Result<Vec<GithubApiReq>, HostError> {
     match method {
-        "pr_read" => read(a, "pulls"),
         "pr_comment" | "issue_comment" => comment(a),
         "pr_review" => review(a),
         "pr_edit" => pr_edit(a),
@@ -211,6 +215,21 @@ async fn with_room_repo(
     }
 }
 
+async fn pr_read(
+    state: &PluginState,
+    host: Arc<dyn Host>,
+    principal: &Principal,
+    args: &TypedArgs,
+) -> Result<Value, HostError> {
+    let Principal::Session { room_id, .. } = principal else {
+        return Err(HostError::new("forbidden", "github api is a session tool"));
+    };
+    let path = args.item("pulls")?;
+    let norm = normalise("GET", &path, &Value::Null, &Value::Null)?;
+    let response = gate_read::read_raw(state, host, room_id, &norm).await?;
+    ops_api::shape_pr(&response, args.include_body)
+}
+
 pub(crate) async fn run(
     state: &PluginState,
     host: Arc<dyn Host>,
@@ -226,6 +245,9 @@ pub(crate) async fn run(
     }
     let mut args: TypedArgs = decode(input)?;
     with_room_repo(host.as_ref(), principal, &mut args).await?;
+    if method == "pr_read" {
+        return pr_read(state, host, principal, &args).await;
+    }
     if let Some(action) = method
         .strip_prefix("pr_")
         .filter(|a| ready::ACTIONS.contains(a))
