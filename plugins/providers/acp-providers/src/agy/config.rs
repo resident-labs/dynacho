@@ -6,19 +6,8 @@ use serde_json::json;
 use crate::host::HostError;
 
 pub const APP_DATA_DIR: &str = "antigravity-acp";
-pub const DYNA_AGENT_NAME: &str = "dyna";
 pub const BROWSER_NOOP: &str = "'/bin/sh' '-c' 'exit 0' '--' '%s'";
 pub const SSH_CONNECTION_FALLBACK: &str = "127.0.0.1 0 127.0.0.1 0";
-const DYNA_AGENT_MD: &str = "---\n\
-name: dyna\n\
-description: Dyna session agent with built-in local tools removed\n\
-excludeDefaultComponents: true\n\
-inheritCustomizations: false\n\
-inheritMcp: true\n\
-tools: []\n\
-skills: []\n\
-plugins: []\n\
----\n";
 
 const DROPPED_ENV: [&str; 25] = [
     "GEMINI_API_KEY",
@@ -66,10 +55,8 @@ pub fn write_account_config(
     allowed_mcp_servers: &[String],
 ) -> Result<(), HostError> {
     let config_dir = account_dir.join("config");
-    let agents_dir = config_dir.join("agents");
     let app_dir = account_dir.join(APP_DATA_DIR);
     ensure_dir(&config_dir)?;
-    ensure_dir(&agents_dir)?;
     ensure_dir(&app_dir)?;
     let hooks = json!({
         "dyna-deny-builtins": {
@@ -112,8 +99,6 @@ pub fn write_account_config(
             "allow": allow
         }
     });
-    fs::write(agents_dir.join(format!("{DYNA_AGENT_NAME}.md")), DYNA_AGENT_MD)
-        .map_err(|err| HostError::new("agy_config", err.to_string()))?;
     write_json(&config_dir.join("hooks.json"), &hooks)?;
     write_json(&app_dir.join("settings.json"), &settings)
 }
