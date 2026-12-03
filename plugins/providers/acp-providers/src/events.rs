@@ -15,12 +15,8 @@ const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Debug, Default)]
 pub(crate) struct TurnProjection {
-    pub answer: String,
     pub segment_text: String,
     pub steps: u32,
-    pub input_tokens: u64,
-    pub output_tokens: u64,
-    pub cached_read_tokens: u64,
     pub call_names: HashMap<String, String>,
     pub mcp_telemetry: Option<Arc<Mutex<VecDeque<ToolCallTelemetry>>>>,
     pub last_stream_flush: Option<Instant>,
@@ -42,10 +38,6 @@ pub(crate) async fn project_update<H: Host + ?Sized>(
         "agent_thought_chunk" => project_thinking(host, session_id, body).await,
         "tool_call" => project_tool_call(host, session_id, body, state).await,
         "tool_call_update" => project_tool_result(host, session_id, body, state).await,
-        "usage_update" => {
-            record_usage(body, state);
-            Ok(())
-        }
         _ => Ok(()),
     }
 }
@@ -87,7 +79,6 @@ async fn project_delta<H: Host + ?Sized>(
     if text.is_empty() {
         return Ok(());
     }
-    state.answer.push_str(text);
     state.segment_text.push_str(text);
     let should_flush = state
         .last_stream_flush
@@ -282,24 +273,6 @@ fn normalize_tool_result(ok: bool, raw: Value) -> Value {
         }
         other => json!({ "ok": ok, "output": other.to_string() }),
     }
-}
-
-fn record_usage(body: &Value, state: &mut TurnProjection) {
-    let input = body
-        .get("inputTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let cached = body
-        .get("cachedReadTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let output = body
-        .get("outputTokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    state.input_tokens = state.input_tokens.saturating_add(input + cached);
-    state.output_tokens = state.output_tokens.saturating_add(output);
-    state.cached_read_tokens = state.cached_read_tokens.saturating_add(cached);
 }
 
 fn extract_text(body: &Value) -> &str {

@@ -10,11 +10,34 @@ use nacho_kernel::{Payload, PluginState};
 
 use super::*;
 
-#[tokio::test]
-async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_providers() {
-    let plugins = PluginsConfig::default();
-
-    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
+    let dir = tempfile::tempdir().unwrap();
+    let args = ServeArgs {
+        data_dir: Some(dir.path().to_path_buf()),
+        ..ServeArgs::default()
+    };
+    let config = ResolvedConfig::resolve(&args, HostFileConfig::default(), None).unwrap();
+    {
+        let host = DynachoHost::boot(&config).await.unwrap();
+        // Reproduce storage left behind when the old ACP plugin did not unmount.
+        let legacy = json!({ "target": {
+            "id": dyna_acp_providers::RUNTIME_ID,
+            "plugin_id": dyna_acp_providers::ID,
+            "service": dyna_acp_providers::SERVICE,
+            "label": "Agent CLI",
+            "icon": "terminal",
+            "description": "Legacy direct ACP runtime",
+            "readiness": "ready"
+        }});
+        host.kernel
+            .call_service(services::RUNTIMES, "register", Payload::json(&legacy).unwrap())
+            .await
+            .unwrap();
+        assert!(has_direct_acp_runtime(&host).await);
+        host.shutdown().await;
+    }
+    let host = DynachoHost::boot(&config).await.unwrap();
     let active = host
         .kernel
         .status()
@@ -23,19 +46,9 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
         .any(|p| p.id == dyna_acp_providers::ID && p.state == PluginState::Active);
     assert!(active, "dyna.acp-agent should be active after boot");
 
-    let runtimes: ListRuntimesRes = host
-        .kernel
-        .call_service(services::RUNTIMES, "list", Payload::empty())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
     assert!(
-        !runtimes
-            .runtimes
-            .iter()
-            .any(|r| r.id == dyna_acp_providers::RUNTIME_ID),
-        "agent-cli must not be registered as a direct runtime target"
+        !has_direct_acp_runtime(&host).await,
+        "boot must remove the persisted direct ACP runtime target"
     );
 
     let providers: ListAccountProvidersRes = host
@@ -67,6 +80,20 @@ async fn boot_mounts_agent_cli_registers_runtime_and_exposes_cli_account_provide
     assert_eq!(pre_turn_service(&host, "mock").await, None);
 
     host.shutdown().await;
+}
+
+async fn has_direct_acp_runtime(host: &DynachoHost) -> bool {
+    let runtimes: ListRuntimesRes = host
+        .kernel
+        .call_service(services::RUNTIMES, "list", Payload::empty())
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    runtimes
+        .runtimes
+        .iter()
+        .any(|target| target.id == dyna_acp_providers::RUNTIME_ID)
 }
 
 async fn pre_turn_service(host: &DynachoHost, provider: &str) -> Option<String> {

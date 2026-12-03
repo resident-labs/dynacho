@@ -3,12 +3,13 @@ use dyna_accounts_contracts::{
     SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
     SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
+use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
 
 use crate::accounts;
 use crate::external_turn;
 use crate::host::{Host, HostError, call_void, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, ID, SERVICE};
+use crate::manifest::{ACCOUNTS_SERVICE, ID, RUNTIME_ID, RUNTIMES_SERVICE, SERVICE};
 use crate::sandbox;
 use crate::turn::{self, AgentCliState};
 use crate::usage_sync;
@@ -17,6 +18,14 @@ pub(crate) async fn register_services<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
 ) -> Result<(), HostError> {
+    // Clear the persisted direct runtime target left by older hosts.
+    call_void(
+        host,
+        RUNTIMES_SERVICE,
+        "unregister",
+        &UnregisterRuntimeReq { id: RUNTIME_ID.to_owned() },
+    )
+    .await?;
     let mut providers: Vec<_> = state.vendors.values().map(|v| v.provider()).collect();
     providers.sort_by(|a, b| a.id.cmp(&b.id));
     for provider in providers {
