@@ -15,6 +15,7 @@ path = "src/main.rs"
 
 [dependencies]
 axum = { workspace = true }
+base64 = { workspace = true }
 dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
@@ -22,6 +23,7 @@ dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }
 dyna-github = { path = "../../plugins/dyna/github", features = ["native"] }
+dyna-github-core = { workspace = true }
 dyna-goals = { path = "../../plugins/dyna/goals", features = ["native"] }
 dyna-jobs = { path = "../../plugins/dyna/jobs", features = ["native"] }
 dyna-model-usage = { path = "../../plugins/providers/model-usage", features = ["native"] }
@@ -53,6 +55,7 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = "0.8"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+wreq = { workspace = true }
 
 [dev-dependencies]
 ed25519-dalek = "2.2"
