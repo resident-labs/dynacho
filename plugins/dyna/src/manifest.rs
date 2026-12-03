@@ -7,7 +7,7 @@ pub const SERVICE: &str = "service.dyna_rooms";
 pub const PROVIDES: [&str; 3] = [SERVICE, SESSION_INBOX, SESSION_TREE];
 pub const REQUIRES: [&str; 2] = [services::STORAGE, services::SESSION];
 
-pub const OPS_SERVICE: &str = "service.dyna_ops";
+pub const TOPIC_APPROVAL_CHECK: &str = "dyna.approval.check";
 pub const PROFILES_SERVICE: &str = "service.dyna_profiles";
 pub const RUNTIMES_SERVICE: &str = services::RUNTIMES;
 pub const TOPIC_ACCOUNT_SWITCH: &str = dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;

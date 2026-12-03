@@ -1,11 +1,12 @@
-use nacho_sdk::{Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
+use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture, block_on};
 use crate::integrations::schedule_tick;
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+    TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -65,6 +66,7 @@ impl NachoPlugin for DynaOpsPlugin {
 
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
+        let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -107,6 +109,22 @@ impl NachoPlugin for DynaOpsPlugin {
         let host = WasmHost { ctx };
         block_on(api::on_event(&host, &Gate, topic, value));
         Ok(())
+    }
+
+    fn on_intercept(
+        &self,
+        ctx: PluginCtx,
+        topic: &str,
+        data: Payload,
+    ) -> Result<InterceptOutcome, PluginError> {
+        if topic != TOPIC_APPROVAL_CHECK {
+            return Ok(InterceptOutcome::Pass(data));
+        }
+        let value = request_json(&data)?;
+        let host = WasmHost { ctx };
+        let output =
+            block_on(api::on_approval_check(&host, &Gate, value)).map_err(plugin_error)?;
+        Ok(InterceptOutcome::Halt(Payload::json(&output)?))
     }
 }
 

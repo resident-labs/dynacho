@@ -17,7 +17,9 @@ use serde_json::{Value, json};
 use crate::api::{self, CallMeta, RoomsState};
 use crate::fold::load_session;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
-use crate::manifest::{OPS_SERVICE, SERVICE, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED};
+use crate::manifest::{
+    SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
+};
 use crate::models::{ActiveTurn, FeedEntry, RoomsConfig};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
@@ -131,10 +133,6 @@ impl FakeHost {
             (services::LOOP, "clear") => self.record_clear(service, input),
             (svc, "deliver_post") => self.deliver_post(svc, input),
             (crate::resp::SERVICE, "list") => self.list_resp_holds(&input),
-            (OPS_SERVICE, "op_submit") => match &self.ops_submit {
-                Some(hook) => hook(input),
-                None => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
-            },
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }
@@ -517,6 +515,22 @@ impl Host for FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .push((topic.to_owned(), data));
         Box::pin(async { Ok(()) })
+    }
+
+    fn emit_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        let res = if topic == TOPIC_APPROVAL_CHECK {
+            match &self.ops_submit {
+                Some(hook) => hook(data),
+                None => Ok(data),
+            }
+        } else {
+            Ok(data)
+        };
+        Box::pin(async move { res })
     }
 
     fn now_ms(&self) -> i64 {

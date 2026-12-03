@@ -1,5 +1,4 @@
 undeclared	plugins/dyna	service.commands	optional slash-command registration
-undeclared	plugins/dyna	service.dyna_ops	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_profiles	rooms-ops-profiles-ui untangling design
 undeclared	plugins/dyna	service.dyna_responsibilities	optional holds integration
 undeclared	plugins/dyna	service.fs_local	optional local transcript export
@@ -32,8 +31,6 @@ undeclared	plugins/dyna/ui	service.dyna_rooms	rooms-ops-profiles-ui untangling d
 undeclared	plugins/dyna/ui	service.ui	optional UI theme/snapshot
 undeclared	plugins/dyna/ui	service.ui.shell	optional shell slot/view registration
 undeclared	plugins/remote/connect	service.ui.shell	optional UI registration
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
-cycle	plugins/dyna --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.dyna_responsibilities)--> plugins/dyna/responsibilities --(service.session_inbox)--> plugins/dyna	checkins tick calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.dyna_ops)--> plugins/dyna/ops --(service.session_inbox)--> plugins/dyna	ops calls generic session_inbox (also provided by rooms)
 cycle	plugins/dyna --(service.dyna_profiles)--> plugins/dyna/profiles --(service.session_tree)--> plugins/dyna	profiles calls generic session_tree (also provided by rooms)

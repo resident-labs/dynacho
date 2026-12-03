@@ -62,6 +62,14 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
     dispatch_method(host, gate, meta.method, input).await
 }
 
+pub(crate) async fn on_approval_check<H: Host + ?Sized>(
+    host: &H,
+    gate: &Gate,
+    input: Value,
+) -> Result<Value, HostError> {
+    encode(&handle_op_submit(host, gate, decode(input)?).await?)
+}
+
 async fn dispatch_method<H: Host + ?Sized>(
     host: &H,
     gate: &Gate,

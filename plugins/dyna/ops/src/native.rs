@@ -1,13 +1,14 @@
 use std::sync::Mutex;
 
-use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
+use nacho_kernel::{BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
 use crate::host::{Gate, Host, HostError, HostFuture};
 use crate::integrations::{cancel_tick, schedule_tick};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, TOPIC_TICK, TOPIC_TRANSFERRED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_CLOSED, TOPIC_TICK,
+    TOPIC_TRANSFERRED, VERSION,
 };
 use crate::tools;
 use crate::ui;
@@ -97,6 +98,7 @@ impl PluginInstance for DynaOpsNativePlugin {
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
+            let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -159,6 +161,25 @@ impl PluginInstance for DynaOpsNativePlugin {
             let host = ContextHost { ctx };
             api::on_event(&host, &self.gate, topic, value).await;
             Ok(())
+        })
+    }
+
+    fn on_intercept<'a>(
+        &'a self,
+        topic: &'a str,
+        data: Payload,
+    ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
+        Box::pin(async move {
+            if topic != TOPIC_APPROVAL_CHECK {
+                return Ok(InterceptOutcome::Pass(data));
+            }
+            let ctx = self.mounted_ctx()?;
+            let host = ContextHost { ctx };
+            let value = request_json(&data)?;
+            let output = api::on_approval_check(&host, &self.gate, value)
+                .await
+                .map_err(kernel_error)?;
+            Ok(InterceptOutcome::Halt(Payload::json(&output)?))
         })
     }
 }
