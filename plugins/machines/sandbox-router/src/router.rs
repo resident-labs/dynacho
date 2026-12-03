@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_json, encode};
 use crate::manifest::{
-    ID, LOCAL_RUNTIME_ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE, TICK_INTERVAL_MS,
-    TICK_TIMER_ID, TOPIC_TICK,
+    HOST_FALLBACK_RUNTIME_ID, ID, NAMESPACE, PIN_PREFIX, POLICY_KEY, RUNTIME_ID, SERVICE,
+    TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_TICK,
 };
 use crate::policy::{
     MonthlyUsage, PinRecord, RouterPolicy, TierConfig, accrue_usage, elapsed_billable_secs,
@@ -42,25 +42,36 @@ pub(crate) async fn list_ready_runtimes<H: Host>(host: &H) -> Vec<RuntimeTarget>
     let Ok(listed) = call_json::<_, _, ListRuntimesRes>(host, services::RUNTIMES, "list", &Value::Null).await else {
         return Vec::new();
     };
-    listed
-        .runtimes
-        .into_iter()
-        .filter(|rt| {
-            rt.readiness == RuntimeReadiness::Ready
-                && rt.id != RUNTIME_ID
-                && rt.service != SERVICE
-                && rt.id != "agent-cli"
-        })
-        .collect()
+    let mut capable = Vec::new();
+    for rt in listed.runtimes {
+        if rt.readiness != RuntimeReadiness::Ready
+            || rt.id == RUNTIME_ID
+            || rt.service == SERVICE
+        {
+            continue;
+        }
+        if call_json::<_, _, SandboxCapacityRes>(
+            host,
+            &rt.service,
+            METHOD_SANDBOX_CAPACITY,
+            &Value::Null,
+        )
+        .await
+        .is_ok()
+        {
+            capable.push(rt);
+        }
+    }
+    capable
 }
 
-pub(crate) fn allows_local_isolate(policy: &RouterPolicy) -> bool {
+pub(crate) fn allows_host_isolate(policy: &RouterPolicy) -> bool {
     policy.fallback_local
-        || policy
+        && policy
             .isolate_runtime_id
             .as_deref()
             .map(str::trim)
-            .is_some_and(|id| id == LOCAL_RUNTIME_ID)
+            .is_none_or(str::is_empty)
 }
 
 pub(crate) async fn resolve_isolate_service<H: Host>(
@@ -69,7 +80,7 @@ pub(crate) async fn resolve_isolate_service<H: Host>(
 ) -> Option<String> {
     let ready = list_ready_runtimes(host).await;
     if let Some(id) = policy.isolate_runtime_id.as_deref().map(str::trim) {
-        if id.is_empty() || id == LOCAL_RUNTIME_ID {
+        if id.is_empty() {
             return None;
         }
         return ready
@@ -109,8 +120,8 @@ async fn wake_existing_pin<H: Host>(
     ready: &[RuntimeTarget],
     pin: &mut PinRecord,
 ) -> Result<(PinRecord, Value), HostError> {
-    if pin.runtime_id == LOCAL_RUNTIME_ID {
-        return Ok((pin.clone(), local_ensure_reply(&pin.session_id)?));
+    if pin.is_host_fallback() {
+        return Ok((pin.clone(), host_fallback_ensure_reply(&pin.session_id)?));
     }
     if !ready.iter().any(|rt| rt.id == pin.runtime_id) {
         return Err(HostError::new(
@@ -145,10 +156,7 @@ pub(crate) fn effective_vm_tiers(policy: &RouterPolicy, ready: &[RuntimeTarget])
         tiers.sort_by_key(|tier| tier.priority);
         return tiers;
     }
-    let mut discovered: Vec<&RuntimeTarget> = ready
-        .iter()
-        .filter(|rt| rt.id != LOCAL_RUNTIME_ID)
-        .collect();
+    let mut discovered: Vec<&RuntimeTarget> = ready.iter().collect();
     discovered.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
     discovered
         .into_iter()
@@ -192,6 +200,7 @@ async fn place_new_session<H: Host>(
             session_id: session_id.to_owned(),
             runtime_id: target.id.clone(),
             service: target.service.clone(),
+            host_fallback: false,
             pinned_at_ms: now_ms,
             active_since_ms: Some(now_ms),
         };
@@ -199,7 +208,7 @@ async fn place_new_session<H: Host>(
         return Ok((pin, reply));
     }
     if policy.fallback_local {
-        return pin_local_fallback(host, ready, session_id, now_ms).await;
+        return pin_host_fallback(host, session_id, now_ms).await;
     }
     Err(HostError::new(
         "no_sandbox_capacity",
@@ -207,32 +216,27 @@ async fn place_new_session<H: Host>(
     ))
 }
 
-async fn pin_local_fallback<H: Host>(
+async fn pin_host_fallback<H: Host>(
     host: &H,
-    ready: &[RuntimeTarget],
     session_id: &str,
     now_ms: u64,
 ) -> Result<(PinRecord, Value), HostError> {
-    let local_service = ready
-        .iter()
-        .find(|rt| rt.id == LOCAL_RUNTIME_ID)
-        .map(|rt| rt.service.clone())
-        .unwrap_or_else(|| "service.runtime.local".to_owned());
     let pin = PinRecord {
         session_id: session_id.to_owned(),
-        runtime_id: LOCAL_RUNTIME_ID.to_owned(),
-        service: local_service,
+        runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
+        service: String::new(),
+        host_fallback: true,
         pinned_at_ms: now_ms,
         active_since_ms: None,
     };
     store::put(host, NAMESPACE, &pin_key(session_id), &pin).await?;
-    Ok((pin, local_ensure_reply(session_id)?))
+    Ok((pin, host_fallback_ensure_reply(session_id)?))
 }
 
-fn local_ensure_reply(session_id: &str) -> Result<Value, HostError> {
+fn host_fallback_ensure_reply(session_id: &str) -> Result<Value, HostError> {
     encode(&SandboxEnsureRes {
         session_id: session_id.to_owned(),
-        runtime_id: LOCAL_RUNTIME_ID.to_owned(),
+        runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
         ready: true,
         detail: Some("fallback_local".to_owned()),
     })

@@ -41,6 +41,17 @@ impl FakeHost {
         readiness: RuntimeReadiness,
         priority: i32,
     ) {
+        self.add_non_sandbox_runtime_with_priority(id, service, readiness, priority);
+        self.set_capacity(service, None, true);
+    }
+
+    fn add_non_sandbox_runtime_with_priority(
+        &self,
+        id: &str,
+        service: &str,
+        readiness: RuntimeReadiness,
+        priority: i32,
+    ) {
         self.runtimes.lock().unwrap().push(RuntimeTarget {
             id: id.to_owned(),
             plugin_id: format!("test.{id}"),
@@ -357,7 +368,7 @@ fn fallback_local_routes_when_tiers_exhausted_and_evicts_session_locks() {
 
     let ensured: SandboxEnsureRes =
         decode(dispatch(METHOD_SANDBOX_ENSURE, json!({ "session_id": "s-loc" })).unwrap()).unwrap();
-    assert_eq!(ensured.runtime_id, "local");
+    assert_eq!(ensured.runtime_id, "host");
     assert!(ensured.ready);
     assert_eq!(locks.len(), 1);
 
@@ -389,7 +400,7 @@ fn isolate_first_keeps_cheap_tools_off_vm_and_promotes_on_shell() {
         "configure",
         json!({
             "isolate_first": true,
-            "isolate_runtime_id": "local",
+            "fallback_local": true,
             "tiers": [{ "runtime_id": "podman", "priority": 10, "enabled": true }]
         }),
     )
@@ -552,7 +563,18 @@ fn unconfigured_policy_discovers_ready_runtimes_by_priority() {
     assert!(policy.isolate_first);
     assert!(policy.tiers.is_empty());
 
-    host.add_runtime_with_priority("local", "service.runtime.local", RuntimeReadiness::Ready, 50);
+    host.add_non_sandbox_runtime_with_priority(
+        "local",
+        "service.runtime.local",
+        RuntimeReadiness::Ready,
+        50,
+    );
+    host.add_non_sandbox_runtime_with_priority(
+        "agent-cli",
+        "service.dyna_acp_agent",
+        RuntimeReadiness::Ready,
+        90,
+    );
     host.add_runtime_with_priority(
         "cloudflare",
         "service.runtime.cloudflare",

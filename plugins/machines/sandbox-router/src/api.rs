@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, SessionLocks, call_void, decode, encode};
 use crate::manifest::{
-    ID, LOCAL_RUNTIME_ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK, USAGE_PREFIX,
+    HOST_FALLBACK_RUNTIME_ID, ID, NAMESPACE, POLICY_KEY, RUNTIME_ID, SERVICE, TOPIC_TICK,
+    USAGE_PREFIX,
 };
 use crate::policy::{MonthlyUsage, PinRecord, RouterPolicy, pin_key, tool_requires_vm};
 use crate::router;
@@ -117,7 +118,7 @@ async fn list_tools<H: Host>(
             host.call(&service, METHOD_SANDBOX_LIST_TOOLS, encode(&req)?)
                 .await
         }
-        None if router::allows_local_isolate(&policy) => {
+        None if router::allows_host_isolate(&policy) => {
             host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
                 .await
         }
@@ -133,7 +134,7 @@ async fn list_tools_on_pin<H: Host>(
     pin: &PinRecord,
     req: &SandboxListToolsReq,
 ) -> Result<Value, HostError> {
-    if pin.runtime_id == LOCAL_RUNTIME_ID {
+    if pin.is_host_fallback() {
         host.call(services::TOOLS, "list_defs", json!({ "host_only": true }))
             .await
     } else {
@@ -173,7 +174,7 @@ async fn invoke_isolate_or_promote<H: Host>(
     input: Value,
 ) -> Result<Value, HostError> {
     let isolate_service = router::resolve_isolate_service(host, policy).await;
-    if isolate_service.is_none() && !router::allows_local_isolate(policy) {
+    if isolate_service.is_none() && !router::allows_host_isolate(policy) {
         let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
         return invoke_on_pin(host, &pin, input).await;
     }
@@ -191,7 +192,7 @@ async fn invoke_isolate_or_promote<H: Host>(
         Ok(val) => Ok(val),
         Err(err) if is_promotion_error(&err) => {
             let (pin, _) = router::ensure_pinned(host, locks, sid).await?;
-            if pin.runtime_id == LOCAL_RUNTIME_ID && isolate_service.is_none() {
+            if pin.is_host_fallback() && isolate_service.is_none() {
                 return Err(err);
             }
             invoke_on_pin(host, &pin, input).await
@@ -205,7 +206,7 @@ async fn invoke_on_pin<H: Host>(
     pin: &PinRecord,
     input: Value,
 ) -> Result<Value, HostError> {
-    if pin.runtime_id == LOCAL_RUNTIME_ID {
+    if pin.is_host_fallback() {
         host.call(services::TOOLS, "invoke", with_host_only(input))
             .await
     } else {
@@ -271,7 +272,7 @@ async fn unpin_session<H: Host>(
         let _guard = locks.lock_session(&req.session_id).await;
         if let Some(mut pin) = router::load_pin(host, &req.session_id).await? {
             let _ = router::settle_active_usage(host, &mut pin, false).await;
-            if pin.runtime_id != LOCAL_RUNTIME_ID {
+            if !pin.is_host_fallback() {
                 let _ = host
                     .call(
                         &pin.service,
@@ -303,10 +304,10 @@ async fn sleep_compute<H: Host>(
             ..ComputeStatus::default()
         });
     };
-    if pin.runtime_id == LOCAL_RUNTIME_ID {
+    if pin.is_host_fallback() {
         return encode(&ComputeStatus {
             session_id: sid,
-            runtime_id: LOCAL_RUNTIME_ID.to_owned(),
+            runtime_id: HOST_FALLBACK_RUNTIME_ID.to_owned(),
             state: ComputeState::None,
             ..ComputeStatus::default()
         });
@@ -327,7 +328,7 @@ async fn clear_session<H: Host>(
         let _guard = locks.lock_session(&sid).await;
         if let Some(mut pin) = router::load_pin(host, &sid).await? {
             let _ = router::settle_active_usage(host, &mut pin, false).await;
-            if pin.runtime_id != LOCAL_RUNTIME_ID {
+            if !pin.is_host_fallback() {
                 let _ = host.call(&pin.service, "clear", input).await;
             }
             store::delete(host, NAMESPACE, &pin_key(&sid)).await?;
@@ -349,23 +350,23 @@ async fn forward_pinned<H: Host>(
     let sid = session_id_of(&input)?;
     let pin = router::load_pin(host, &sid).await?;
     if let Some(ref record) = pin
-        && record.runtime_id != LOCAL_RUNTIME_ID
+        && !record.is_host_fallback()
     {
         return host.call(&record.service, method, input).await;
     }
     match method {
         "compute_status" => {
             let policy = router::load_policy(host).await.unwrap_or_default();
-            let is_local_pin = pin.is_some();
+            let is_host_pin = pin.is_some();
             encode(&ComputeStatus {
                 session_id: sid,
-                runtime_id: if is_local_pin {
-                    LOCAL_RUNTIME_ID.to_owned()
+                runtime_id: if is_host_pin {
+                    HOST_FALLBACK_RUNTIME_ID.to_owned()
                 } else {
                     RUNTIME_ID.to_owned()
                 },
                 state: ComputeState::None,
-                tier: (!is_local_pin && policy.isolate_first).then(|| "isolate".to_owned()),
+                tier: (!is_host_pin && policy.isolate_first).then(|| "isolate".to_owned()),
                 ..ComputeStatus::default()
             })
         }
