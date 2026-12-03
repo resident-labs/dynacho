@@ -127,10 +127,8 @@ pub(crate) async fn authorize_git_http(
         if let Some(reason) = check_push_allowed(
             state,
             Arc::clone(&host),
-            &tok_rec,
-            &node,
-            &registered.repo,
-            &req.refs,
+            (&tok_rec, &node),
+            (&registered.repo, &req.refs),
         )
         .await?
         {
@@ -151,11 +149,11 @@ pub(crate) async fn authorize_git_http(
 async fn check_push_allowed(
     state: &PluginState,
     host: Arc<dyn Host>,
-    tok_rec: &StoredGitToken,
-    node: &SessionTreeNode,
-    repo: &str,
-    refs: &[String],
+    actor: (&StoredGitToken, &SessionTreeNode),
+    target: (&str, &[String]),
 ) -> Result<Option<String>, HostError> {
+    let (tok_rec, node) = actor;
+    let (repo, refs) = target;
     if refs.is_empty() {
         return Ok(None);
     }
@@ -174,9 +172,14 @@ async fn check_push_allowed(
     let owned_pr_branches: Vec<&str> = prs
         .values()
         .filter(|row| {
+            let push_repo = if row.head_repo.is_empty() {
+                row.pr.repo.as_str()
+            } else {
+                row.head_repo.as_str()
+            };
             row.session_id == tok_rec.session_id
                 && row.pr.state == PrState::Open
-                && row.pr.repo.eq_ignore_ascii_case(repo)
+                && push_repo.eq_ignore_ascii_case(repo)
                 && !row.head_branch.is_empty()
         })
         .map(|row| row.head_branch.as_str())

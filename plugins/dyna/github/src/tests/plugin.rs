@@ -376,6 +376,14 @@ async fn test_watches_follow_the_registered_room() {
     call_owner(
         &state,
         &host,
+        "unregister_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
         "register_repo",
         json!({ "repo": "owner/repo", "room_id": "room2", "pr_events": true }),
     )

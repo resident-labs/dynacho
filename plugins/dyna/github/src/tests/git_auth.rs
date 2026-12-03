@@ -121,12 +121,7 @@ async fn authorize_git_http_enforces_branch_rules_and_session_close_revocation()
         &state,
         &host,
         "authorize_git_http",
-        json!({
-            "token": token,
-            "repo": "acme/widget",
-            "op": "push",
-            "refs": ["refs/heads/root", "refs/heads/root-fix"]
-        }),
+        json!({ "token": token, "repo": "acme/widget", "op": "push", "refs": ["refs/heads/root", "refs/heads/root-fix"] }),
     )
     .await
     .unwrap();
@@ -147,9 +142,7 @@ async fn authorize_git_http_enforces_branch_rules_and_session_close_revocation()
     }
 
     let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
-    api::on_event(&state, h, TOPIC_SESSION_CLOSED, json!({ "closed": ["ses_1"] }))
-        .await
-        .unwrap();
+    api::on_event(&state, h, TOPIC_SESSION_CLOSED, json!({ "closed": ["ses_1"] })).await.unwrap();
     let revoked = call_owner(
         &state,
         &host,

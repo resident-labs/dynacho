@@ -191,12 +191,57 @@ impl MockHost {
         self.state.lock().unwrap().sandbox_calls.clone()
     }
 
-    pub(crate) fn remove_session(&self, session_id: &str) {
-        self.state
-            .lock()
-            .unwrap()
-            .sessions
-            .retain(|(_, sid, _)| sid != session_id);
+    fn handle_runtimes(&self, method: &str, input: &Value) -> Result<Value, HostError> {
+        let s = self.state.lock().unwrap();
+        match method {
+            "get_thread_sandbox" => {
+                let sid = input["session_id"].as_str().unwrap_or("");
+                Ok(json!({ "session_id": sid, "runtime_id": s.sandbox_runtime_id }))
+            }
+            "list" => {
+                let runtimes = s
+                    .sandbox_runtime_id
+                    .as_ref()
+                    .map(|id| {
+                        vec![json!({
+                            "id": id,
+                            "plugin_id": "test.sandbox",
+                            "service": "service.test_sandbox",
+                            "label": "Test Sandbox",
+                            "icon": "box",
+                            "description": "test",
+                            "readiness": "ready"
+                        })]
+                    })
+                    .unwrap_or_default();
+                Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
+            }
+            _ => Err(HostError::new("unknown_method", method)),
+        }
+    }
+
+    fn handle_test_sandbox(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let mut s = self.state.lock().unwrap();
+        s.sandbox_calls.push((method.to_owned(), input));
+        if let Some(ref msg) = s.sandbox_fail_msg {
+            Ok(json!({
+                "ok": false,
+                "summary": "exit 1",
+                "output": msg,
+                "additions": 0,
+                "deletions": 0,
+                "exit_code": 1
+            }))
+        } else {
+            Ok(json!({
+                "ok": true,
+                "summary": "exit 0",
+                "output": "ok",
+                "additions": 0,
+                "deletions": 0,
+                "exit_code": 0
+            }))
+        }
     }
 
     fn tree_node(s: &MockState, room: &str, id: &str, name: &str) -> SessionTreeNode {
@@ -505,57 +550,8 @@ impl Host for MockHost {
                     .push((method.to_owned(), input));
                 Ok(json!({}))
             }
-            services::RUNTIMES => {
-                let s = self.state.lock().unwrap();
-                match method {
-                    "get_thread_sandbox" => {
-                        let sid = input["session_id"].as_str().unwrap_or("");
-                        Ok(json!({ "session_id": sid, "runtime_id": s.sandbox_runtime_id }))
-                    }
-                    "list" => {
-                        let runtimes = s
-                            .sandbox_runtime_id
-                            .as_ref()
-                            .map(|id| {
-                                vec![json!({
-                                    "id": id,
-                                    "plugin_id": "test.sandbox",
-                                    "service": "service.test_sandbox",
-                                    "label": "Test Sandbox",
-                                    "icon": "box",
-                                    "description": "test",
-                                    "readiness": "ready"
-                                })]
-                            })
-                            .unwrap_or_default();
-                        Ok(json!({ "runtimes": runtimes, "default_runtime_id": "local" }))
-                    }
-                    _ => Err(HostError::new("unknown_method", method)),
-                }
-            }
-            "service.test_sandbox" => {
-                let mut s = self.state.lock().unwrap();
-                s.sandbox_calls.push((method.to_owned(), input));
-                if let Some(ref msg) = s.sandbox_fail_msg {
-                    Ok(json!({
-                        "ok": false,
-                        "summary": "exit 1",
-                        "output": msg,
-                        "additions": 0,
-                        "deletions": 0,
-                        "exit_code": 1
-                    }))
-                } else {
-                    Ok(json!({
-                        "ok": true,
-                        "summary": "exit 0",
-                        "output": "ok",
-                        "additions": 0,
-                        "deletions": 0,
-                        "exit_code": 0
-                    }))
-                }
-            }
+            services::RUNTIMES => self.handle_runtimes(method, &input),
+            "service.test_sandbox" => self.handle_test_sandbox(method, input),
             _ => Err(HostError::new("service_not_found", service)),
         };
         Box::pin(async move { res })

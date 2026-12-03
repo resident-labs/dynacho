@@ -780,14 +780,15 @@ pub(crate) async fn register_repo(
     {
         let _hold = host.gate().hold().await;
         let mut repos = load_repos(host).await?;
-        if let Some(existing) = repos.get(&req.repo)
-            && existing.room_id != req.room_id
+        if let Some(existing) = repos
+            .values()
+            .find(|r| r.repo.eq_ignore_ascii_case(&req.repo) && r.room_id != req.room_id)
         {
             return Err(HostError::new(
                 "conflict",
                 format!(
                     "repository {} is already registered to room {}",
-                    req.repo, existing.room_id
+                    existing.repo, existing.room_id
                 ),
             ));
         }

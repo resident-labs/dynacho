@@ -159,13 +159,13 @@ fn build_prepare_script(
         "set -eu".to_owned(),
         "mkdir -p /workspace".to_owned(),
         format!(
-            "umask 077 && printf '%s\\n' {} > \"$HOME/.git-credentials\" && chmod 600 \"$HOME/.git-credentials\"",
+            "(umask 077 && printf '%s\\n' {} > \"$HOME/.git-credentials\" && chmod 600 \"$HOME/.git-credentials\")",
             shell_quote(&cred_line)
         ),
         "git config --global credential.helper store".to_owned(),
         "git config --global user.name 'Dyna'".to_owned(),
         "git config --global user.email 'dyna@local'".to_owned(),
-        "git config --global --add safe.directory '*'".to_owned(),
+        "git config --global --replace-all safe.directory '*'".to_owned(),
     ];
     for repo in repos {
         let Some((owner, _)) = repo.split_once('/') else {
