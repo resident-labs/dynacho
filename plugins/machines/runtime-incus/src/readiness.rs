@@ -60,6 +60,7 @@ async fn ensure_workspace<H: Host>(
     let name = instance_name_for_session(session_id);
     let remote = client::get_instance(host, config, &name).await?;
     if let (Some(proof), Some(instance)) = (&saved, &remote)
+        && instance.has_identity(&name)
         && proof.matches(&name, &instance.created_at)
     {
         return reuse_prepared(host, config, session_id, (proof, instance), previous).await;
@@ -72,8 +73,9 @@ async fn ensure_workspace<H: Host>(
     if started {
         activity::append(host, session_id, Activity::Preparing).await;
     }
-    let proof = prepare_workspace(host, config, name, remote).await?;
+    let proof = observe_started_instance(host, config, name, remote).await?;
     let record = record_activity(host, config, session_id, &proof, previous).await?;
+    client::ensure_workspace_dir(host, config, &proof.name).await?;
     store::put(host, NAMESPACE, &key, &proof).await?;
     activity::record_start(host, session_id, started).await;
     if saved.is_some_and(|old| !old.matches(&proof.name, &proof.created_at)) {
@@ -115,7 +117,7 @@ fn ready_key(session_id: &str) -> String {
     format!("{READY_PREFIX}{session_id}")
 }
 
-async fn prepare_workspace<H: Host>(
+async fn observe_started_instance<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
     name: String,
@@ -126,18 +128,17 @@ async fn prepare_workspace<H: Host>(
     } else {
         client::create_instance(host, config, &name).await?;
     }
-    client::ensure_workspace_dir(host, config, &name).await?;
     let observed = match remote {
         Some(instance) => Some(instance),
         None => client::get_instance(host, config, &name).await?,
     };
     let created_at = observed
-        .map(|i| i.created_at)
-        .filter(|stamp| !stamp.is_empty() && stamp != "0001-01-01T00:00:00Z")
+        .filter(|instance| instance.has_identity(&name))
+        .map(|instance| instance.created_at)
         .ok_or_else(|| {
             HostError::new(
                 "incus_instance_identity",
-                format!("Incus did not report a creation time for {name}"),
+                format!("Incus did not report a valid identity for {name}"),
             )
         })?;
     Ok(ReadyInstance { name, created_at })

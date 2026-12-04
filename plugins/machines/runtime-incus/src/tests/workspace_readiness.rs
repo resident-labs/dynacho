@@ -31,10 +31,8 @@ async fn assert_workspace_setup_retries(previously_tracked: bool) {
         .unwrap_err();
     assert_eq!(error.code, "incus_workspace");
     assert!(ready(&host, sid).is_none());
-    assert_eq!(
-        api::load_instance(&host, sid).await.unwrap(),
-        previous_activity
-    );
+    let failed_setup = api::load_instance(&host, sid).await.unwrap().unwrap();
+    assert_eq!(failed_setup.created_at, "2026-12-03T00:00:00Z");
     if let Some(mut late_activity) = previous_activity {
         late_activity.last_active_ms = 30;
         api::save_instance(&host, &gate, &late_activity)

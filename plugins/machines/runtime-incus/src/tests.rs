@@ -110,6 +110,16 @@ impl FakeHost {
         self.set_instance_json(name, instance_envelope(name, status, CREATED_AT));
     }
 
+    fn mock_stopped_without_snapshots(&self, name: &str, stamp: &str) {
+        self.set_instance_json(name, instance_envelope(name, "Stopped", stamp));
+        self.set_http_json(
+            "GET",
+            &format!("/1.0/instances/{name}/snapshots"),
+            200,
+            json!({"type":"sync", "metadata":[]}),
+        );
+    }
+
     fn set_instance_json(&self, name: &str, body: Value) {
         self.set_http_reply(
             "GET",
@@ -739,6 +749,7 @@ async fn remote_git_and_clear_work_end_to_end() {
     assert_eq!(diff.additions, 1);
     assert_eq!(diff.deletions, 1);
 
+    host.mock_stopped_without_snapshots(&name, CREATED_AT);
     let _ = dispatch_ok(&host, &gate, "clear", json!({ "session_id": "ses-git" })).await;
     assert!(api::load_instance(&host, "ses-git").await.unwrap().is_none());
 }

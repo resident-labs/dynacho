@@ -149,6 +149,7 @@ async fn changed_project_or_clear_cannot_prove_a_replacement() {
     host.set_instance_json(&name, instance_envelope(&name, "Running", NEXT_CREATION));
     ensure(&host, &gate, SID).await;
     state_wait(&host, json!({ "status_code": 200, "err": "" }));
+    host.mock_stopped_without_snapshots(&name, NEXT_CREATION);
     dispatch_ok(&host, &gate, "clear", json!({ "session_id": SID })).await;
     host.mock_incus_instance(&name, "Running");
     ensure(&host, &gate, SID).await;
