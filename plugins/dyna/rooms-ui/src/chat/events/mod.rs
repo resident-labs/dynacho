@@ -6,6 +6,7 @@ mod tools;
 use std::collections::BTreeMap;
 
 use dyna_room::handoff::{could_carry_inline, split_marked_input};
+use dyna_room::render::{InputPart, InputSender, ParsedInputFrame, parse_input};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{
@@ -15,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::chat::nodes::{self, Action};
+use crate::chat::notice;
 
 pub(crate) use self::post::PostPlace;
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
@@ -83,7 +85,11 @@ pub(crate) fn build(
         match event.kind.as_str() {
             "user_message" => {
                 flush_assistant_turn(&mut turn_items, &mut nodes);
-                nodes.push(user_message(event, marks.get(&event.seq).copied()));
+                if let Some(node) =
+                    user_message(place.session_id, event, marks.get(&event.seq).copied())
+                {
+                    nodes.push(node);
+                }
             }
             "assistant_message" => {
                 let show_actions = !next_in_same_turn(&events[idx + 1..]);
@@ -355,49 +361,22 @@ fn user_images(payload: &Value) -> Vec<ImageAttachment> {
         .unwrap_or_default()
 }
 
-fn strip_dyna_envelopes(text: &str) -> String {
-    let mut kept: Vec<&str> = Vec::new();
-    let mut skip_blank = false;
-    for line in text.lines() {
-        if line.starts_with("[Dyna] ") {
-            skip_blank = true;
-            continue;
-        }
-        if skip_blank && line.trim().is_empty() {
-            continue;
-        }
-        skip_blank = false;
-        kept.push(line);
-    }
-    while kept.last().is_some_and(|line| line.trim().is_empty()) {
-        kept.pop();
-    }
-    kept.join("\n")
-}
-
 pub(crate) fn format_user_display_text(text: &str) -> String {
-    let stripped;
-    let body = if text.starts_with("[Dyna] ") {
-        stripped = strip_dyna_envelopes(text);
-        stripped.as_str()
-    } else {
-        text
-    };
-    let mut out = String::with_capacity(body.len());
+    let mut out = String::with_capacity(text.len());
     let mut cursor = 0;
-    while cursor < body.len() {
-        let Some(rel_start) = body[cursor..].find("[Image:") else {
-            out.push_str(&body[cursor..]);
+    while cursor < text.len() {
+        let Some(rel_start) = text[cursor..].find("[Image:") else {
+            out.push_str(&text[cursor..]);
             break;
         };
         let start = cursor + rel_start;
-        let Some(rel_end) = body[start..].find(']') else {
-            out.push_str(&body[cursor..]);
+        let Some(rel_end) = text[start..].find(']') else {
+            out.push_str(&text[cursor..]);
             break;
         };
         let end = start + rel_end + 1;
-        out.push_str(&body[cursor..start]);
-        let token = &body[start..end];
+        out.push_str(&text[cursor..start]);
+        let token = &text[start..end];
         if let Some(name) = mention_display_name(token) {
             out.push('[');
             out.push_str(name);
@@ -417,22 +396,80 @@ fn mention_display_name(token: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-pub(crate) fn user_message(event: &SessionEvent, prefix_bytes: Option<usize>) -> UiNode {
-    let key = event.seq.to_string();
+pub(crate) fn user_message(
+    session_id: &str,
+    event: &SessionEvent,
+    prefix_bytes: Option<usize>,
+) -> Option<UiNode> {
     let images = user_images(&event.payload);
     let raw = content(&event.payload);
-    let Some((prefix, input)) = prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes))
-    else {
-        return user_bubble(&key, &raw, images, None);
+    let (handoff, input) = match prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes)) {
+        Some((prefix, rest)) => (Some(prefix), rest),
+        None => (None, raw.as_str()),
     };
-    let bubble = user_bubble(&key, input, images, None);
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(8),
-            ..NodeStyle::default()
-        },
-        vec![handoff_disclosure(event.seq, prefix), bubble],
+    let mut items = Vec::new();
+    if let Some(prefix) = handoff {
+        items.push(handoff_disclosure(event.seq, prefix));
+    }
+    items.extend(render_input_parts(session_id, event.seq, input, images));
+    match items.len() {
+        0 => None,
+        1 => items.into_iter().next(),
+        _ => Some(nodes::boxed(
+            NodeStyle {
+                axis: Axis::Vertical,
+                gap: Some(8),
+                ..NodeStyle::default()
+            },
+            items,
+        )),
+    }
+}
+
+fn render_input_parts(
+    session_id: &str,
+    seq: u64,
+    input: &str,
+    images: Vec<ImageAttachment>,
+) -> Vec<UiNode> {
+    let parts = parse_input(input);
+    if let [part] = parts.as_slice()
+        && !is_engine_part(part)
+    {
+        return vec![user_bubble(&seq.to_string(), part.body, images, None)];
+    }
+    let mut out = Vec::with_capacity(parts.len() + usize::from(!images.is_empty()));
+    for (idx, part) in parts.iter().enumerate() {
+        if is_engine_part(part) {
+            let id = format!("session-notice-{session_id}-{seq}-{idx}");
+            out.push(notice::engine_notice(id, None, part.body));
+        } else {
+            out.push(user_bubble(
+                &format!("{seq}-{idx}"),
+                part.body,
+                Vec::new(),
+                None,
+            ));
+        }
+    }
+    if !images.is_empty() {
+        let key = if out.is_empty() {
+            seq.to_string()
+        } else {
+            format!("{seq}-images")
+        };
+        out.push(user_bubble(&key, "", images, None));
+    }
+    out
+}
+
+fn is_engine_part(part: &InputPart<'_>) -> bool {
+    matches!(
+        part.frame,
+        Some(ParsedInputFrame {
+            sender: InputSender::Engine,
+            ..
+        })
     )
 }
 
