@@ -701,4 +701,5 @@ mod marketplace;
 mod office_preview;
 mod optional_local_services;
 mod profile_resolution;
+mod sandbox_failover;
 mod wasm_sources;
