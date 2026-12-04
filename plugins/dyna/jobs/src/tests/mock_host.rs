@@ -199,7 +199,7 @@ impl MockHost {
             .lock()
             .unwrap()
             .files
-            .insert(format!("/tmp/dyna-jobs/{id}/identity"), "stale".to_owned());
+            .insert(format!("/tmp/dyna-jobs/{id}/pid"), "stale".to_owned());
     }
 
     pub(crate) fn write_exit_record(&self, id: &str, record: &str) {
@@ -423,9 +423,7 @@ impl MockHost {
         let status = if let Some(exit) = exit {
             format!("exit {exit}")
         } else if let Some(pgid) = s.pgids.get(id).copied() {
-            if command.contains("echo unverified")
-                && s.files.contains_key(&format!("{dir}/identity"))
-            {
+            if command.contains("echo unverified") && s.files.contains_key(&format!("{dir}/pid")) {
                 return ("unverified".to_owned(), 0);
             }
             if s.alive.contains(&pgid) {

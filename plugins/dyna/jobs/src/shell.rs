@@ -73,13 +73,12 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     } else {
         ""
     };
-    // Publish pid last: a stop racing launch must not see a PID without its evidence.
+    // Publish one record so cleanup cannot leave a reader with the PID but
+    // without its evidence. PID-only records remain the compatibility format.
     let runner = quote(&format!(
         "{GROUP_IDENTITY}\n\
-         if identity=$(group_identity \"$$\"); then \
-             printf '%s\\n' \"$identity\" >\"$d/identity\" || exit 1; \
-         fi; \
-         printf '%s\\n' \"$$\" >\"$d/pid.tmp\" && mv \"$d/pid.tmp\" \"$d/pid\" || exit 1; \
+         record=$$; if identity=$(group_identity \"$$\"); then record=\"$$ $identity\"; fi; \
+         printf '%s\\n' \"$record\" >\"$d/pid.tmp\" && mv \"$d/pid.tmp\" \"$d/pid\" || exit 1; \
          if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
          printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\""
@@ -112,12 +111,14 @@ fn read_command(dir: &str, from: usize) -> String {
 
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
-    let check = r#"if [ -e "$d/identity" ] || [ -L "$d/identity" ]; then
-        if ! recorded=$(cat "$d/identity" 2>/dev/null) ||
-           ! current=$(group_identity "$pid") || [ "$recorded" != "$current" ]; then
-            echo unverified; exit 0
-        fi
-    fi; "#;
+    let check = r#"pid=${record%% *};
+        case "$pid" in ""|*[!0-9]*) echo unverified; exit 0;; esac;
+        if ! [ "$pid" -gt 1 ] 2>/dev/null; then echo unverified; exit 0; fi;
+        if [ "$record" != "$pid" ]; then
+            if ! current=$(group_identity "$pid") || [ "$record" != "$pid $current" ]; then
+                echo unverified; exit 0
+            fi
+        fi; "#;
     let signal = if stopping {
         "if [ \"$has_exit\" = no ]; then kill -KILL \"-$pid\" 2>/dev/null || :; fi; "
     } else {
@@ -129,7 +130,7 @@ pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
          if [ \"$code\" -ge -2147483648 ] 2>/dev/null && [ \"$code\" -le 2147483647 ] 2>/dev/null; then \
            printf 'exit %s %s\\n' \"$code\" \"$ended\"; \
          elif [ ! -s \"$d/pid\" ]; then echo pending; \
-         elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
+         elif record=$(cat \"$d/pid\" 2>/dev/null); then \
            {check}if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
          else exit 1; fi"
     )

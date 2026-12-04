@@ -97,19 +97,22 @@ async fn stop_probe_does_not_signal_a_reused_group() -> Result<(), Box<dyn Error
     let dir = dir.trim();
     let mut bystander = waiting_child(0)?;
     let pid = bystander.id().ok_or("missing bystander PID")?;
-    fs::write(format!("{dir}/pid"), pid.to_string())?;
     fs::write(
-        format!("{dir}/identity"),
-        "0 00000000-0000-0000-0000-000000000000\n",
+        format!("{dir}/pid"),
+        format!("{pid} 0 00000000-0000-0000-0000-000000000000\n"),
     )?;
     // Use the real group probe, but intercept any attempt to terminate it.
     let command = format!(
         r#"kill() {{ if [ "$1" = -KILL ]; then echo unexpected-signal; else command kill "$@"; fi; }}; {}"#,
         probe_command(dir, true)
     );
-    let result = shell_output("sh", &command).await?;
+    assert_eq!(shell_output("sh", &command).await?, "unverified\n");
+    let cleanup_race = format!(
+        r#"cat() {{ command cat "$@"; case "$1" in */pid) rm -rf "${{1%/pid}}";; esac; }}; {command}"#,
+    );
+    let result = shell_output("sh", &cleanup_race).await?;
     assert!(bystander.try_wait()?.is_none());
-    fs::remove_dir_all(dir)?;
+    assert!(!fs::exists(dir)?);
     assert_eq!(result, "unverified\n");
     Ok(())
 }
@@ -133,8 +136,10 @@ async fn check_recorded_identity(dir: &str) -> Result<(), Box<dyn Error>> {
         + Duration::from_secs(30))
     .as_millis();
     shell_output("sh", &start_command(dir, "sleep 4", i64::try_from(expiry)?)).await?;
-    let pid = fs::read_to_string(format!("{dir}/pid"))?;
-    let stat = fs::read_to_string(format!("/proc/{}/stat", pid.trim()))?;
+    let path = format!("{dir}/pid");
+    let identity = fs::read_to_string(&path)?;
+    let pid = identity.split_once(' ').ok_or("missing identity")?.0;
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat"))?;
     let ticks = stat
         .rsplit_once(") ")
         .ok_or("missing stat comm")?
@@ -143,18 +148,16 @@ async fn check_recorded_identity(dir: &str) -> Result<(), Box<dyn Error>> {
         .nth(19)
         .ok_or("missing start time")?;
     let boot = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
-    let path = format!("{dir}/identity");
-    let identity = fs::read_to_string(&path)?;
-    assert_eq!(identity, format!("{ticks} {boot}"));
+    assert_eq!(identity, format!("{pid} {ticks} {boot}"));
     let probe = format!(
         r#"kill() {{ if [ "$1" = -KILL ]; then echo attempted; else command kill "$@"; fi; }}; {}"#,
         probe_command(dir, true)
     );
     assert_eq!(shell_output("sh", &probe).await?, "attempted\nalive\n");
     for invalid in [
-        format!("{ticks} wrong-boot\n"),
-        format!("{ticks}0 {boot}"),
-        String::new(),
+        format!("{pid} {ticks} wrong-boot\n"),
+        format!("{pid} {ticks}0 {boot}"),
+        format!("{pid} "),
     ] {
         fs::write(&path, invalid)?;
         assert_eq!(shell_output("sh", &probe).await?, "unverified\n");
