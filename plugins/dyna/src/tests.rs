@@ -30,6 +30,7 @@ use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod handoff_boundary;
 mod handoff_log;
 mod job_replies;
 mod pre_model_tests;

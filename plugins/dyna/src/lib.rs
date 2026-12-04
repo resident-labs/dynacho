@@ -8,6 +8,7 @@ mod commands;
 mod fold;
 mod forward;
 mod handoff_admission;
+mod handoff_boundary;
 mod handoff_context;
 mod handoff_log;
 mod handoff_prepare;
