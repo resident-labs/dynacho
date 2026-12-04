@@ -9,7 +9,7 @@ use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::host::{Host, HostError, call_json, decode};
+use crate::host::{Host, HostError, call_json};
 use crate::tools::ok_tool;
 
 const SOURCE_PAGE: usize = 64;
@@ -18,32 +18,24 @@ const RESPONSE_CAP: usize = 8 * 1024;
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Action {
+    List,
     Read,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ListArgs {
-    #[serde(rename = "action")]
-    _action: Action,
-    after_seq: u64,
+struct HistoryArgs {
+    action: Action,
+    after_seq: Option<u64>,
+    seq: Option<u64>,
+    offset: Option<usize>,
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ItemArgs {
-    #[serde(rename = "action")]
-    _action: Action,
-    seq: NonZeroU64,
-    #[serde(default)]
-    offset: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum HistoryArgs {
-    List(ListArgs),
-    Item(ItemArgs),
+fn invalid_args() -> HostError {
+    HostError::new(
+        "invalid_history_args",
+        r#"Send {"action":"list","after_seq":0,"seq":null,"offset":null} to list history, or {"action":"read","after_seq":null,"seq":1,"offset":0} to read an item. Use a positive seq from the list, and 0 or next_offset to read its text."#,
+    )
 }
 
 pub(crate) fn visible_kind(event: &SessionEvent) -> Option<HistoryKind> {
@@ -88,15 +80,20 @@ pub(crate) async fn read<H: Host + ?Sized>(
     session_id: &str,
     arguments: Value,
 ) -> Result<InvokeToolRes, HostError> {
-    let args: HistoryArgs = decode(arguments)?;
-    let (after_seq, limit) = match &args {
-        HistoryArgs::List(args) => (args.after_seq, SOURCE_PAGE),
-        HistoryArgs::Item(args) => (args.seq.get() - 1, 1),
-    };
-    let events = read_page(host, session_id, after_seq, limit).await?;
-    match args {
-        HistoryArgs::List(_) => list(&events),
-        HistoryArgs::Item(args) => exact(host, session_id, &events, args).await,
+    let args: HistoryArgs = serde_json::from_value(arguments).map_err(|_| invalid_args())?;
+    match args.action {
+        Action::List => {
+            let events =
+                read_page(host, session_id, args.after_seq.unwrap_or(0), SOURCE_PAGE).await?;
+            list(&events)
+        }
+        Action::Read => {
+            let seq = args
+                .seq
+                .and_then(NonZeroU64::new)
+                .ok_or_else(invalid_args)?;
+            exact(host, session_id, seq, args.offset.unwrap_or(0)).await
+        }
     }
 }
 
@@ -161,10 +158,11 @@ fn list(events: &[SessionEvent]) -> Result<InvokeToolRes, HostError> {
 async fn exact<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    events: &[SessionEvent],
-    args: ItemArgs,
+    seq: NonZeroU64,
+    offset: usize,
 ) -> Result<InvokeToolRes, HostError> {
-    let seq = args.seq.get();
+    let seq = seq.get();
+    let events = read_page(host, session_id, seq - 1, 1).await?;
     let Some((event, kind)) = events
         .first()
         .filter(|event| event.seq == seq)
@@ -176,14 +174,14 @@ async fn exact<H: Host + ?Sized>(
         ));
     };
     let text = visible_text(host, session_id, event, kind).await?;
-    let Some(remaining) = text.get(args.offset..) else {
+    let Some(remaining) = text.get(offset..) else {
         return Err(HostError::new(
             "invalid_offset",
-            "offset must be a UTF-8 byte boundary within the item",
+            "Use offset 0 to start the item or pass next_offset from its previous chunk. Offset must be a UTF-8 byte boundary within the item.",
         ));
     };
     let render = |end| {
-        let next_offset = (end < remaining.len()).then_some(args.offset + end);
+        let next_offset = (end < remaining.len()).then_some(offset + end);
         let item = json!({
             "seq": seq, "kind": event.kind, "text": &remaining[..end], "next_offset": next_offset
         });

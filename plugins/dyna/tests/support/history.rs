@@ -67,6 +67,14 @@ async fn link(
     .await
 }
 
+fn list_args(after_seq: u64) -> Value {
+    json!({"action":"list","after_seq":after_seq,"seq":null,"offset":null})
+}
+
+fn read_args(seq: u64, offset: Option<usize>) -> Value {
+    json!({"action":"read","after_seq":null,"seq":seq,"offset":offset})
+}
+
 fn body(response: &InvokeToolRes) -> Value {
     assert!(response.ok, "{}", response.output);
     assert!(serde_json::to_vec(response).unwrap().len() <= 8 * 1024);
@@ -111,14 +119,15 @@ async fn registered_native_and_link_definitions_advertise_the_same_contract() {
         .unwrap();
     assert_eq!(native_def.parameters, link_def.parameters);
     assert_eq!(native_def.parameters["additionalProperties"], false);
-    assert!(native_def.parameters.get("oneOf").is_none());
-    assert!(
-        native_def.parameters["properties"]
-            .as_object()
-            .unwrap()
-            .values()
-            .all(Value::is_object)
+    assert_eq!(
+        native_def.parameters["required"],
+        json!(["action", "after_seq", "seq", "offset"])
     );
+    let properties = &native_def.parameters["properties"];
+    assert_eq!(properties["action"]["enum"], json!(["list", "read"]));
+    for field in ["after_seq", "seq", "offset"] {
+        assert_eq!(properties[field]["type"], json!(["integer", "null"]));
+    }
     assert!(native_def.description.contains("UTF-8 byte"));
     assert_eq!(native_def.description, link_def.description);
 }
@@ -152,7 +161,7 @@ async fn registered_native_and_link_tools_read_the_bound_session() {
         "invoke",
         json!({
             "session_id": root, "tool_name": "history", "host_only": true,
-            "arguments": {"action":"read", "after_seq":0}
+            "arguments": {"action":"list", "after_seq":null,"seq":999,"offset":17}
         }),
     )
     .await
@@ -161,17 +170,36 @@ async fn registered_native_and_link_tools_read_the_bound_session() {
         body(&response),
         json!({"items":[{"seq":seq,"kind":"user_message"}], "next_after_seq":null})
     );
-    let response = link(&kernel, (&room, &root), json!({"action":"read", "seq":seq}))
+    let response = link(&kernel, (&room, &root), read_args(seq, None))
         .await
         .unwrap();
     assert_eq!(
         body(&response),
         json!({"seq":seq,"kind":"user_message","text":"own request","next_offset":null})
     );
-    let response = native(&kernel, &foreign, json!({"action":"read", "seq":seq}))
+    let response = native(&kernel, &foreign, read_args(seq, None))
         .await
         .unwrap();
     assert_eq!(body(&response)["text"], "foreign request");
+}
+
+#[tokio::test]
+async fn strict_schema_read_ignores_the_unused_cursor_from_the_live_call() {
+    let (kernel, _) = history_kernel().await;
+    let (_, root) = create_room_ids(&kernel).await.unwrap();
+    for _ in 0..38 {
+        append(&kernel, &root, "context_message", json!({"content":"hidden"})).await;
+    }
+    let seq = append(&kernel, &root, "assistant_message", json!({"content":"item thirty-nine"})).await;
+    assert_eq!(seq, 39);
+    let result = native(
+        &kernel,
+        &root,
+        json!({"action":"read","after_seq":34,"seq":39,"offset":0}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(body(&result)["text"], "item thirty-nine");
 }
 
 #[tokio::test]
@@ -179,7 +207,7 @@ async fn history_requires_open_membership_without_changing_other_native_tools() 
     let (kernel, _) = history_kernel().await;
     let (room, root) = create_room_ids(&kernel).await.unwrap();
     let (_, foreign) = create_room_ids(&kernel).await.unwrap();
-    let args = json!({"action":"read", "after_seq":0});
+    let args = list_args(0);
     error_code(
         link(&kernel, (&room, &foreign), args.clone())
             .await
@@ -237,39 +265,32 @@ async fn rejects_invalid_shapes_and_offsets_in_the_service() {
     )
     .await;
     for args in [
-        json!({"action":"export","after_seq":0}),
-        json!({"after_seq":0}),
-        json!({"action":"read"}),
-        json!({"action":"read","seq":0}),
-        json!({"action":"read","after_seq":-1}),
-        json!({"action":"read","after_seq":0,"seq":seq}),
-        json!({"action":"read","after_seq":0,"seq":seq,"offset":0}),
-        json!({"action":"read","after_seq":0,"offset":0}),
-        json!({"action":"read","seq":seq,"offset":null}),
-        json!({"action":"read","seq":seq,"offset":-1}),
-        json!({"action":"read","seq":seq,"offset":1.5}),
-        json!({"action":"read","after_seq":0,"room_id":room}),
-        json!({"action":"read","seq":seq,"session_id":root}),
+        json!({"action":"export","after_seq":0,"seq":null,"offset":null}),
+        json!({"after_seq":0,"seq":null,"offset":null}),
+        json!({"action":"read","after_seq":null,"seq":null,"offset":null}),
+        json!({"action":"read","after_seq":null,"seq":0,"offset":null}),
+        json!({"action":"list","after_seq":-1,"seq":null,"offset":null}),
+        json!({"action":"read","after_seq":null,"seq":seq,"offset":-1}),
+        json!({"action":"read","after_seq":null,"seq":seq,"offset":1.5}),
+        json!({"action":"list","after_seq":0,"seq":null,"offset":null,"room_id":room}),
+        json!({"action":"read","after_seq":null,"seq":seq,"offset":null,"session_id":root}),
     ] {
-        error_code(
-            native(&kernel, &root, args).await.unwrap_err(),
-            "deserialize",
-        );
+        let err = native(&kernel, &root, args).await.unwrap_err();
+        let message = err.to_string();
+        error_code(err, "invalid_history_args");
+        assert!(message.contains(r#""action":"list","after_seq":0,"seq":null,"offset":null"#));
+        assert!(message.contains(r#""action":"read","after_seq":null,"seq":1,"offset":0"#));
     }
     for offset in [1, 3, 7, usize::MAX] {
-        let args = json!({"action":"read","seq":seq,"offset":offset});
+        let args = read_args(seq, Some(offset));
         error_code(
             native(&kernel, &root, args).await.unwrap_err(),
             "invalid_offset",
         );
     }
-    let end = native(
-        &kernel,
-        &root,
-        json!({"action":"read","seq":seq,"offset":6}),
-    )
-    .await
-    .unwrap();
+    let end = native(&kernel, &root, read_args(seq, Some(6)))
+        .await
+        .unwrap();
     assert_eq!(body(&end)["text"], "");
     assert!(body(&end)["next_offset"].is_null());
 }
@@ -304,29 +325,23 @@ async fn full_hidden_source_page_advances_and_exact_reads_reject_hidden_sequence
         .unwrap()
         .retain(|entry| entry.seq != gap);
 
-    let first = native(&kernel, &root, json!({"action":"read","after_seq":0}))
-        .await
-        .unwrap();
+    let first = native(&kernel, &root, list_args(0)).await.unwrap();
     let cursor = body(&first)["next_after_seq"].as_u64().unwrap();
     assert_eq!(cursor, gap - 1);
     assert_eq!(body(&first)["items"], json!([]));
-    let next = native(&kernel, &root, json!({"action":"read","after_seq":cursor}))
-        .await
-        .unwrap();
+    let next = native(&kernel, &root, list_args(cursor)).await.unwrap();
     assert_eq!(
         body(&next),
         json!({"items":[{"seq":seq,"kind":"cancelled"}],"next_after_seq":null})
     );
     for hidden_or_absent in (1..=5).chain([gap, seq + 1]) {
-        let args = json!({"action":"read","seq":hidden_or_absent});
+        let args = read_args(hidden_or_absent, None);
         error_code(
             native(&kernel, &root, args).await.unwrap_err(),
             "history_not_found",
         );
     }
-    let stopped = native(&kernel, &root, json!({"action":"read","seq":seq}))
-        .await
-        .unwrap();
+    let stopped = native(&kernel, &root, read_args(seq, None)).await.unwrap();
     assert_eq!(body(&stopped)["text"], "Stopped.");
 }
 
@@ -377,13 +392,9 @@ async fn assert_reconstructed_tool_result(kernel: &Kernel, root: &str, seq: u64,
     let mut offset = 0;
     let mut reconstructed = String::new();
     loop {
-        let result = native(
-            kernel,
-            root,
-            json!({"action":"read","seq":seq,"offset":offset}),
-        )
-        .await
-        .unwrap();
+        let result = native(kernel, root, read_args(seq, Some(offset)))
+            .await
+            .unwrap();
         let item = body(&result);
         assert_eq!(item["seq"], seq);
         assert_eq!(item["kind"], "tool_result");
@@ -429,9 +440,7 @@ async fn visible_events_project_public_text_only() {
     ];
     for (kind, payload, text) in cases {
         let seq = append(&kernel, &root, kind, payload).await;
-        let res = native(&kernel, &root, json!({"action":"read","seq":seq}))
-            .await
-            .unwrap();
+        let res = native(&kernel, &root, read_args(seq, None)).await.unwrap();
         let item = body(&res);
         assert_eq!(item["seq"], seq);
         assert_eq!(item["kind"], kind);
@@ -457,10 +466,8 @@ async fn storage_failure_is_not_an_empty_page_or_an_absent_item() {
     )
     .await;
     storage.fail_log_read.store(true, Ordering::Relaxed);
-    let page = native(&kernel, &root, json!({"action":"read","after_seq":0}))
-        .await
-        .unwrap_err();
-    let item = link(&kernel, (&room, &root), json!({"action":"read","seq":seq}))
+    let page = native(&kernel, &root, list_args(0)).await.unwrap_err();
+    let item = link(&kernel, (&room, &root), read_args(seq, None))
         .await
         .unwrap_err();
     assert!(

@@ -65,9 +65,13 @@ async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inpu
         *host.clears.lock().unwrap(),
         [(services::LOOP.to_owned(), json!({"session_id": sid}))]
     );
-    let old = history::read(&host, &sid, json!({"action": "read", "seq": 41}))
-        .await
-        .unwrap();
+    let old = history::read(
+        &host,
+        &sid,
+        json!({"action": "read", "after_seq": null, "seq": 41, "offset": null}),
+    )
+    .await
+    .unwrap();
     assert!(old.output.contains("private to old conversation"));
 
     let request: RunTurnReq = decode(json!({
