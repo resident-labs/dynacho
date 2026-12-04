@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_accounts_contracts::{PendingSignIn, SignInFinishReq, SignInStep};
+use runtime_process::{AgentProcess, ProcessGuard, ProcessRuntime, ProcessSpawnSpec};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio::task::JoinHandle;
 
@@ -24,7 +23,7 @@ struct ActiveVibeLogin {
     pending: PendingSignIn,
     account_id: String,
     account_dir: PathBuf,
-    child: Child,
+    guard: Arc<dyn ProcessGuard>,
     complete_rx: oneshot::Receiver<Result<(), HostError>>,
     complete_task: JoinHandle<()>,
 }
@@ -45,6 +44,7 @@ impl VibeLoginManager {
 
     pub async fn start_login(
         &self,
+        runtime: &dyn ProcessRuntime,
         binary: &Path,
         data_dir: &Path,
         reconnect_account_id: Option<String>,
@@ -60,12 +60,13 @@ impl VibeLoginManager {
             None => format!("vibe_{}", random_hex(6)?),
         };
         let (acct_dir, tmp_dir) = prepare_account_dirs(data_dir, &account_id)?;
-        let (mut child, mut stdin, stdout) = spawn_vibe_login(binary, &acct_dir, &tmp_dir)?;
-        let mut lines = BufReader::new(stdout).lines();
+        let proc = spawn_vibe_login(runtime, binary, &acct_dir, &tmp_dir).await?;
+        let mut stdin = proc.stdin;
+        let mut lines = BufReader::new(proc.stdout).lines();
         let (attempt_id, auth_url) = match run_start_handshake(&mut stdin, &mut lines).await {
             Ok(pair) => pair,
             Err(err) => {
-                let _ = child.kill().await;
+                let _ = proc.guard.kill().await;
                 return Err(err);
             }
         };
@@ -89,7 +90,7 @@ impl VibeLoginManager {
             pending: pending.clone(),
             account_id,
             account_dir: acct_dir,
-            child,
+            guard: proc.guard,
             complete_rx: rx,
             complete_task,
         });
@@ -116,7 +117,7 @@ impl VibeLoginManager {
         *self.snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
         drop(guard);
         let result = tokio::time::timeout(COMPLETE_TIMEOUT, &mut active.complete_rx).await;
-        let _ = active.child.kill().await;
+        let _ = active.guard.kill().await;
         match result {
             Ok(Ok(Ok(()))) => {
                 let identity = read_whoami_email(&active.account_dir);
@@ -143,9 +144,9 @@ impl VibeLoginManager {
     }
 }
 
-async fn cleanup_login(mut active: ActiveVibeLogin) {
+async fn cleanup_login(active: ActiveVibeLogin) {
     active.complete_task.abort();
-    let _ = active.child.kill().await;
+    let _ = active.guard.kill().await;
 }
 
 pub fn read_whoami_email(account_dir: &Path) -> String {
@@ -182,38 +183,30 @@ fn prepare_account_dirs(
     Ok((acct_dir, tmp_dir))
 }
 
-fn spawn_vibe_login(
+async fn spawn_vibe_login(
+    runtime: &dyn ProcessRuntime,
     binary: &Path,
     account_dir: &Path,
     tmp_dir: &Path,
-) -> Result<(Child, ChildStdin, ChildStdout), HostError> {
+) -> Result<AgentProcess, HostError> {
     let base: Vec<(String, String)> = std::env::vars().collect();
     let env = build_clean_env(&base, account_dir, tmp_dir);
-    let mut cmd = Command::new(binary);
-    cmd.current_dir(account_dir)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| HostError::new("vibe_spawn", err.to_string()))?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| HostError::new("vibe_spawn", "missing login stdin"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HostError::new("vibe_spawn", "missing login stdout"))?;
-    Ok((child, stdin, stdout))
+    runtime
+        .spawn(ProcessSpawnSpec {
+            program: binary.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env,
+            clear_env: true,
+            cwd: Some(account_dir.to_path_buf()),
+            capture_stderr: false,
+        })
+        .await
+        .map_err(|err| HostError::new("vibe_spawn", err.to_string()))
 }
 
-async fn run_start_handshake(
-    stdin: &mut ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+async fn run_start_handshake<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    lines: &mut tokio::io::Lines<BufReader<R>>,
 ) -> Result<(String, String), HostError> {
     let init_req = json!({
         "jsonrpc": "2.0",
@@ -256,9 +249,9 @@ async fn run_start_handshake(
     Ok((attempt_id, auth_url))
 }
 
-async fn run_complete_rpc(
-    stdin: &mut ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+async fn run_complete_rpc<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    lines: &mut tokio::io::Lines<BufReader<R>>,
     attempt_id: &str,
 ) -> Result<(), HostError> {
     let complete_req = json!({
@@ -304,9 +297,9 @@ pub(crate) fn validate_complete_response(res: &Value) -> Result<(), HostError> {
     Ok(())
 }
 
-async fn rpc_exchange(
-    stdin: &mut ChildStdin,
-    lines: &mut tokio::io::Lines<BufReader<ChildStdout>>,
+async fn rpc_exchange<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    lines: &mut tokio::io::Lines<BufReader<R>>,
     expected_id: u64,
     request: &Value,
     timeout: Duration,

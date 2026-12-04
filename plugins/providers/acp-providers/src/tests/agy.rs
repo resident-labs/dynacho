@@ -122,9 +122,10 @@ async fn login_rejects_path_traversal_reconnect_account_id() {
     let root = temp_data_dir("agy-login-bad-id");
     let script = write_fake_login_script(&root);
     let login = LoginManager::default();
+    let runtime = agent_cli_host::AgentCliHost::new();
     for bad in ["", "../escape", "a/b", "a\\b", "bad.id"] {
         let err = login
-            .start_login(&script, &root, Some(bad.to_owned()))
+            .start_login(&runtime, &script, &root, Some(bad.to_owned()))
             .await
             .expect_err("invalid reconnect_account_id must fail");
         assert_eq!(err.code, "invalid_account_id");

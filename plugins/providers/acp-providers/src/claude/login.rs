@@ -1,13 +1,12 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_accounts_contracts::{PendingSignIn, SignInFinishReq, SignInStep};
+use runtime_process::{AgentProcess, ProcessGuard, ProcessRuntime, ProcessSpawnSpec};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::claude::config::{
@@ -30,8 +29,8 @@ const FINISH_TIMEOUT: Duration = Duration::from_secs(30);
 struct ActiveClaudeLogin {
     pending: PendingSignIn,
     scratch_dir: PathBuf,
-    child: Child,
-    stdin: Option<ChildStdin>,
+    guard: Arc<dyn ProcessGuard>,
+    stdin: Option<Box<dyn AsyncWrite + Send + Unpin>>,
 }
 
 #[derive(Default)]
@@ -50,6 +49,7 @@ impl ClaudeLoginManager {
 
     pub async fn start_login(
         &self,
+        runtime: &dyn ProcessRuntime,
         binary: &Path,
         data_dir: &Path,
         reconnect_account_id: Option<String>,
@@ -66,11 +66,19 @@ impl ClaudeLoginManager {
         let tmp = scratch_dir.join("tmp");
         ensure_private_dir(&cwd)?;
         ensure_private_dir(&tmp)?;
-        let (mut child, stdin, stdout, stderr) = spawn_login(binary, &scratch_dir, &cwd, &tmp)?;
-        let auth_url = match read_auth_url(stdout, stderr).await {
+        let proc = spawn_login(runtime, binary, &scratch_dir, &cwd, &tmp).await?;
+        let stderr = match proc.stderr {
+            Some(err) => err,
+            None => {
+                let _ = proc.guard.kill().await;
+                let _ = fs::remove_dir_all(&scratch_dir);
+                return Err(HostError::new("claude_spawn", "missing login stderr"));
+            }
+        };
+        let auth_url = match read_auth_url(proc.stdout, stderr).await {
             Ok(url) => url,
             Err(err) => {
-                let _ = child.kill().await;
+                let _ = proc.guard.kill().await;
                 let _ = fs::remove_dir_all(&scratch_dir);
                 return Err(err);
             }
@@ -90,8 +98,8 @@ impl ClaudeLoginManager {
         *guard = Some(ActiveClaudeLogin {
             pending: pending.clone(),
             scratch_dir,
-            child,
-            stdin: Some(stdin),
+            guard: proc.guard,
+            stdin: Some(proc.stdin),
         });
         Ok(pending)
     }
@@ -147,10 +155,10 @@ async fn complete_login(
         let _ = stdin.write_all(format!("{code}\n").as_bytes()).await;
         let _ = stdin.flush().await;
     }
-    let status = tokio::time::timeout(FINISH_TIMEOUT, active.child.wait()).await;
-    let ok = matches!(status, Ok(Ok(s)) if s.success());
+    let status = tokio::time::timeout(FINISH_TIMEOUT, active.guard.wait()).await;
+    let ok = matches!(status, Ok(Ok(true)));
     if !ok {
-        let _ = active.child.kill().await;
+        let _ = active.guard.kill().await;
         let _ = fs::remove_dir_all(&active.scratch_dir);
         return Err(HostError::new(
             "signin_failed",
@@ -233,42 +241,32 @@ fn copy_private_file(src: &Path, dst: &Path) -> Result<(), HostError> {
     write_atomic_private(dst, &bytes)
 }
 
-fn spawn_login(
+async fn spawn_login(
+    runtime: &dyn ProcessRuntime,
     binary: &Path,
     scratch: &Path,
     cwd: &Path,
     tmp: &Path,
-) -> Result<(Child, ChildStdin, ChildStdout, ChildStderr), HostError> {
+) -> Result<AgentProcess, HostError> {
     let base: Vec<(String, String)> = std::env::vars().collect();
     let env = build_clean_env(&base, scratch, tmp, true);
-    let mut cmd = Command::new(binary);
-    cmd.args(["auth", "login"])
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| HostError::new("claude_spawn", err.to_string()))?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| HostError::new("claude_spawn", "missing login stdin"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HostError::new("claude_spawn", "missing login stdout"))?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| HostError::new("claude_spawn", "missing login stderr"))?;
-    Ok((child, stdin, stdout, stderr))
+    runtime
+        .spawn(ProcessSpawnSpec {
+            program: binary.to_string_lossy().into_owned(),
+            args: vec!["auth".to_owned(), "login".to_owned()],
+            env,
+            clear_env: true,
+            cwd: Some(cwd.to_path_buf()),
+            capture_stderr: true,
+        })
+        .await
+        .map_err(|err| HostError::new("claude_spawn", err.to_string()))
 }
 
-async fn read_auth_url(stdout: ChildStdout, stderr: ChildStderr) -> Result<String, HostError> {
+async fn read_auth_url<R1: AsyncRead + Unpin, R2: AsyncRead + Unpin>(
+    stdout: R1,
+    stderr: R2,
+) -> Result<String, HostError> {
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
     let mut out_open = true;
@@ -351,7 +349,7 @@ fn validate_reconnect_id(raw: Option<&str>) -> Result<Option<String>, HostError>
     Ok(Some(id.to_owned()))
 }
 
-async fn cleanup_login(mut active: ActiveClaudeLogin) {
-    let _ = active.child.kill().await;
+async fn cleanup_login(active: ActiveClaudeLogin) {
+    let _ = active.guard.kill().await;
     let _ = fs::remove_dir_all(&active.scratch_dir);
 }

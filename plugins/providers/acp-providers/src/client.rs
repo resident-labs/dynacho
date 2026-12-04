@@ -32,6 +32,7 @@ impl SessionClient {
                 env: spec.env.clone(),
                 clear_env: spec.clear_env,
                 cwd: Some(cwd.to_path_buf()),
+                capture_stderr: false,
             })
             .await
             .map_err(|err| HostError::new(err.code, err.message))?;

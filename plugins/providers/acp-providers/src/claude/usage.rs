@@ -119,6 +119,7 @@ pub(crate) async fn fetch_claude_usage(
             env,
             clear_env: true,
             cwd: None,
+            capture_stderr: false,
         })
         .await
         .map_err(|err| {

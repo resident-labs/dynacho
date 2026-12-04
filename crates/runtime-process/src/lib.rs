@@ -44,15 +44,18 @@ pub struct ProcessSpawnSpec {
     pub env: Vec<(String, String)>,
     pub clear_env: bool,
     pub cwd: Option<PathBuf>,
+    pub capture_stderr: bool,
 }
 
 pub trait ProcessGuard: Send + Sync {
     fn kill(&self) -> ProcessFuture<'_, io::Result<()>>;
+    fn wait(&self) -> ProcessFuture<'_, io::Result<bool>>;
 }
 
 pub struct AgentProcess {
     pub stdin: Box<dyn AsyncWrite + Send + Unpin>,
     pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+    pub stderr: Option<Box<dyn AsyncRead + Send + Unpin>>,
     pub guard: Arc<dyn ProcessGuard>,
 }
 

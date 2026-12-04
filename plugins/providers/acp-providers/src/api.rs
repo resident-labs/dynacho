@@ -151,8 +151,14 @@ async fn signin_start<H: Host + ?Sized>(
             format!("unknown provider '{}'", req.provider_id),
         )
     })?;
+    let runtime = state.process_runtime().ok_or_else(|| {
+        HostError::new(
+            "cli_runtime_unavailable",
+            "agent CLI process runtime is not configured",
+        )
+    })?;
     let pending = vendor
-        .signin_start(&state.data_dir, &req, state.ui_notifier())
+        .signin_start(&state.data_dir, &req, runtime, state.ui_notifier())
         .await?;
     let _ = host
         .emit(

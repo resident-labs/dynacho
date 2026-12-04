@@ -75,6 +75,7 @@ pub(crate) async fn fetch_vibe_budget(
             env,
             clear_env: true,
             cwd: None,
+            capture_stderr: false,
         })
         .await
         .map_err(|err| {

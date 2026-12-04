@@ -409,6 +409,10 @@ impl ProcessGuard for SilentGuard {
         *self.peers.lock().unwrap() = None;
         Box::pin(async { Ok(()) })
     }
+
+    fn wait(&self) -> ProcessFuture<'_, io::Result<bool>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 struct SilentRuntime {
@@ -430,6 +434,7 @@ impl ProcessRuntime for SilentRuntime {
             Ok(AgentProcess {
                 stdin: Box::new(stdin_w),
                 stdout: Box::new(stdout_r),
+                stderr: None,
                 guard,
             })
         })
