@@ -1,125 +1,85 @@
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
-use nacho_kernel::{BoxFuture, KernelError, Manifest, Payload, PluginInstance};
-use serde_json::{Value, json};
+use nacho_kernel::BoxFuture;
 
 use crate::http_client::{
-    HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpTransport, RedirectMode,
+    HttpClientError, HttpMethod, HttpRequest, HttpResponse, HttpStreamResponse, HttpTransport,
+    RedirectMode,
 };
 use crate::store::{AccountRecord, AccountState, SecretString, TokenGrant, Vendor};
-use crate::test_support::{TestHost, complete_req};
-use crate::vendor::opencode_go::{
-    OPENCODE_GO_DEFAULT_ROOT, OPENCODE_GO_SERVICE, OpenCodeGoAdapter, service_to_vendor_err,
-};
-use crate::vendor::{
-    ErrorClassification, StartOAuthReq, VendorAdapter, VendorError, default_classify_error,
-};
+use crate::vendor::opencode_go::{OPENCODE_GO_DEFAULT_ROOT, OpenCodeGoAdapter};
+use crate::vendor::{ErrorClassification, StartOAuthReq, VendorAdapter, VendorError};
 
-const KEY: &str = "sk-opencode-go-test-key-1234";
-const ROOT: &str = "https://opencode.test/";
+pub(super) const KEY: &str = "fake-selected-key-not-a-secret";
+pub(super) const ROOT: &str = "https://opencode.test/";
 
-struct FakeOpenCode {
-    requests: Mutex<Vec<(String, Value)>>,
-    answers: Mutex<VecDeque<Result<Value, KernelError>>>,
+#[derive(Default)]
+pub(super) struct FakeHttp {
+    requests: Mutex<Vec<(bool, HttpRequest)>>,
+    buffered: Mutex<Option<Result<HttpResponse, HttpClientError>>>,
+    streamed: Mutex<Option<HttpStreamResponse>>,
 }
 
-impl FakeOpenCode {
-    fn new(answers: Vec<Result<Value, KernelError>>) -> Arc<Self> {
+impl FakeHttp {
+    pub(super) fn buffered(result: Result<HttpResponse, HttpClientError>) -> Arc<Self> {
         Arc::new(Self {
-            requests: Mutex::new(Vec::new()),
-            answers: Mutex::new(answers.into_iter().collect()),
+            buffered: Mutex::new(Some(result)),
+            ..Self::default()
         })
     }
 
-    fn requests(&self) -> Vec<(String, Value)> {
-        self.requests.lock().unwrap().clone()
+    pub(super) fn streamed(result: HttpStreamResponse) -> Arc<Self> {
+        Arc::new(Self {
+            streamed: Mutex::new(Some(result)),
+            ..Self::default()
+        })
+    }
+
+    pub(super) fn request(&self, is_streamed: bool) -> HttpRequest {
+        let requests = self.requests.lock().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].0, is_streamed);
+        requests[0].1.clone()
     }
 }
 
-impl PluginInstance for FakeOpenCode {
-    fn describe(&self) -> Manifest {
-        Manifest {
-            id: "test.opencode_go".to_owned(),
-            version: "0.1.0".to_owned(),
-            provides: vec![OPENCODE_GO_SERVICE.to_owned()],
-            requires: Vec::new(),
-        }
-    }
-
-    fn mount<'a>(
-        &'a self,
-        ctx: nacho_kernel::Context,
-        _config: Payload,
-    ) -> BoxFuture<'a, Result<(), KernelError>> {
+impl HttpTransport for FakeHttp {
+    fn send(&self, request: HttpRequest) -> BoxFuture<'_, Result<HttpResponse, HttpClientError>> {
         Box::pin(async move {
-            ctx.provide_service(OPENCODE_GO_SERVICE)?;
-            Ok(())
-        })
-    }
-
-    fn invoke_service<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Payload,
-    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            if service != OPENCODE_GO_SERVICE {
-                return Err(KernelError::ServiceNotFound(service.to_owned()));
-            }
-            let value: Value = input.parse_json()?;
-            self.requests
+            self.requests.lock().unwrap().push((false, request));
+            self.buffered
                 .lock()
                 .unwrap()
-                .push((method.to_owned(), value));
-            let next = self
-                .answers
+                .take()
+                .expect("unexpected buffered HTTP request")
+        })
+    }
+
+    fn send_stream(
+        &self,
+        request: HttpRequest,
+    ) -> BoxFuture<'_, Result<HttpStreamResponse, HttpClientError>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((true, request));
+            Ok(self
+                .streamed
                 .lock()
                 .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Err(KernelError::plugin("kernel", "empty mock queue")));
-            let value = next?;
-            Payload::json(&value)
+                .take()
+                .expect("unexpected streaming HTTP request"))
         })
     }
 }
 
-struct QueueTransport {
-    requests: Mutex<Vec<HttpRequest>>,
-    responses: Mutex<VecDeque<Result<HttpResponse, HttpClientError>>>,
-}
-
-impl QueueTransport {
-    fn new(responses: Vec<Result<HttpResponse, HttpClientError>>) -> Arc<Self> {
-        Arc::new(Self {
-            requests: Mutex::new(Vec::new()),
-            responses: Mutex::new(responses.into_iter().collect()),
-        })
-    }
-
-    fn taken(&self) -> Vec<HttpRequest> {
-        self.requests.lock().unwrap().clone()
+pub(super) fn response(status: u16, body: &[u8]) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: Vec::new(),
+        body: body.to_vec(),
     }
 }
 
-impl HttpTransport for QueueTransport {
-    fn send<'a>(
-        &'a self,
-        req: HttpRequest,
-    ) -> BoxFuture<'a, Result<HttpResponse, HttpClientError>> {
-        self.requests.lock().unwrap().push(req);
-        let next = self
-            .responses
-            .lock()
-            .unwrap()
-            .pop_front()
-            .unwrap_or_else(|| Err(HttpClientError::Transport("empty mock queue".to_owned())));
-        Box::pin(async move { next })
-    }
-}
-
-fn account() -> AccountRecord {
+pub(super) fn account() -> AccountRecord {
     AccountRecord {
         id: "acc-go-1".to_owned(),
         vendor: Vendor::OpenCodeGo,
@@ -138,139 +98,26 @@ fn account() -> AccountRecord {
     }
 }
 
-async fn adapter_with(fake: Arc<FakeOpenCode>) -> (OpenCodeGoAdapter, TestHost) {
-    let host = TestHost::new().await;
-    host.kernel
-        .register_plugin(fake as Arc<dyn PluginInstance>, Payload::empty())
-        .await
-        .unwrap();
-    let ctx = host.capture_context();
-    let adapter = OpenCodeGoAdapter::new(
-        QueueTransport::new(Vec::new()) as Arc<dyn HttpTransport>,
-        ROOT,
-    )
-    .with_context(ctx);
-    (adapter, host)
-}
-
-async fn complete_err(fake: Arc<FakeOpenCode>) -> VendorError {
-    let (adapter, _host) = adapter_with(fake).await;
-    adapter
-        .complete(&account(), complete_req("opencode-go", "glm-5.3", "sess-9"))
-        .await
-        .unwrap_err()
-}
-
-#[tokio::test]
-async fn complete_forwards_the_key_the_inference_root_and_the_session() {
-    let fake = FakeOpenCode::new(vec![Ok(
-        json!({"content": "ok-from-go", "finish_reason": "stop"}),
-    )]);
-    let (adapter, _host) = adapter_with(Arc::clone(&fake)).await;
-
-    let res = adapter
-        .complete(&account(), complete_req("opencode-go", "glm-5.3", "sess-9"))
-        .await
-        .unwrap();
-    assert_eq!(res.content, "ok-from-go");
-
-    let requests = fake.requests();
-    assert_eq!(requests.len(), 1);
-    assert_eq!(requests[0].0, "complete");
-    let config = &requests[0].1["config"];
-    assert_eq!(config["api_key"], KEY);
-    assert_eq!(config["base_url"], "https://opencode.test/inference/go");
-    assert_eq!(config["model"], "glm-5.3");
-    assert_eq!(config["provider"], "opencode-go");
-    assert_eq!(requests[0].1["stream_session_id"], "sess-9");
-    assert_eq!(requests[0].1["messages"][0]["content"], "hi");
-}
-
-#[tokio::test]
-async fn plugin_errors_classify_by_http_status_code() {
-    let cases: [(&str, ErrorClassification); 6] = [
-        ("http_401", ErrorClassification::Unauthorized),
-        (
-            "http_429",
-            ErrorClassification::QuotaRefusal {
-                retry_after: None,
-                model_scoped: false,
-            },
-        ),
-        (
-            "http_402",
-            ErrorClassification::QuotaRefusal {
-                retry_after: None,
-                model_scoped: false,
-            },
-        ),
-        ("http_503", ErrorClassification::Transient),
-        ("kernel", ErrorClassification::Transient),
-        ("http_404", ErrorClassification::Fatal),
-    ];
-    for (code, expected) in cases {
-        let fake = FakeOpenCode::new(vec![Err(KernelError::plugin(code, "upstream said no"))]);
-        let err = complete_err(fake).await;
-        assert_eq!(default_classify_error(&err), expected, "{code}");
-    }
-}
-
-#[tokio::test]
-async fn a_429_keeps_its_status_and_code_and_a_transport_fault_is_a_network_error() {
-    let fake = FakeOpenCode::new(vec![Err(KernelError::plugin("http_429", "rate limited"))]);
-    assert_eq!(
-        complete_err(fake).await,
-        VendorError::HttpStatus {
-            status: 429,
-            code: "http_429".to_owned(),
-            message: "rate limited".to_owned(),
-            retry_after_secs: None,
-        }
-    );
-    assert_eq!(
-        service_to_vendor_err(KernelError::ServiceNotFound("x".to_owned())),
-        VendorError::Network("service 'x' not found".to_owned())
-    );
-    assert_eq!(
-        service_to_vendor_err(KernelError::plugin("http_418", "teapot")),
-        VendorError::HttpStatus {
-            status: 418,
-            code: "http_418".to_owned(),
-            message: "teapot".to_owned(),
-            retry_after_secs: None,
-        }
-    );
-}
-
 #[tokio::test]
 async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
-    let transport = QueueTransport::new(vec![Ok(HttpResponse {
-        status: 200,
-        headers: Vec::new(),
-        body: b"{}".to_vec(),
-    })]);
-    let adapter = OpenCodeGoAdapter::new(transport.clone() as Arc<dyn HttpTransport>, ROOT);
+    let transport = FakeHttp::buffered(Ok(response(200, b"{}")));
+    let adapter = OpenCodeGoAdapter::new(transport.clone(), ROOT);
     adapter.verify_key(&SecretString::new(KEY)).await.unwrap();
 
-    let sent = transport.taken();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].method, HttpMethod::Get);
-    assert_eq!(sent[0].url, "https://opencode.test/zen/go/v1/usage");
-    assert_eq!(sent[0].redirect, RedirectMode::None);
+    let sent = transport.request(false);
+    assert_eq!(sent.method, HttpMethod::Get);
+    assert_eq!(sent.url, "https://opencode.test/zen/go/v1/usage");
+    assert_eq!(sent.redirect, RedirectMode::None);
     let bearer = format!("Bearer {KEY}");
-    assert_eq!(
-        sent[0].headers.get_ci("Authorization"),
-        Some(bearer.as_str())
-    );
-    assert_eq!(sent[0].headers.get_ci("Accept"), Some("application/json"));
+    assert_eq!(sent.headers.get_ci("Authorization"), Some(bearer.as_str()));
+    assert_eq!(sent.headers.get_ci("Accept"), Some("application/json"));
 
-    let denied = QueueTransport::new(vec![Ok(HttpResponse {
-        status: 401,
-        headers: Vec::new(),
-        body: Vec::new(),
-    })]);
-    let adapter = OpenCodeGoAdapter::new(denied as Arc<dyn HttpTransport>, ROOT);
-    let err = adapter.verify_key(&SecretString::new(KEY)).await.unwrap_err();
+    let denied = FakeHttp::buffered(Ok(response(401, b"")));
+    let adapter = OpenCodeGoAdapter::new(denied, ROOT);
+    let err = adapter
+        .verify_key(&SecretString::new(KEY))
+        .await
+        .unwrap_err();
     assert_eq!(
         err,
         VendorError::HttpStatus {
@@ -288,10 +135,7 @@ async fn verify_key_sends_a_bearer_get_and_a_401_is_unauthorized() {
 
 #[tokio::test]
 async fn refresh_refuses_the_key_permanently_and_oauth_is_not_offered() {
-    let adapter = OpenCodeGoAdapter::new(
-        QueueTransport::new(Vec::new()) as Arc<dyn HttpTransport>,
-        OPENCODE_GO_DEFAULT_ROOT,
-    );
+    let adapter = OpenCodeGoAdapter::new(Arc::new(FakeHttp::default()), OPENCODE_GO_DEFAULT_ROOT);
     let err = adapter.refresh(&account()).await.unwrap_err();
     assert_eq!(
         err,

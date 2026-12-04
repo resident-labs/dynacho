@@ -7,15 +7,12 @@ use dyna_accounts_contracts::{
     UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_kernel::{Context, KernelError, Payload};
-use serde::Deserialize;
 use serde_json::json;
 
 use crate::oauth::{SignInStatusRes, StartSignInRes, generate_opaque_id};
 use crate::refresh::RefreshMode;
 use crate::signin::{PendingSignIn as OAuthPendingSignIn, vendor_icon, vendor_name};
 use crate::store::{AccountRecord, Vendor};
-use crate::vendor::models::derive_model_label;
-use crate::vendor::opencode_go::OPENCODE_GO_SERVICE;
 use crate::{
     DynaModelPoolPlugin, PLUGIN_ID, SERVICE_NAME, now_unix_secs, oauth_to_kernel_err,
     store_to_kernel_err,
@@ -25,12 +22,6 @@ use crate::{
 pub(crate) struct PendingKeySignIn {
     pub attempt_id: String,
     pub reconnect_account_id: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct ProviderModelsRes {
-    #[serde(default)]
-    models: Vec<String>,
 }
 
 pub(crate) async fn register_providers(ctx: &Context) {
@@ -276,7 +267,7 @@ impl DynaModelPoolPlugin {
         let req: ListModelsReq = input.parse_json()?;
         let vendor = provider_id_to_vendor(&req.provider_id)?;
         let models = match vendor {
-            Vendor::OpenCodeGo => self.opencode_go_models().await,
+            Vendor::OpenCodeGo => self.adapter_for(vendor)?.static_models(),
             Vendor::Codex => self.vendor_models(vendor).await?,
         };
         Payload::json(&ListModelsRes { models })
@@ -375,27 +366,5 @@ impl DynaModelPoolPlugin {
         if matches {
             self.set_oauth_signin(None);
         }
-    }
-
-    async fn opencode_go_models(&self) -> Vec<ModelOption> {
-        let Some(ctx) = self.ctx.get() else {
-            return Vec::new();
-        };
-        let Ok(out) = ctx
-            .call_service(OPENCODE_GO_SERVICE, "list_models", Payload::empty())
-            .await
-        else {
-            return Vec::new();
-        };
-        let Ok(res) = out.parse_json::<ProviderModelsRes>() else {
-            return Vec::new();
-        };
-        res.models
-            .into_iter()
-            .map(|id| {
-                let label = derive_model_label(&id);
-                ModelOption { id, label }
-            })
-            .collect()
     }
 }

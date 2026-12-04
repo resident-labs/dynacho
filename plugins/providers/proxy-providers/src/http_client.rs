@@ -96,6 +96,8 @@ impl fmt::Debug for OrderedHeaders {
 fn is_secret_header(name: &str) -> bool {
     name.eq_ignore_ascii_case("authorization")
         || name.eq_ignore_ascii_case("x-api-key")
+        || name.eq_ignore_ascii_case("x-goog-api-key")
+        || name.eq_ignore_ascii_case("x-opencode-session")
         || name.eq_ignore_ascii_case("proxy-authorization")
         || name.eq_ignore_ascii_case("cookie")
         || name.eq_ignore_ascii_case("set-cookie")
@@ -115,7 +117,6 @@ impl fmt::Debug for HttpRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest")
             .field("method", &self.method)
-            .field("url", &self.url)
             .field("headers", &self.headers)
             .field("body_len", &self.body.len())
             .field("redirect", &self.redirect)
@@ -135,23 +136,10 @@ impl fmt::Debug for HttpResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpResponse")
             .field("status", &self.status)
-            .field("headers", &redacted_headers(&self.headers))
+            .field("header_count", &self.headers.len())
             .field("body_len", &self.body.len())
             .finish()
     }
-}
-
-fn redacted_headers(headers: &[(String, String)]) -> Vec<(&str, &str)> {
-    headers
-        .iter()
-        .map(|(k, v)| {
-            if is_secret_header(k) {
-                (k.as_str(), "[REDACTED]")
-            } else {
-                (k.as_str(), v.as_str())
-            }
-        })
-        .collect()
 }
 
 fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a str> {
@@ -232,7 +220,7 @@ impl fmt::Debug for HttpStreamResponse {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpStreamResponse")
             .field("status", &self.status)
-            .field("headers", &redacted_headers(&self.headers))
+            .field("header_count", &self.headers.len())
             .finish()
     }
 }
@@ -303,7 +291,7 @@ impl PoolHttpClient {
         let resp = builder
             .send()
             .await
-            .map_err(|e| HttpClientError::Transport(e.to_string()))?;
+            .map_err(|_| HttpClientError::Transport("request did not complete".to_owned()))?;
         let status = resp.status().as_u16();
         let headers = extract_response_headers(resp.headers());
         let body = bounded_stream(resp, req.max_body_bytes);
@@ -415,7 +403,7 @@ fn bounded_stream(resp: wreq::Response, max_bytes: usize) -> BodyStream<HttpClie
     let mut total = 0_usize;
     Box::pin(resp.bytes_stream().map(move |chunk| {
         let chunk = chunk
-            .map_err(|e| HttpClientError::Transport(e.to_string()))?
+            .map_err(|_| HttpClientError::Transport("could not read response body".to_owned()))?
             .to_vec();
         total = total.saturating_add(chunk.len());
         if total > max_bytes {
