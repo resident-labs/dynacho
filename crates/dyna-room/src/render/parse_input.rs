@@ -13,7 +13,6 @@ pub enum InputSender {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParsedInputFrame {
     pub sender: InputSender,
-    /// The shared label for Feed and Service resolves to Feed.
     pub surface: Surface,
 }
 
@@ -23,8 +22,6 @@ pub struct InputPart<'a> {
     pub frame: Option<ParsedInputFrame>,
 }
 
-/// Read existing Rooms input frames for display, not to authenticate a sender.
-/// Keep nonempty bodies intact, omitting recognized headers and their separators.
 pub fn parse_input(input: &str) -> Vec<InputPart<'_>> {
     let headers = input.match_indices(INPUT_PREFIX).filter_map(|(offset, _)| {
         if offset != 0 && !input[..offset].ends_with(INPUT_SEPARATOR) {
