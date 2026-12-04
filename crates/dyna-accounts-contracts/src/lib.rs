@@ -231,6 +231,8 @@ pub struct AccountSwitchEvent {
     pub session_id: String,
     pub provider_id: String,
     pub from_account_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_turn_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -403,6 +405,8 @@ pub struct ReportOutcomeReq {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_turn_id: Option<u64>,
     #[serde(default)]
     pub continuing: bool,
     pub outcome: AccountOutcome,

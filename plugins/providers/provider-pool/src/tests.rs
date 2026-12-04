@@ -220,6 +220,15 @@ async fn agent_done_reports_rate_limited_without_changing_next_turn_admission() 
     emit_done_error(
         &kernel,
         "s1",
+        1,
+        "old refusal",
+        ProviderErrorKind::RateLimited.code(),
+    )
+    .await;
+    assert!(state.lock().unwrap().report_calls.is_empty());
+    emit_done_error(
+        &kernel,
+        "s1",
         2,
         "quota hit (retry_after_secs=120)",
         ProviderErrorKind::RateLimited.code(),
@@ -229,6 +238,7 @@ async fn agent_done_reports_rate_limited_without_changing_next_turn_admission() 
     let reports = state.lock().unwrap().report_calls.clone();
     assert_eq!(reports.len(), 1);
     assert!(reports[0].continuing);
+    assert_eq!(reports[0].loop_turn_id, Some(2));
     assert_eq!(
         reports[0].outcome,
         AccountOutcome::QuotaRefusal {

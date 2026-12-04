@@ -104,6 +104,7 @@ pub(crate) async fn on_agent_done(
         account_id,
         model: turn.model,
         session_id: Some(event.session_id),
+        loop_turn_id: event.turn_id,
         continuing: turn.continuing,
         outcome,
     };

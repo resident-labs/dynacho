@@ -51,6 +51,10 @@ The optional synchronous `dyna.jobs.wait` hook carries `session_id`, `id`, `labe
 
 `resolve` and `dyna.profiles.lookup` include `api_binding` for API profiles only: the concrete provider ID, model and optional reasoning effort, without credentials. Rooms uses this binding for admission, then calls `stage_api_turn` once for each serialized API turn start with `{ session_id, turn_id, binding, account_id }`. The account ID is the one already admitted for that binding. Pass the returned `model_config` unchanged to the loop. Its opaque model alias stays valid through parked resumes until the next API turn is staged for that session. A staged completion requires the admitted account and, when it streams, the matching session ID. A non-streaming summary can use the same pinned alias. Neither falls back to the live profile.
 
+### `dyna.accounts.switch`
+
+For a switch caused by a reported loop outcome, Accounts forwards the optional `loop_turn_id` from `report_outcome`. Rooms only uses the event if it matches the current admitted Rooms turn and its failed loop checkpoint, including the provider and account. Pre-admission switches use the `acquire_account` result directly; notifications without a loop turn ID do not authorize recovery in Rooms.
+
 ### Official catalog
 
 `service.dyna_marketplace.refresh {}` fetches the official index with Nacho's pinned key and returns the verified `plugins` and `bundles` as display metadata. No custom source, credential, or artifact URLs are accepted. The service does not fetch on mount, register agent tools, or provide plugin and repository controls.

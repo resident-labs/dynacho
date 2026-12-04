@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
 use dyna_session_contracts::{JobWait, TOPIC_JOB_WAIT};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::topics;
@@ -139,6 +140,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
+            let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -205,7 +207,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
         Box::pin(async move {
             let interested = matches!(
                 topic,
-                TOPIC_ROOMS_TICK | TOPIC_ROOMS_BATCH | TOPIC_SESSION_CLOSED
+                TOPIC_ROOMS_TICK | TOPIC_ROOMS_BATCH | TOPIC_SESSION_CLOSED | TOPIC_ACCOUNT_SWITCH
             );
             if !interested {
                 return Ok(());
@@ -218,6 +220,11 @@ impl PluginInstance for DynaRoomsNativePlugin {
                 state: Arc::clone(&state),
             };
             match topic {
+                TOPIC_ACCOUNT_SWITCH => {
+                    if let Ok(event) = data.parse_json() {
+                        let _ = account_switch::on_account_switch(&state, &host, event).await;
+                    }
+                }
                 TOPIC_SESSION_CLOSED => {
                     if let Ok(value) = data.parse_json() {
                         let _ = account_switch::on_session_closed(&host, value).await;

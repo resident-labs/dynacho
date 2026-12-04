@@ -29,15 +29,14 @@ impl PoolState {
 
     pub(crate) fn take_turn(&self, session_id: &str, turn_id: Option<u64>) -> Option<ActiveTurn> {
         let mut by_key = self.active_turns.lock().unwrap_or_else(|e| e.into_inner());
-        let found = turn_id
-            .and_then(|id| by_key.remove(&(session_id.to_owned(), id)))
-            .or_else(|| {
-                let mut latest = self
-                    .latest_session_turn
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                latest.remove(session_id)
-            });
+        let found = match turn_id {
+            Some(id) => by_key.remove(&(session_id.to_owned(), id)),
+            None => self
+                .latest_session_turn
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(session_id),
+        };
         if found.is_some()
             && let Some(id) = turn_id
         {

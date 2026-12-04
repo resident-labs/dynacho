@@ -1,13 +1,17 @@
+use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
 use dyna_room::types::{DeliveryState, TurnCause};
+use nacho_contracts::agent::LoopPhase;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
+use crate::handoff_admission::checkpoint;
+use crate::handoff_state;
 use crate::host::{Host, HostError};
 use crate::models::{SessionRecord, SessionRuntime, SteerItem};
-use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
+use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv, sess_key};
 use crate::turn_settlement::PendingSettlement;
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
@@ -44,6 +48,53 @@ struct SessionClosedEvent {
 
 pub(crate) fn fresh_key(session_id: &str) -> String {
     format!("fresh/{session_id}")
+}
+
+pub(crate) async fn on_account_switch<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    event: AccountSwitchEvent,
+) -> Result<(), HostError> {
+    let Some(loop_turn_id) = event.loop_turn_id else {
+        return Ok(());
+    };
+    let key = sess_key(&event.session_id);
+    let _held = state.gate(&key).hold_owned().await;
+    let Some(active) = get_kv::<H, SessionRuntime>(host, NS_SESS, &key)
+        .await?
+        .and_then(|runtime| runtime.active_turn)
+    else {
+        return Ok(());
+    };
+    let Some(admitted) = handoff_state::read(host, &event.session_id)
+        .await?
+        .filter(|admitted| {
+            admitted.room_turn_id == active.turn_id
+                && admitted.loop_turn_id == loop_turn_id
+                && admitted.binding.provider == event.provider_id
+                && admitted.binding.account == event.from_account_id
+        })
+    else {
+        return Ok(());
+    };
+    if !checkpoint(host, &event.session_id)
+        .await?
+        .is_some_and(|cp| {
+            admitted.checkpoint_matches(&cp) && matches!(cp.phase, LoopPhase::Failed { .. })
+        })
+    {
+        return Ok(());
+    }
+    remember(
+        host,
+        &event.session_id,
+        FreshSwitchRecord {
+            provider_id: event.provider_id,
+            from_account_id: event.from_account_id,
+            room_turn_id: Some(active.turn_id),
+        },
+    )
+    .await
 }
 
 pub(crate) async fn remember<H: Host + ?Sized>(
@@ -86,7 +137,7 @@ pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
             provider: event.provider_id.clone(),
             from: event.from_account_id.clone(),
         }
-    } else if let Some(turn) = crate::handoff_state::read(host, &req.session_id)
+    } else if let Some(turn) = handoff_state::read(host, &req.session_id)
         .await?
         .filter(|turn| {
             turn.room_turn_id == req.turn_id
@@ -113,7 +164,7 @@ pub(crate) async fn settle_continuation<H: Host + ?Sized>(
     req: &SettleRequest,
 ) {
     if let Some(source) = &runtime.continuation
-        && let Ok(Some(admitted)) = crate::handoff_state::read(host, &req.session_id).await
+        && let Ok(Some(admitted)) = handoff_state::read(host, &req.session_id).await
         && admitted.room_turn_id == req.turn_id
         && admitted.delivery == crate::handoff_state::Delivery::Inline
         && source.settled_on(&admitted.binding)

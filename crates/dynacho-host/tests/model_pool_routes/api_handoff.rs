@@ -134,6 +134,7 @@ impl SwitchingRoom {
                 account_id: source_account.to_owned(),
                 model: MODEL.to_owned(),
                 session_id: Some(self.sid.clone()),
+                loop_turn_id: None,
                 continuing: false,
                 outcome: AccountOutcome::Success,
             };
