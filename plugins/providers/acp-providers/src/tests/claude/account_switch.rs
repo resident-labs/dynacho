@@ -29,6 +29,26 @@ async fn reset(state: &AgentCliState, host: &FakeHost, account: &str) -> Result<
 }
 
 #[tokio::test]
+async fn scoped_reset_failure_keeps_the_outgoing_conversation() {
+    let host = FakeHost::new();
+    let log = Arc::new(FakeClaudeLog::default());
+    let (state, _) = claude_test_state("claude-reset-failure", Arc::clone(&log));
+    turn_for(&state, &host, "a", "original work").await.unwrap();
+    let old = persisted_acp_session(&host, SESSION).await.unwrap();
+    assert_eq!(
+        reset(&state, &host, "b").await.unwrap_err().code,
+        "conversation_owner_mismatch"
+    );
+    *host.fail_affinity_clear.lock().unwrap() = true;
+    assert_eq!(
+        reset(&state, &host, "a").await.unwrap_err().code,
+        "storage_error"
+    );
+    assert_eq!(log.spawn_args.lock().unwrap().len(), 1);
+    assert_eq!(persisted_acp_session(&host, SESSION).await.unwrap(), old);
+}
+
+#[tokio::test]
 async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() {
     let host = FakeHost::new();
     host.thread_sandboxes
@@ -54,22 +74,6 @@ async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() 
     fs::write(&credentials, "unchanged").unwrap();
     let events = host.session_events.lock().unwrap().clone();
 
-    assert_eq!(
-        reset(&state, &host, "b").await.unwrap_err().code,
-        "conversation_owner_mismatch"
-    );
-    *host.fail_affinity_clear.lock().unwrap() = true;
-    assert_eq!(
-        reset(&state, &host, "a").await.unwrap_err().code,
-        "storage_error"
-    );
-    assert_eq!(log.spawn_args.lock().unwrap().len(), 1);
-    assert_eq!(
-        persisted_acp_session(&host, SESSION).await.unwrap(),
-        Some(old.clone())
-    );
-
-    *host.fail_affinity_clear.lock().unwrap() = false;
     reset(&state, &host, "a").await.unwrap();
     reset(&state, &host, "a").await.unwrap();
     assert!(state.supervisor.get(SESSION).is_none());
@@ -85,7 +89,7 @@ async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() 
     assert!(host.calls_to(FAKE_SANDBOX_SERVICE, "clear").is_empty());
     assert_eq!(
         host.calls_to(ACCOUNTS_SERVICE, CLEAR_SESSION_AFFINITY),
-        vec![json!({"session_id": SESSION, "provider_id": "claude-code"}); 3]
+        vec![json!({"session_id": SESSION, "provider_id": "claude-code"}); 2]
     );
 
     turn_for(
@@ -187,19 +191,23 @@ async fn failed_replacement_handle_read_keeps_the_warm_clients_mcp_authorization
     assert_eq!(status, 200);
 }
 
+async fn seed_legacy_handle(host: &FakeHost, account: &str) {
+    kv_put(
+        host,
+        NS,
+        &acp_sid_key(SESSION),
+        &json!({"account_id":account, "acp_session_id":"legacy"}),
+    )
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn cold_legacy_owner_lookup_errors_propagate_but_an_unknown_owner_starts_fresh() {
     let host = FakeHost::new();
     let log = Arc::new(FakeClaudeLog::default());
     let (state, _dir) = claude_test_state("claude-unknown-owner", Arc::clone(&log));
-    kv_put(
-        &host,
-        NS,
-        &acp_sid_key(SESSION),
-        &json!({"account_id":"deleted", "acp_session_id":"legacy"}),
-    )
-    .await
-    .unwrap();
+    seed_legacy_handle(&host, "deleted").await;
 
     *host.fail_accounts_list.lock().unwrap() = true;
     assert_eq!(
@@ -233,15 +241,7 @@ async fn cold_legacy_handle_requires_independent_evidence_of_ownership() {
     let host = FakeHost::new();
     let log = Arc::new(FakeClaudeLog::default());
     let (state, _dir) = claude_test_state("claude-legacy-owner", Arc::clone(&log));
-    let key = acp_sid_key(SESSION);
-    kv_put(
-        &host,
-        NS,
-        &key,
-        &json!({"account_id":"a", "acp_session_id":"legacy"}),
-    )
-    .await
-    .unwrap();
+    seed_legacy_handle(&host, "a").await;
 
     assert_eq!(
         reset(&state, &host, "a").await.unwrap_err().code,
@@ -264,27 +264,13 @@ async fn cold_legacy_handle_requires_independent_evidence_of_ownership() {
             .is_empty()
     );
 
-    kv_put(
-        &host,
-        NS,
-        &key,
-        &json!({"account_id":"default", "acp_session_id":"legacy"}),
-    )
-    .await
-    .unwrap();
+    seed_legacy_handle(&host, "default").await;
     seed_account(&host, "default", "claude-code", false).await;
     assert_eq!(
         reset(&state, &host, "default").await.unwrap_err().code,
         "conversation_owner_unknown"
     );
-    kv_put(
-        &host,
-        NS,
-        &key,
-        &json!({"account_id":"a", "acp_session_id":"legacy"}),
-    )
-    .await
-    .unwrap();
+    seed_legacy_handle(&host, "a").await;
     seed_account(&host, "a", "claude-code", true).await;
     reset(&state, &host, "a").await.unwrap();
     assert!(
