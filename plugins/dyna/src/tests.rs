@@ -75,6 +75,7 @@ struct FakeHost {
     local_writes: Mutex<Vec<Value>>,
     handoff_checkpoint: Mutex<Option<LoopCheckpoint>>,
     selected_account: Mutex<Option<String>>,
+    acquire_switch_from: Mutex<Option<String>>,
     acquire_requests: Mutex<Vec<Value>>,
     native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
@@ -172,7 +173,12 @@ impl FakeHost {
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::ACQUIRE_ACCOUNT,
             ) => {
+                let continuing = input["continuing"] == true;
                 self.acquire_requests.lock().unwrap().push(input);
+                if let Some(from) = self.acquire_switch_from.lock().unwrap().take() {
+                    assert!(continuing);
+                    return Ok(json!({"kind":"switch", "from_account_id":from}));
+                }
                 let account = self.selected_account.lock().unwrap();
                 Ok(json!({"kind":"use", "account_id":account.as_deref().unwrap_or("mock-account")}))
             }

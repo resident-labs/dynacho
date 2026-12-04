@@ -52,6 +52,7 @@ pub(crate) async fn checkpoint<H: Host + ?Sized>(
 
 pub(crate) struct AccountRequest<'a> {
     pub session_id: &'a str,
+    pub room_turn_id: &'a str,
     pub provider: &'a AccountProvider,
     pub model: &'a str,
     pub explicit: Option<&'a str>,
@@ -95,7 +96,7 @@ pub(crate) async fn account<H: Host + ?Sized>(
                 FreshSwitchRecord {
                     provider_id: request.provider.id.clone(),
                     from_account_id: from_account_id.clone(),
-                    at: host.now_ms(),
+                    room_turn_id: Some(request.room_turn_id.to_owned()),
                 },
             )
             .await?;

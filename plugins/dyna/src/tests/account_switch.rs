@@ -21,9 +21,14 @@ async fn settle_account_switch(cause: TurnCause) -> SessionRuntime {
     .await
     .unwrap();
     claim_pending_as_orphan(&state, &host, room, session, "t1").await;
-    account_switch::on_account_switch(
+    account_switch::remember(
         &host,
-        json!({"session_id":session,"provider_id":"codex","from_account_id":"acc-a"}),
+        session,
+        account_switch::FreshSwitchRecord {
+            provider_id: "codex".to_owned(),
+            from_account_id: "acc-a".to_owned(),
+            room_turn_id: Some("t1".to_owned()),
+        },
     )
     .await
     .unwrap();
@@ -89,6 +94,150 @@ async fn confirmed_switch_retries_proven_unsent_input_without_a_continuation_pro
     assert_eq!(retried.reply.kind, dyna_room::types::ReplyKind::Final);
     assert!(runtime.queued_steers.is_empty());
     assert!(runtime.replies_owed.is_empty());
+}
+
+#[tokio::test]
+async fn failed_switch_marker_delete_does_not_reclassify_later_workspace_denial() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    *host.profile_runtimes.lock().unwrap() = [("test".into(), "cli".into())].into();
+    *host.account_providers.lock().unwrap() = serde_json::from_value(json!([
+        {"id":"mock","name":"Mock","icon":"","service":ACP,"runtime_id":"cli"}
+    ]))
+    .unwrap();
+    complete_on(&host, sid, "acc-a");
+    post_dm(&state, &host, (room, sid), "Complete on account A.").await;
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+
+    let key = account_switch::fresh_key(sid);
+    *host.fail_delete_key.lock().unwrap() = Some(key.clone());
+    *host.acquire_switch_from.lock().unwrap() = Some("acc-a".into());
+    host.set_now_ms(host.now_ms() + 60_000);
+    post_dm(
+        &state,
+        &host,
+        (room, sid),
+        "Move this request to account B.",
+    )
+    .await;
+    host.wakes.lock().unwrap().clear();
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
+    assert_eq!(*host.wakes.lock().unwrap(), [(room.clone(), sid.clone())]);
+    complete_on(&host, sid, "acc-b");
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+    let marker: Value = store::get_kv(&host, store::NS_SESS, &key)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(marker["from_account_id"], "acc-a");
+    assert!(account_switch::source(&host, sid).await.unwrap().is_none());
+    {
+        let turns = host.turn_reqs.lock().unwrap();
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[1].model_config.account_id.as_deref(), Some("acc-b"));
+        assert!(turns[1].prompt.contains("Move this request to account B."));
+    }
+    assert_workspace_denial(&state, &host, (room, sid), 2).await;
+}
+
+#[tokio::test]
+async fn legacy_switch_marker_does_not_authorize_a_continuation() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = switch_test_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    store::put_kv(
+        &host,
+        store::NS_SESS,
+        &account_switch::fresh_key(sid),
+        &json!({"provider_id":"mock","from_account_id":"acc-a","at":host.now_ms()}),
+    )
+    .await
+    .unwrap();
+    assert_workspace_denial(&state, &host, (room, sid), 0).await;
+}
+
+async fn switch_test_room(state: &RoomsState, host: &FakeHost) -> CreateRoomRes {
+    decode(
+        owner_call(
+            state,
+            host,
+            "create_room",
+            json!({"name":"account switch", "root_profile":"test", "runtime":"incus-a"}),
+        )
+        .await
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+fn complete_on(host: &FakeHost, sid: &str, account: &str) {
+    *host.selected_account.lock().unwrap() = Some(account.to_owned());
+    *host.native_binding.lock().unwrap() = Some(json!({
+        "unusable":false, "in_flight":false,
+        "last_prompt":{"turn_id":1,"outcome":"accepted"}
+    }));
+    host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
+        session_id: sid.to_owned(),
+        turn_id: 1,
+        step: 1,
+        steps_executed: 1,
+        phase: LoopPhase::Completed {
+            answer: format!("Completed on {account}."),
+        },
+    }));
+}
+
+async fn post_dm(state: &RoomsState, host: &FakeHost, (room, sid): (&str, &str), text: &str) {
+    owner_call(
+        state,
+        host,
+        "owner_dm",
+        json!({"room_id":room,"session_id":sid,"text":text}),
+    )
+    .await
+    .unwrap();
+}
+
+async fn assert_workspace_denial(
+    state: &RoomsState,
+    host: &FakeHost,
+    (room, sid): (&str, &str),
+    prior_dispatches: usize,
+) {
+    const DENIED: &str = "Workspace access denied for this turn.";
+    *host.sandbox_instance_id.lock().unwrap() = Some("denied-box".to_owned());
+    *host.workspace_prepare_error.lock().unwrap() = Some(DENIED.to_owned());
+    host.set_now_ms(host.now_ms() + 60_000);
+    post_dm(
+        state,
+        host,
+        (room, sid),
+        "A distinct DM on the denied workspace.",
+    )
+    .await;
+    host.wakes.lock().unwrap().clear();
+    wake::wake_session(state, host, room, sid).await.unwrap();
+    assert!(host.wakes.lock().unwrap().is_empty());
+    assert!(account_switch::source(host, sid).await.unwrap().is_none());
+    wake::wake_session(state, host, room, sid).await.unwrap();
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), prior_dispatches);
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
+    let feed = store::read_feed(host, room, 0, None).await.unwrap();
+    let replies: Vec<_> = feed
+        .iter()
+        .filter(|entry| entry.from.session_id() == Some(sid))
+        .collect();
+    assert_eq!(replies.len(), prior_dispatches + 1);
+    let reply = replies.last().unwrap();
+    assert!(matches!(
+        reply.post.home,
+        dyna_room::types::Conversation::Dm { .. }
+    ));
+    assert!(reply.post.text.contains(DENIED));
 }
 
 const ACP: &str = "service.mock.cli";

@@ -40,7 +40,7 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
             &providers,
             (previous.as_ref(), checkpoint.as_ref(), &native),
             &profile,
-            session_id,
+            (session_id, room_turn_id),
         )
         .await?
     } else {
@@ -109,7 +109,7 @@ async fn admit<H: Host + ?Sized>(
         &SessionBindingRes,
     ),
     profile: &TurnModel,
-    session_id: &str,
+    (session_id, room_turn_id): (&str, &str),
 ) -> Result<BoundModel, HostError> {
     let config = &profile.model_config;
     let api = profile.api_binding.as_ref();
@@ -146,6 +146,7 @@ async fn admit<H: Host + ?Sized>(
         host,
         AccountRequest {
             session_id,
+            room_turn_id,
             provider,
             model,
             explicit: config.account_id.as_deref().or(recovered_account),

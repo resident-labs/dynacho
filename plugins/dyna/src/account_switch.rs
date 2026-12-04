@@ -1,4 +1,3 @@
-use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
 use dyna_room::types::{DeliveryState, TurnCause};
 use serde::{Deserialize, Serialize};
@@ -16,7 +15,8 @@ use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 pub(crate) struct FreshSwitchRecord {
     pub provider_id: String,
     pub from_account_id: String,
-    pub at: i64,
+    #[serde(default)]
+    pub room_turn_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,23 +44,6 @@ struct SessionClosedEvent {
 
 pub(crate) fn fresh_key(session_id: &str) -> String {
     format!("fresh/{session_id}")
-}
-
-pub(crate) async fn on_account_switch<H: Host + ?Sized>(
-    host: &H,
-    data: Value,
-) -> Result<(), HostError> {
-    let event: AccountSwitchEvent = serde_json::from_value(data)
-        .map_err(|err| HostError::new("invalid_event", err.to_string()))?;
-    if event.session_id.trim().is_empty() {
-        return Ok(());
-    }
-    let record = FreshSwitchRecord {
-        provider_id: event.provider_id,
-        from_account_id: event.from_account_id,
-        at: host.now_ms(),
-    };
-    remember(host, &event.session_id, record).await
 }
 
 pub(crate) async fn remember<H: Host + ?Sized>(
@@ -95,7 +78,9 @@ pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     host: &H,
     req: &SettleRequest,
 ) -> Result<Option<SettleCommit>, HostError> {
-    let event = get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?;
+    let event = get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id))
+        .await?
+        .filter(|event| event.room_turn_id.as_deref() == Some(req.turn_id.as_str()));
     let reason = if let Some(event) = &event {
         Continuation::AccountChange {
             provider: event.provider_id.clone(),
