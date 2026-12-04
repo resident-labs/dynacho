@@ -580,13 +580,8 @@ fn prune_expired_attempts(attempts: &mut HashMap<String, SignInAttempt>, now: i6
 }
 
 fn generate_csprng_hex(num_bytes: usize) -> Result<String, OAuthError> {
-    use std::io::Read;
-
     let mut raw = vec![0_u8; num_bytes];
-    let mut file = std::fs::File::open("/dev/urandom")
-        .map_err(|e| OAuthError::Vendor(format!("open /dev/urandom: {e}")))?;
-    file.read_exact(&mut raw)
-        .map_err(|e| OAuthError::Vendor(format!("read /dev/urandom: {e}")))?;
+    getrandom::fill(&mut raw).map_err(|e| OAuthError::Vendor(format!("getrandom: {e}")))?;
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(num_bytes * 2);
     for b in raw {

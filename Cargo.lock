@@ -1225,6 +1225,7 @@ version = "0.1.0"
 dependencies = [
  "dyna-accounts-contracts",
  "futures-util",
+ "getrandom 0.3.4",
  "llm",
  "nacho-contracts",
  "nacho-kernel",
