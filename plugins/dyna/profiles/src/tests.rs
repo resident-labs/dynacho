@@ -35,6 +35,7 @@ struct FakeHost {
     emits: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Option<Vec<AccountProvider>>>,
     models: Mutex<BTreeMap<String, Vec<ModelOption>>>,
+    catalog_window: Option<u32>,
     op_state: &'static str,
 }
 
@@ -63,6 +64,7 @@ impl FakeHost {
             emits: Mutex::new(Vec::new()),
             account_providers: Mutex::new(Some(default_providers)),
             models: Mutex::new(BTreeMap::new()),
+            catalog_window: Some(200_000),
             op_state: "done",
         }
     }
@@ -149,7 +151,7 @@ impl FakeHost {
             (SESSION_TREE, METHOD_GET_NODE) => self.get_node(input),
             (SESSION_TREE, METHOD_LIST_NODES) => self.list_nodes(input),
             (services::MODEL_CATALOG, "lookup") => Ok(json!({
-                "capabilities": { "vision": true, "context_window": 200_000 }
+                "capabilities": { "vision": true, "context_window": self.catalog_window }
             })),
             (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => self.list_account_providers(),
             (ACCOUNTS_SERVICE, LIST_MODELS) => self.list_models(input),

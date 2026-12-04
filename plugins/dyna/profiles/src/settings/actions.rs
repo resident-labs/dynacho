@@ -209,11 +209,13 @@ async fn save<H: Host + ?Sized>(
     let edit = if creating {
         Edit::Create { profile }
     } else {
-        let kept = store::get_profile(host, &profile.name).await;
-        let max_concurrent = kept.ok().flatten().and_then(|p| p.max_concurrent);
+        let kept = store::get_profile(host, &profile.name)
+            .await
+            .map_err(|error| error.message)?;
         Edit::Update {
             profile: Profile {
-                max_concurrent,
+                max_concurrent: kept.as_ref().and_then(|p| p.max_concurrent),
+                context_budget: kept.as_ref().and_then(|p| p.context_budget),
                 ..profile
             },
         }
@@ -292,6 +294,7 @@ fn read_form(editor: &Editor, fields: &Value) -> Result<Profile, (Field, String)
             cost: ratings[3],
         },
         max_concurrent: None,
+        context_budget: None,
     })
 }
 
