@@ -174,6 +174,23 @@ impl QuotaRouter {
 
     pub async fn clear_limit(&self, account_id: &str) -> Result<(), QuotaError> {
         self.store.clear_limit(account_id).await?;
+        self.clear_runtime_limits(account_id)
+    }
+
+    pub async fn resume_quarantined(
+        &self,
+        account_id: &str,
+        now_secs: i64,
+    ) -> Result<AccountRecord, QuotaError> {
+        self.store.require_quarantined(account_id)?;
+        self.clear_limit(account_id).await?;
+        self.store
+            .resume_quarantined(account_id, now_secs)
+            .await
+            .map_err(QuotaError::Store)
+    }
+
+    fn clear_runtime_limits(&self, account_id: &str) -> Result<(), QuotaError> {
         let mut state = self.state.write().map_err(|_| QuotaError::LockPoisoned)?;
         if let Some(reading) = state.readings.get_mut(account_id) {
             reading

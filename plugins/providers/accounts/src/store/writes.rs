@@ -61,6 +61,40 @@ impl AccountStore {
         self.replace(updated)
     }
 
+    pub async fn resume_quarantined(
+        &self,
+        account_id: &str,
+        now: i64,
+    ) -> Result<AccountRecord, StoreError> {
+        let current = self.require_quarantined(account_id)?;
+        let updated = AccountRecord {
+            state: AccountState::Active,
+            reason: None,
+            updated_at: now,
+            ..current
+        };
+        self.write_state(&updated).await?;
+        self.replace(updated)
+    }
+
+    pub fn require_quarantined(&self, account_id: &str) -> Result<AccountRecord, StoreError> {
+        let current = self
+            .get_account(account_id)?
+            .ok_or_else(|| not_found(account_id))?;
+        match current.state {
+            AccountState::Quarantined => Ok(current),
+            AccountState::SignInExpired => Err(StoreError::StateConflict(
+                "This account is signed out. Reconnect to resume.".to_owned(),
+            )),
+            AccountState::Staged => Err(StoreError::StateConflict(
+                "This account is still being set up.".to_owned(),
+            )),
+            AccountState::Active => Err(StoreError::StateConflict(
+                "This account is no longer paused.".to_owned(),
+            )),
+        }
+    }
+
     pub async fn delete_account(&self, id: &str) -> Result<AccountRecord, StoreError> {
         let removed = self.get_account(id)?.ok_or_else(|| not_found(id))?;
         self.delete(&account_key(id)).await?;

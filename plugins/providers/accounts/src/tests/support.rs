@@ -31,13 +31,25 @@ impl EventLog {
 
 pub(crate) struct FakeStorage {
     entries: Mutex<HashMap<(String, String), Value>>,
+    fail_put_prefix: Mutex<Option<String>>,
+    fail_delete_prefix: Mutex<Option<String>>,
 }
 
 impl FakeStorage {
     pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            fail_put_prefix: Mutex::new(None),
+            fail_delete_prefix: Mutex::new(None),
         }
+    }
+
+    pub(crate) fn set_fail_put_prefix(&self, prefix: Option<&str>) {
+        *self.fail_put_prefix.lock().unwrap() = prefix.map(str::to_owned);
+    }
+
+    pub(crate) fn set_fail_delete_prefix(&self, prefix: Option<&str>) {
+        *self.fail_delete_prefix.lock().unwrap() = prefix.map(str::to_owned);
     }
 
     fn locked(&self) -> MutexGuard<'_, HashMap<(String, String), Value>> {
@@ -53,11 +65,27 @@ impl FakeStorage {
             }
             "kv_put" => {
                 let req: KvPutReq = input.parse_json()?;
+                if let Some(prefix) = self.fail_put_prefix.lock().unwrap().as_deref()
+                    && req.key.starts_with(prefix)
+                {
+                    return Err(KernelError::plugin(
+                        "storage_failed",
+                        "simulated write failure",
+                    ));
+                }
                 self.locked().insert((req.namespace, req.key), req.value);
                 Ok(Payload::empty())
             }
             "kv_delete" => {
                 let req: KvDeleteReq = input.parse_json()?;
+                if let Some(prefix) = self.fail_delete_prefix.lock().unwrap().as_deref()
+                    && req.key.starts_with(prefix)
+                {
+                    return Err(KernelError::plugin(
+                        "storage_failed",
+                        "simulated delete failure",
+                    ));
+                }
                 self.locked().remove(&(req.namespace, req.key));
                 Ok(Payload::empty())
             }
@@ -307,6 +335,14 @@ impl TestHost {
         };
         self.call(contracts::UPSERT_ACCOUNT, serde_json::to_value(req).unwrap())
             .await;
+    }
+
+    pub(crate) async fn set_state(&self, id: &str, state: AccountState, reason: Option<&str>) {
+        self.call(
+            contracts::SET_ACCOUNT_STATE,
+            json!({ "account_id": id, "state": state, "reason": reason }),
+        )
+        .await;
     }
 }
 

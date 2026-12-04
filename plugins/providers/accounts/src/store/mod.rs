@@ -64,6 +64,9 @@ pub enum StoreError {
         provider_id: String,
     },
 
+    #[error("{0}")]
+    StateConflict(String),
+
     #[error("storage error: {0}")]
     Storage(#[from] KernelError),
 
