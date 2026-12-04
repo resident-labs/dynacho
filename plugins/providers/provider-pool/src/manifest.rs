@@ -7,7 +7,6 @@ pub const SERVICE: &str = "service.dyna_provider_pool";
 
 pub const ACCOUNTS_SERVICE: &str = ACCOUNTS_CONTRACT_SERVICE;
 pub const SESSION_SERVICE: &str = services::SESSION;
-pub const LOOP_SERVICE: &str = services::LOOP;
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 2] = [ACCOUNTS_SERVICE, SESSION_SERVICE];

@@ -20,6 +20,7 @@ type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, H
 type ActiveTurnSlot = Arc<Mutex<Option<ActiveTurn>>>;
 
 struct ActiveTurn {
+    session_id: String,
     updates_tx: mpsc::UnboundedSender<Value>,
     done_tx: oneshot::Sender<Result<Value, HostError>>,
     current_msg_id: Option<String>,
@@ -148,7 +149,14 @@ impl ClaudeStreamClient {
         let (done_tx, done_rx) = oneshot::channel();
         {
             let mut guard = self.active_turn.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_some() {
+                return Err(HostError::new(
+                    "prompt_dropped",
+                    "A previous Claude prompt is still active; no new prompt was sent.",
+                ));
+            }
             *guard = Some(ActiveTurn {
+                session_id: self.session_id.clone(),
                 updates_tx: updates,
                 done_tx,
                 current_msg_id: None,
@@ -203,6 +211,7 @@ impl ClaudeStreamClient {
         {
             task.abort();
         }
+        fail_all(&self.pending_controls, &self.active_turn);
         Ok(())
     }
 
@@ -312,6 +321,18 @@ async fn handle_frame(
     msg: Value,
 ) {
     let kind = msg.get("type").and_then(Value::as_str).unwrap_or_default();
+    if matches!(
+        kind,
+        "stream_event" | "assistant" | "user" | "rate_limit_event" | "result"
+    ) && let Some(session_id) = msg["session_id"].as_str()
+        && active_turn
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .as_ref()
+            .is_some_and(|turn| turn.session_id != session_id)
+    {
+        return;
+    }
     match kind {
         "control_response" => handle_control_response(pending_controls, &msg),
         "control_request" => handle_inbound_control(writer, allowed_mcp_servers, &msg).await,
@@ -346,7 +367,7 @@ fn handle_control_response(pending_controls: &PendingControls, msg: &Value) {
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Claude control request failed");
-        Err(HostError::new("claude_control", err))
+        Err(HostError::vendor_reply("claude_control", err))
     };
     let _ = tx.send(result);
 }
@@ -635,7 +656,7 @@ fn handle_result(active_turn: &ActiveTurnSlot, msg: Value) {
         let err_msg = format_result_error(&msg, turn.last_rate_limit_reset);
         let _ = turn
             .done_tx
-            .send(Err(HostError::new("claude_result_error", err_msg)));
+            .send(Err(HostError::vendor_reply("claude_result_error", err_msg)));
     } else {
         let _ = turn.done_tx.send(Ok(msg));
     }

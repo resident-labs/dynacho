@@ -12,6 +12,7 @@ pub const ACQUIRE_ACCOUNT: &str = "acquire_account";
 pub const REPORT_OUTCOME: &str = "report_outcome";
 pub const PUBLISH_READING: &str = "publish_reading";
 pub const RESET_ACCOUNT_CONVERSATION: &str = "reset_account_conversation";
+pub const SESSION_BINDING: &str = "session_binding";
 pub const CLEAR_SESSION_AFFINITY: &str = "clear_session_affinity";
 pub const SET_SOFT_PIN: &str = "set_soft_pin";
 pub const CLEAR_SOFT_PIN: &str = "clear_soft_pin";
@@ -230,6 +231,8 @@ pub struct AccountSwitchEvent {
     pub session_id: String,
     pub provider_id: String,
     pub from_account_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_turn_id: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -237,6 +240,62 @@ pub struct ResetAccountConversationReq {
     pub session_id: String,
     pub provider_id: String,
     pub account_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBindingReq {
+    pub session_id: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionBindingRes {
+    pub owner: Option<NativeSessionOwner>,
+    pub abandoned_native: Option<NativeSessionOwner>,
+    pub unusable: bool,
+    pub in_flight: bool,
+    pub last_prompt: Option<PromptDelivery>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeSessionOwner {
+    pub provider_id: String,
+    pub account_id: String,
+    pub native_session_id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromptDelivery {
+    pub turn_id: u64,
+    pub outcome: PromptOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_reason: Option<PromptRefusalReason>,
+}
+
+impl PromptDelivery {
+    pub fn new(turn_id: u64, outcome: PromptOutcome) -> Self {
+        Self {
+            turn_id,
+            outcome,
+            refusal_reason: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptRefusalReason {
+    NativeSessionLost,
+    ModelSwitchUnsupported,
+    SameNativeIdReturned,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptOutcome {
+    RefusedBeforePrompt,
+    PromptDropped,
+    Accepted,
+    Uncertain,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,6 +405,8 @@ pub struct ReportOutcomeReq {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loop_turn_id: Option<u64>,
     #[serde(default)]
     pub continuing: bool,
     pub outcome: AccountOutcome,

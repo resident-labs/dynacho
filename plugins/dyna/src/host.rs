@@ -26,6 +26,10 @@ impl HostError {
 pub(crate) struct Gate(Arc<tokio::sync::Mutex<()>>);
 
 impl Gate {
+    pub(crate) fn try_hold_owned(&self) -> Option<tokio::sync::OwnedMutexGuard<()>> {
+        Arc::clone(&self.0).try_lock_owned().ok()
+    }
+
     pub(crate) async fn hold_owned(&self) -> tokio::sync::OwnedMutexGuard<()> {
         Arc::clone(&self.0).lock_owned().await
     }

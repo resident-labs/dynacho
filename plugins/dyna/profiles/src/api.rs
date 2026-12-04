@@ -1,3 +1,4 @@
+use dyna_session_contracts::METHOD_STAGE_API_TURN;
 use serde_json::Value;
 
 use crate::approval;
@@ -5,6 +6,7 @@ use crate::edit::{apply_edit, require};
 use crate::host::{Host, HostError, decode, encode};
 use crate::models::{Edit, ListRes, NameReq, ProfileReq, ProfileRes};
 use crate::route;
+use crate::staged;
 use crate::store;
 use crate::tools;
 
@@ -39,6 +41,7 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
 ) -> Result<Value, HostError> {
     match method {
         "complete" => encode(&route::complete(host, decode(input)?).await?),
+        METHOD_STAGE_API_TURN => encode(&staged::stage(host, decode(input)?).await?),
         "link_complete" => encode(&route::link_complete(host, decode(input)?).await?),
         "resolve" => {
             let req: NameReq = decode(input)?;

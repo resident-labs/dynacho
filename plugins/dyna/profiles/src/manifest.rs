@@ -2,7 +2,7 @@ use nacho_contracts::services;
 
 pub const ID: &str = "dyna.profiles";
 pub const VERSION: &str = "0.1.0";
-pub const SERVICE: &str = "service.dyna_profiles";
+pub use dyna_session_contracts::PROFILES_SERVICE as SERVICE;
 pub const PROVIDES: [&str; 1] = [SERVICE];
 pub const REQUIRES: [&str; 2] = [services::STORAGE, ACCOUNTS_SERVICE];
 

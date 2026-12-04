@@ -48,6 +48,9 @@ async fn deliver<H: Host + ?Sized>(
     if !room_paused
         && !rt.value.paused
         && let Some(active) = rt.value.active_turn.clone()
+        && !crate::handoff_state::read(host, &payload.session_id)
+            .await?
+            .is_some_and(|turn| turn.room_turn_id == active.turn_id && turn.binding.runtime.is_some())
     {
         let claim = Claim {
             room_id,

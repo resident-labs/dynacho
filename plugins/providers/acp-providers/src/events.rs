@@ -23,6 +23,7 @@ struct ObservedToolCall {
 pub(crate) struct TurnProjection {
     pub segment_text: String,
     pub steps: u32,
+    pub prompt_accepted: bool,
     calls: HashMap<String, ObservedToolCall>,
     mcp: Option<(Arc<ToolTelemetry>, Arc<dyn AcpVendor>)>,
     last_stream_flush: Option<Instant>,
@@ -125,6 +126,7 @@ async fn project_delta<H: Host + ?Sized>(
     if text.is_empty() {
         return Ok(());
     }
+    state.prompt_accepted = true;
     state.segment_text.push_str(text);
     let should_flush = state
         .last_stream_flush
@@ -190,6 +192,7 @@ async fn project_tool_call<H: Host + ?Sized>(
         .cloned()
         .unwrap_or(Value::Null);
     if !call_id.is_empty() && !name.is_empty() {
+        state.prompt_accepted = true;
         state.remember_tool_call(call_id, name, body, &arguments);
     }
     let payload = json!({
@@ -223,6 +226,7 @@ async fn project_tool_result<H: Host + ?Sized>(
         .unwrap_or_default();
     let ok = status == "completed";
     let call = state.calls.remove(call_id);
+    state.prompt_accepted |= call.is_some();
     let name = call.as_ref().map(|call| call.name.clone()).or_else(|| {
         body.get("title")
             .or_else(|| body.get("name"))

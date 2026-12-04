@@ -16,7 +16,7 @@ use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
     EntryDelivery, FeedEntry, RoomTree, SessionRecord, SessionRuntime, SetSessionPausedReq,
-    SetSessionPausedRes, SteerSessionReq, SteerSessionRes,
+    SetSessionPausedRes, SteerItem, SteerSessionReq, SteerSessionRes,
 };
 use crate::ops::{load_meta, load_tree, resolve_session_id};
 use crate::redraw;
@@ -572,7 +572,17 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     if sess.state == SessionState::Closed {
         return Err(HostError::new("session_closed", "cannot steer closed session"));
     }
-    runtime_route::steer_session(state, host, &req.room_id, sess, &req.text).await
+    let mut runtime = load_session(state, host, &req.room_id, &target_id).await?;
+    runtime.value.queued_steers.push(SteerItem {
+        prompt: req.text,
+        images: Vec::new(),
+        attachments: Vec::new(),
+    });
+    runtime.save(host).await?;
+    Ok(SteerSessionRes {
+        session_id: target_id,
+        queued: true,
+    })
 }
 
 pub(crate) async fn set_session_paused<H: Host + ?Sized>(

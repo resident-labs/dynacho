@@ -1,4 +1,3 @@
-pub mod handoff;
 mod hooks;
 pub mod manifest;
 mod pinned;
@@ -15,14 +14,17 @@ use nacho_kernel::{
 };
 use serde::Deserialize;
 
-use crate::handoff::{PendingHandoffRes, PrepareHandoffReq, SessionIdReq};
 use crate::manifest::{
     ID, PRE_TURN_PRIORITY, PROVIDES, REQUIRES, SERVICE, TOPIC_SESSION_CLOSED, VERSION,
 };
 use crate::state::PoolState;
 
 pub use crate::manifest::{ID as PLUGIN_ID, SERVICE as SERVICE_NAME};
-pub use crate::state::PendingHandoff;
+
+#[derive(Debug, Deserialize)]
+struct SessionIdReq {
+    session_id: String,
+}
 
 #[derive(Debug, Deserialize)]
 struct SessionClosedEvent {
@@ -57,7 +59,7 @@ impl DynaProviderPoolPlugin {
             .ok_or_else(|| KernelError::plugin("not_mounted", "dyna.provider-pool is not mounted"))
     }
 
-    async fn dispatch(
+    fn dispatch(
         &self,
         service: &str,
         method: &str,
@@ -67,17 +69,6 @@ impl DynaProviderPoolPlugin {
             return Err(KernelError::ServiceNotFound(service.to_owned()));
         }
         match method {
-            "pending_handoff" => {
-                let req: SessionIdReq = input.parse_json()?;
-                let pending = self.state.get_handoff(&req.session_id);
-                Payload::json(&PendingHandoffRes { pending })
-            }
-            "prepare_handoff" => {
-                let req: PrepareHandoffReq = input.parse_json()?;
-                let ctx = self.context()?;
-                let res = handoff::prepare_handoff(&self.state, &ctx, req).await?;
-                Payload::json(&res)
-            }
             "clear_session" => {
                 let req: SessionIdReq = input.parse_json()?;
                 self.state.clear_session(&req.session_id);
@@ -129,7 +120,7 @@ impl PluginInstance for DynaProviderPoolPlugin {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move { self.dispatch(service, method, input).await })
+        Box::pin(async move { self.dispatch(service, method, input) })
     }
 
     fn on_intercept<'a>(

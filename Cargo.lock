@@ -1242,6 +1242,7 @@ dependencies = [
 name = "dyna-room"
 version = "0.1.0"
 dependencies = [
+ "dyna-handoff",
  "dyna-session-contracts",
  "serde",
  "serde_json",
@@ -1254,6 +1255,7 @@ version = "0.1.0"
 dependencies = [
  "dyna-accounts-contracts",
  "dyna-goals",
+ "dyna-handoff",
  "dyna-ops",
  "dyna-responsibilities",
  "dyna-room",
@@ -1269,6 +1271,7 @@ dependencies = [
  "serde",
  "serde_json",
  "session-log",
+ "sha2",
  "tokio",
 ]
 

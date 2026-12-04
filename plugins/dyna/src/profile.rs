@@ -1,5 +1,4 @@
 use dyna_room::types::{Principal, SessionState};
-use nacho_contracts::llm::ModelConfig;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -15,16 +14,7 @@ use crate::store::{self, put_tree, room_key};
 pub(crate) use crate::manifest::TOPIC_PROFILES_LOOKUP;
 pub(crate) const SET_PROFILE_KIND: &str = "session.set_profile";
 
-#[derive(Debug, Deserialize)]
-pub(crate) struct TurnModel {
-    pub model_config: ModelConfig,
-    #[serde(default)]
-    pub supports_vision: Option<bool>,
-    #[serde(default)]
-    pub context_window: Option<u32>,
-    #[serde(default)]
-    pub runtime_id: Option<String>,
-}
+pub(crate) use dyna_session_contracts::ResolveProfileRes as TurnModel;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct SetProfileReq {
@@ -50,7 +40,11 @@ pub(crate) async fn get_session<H: Host + ?Sized>(
     let stored = store::get_stored_tree(host, &room_id)
         .await?
         .ok_or_else(missing)?;
-    let rec = stored.sessions.get(session_id).cloned().ok_or_else(missing)?;
+    let rec = stored
+        .sessions
+        .get(session_id)
+        .cloned()
+        .ok_or_else(missing)?;
     let room = store::get_meta(host, &room_id).await?.ok_or_else(missing)?;
     let parent = session_meta::get_parent(host, session_id, &room.root_session_id).await?;
     Ok(rec.into_record(parent))

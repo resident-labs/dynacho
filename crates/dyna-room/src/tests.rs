@@ -361,7 +361,7 @@ fn waiting_propagates_active_turns_and_labels() {
 }
 
 #[test]
-fn settle_turn_steer_requeue_waiting_and_replies_owed() {
+fn settle_turn_consumes_taken_inputs_and_carries_waiting_replies() {
     let parent_reply = ReplyChannel { kind: ReplyKind::Final, target: Some(Principal::session("lead")), home: Conversation::Feed, reply_to: String::new() };
     let mut d1 = mk_delivery(1, "worker", parent_reply.clone());
     d1.state = DeliveryState::Taken;
@@ -374,19 +374,19 @@ fn settle_turn_steer_requeue_waiting_and_replies_owed() {
     let out = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
         outcome: TurnOutcome::Completed, cause: TurnCause::None, final_text: "launched".to_owned(),
-        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::from([2]),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0,
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: Some(PendingChildWork { count: 1, min_name: "sub".to_owned() }),
         previous_owed: Vec::new(),
     });
-    assert_eq!((deliveries[0].state, deliveries[1].state, deliveries[1].wake), (DeliveryState::Read, DeliveryState::Pending, true));
+    assert_eq!((deliveries[0].state, deliveries[1].state, deliveries[1].wake), (DeliveryState::Read, DeliveryState::Read, true));
     assert_eq!(out.waiting_notice.as_deref(), Some("worker's turn ended; it is waiting for child sub."));
     assert_eq!(out.next_owed, vec![parent_reply.clone()]);
 
     let out2 = settle_turn(&mut deliveries, &SettleInput {
         session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t2".to_owned(),
         outcome: TurnOutcome::Completed, cause: TurnCause::None, final_text: "done".to_owned(),
-        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
+        deferred_retry: false, no_reply_posts: false, shell_jobs: 0,
         turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
         child_at_work: None, previous_owed: out.next_owed,
     });
@@ -394,34 +394,29 @@ fn settle_turn_steer_requeue_waiting_and_replies_owed() {
 }
 
 #[test]
-fn settle_turn_failed_requeue_and_superseded_notices() {
-    let mut d = mk_delivery(1, "worker", ReplyChannel::none());
-    d.state = DeliveryState::Taken;
-    d.turn = Some("t1".to_owned());
-    let mut deliveries = vec![d];
-    let _ = settle_turn(&mut deliveries, &SettleInput {
-        session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
-        outcome: TurnOutcome::Failed, cause: TurnCause::None, final_text: String::new(),
-        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
-        turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
-        child_at_work: None, previous_owed: Vec::new(),
-    });
-    assert_eq!((deliveries[0].state, deliveries[0].wake), (DeliveryState::Pending, false));
+fn settle_turn_failed_inputs_are_consumed_even_if_never_sent() {
+    for cause in [TurnCause::None, TurnCause::InputUnsent, TurnCause::NotStarted] {
+        let mut claimed = mk_delivery(1, "worker", ReplyChannel::none());
+        claimed.state = DeliveryState::Taken;
+        claimed.turn = Some("t1".to_owned());
+        claimed.steered = true;
+        let mut deliveries = vec![claimed, mk_delivery(2, "worker", ReplyChannel::none())];
+        settle_turn(&mut deliveries, &SettleInput {
+            session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t1".to_owned(),
+            outcome: TurnOutcome::Failed, cause, final_text: String::new(),
+            deferred_retry: false, no_reply_posts: false, shell_jobs: 0,
+            turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
+            child_at_work: None, previous_owed: Vec::new(),
+        });
+        assert_eq!(deliveries[0].state, DeliveryState::Read);
+        assert_eq!(deliveries[0].turn.as_deref(), Some("t1"));
+        assert_eq!(deliveries[1].state, DeliveryState::Pending);
+        assert!(deliveries[1].wake);
+    }
+}
 
-    let mut steered = mk_delivery(2, "worker", ReplyChannel::none());
-    steered.state = DeliveryState::Taken;
-    steered.turn = Some("t2".to_owned());
-    steered.steered = true;
-    let mut deliveries = vec![steered];
-    let _ = settle_turn(&mut deliveries, &SettleInput {
-        session: "worker".to_owned(), session_name: "worker".to_owned(), turn_id: "t2".to_owned(),
-        outcome: TurnOutcome::Failed, cause: TurnCause::None, final_text: String::new(),
-        deferred_retry: false, no_reply_posts: false, shell_jobs: 0, unread_seqs: HashSet::new(),
-        turn_posts: Vec::new(), ended_posts: Vec::new(), current_wait: None,
-        child_at_work: None, previous_owed: Vec::new(),
-    });
-    assert_eq!((deliveries[0].state, deliveries[0].wake, deliveries[0].steered), (DeliveryState::Pending, false, false));
-
+#[test]
+fn settle_turn_superseded_notices() {
     let mut notices = vec![
         mk_delivery(10, "root", ReplyChannel::none()),
         mk_delivery(11, "root", ReplyChannel::none()),

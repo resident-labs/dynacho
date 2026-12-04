@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 use std::num::NonZeroU64;
 
+use dyna_handoff::HistoryKind;
+use dyna_room::handoff::split_marked_input;
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::tools::InvokeToolRes;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json, decode};
@@ -44,52 +46,40 @@ enum HistoryArgs {
     Item(ItemArgs),
 }
 
-#[derive(Clone, Copy, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum VisibleKind {
-    UserMessage,
-    AssistantMessage,
-    ToolCall,
-    ToolResult,
-    Error,
-    Cancelled,
+pub(crate) fn visible_kind(event: &SessionEvent) -> Option<HistoryKind> {
+    Some(match event.kind.as_str() {
+        "user_message" => HistoryKind::UserMessage,
+        "assistant_message" => HistoryKind::AssistantMessage,
+        "tool_call" => HistoryKind::ToolCall,
+        "tool_result" => HistoryKind::ToolResult,
+        "error" => HistoryKind::Error,
+        "cancelled" => HistoryKind::Cancelled,
+        _ => return None,
+    })
 }
 
-impl VisibleKind {
-    fn from_event(event: &SessionEvent) -> Option<Self> {
-        Some(match event.kind.as_str() {
-            "user_message" => Self::UserMessage,
-            "assistant_message" => Self::AssistantMessage,
-            "tool_call" => Self::ToolCall,
-            "tool_result" => Self::ToolResult,
-            "error" => Self::Error,
-            "cancelled" => Self::Cancelled,
-            _ => return None,
-        })
-    }
-
-    fn text(self, payload: &Value) -> Cow<'_, str> {
-        match self {
-            Self::UserMessage | Self::AssistantMessage | Self::Error => {
-                Cow::Borrowed(payload["content"].as_str().unwrap_or_default())
+fn raw_text(kind: HistoryKind, payload: &Value) -> Cow<'_, str> {
+    match kind {
+        HistoryKind::UserMessage | HistoryKind::AssistantMessage | HistoryKind::Error => {
+            Cow::Borrowed(payload["content"].as_str().unwrap_or_default())
+        }
+        HistoryKind::Cancelled => Cow::Borrowed("Stopped."),
+        HistoryKind::ToolCall => Cow::Owned(
+            json!({"name": payload["name"], "arguments": payload["arguments"]}).to_string(),
+        ),
+        HistoryKind::ToolResult => {
+            let result = &payload["result"];
+            if let Some(output) = result["output"].as_str().filter(|text| !text.is_empty()) {
+                return Cow::Borrowed(output);
             }
-            Self::Cancelled => Cow::Borrowed("Stopped."),
-            Self::ToolCall => Cow::Owned(
-                json!({"name": payload["name"], "arguments": payload["arguments"]}).to_string(),
-            ),
-            Self::ToolResult => {
-                let result = &payload["result"];
-                if let Some(output) = result["output"].as_str().filter(|text| !text.is_empty()) {
-                    return Cow::Borrowed(output);
-                }
-                let stdout = result["stdout"].as_str().unwrap_or_default();
-                let stderr = result["stderr"].as_str().unwrap_or_default();
-                match (stdout, stderr) {
-                    ("", "") => Cow::Borrowed(result["summary"].as_str().unwrap_or_default()),
-                    _ => Cow::Owned(format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")),
-                }
+            let stdout = result["stdout"].as_str().unwrap_or_default();
+            let stderr = result["stderr"].as_str().unwrap_or_default();
+            match (stdout, stderr) {
+                ("", "") => Cow::Borrowed(result["summary"].as_str().unwrap_or_default()),
+                _ => Cow::Owned(format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")),
             }
         }
+        HistoryKind::Handoff | HistoryKind::ContextMessage => Cow::Borrowed(""),
     }
 }
 
@@ -103,15 +93,51 @@ pub(crate) async fn read<H: Host + ?Sized>(
         HistoryArgs::List(args) => (args.after_seq, SOURCE_PAGE),
         HistoryArgs::Item(args) => (args.seq.get() - 1, 1),
     };
+    let events = read_page(host, session_id, after_seq, limit).await?;
+    match args {
+        HistoryArgs::List(_) => list(&events),
+        HistoryArgs::Item(args) => exact(host, session_id, &events, args).await,
+    }
+}
+
+pub(crate) async fn read_page<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_seq: u64,
+    limit: usize,
+) -> Result<Vec<SessionEvent>, HostError> {
     let req = GetEventsReq {
         session_id: session_id.to_owned(),
         after_seq,
         limit: Some(limit),
     };
     let page: GetEventsRes = call_json(host, services::SESSION, "get_events", &req).await?;
-    match args {
-        HistoryArgs::List(_) => list(&page.events),
-        HistoryArgs::Item(args) => exact(&page.events, args),
+    let mut cursor = after_seq;
+    for event in &page.events {
+        if event.seq <= cursor {
+            return Err(HostError::new(
+                "history_cursor",
+                "session log page did not advance",
+            ));
+        }
+        cursor = event.seq;
+    }
+    Ok(page.events)
+}
+
+pub(crate) async fn read_all_after<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    mut after_seq: u64,
+) -> Result<Vec<SessionEvent>, HostError> {
+    let mut events = Vec::new();
+    loop {
+        let page = read_page(host, session_id, after_seq, SOURCE_PAGE).await?;
+        let Some(last) = page.last() else {
+            return Ok(events);
+        };
+        after_seq = last.seq;
+        events.extend(page);
     }
 }
 
@@ -123,7 +149,7 @@ fn list(events: &[SessionEvent]) -> Result<InvokeToolRes, HostError> {
     let items: Vec<_> = events
         .iter()
         .filter_map(|event| {
-            VisibleKind::from_event(event).map(|kind| json!({"seq": event.seq, "kind": kind}))
+            visible_kind(event).map(|_| json!({"seq": event.seq, "kind": event.kind}))
         })
         .collect();
     bounded(ok_tool(
@@ -132,19 +158,24 @@ fn list(events: &[SessionEvent]) -> Result<InvokeToolRes, HostError> {
     ))
 }
 
-fn exact(events: &[SessionEvent], args: ItemArgs) -> Result<InvokeToolRes, HostError> {
+async fn exact<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    events: &[SessionEvent],
+    args: ItemArgs,
+) -> Result<InvokeToolRes, HostError> {
     let seq = args.seq.get();
     let Some((event, kind)) = events
         .first()
         .filter(|event| event.seq == seq)
-        .and_then(|event| VisibleKind::from_event(event).map(|kind| (event, kind)))
+        .and_then(|event| visible_kind(event).map(|kind| (event, kind)))
     else {
         return Err(HostError::new(
             "history_not_found",
             "no visible history item at that sequence",
         ));
     };
-    let text = kind.text(&event.payload);
+    let text = visible_text(host, session_id, event, kind).await?;
     let Some(remaining) = text.get(args.offset..) else {
         return Err(HostError::new(
             "invalid_offset",
@@ -154,7 +185,7 @@ fn exact(events: &[SessionEvent], args: ItemArgs) -> Result<InvokeToolRes, HostE
     let render = |end| {
         let next_offset = (end < remaining.len()).then_some(args.offset + end);
         let item = json!({
-            "seq": seq, "kind": kind, "text": &remaining[..end], "next_offset": next_offset
+            "seq": seq, "kind": event.kind, "text": &remaining[..end], "next_offset": next_offset
         });
         ok_tool("history item", item.to_string())
     };
@@ -174,6 +205,25 @@ fn exact(events: &[SessionEvent], args: ItemArgs) -> Result<InvokeToolRes, HostE
         }
     }
     bounded(render(remaining.floor_char_boundary(low)))
+}
+
+pub(crate) async fn visible_text<'a, H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    event: &'a SessionEvent,
+    kind: HistoryKind,
+) -> Result<Cow<'a, str>, HostError> {
+    if kind != HistoryKind::UserMessage {
+        return Ok(raw_text(kind, &event.payload));
+    }
+    let content = event.payload["content"].as_str().unwrap_or_default();
+    let mark = crate::handoff_log::mark_for_input(host, session_id, event.seq, content).await?;
+    match mark {
+        Some(bytes) => split_marked_input(content, bytes)
+            .map(|(_, input)| Cow::Borrowed(input))
+            .ok_or_else(|| HostError::new("invalid_handoff_mark", "invalid handoff text span")),
+        None => Ok(Cow::Borrowed(content)),
+    }
 }
 
 fn fits(response: &InvokeToolRes) -> Result<bool, HostError> {

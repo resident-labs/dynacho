@@ -1,8 +1,8 @@
 use dyna_accounts_contracts::{
     ACCOUNT_DELETE_CREDENTIALS, AccountIdReq, LIST_MODELS, REGISTER_PROVIDER,
-    RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ResetAccountConversationReq, SIGNIN_CANCEL,
-    SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq, SignInFinishRes,
-    SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
+    RESET_ACCOUNT_CONVERSATION, RegisterProviderReq, ResetAccountConversationReq, SESSION_BINDING,
+    SIGNIN_CANCEL, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInCancelReq, SignInFinishReq,
+    SignInFinishRes, SignInPendingRes, SignInStartReq, UNREGISTER_PLUGIN, UnregisterPluginReq,
 };
 use nacho_contracts::runtime::UnregisterRuntimeReq;
 use serde_json::{Value, json};
@@ -78,6 +78,9 @@ pub async fn dispatch<H: Host + ?Sized>(
         }
         "turn_status" => encode(&turn::turn_status(state, decode(input)?)),
         "clear" => encode(&turn::clear(state, host, decode(input)?).await?),
+        SESSION_BINDING => {
+            encode(&crate::session_binding::read(&state.supervisor, host, decode(input)?).await?)
+        }
         RESET_ACCOUNT_CONVERSATION => {
             let req: ResetAccountConversationReq = decode(input)?;
             turn::vendor_for(state, &req.provider_id)?;

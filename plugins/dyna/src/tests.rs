@@ -3,6 +3,7 @@ use std::sync::Mutex;
 
 use dyna_room::types::{BoxState, DeliveryState, Principal, SessionState, Surface};
 use nacho_contracts::agent::{
+    LoopCheckpoint,
     LoopPhase, PreModelMessage, PreModelPayload, ResumeReq, RunTurnReq, TurnRes,
 };
 use nacho_contracts::services;
@@ -20,15 +21,18 @@ use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
     SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
 };
-use crate::models::{ActiveTurn, FeedEntry, RoomsConfig};
+use crate::models::{ActiveTurn, FeedEntry, RoomsConfig, SteerSessionRes};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
-    SetSessionPausedRes, StartSessionRes, SteerSessionRes,
+    SetSessionPausedRes, StartSessionRes,
 };
 use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod handoff_boundary;
+mod handoff_log;
+mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
 mod runtime_route;
@@ -59,6 +63,7 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
+    get_events_page_limit: Option<usize>,
     project_lookup_fails: Mutex<bool>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
@@ -69,13 +74,20 @@ struct FakeHost {
     runtime_steer_reply: Mutex<Option<Result<Value, HostError>>>,
     commands_calls: Mutex<Vec<(String, Value)>>,
     local_writes: Mutex<Vec<Value>>,
+    handoff_checkpoint: Mutex<Option<LoopCheckpoint>>,
+    selected_account: Mutex<Option<String>>,
+    acquire_switch_from: Mutex<Option<String>>,
+    acquire_requests: Mutex<Vec<Value>>,
+    native_binding: Mutex<Option<Value>>,
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
     clear_failure: Mutex<Option<String>>,
+    clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     sandbox_ensures: Mutex<Vec<(String, String)>>,
+    sandbox_not_ready: Mutex<bool>,
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
@@ -120,10 +132,6 @@ impl FakeHost {
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::SESSION, "get_events") => self.get_events(&input),
-            (services::SESSION, "append_event") => {
-                self.session_events.lock().unwrap().push(input);
-                Ok(Value::Null)
-            }
             (services::PROJECTS, "get_session_project") => {
                 if *self.project_lookup_fails.lock().unwrap() {
                     Err(HostError::new("unavailable", "project lookup failed"))
@@ -149,9 +157,48 @@ impl FakeHost {
             (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
                 Ok(self.record_sandbox_ensure(svc, &input))
             }
-            (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
+            (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
+            (svc, "deliver_post") => self.deliver_post(svc, input),
+            _ => self.handle_handoff(service, method, input),
+        }
+    }
+
+    fn handle_handoff(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            (services::SESSION, "get_checkpoint") => {
+                Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
+            }
+            (
+                dyna_accounts_contracts::ACCOUNTS_SERVICE,
+                dyna_accounts_contracts::ACQUIRE_ACCOUNT,
+            ) => {
+                let continuing = input["continuing"] == true;
+                self.acquire_requests.lock().unwrap().push(input);
+                if let Some(from) = self.acquire_switch_from.lock().unwrap().take() {
+                    assert!(continuing);
+                    return Ok(json!({"kind":"switch", "from_account_id":from}));
+                }
+                let account = self.selected_account.lock().unwrap();
+                Ok(json!({"kind":"use", "account_id":account.as_deref().unwrap_or("mock-account")}))
+            }
+            (_, dyna_accounts_contracts::SESSION_BINDING) => Ok(self
+                .native_binding
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({"unusable":false,"in_flight":false}))),
+            (
+                dyna_session_contracts::PROFILES_SERVICE,
+                dyna_session_contracts::METHOD_STAGE_API_TURN,
+            ) => Ok(
+                json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
+            ),
+            (services::SESSION, "append_event") => {
+                self.session_events.lock().unwrap().push(input);
+                Ok(Value::Null)
+            }
             (
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
@@ -160,7 +207,6 @@ impl FakeHost {
             | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
                 self.record_clear(service, input)
             }
-            (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }
@@ -423,7 +469,7 @@ impl FakeHost {
         json!({
             "session_id": sid,
             "runtime_id": rid,
-            "ready": true,
+            "ready": !*self.sandbox_not_ready.lock().unwrap(),
             "instance_id": instance_id,
         })
     }
@@ -454,6 +500,9 @@ impl FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((service.to_owned(), input));
+        if self.clear_busy.lock().unwrap().as_deref() == Some(service) {
+            return Err(HostError::new("session_busy", "the conversation is busy"));
+        }
         if self.clear_failure.lock().unwrap().as_deref() == Some(service) {
             return Err(HostError::new(
                 "reset_failed",
@@ -586,6 +635,7 @@ impl FakeHost {
         }
         let after = input["after_seq"].as_u64().unwrap_or(0);
         let limit = input["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
+        let limit = limit.min(self.get_events_page_limit.unwrap_or(usize::MAX));
         let events: Vec<Value> = self
             .session_events
             .lock()
@@ -757,6 +807,7 @@ async fn set_active_turn(state: &RoomsState, host: &FakeHost, room_id: &str, ses
         start_feed_seq: 0,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(host).await.unwrap();
 }
@@ -1468,12 +1519,13 @@ async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &
         start_feed_seq: 0,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(host).await.unwrap();
 }
 
 #[tokio::test]
-async fn reconcile_startup_recovers_unposted_orphan_requeues_inputs_and_wakes() {
+async fn reconcile_startup_recovers_unposted_orphan_without_replaying_and_wakes() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -1492,8 +1544,10 @@ async fn reconcile_startup_recovers_unposted_orphan_requeues_inputs_and_wakes() 
     let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     assert!(rt.active_turn.is_none());
     assert_eq!(rt.open_deliveries.len(), 2);
-    assert!(rt.open_deliveries.iter().all(|d| d.state == DeliveryState::Pending && d.wake && d.turn.is_none()));
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Read);
     assert_eq!(rt.open_deliveries[1].surface, Surface::Engine);
+    assert_eq!(rt.open_deliveries[1].state, DeliveryState::Pending);
+    assert_eq!(rt.replies_owed.len(), 1);
 
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.post.text.contains("turn failed")));

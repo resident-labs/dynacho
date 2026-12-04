@@ -149,7 +149,7 @@ impl QuotaRouter {
     ) -> Result<AcquireAccountRes, QuotaError> {
         let session_id = req.session_id.as_deref().unwrap_or_default();
         if self.soft_pin_requests_switch(req, session_id, aff_id, now_ms)? {
-            self.emit_switch(ctx, session_id, &req.provider_id, aff_id)
+            self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
                 .await;
             return Ok(AcquireAccountRes::Switch {
                 from_account_id: aff_id.to_owned(),
@@ -164,7 +164,7 @@ impl QuotaRouter {
             }),
             ContinuingAccountStatus::Unusable(err) => {
                 if self.has_other_eligible_account(&req.provider_id, &req.model, aff_id, now_ms)? {
-                    self.emit_switch(ctx, session_id, &req.provider_id, aff_id)
+                    self.emit_switch(ctx, session_id, &req.provider_id, (aff_id, None))
                         .await;
                     Ok(AcquireAccountRes::Switch {
                         from_account_id: aff_id.to_owned(),
@@ -261,8 +261,13 @@ impl QuotaRouter {
             return Ok(ReportOutcomeRes::Ok);
         };
         if self.has_other_eligible_account(&req.provider_id, &req.model, &req.account_id, now_ms)? {
-            self.emit_switch(ctx, session_id, &req.provider_id, &req.account_id)
-                .await;
+            self.emit_switch(
+                ctx,
+                session_id,
+                &req.provider_id,
+                (&req.account_id, req.loop_turn_id),
+            )
+            .await;
             return Ok(ReportOutcomeRes::Switch {
                 from_account_id: req.account_id.clone(),
             });
@@ -291,7 +296,7 @@ impl QuotaRouter {
         ctx: Option<&Context>,
         session_id: &str,
         provider_id: &str,
-        from_account_id: &str,
+        (from_account_id, loop_turn_id): (&str, Option<u64>),
     ) {
         if self
             .get_soft_pin(session_id, provider_id)
@@ -307,6 +312,7 @@ impl QuotaRouter {
                 session_id: session_id.to_owned(),
                 provider_id: provider_id.to_owned(),
                 from_account_id: from_account_id.to_owned(),
+                loop_turn_id,
             };
             if let Ok(payload) = Payload::json(&event) {
                 let _ = ctx.emit(TOPIC_ACCOUNT_SWITCH, payload).await;

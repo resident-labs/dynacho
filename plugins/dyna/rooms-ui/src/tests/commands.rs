@@ -99,3 +99,103 @@ async fn paths_and_unknown_commands_post_as_text() {
     assert_eq!(runs[0]["args"], "text");
     assert!(!main_view(&host).await.contains("rooms.dismiss_banner"));
 }
+
+fn clear_routing_host(
+    runs: &Runs,
+    clears: &Runs,
+    clear_result: Arc<Mutex<Result<Value, HostError>>>,
+) -> FakeHost {
+    let runs = Arc::clone(runs);
+    let clears = Arc::clone(clears);
+    FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            if (service, method) == (ROOMS_SERVICE, "clear_context") {
+                clears.lock().unwrap().push(input.clone());
+                return Some(clear_result.lock().unwrap().clone());
+            }
+            if (service, method) != (services::COMMANDS, "run") {
+                return None;
+            }
+            runs.lock().unwrap().push(input.clone());
+            let name = input["name"].as_str().unwrap_or_default();
+            let found = name == "swarm";
+            Some(Ok(
+                json!({ "found": found, "banner": format!("ran /{name}") }),
+            ))
+        })),
+        ..FakeHost::default()
+    }
+}
+
+#[tokio::test]
+async fn clear_routes_case_insensitively_to_rooms_clear_context_with_banner_and_error() {
+    let runs = Runs::default();
+    let clears = Runs::default();
+    let reply = Arc::new(Mutex::new(Ok(
+        json!({ "found": true, "banner": "Context cleared." }),
+    )));
+    let host = clear_routing_host(&runs, &clears, Arc::clone(&reply));
+    let created = composing_room(&host).await;
+    let room_id = created.room.id.as_str();
+    let before = feed_texts(&host, room_id).await;
+
+    let res = act(&host, "rooms.post_text", json!({ "text": "/CLEAR" })).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(feed_texts(&host, room_id).await, before);
+    assert!(runs.lock().unwrap().is_empty());
+    assert_eq!(
+        *clears.lock().unwrap(),
+        vec![json!({ "session_id": created.root_session.id })]
+    );
+    let view = main_view(&host).await;
+    assert!(view.contains("\"Context cleared.\""));
+    assert!(view.contains("\"info\""));
+    assert!(view.contains("rooms.dismiss_banner"));
+
+    *reply.lock().unwrap() = Ok(json!({ "found": true, "error": "session is busy" }));
+    let res = act(&host, "rooms.post_text", json!({ "text": "/clear" })).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(feed_texts(&host, room_id).await, before);
+    assert!(runs.lock().unwrap().is_empty());
+    assert_eq!(clears.lock().unwrap().len(), 2);
+    let view = main_view(&host).await;
+    assert!(view.contains("\"session is busy\""));
+    assert!(view.contains("\"circle-alert\""));
+
+    let res = act(&host, "rooms.post_text", json!({ "text": "/swarm go" })).await;
+    assert!(res.ok, "{:?}", res.message);
+    assert_eq!(clears.lock().unwrap().len(), 2);
+    assert_eq!(
+        *runs.lock().unwrap(),
+        vec![json!({ "session_id": created.root_session.id, "name": "swarm", "args": "go" })]
+    );
+}
+
+#[tokio::test]
+async fn clear_transport_error_fails_without_posting_to_feed() {
+    let runs = Runs::default();
+    let clears = Runs::default();
+    let reply = Arc::new(Mutex::new(Err(HostError::new(
+        "unavailable",
+        "rooms unavailable",
+    ))));
+    let host = clear_routing_host(&runs, &clears, reply);
+    let created = composing_room(&host).await;
+    let room_id = created.room.id.as_str();
+    let before = feed_texts(&host, room_id).await;
+
+    let res = act(&host, "rooms.post_text", json!({ "text": "/clear" })).await;
+    assert!(!res.ok);
+    assert!(
+        res.message
+            .as_deref()
+            .unwrap_or_default()
+            .contains("rooms unavailable")
+    );
+    assert_eq!(feed_texts(&host, room_id).await, before);
+    assert!(runs.lock().unwrap().is_empty());
+    assert_eq!(
+        *clears.lock().unwrap(),
+        vec![json!({ "session_id": created.root_session.id })]
+    );
+}

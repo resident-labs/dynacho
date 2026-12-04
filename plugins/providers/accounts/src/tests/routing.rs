@@ -104,6 +104,7 @@ async fn refusal_uses_default_ttl_and_clear_limit_restores_account() {
             account_id: "a2".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             session_id: None,
+            loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::QuotaRefusal {
                 retry_after_secs: None,
@@ -143,6 +144,7 @@ async fn continuing_switch_emits_topic() {
             account_id: "c1".to_owned(),
             model: "m".to_owned(),
             session_id: Some("s1".to_owned()),
+            loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::Success,
         },
@@ -156,6 +158,7 @@ async fn continuing_switch_emits_topic() {
             account_id: "c1".to_owned(),
             model: "m".to_owned(),
             session_id: Some("s1".to_owned()),
+            loop_turn_id: Some(2),
             continuing: true,
             outcome: AccountOutcome::QuotaRefusal {
                 retry_after_secs: Some(300),
@@ -175,6 +178,7 @@ async fn continuing_switch_emits_topic() {
     let evt: AccountSwitchEvent = serde_json::from_value(switches[0].clone()).unwrap();
     assert_eq!(evt.session_id, "s1");
     assert_eq!(evt.provider_id, "anthropic");
+    assert_eq!(evt.loop_turn_id, Some(2));
 }
 
 #[tokio::test]
@@ -192,6 +196,7 @@ async fn restricted_quarantine_does_not_switch() {
             account_id: "g1".to_owned(),
             model: "gemini".to_owned(),
             session_id: Some("s2".to_owned()),
+            loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::Success,
         },
@@ -205,6 +210,7 @@ async fn restricted_quarantine_does_not_switch() {
             account_id: "g1".to_owned(),
             model: "gemini".to_owned(),
             session_id: Some("s2".to_owned()),
+            loop_turn_id: None,
             continuing: true,
             outcome: AccountOutcome::Quarantine {
                 permanent: true,
@@ -231,6 +237,7 @@ async fn cooldown_is_non_blocking_and_publish_reading_works() {
             account_id: "c1".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             session_id: Some("s-cd".to_owned()),
+            loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::Success,
         },
@@ -243,6 +250,7 @@ async fn cooldown_is_non_blocking_and_publish_reading_works() {
             account_id: "c1".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             session_id: Some("s-cd".to_owned()),
+            loop_turn_id: None,
             continuing: true,
             outcome: AccountOutcome::Cooldown {
                 duration_ms: 5_000,
@@ -291,6 +299,7 @@ async fn events_clean_up_affinity_and_deactivated_providers() {
             account_id: "c1".to_owned(),
             model: "claude-sonnet-4".to_owned(),
             session_id: Some("s-close".to_owned()),
+            loop_turn_id: None,
             continuing: false,
             outcome: AccountOutcome::Success,
         },

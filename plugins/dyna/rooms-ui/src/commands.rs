@@ -10,6 +10,7 @@ use serde_json::Value;
 use crate::chat::nodes::{self, Action};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::SERVICE;
+use crate::rooms;
 use crate::store::{self, NS_STATE};
 use crate::ui;
 
@@ -48,24 +49,19 @@ pub(crate) async fn from_composer<H: Host + ?Sized>(
         .iter()
         .find(|s| s.session.parent.is_none())
         .ok_or_else(|| HostError::new("no_root", "this room has no root session"))?;
-    let request = RunCommandReq {
-        session_id: root.session.id.clone(),
-        name: name.to_owned(),
-        args: args.to_owned(),
-    };
-    let res = call_json::<_, _, RunCommandRes>(host, services::COMMANDS, "run", &request).await;
+    let res = run_command(host, &root.session.id, name, args).await?;
     let (banner, error) = match res {
-        Ok(RunCommandRes {
+        Some(RunCommandRes {
             found: true,
             error: Some(error),
             ..
         }) => (Some(error), true),
-        Ok(RunCommandRes {
+        Some(RunCommandRes {
             found: true,
             prompt: Some(prompt),
             ..
         }) => return Ok(Some(prompt)),
-        Ok(RunCommandRes {
+        Some(RunCommandRes {
             found: true,
             banner,
             ..
@@ -81,6 +77,27 @@ pub(crate) async fn from_composer<H: Host + ?Sized>(
         store::put_kv(host, NS_STATE, BANNER_KEY, &banner).await?;
     }
     Ok(None)
+}
+
+async fn run_command<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    name: &str,
+    args: &str,
+) -> Result<Option<RunCommandRes>, HostError> {
+    if name.eq_ignore_ascii_case("clear") {
+        return rooms::clear_context(host, session_id).await.map(Some);
+    }
+    let request = RunCommandReq {
+        session_id: session_id.to_owned(),
+        name: name.to_owned(),
+        args: args.to_owned(),
+    };
+    Ok(
+        call_json::<_, _, RunCommandRes>(host, services::COMMANDS, "run", &request)
+            .await
+            .ok(),
+    )
 }
 
 pub(crate) async fn dismiss<H: Host + ?Sized>(host: &H) -> Result<Value, HostError> {

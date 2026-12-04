@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use dyna_accounts_contracts::{
     CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq, LIST_ACCOUNTS, ListAccountsReq,
-    ListAccountsRes, ResetAccountConversationReq,
+    ListAccountsRes, NativeSessionOwner, ResetAccountConversationReq,
 };
 use nacho_contracts::agent::ClearRes;
 use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::client::SessionClient;
 use crate::host::{Host, HostError, call_json, call_void, kv_delete, kv_get, kv_put};
 use crate::manifest::{ACCOUNTS_SERVICE, NS};
+use crate::session_binding;
 
 pub(crate) const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 pub(crate) const DEFAULT_REAP_INTERVAL: Duration = Duration::from_secs(30);
@@ -37,10 +38,21 @@ pub(crate) struct ManagedSession {
 }
 
 impl ManagedSession {
-    pub(crate) fn is_idle(&self, idle_timeout: Duration) -> bool {
-        if self.in_flight_prompts.load(Ordering::SeqCst) > 0
+    pub(crate) fn owner(&self) -> NativeSessionOwner {
+        NativeSessionOwner {
+            provider_id: self.provider_id.clone(),
+            account_id: self.account_id.clone(),
+            native_session_id: self.acp_session_id.clone(),
+        }
+    }
+
+    pub(crate) fn is_in_flight(&self) -> bool {
+        self.in_flight_prompts.load(Ordering::SeqCst) > 0
             || self.in_flight_mcp.load(Ordering::SeqCst) > 0
-        {
+    }
+
+    pub(crate) fn is_idle(&self, idle_timeout: Duration) -> bool {
+        if self.is_in_flight() {
             return false;
         }
         self.last_activity
@@ -169,6 +181,7 @@ impl Supervisor {
         session_id: &str,
     ) -> Result<ClearRes, HostError> {
         let had_persisted = persisted_acp_session(host, session_id).await?.is_some();
+        session_binding::clear_prompt(host, session_id).await?;
         kv_delete(host, NS, &acp_sid_key(session_id)).await?;
         let _ = call_void(
             host,
@@ -205,11 +218,8 @@ impl Supervisor {
             return Ok(None);
         };
         let live = self.get(session_id);
-        match record.owner_provider(host, live.as_ref()).await {
-            Ok(owner) if owner == provider_id => {}
-            Ok(_) => return Ok(None),
-            Err(err) if err.code == "conversation_owner_unknown" => return Ok(None),
-            Err(err) => return Err(err),
+        if record.owner_provider(host, live.as_ref()).await?.as_deref() != Some(provider_id) {
+            return Ok(None);
         }
         if record.provider_id.is_none() {
             save_acp_session(
@@ -231,23 +241,34 @@ impl Supervisor {
     ) -> Result<(), HostError> {
         let live = self.get(&req.session_id);
         if let Some(live) = &live {
-            check_owner(
-                &live.provider_id,
-                &live.account_id,
-                &req.provider_id,
-                &req.account_id,
-            )?;
+            check_owner(&live.owner(), &req)?;
+            if live.is_in_flight() {
+                return Err(HostError::new(
+                    "provider_in_flight",
+                    "CLI work is still in flight.",
+                ));
+            }
         }
         let persisted = persisted_acp_session(host, &req.session_id).await?;
-        if let Some(record) = &persisted {
-            let owner = record.owner_provider(host, live.as_ref()).await?;
-            check_owner(
-                &owner,
-                &record.account_id,
-                &req.provider_id,
-                &req.account_id,
-            )?;
+        let owner = if let Some(record) = &persisted {
+            let owner = record
+                .verified_owner(host, live.as_ref())
+                .await?
+                .ok_or_else(|| {
+                    HostError::new(
+                        "conversation_owner_unknown",
+                        "The legacy CLI conversation has no verifiable provider ownership.",
+                    )
+                })?;
+            check_owner(&owner, &req)?;
+            Some(owner)
+        } else {
+            live.as_ref().map(ManagedSession::owner)
+        };
+        if let Some(owner) = &owner {
+            session_binding::abandon(host, &req.session_id, owner).await?;
         }
+        session_binding::clear_prompt(host, &req.session_id).await?;
         call_void(
             host,
             ACCOUNTS_SERVICE,
@@ -308,12 +329,10 @@ pub(crate) struct PersistedAcpSession {
 }
 
 fn check_owner(
-    owned_provider: &str,
-    owned_account: &str,
-    provider_id: &str,
-    account_id: &str,
+    owner: &NativeSessionOwner,
+    req: &ResetAccountConversationReq,
 ) -> Result<(), HostError> {
-    if owned_provider != provider_id || owned_account != account_id {
+    if owner.provider_id != req.provider_id || owner.account_id != req.account_id {
         return Err(HostError::new(
             "conversation_owner_mismatch",
             "The existing CLI conversation belongs to a different provider or account and must be reset first.",
@@ -323,18 +342,33 @@ fn check_owner(
 }
 
 impl PersistedAcpSession {
+    pub(crate) async fn verified_owner<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        live: Option<&ManagedSession>,
+    ) -> Result<Option<NativeSessionOwner>, HostError> {
+        Ok(self
+            .owner_provider(host, live)
+            .await?
+            .map(|provider_id| NativeSessionOwner {
+                provider_id,
+                account_id: self.account_id.clone(),
+                native_session_id: self.acp_session_id.clone(),
+            }))
+    }
+
     async fn owner_provider<H: Host + ?Sized>(
         &self,
         host: &H,
         live: Option<&ManagedSession>,
-    ) -> Result<String, HostError> {
+    ) -> Result<Option<String>, HostError> {
         if let Some(owner) = &self.provider_id {
-            return Ok(owner.clone());
+            return Ok(Some(owner.clone()));
         }
         if let Some(live) = live.filter(|live| {
             live.acp_session_id == self.acp_session_id && live.account_id == self.account_id
         }) {
-            return Ok(live.provider_id.clone());
+            return Ok(Some(live.provider_id.clone()));
         }
         if !self.account_id.is_empty() && self.account_id != DEFAULT_ACCOUNT_ID {
             let accounts: ListAccountsRes = call_json(
@@ -351,13 +385,10 @@ impl PersistedAcpSession {
             if let Some(owner) = owners.next()
                 && owners.next().is_none()
             {
-                return Ok(owner.provider_id);
+                return Ok(Some(owner.provider_id));
             }
         }
-        Err(HostError::new(
-            "conversation_owner_unknown",
-            "The legacy CLI conversation has no verifiable provider ownership.",
-        ))
+        Ok(None)
     }
 }
 

@@ -1,5 +1,5 @@
 use dyna_accounts_contracts::AccountProvider;
-use nacho_contracts::llm::{ModelConfig, ReasoningEffort};
+use nacho_contracts::llm::ReasoningEffort;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -38,7 +38,10 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
-    pub(crate) fn validated(self, account_providers: &[AccountProvider]) -> Result<Self, HostError> {
+    pub(crate) fn validated(
+        self,
+        account_providers: &[AccountProvider],
+    ) -> Result<Self, HostError> {
         let name = valid_name(&self.name)?;
         let provider = required("provider", &self.provider)?;
         let model = required("model", &self.model)?;
@@ -127,17 +130,6 @@ pub(crate) struct ProfileRes {
 #[derive(Debug, Serialize)]
 pub(crate) struct RemovedRes {
     pub removed: bool,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct ResolveRes {
-    pub model_config: ModelConfig,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_vision: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

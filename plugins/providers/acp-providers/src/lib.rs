@@ -18,6 +18,7 @@ pub mod manifest;
 mod mcp;
 mod native;
 mod sandbox;
+mod session_binding;
 mod supervisor;
 mod tool_telemetry;
 pub mod turn;

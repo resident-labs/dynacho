@@ -163,7 +163,6 @@ fn claude_test_state(tag: &str, log: Arc<FakeClaudeLog>) -> (AgentCliState, Path
     let dir = temp_data_dir(tag);
     let vendor: Arc<dyn AcpVendor> = Arc::new(ClaudeVendor::new(dir.join("claude")));
     let mut state = AgentCliState::new(dir.clone(), vec![vendor]);
-    state.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
     state.cancel_timeout = Duration::from_millis(80);
     state.client_factory = Some(fake_claude_factory(log));
     (state, dir)
@@ -389,7 +388,7 @@ async fn claude_steer_and_cancel_send_user_and_interrupt() {
 }
 
 #[tokio::test]
-async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_files() {
+async fn claude_resume_failure_keeps_the_handle_without_prompt_and_clear_removes_files() {
     let host = FakeHost::new();
     seed_account(&host, "c1", "claude-code", true).await;
     let log = Arc::new(FakeClaudeLog::default());
@@ -406,20 +405,33 @@ async fn claude_resume_failure_falls_back_to_fresh_session_and_clear_removes_fil
 
     let _ = state.supervisor.reap_idle(Duration::ZERO).await;
     *log.fail_resume_init.lock().unwrap() = true;
-    let _ = api::dispatch(&state, &host, "run_external_turn", claude_turn_input("ses_r", "sonnet", "t2"))
+    let res: ExternalTurnRes = decode(
+        api::dispatch(
+            &state,
+            &host,
+            "run_external_turn",
+            claude_turn_input("ses_r", "sonnet", "t2"),
+        )
         .await
-        .unwrap();
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(res.error_code.as_deref(), Some("claude_control"));
 
     let spawns = log.spawn_args.lock().unwrap().clone();
-    assert_eq!(spawns.len(), 3);
-    assert!(spawns[1].windows(2).any(|w| w == ["--resume", sid_1.as_str()]));
-    assert!(spawns[2].iter().any(|a| a == "--session-id"));
+    assert_eq!(spawns.len(), 2);
+    assert!(
+        spawns[1]
+            .windows(2)
+            .any(|w| w == ["--resume", sid_1.as_str()])
+    );
+    assert_eq!(log.user_messages.lock().unwrap().len(), 1);
     let sid_2 = crate::supervisor::persisted_acp_session(&host, "ses_r")
         .await
         .unwrap()
         .unwrap()
         .acp_session_id;
-    assert_ne!(sid_1, sid_2);
+    assert_eq!(sid_1, sid_2);
 
     let session_dir = dir.join("sessions").join("ses_r");
     assert!(session_dir.join(MCP_CONFIG_FILE).is_file());

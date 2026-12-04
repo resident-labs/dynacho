@@ -9,8 +9,10 @@ use serde_json::Value;
 use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::NAMESPACE;
 use crate::models::Profile;
+use crate::staged::StagedApiTurn;
 
 const PROFILE_PREFIX: &str = "profile:";
+const STAGED_TURN_PREFIX: &str = "staged_api_turn:";
 
 fn profile_key(name: &str) -> String {
     format!("{PROFILE_PREFIX}{name}")
@@ -49,6 +51,21 @@ async fn delete_kv<H: Host + ?Sized>(host: &H, key: String) -> Result<(), HostEr
     };
     call_json::<_, _, Value>(host, services::STORAGE, "kv_delete", &req).await?;
     Ok(())
+}
+
+pub(crate) async fn get_staged_turn<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<StagedApiTurn>, HostError> {
+    get_kv(host, format!("{STAGED_TURN_PREFIX}{session_id}")).await
+}
+
+pub(crate) async fn put_staged_turn<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    turn: &StagedApiTurn,
+) -> Result<(), HostError> {
+    put_kv(host, format!("{STAGED_TURN_PREFIX}{session_id}"), turn).await
 }
 
 pub(crate) async fn get_profile<H: Host + ?Sized>(

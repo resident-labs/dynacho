@@ -231,6 +231,7 @@ fn outcome_switch_and_reading_contracts_round_trip() {
         account_id: "acc-agy".to_owned(),
         model: "gemini".to_owned(),
         session_id: Some("ses-2".to_owned()),
+        loop_turn_id: Some(2),
         continuing: true,
         outcome: AccountOutcome::Quarantine {
             permanent: true,
@@ -258,6 +259,7 @@ fn outcome_switch_and_reading_contracts_round_trip() {
         session_id: "ses-1".to_owned(),
         provider_id: "anthropic".to_owned(),
         from_account_id: "acc-1".to_owned(),
+        loop_turn_id: Some(2),
     };
     assert_eq!(
         serde_json::from_value::<AccountSwitchEvent>(serde_json::to_value(&evt).unwrap()).unwrap(),

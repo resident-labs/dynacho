@@ -28,6 +28,9 @@ use tokio::time::{interval, timeout};
 
 use super::{host_config, loopback};
 
+#[path = "api_handoff.rs"]
+mod api_handoff;
+
 const LIMIT: Duration = Duration::from_secs(10);
 const PROVIDER: &str = "opencode-go";
 const MODEL: &str = "glm-5.3";
@@ -182,11 +185,16 @@ async fn infer(
 }
 
 fn quota_prompt(req: &Value) -> bool {
-    req["messages"].as_array().is_some_and(|messages| {
-        messages
-            .iter()
-            .any(|message| message["role"] == "user" && message["content"] == REFUSAL_PROMPT)
-    })
+    req["messages"]
+        .as_array()
+        .and_then(|messages| messages.iter().rfind(|message| message["role"] == "user"))
+        .and_then(|message| message["content"].as_str())
+        .is_some_and(|prompt| {
+            let current = prompt
+                .rsplit_once("\n\nUser message:\n")
+                .map_or(prompt, |(_, current)| current);
+            current.contains(REFUSAL_PROMPT)
+        })
 }
 
 fn delta(text: &str) -> String {
@@ -266,7 +274,7 @@ async fn turn(kernel: &Kernel, sid: &str, pin: &Pin) -> TurnRes {
     })).await
 }
 
-fn assert_pinned_request(sent: &Received, sid: &str, pin: &Pin) {
+fn assert_pinned_route(sent: &Received, sid: &str, pin: &Pin) {
     assert_eq!(
         sent.headers[header::AUTHORIZATION].to_str().unwrap(),
         format!("Bearer {}", pin.key)
@@ -274,6 +282,10 @@ fn assert_pinned_request(sent: &Received, sid: &str, pin: &Pin) {
     assert_eq!(sent.headers["x-opencode-session"].to_str().unwrap(), sid);
     assert_eq!(sent.req["model"], MODEL);
     assert_eq!(sent.req["stream"], true);
+}
+
+fn assert_pinned_request(sent: &Received, sid: &str, pin: &Pin) {
+    assert_pinned_route(sent, sid, pin);
     assert!(
         sent.req["messages"]
             .as_array()

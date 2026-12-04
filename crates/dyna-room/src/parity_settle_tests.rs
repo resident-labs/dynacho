@@ -1,5 +1,3 @@
-use std::collections::HashSet;
-
 use crate::settle::{PendingChildWork, SettleInput, settle_turn};
 use crate::types::{
     Conversation, Delivery, DeliveryState, DeliveryTiming, PostCreated, PostEvent, Principal,
@@ -34,7 +32,6 @@ fn base_settle() -> SettleInput {
         deferred_retry: false,
         no_reply_posts: false,
         shell_jobs: 0,
-        unread_seqs: HashSet::new(),
         turn_posts: Vec::new(),
         ended_posts: Vec::new(),
         current_wait: None,
@@ -132,7 +129,8 @@ fn parity_reply_waits_cases_and_stopped_or_failed_pays() {
     in_fail.shell_jobs = 1;
     let o_fail = settle_turn(&mut d_fail, &in_fail);
     assert!(o_fail.next_owed.is_empty() && o_fail.waiting_notice.is_none());
-    assert_eq!((d_fail[0].state, d_fail[0].wake), (DeliveryState::Pending, false));
+    assert_eq!(d_fail[0].state, DeliveryState::Read);
+    assert_eq!(o_fail.replies.len(), 1);
 
     let mut d_out_limit = vec![taken(1, ReplyChannel::none())];
     let mut in_out = base_settle();
@@ -193,4 +191,29 @@ fn parity_waiting_turn_keeps_owner_in_replies_owed_until_non_waiting_turn() {
     assert!(out2.waiting_notice.is_none());
     assert_eq!(out2.replies.len(), 1);
     assert_eq!(out2.replies[0].reply, owner_ch);
+}
+
+#[test]
+fn deferred_settlement_carries_owed_replies_without_replaying_claimed_inputs() {
+    let reply = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(Principal::Owner),
+        home: Conversation::Dm { session: "child".to_owned() },
+        reply_to: String::new(),
+    };
+    for (outcome, cause) in [
+        (TurnOutcome::Failed, TurnCause::None),
+        (TurnOutcome::Failed, TurnCause::InputUnsent),
+        (TurnOutcome::Stopped, TurnCause::None),
+    ] {
+        let mut deliveries = vec![taken(1, reply.clone())];
+        let mut input = base_settle();
+        input.deferred_retry = true;
+        input.outcome = outcome;
+        input.cause = cause;
+        let output = settle_turn(&mut deliveries, &input);
+        assert_eq!(deliveries[0].state, DeliveryState::Read);
+        assert!(output.replies.is_empty() && output.waiting_notice.is_none());
+        assert_eq!(output.next_owed.as_slice(), std::slice::from_ref(&reply));
+    }
 }

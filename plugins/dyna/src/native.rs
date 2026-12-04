@@ -1,5 +1,6 @@
 use std::sync::{Arc, Mutex};
 
+use dyna_accounts_contracts::TOPIC_ACCOUNT_SWITCH;
 use dyna_session_contracts::{JobWait, TOPIC_JOB_WAIT};
 use nacho_contracts::agent::PreModelPayload;
 use nacho_contracts::topics;
@@ -13,8 +14,8 @@ use crate::api::{self, CallMeta, RoomsState};
 use crate::commands;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ACCOUNT_SWITCH,
-    TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_CLOSED,
+    VERSION,
 };
 use crate::models::RoomsConfig;
 use crate::pre_model;
@@ -138,8 +139,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
             let _ = ctx.intercept(TOPIC_JOB_WAIT, 0)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_TICK)?;
             let _ = ctx.subscribe(TOPIC_ROOMS_BATCH)?;
-            let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
+            let _ = ctx.subscribe(TOPIC_ACCOUNT_SWITCH)?;
             let state = Arc::new(RoomsState::new(cfg));
             let host = Arc::new(ContextHost {
                 ctx: ctx.clone(),
@@ -206,10 +207,7 @@ impl PluginInstance for DynaRoomsNativePlugin {
         Box::pin(async move {
             let interested = matches!(
                 topic,
-                TOPIC_ROOMS_TICK
-                    | TOPIC_ROOMS_BATCH
-                    | TOPIC_ACCOUNT_SWITCH
-                    | TOPIC_SESSION_CLOSED
+                TOPIC_ROOMS_TICK | TOPIC_ROOMS_BATCH | TOPIC_SESSION_CLOSED | TOPIC_ACCOUNT_SWITCH
             );
             if !interested {
                 return Ok(());
@@ -223,8 +221,8 @@ impl PluginInstance for DynaRoomsNativePlugin {
             };
             match topic {
                 TOPIC_ACCOUNT_SWITCH => {
-                    if let Ok(value) = data.parse_json() {
-                        let _ = account_switch::on_account_switch(&host, value).await;
+                    if let Ok(event) = data.parse_json() {
+                        let _ = account_switch::on_account_switch(&state, &host, event).await;
                     }
                 }
                 TOPIC_SESSION_CLOSED => {

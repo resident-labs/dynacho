@@ -12,23 +12,19 @@ use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_defa
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
 
 use crate::acp::AcpClient;
 use crate::claude::config::{cleanup_session_files, extract_session_id_from_args};
 use crate::client::SessionClient;
-use crate::events::{self, TurnProjection};
-use crate::host::{Host, HostError, decode, encode, kv_delete, random_hex};
+use crate::events;
+use crate::host::{Host, HostError, decode, encode, random_hex};
 use crate::installer::UiNotifier;
-use crate::manifest::NS;
 use crate::mcp::{McpRegistry, SessionMcpAuth};
-use crate::sandbox;
-use crate::supervisor::{
-    DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, acp_sid_key, save_acp_session,
-};
+use crate::supervisor::{DEFAULT_CANCEL_TIMEOUT, ManagedSession, Supervisor, save_acp_session};
 use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec, VendorTransport};
+use crate::{sandbox, session_binding};
 
 pub type ClientFactory = Arc<
     dyn Fn(VendorTransport, &VendorLaunchSpec, &Path) -> Result<SessionClient, HostError>
@@ -42,7 +38,6 @@ pub struct AgentCliState {
     pub(crate) supervisor: Arc<Supervisor>,
     pub(crate) mcp_registry: Arc<McpRegistry>,
     pub(crate) mcp_addr: Mutex<Option<SocketAddr>>,
-    pub retry_delays: [Duration; 2],
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
     ui_notifier: Mutex<Option<UiNotifier>>,
@@ -60,7 +55,6 @@ impl AgentCliState {
             supervisor: Arc::new(Supervisor::default()),
             mcp_registry: Arc::new(McpRegistry::default()),
             mcp_addr: Mutex::new(None),
-            retry_delays: [Duration::from_secs(1), Duration::from_secs(4)],
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
             ui_notifier: Mutex::new(None),
@@ -231,11 +225,22 @@ struct LaunchInputs<'a> {
     prompt_meta: Option<Value>,
 }
 
+pub(crate) enum PrepareTurnError {
+    Local(HostError),
+    Refused(HostError),
+}
+
+impl From<HostError> for PrepareTurnError {
+    fn from(error: HostError) -> Self {
+        Self::Local(error)
+    }
+}
+
 pub(crate) async fn prepare_turn<H: Host + ?Sized>(
     state: &AgentCliState,
     host: &H,
     input: TurnLaunchInput<'_>,
-) -> Result<TurnContext, HostError> {
+) -> Result<TurnContext, PrepareTurnError> {
     let provider_id = input.provider.trim().to_owned();
     let model = input.model.trim().to_owned();
     let vendor = vendor_for(state, &provider_id)?;
@@ -251,8 +256,7 @@ pub(crate) async fn prepare_turn<H: Host + ?Sized>(
         system_prompt,
         prompt_meta: prompt_meta.clone(),
     };
-    let (managed, is_new) =
-        ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
+    let (managed, is_new) = ensure_live_session(state, host, &vendor, &launch, mcp_bearer).await?;
     let has_session_agent = vendor.session_agent(input.session_id).is_some();
     let base_prompt = if is_new
         && prompt_meta.is_none()
@@ -345,19 +349,72 @@ async fn ensure_live_session<H: Host + ?Sized>(
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
     bearer: String,
-) -> Result<(ManagedSession, bool), HostError> {
+) -> Result<(ManagedSession, bool), PrepareTurnError> {
     let (sid, provider, account) = (launch.session_id, launch.provider_id, launch.account_id);
     let supervisor = &state.supervisor;
-    if let Some(existing) = supervisor.get(sid)
-        && existing.account_id == account
-        && existing.provider_id == provider
-    {
-        sync_model(&existing, launch.model).await;
-        return Ok((existing, false));
+    let account_dir = state.account_dir(provider, account);
+    let abandoned = session_binding::abandoned(host, sid).await?;
+    let abandoned_id = abandoned
+        .as_ref()
+        .filter(|owner| owner.provider_id == provider && owner.account_id == account)
+        .map(|owner| owner.native_session_id.as_str());
+    if let Some(existing) = supervisor.get(sid) {
+        if existing.account_id == account && existing.provider_id == provider {
+            if Some(existing.acp_session_id.as_str()) == abandoned_id {
+                return Err(PrepareTurnError::Refused(HostError::new(
+                    "conversation_reset_required",
+                    "Reset the abandoned CLI conversation before opening a replacement.",
+                )));
+            }
+            sync_live_model(host, vendor, (&existing, false), launch, &account_dir).await?;
+            return Ok((existing, false));
+        }
+        if existing.is_in_flight() {
+            return Err(PrepareTurnError::Refused(HostError::new(
+                "provider_in_flight",
+                "CLI work is still in flight.",
+            )));
+        }
     }
     let resume = supervisor
         .reusable_session_id(host, sid, provider, account)
         .await?;
+    if resume.is_some() && resume.as_deref() == abandoned_id {
+        return Err(PrepareTurnError::Refused(HostError::new(
+            "conversation_reset_required",
+            "Reset the abandoned CLI conversation before opening a replacement.",
+        )));
+    }
+    let (managed, is_new) = launch_session(state, host, vendor, launch, (bearer, resume))
+        .await
+        .map_err(|err| pre_prompt_failure(&**vendor, &account_dir, "", err, host.now_secs()))?;
+    let ready = configure_launched_session(
+        host,
+        vendor,
+        launch,
+        (&managed, is_new),
+        (&account_dir, abandoned.as_ref()),
+    )
+    .await;
+    if let Err(err) = ready {
+        let _ = managed.client.kill().await;
+        return Err(err);
+    }
+    if let Some(old) = supervisor.insert(sid.to_owned(), managed.clone()) {
+        let _ = old.client.kill().await;
+    }
+    Ok((managed, is_new))
+}
+
+async fn launch_session<H: Host + ?Sized>(
+    state: &AgentCliState,
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    launch: &LaunchInputs<'_>,
+    credentials: (String, Option<String>),
+) -> Result<(ManagedSession, bool), HostError> {
+    let (bearer, resume) = credentials;
+    let (sid, provider, account) = (launch.session_id, launch.provider_id, launch.account_id);
     let acct_dir = state.account_dir(provider, account);
     let cwd = state.session_cwd(sid);
     std::fs::create_dir_all(&acct_dir)
@@ -369,14 +426,17 @@ async fn ensure_live_session<H: Host + ?Sized>(
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
             let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers, resume);
-            let (client, sid, is_new) =
-                spawn_acp_session(state, host, vendor, launch, paths).await?;
+            let (client, sid, is_new) = spawn_acp_session(state, vendor, launch, paths).await?;
             (client, sid, is_new, String::new())
         }
         VendorTransport::ClaudeStream => {
-            let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers.as_slice(), resume);
-            let (client, sid, is_new) =
-                open_or_resume_claude(state, host, vendor, launch, paths).await?;
+            let paths = (
+                acct_dir.as_path(),
+                cwd.as_path(),
+                mcp_servers.as_slice(),
+                resume,
+            );
+            let (client, sid, is_new) = open_or_resume_claude(state, vendor, launch, paths).await?;
             (client, sid, is_new, launch.model.to_owned())
         }
     };
@@ -393,16 +453,11 @@ async fn ensure_live_session<H: Host + ?Sized>(
         supports_vision: Arc::new(AtomicBool::new(false)),
         cancel_requested: Arc::new(AtomicBool::new(false)),
     };
-    sync_model(&managed, launch.model).await;
-    if let Some(old) = supervisor.insert(sid.to_owned(), managed.clone()) {
-        let _ = old.client.kill().await;
-    }
     Ok((managed, is_new))
 }
 
-async fn spawn_acp_session<H: Host + ?Sized>(
+async fn spawn_acp_session(
     state: &AgentCliState,
-    host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
     paths: (&Path, &Path, Vec<Value>, Option<String>),
@@ -424,11 +479,10 @@ async fn spawn_acp_session<H: Host + ?Sized>(
     let (sid, is_new) = match &*client {
         SessionClient::Acp(acp) => {
             let (sid, is_new) =
-                open_or_resume_acp(host, acp, launch, (cwd, mcp_servers), resume_id).await?;
+                open_or_resume_acp(acp, launch, (cwd, mcp_servers), resume_id).await?;
             if let Some(agent) = vendor.session_agent(launch.session_id) {
-                let _ = acp
-                    .session_set_config_option(&sid, "agent", json!(agent))
-                    .await;
+                acp.session_set_config_option(&sid, "agent", json!(agent))
+                    .await?;
             }
             (sid, is_new)
         }
@@ -437,9 +491,8 @@ async fn spawn_acp_session<H: Host + ?Sized>(
     Ok((client, sid, is_new))
 }
 
-async fn open_or_resume_claude<H: Host + ?Sized>(
+async fn open_or_resume_claude(
     state: &AgentCliState,
-    host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
     paths: (&Path, &Path, &[Value], Option<String>),
@@ -467,51 +520,107 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
             cwd,
             allowed.clone(),
         )?);
-        if client.initialize().await.is_ok() {
-            return Ok((client, sid, false));
-        }
-        let _ = client.kill().await;
-        let _ = kv_delete(host, NS, &acp_sid_key(launch.session_id)).await;
+        client.initialize().await?;
+        return Ok((client, sid, false));
     }
     let spec = vendor.prepare_launch(&ctx)?;
     let fresh_sid = extract_session_id_from_args(&spec.args)
         .unwrap_or_else(|| format!("claude_{}", launch.session_id));
     let client = Arc::new(state.spawn_client(VendorTransport::ClaudeStream, &spec, cwd, allowed)?);
     client.initialize().await?;
-    save_acp_session(
-        host,
-        launch.session_id,
-        launch.provider_id,
-        launch.account_id,
-        &fresh_sid,
-    )
-    .await?;
     Ok((client, fresh_sid, true))
 }
 
-async fn sync_model(managed: &ManagedSession, model: &str) {
-    if model.is_empty() {
-        return;
-    }
+async fn sync_live_model<H: Host + ?Sized>(
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    (managed, is_new): (&ManagedSession, bool),
+    launch: &LaunchInputs<'_>,
+    account_dir: &Path,
+) -> Result<(), PrepareTurnError> {
     let current = managed
         .applied_model
         .lock()
-        .unwrap_or_else(|e| e.into_inner())
+        .unwrap_or_else(|err| err.into_inner())
         .clone();
-    if current == model {
-        return;
+    if launch.model.is_empty() || current == launch.model {
+        return Ok(());
     }
-    if managed
+    if let Err(err) = managed
         .client
-        .session_set_model(&managed.acp_session_id, model)
+        .session_set_model(&managed.acp_session_id, launch.model)
         .await
-        .is_ok()
     {
-        *managed
-            .applied_model
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = model.to_owned();
+        let failure = pre_prompt_failure(
+            &**vendor,
+            account_dir,
+            &managed.acp_session_id,
+            err,
+            host.now_secs(),
+        );
+        if !is_new && matches!(&failure, PrepareTurnError::Refused(err) if err.code == "acp_-32601")
+        {
+            session_binding::abandon(host, launch.session_id, &managed.owner()).await?;
+            return Err(PrepareTurnError::Refused(HostError::new(
+                "model_switch_unsupported",
+                "This CLI cannot switch models in the existing conversation.",
+            )));
+        }
+        return Err(failure);
     }
+    *managed
+        .applied_model
+        .lock()
+        .unwrap_or_else(|err| err.into_inner()) = launch.model.to_owned();
+    Ok(())
+}
+
+fn pre_prompt_failure(
+    vendor: &dyn AcpVendor,
+    account_dir: &Path,
+    native_id: &str,
+    err: HostError,
+    now: i64,
+) -> PrepareTurnError {
+    if !err.is_vendor_reply() {
+        return PrepareTurnError::Local(err);
+    }
+    let err = match vendor.classify_error(account_dir, native_id, &err, now) {
+        TurnErrorKind::Restricted { message } => HostError::new("account_restricted", message),
+        _ => err,
+    };
+    PrepareTurnError::Refused(err)
+}
+
+async fn configure_launched_session<H: Host + ?Sized>(
+    host: &H,
+    vendor: &Arc<dyn AcpVendor>,
+    launch: &LaunchInputs<'_>,
+    (managed, is_new): (&ManagedSession, bool),
+    (account_dir, abandoned): (&Path, Option<&dyna_accounts_contracts::NativeSessionOwner>),
+) -> Result<(), PrepareTurnError> {
+    let owner = managed.owner();
+    if is_new && abandoned == Some(&owner) {
+        return Err(PrepareTurnError::Refused(HostError::new(
+            "same_native_id_returned",
+            "The CLI returned the abandoned conversation instead of starting a fresh one.",
+        )));
+    }
+    sync_live_model(host, vendor, (managed, is_new), launch, account_dir).await?;
+    if is_new {
+        save_acp_session(
+            host,
+            launch.session_id,
+            &owner.provider_id,
+            &owner.account_id,
+            &owner.native_session_id,
+        )
+        .await?;
+        if abandoned.is_some() {
+            session_binding::clear_abandonment(host, launch.session_id).await?;
+        }
+    }
+    Ok(())
 }
 
 fn register_session_mcp(
@@ -536,60 +645,23 @@ fn register_session_mcp(
     in_flight
 }
 
-async fn open_or_resume_acp<H: Host + ?Sized>(
-    host: &H,
+async fn open_or_resume_acp(
     client: &AcpClient,
     launch: &LaunchInputs<'_>,
     paths: (&Path, Vec<Value>),
     resume_id: Option<String>,
 ) -> Result<(String, bool), HostError> {
     let (cwd, mcp_servers) = paths;
-    if let Some(sid) = resume_id
-        && client
-            .session_resume(&sid, cwd, mcp_servers.clone(), launch.prompt_meta.clone())
-            .await
-            .is_ok()
-    {
+    if let Some(sid) = resume_id {
+        client
+            .session_resume(&sid, cwd, mcp_servers, launch.prompt_meta.clone())
+            .await?;
         return Ok((sid, false));
     }
     let fresh = client
         .session_new(cwd, mcp_servers, launch.prompt_meta.clone())
         .await?;
-    save_acp_session(
-        host,
-        launch.session_id,
-        launch.provider_id,
-        launch.account_id,
-        &fresh,
-    )
-    .await?;
     Ok((fresh, true))
-}
-
-pub(crate) async fn drive_prompt<H, F>(
-    host: &H,
-    session_id: &str,
-    prompt_fut: F,
-    rx: &mut mpsc::UnboundedReceiver<Value>,
-    projection: &mut TurnProjection,
-) -> Result<Value, HostError>
-where
-    H: Host + ?Sized,
-    F: std::future::Future<Output = Result<Value, HostError>>,
-{
-    tokio::pin!(prompt_fut);
-    let result = loop {
-        tokio::select! {
-            res = &mut prompt_fut => break res,
-            Some(update) = rx.recv() => {
-                let _ = events::project_update(host, session_id, &update, projection).await;
-            }
-        }
-    };
-    while let Ok(update) = rx.try_recv() {
-        let _ = events::project_update(host, session_id, &update, projection).await;
-    }
-    result
 }
 
 pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'static str, String) {

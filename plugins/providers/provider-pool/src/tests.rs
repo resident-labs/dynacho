@@ -4,21 +4,19 @@ use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountOutcome, AccountState, AccountSummary,
-    AcquireAccountReq, AcquireAccountRes, CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq,
-    LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS, ListAccountProvidersRes, ListAccountsReq,
-    ListAccountsRes, REPORT_OUTCOME, ROUTING_SNAPSHOT, ReportOutcomeReq, ReportOutcomeRes,
-    RoutingSnapshotRes,
+    AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS,
+    ListAccountProvidersRes, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ROUTING_SNAPSHOT,
+    ReportOutcomeReq, ReportOutcomeRes, RoutingSnapshotRes,
 };
-use nacho_contracts::agent::{ClearReq, ClearRes, PreTurnPayload};
+use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::providers::ProviderErrorKind;
-use nacho_contracts::session::{CheckpointGetRes, GetEventsRes, SessionEvent};
+use nacho_contracts::session::CheckpointGetRes;
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::json;
 
 use crate::DynaProviderPoolPlugin;
-use crate::handoff::{PendingHandoffRes, PrepareHandoffRes};
 use crate::manifest::SERVICE;
 
 #[derive(Default)]
@@ -31,7 +29,6 @@ struct FakeAccountsState {
     report_response: Option<ReportOutcomeRes>,
     acquire_calls: Vec<AcquireAccountReq>,
     report_calls: Vec<ReportOutcomeReq>,
-    cleared_affinities: Vec<ClearSessionAffinityReq>,
 }
 
 struct FakeAccountsPlugin {
@@ -47,7 +44,6 @@ impl PluginInstance for FakeAccountsPlugin {
                 services::STORAGE.to_owned(),
                 ACCOUNTS_SERVICE.to_owned(),
                 services::SESSION.to_owned(),
-                services::LOOP.to_owned(),
             ],
             requires: Vec::new(),
         }
@@ -62,7 +58,6 @@ impl PluginInstance for FakeAccountsPlugin {
             ctx.provide_service(services::STORAGE)?;
             ctx.provide_service(ACCOUNTS_SERVICE)?;
             ctx.provide_service(services::SESSION)?;
-            ctx.provide_service(services::LOOP)?;
             Ok(())
         })
     }
@@ -98,7 +93,11 @@ fn dispatch_fake(
             let accounts = guard
                 .accounts
                 .iter()
-                .filter(|a| req.provider_id.as_deref().is_none_or(|p| a.provider_id == p))
+                .filter(|a| {
+                    req.provider_id
+                        .as_deref()
+                        .is_none_or(|p| a.provider_id == p)
+                })
                 .cloned()
                 .collect();
             Payload::json(&ListAccountsRes { accounts })
@@ -125,40 +124,8 @@ fn dispatch_fake(
                 .unwrap_or(ReportOutcomeRes::Ok);
             Payload::json(&res)
         }
-        (ACCOUNTS_SERVICE, CLEAR_SESSION_AFFINITY) => {
-            let req: ClearSessionAffinityReq = input.parse_json()?;
-            state.lock().unwrap().cleared_affinities.push(req);
-            Ok(Payload::empty())
-        }
-        (services::SESSION, "get_events") => fake_session_events(),
-        (services::LOOP, "clear") => {
-            let req: ClearReq = input.parse_json()?;
-            Payload::json(&ClearRes {
-                session_id: req.session_id,
-                cleared: true,
-            })
-        }
         _ => Ok(Payload::empty()),
     }
-}
-
-fn fake_session_events() -> Result<Payload, KernelError> {
-    Payload::json(&GetEventsRes {
-        events: vec![
-            SessionEvent {
-                seq: 1,
-                session_id: "s1".to_owned(),
-                kind: "user_message".to_owned(),
-                payload: json!({ "content": "fix the bug" }),
-            },
-            SessionEvent {
-                seq: 2,
-                session_id: "s1".to_owned(),
-                kind: "assistant_message".to_owned(),
-                payload: json!({ "content": "checking files" }),
-            },
-        ],
-    })
 }
 
 fn account(id: &str, provider_id: &str) -> AccountSummary {
@@ -195,10 +162,7 @@ fn pre_turn(session_id: &str, turn_id: u64, provider: &str) -> PreTurnPayload {
 async fn setup(state: Arc<Mutex<FakeAccountsState>>) -> Kernel {
     let kernel = Kernel::new();
     kernel
-        .register_plugin(
-            Arc::new(FakeAccountsPlugin { state }),
-            Payload::empty(),
-        )
+        .register_plugin(Arc::new(FakeAccountsPlugin { state }), Payload::empty())
         .await
         .unwrap();
     kernel
@@ -243,7 +207,7 @@ async fn pre_turn_injects_selected_account_and_skips_unpooled_provider() {
 }
 
 #[tokio::test]
-async fn agent_done_reports_rate_limited_and_records_handoff() {
+async fn agent_done_reports_rate_limited_without_changing_next_turn_admission() {
     let state = Arc::new(Mutex::new(FakeAccountsState {
         accounts: vec![account("acct-1", "vendor-a"), account("acct-2", "vendor-a")],
         report_response: Some(ReportOutcomeRes::Switch {
@@ -256,6 +220,15 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
     emit_done_error(
         &kernel,
         "s1",
+        1,
+        "old refusal",
+        ProviderErrorKind::RateLimited.code(),
+    )
+    .await;
+    assert!(state.lock().unwrap().report_calls.is_empty());
+    emit_done_error(
+        &kernel,
+        "s1",
         2,
         "quota hit (retry_after_secs=120)",
         ProviderErrorKind::RateLimited.code(),
@@ -265,6 +238,7 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
     let reports = state.lock().unwrap().report_calls.clone();
     assert_eq!(reports.len(), 1);
     assert!(reports[0].continuing);
+    assert_eq!(reports[0].loop_turn_id, Some(2));
     assert_eq!(
         reports[0].outcome,
         AccountOutcome::QuotaRefusal {
@@ -272,20 +246,13 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
             model_scoped: false,
         }
     );
-    let pending: PendingHandoffRes = call_pool(&kernel, "pending_handoff", json!({ "session_id": "s1" })).await;
-    assert_eq!(
-        pending.pending.as_ref().map(|p| p.from_account_id.as_str()),
-        Some("acct-1")
-    );
-    let handoff: PrepareHandoffRes = call_pool(
-        &kernel,
-        "prepare_handoff",
-        json!({ "session_id": "s1", "transcript_path": "/box/.dyna/transcripts/now.md" }),
-    )
-    .await;
-    assert!(handoff.transcript.contains("fix the bug"));
-    assert!(handoff.handoff_prompt.contains("/box/.dyna/transcripts/now.md"));
-    assert_eq!(state.lock().unwrap().cleared_affinities.len(), 1);
+    assert_eq!(reports[0].provider_id, "vendor-a");
+    assert_eq!(reports[0].account_id, "acct-1");
+
+    emit_pre_turn(&kernel, "s1", 3, "vendor-a").await;
+    let store = state.lock().unwrap();
+    assert_eq!(store.acquire_calls.len(), 2);
+    assert!(store.acquire_calls[1].continuing);
 }
 
 async fn emit_pre_turn(kernel: &Kernel, session_id: &str, turn_id: u64, provider: &str) {
@@ -315,17 +282,37 @@ async fn emit_done_error(kernel: &Kernel, session_id: &str, turn_id: u64, error:
         .unwrap();
 }
 
-async fn call_pool<T: serde::de::DeserializeOwned>(
-    kernel: &Kernel,
-    method: &str,
-    body: serde_json::Value,
-) -> T {
+#[tokio::test]
+async fn clear_session_removes_only_that_sessions_pending_outcome() {
+    let state = Arc::new(Mutex::new(FakeAccountsState {
+        accounts: vec![account("acct-1", "vendor-a")],
+        ..Default::default()
+    }));
+    let kernel = setup(Arc::clone(&state)).await;
+    for session in ["s1", "s2"] {
+        emit_pre_turn(&kernel, session, 2, "vendor-a").await;
+    }
     kernel
-        .call_service(SERVICE, method, Payload::json(&body).unwrap())
+        .call_service(
+            SERVICE,
+            "clear_session",
+            Payload::json(&json!({ "session_id": "s1" })).unwrap(),
+        )
         .await
-        .unwrap()
-        .parse_json()
-        .unwrap()
+        .unwrap();
+    for session in ["s1", "s2"] {
+        emit_done_error(
+            &kernel,
+            session,
+            2,
+            "quota hit",
+            ProviderErrorKind::RateLimited.code(),
+        )
+        .await;
+    }
+    let store = state.lock().unwrap();
+    assert_eq!(store.report_calls.len(), 1);
+    assert_eq!(store.report_calls[0].session_id.as_deref(), Some("s2"));
 }
 
 #[tokio::test]

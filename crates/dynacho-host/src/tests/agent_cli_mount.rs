@@ -1,3 +1,7 @@
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, AccountState, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes,
     UPSERT_ACCOUNT, UpsertAccountReq,
@@ -11,6 +15,8 @@ use nacho_kernel::Payload;
 use super::*;
 
 mod pinned;
+mod recovery;
+mod restriction;
 
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_removes_legacy_agent_cli_runtime_and_routes_acp_accounts() {
@@ -156,7 +162,7 @@ async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
     host.shutdown().await;
 }
 
-async fn upsert_account(host: &DynachoHost, id: &str, provider_id: &str) {
+pub(super) async fn upsert_account(host: &DynachoHost, id: &str, provider_id: &str) {
     let req = UpsertAccountReq {
         id: id.to_owned(),
         provider_id: provider_id.to_owned(),
@@ -193,4 +199,39 @@ async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTu
         .unwrap()
         .parse_json()
         .unwrap()
+}
+
+async fn boot_with_fake_cli(dir: &Path, cli: &str) -> DynachoHost {
+    boot_with_fake_clis(dir, cli, None).await
+}
+
+async fn boot_with_fake_clis(dir: &Path, cli: &str, claude: Option<&str>) -> DynachoHost {
+    let binary = dir.join("fake-acp");
+    fs::write(&binary, cli).unwrap();
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut file = HostFileConfig::default();
+    file.plugins.connect.no_tunnel = true;
+    file.plugins.agent_cli.agy_binary = Some(binary.clone());
+    file.plugins.agent_cli.vibe_binary = Some(binary);
+    if let Some(script) = claude {
+        let binary = dir.join("fake-claude");
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        file.plugins.agent_cli.claude_binary = Some(binary);
+    }
+    file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
+    let args = ServeArgs {
+        data_dir: Some(dir.to_path_buf()),
+        ..ServeArgs::default()
+    };
+    let config = ResolvedConfig::resolve(&args, file, None).unwrap();
+    DynachoHost::boot(&config).await.unwrap()
+}
+
+fn wire_requests(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("acp-wire.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }

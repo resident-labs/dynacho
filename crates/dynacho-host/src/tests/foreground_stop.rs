@@ -218,6 +218,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<StopFixture>) -> String {
         )
         .await
         .unwrap();
+    super::agent_cli_mount::upsert_account(host, "foreground-stop-account", "mock").await;
     let _: Value = call(
         kernel,
         dyna_profiles::SERVICE,

@@ -1,32 +1,43 @@
-use std::fmt::Write as _;
-
-use dyna_accounts_contracts::{
-    ACCOUNTS_SERVICE, AccountSwitchEvent, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes,
-    RESET_ACCOUNT_CONVERSATION, ResetAccountConversationReq,
-};
+use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
-use dyna_room::time::civil_from_days;
-use nacho_contracts::agent::{ClearReq, ClearRes};
-use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionProjectRes};
-use nacho_contracts::services;
-use nacho_contracts::session::{AppendEventReq, GetEventsReq, GetEventsRes, SessionEvent};
+use dyna_room::types::{DeliveryState, TurnCause};
+use nacho_contracts::agent::LoopPhase;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
-use crate::host::{Host, HostError, call_json, call_void};
-use crate::models::{SessionRecord, SteerItem};
-use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
-use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input, commit_settle};
-
-pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
+use crate::handoff_admission::checkpoint;
+use crate::handoff_state;
+use crate::host::{Host, HostError};
+use crate::models::{SessionRecord, SessionRuntime, SteerItem};
+use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv, sess_key};
+use crate::turn_settlement::PendingSettlement;
+use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FreshSwitchRecord {
     pub provider_id: String,
     pub from_account_id: String,
-    pub at: i64,
+    #[serde(default)]
+    pub room_turn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Continuation {
+    AccountChange { provider: String, from: String },
+    NativeRecovery { provider: String, account: String },
+}
+
+impl Continuation {
+    pub(crate) fn settled_on(&self, binding: &crate::handoff_state::BoundModel) -> bool {
+        match self {
+            Self::AccountChange { provider, from } => {
+                binding.provider != *provider || binding.account != *from
+            }
+            Self::NativeRecovery { .. } => true,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -40,20 +51,58 @@ pub(crate) fn fresh_key(session_id: &str) -> String {
 }
 
 pub(crate) async fn on_account_switch<H: Host + ?Sized>(
+    state: &RoomsState,
     host: &H,
-    data: Value,
+    event: AccountSwitchEvent,
 ) -> Result<(), HostError> {
-    let event: AccountSwitchEvent = serde_json::from_value(data)
-        .map_err(|err| HostError::new("invalid_event", err.to_string()))?;
-    if event.session_id.trim().is_empty() {
+    let Some(loop_turn_id) = event.loop_turn_id else {
+        return Ok(());
+    };
+    let key = sess_key(&event.session_id);
+    let _held = state.gate(&key).hold_owned().await;
+    let Some(active) = get_kv::<H, SessionRuntime>(host, NS_SESS, &key)
+        .await?
+        .and_then(|runtime| runtime.active_turn)
+    else {
+        return Ok(());
+    };
+    let Some(admitted) = handoff_state::read(host, &event.session_id)
+        .await?
+        .filter(|admitted| {
+            admitted.room_turn_id == active.turn_id
+                && admitted.loop_turn_id == loop_turn_id
+                && admitted.binding.provider == event.provider_id
+                && admitted.binding.account == event.from_account_id
+        })
+    else {
+        return Ok(());
+    };
+    if !checkpoint(host, &event.session_id)
+        .await?
+        .is_some_and(|cp| {
+            admitted.checkpoint_matches(&cp) && matches!(cp.phase, LoopPhase::Failed { .. })
+        })
+    {
         return Ok(());
     }
-    let record = FreshSwitchRecord {
-        provider_id: event.provider_id,
-        from_account_id: event.from_account_id,
-        at: host.now_ms(),
-    };
-    put_kv(host, NS_SESS, &fresh_key(&event.session_id), &record).await
+    remember(
+        host,
+        &event.session_id,
+        FreshSwitchRecord {
+            provider_id: event.provider_id,
+            from_account_id: event.from_account_id,
+            room_turn_id: Some(active.turn_id),
+        },
+    )
+    .await
+}
+
+pub(crate) async fn remember<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    record: FreshSwitchRecord,
+) -> Result<(), HostError> {
+    put_kv(host, NS_SESS, &fresh_key(session_id), &record).await
 }
 
 pub(crate) async fn on_session_closed<H: Host + ?Sized>(
@@ -78,46 +127,71 @@ pub(crate) async fn clear_fresh<H: Host + ?Sized>(
 pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    req: &mut SettleRequest,
+    req: &SettleRequest,
 ) -> Result<Option<SettleCommit>, HostError> {
-    match commit_switch(state, host, req).await {
-        Ok(Some(mut commit)) => {
-            if let Err(err) = clear_fresh(host, &req.session_id).await {
-                req.error = format!(
-                    "Conversation reset, but could not finish the account switch: {}",
-                    err.message
-                );
-                commit.targets.clear();
-                let event = AppendEventReq {
-                    session_id: req.session_id.clone(),
-                    kind: "error".to_owned(),
-                    payload: json!({"role": "system", "content": req.error}),
-                };
-                let _ = call_void(host, services::SESSION, "append_event", &event).await;
-            }
-            Ok(Some(commit))
+    let event = get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id))
+        .await?
+        .filter(|event| event.room_turn_id.as_deref() == Some(req.turn_id.as_str()));
+    let reason = if let Some(event) = &event {
+        Continuation::AccountChange {
+            provider: event.provider_id.clone(),
+            from: event.from_account_id.clone(),
         }
-        Ok(None) => Ok(None),
-        Err(err) => {
-            let _ = clear_fresh(host, &req.session_id).await;
-            req.error = format!("Could not switch accounts: {}", err.message);
-            let mut commit = commit_settle(state, host, req).await?;
-            commit.targets.retain(|target| target != &req.session_id);
-            Ok(Some(commit))
+    } else if let Some(turn) = handoff_state::read(host, &req.session_id)
+        .await?
+        .filter(|turn| {
+            turn.room_turn_id == req.turn_id
+                && turn.delivery == crate::handoff_state::Delivery::NativeRefused
+        })
+    {
+        Continuation::NativeRecovery {
+            provider: turn.binding.provider,
+            account: turn.binding.account,
         }
+    } else {
+        return Ok(None);
+    };
+    let commit = commit_switch(state, host, req, reason).await?;
+    if event.is_some() {
+        let _ = clear_fresh(host, &req.session_id).await;
     }
+    Ok(commit)
+}
+
+pub(crate) async fn settle_continuation<H: Host + ?Sized>(
+    host: &H,
+    runtime: &mut crate::models::SessionRuntime,
+    req: &SettleRequest,
+) {
+    if let Some(source) = &runtime.continuation
+        && let Ok(Some(admitted)) = handoff_state::read(host, &req.session_id).await
+        && admitted.room_turn_id == req.turn_id
+        && admitted.delivery == crate::handoff_state::Delivery::Inline
+        && source.settled_on(&admitted.binding)
+    {
+        runtime.continuation = None;
+    }
+}
+
+pub(crate) async fn source<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<Option<Continuation>, HostError> {
+    let runtime = get_kv::<H, crate::models::SessionRuntime>(
+        host,
+        NS_SESS,
+        &crate::store::sess_key(session_id),
+    )
+    .await?;
+    Ok(runtime.and_then(|runtime| runtime.continuation))
 }
 
 async fn commit_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
+    reason: Continuation,
 ) -> Result<Option<SettleCommit>, HostError> {
-    let Some(fresh) =
-        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?
-    else {
-        return Ok(None);
-    };
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
@@ -125,21 +199,35 @@ async fn commit_switch<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
-    let active = rt.value.active_turn.take();
-    let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
+    if rt.value.continuation.as_ref() == Some(&reason) {
+        return Ok(None);
+    }
+    let Some(active) = rt
+        .value
+        .active_turn
+        .take()
+        .filter(|active| active.turn_id == req.turn_id)
+    else {
+        return Ok(None);
+    };
+    let settle_in = build_switch_settle_input(host, &tree, &rt.value, Some(&active), req).await?;
+    let retry_input = req.cause == TurnCause::InputUnsent
+        && matches!(reason, Continuation::AccountChange { .. })
+        && requeue_unsent(&mut rt.value, req, active.settlement);
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
-    let path = export_transcript(host, &req.session_id).await?;
-    clear_conversation(host, &req.session_id, fresh).await?;
-    rt.value.queued_steers.insert(
-        0,
-        SteerItem {
-            prompt: handoff_prompt(&path),
-            images: Vec::new(),
-            attachments: Vec::new(),
-        },
-    );
+    rt.value.continuation = Some(reason);
+    if !retry_input {
+        rt.value.queued_steers.insert(
+            0,
+            SteerItem {
+                prompt: "Continue where you left off.".to_owned(),
+                images: Vec::new(),
+                attachments: Vec::new(),
+            },
+        );
+    }
     let paused_self = rt.value.paused;
     rt.save(host).await?;
     drop(rt);
@@ -164,199 +252,24 @@ async fn commit_switch<H: Host + ?Sized>(
     }))
 }
 
-pub(crate) fn handoff_prompt(path: &str) -> String {
-    format!(
-        "[Your account changed, so this is a new conversation: the earlier one is not in it. Read the end of {path} to see where you were. Your last turn stopped at a model call. Tool results longer than 2 KB are cut there; run the command again if you need its full output. Then continue the work. Your instructions and live context are current.]"
-    )
-}
-
-async fn export_transcript<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<String, HostError> {
-    let events = load_session_events(host, session_id).await?;
-    let markdown = render_transcript(&events);
-    let stamp = utc_stamp(host.now_ms());
-    let local_path = format!(".dyna/transcripts/{stamp}.md");
-    write_local_transcript(host, session_id, &local_path, markdown).await?;
-    Ok(local_path)
-}
-
-async fn write_local_transcript<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    path: &str,
-    content: String,
-) -> Result<(), HostError> {
-    let root = session_project_root(host, session_id)
-        .await?
-        .unwrap_or_else(|| ".".to_owned());
-    let req = LocalFsWriteReq {
-        root,
-        path: path.to_owned(),
-        content,
-    };
-    call_void(host, services::FS_LOCAL, "write", &req).await
-}
-
-async fn session_project_root<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<Option<String>, HostError> {
-    let req = GetSessionProjectReq {
-        session_id: session_id.to_owned(),
-    };
-    let res: SessionProjectRes =
-        call_json(host, services::PROJECTS, "get_session_project", &req).await?;
-    Ok(res.project.map(|p| p.root_path))
-}
-
-async fn clear_conversation<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-    fresh: FreshSwitchRecord,
-) -> Result<(), HostError> {
-    let registry: ListAccountProvidersRes =
-        call_json(host, ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, &Value::Null).await?;
-    let provider = registry
-        .providers
-        .into_iter()
-        .find(|provider| provider.id == fresh.provider_id)
-        .ok_or_else(|| {
-            HostError::new(
-                "provider_not_found",
-                format!(
-                    "Outgoing provider '{}' is no longer registered",
-                    fresh.provider_id
-                ),
-            )
-        })?;
-    let req = ClearReq {
-        session_id: session_id.to_owned(),
-    };
-    call_json::<_, _, ClearRes>(host, services::LOOP, "clear", &req).await?;
-    if provider.runtime_id.is_some() {
-        let req = ResetAccountConversationReq {
-            session_id: req.session_id,
-            provider_id: fresh.provider_id,
-            account_id: fresh.from_account_id,
-        };
-        call_void(host, &provider.service, RESET_ACCOUNT_CONVERSATION, &req).await?;
+fn requeue_unsent(
+    rt: &mut SessionRuntime,
+    req: &SettleRequest,
+    pending: Option<PendingSettlement>,
+) -> bool {
+    let steers = pending.map_or_else(Vec::new, |pending| pending.retry_steers);
+    let mut requeued = !steers.is_empty();
+    rt.queued_steers.splice(..0, steers);
+    for d in rt.open_deliveries.iter_mut().filter(|d| {
+        d.to.session_id() == Some(req.session_id.as_str())
+            && d.turn.as_deref() == Some(req.turn_id.as_str())
+            && d.state == DeliveryState::Taken
+    }) {
+        d.state = DeliveryState::Pending;
+        d.turn = None;
+        d.wake = true;
+        d.steered = false;
+        requeued = true;
     }
-    Ok(())
-}
-
-async fn load_session_events<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<Vec<SessionEvent>, HostError> {
-    let req = GetEventsReq {
-        session_id: session_id.to_owned(),
-        after_seq: 0,
-        limit: None,
-    };
-    call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req)
-        .await
-        .map(|res| res.events)
-}
-
-pub(crate) fn render_transcript(events: &[SessionEvent]) -> String {
-    let mut out = String::new();
-    for event in events {
-        match event.kind.as_str() {
-            "user_message" => append_text_section(&mut out, "User", &event.payload),
-            "assistant_message" => append_text_section(&mut out, "Assistant", &event.payload),
-            "tool_call" => append_tool_call(&mut out, &event.payload),
-            "tool_result" => append_tool_result(&mut out, &event.payload),
-            _ => {}
-        }
-    }
-    out
-}
-
-fn append_text_section(out: &mut String, role: &str, payload: &Value) {
-    let content = payload
-        .get("content")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    let _ = writeln!(out, "## {role}\n\n{content}\n");
-}
-
-fn append_tool_call(out: &mut String, payload: &Value) {
-    let name = payload
-        .get("name")
-        .and_then(Value::as_str)
-        .unwrap_or("tool");
-    let call_id = payload
-        .get("call_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if call_id.is_empty() {
-        let _ = writeln!(out, "### Tool Call: {name}\n");
-    } else {
-        let _ = writeln!(out, "### Tool Call: {name} ({call_id})\n");
-    }
-    let args = payload.get("arguments").filter(|v| !v.is_null());
-    if let Some(args) = args
-        && let Ok(rendered) = serde_json::to_string_pretty(args)
-    {
-        let _ = writeln!(out, "```json\n{rendered}\n```\n");
-    } else if let Some(code) = payload
-        .get("code")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-    {
-        let _ = writeln!(out, "```\n{code}\n```\n");
-    }
-}
-
-fn append_tool_result(out: &mut String, payload: &Value) {
-    let call_id = payload
-        .get("call_id")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    if call_id.is_empty() {
-        let _ = writeln!(out, "### Tool Result\n");
-    } else {
-        let _ = writeln!(out, "### Tool Result ({call_id})\n");
-    }
-    let raw = format_tool_result(payload);
-    let (snippet, cut) = truncate_utf8(&raw, TOOL_RESULT_MAX_BYTES);
-    if cut {
-        let _ = writeln!(
-            out,
-            "{snippet}\n[truncated at 2 KB; run the command again if you need its full output]\n"
-        );
-    } else {
-        let _ = writeln!(out, "{snippet}\n");
-    }
-}
-
-fn format_tool_result(payload: &Value) -> String {
-    match payload.get("result") {
-        Some(Value::String(s)) => s.clone(),
-        Some(other) => serde_json::to_string_pretty(other).unwrap_or_else(|_| other.to_string()),
-        None => String::new(),
-    }
-}
-
-pub(crate) fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
-    if text.len() <= max_bytes {
-        return (text, false);
-    }
-    let mut end = max_bytes;
-    while end > 0 && !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    (&text[..end], true)
-}
-
-fn utc_stamp(at_ms: i64) -> String {
-    let secs = at_ms.div_euclid(1_000);
-    let (year, month, day) = civil_from_days(secs.div_euclid(86_400));
-    let tod = secs.rem_euclid(86_400);
-    let hour = tod / 3_600;
-    let minute = (tod % 3_600) / 60;
-    let second = tod % 60;
-    format!("{year:04}{month:02}{day:02}T{hour:02}{minute:02}{second:02}Z")
+    requeued
 }

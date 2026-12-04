@@ -10,6 +10,7 @@ mod native;
 mod prompt;
 mod route;
 mod settings;
+mod staged;
 mod store;
 mod tools;
 

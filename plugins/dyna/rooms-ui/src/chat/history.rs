@@ -1,12 +1,14 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
+use dyna_room::handoff::HANDOFF_MARKS_PAGE;
 use nacho_contracts::services;
 use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::ui::{TextSize, UiNode, UiTone};
 
 use super::{events, nodes};
 use crate::host::{Host, call_json};
+use crate::rooms;
 
 const EVENT_PAGE_LIMIT: usize = 1000;
 const MAX_CACHED_SESSIONS: usize = 4;
@@ -60,11 +62,13 @@ enum InsertOutcome {
 struct EventDelta {
     events: VecDeque<SessionEvent>,
     cursor: u64,
+    marks: BTreeMap<u64, usize>,
 }
 
 struct SessionEntry {
     cursor: u64,
     events: VecDeque<SessionEvent>,
+    handoff_marks: BTreeMap<u64, usize>,
 }
 
 pub(crate) struct HistoryView {
@@ -79,24 +83,34 @@ impl SessionEntry {
         Self {
             cursor: 0,
             events: VecDeque::new(),
+            handoff_marks: BTreeMap::new(),
         }
     }
 
     fn apply_delta(&mut self, delta: EventDelta) {
-        if delta.events.is_empty() || delta.cursor <= self.cursor {
-            return;
+        if !delta.events.is_empty() && delta.cursor > self.cursor {
+            let cursor = self.cursor;
+            let fresh: Vec<SessionEvent> = delta
+                .events
+                .into_iter()
+                .filter(|event| event.seq > cursor)
+                .collect();
+            if !fresh.is_empty() {
+                push_retained(&mut self.events, fresh);
+                self.cursor = delta.cursor;
+            }
         }
-        let cursor = self.cursor;
-        let fresh: Vec<SessionEvent> = delta
-            .events
-            .into_iter()
-            .filter(|event| event.seq > cursor)
-            .collect();
-        if fresh.is_empty() {
-            return;
+        self.apply_marks(delta.marks);
+    }
+
+    fn apply_marks(&mut self, marks: BTreeMap<u64, usize>) {
+        self.handoff_marks.extend(marks);
+        if let Some(first) = self.events.front() {
+            let min_seq = first.seq;
+            self.handoff_marks.retain(|&seq, _| seq >= min_seq);
+        } else {
+            self.handoff_marks.clear();
         }
-        push_retained(&mut self.events, fresh);
-        self.cursor = delta.cursor;
     }
 
     fn render_output(&mut self, place: &events::PostPlace<'_>, error: Option<&str>) -> HistoryView {
@@ -118,7 +132,7 @@ impl SessionEntry {
         }
         let slice = self.events.make_contiguous();
         HistoryView {
-            nodes: events::build(slice, place),
+            nodes: events::build(slice, &self.handoff_marks, place),
             last_error: events::last_error_message(slice),
             empty_log: false,
             refresh_notice: error.map(|_| refresh_error_notice()),
@@ -148,10 +162,7 @@ impl LoadedHistory {
             return fallback_or_error(cache, &self.session_id, message, place);
         }
         let mut entry = SessionEntry::empty();
-        if !self.delta.events.is_empty() {
-            entry.events = self.delta.events;
-            entry.cursor = self.delta.cursor;
-        }
+        entry.apply_delta(self.delta);
         let out = entry.render_output(place, self.error.as_deref());
         match cache.insert_if_absent(&self.session_id, entry) {
             InsertOutcome::Inserted => out,
@@ -160,6 +171,7 @@ impl LoadedHistory {
                 EventDelta {
                     events: entry.events,
                     cursor: entry.cursor,
+                    marks: entry.handoff_marks,
                 },
                 self.error.as_deref(),
                 place,
@@ -174,9 +186,9 @@ pub(crate) async fn load<H: Host + ?Sized>(
     session_id: &str,
 ) -> LoadedHistory {
     let slot = cache.get(session_id);
-    let mut cursor = slot
-        .as_ref()
-        .map_or(0, |entry| entry.lock().unwrap_or_else(|e| e.into_inner()).cursor);
+    let mut cursor = slot.as_ref().map_or(0, |entry| {
+        entry.lock().unwrap_or_else(|e| e.into_inner()).cursor
+    });
     let mut events = VecDeque::new();
     let mut error = None;
 
@@ -200,12 +212,72 @@ pub(crate) async fn load<H: Host + ?Sized>(
         }
     }
 
+    let missing = missing_candidate_seqs(slot.as_ref(), &events);
+    let marks = fetch_handoff_markers(host, session_id, &missing).await;
+
     LoadedHistory {
         session_id: session_id.to_owned(),
         slot,
-        delta: EventDelta { events, cursor },
+        delta: EventDelta {
+            events,
+            cursor,
+            marks,
+        },
         error,
     }
+}
+
+fn missing_candidate_seqs(slot: Option<&CachedSlot>, delta: &VecDeque<SessionEvent>) -> Vec<u64> {
+    let mut missing = Vec::new();
+    if let Some(slot) = slot {
+        let guard = slot.lock().unwrap_or_else(|err| err.into_inner());
+        let fresh_count = delta.iter().filter(|e| e.seq > guard.cursor).count();
+        let evict = guard
+            .events
+            .len()
+            .saturating_add(fresh_count)
+            .saturating_sub(EVENT_PAGE_LIMIT);
+        for event in guard.events.iter().skip(evict) {
+            if events::is_handoff_candidate(event) && !guard.handoff_marks.contains_key(&event.seq)
+            {
+                missing.push(event.seq);
+            }
+        }
+        for event in delta {
+            if event.seq > guard.cursor
+                && events::is_handoff_candidate(event)
+                && !guard.handoff_marks.contains_key(&event.seq)
+            {
+                missing.push(event.seq);
+            }
+        }
+        return missing;
+    }
+    for event in delta {
+        if events::is_handoff_candidate(event) {
+            missing.push(event.seq);
+        }
+    }
+    missing
+}
+
+async fn fetch_handoff_markers<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    candidate_seqs: &[u64],
+) -> BTreeMap<u64, usize> {
+    let mut marks = BTreeMap::new();
+    for chunk in candidate_seqs.chunks(HANDOFF_MARKS_PAGE) {
+        let Ok(res) = rooms::get_handoff_markers(host, session_id, chunk).await else {
+            continue;
+        };
+        for mark in res.marks {
+            if chunk.contains(&mark.seq) {
+                marks.insert(mark.seq, mark.prefix_bytes);
+            }
+        }
+    }
+    marks
 }
 
 fn commit_existing(

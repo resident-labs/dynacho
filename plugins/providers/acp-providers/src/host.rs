@@ -13,10 +13,17 @@ use crate::manifest::STORAGE_SERVICE;
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ErrorOrigin {
+    Local,
+    VendorReply,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HostError {
     pub code: String,
     pub message: String,
+    origin: ErrorOrigin,
 }
 
 impl HostError {
@@ -24,7 +31,19 @@ impl HostError {
         Self {
             code: code.into(),
             message: message.into(),
+            origin: ErrorOrigin::Local,
         }
+    }
+
+    pub(crate) fn vendor_reply(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            origin: ErrorOrigin::VendorReply,
+            ..Self::new(code, message)
+        }
+    }
+
+    pub(crate) fn is_vendor_reply(&self) -> bool {
+        self.origin == ErrorOrigin::VendorReply
     }
 }
 
