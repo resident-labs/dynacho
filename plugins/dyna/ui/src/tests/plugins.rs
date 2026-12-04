@@ -117,27 +117,12 @@ fn sample_catalog() -> Value {
 fn installed_tab_renders_kernel_status_readonly_and_filters() {
     let host = FakeHost::default();
     *host.kernel_status.lock().unwrap() = Some(sample_kernel_status());
-    *host.runtimes.lock().unwrap() = Some(json!({
-        "default_runtime_id": "local",
-        "runtimes": [
-            {
-                "id": "incus",
-                "plugin_id": "dyna.runtime-incus",
-                "service": "service.runtime.incus",
-                "label": "Incus",
-                "icon": "cloud",
-                "description": "Incus containers",
-                "priority": 10,
-                "readiness": "ready"
-            }
-        ]
-    }));
 
     let rendered = render_plugins(&host);
     assert!(rendered.contains("2 / 5 active"));
     assert!(rendered.contains("Installed (5)"));
     assert!(rendered.contains("dyna.ui"));
-    assert!(rendered.contains("Incus"));
+    assert!(rendered.contains("dyna.runtime-incus"));
     assert!(rendered.contains("Waiting for: service.missing"));
     assert!(rendered.contains("Error: init failed"));
     for forbidden in [

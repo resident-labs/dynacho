@@ -1,7 +1,4 @@
-use std::collections::BTreeMap;
-
 use dyna_ui_nodes::{self as nodes, Action};
-use nacho_contracts::runtime::RuntimeTarget;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
@@ -18,7 +15,6 @@ use super::{ACTION_SET_FILTER, ACTION_SET_SEARCH, group_style, row_style};
 pub(super) fn section(
     status: Result<&KernelStatus, &str>,
     view: &PluginsViewState,
-    runtimes: &BTreeMap<String, RuntimeTarget>,
 ) -> Vec<UiNode> {
     let status = match status {
         Ok(status) => status,
@@ -34,7 +30,7 @@ pub(super) fn section(
         .collect();
     vec![
         toolbar(view, total, active_count, inactive_count),
-        plugins_list(&filtered, status.plugins.is_empty(), runtimes),
+        plugins_list(&filtered, status.plugins.is_empty()),
     ]
 }
 
@@ -143,11 +139,7 @@ fn matches_filter(row: &PluginRow, view: &PluginsViewState) -> bool {
             .any(|svc| svc.to_ascii_lowercase().contains(&query))
 }
 
-fn plugins_list(
-    rows: &[&PluginRow],
-    kernel_empty: bool,
-    runtimes: &BTreeMap<String, RuntimeTarget>,
-) -> UiNode {
+fn plugins_list(rows: &[&PluginRow], kernel_empty: bool) -> UiNode {
     if rows.is_empty() {
         let copy = if kernel_empty {
             "No plugins are currently loaded in the kernel."
@@ -167,13 +159,12 @@ fn plugins_list(
         if idx > 0 {
             items.push(UiNode::Divider);
         }
-        items.push(plugin_row(row, runtimes));
+        items.push(plugin_row(row));
     }
     nodes::boxed(group_style(), items)
 }
 
-fn plugin_row(row: &PluginRow, runtimes: &BTreeMap<String, RuntimeTarget>) -> UiNode {
-    let (icon_name, label_badge) = resolve_meta(row, runtimes);
+fn plugin_row(row: &PluginRow) -> UiNode {
     let mut title_items = vec![
         UiNode::StatusDot {
             tone: tone(row),
@@ -181,9 +172,6 @@ fn plugin_row(row: &PluginRow, runtimes: &BTreeMap<String, RuntimeTarget>) -> Ui
         },
         nodes::bold(row.id.as_str(), TextSize::Sm, UiTone::Default),
     ];
-    if let Some(label) = label_badge {
-        title_items.push(nodes::badge(label, UiTone::Accent));
-    }
     if !row.version.is_empty() {
         title_items.push(nodes::badge(format!("v{}", row.version), UiTone::Muted));
     }
@@ -206,22 +194,10 @@ fn plugin_row(row: &PluginRow, runtimes: &BTreeMap<String, RuntimeTarget>) -> Ui
         },
         info_lines,
     );
-    nodes::boxed(row_style(16, 12), vec![icon_tile(&icon_name, UiTone::Muted), info])
-}
-
-fn resolve_meta(
-    row: &PluginRow,
-    runtimes: &BTreeMap<String, RuntimeTarget>,
-) -> (String, Option<String>) {
-    if let Some(runtime) = runtimes.get(&row.id) {
-        let icon = if runtime.icon.trim().is_empty() {
-            "laptop".to_owned()
-        } else {
-            runtime.icon.clone()
-        };
-        return (icon, Some(runtime.label.clone()));
-    }
-    (fallback_icon(row).to_owned(), None)
+    nodes::boxed(
+        row_style(16, 12),
+        vec![icon_tile(fallback_icon(row), UiTone::Muted), info],
+    )
 }
 
 fn fallback_icon(row: &PluginRow) -> &'static str {

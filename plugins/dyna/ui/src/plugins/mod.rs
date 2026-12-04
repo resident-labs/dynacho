@@ -6,7 +6,6 @@ pub(crate) mod model;
 use std::collections::BTreeMap;
 
 use dyna_ui_nodes::{self as nodes, Action};
-use nacho_contracts::runtime::{ListRuntimesRes, RuntimeTarget};
 use nacho_contracts::services;
 use nacho_contracts::topics;
 use nacho_contracts::ui::{
@@ -51,7 +50,6 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
     let status = load_kernel_status(host).await;
     let view = load_view_state(host).await;
     let catalog = load_catalog_state(host).await;
-    let runtimes = load_runtimes(host).await;
     let (active_count, total) = status.as_ref().map_or((0, 0), |s| {
         let active = s.plugins.iter().filter(|row| is_active(row)).count();
         (active, s.plugins.len())
@@ -67,7 +65,6 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         _ => children.extend(installed::section(
             status.as_ref().map_err(String::as_str),
             &view,
-            &runtimes,
         )),
     }
     let scroll = UiNode::Scroll {
@@ -95,22 +92,6 @@ async fn load_kernel_status<H: Host + ?Sized>(host: &H) -> Result<KernelStatus, 
         .await
         .map_err(|err| format!("{}: {}", err.code, err.message))?;
     decode(value).map_err(|err| err.message)
-}
-
-async fn load_runtimes<H: Host + ?Sized>(host: &H) -> BTreeMap<String, RuntimeTarget> {
-    host.call(services::RUNTIMES, "list", Value::Null)
-        .await
-        .ok()
-        .and_then(|value| serde_json::from_value::<ListRuntimesRes>(value).ok())
-        .map(|listed| {
-            listed
-                .runtimes
-                .into_iter()
-                .filter(|target| !target.plugin_id.is_empty())
-                .map(|target| (target.plugin_id.clone(), target))
-                .collect()
-        })
-        .unwrap_or_default()
 }
 
 fn installed_versions(status: Option<&KernelStatus>) -> BTreeMap<String, String> {
