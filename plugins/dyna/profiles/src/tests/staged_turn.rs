@@ -1,10 +1,10 @@
 use std::sync::Mutex;
 
-use dyna_session_contracts::METHOD_STAGE_API_TURN;
+use dyna_session_contracts::{METHOD_STAGE_API_TURN, TOPIC_CODEMODE_ADMISSION};
 use serde_json::{Value, json};
 
 use super::calls::complete_req;
-use super::{FakeHost, TEST_POOL_SERVICE, call, seed};
+use super::{FakeHost, TEST_POOL_SERVICE, call, edit, profile, seed};
 use crate::host::block_on;
 use crate::manifest::SERVICE;
 use crate::route;
@@ -108,6 +108,44 @@ fn a_non_streaming_summary_uses_the_checkpoint_alias_and_pin() {
     assert_eq!(sent["config"]["account_id"], "o1");
     assert_eq!(sent["config"]["max_tokens"], 4096);
     assert!(sent["stream_session_id"].is_null());
+}
+
+#[test]
+fn an_admitted_codemode_turn_keeps_its_choice_but_a_new_account_turn_reads_the_toggle() {
+    let mut host = FakeHost::new();
+    host.codemode_tool = Some("code_exec");
+    seed(&host);
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["codemode_only"] = json!(true);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+    let old = staged_config(&host, "sol", "turn_a", "o1");
+    assert_eq!(host.emits_to(TOPIC_CODEMODE_ADMISSION).len(), 1);
+
+    let mut summary = complete_req(None);
+    summary["config"] = old.clone();
+    call(&host, "complete", summary).unwrap();
+    let mut req = complete_req(Some(SESSION));
+    req["config"] = old.clone();
+    req["tools"] = json!([
+        {"name": "code_exec", "description": "JavaScript", "parameters": {}},
+        {"name": "post", "description": "Message", "parameters": {}},
+    ]);
+    sol["codemode_only"] = json!(false);
+    edit(&host, json!({"action": "update", "profile": sol})).unwrap();
+    call(&host, "complete", req.clone()).unwrap();
+    let next = staged_config(&host, "sol", "turn_b", "o2");
+    assert_ne!(next["model"], old["model"]);
+    req["config"] = next;
+    call(&host, "complete", req.clone()).unwrap();
+
+    let sent = host.calls_to(TEST_POOL_SERVICE, "complete");
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[0]["tools"], json!([]));
+    assert_eq!(sent[0]["config"]["account_id"], "o1");
+    assert_eq!(sent[1]["tools"], json!([req["tools"][0]]));
+    assert_eq!(sent[2]["tools"], req["tools"]);
+    assert_eq!(sent[2]["config"]["account_id"], "o2");
+    assert_eq!(host.emits_to(TOPIC_CODEMODE_ADMISSION).len(), 1);
 }
 
 #[test]

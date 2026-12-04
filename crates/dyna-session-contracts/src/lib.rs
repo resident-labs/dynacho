@@ -9,6 +9,7 @@ pub use profiles::*;
 pub const SESSION_INBOX: &str = "service.session_inbox";
 pub const SESSION_TREE: &str = "service.session_tree";
 pub const TOPIC_JOB_WAIT: &str = "dyna.jobs.wait";
+pub const TOPIC_CODEMODE_ADMISSION: &str = "dyna.tools.codemode_admission";
 pub const TOPIC_TOOL_DECLARATIONS: &str = "dyna.tools.declarations";
 pub const TOPIC_BOXED_TOOL_CALL: &str = "dyna.tools.boxed_call";
 pub const TOPIC_BOXED_REQUEST_STATUS: &str = "dyna.tools.boxed_request_status";
@@ -30,6 +31,12 @@ pub enum RequestOutcome {
     Withdrawn,
     Expired,
     Answered { answer: String },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct CodemodeAdmission {
+    pub session_id: String,
+    pub direct_tool: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

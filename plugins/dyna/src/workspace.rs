@@ -13,14 +13,14 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     session_id: &str,
-) -> Result<(), HostError> {
+) -> Result<bool, HostError> {
     let Ok(Some(sandbox_service)) = bound_service(
         |svc, method, input| host.call(svc, method, input),
         session_id,
     )
     .await
     else {
-        return Ok(());
+        return Ok(false);
     };
     let ensure_req = SandboxEnsureReq {
         session_id: session_id.to_owned(),
@@ -35,19 +35,19 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
             .unwrap_or("sandbox is not ready");
         return Err(HostError::new("sandbox_not_ready", detail));
     }
-    let box_key = match ensured
+    let box_id = ensured
         .instance_id
         .as_deref()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|id| !id.is_empty());
+    let box_key = match box_id {
         Some(id) => format!("{}:{id}", ensured.runtime_id),
         None => ensured.runtime_id.clone(),
     };
     {
         let rt = load_session(state, host, room_id, session_id).await?;
         if rt.value.prepared_box.as_deref() == Some(box_key.as_str()) {
-            return Ok(());
+            return Ok(box_id.is_some());
         }
     }
     let session_name = session_name_in_room(host, room_id, session_id).await;
@@ -61,7 +61,8 @@ pub(crate) async fn ensure_workspace_ready<H: Host + ?Sized>(
         .await?;
     let mut rt = load_session(state, host, room_id, session_id).await?;
     rt.value.prepared_box = Some(box_key);
-    rt.save(host).await
+    rt.save(host).await?;
+    Ok(box_id.is_some())
 }
 
 async fn session_name_in_room<H: Host + ?Sized>(

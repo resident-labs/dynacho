@@ -1,9 +1,12 @@
-use dyna_session_contracts::{ApiProfileBinding, StageApiTurnReq, StageApiTurnRes};
+use dyna_session_contracts::{
+    ApiProfileBinding, CodemodeAdmission, StageApiTurnReq, StageApiTurnRes,
+    TOPIC_CODEMODE_ADMISSION,
+};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::providers::non_default_account_id;
 use serde::{Deserialize, Serialize};
 
-use crate::host::{Host, HostError};
+use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::{route, store};
 
@@ -15,6 +18,8 @@ pub(crate) struct StagedApiTurn {
     binding: ApiProfileBinding,
     account_id: String,
     target_service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    direct_tool: Option<String>,
 }
 
 impl StagedApiTurn {
@@ -55,8 +60,22 @@ pub(crate) async fn stage<H: Host + ?Sized>(
             "staging an API turn requires an admitted account ID",
         )
     })?;
+    let alias = format!("{ALIAS_PREFIX}{}:{}", req.session_id, req.turn_id);
+    let direct_tool = if req.binding.codemode_only {
+        let admission = CodemodeAdmission {
+            session_id: req.session_id.clone(),
+            direct_tool: None,
+        };
+        let result = host
+            .emit_intercept(TOPIC_CODEMODE_ADMISSION, encode(&admission)?)
+            .await?;
+        decode::<CodemodeAdmission>(result)?.direct_tool
+    } else {
+        None
+    };
     let turn = StagedApiTurn {
-        alias: format!("{ALIAS_PREFIX}{}:{}", req.session_id, req.turn_id),
+        alias,
+        direct_tool,
         target_service: route::completion_service(host, &req.binding.provider_id).await?,
         binding: req.binding,
         account_id,
@@ -107,5 +126,11 @@ pub(crate) async fn complete<H: Host + ?Sized>(
         max_tokens: req.config.max_tokens,
         ..turn.concrete_config()
     };
-    route::forward_complete(host, &turn.target_service, CompleteReq { config, ..req }).await
+    route::forward_complete(
+        host,
+        &turn.target_service,
+        CompleteReq { config, ..req },
+        turn.direct_tool.as_deref(),
+    )
+    .await
 }
