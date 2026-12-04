@@ -33,6 +33,8 @@ pub(crate) struct Profile {
     pub ratings: Ratings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_concurrent: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget: Option<u32>,
 }
 
 impl Profile {
@@ -56,6 +58,9 @@ impl Profile {
             .any(|rating| *rating > MAX_RATING)
         {
             return Err(invalid(format!("ratings run from 0 to {MAX_RATING}")));
+        }
+        if self.context_budget == Some(0) {
+            return Err(invalid("context_budget must be positive".to_owned()));
         }
         let description = self.description.trim().to_owned();
         Ok(Self {

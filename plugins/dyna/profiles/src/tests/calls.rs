@@ -166,3 +166,38 @@ fn complete_falls_back_to_request_model_when_session_is_not_in_a_room() {
     assert_eq!(sent["config"]["provider"], "openai");
     assert_eq!(sent["config"]["model"], "gpt-5-codex");
 }
+
+#[test]
+fn resolve_bounds_the_catalog_window_with_the_profile_budget() {
+    for (catalog_window, budget, expected) in [
+        (Some(200_000), Some(100_000), Some(100_000)),
+        (Some(200_000), Some(300_000), Some(200_000)),
+        (Some(200_000), None, Some(200_000)),
+        (None, Some(100_000), Some(100_000)),
+        (None, None, None),
+    ] {
+        let mut host = FakeHost::new();
+        host.catalog_window = catalog_window;
+        let mut profile = profile("bounded", "openai", "mock");
+        if let Some(budget) = budget {
+            profile["context_budget"] = json!(budget);
+        }
+        create(&host, profile);
+        let res = call(&host, "resolve", json!({ "name": "bounded" })).unwrap();
+        assert_eq!(
+            res.get("context_window"),
+            expected.map(|n| json!(n)).as_ref()
+        );
+        assert_eq!(res["supports_vision"], true);
+    }
+}
+
+#[test]
+fn zero_context_budget_is_rejected() {
+    let host = FakeHost::new();
+    let mut profile = profile("bounded", "openai", "mock");
+    profile["context_budget"] = json!(0);
+    let err = super::edit(&host, json!({ "action": "create", "profile": profile })).unwrap_err();
+    assert_eq!(err.code, "invalid_profile");
+    assert!(err.message.contains("context_budget"));
+}

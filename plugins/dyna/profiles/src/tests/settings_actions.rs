@@ -224,6 +224,9 @@ fn a_bad_field_shows_one_plain_line_under_it_and_saves_nothing() {
 fn saving_an_open_profile_updates_it_and_says_saved() {
     let host = FakeHost::new();
     seed(&host);
+    let mut profile = call(&host, "get", json!({ "name": "opus" })).unwrap()["profile"].clone();
+    profile["context_budget"] = json!(160_000);
+    super::edit(&host, json!({ "action": "update", "profile": profile })).unwrap();
     let ui = Ui::default();
     act(&host, &ui, ACTION_OPEN, json!({ "name": "opus" }));
     let g = generation(&ui);
@@ -239,6 +242,7 @@ fn saving_an_open_profile_updates_it_and_says_saved() {
     assert_eq!(got["model"], "claude-opus-5");
     assert_eq!(got["ratings"]["taste"], 10);
     assert_eq!(got["max_concurrent"], 2);
+    assert_eq!(got["context_budget"], 160_000);
     assert!(ui.get().editor.unwrap().saved);
     assert!(texts(&render(&host, &ui)).iter().any(|t| t == "Saved."));
 }

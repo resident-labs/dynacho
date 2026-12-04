@@ -72,7 +72,11 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
         .runtime_id
         .map(|id| id.trim().to_owned())
         .filter(|id| !id.is_empty());
-    let (supports_vision, context_window) = catalog_caps(host, &profile).await;
+    let (supports_vision, catalog_window) = catalog_caps(host, &profile).await;
+    let context_window = match (catalog_window, profile.context_budget) {
+        (Some(window), Some(budget)) => Some(window.min(budget)),
+        (window, budget) => window.or(budget),
+    };
     let (provider, model) = if runtime_id.is_some() {
         (profile.provider, profile.model)
     } else {
