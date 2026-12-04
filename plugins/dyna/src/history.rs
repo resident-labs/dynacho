@@ -112,6 +112,16 @@ pub(crate) async fn read_page<H: Host + ?Sized>(
         limit: Some(limit),
     };
     let page: GetEventsRes = call_json(host, services::SESSION, "get_events", &req).await?;
+    let mut cursor = after_seq;
+    for event in &page.events {
+        if event.seq <= cursor {
+            return Err(HostError::new(
+                "history_cursor",
+                "session log page did not advance",
+            ));
+        }
+        cursor = event.seq;
+    }
     Ok(page.events)
 }
 
@@ -123,15 +133,11 @@ pub(crate) async fn read_all_after<H: Host + ?Sized>(
     let mut events = Vec::new();
     loop {
         let page = read_page(host, session_id, after_seq, SOURCE_PAGE).await?;
-        let next = page.last().map(|event| event.seq);
-        let full = page.len() == SOURCE_PAGE;
-        events.extend(page);
-        if !full {
+        let Some(last) = page.last() else {
             return Ok(events);
-        }
-        after_seq = next
-            .filter(|seq| *seq > after_seq)
-            .ok_or_else(|| HostError::new("history_cursor", "session log page did not advance"))?;
+        };
+        after_seq = last.seq;
+        events.extend(page);
     }
 }
 

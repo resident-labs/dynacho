@@ -63,6 +63,7 @@ struct FakeHost {
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
     get_events_fails: Mutex<bool>,
+    get_events_page_limit: Option<usize>,
     project_lookup_fails: Mutex<bool>,
     profiles_calls: Mutex<Vec<(String, Value)>>,
     profile_runtimes: Mutex<BTreeMap<String, String>>,
@@ -634,6 +635,7 @@ impl FakeHost {
         }
         let after = input["after_seq"].as_u64().unwrap_or(0);
         let limit = input["limit"].as_u64().map_or(usize::MAX, |n| n as usize);
+        let limit = limit.min(self.get_events_page_limit.unwrap_or(usize::MAX));
         let events: Vec<Value> = self
             .session_events
             .lock()

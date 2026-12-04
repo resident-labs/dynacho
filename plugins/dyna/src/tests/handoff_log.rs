@@ -176,6 +176,45 @@ async fn failed_log_read_does_not_retire_the_pending_marker() {
 }
 
 #[tokio::test]
+async fn short_nonempty_pages_still_reach_the_newest_events_and_pending_marker() {
+    let host = FakeHost {
+        get_events_page_limit: Some(1),
+        ..FakeHost::default()
+    };
+    let genuine = "genuine request from the second short page";
+    let (prompt, bytes) = compose_inline("Provider context handoff. Synthetic context.", genuine);
+    handoff_log::prepare(&host, "s1", 4, bytes, &prompt)
+        .await
+        .unwrap();
+    log(&host, "s1", 7, "assistant_message", "first short page");
+    log(&host, "s1", 9, "user_message", &prompt);
+    log(
+        &host,
+        "s1",
+        14,
+        "assistant_message",
+        "newest reply from the last short page",
+    );
+
+    let request: RunTurnReq = decode(json!({
+        "session_id":"s1", "prompt":"continue", "model_config":{"provider":"mock", "model":"mock"}
+    }))
+    .unwrap();
+    let context = crate::handoff_context::select(&host, &request, 4, None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(context.tail_seq, 14);
+    assert!(
+        context
+            .prompt
+            .contains("newest reply from the last short page")
+    );
+    assert_eq!(context.prompt.matches(genuine).count(), 1);
+    assert!(!context.prompt.contains("Synthetic context."));
+}
+
+#[tokio::test]
 async fn later_handoff_pages_past_a_thousand_events_and_keeps_the_genuine_request_once() {
     let host = FakeHost::default();
     log(&host, "s1", 1, "user_message", "original request on A");

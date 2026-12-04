@@ -87,14 +87,10 @@ async fn find_input<H: Host + ?Sized>(
                     prefix_bytes: pending.prefix_bytes,
                 }));
         }
-        if events.len() != HANDOFF_MARKS_PAGE {
+        let Some(last) = events.last() else {
             return Ok(None);
-        }
-        after_seq = events
-            .last()
-            .filter(|event| event.seq > after_seq)
-            .map(|event| event.seq)
-            .ok_or_else(|| HostError::new("history_cursor", "session log page did not advance"))?;
+        };
+        after_seq = last.seq;
     }
 }
 
