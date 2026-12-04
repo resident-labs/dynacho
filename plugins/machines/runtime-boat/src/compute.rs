@@ -99,13 +99,10 @@ pub(crate) async fn clear<H: Host>(
     req: ClearReq,
 ) -> Result<Value, HostError> {
     if let Some(record) = load_vm(host, &req.session_id).await? {
-        if let Ok(config) = load_config(host).await
-            && !config.api_key.trim().is_empty()
-        {
-            let _ = client::delete_sandbox(host, &config, &record.sandbox_id).await;
-        }
+        let config = load_config(host).await?;
+        client::delete_sandbox(host, &config, &record.sandbox_id).await?;
         let _hold = gate.hold().await;
-        let _ = store::delete(host, NAMESPACE, &vm_key(&req.session_id)).await;
+        store::delete(host, NAMESPACE, &vm_key(&req.session_id)).await?;
     }
     emit_updated(host).await?;
     encode(&ClearRes {
