@@ -170,6 +170,7 @@ fn session(id: &str, jkt: &str, now: i64, end: i64) -> ConnectSession {
         relay_device: "dev_phone_1".to_owned(),
         origin: TEST_ORIGIN.to_owned(),
         jkt: jkt.to_owned(),
+        trusted_jkt: None,
         user: "usr_1".to_owned(),
         epoch: 1,
         generation: 1,

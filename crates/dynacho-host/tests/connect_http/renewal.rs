@@ -14,7 +14,7 @@ use super::{
 
 const WAIT: Duration = Duration::from_secs(5);
 
-async fn cookie_status(router: &Router, cookie: &str) -> StatusCode {
+pub(super) async fn cookie_status(router: &Router, cookie: &str) -> StatusCode {
     let (status, _, _) = send(
         router,
         Request::get("/ui")

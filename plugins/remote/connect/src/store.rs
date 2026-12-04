@@ -11,7 +11,7 @@ use crate::host::{Host, HostError, call_json, encode};
 use crate::manifest::SWEEP_INTERVAL_MS;
 use crate::models::{
     ConnectError, ConnectSession, ConnectSettings, LinkAttempt, LinkRecord, NonceEntry,
-    PendingApproval, SESSION_ABSOLUTE_SECS, TrustedDevice,
+    PendingApproval, SESSION_ABSOLUTE_SECS, TrustedDevice, matches_device_jkt,
 };
 
 pub const NS_CONNECT: &str = "dyna_connect";
@@ -393,7 +393,7 @@ pub async fn revoke_sessions_for_jkt<H: Host + ?Sized>(
     jkt: &str,
 ) -> Result<(), ConnectError> {
     for session in list_sessions(host).await? {
-        if session.jkt == jkt {
+        if matches_device_jkt(jkt, &session.jkt, session.trusted_jkt.as_deref()) {
             revoke_session(host, &session.id).await?;
         }
     }

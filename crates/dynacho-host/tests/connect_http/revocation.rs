@@ -1,13 +1,13 @@
 use axum::Router;
 use axum::http::{HeaderName, header};
+use dyna_connect::TOPIC_SWEEP;
 use dyna_connect::store::{NS_CONNECT, session_key};
-use dyna_connect::{ConnectSession, TOPIC_SWEEP};
 use dynacho_host::{build_connect_router, build_router};
 use futures_util::StreamExt;
 use nacho_contracts::services;
 use nacho_contracts::storage::{KvGetReq, KvGetRes, KvPutReq};
 use nacho_kernel::{Kernel, Payload};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
 
@@ -15,8 +15,8 @@ use super::allowlist::{
     Socket, WAIT, assert_rejected, issue_ticket, open_socket, serve_socket, verify_socket_responds,
 };
 use super::{
-    FakeRelay, TEST_STATIC_TOKEN, TestBrowserKey, boot_linked_host, now_secs, owner_connect_call,
-    owner_connect_sessions, run_mint_and_exchange,
+    FakeRelay, TEST_HOST, TEST_STATIC_TOKEN, TestBrowserKey, boot_linked_host, now_secs,
+    owner_connect_call, owner_connect_sessions, run_mint_and_exchange,
 };
 
 enum AdmissionEnd {
@@ -25,15 +25,20 @@ enum AdmissionEnd {
     Sweep,
 }
 
-struct Admission {
+pub(super) struct Admission {
     outstanding: String,
     socket: Socket,
 }
 
 impl Admission {
-    async fn establish(router: &Router, ws: &str, auth: (&HeaderName, &str)) -> Self {
-        let outstanding = issue_ticket(router, auth).await;
-        let live_ticket = issue_ticket(router, auth).await;
+    pub(super) async fn establish(
+        router: &Router,
+        ws: &str,
+        host: &str,
+        auth: (&HeaderName, &str),
+    ) -> Self {
+        let outstanding = issue_ticket(router, host, auth).await;
+        let live_ticket = issue_ticket(router, host, auth).await;
         let mut socket = open_socket(ws, &live_ticket).await;
         verify_socket_responds(&mut socket, b"before admission changes").await;
         Self {
@@ -42,7 +47,7 @@ impl Admission {
         }
     }
 
-    async fn assert_ended(&mut self, ws: &str) {
+    pub(super) async fn assert_ended(&mut self, ws: &str) {
         timeout(WAIT, async {
             loop {
                 match self.socket.next().await {
@@ -62,7 +67,7 @@ impl Admission {
         assert_rejected(&format!("{ws}?ticket={}", self.outstanding), None).await;
     }
 
-    async fn assert_survives(&mut self, ws: &str) {
+    pub(super) async fn assert_survives(&mut self, ws: &str) {
         verify_socket_responds(&mut self.socket, b"after admission changes").await;
         let mut socket = open_socket(ws, &self.outstanding).await;
         verify_socket_responds(&mut socket, b"outstanding ticket still works").await;
@@ -71,7 +76,7 @@ impl Admission {
     }
 }
 
-async fn target_session_id(router: &Router, browser: &TestBrowserKey) -> String {
+pub(super) async fn target_session_id(router: &Router, browser: &TestBrowserKey) -> String {
     let listed = owner_connect_sessions(router).await;
     let session = listed
         .iter()
@@ -80,7 +85,7 @@ async fn target_session_id(router: &Router, browser: &TestBrowserKey) -> String 
     session["id"].as_str().unwrap().to_owned()
 }
 
-async fn expire_and_sweep(kernel: &Kernel, id: &str) {
+pub(super) async fn edit_session_row(kernel: &Kernel, id: &str, edit: impl FnOnce(&mut Value)) {
     let key = session_key(id);
     let get = KvGetReq {
         namespace: NS_CONNECT.to_owned(),
@@ -92,17 +97,21 @@ async fn expire_and_sweep(kernel: &Kernel, id: &str) {
         .unwrap()
         .parse_json()
         .unwrap();
-    let mut session: ConnectSession = serde_json::from_value(row.value.unwrap()).unwrap();
-    session.end = now_secs() - 1;
+    let mut session = row.value.unwrap();
+    edit(&mut session);
     let put = KvPutReq {
         namespace: NS_CONNECT.to_owned(),
         key,
-        value: serde_json::to_value(session).unwrap(),
+        value: session,
     };
     kernel
         .call_service(services::STORAGE, "kv_put", Payload::json(&put).unwrap())
         .await
         .unwrap();
+}
+
+async fn expire_and_sweep(kernel: &Kernel, id: &str) {
+    edit_session_row(kernel, id, |row| row["end"] = json!(now_secs() - 1)).await;
     kernel
         .emit(TOPIC_SWEEP, Payload::json(&json!({})).unwrap())
         .await
@@ -146,11 +155,11 @@ async fn verify_admission_ends(how: AdmissionEnd) {
     let (_, survivor_cookie) = run_mint_and_exchange(&router, &relay, &survivor).await;
     let bearer = format!("Bearer {TEST_STATIC_TOKEN}");
     let mut target_admission =
-        Admission::establish(&router, &ws, (&header::COOKIE, &target_cookie)).await;
+        Admission::establish(&router, &ws, TEST_HOST, (&header::COOKIE, &target_cookie)).await;
     let mut survivor_admission =
-        Admission::establish(&router, &ws, (&header::COOKIE, &survivor_cookie)).await;
+        Admission::establish(&router, &ws, TEST_HOST, (&header::COOKIE, &survivor_cookie)).await;
     let mut static_admission =
-        Admission::establish(&router, &ws, (&header::AUTHORIZATION, &bearer)).await;
+        Admission::establish(&router, &ws, TEST_HOST, (&header::AUTHORIZATION, &bearer)).await;
 
     end_admission(&host.kernel, &owner_router, how, &target).await;
     target_admission.assert_ended(&ws).await;

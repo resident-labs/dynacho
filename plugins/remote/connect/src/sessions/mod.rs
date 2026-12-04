@@ -12,10 +12,11 @@ use crate::crypto::{
 use crate::files::ConnectFiles;
 use crate::host::Host;
 use crate::models::{
-    APPROVAL_CODE_TTL_SECS, ApprovalPendingRes, ConnectError, ConnectSession, ConnectSettings,
-    ExchangeOutcome, ExchangeReq, ExchangeRes, GRANT_CACHE_SECS, HANDOFF_CODE_TTL_SECS, HandoffReq,
-    HandoffRes, HelloRes, LinkRecord, MINT_CODE_TTL_SECS, MintRes, NONCE_PROOF_TTL_SECS,
-    PendingApproval, ReportedEndpoint, RevokeRes, SESSION_ABSOLUTE_SECS, TrustedDevice,
+    APPROVAL_CODE_TTL_SECS, ApprovalPendingRes, AuthOutcome, ConnectError, ConnectSession,
+    ConnectSettings, ExchangeOutcome, ExchangeReq, ExchangeRes, GRANT_CACHE_SECS,
+    HANDOFF_CODE_TTL_SECS, HandoffReq, HandoffRes, HelloRes, LinkRecord, MINT_CODE_TTL_SECS,
+    MintRes, NONCE_PROOF_TTL_SECS, PendingApproval, ReportedEndpoint, RevokeRes,
+    SESSION_ABSOLUTE_SECS, TrustedDevice,
 };
 use crate::rate::RateLimiter;
 use crate::relay::{GrantRes, RelayClient};
@@ -23,6 +24,7 @@ use crate::store;
 
 pub use auth::cookie_name_for_origin;
 pub(crate) use auth::is_session_valid;
+use auth::{Admission, admit};
 
 #[derive(Debug, Clone)]
 pub(super) struct MintCode {
@@ -38,7 +40,9 @@ pub(super) struct MintCode {
 
 #[derive(Debug, Clone)]
 pub(super) struct HandoffCode {
-    pub(super) session: ConnectSession,
+    pub(super) source_id: String,
+    pub(super) jkt: String,
+    pub(super) trusted_jkt: Option<String>,
     pub(super) target: String,
     pub(super) expires_at: i64,
 }
@@ -205,13 +209,16 @@ impl SessionManager {
             return Err(ConnectError::http(400, "invalid_target", "invalid target"));
         }
         self.check_rate(&format!("handoff:{}", session.id), 10, now)?;
+        let source = load_handoff_source(host, &session.id).await?;
         let code = random_b64url(32)?;
         let mut rt = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
         rt.handoffs.retain(|_, h| now < h.expires_at);
         rt.handoffs.insert(
             sha256_b64url(code.as_bytes()),
             HandoffCode {
-                session: session.clone(),
+                source_id: source.id,
+                jkt: source.jkt,
+                trusted_jkt: source.trusted_jkt,
                 target,
                 expires_at: now.saturating_add(HANDOFF_CODE_TTL_SECS),
             },
@@ -385,12 +392,12 @@ impl SessionManager {
                 },
             )
             .await?;
-        if verified.jkt == entry.session.jkt {
+        if verified.jkt == entry.jkt {
             return Err(ConnectError::http(403, "invalid_proof", "same device key"));
         }
+        let mut next = load_handoff_source(host, &entry.source_id).await?;
         let token = random_b64url(32)?;
         let id = format!("cs_{}", random_b64url(24)?);
-        let mut next = entry.session;
         next.id = id;
         next.origin = origin.to_owned();
         next.jkt = verified.jkt;
@@ -418,6 +425,7 @@ impl SessionManager {
             relay_device: ctx.entry.relay_device.clone(),
             origin: ctx.origin.to_owned(),
             jkt: ctx.entry.jkt.clone(),
+            trusted_jkt: Some(ctx.entry.jkt.clone()),
             user: ctx.entry.user.clone(),
             epoch: ctx.entry.epoch,
             generation: ctx.entry.generation,
@@ -683,6 +691,27 @@ async fn record_pending_approval(
         error: "approval_pending".to_owned(),
         verification_code: vcode,
     })
+}
+
+async fn load_handoff_source(host: &dyn Host, id: &str) -> Result<ConnectSession, ConnectError> {
+    let invalid = || ConnectError::http(403, "invalid_handoff", "invalid handoff");
+    let session = store::get_session(host, id).await?.ok_or_else(invalid)?;
+    let AuthOutcome::Session(source) =
+        admit(host, session, host.now_secs(), Admission::Access).await?
+    else {
+        return Err(invalid());
+    };
+    let Some(trusted_jkt) = source.trusted_jkt.as_deref() else {
+        return Err(ConnectError::http(
+            403,
+            "sign_in_again",
+            "This sign-in cannot move to another address. Open /connect and sign in again on this device, then retry.",
+        ));
+    };
+    if store::get_device(host, trusted_jkt).await?.is_none() {
+        return Err(invalid());
+    }
+    Ok(*source)
 }
 
 async fn require_link(host: &dyn Host) -> Result<LinkRecord, ConnectError> {

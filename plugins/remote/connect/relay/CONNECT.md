@@ -176,9 +176,6 @@ must not link a machine or end sessions by habit. This stops accidents only.
   passkey session approved both links.
 - **Devices.** Each signed-in browser on the relay is a relay device
   (`dev_…`). It lasts 30 days. The relay page lists them; revoke one there.
-- **One session per device.** A browser that signs in again, or moves to
-  another route, ends its older sessions: one login leaves one live
-  session. A tab left on the old route shows sign-in.
 
 ## How it works
 
@@ -268,8 +265,8 @@ keys secret and rotate them if in doubt.
   renew comes back with the earlier value. A logout with an earlier value
   clears only that cookie; it does not end the session.
 - **Absolute end**: 30 days after the first sign-in. Renew never passes it.
-  A handoff to another route keeps the same end and ends the session it
-  moved.
+  In Dynacho, a handoff keeps the source session's absolute end without
+  signing out the source tab.
 - **Relay down**: renew may skip the grant check for `--connect-grace`
   (default 15 minutes, at most 1 hour) after the last good check, only when
   the relay cannot be reached or answers 5xx, 429 (busy) or 408. Each such renew goes to the
@@ -309,11 +306,18 @@ a browser there.
   pinned from the relay. TLS proves the host; the hello proves the same
   machine answers there.
 - Ranking: loopback, then Tailscale, then a custom route, then the tunnel.
-  A Connect session moves to the best route that answers, through
-  `POST /api/connect/handoff` (needs a fresh proof by the source key; the
-  code lives 60 seconds, works once, and is bound to the session and the
-  target origin). The new origin gets its own key under the same relay
-  device. No route switch goes to plain HTTP except loopback.
+  No route switch goes to plain HTTP except loopback.
+- `POST /api/connect/handoff` issues a one-use code for a source session
+  and target origin, with a maximum lifetime of 60 seconds. Issuance
+  requires proof by the source key; issuance and redemption both require
+  current source access and live trust in its original device. The
+  destination uses its own proof key but retains the source's original
+  trusted key and relay device.
+  Removing the original device in Sharing revokes its issued handoffs
+  too. An older session without that key can keep using its current
+  sign-in but gets `403 sign_in_again` when it requests a handoff; open
+  `/connect` and sign in again on that device before retrying. The
+  browser's in-place route switching uses WebSocket tickets separately.
 - If the event stream is down for 20 seconds, the page tries every other
   route and goes to the first that answers.
 - The sidebar footer shows the route in use, for example "via tunnel".

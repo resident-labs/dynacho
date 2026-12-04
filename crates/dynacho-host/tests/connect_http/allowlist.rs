@@ -213,7 +213,7 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     let router = build_connect_router(&host);
     let browser = TestBrowserKey::from_seed([25; 32]);
     let (_, cookie) = run_mint_and_exchange(&router, &relay, &browser).await;
-    let ticket = issue_ticket(&router, (&header::COOKIE, &cookie)).await;
+    let ticket = issue_ticket(&router, TEST_HOST, (&header::COOKIE, &cookie)).await;
     let (ws, server) = serve_socket(router).await;
     let mut socket = verify_socket_admission(&ws, &ticket, &cookie).await;
     verify_socket_ignores_rpc(&mut socket).await;
@@ -224,10 +224,12 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     host.shutdown().await;
 }
 
-pub(super) async fn issue_ticket(router: &Router, auth: (&HeaderName, &str)) -> String {
+pub(super) async fn issue_ticket(router: &Router, host: &str, auth: (&HeaderName, &str)) -> String {
     let (status, headers, ticket) = send(
         router,
-        request("POST", "/auth/ws-ticket", auth)
+        Request::post("/auth/ws-ticket")
+            .header(header::HOST, host)
+            .header(auth.0, auth.1)
             .body(Body::empty())
             .unwrap(),
     )
