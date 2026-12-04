@@ -2,7 +2,7 @@ use nacho_contracts::ui::{
     Align, Axis, BorderSide, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 
-use crate::{bold, boxed, column, icon, justify_row, text};
+use crate::{bold, boxed, column, icon, text};
 
 pub fn section_title(title: &str, subtitle: &str) -> UiNode {
     column(
@@ -66,11 +66,11 @@ pub fn field_group(
     control: UiNode,
     error: Option<&str>,
 ) -> UiNode {
-    let mut top = vec![bold(label, TextSize::Xs, UiTone::Default)];
+    let mut header = vec![bold(label, TextSize::Xs, UiTone::Default)];
     if let Some(hint) = hint {
-        top.push(text(hint, TextSize::Xs, UiTone::Muted));
+        header.push(text(hint, TextSize::Xs, UiTone::Muted));
     }
-    let mut children = vec![justify_row(8, Justify::Between, top), control];
+    let mut children = vec![column(2, header), control];
     if let Some(error) = error {
         children.push(text(error, TextSize::Xs, UiTone::Danger));
     }

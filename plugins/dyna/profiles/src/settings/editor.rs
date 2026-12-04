@@ -6,7 +6,7 @@ use nacho_contracts::ui::{
 };
 use serde_json::json;
 
-use super::nodes::{self, Action, Dropdown, MenuItem};
+use super::nodes::{self, Action, Dropdown, MenuItem, field_group};
 use super::{
     ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
     ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, EditorStatus, Field,
@@ -77,18 +77,6 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         _ => footer(editor),
     });
     nodes::panel(children)
-}
-
-fn field_group(label: &str, hint: Option<&str>, control: UiNode, error: Option<&str>) -> UiNode {
-    let mut header = vec![nodes::bold(label, TextSize::Xs, UiTone::Default)];
-    if let Some(hint) = hint {
-        header.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
-    }
-    let mut children = vec![nodes::column(2, header), control];
-    if let Some(error) = error {
-        children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
-    }
-    nodes::column(6, children)
 }
 
 fn field_error(editor: &Editor, field: Field) -> Option<&str> {
