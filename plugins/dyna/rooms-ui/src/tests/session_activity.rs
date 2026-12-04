@@ -1,5 +1,5 @@
 use dyna_room::handoff::{HandoffMark, HandoffMarkersReq, HandoffMarkersRes, compose_inline};
-use nacho_contracts::ui::{UiNode, UiSurface};
+use nacho_contracts::ui::{DiffLine, DiffLineKind, UiNode, UiSurface};
 
 use super::session_chat::{event, page};
 use super::*;
@@ -56,8 +56,31 @@ fn find_selectable<'a>(node: &'a UiNode, target_id: &str) -> Option<&'a str> {
     }
 }
 
+fn expected_diff_lines() -> Vec<DiffLine> {
+    [
+        (DiffLineKind::Context, "@@ -1,3 +1,3 @@"),
+        (DiffLineKind::Context, " unchanged indented line"),
+        (DiffLineKind::Remove, "---"),
+        (DiffLineKind::Add, "+++"),
+        (DiffLineKind::Context, "@@ -10,1 +10,2 @@"),
+        (DiffLineKind::Remove, "old line"),
+        (DiffLineKind::Add, "  new line with   spaces"),
+        (
+            DiffLineKind::Add,
+            "https://example.test/very-long-unbroken-segment-for-horizontal-scroll-check",
+        ),
+    ]
+    .into_iter()
+    .map(|(kind, text)| DiffLine {
+        kind,
+        line_no: None,
+        text: text.to_owned(),
+    })
+    .collect()
+}
+
 #[tokio::test]
-async fn prompt_diff_shows_exact_counts_skipping_hunks_and_preserves_stored_text() {
+async fn prompt_diff_uses_diff_view_with_hunks_exact_counts_and_unmodified_prose() {
     let diff = concat!(
         "[System context updated]\n",
         "@@ -1,3 +1,3 @@\n",
@@ -67,50 +90,79 @@ async fn prompt_diff_shows_exact_counts_skipping_hunks_and_preserves_stored_text
         "@@ -10,1 +10,2 @@\n",
         "-old line\n",
         "+  new line with   spaces\n",
-        "+https://example.test/very-long-unbroken-segment-for-wrapping-check"
+        "+https://example.test/very-long-unbroken-segment-for-horizontal-scroll-check"
     );
     let (sid, surface, _) =
         render_surface(|sid| vec![event(2, sid, "context_message", json!({ "content": diff }))])
             .await;
 
     let id = format!("context-message-{sid}-2");
-    let body_id = format!("context-message-body-{sid}-2");
     let node = find_collapsible(&surface.root, &id).unwrap();
     let UiNode::Collapsible {
         title,
+        subtitle,
         icon,
         default_open,
+        children,
         ..
     } = node
     else {
         panic!("expected collapsible node");
     };
     assert_eq!(title, "System prompt update · +3 \u{2212}2");
+    assert_eq!(subtitle, &None);
     assert_eq!(icon.as_deref(), Some("file-diff"));
     assert!(!default_open);
-    assert_eq!(find_selectable(node, &body_id), Some(diff));
+    assert_eq!(children.len(), 1);
+    let UiNode::DiffView {
+        path,
+        additions,
+        deletions,
+        lines,
+    } = &children[0]
+    else {
+        panic!("expected DiffView child");
+    };
+    assert_eq!(path, "System prompt");
+    assert_eq!((*additions, *deletions), (3, 2));
+    assert_eq!(lines, &expected_diff_lines());
 }
 
 #[tokio::test]
-async fn other_context_messages_render_independent_collapsed_context_updates() {
-    let live = "  Contacts: you=lead\n\tparent=root  ";
+async fn other_context_messages_join_preview_lines_and_keep_exact_prose() {
+    let live = "\n  Contacts:   you=lead\n\tHolds: g123\nTurn started: 2026-12-04 13:53 UTC  ";
     let bullets = "[System context updated]\n- bullet one\n- bullet two";
-    let second_line = "Header note\n[System context updated]\n@@ -1,1 +1,1 @@\n-a\n+b";
+    let long = format!("Contacts: you=lead\n{}", "x".repeat(140));
     let (sid, surface, raw) = render_surface(|sid| {
         vec![
             event(1, sid, "context_message", json!({ "content": live })),
             event(2, sid, "context_message", json!({ "content": bullets })),
-            event(3, sid, "context_message", json!({ "content": second_line })),
+            event(3, sid, "context_message", json!({ "content": long })),
         ]
     })
     .await;
 
-    for (seq, expected) in [(1, live), (2, bullets), (3, second_line)] {
+    let long_preview = format!("Contacts: you=lead · {}…", "x".repeat(74));
+    let cases = [
+        (
+            1,
+            live,
+            "Contacts: you=lead · Holds: g123 · Turn started: 2026-12-04 13:53 UTC",
+        ),
+        (
+            2,
+            bullets,
+            "[System context updated] · - bullet one · - bullet two",
+        ),
+        (3, long.as_str(), long_preview.as_str()),
+    ];
+    for (seq, expected, preview) in cases {
         let id = format!("context-message-{sid}-{seq}");
         let body_id = format!("context-message-body-{sid}-{seq}");
         let node = find_collapsible(&surface.root, &id).unwrap();
         let UiNode::Collapsible {
             title,
+            subtitle,
             icon,
             default_open,
             ..
@@ -119,24 +171,21 @@ async fn other_context_messages_render_independent_collapsed_context_updates() {
             panic!("expected collapsible node");
         };
         assert_eq!(title, "Context update");
+        assert_eq!(subtitle.as_deref(), Some(preview));
+        assert!(subtitle.as_deref().unwrap().chars().count() <= 96);
         assert_eq!(icon.as_deref(), Some("info"));
         assert!(!default_open);
         assert_eq!(find_selectable(node, &body_id), Some(expected));
     }
-    let first = raw
-        .find(&format!("\"id\":\"context-message-{sid}-1\""))
-        .unwrap();
-    let second = raw
-        .find(&format!("\"id\":\"context-message-{sid}-2\""))
-        .unwrap();
-    let third = raw
-        .find(&format!("\"id\":\"context-message-{sid}-3\""))
-        .unwrap();
-    assert!(first < second && second < third);
+    let pos = [1, 2, 3].map(|seq| {
+        raw.find(&format!("\"id\":\"context-message-{sid}-{seq}\""))
+            .unwrap()
+    });
+    assert!(pos[0] < pos[1] && pos[1] < pos[2]);
 }
 
 #[tokio::test]
-async fn full_replacement_prompt_is_plain_row_and_never_serializes_prompt_text() {
+async fn full_replacement_prompt_is_plain_row_aligned_and_never_serializes_prompt_text() {
     let unix = format!("{REPLACEMENT_MARKER}\nSECRET_SYSTEM_PROMPT_UNIX");
     let crlf = format!("{REPLACEMENT_MARKER}\r\nSECRET_SYSTEM_PROMPT_CRLF");
     let (_, _, raw) = render_surface(|sid| {
@@ -148,6 +197,7 @@ async fn full_replacement_prompt_is_plain_row_and_never_serializes_prompt_text()
     .await;
 
     assert_eq!(raw.matches("System prompt updated").count(), 2);
+    assert_eq!(raw.matches("\"width\":14").count(), 2);
     assert!(!raw.contains("\"type\":\"collapsible\""));
     assert!(!raw.contains("SECRET_SYSTEM_PROMPT_UNIX"));
     assert!(!raw.contains("SECRET_SYSTEM_PROMPT_CRLF"));
@@ -188,7 +238,7 @@ async fn replacement_marker_only_matches_exact_first_line() {
 }
 
 #[tokio::test]
-async fn compacted_event_is_plain_row_without_summary_or_disclosure() {
+async fn compacted_event_is_plain_row_aligned_without_summary_or_disclosure() {
     let (_, _, raw) = render_surface(|sid| {
         vec![event(
             4,
@@ -206,6 +256,7 @@ async fn compacted_event_is_plain_row_without_summary_or_disclosure() {
     .await;
 
     assert!(raw.contains("Conversation compacted"));
+    assert!(raw.contains("\"width\":14"));
     assert!(!raw.contains("\"type\":\"collapsible\""));
     assert!(!raw.contains("SECRET_COMPACT_SUMMARY"));
     assert!(!raw.contains("SECRET_COMPACT_CONTENT"));
@@ -242,20 +293,21 @@ async fn same_seq_context_disclosures_across_two_sessions_have_distinct_ids() {
 }
 
 fn handoff_host(seq: u64, prefix_bytes: usize) -> FakeHost {
-    let mut host = FakeHost::default();
-    host.services = Some(Box::new(move |service, method, input| {
-        if service != ROOMS_SERVICE || method != "get_handoff_markers" {
-            return None;
-        }
-        let req: HandoffMarkersReq = decode(input.clone()).unwrap();
-        let marks = if req.seqs.contains(&seq) {
-            vec![HandoffMark { seq, prefix_bytes }]
-        } else {
-            Vec::new()
-        };
-        Some(encode(&HandoffMarkersRes { marks }))
-    }));
-    host
+    FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            if service != ROOMS_SERVICE || method != "get_handoff_markers" {
+                return None;
+            }
+            let req: HandoffMarkersReq = decode(input.clone()).unwrap();
+            let marks = if req.seqs.contains(&seq) {
+                vec![HandoffMark { seq, prefix_bytes }]
+            } else {
+                Vec::new()
+            };
+            Some(encode(&HandoffMarkersRes { marks }))
+        })),
+        ..FakeHost::default()
+    }
 }
 
 #[tokio::test]
