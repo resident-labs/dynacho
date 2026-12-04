@@ -520,6 +520,7 @@ struct FakeAcpLog {
     methods: Mutex<Vec<String>>,
     requests: Mutex<Vec<(String, Value)>>,
     permission_replies: Mutex<Vec<Value>>,
+    permission_reply: tokio::sync::Notify,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     prompt_rpc_error: Option<Value>,
     prompt_stop_reason: Option<&'static str>,
@@ -573,6 +574,7 @@ async fn run_fake_acp(
         };
         if msg.get("method").is_none() {
             log.permission_replies.lock().unwrap().push(msg);
+            log.permission_reply.notify_one();
             continue;
         }
         let method = msg["method"].as_str().unwrap_or_default().to_owned();
