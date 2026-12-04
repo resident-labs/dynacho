@@ -195,10 +195,9 @@ fn parse_unified_diff(body: &str) -> Option<ParsedDiff> {
         } else if let Some(rest) = line.strip_prefix('-') {
             deletions = deletions.saturating_add(1);
             diff_lines.push(diff_line(DiffLineKind::Remove, rest));
-        } else if let Some(rest) = line.strip_prefix(' ') {
-            diff_lines.push(diff_line(DiffLineKind::Context, rest));
         } else {
-            return None;
+            let rest = line.strip_prefix(' ')?;
+            diff_lines.push(diff_line(DiffLineKind::Context, rest));
         }
     }
     (saw_hunk && (additions > 0 || deletions > 0)).then_some(ParsedDiff {
