@@ -91,7 +91,7 @@ impl OpenCodeGoAdapter {
         req.headers.clear();
         req.headers.insert(SESSION_HEADER.to_owned(), header);
 
-        let transport = CodecTransport::new(self.transport.as_ref(), &self.ctx);
+        let transport = CodecTransport::new(self.transport.clone(), self.ctx.clone());
         let result = match protocol {
             Protocol::Anthropic => llm::anthropic::complete(&transport, &req).await,
             Protocol::Gemini => llm::gemini::complete(&transport, &req).await,
