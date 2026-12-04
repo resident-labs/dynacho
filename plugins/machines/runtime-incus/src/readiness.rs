@@ -69,7 +69,7 @@ async fn ensure_workspace<H: Host>(
         store::delete(host, NAMESPACE, &key).await?;
     }
     let started = remote.as_ref().is_none_or(needs_start);
-    if started || config.workspace_dir != "/" {
+    if started {
         activity::append(host, session_id, Activity::Preparing).await;
     }
     let proof = prepare_workspace(host, config, name, remote).await?;

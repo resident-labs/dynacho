@@ -125,18 +125,17 @@ async fn creation_logs_started_after_prepare_but_warm_calls_are_quiet() {
 }
 
 #[tokio::test]
-async fn cold_adoption_and_same_name_replacement_are_not_starts() {
+async fn cold_adoption_is_quiet_and_same_name_replacement_only_logs_replaced() {
     let (host, gate, name) = configured().await;
     host.mock_incus_instance(&name, "Running");
     assert!(ensure(&host, &gate, SID).await.ready);
-    host.session_log.assert_rows(&["Preparing box"]);
+    host.session_log.assert_rows(&[]);
 
     host.set_instance_json(&name, instance_envelope(&name, "Running", NEXT_CREATION));
     let res = ensure(&host, &gate, SID).await;
     assert_eq!(res.instance_id, Some(format!("{name}@{NEXT_CREATION}")));
     assert!(ensure(&host, &gate, SID).await.ready);
-    host.session_log
-        .assert_rows(&["Preparing box", "Preparing box", "Box replaced"]);
+    host.session_log.assert_rows(&["Box replaced"]);
 }
 
 #[tokio::test]
@@ -153,8 +152,7 @@ async fn changed_project_or_clear_cannot_prove_a_replacement() {
     dispatch_ok(&host, &gate, "clear", json!({ "session_id": SID })).await;
     host.mock_incus_instance(&name, "Running");
     ensure(&host, &gate, SID).await;
-    host.session_log
-        .assert_rows(&["Preparing box", "Preparing box", "Preparing box"]);
+    host.session_log.assert_rows(&[]);
 }
 
 #[tokio::test]
@@ -165,7 +163,7 @@ async fn restarting_a_prepared_box_logs_preparing_and_started() {
     host.mock_incus_instance(&name, "Stopped");
     assert!(ensure(&host, &gate, SID).await.ready);
     host.session_log
-        .assert_rows(&["Preparing box", "Preparing box", "Box started"]);
+        .assert_rows(&["Preparing box", "Box started"]);
 }
 
 #[tokio::test]
@@ -193,7 +191,7 @@ async fn unknown_session_and_missing_log_never_attempt_append() {
     let (host, gate, name) = configured().await;
     let unknown = "ses-unregistered";
     let other_name = instance_name_for_session(unknown);
-    host.mock_incus_instance(&other_name, "Running");
+    host.mock_new_instance(&other_name);
     host.set_http_json(
         "POST",
         &format!("/1.0/instances/{other_name}/exec"),
@@ -208,6 +206,7 @@ async fn unknown_session_and_missing_log_never_attempt_append() {
     assert_eq!(
         *host.session_log.calls.lock().unwrap(),
         [
+            ("get_session".to_owned(), json!({ "id": unknown })),
             ("get_session".to_owned(), json!({ "id": unknown })),
             ("get_session".to_owned(), json!({ "id": SID })),
             ("get_session".to_owned(), json!({ "id": SID })),
@@ -252,7 +251,7 @@ async fn manual_bulk_and_idle_stops_log_once() {
         } else {
             "Box stopped"
         };
-        host.session_log.assert_rows(&["Preparing box", label]);
+        host.session_log.assert_rows(&[label]);
     }
 }
 
@@ -275,7 +274,7 @@ async fn failed_manual_stop_preserves_the_sleep_result_without_logging() {
     host.set_http_json("PUT", "/state", 404, json!({}));
     manual_stop(&host, &gate).await;
     assert!(!api::load_instance(&host, SID).await.unwrap().unwrap().awake);
-    host.session_log.assert_rows(&["Preparing box"]);
+    host.session_log.assert_rows(&[]);
 }
 
 #[tokio::test]
@@ -295,5 +294,5 @@ async fn successful_remote_stop_without_a_committed_record_does_not_log_stopped(
     .await;
     assert_eq!(result.unwrap_err().code, "test_write_failed");
     assert_stop_mode(&host, &gate, "sleep_all", 1).await;
-    host.session_log.assert_rows(&["Preparing box"]);
+    host.session_log.assert_rows(&[]);
 }
