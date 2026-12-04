@@ -35,7 +35,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             children.push(sessions_panel(nodes));
         }
     }
-    children.extend(new_room::modal(host, &rooms).await?);
+    children.extend(new_room::modal(host, &rooms, &studio.active_view).await?);
     let root = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,
@@ -86,12 +86,17 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
+    let new_room_action = if rooms.is_empty() && studio.active_view == VIEW_SETTINGS {
+        "ui.select_home"
+    } else {
+        new_room::ACTION_OPEN
+    };
     body.push(button(
         "dyna.ui.rail.new-room".to_owned(),
         "Create a room",
         "plus",
         ButtonVariant::Icon,
-        own_target(new_room::ACTION_OPEN, Value::Null),
+        own_target(new_room_action, Value::Null),
     ));
     let plugins = shell_view_button(
         "dyna.ui.rail.plugins",
