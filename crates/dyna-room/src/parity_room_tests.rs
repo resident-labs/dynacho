@@ -1,3 +1,5 @@
+mod parse_input_tests;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::api::{FeedEntry, RoomTree, SessionBehavior, SessionRecord};

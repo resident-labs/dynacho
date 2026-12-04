@@ -62,10 +62,9 @@ pub fn parse_input(input: &str) -> Vec<InputPart<'_>> {
 
 fn parse_header_fields(fields: &str) -> Option<ParsedInputFrame> {
     for (comma, separator) in fields.match_indices(", ") {
-        let sender = &fields[..comma];
-        if sender.trim().is_empty() {
+        let Some(sender) = parse_sender(&fields[..comma]) else {
             continue;
-        }
+        };
         let rest = &fields[comma + separator.len()..];
         for surface in [
             Surface::Feed,
@@ -79,16 +78,35 @@ fn parse_header_fields(fields: &str) -> Option<ParsedInputFrame> {
                 .and_then(|s| s.strip_prefix('.'))
                 && valid_header_tail(tail)
             {
-                let sender = if sender == ENGINE_SENDER && surface == Surface::Engine {
-                    InputSender::Engine
-                } else {
-                    InputSender::Other
-                };
                 return Some(ParsedInputFrame { sender, surface });
             }
         }
     }
     None
+}
+
+fn parse_sender(label: &str) -> Option<InputSender> {
+    if label == ENGINE_SENDER {
+        return Some(InputSender::Engine);
+    }
+    let session = label
+        .strip_prefix("your parent ")
+        .or_else(|| label.strip_prefix("your child "))
+        .unwrap_or(label);
+    let quoted = session
+        .strip_prefix('"')
+        .is_some_and(|name| name.ends_with('"'));
+    let named = ["service ", "the script of subscription "]
+        .iter()
+        .any(|&prefix| {
+            label
+                .strip_prefix(prefix)
+                .is_some_and(|name| !name.is_empty())
+        });
+    let sibling = label
+        .strip_prefix("your sibling ")
+        .is_some_and(|source| source.contains(':'));
+    (label == "the owner" || quoted || named || sibling).then_some(InputSender::Other)
 }
 
 fn valid_header_tail(tail: &str) -> bool {
@@ -111,19 +129,21 @@ fn valid_reply(tail: &str) -> bool {
     let Some(reply) = tail.strip_prefix(' ') else {
         return tail.is_empty();
     };
-    reply == NO_AUTO_REPLY
-        || reply
-            .strip_prefix(FINAL_REPLY_PREFIX)
-            .and_then(|reply| reply.strip_suffix('.'))
-            .is_some_and(|reply| {
-                [REPLY_FEED, REPLY_DM, REPLY_DISCORD].iter().any(|&place| {
-                    reply
-                        .strip_suffix(place)
-                        .and_then(|target| target.strip_suffix(' '))
-                        .is_some_and(|target| !target.is_empty())
-                })
+    matches!(
+        reply,
+        NO_AUTO_REPLY
+            | "No reply is delivered."
+            | "No reply is delivered. Your final text is not posted; use `post` to send a result someone is waiting for."
+    ) || reply
+        .strip_prefix(FINAL_REPLY_PREFIX)
+        .and_then(|reply| reply.strip_suffix('.'))
+        .is_some_and(|reply| {
+            [REPLY_FEED, REPLY_DM, REPLY_DISCORD].iter().any(|&place| {
+                reply
+                    .strip_suffix(place)
+                    .and_then(|target| target.strip_suffix(' '))
+                    .and_then(parse_sender)
+                    .is_some()
             })
+        })
 }
-
-#[cfg(test)]
-mod tests;
