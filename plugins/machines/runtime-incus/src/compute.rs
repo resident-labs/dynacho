@@ -115,8 +115,7 @@ pub(crate) async fn clear<H: Host>(
         if let Some(record) = load_instance(host, &req.session_id).await? {
             readiness::forget(host, &req.session_id).await?;
             let config = load_config(host).await?;
-            let _ = client::stop_instance(host, &config, &record.instance_name).await;
-            client::delete_instance(host, &config, &record.instance_name).await?;
+            delete_saved_instance(host, &config, &req.session_id, &record).await?;
             store::delete(host, NAMESPACE, &instance_key(&req.session_id)).await?;
         }
     }
@@ -125,6 +124,56 @@ pub(crate) async fn clear<H: Host>(
         session_id: req.session_id,
         cleared: true,
     })
+}
+
+async fn delete_saved_instance<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    session_id: &str,
+    record: &InstanceRecord,
+) -> Result<(), HostError> {
+    let name = &record.instance_name;
+    if *name != client::instance_name_for_session(session_id) {
+        return Err(HostError::new(
+            "incus_clear_identity_mismatch",
+            "Cannot stop or delete the Incus guest: its saved name does not match the session",
+        ));
+    }
+    if config.base_snapshot.as_deref().is_some_and(|source| {
+        let source = source.trim();
+        source.split_once('/').map_or(source, |(parent, _)| parent) == name.as_str()
+    }) {
+        return Err(HostError::new(
+            "incus_clear_snapshot_source",
+            format!("Cannot delete Incus guest {name}: it is the configured snapshot source"),
+        ));
+    }
+    let stopped = client::stop_instance(host, config, name).await;
+    let Some(remote) = client::get_instance(host, config, name).await? else {
+        return Ok(());
+    };
+    if !remote.has_identity(name) || remote.created_at != record.created_at {
+        return Err(HostError::new(
+            "incus_clear_identity_mismatch",
+            format!(
+                "Cannot delete Incus guest {name}: its observed identity does not match the recorded guest"
+            ),
+        ));
+    }
+    if !remote.status.eq_ignore_ascii_case("stopped") {
+        stopped?;
+        return Err(HostError::new(
+            "incus_clear_not_stopped",
+            format!("Cannot delete Incus guest {name}: Incus did not confirm it is stopped"),
+        ));
+    }
+    if client::has_snapshots(host, config, name).await? {
+        return Err(HostError::new(
+            "incus_clear_has_snapshots",
+            format!("Cannot delete Incus guest {name}: it has snapshots"),
+        ));
+    }
+    client::delete_instance(host, config, name).await
 }
 
 pub(crate) async fn pull_changes<H: Host>(

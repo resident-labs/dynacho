@@ -8,6 +8,7 @@ const SESSION: &str = "ses-readiness-clear";
 struct ClearHost {
     inner: FakeHost,
     delete_state: Mutex<Vec<(Option<Value>, Option<Value>)>>,
+    snapshot_on_stop: Mutex<Option<String>>,
 }
 
 impl ClearHost {
@@ -42,6 +43,17 @@ impl Host for ClearHost {
                 .unwrap()
                 .push((self.ready(), self.instance()));
         }
+        if (service, method) == (services::HTTP, "request")
+            && input["method"] == "PUT"
+            && let Some(path) = self.snapshot_on_stop.lock().unwrap().take()
+        {
+            self.inner.set_http_json(
+                "GET",
+                &path,
+                200,
+                json!({"type":"sync", "metadata":[format!("{path}/saved")]}),
+            );
+        }
         self.inner.call(service, method, input)
     }
 
@@ -63,6 +75,7 @@ async fn clear_discards_readiness_before_delete_but_keeps_activity_until_success
     let host = ClearHost::default();
     let gate = Gate::default();
     let name = setup_running_instance(&host.inner, &gate, SESSION).await;
+    host.inner.mock_stopped_without_snapshots(&name, CREATED_AT);
     let instance_path = format!("/1.0/instances/{name}");
     host.inner
         .push_http_once("DELETE", &instance_path, 500, "delete failed");
@@ -100,3 +113,5 @@ async fn clear_discards_readiness_before_delete_but_keeps_activity_until_success
         vec![(None, Some(activity.clone())), (None, Some(activity))]
     );
 }
+
+mod teardown;

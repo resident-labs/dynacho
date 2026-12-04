@@ -17,12 +17,15 @@ use crate::host::{Host, HostError, HostFuture, SessionLocks, decode};
 use crate::manifest::{ERR_NEEDS_VM, SERVICE, TOPIC_TICK};
 use crate::policy::{MonthlyUsage, PinRecord, year_month_utc};
 
+mod clear;
+
 #[derive(Default)]
 struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
     runtimes: Mutex<Vec<RuntimeTarget>>,
     capacities: Mutex<BTreeMap<String, SandboxCapacityRes>>,
     ensure_failures: Mutex<BTreeMap<String, String>>,
+    clear_failure: Mutex<Option<HostError>>,
     invoke_failures: Mutex<BTreeMap<(String, String), String>>,
     compute_states: Mutex<BTreeMap<String, ComputeState>>,
     calls: Mutex<Vec<(String, String, Value)>>,
@@ -126,7 +129,11 @@ impl FakeHost {
                 })
                 .unwrap())
             }
-            "sleep_compute" | "clear" => Ok(json!({ "ok": true })),
+            "sleep_compute" => Ok(json!({ "ok": true })),
+            "clear" => match self.clear_failure.lock().unwrap().clone() {
+                Some(err) => Err(err),
+                None => Ok(json!({ "session_id": input["session_id"], "cleared": true })),
+            },
             _ => Err(HostError::new("unknown_method", format!("{service}.{method}"))),
         }
     }

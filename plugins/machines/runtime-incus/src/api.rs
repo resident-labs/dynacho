@@ -188,7 +188,7 @@ pub(crate) async fn dispatch<H: Host>(
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         "refresh_cluster" => home::refresh_cluster_action(host).await,
-        "create_snapshot" => create_snapshot_action(host, decode(input)?).await,
+        "create_snapshot" => create_snapshot_action(host, gate, decode(input)?).await,
         "render_ui" => home::render_ui(host, decode(input)?).await,
         "ui_action" => ui_action(host, gate, decode(input)?).await,
         "run_turn" | "resume" | "cancel_turn" => Err(HostError::new(
@@ -238,7 +238,7 @@ async fn ui_action<H: Host>(
         "sleep_all" => sleep_all_action(host, gate).await,
         "refresh_inventory" => refresh_inventory_action(host).await,
         home::ACTION_REFRESH_CLUSTER => home::refresh_cluster_action(host).await,
-        "create_snapshot" => create_snapshot_action(host, decode(req.payload)?).await,
+        "create_snapshot" => create_snapshot_action(host, gate, decode(req.payload)?).await,
         other => encode(&UiActionRes {
             ok: false,
             message: Some(format!("unsupported action {other}")),
@@ -357,9 +357,11 @@ async fn refresh_inventory_action<H: Host>(host: &H) -> Result<Value, HostError>
 
 async fn create_snapshot_action<H: Host>(
     host: &H,
+    gate: &Gate,
     req: CreateSnapshotReq,
 ) -> Result<Value, HostError> {
     validate_session_id(&req.session_id)?;
+    let _hold = gate.hold().await;
     let snap = req.snapshot_name.trim();
     if snap.is_empty() || snap.contains('/') || snap.chars().any(char::is_whitespace) {
         return Err(HostError::new(

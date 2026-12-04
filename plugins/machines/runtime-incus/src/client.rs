@@ -25,6 +25,14 @@ pub(crate) struct IncusInstance {
     pub created_at: String,
 }
 
+impl IncusInstance {
+    pub(crate) fn has_identity(&self, name: &str) -> bool {
+        self.name == name
+            && !self.created_at.trim().is_empty()
+            && self.created_at != "0001-01-01T00:00:00Z"
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub(crate) struct IncusExecRes {
     pub exit_code: i32,
@@ -98,8 +106,8 @@ pub(crate) async fn create_instance<H: Host>(
         "source": source,
     });
     let path = with_project("/1.0/instances", &config.project);
-    let _ = send_incus_json(host, config, "POST", &path, Some(&body)).await?;
-    Ok(())
+    let env = send_incus_envelope(host, config, "POST", &path, Some(&body)).await?;
+    confirm_instance_operation(host, config, env, "creation").await
 }
 
 pub(crate) async fn ensure_workspace_dir<H: Host>(
@@ -202,8 +210,19 @@ pub(crate) async fn delete_instance<H: Host>(
     }
     ensure_ok(&path, &resp)?;
     let env = parse_envelope(&resp.body)?;
-    let _ = finish_envelope(host, config, env).await?;
-    Ok(())
+    confirm_instance_operation(host, config, env, "deletion").await
+}
+
+pub(crate) async fn has_snapshots<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    name: &str,
+) -> Result<bool, HostError> {
+    let path = with_project(&format!("/1.0/instances/{name}/snapshots"), &config.project);
+    let meta = send_incus_json(host, config, "GET", &path, None).await?;
+    let snapshots: Vec<String> = serde_json::from_value(meta)
+        .map_err(|err| HostError::new("incus_decode", err.to_string()))?;
+    Ok(!snapshots.is_empty())
 }
 
 pub(crate) async fn create_snapshot<H: Host>(
@@ -494,6 +513,17 @@ async fn send_incus_json<H: Host>(
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, HostError> {
+    let env = send_incus_envelope(host, config, method, path, body).await?;
+    finish_envelope(host, config, env).await
+}
+
+async fn send_incus_envelope<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<IncusEnvelope, HostError> {
     let mut headers = BTreeMap::new();
     let serialized = body
         .map(serde_json::to_string)
@@ -514,8 +544,26 @@ async fn send_incus_json<H: Host>(
     )
     .await?;
     ensure_ok(path, &resp)?;
-    let env = parse_envelope(&resp.body)?;
-    finish_envelope(host, config, env).await
+    parse_envelope(&resp.body)
+}
+
+async fn confirm_instance_operation<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    env: IncusEnvelope,
+    action: &str,
+) -> Result<(), HostError> {
+    let sync = env.kind == "sync";
+    let asynchronous = env.kind == "async";
+    let meta = finish_envelope(host, config, env).await?;
+    if sync || (asynchronous && meta.get("status_code").and_then(Value::as_u64) == Some(200)) {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "incus_operation_unconfirmed",
+            format!("Incus did not confirm instance {action}"),
+        ))
+    }
 }
 
 async fn finish_envelope<H: Host>(

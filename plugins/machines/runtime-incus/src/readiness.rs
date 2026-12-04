@@ -56,27 +56,19 @@ async fn ensure_workspace<H: Host>(
 ) -> Result<InstanceRecord, HostError> {
     let key = ready_key(session_id);
     let saved: Option<ReadyInstance> = store::get(host, NAMESPACE, &key).await?;
-    let previous = load_instance(host, session_id).await?;
     let name = instance_name_for_session(session_id);
     let remote = client::get_instance(host, config, &name).await?;
     if let (Some(proof), Some(instance)) = (&saved, &remote)
         && proof.matches(&name, &instance.created_at)
     {
-        return reuse_prepared(host, config, session_id, (proof, instance), previous).await;
+        return reuse_prepared(host, config, session_id, proof, instance).await;
     }
 
     if saved.is_some() {
         store::delete(host, NAMESPACE, &key).await?;
     }
-    let started = remote.as_ref().is_none_or(needs_start);
-    if started {
-        activity::append(host, session_id, Activity::Preparing).await;
-    }
-    let proof = prepare_workspace(host, config, name, remote).await?;
-    let record = record_activity(host, config, session_id, &proof, previous).await?;
-    store::put(host, NAMESPACE, &key, &proof).await?;
-    activity::record_start(host, session_id, started).await;
-    if saved.is_some_and(|old| !old.matches(&proof.name, &proof.created_at)) {
+    let record = prepare_unready_workspace(host, config, session_id, name, remote).await?;
+    if saved.is_some_and(|old| !old.matches(&record.instance_name, &record.created_at)) {
         activity::append(host, session_id, Activity::Replaced).await;
     }
     Ok(record)
@@ -86,16 +78,15 @@ async fn reuse_prepared<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
     session_id: &str,
-    prepared: (&ReadyInstance, &IncusInstance),
-    previous: Option<InstanceRecord>,
+    proof: &ReadyInstance,
+    instance: &IncusInstance,
 ) -> Result<InstanceRecord, HostError> {
-    let (proof, instance) = prepared;
     let started = needs_start(instance);
     if started {
         activity::append(host, session_id, Activity::Preparing).await;
         client::start_instance(host, config, &proof.name).await?;
     }
-    let record = record_activity(host, config, session_id, proof, previous).await?;
+    let record = record_activity(host, config, session_id, proof).await?;
     activity::record_start(host, session_id, started).await;
     Ok(record)
 }
@@ -115,44 +106,98 @@ fn ready_key(session_id: &str) -> String {
     format!("{READY_PREFIX}{session_id}")
 }
 
+async fn prepare_unready_workspace<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    session_id: &str,
+    name: String,
+    remote: Option<IncusInstance>,
+) -> Result<InstanceRecord, HostError> {
+    let started = remote.as_ref().is_none_or(needs_start);
+    if started {
+        activity::append(host, session_id, Activity::Preparing).await;
+    }
+    let record = match remote {
+        None => create_and_prepare(host, config, session_id, name).await?,
+        Some(instance) => {
+            if started {
+                client::start_instance(host, config, &name).await?;
+            }
+            let proof = prepare_workspace(host, config, &name, Some(instance)).await?;
+            let record = record_activity(host, config, session_id, &proof).await?;
+            store::put(host, NAMESPACE, &ready_key(session_id), &proof).await?;
+            record
+        }
+    };
+    activity::record_start(host, session_id, started).await;
+    Ok(record)
+}
+
+async fn create_and_prepare<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    session_id: &str,
+    name: String,
+) -> Result<InstanceRecord, HostError> {
+    client::create_instance(host, config, &name).await?;
+    let preparation = async {
+        let instance = client::get_instance(host, config, &name).await?;
+        let proof = prepare_workspace(host, config, &name, instance).await?;
+        store::put(host, NAMESPACE, &ready_key(session_id), &proof).await?;
+        record_activity(host, config, session_id, &proof).await
+    }
+    .await;
+    let Err(original) = preparation else {
+        return preparation;
+    };
+    if let Err(cleanup) = rollback_creation(host, config, session_id, &name).await {
+        host.log(
+            "warn",
+            &format!("Incus guest {name} rollback failed [{}]", cleanup.code),
+        );
+        return Err(HostError::new(
+            original.code,
+            format!(
+                "{}; rollback of Incus guest {name} failed: {}",
+                original.message, cleanup.message
+            ),
+        ));
+    }
+    Err(original)
+}
+
+async fn rollback_creation<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    session_id: &str,
+    name: &str,
+) -> Result<(), HostError> {
+    let forgotten = forget(host, session_id).await;
+    let _ = client::stop_instance(host, config, name).await;
+    client::delete_instance(host, config, name).await?;
+    forgotten
+}
+
 async fn prepare_workspace<H: Host>(
     host: &H,
     config: &IncusRuntimeConfig,
-    name: String,
-    remote: Option<IncusInstance>,
+    name: &str,
+    observed: Option<IncusInstance>,
 ) -> Result<ReadyInstance, HostError> {
-    if let Some(instance) = &remote {
-        start_if_sleeping(host, config, &name, instance).await?;
-    } else {
-        client::create_instance(host, config, &name).await?;
-    }
-    client::ensure_workspace_dir(host, config, &name).await?;
-    let observed = match remote {
-        Some(instance) => Some(instance),
-        None => client::get_instance(host, config, &name).await?,
-    };
     let created_at = observed
-        .map(|i| i.created_at)
-        .filter(|stamp| !stamp.is_empty() && stamp != "0001-01-01T00:00:00Z")
+        .filter(|instance| instance.has_identity(name))
+        .map(|instance| instance.created_at)
         .ok_or_else(|| {
             HostError::new(
                 "incus_instance_identity",
-                format!("Incus did not report a creation time for {name}"),
+                format!("Incus did not report a valid identity for {name}"),
             )
         })?;
-    Ok(ReadyInstance { name, created_at })
-}
-
-async fn start_if_sleeping<H: Host>(
-    host: &H,
-    config: &IncusRuntimeConfig,
-    name: &str,
-    instance: &IncusInstance,
-) -> Result<(), HostError> {
-    if needs_start(instance) {
-        client::start_instance(host, config, name).await?;
-    }
-    Ok(())
+    client::ensure_workspace_dir(host, config, name).await?;
+    Ok(ReadyInstance {
+        name: name.to_owned(),
+        created_at,
+    })
 }
 
 fn needs_start(instance: &IncusInstance) -> bool {
@@ -164,9 +209,9 @@ async fn record_activity<H: Host>(
     config: &IncusRuntimeConfig,
     session_id: &str,
     proof: &ReadyInstance,
-    activity: Option<InstanceRecord>,
 ) -> Result<InstanceRecord, HostError> {
-    let mut record = activity
+    let mut record = load_instance(host, session_id)
+        .await?
         .filter(|r| r.instance_name == proof.name && r.created_at == proof.created_at)
         .unwrap_or_else(|| InstanceRecord {
             session_id: session_id.to_owned(),

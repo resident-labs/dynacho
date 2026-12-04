@@ -60,6 +60,7 @@ struct FakeHost {
     registered: Mutex<Vec<RegisterRuntimeReq>>,
     session_log: activity::SessionLog,
     emitted: Mutex<Vec<String>>,
+    logs: Mutex<Vec<(String, String)>>,
     reject_put: Mutex<Option<String>>,
     now_ms: Mutex<u64>,
 }
@@ -108,6 +109,16 @@ impl FakeHost {
 
     fn mock_incus_instance(&self, name: &str, status: &str) {
         self.set_instance_json(name, instance_envelope(name, status, CREATED_AT));
+    }
+
+    fn mock_stopped_without_snapshots(&self, name: &str, stamp: &str) {
+        self.set_instance_json(name, instance_envelope(name, "Stopped", stamp));
+        self.set_http_json(
+            "GET",
+            &format!("/1.0/instances/{name}/snapshots"),
+            200,
+            json!({"type":"sync", "metadata":[]}),
+        );
     }
 
     fn set_instance_json(&self, name: &str, body: Value) {
@@ -234,7 +245,12 @@ impl Host for FakeHost {
         Box::pin(async { Ok(()) })
     }
 
-    fn log(&self, _level: &str, _message: &str) {}
+    fn log(&self, level: &str, message: &str) {
+        self.logs
+            .lock()
+            .unwrap()
+            .push((level.to_owned(), message.to_owned()));
+    }
 
     fn now_ms(&self) -> u64 {
         *self.now_ms.lock().unwrap()
@@ -352,7 +368,7 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         "GET",
         "/1.0/operations/op-create/wait",
         200,
-        json!({ "type": "sync", "metadata": { "id": "op-create", "err": "" } }),
+        json!({ "type": "sync", "metadata": { "id": "op-create", "err": "", "status_code": 200 } }),
     );
 
     let ensured: SandboxEnsureRes =
@@ -425,7 +441,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         "GET",
         "/1.0/operations/op-clone/wait",
         200,
-        json!({ "type": "sync", "metadata": { "id": "op-clone", "err": "" } }),
+        json!({ "type": "sync", "metadata": { "id": "op-clone", "err": "", "status_code": 200 } }),
     );
 
     let _ = api::dispatch(
@@ -739,6 +755,7 @@ async fn remote_git_and_clear_work_end_to_end() {
     assert_eq!(diff.additions, 1);
     assert_eq!(diff.deletions, 1);
 
+    host.mock_stopped_without_snapshots(&name, CREATED_AT);
     let _ = dispatch_ok(&host, &gate, "clear", json!({ "session_id": "ses-git" })).await;
     assert!(api::load_instance(&host, "ses-git").await.unwrap().is_none());
 }

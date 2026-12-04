@@ -169,7 +169,7 @@ async fn first_workspace_setup_survives_boot_tmp_cleanup() {
     .unwrap();
     assert!(ensured.ready);
     let calls = host.http_calls.lock().unwrap();
-    let [lookup, create, exec, wait, result, identity] = calls.as_slice() else {
+    let [lookup, create, identity, exec, wait, result] = calls.as_slice() else {
         panic!("expected one workspace exec and result fetch during first ensure");
     };
     assert_eq!(lookup.url, identity.url);
