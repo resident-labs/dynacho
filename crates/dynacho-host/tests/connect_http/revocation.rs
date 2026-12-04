@@ -1,10 +1,8 @@
 use axum::Router;
-use axum::body::Body;
-use axum::http::{HeaderName, Request, StatusCode, header};
-use dyna_connect::ListSessionsRes;
+use axum::http::{HeaderName, header};
 use dynacho_host::{build_connect_router, build_router};
 use futures_util::StreamExt;
-use serde_json::{Value, json};
+use serde_json::json;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message, error::ProtocolError};
 
@@ -12,7 +10,8 @@ use super::allowlist::{
     Socket, WAIT, assert_rejected, issue_ticket, open_socket, serve_socket, verify_socket_responds,
 };
 use super::{
-    FakeRelay, TEST_STATIC_TOKEN, TestBrowserKey, boot_linked_host, run_mint_and_exchange, send,
+    FakeRelay, TEST_STATIC_TOKEN, TestBrowserKey, boot_linked_host, owner_connect_call,
+    owner_connect_sessions, run_mint_and_exchange,
 };
 
 enum Revoke {
@@ -66,36 +65,20 @@ impl Admission {
     }
 }
 
-async fn owner_service(router: &Router, method: &str, body: Value) -> Value {
-    let (status, _, response) = send(
-        router,
-        Request::post(format!("/owner/service/service.connect/{method}"))
-            .header(header::HOST, "127.0.0.1:7420")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(body.to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{method}: {response}");
-    response
-}
-
 async fn owner_revoke(router: &Router, how: Revoke, browser: &TestBrowserKey) {
     let (method, body) = match how {
         Revoke::Session => {
-            let listed = owner_service(router, "list_sessions", json!({})).await;
-            let listed: ListSessionsRes = serde_json::from_value(listed).unwrap();
+            let listed = owner_connect_sessions(router).await;
             let session = listed
-                .sessions
                 .iter()
-                .find(|session| session.jkt == browser.jkt)
+                .find(|session| session["jkt"] == browser.jkt)
                 .unwrap();
-            ("revoke_session", json!({ "session_id": session.id }))
+            ("revoke_session", json!({ "session_id": session["id"] }))
         }
         Revoke::Device => ("revoke_device", json!({ "jkt": browser.jkt })),
     };
     assert_eq!(
-        owner_service(router, method, body).await,
+        owner_connect_call(router, method, body).await,
         json!({ "ok": true })
     );
 }

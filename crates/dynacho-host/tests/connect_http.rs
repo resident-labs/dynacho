@@ -249,6 +249,25 @@ async fn send(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Va
     (status, headers, value)
 }
 
+async fn owner_connect_call(router: &Router, method: &str, input: Value) -> Value {
+    let (status, _, response) = send(
+        router,
+        Request::post(format!("/owner/service/service.connect/{method}"))
+            .header(header::HOST, "127.0.0.1:7420")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(input.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{method}: {response}");
+    response
+}
+
+async fn owner_connect_sessions(router: &Router) -> Vec<Value> {
+    let mut listing = owner_connect_call(router, "list_sessions", json!({})).await;
+    serde_json::from_value(listing["sessions"].take()).unwrap()
+}
+
 async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> DynachoHost {
     let mut plugins = PluginsConfig::default();
     plugins.connect.data_dir = Some(tmp.path().to_string_lossy().into_owned());

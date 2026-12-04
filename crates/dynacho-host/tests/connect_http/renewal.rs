@@ -3,34 +3,22 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use dyna_connect::ListSessionsRes;
 use dynacho_host::{build_connect_router, build_router};
 use serde_json::{Value, json};
 use tokio::time::timeout;
 
 use super::{
-    FakeRelay, TEST_HOST, TEST_ORIGIN, TestBrowserKey, boot_linked_host, run_mint_and_exchange,
-    send, send_renewal,
+    FakeRelay, TEST_HOST, TEST_ORIGIN, TestBrowserKey, boot_linked_host, owner_connect_call,
+    owner_connect_sessions, run_mint_and_exchange, send, send_renewal,
 };
 
 const WAIT: Duration = Duration::from_secs(5);
 
-async fn owner_call(router: &Router, method: &str, input: Value) -> Value {
-    let (status, _, response) = send(
-        router,
-        Request::post(format!("/owner/service/service.connect/{method}"))
-            .header(header::HOST, "127.0.0.1:7420")
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(input.to_string()))
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{method}: {response}");
-    response
-}
-
-async fn list_sessions(router: &Router) -> ListSessionsRes {
-    serde_json::from_value(owner_call(router, "list_sessions", json!({})).await).unwrap()
+async fn assert_owner_session_revoked(router: &Router, id: &str) {
+    for session in owner_connect_sessions(router).await {
+        assert_eq!(session["id"], id, "unexpected session: {session}");
+        assert_eq!(session["revoked"], true, "revocation lost: {session}");
+    }
 }
 
 async fn cookie_status(router: &Router, cookie: &str) -> StatusCode {
@@ -101,18 +89,19 @@ async fn owner_revoke_outlasts_an_already_admitted_renewal() {
     let browser = TestBrowserKey::from_seed([31; 32]);
     let (token, cookie) = run_mint_and_exchange(&router, &relay, &browser).await;
     assert_eq!(cookie_status(&router, &cookie).await, StatusCode::OK);
-    let sessions = list_sessions(&owner).await;
-    assert_eq!(sessions.sessions.len(), 1);
-    let id = &sessions.sessions[0].id;
+    let sessions = owner_connect_sessions(&owner).await;
+    assert_eq!(sessions.len(), 1);
+    let id = sessions[0]["id"].as_str().unwrap();
 
     let (grant_entered, resume_grant) = relay.pause_next_grant();
     let revoke = async {
         grant_entered
             .await
             .expect("renewal did not reach the relay");
-        let response = owner_call(&owner, "revoke_session", json!({ "session_id": id })).await;
+        let response =
+            owner_connect_call(&owner, "revoke_session", json!({ "session_id": id })).await;
         assert_eq!(response, json!({ "ok": true }));
-        assert!(list_sessions(&owner).await.sessions.is_empty());
+        assert_owner_session_revoked(&owner, id).await;
         assert_eq!(
             cookie_status(&router, &cookie).await,
             StatusCode::UNAUTHORIZED
@@ -128,10 +117,7 @@ async fn owner_revoke_outlasts_an_already_admitted_renewal() {
     .expect("renewal and owner revoke did not finish");
 
     assert_renewal_cannot_authenticate(&router, &browser, response, &token).await;
-    assert!(
-        list_sessions(&owner).await.sessions.is_empty(),
-        "renewal restored revoked session {id}"
-    );
+    assert_owner_session_revoked(&owner, id).await;
     assert_eq!(
         cookie_status(&router, &cookie).await,
         StatusCode::UNAUTHORIZED
