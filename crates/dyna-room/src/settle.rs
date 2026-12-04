@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +34,6 @@ pub struct SettleInput {
     pub deferred_retry: bool,
     pub no_reply_posts: bool,
     pub shell_jobs: usize,
-    pub unread_seqs: HashSet<u64>,
     pub turn_posts: Vec<PostEvent>,
     pub ended_posts: Vec<EventId>,
     pub current_wait: Option<SessionWaiting>,
@@ -50,11 +49,7 @@ pub struct SettleOutput {
 }
 
 pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOutput {
-    requeue_unconsumed_and_mark_read(deliveries, input);
-    let turn_inputs = collect_turn_inputs(deliveries, input);
-    if should_requeue_failed(input) {
-        requeue_failed_inputs(deliveries, input);
-    }
+    let turn_inputs = consume_turn_inputs(deliveries, input);
 
     let reply_posts = if input.no_reply_posts {
         HashMap::new()
@@ -66,7 +61,7 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
 
     if input.deferred_retry || input.cause == TurnCause::Closed {
         let mut next_owed = input.previous_owed.clone();
-        if input.deferred_retry && input.cause == TurnCause::InputRecorded {
+        if input.deferred_retry {
             record_waiting_debt(&mut next_owed, &replies, input);
         }
         return SettleOutput {
@@ -88,57 +83,20 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
     }
 }
 
-fn requeue_unconsumed_and_mark_read(deliveries: &mut [Delivery], input: &SettleInput) {
-    let keep_unread = input.outcome != TurnOutcome::Failed && input.cause != TurnCause::NotStarted;
-    for d in deliveries {
-        let is_this_turn = d.to.session_id() == Some(input.session.as_str())
-            && d.turn.as_deref() == Some(input.turn_id.as_str())
-            && d.state == DeliveryState::Taken;
-        if !is_this_turn {
-            continue;
-        }
-        if keep_unread && input.unread_seqs.contains(&d.seq) {
-            d.state = DeliveryState::Pending;
-            d.turn = None;
-        } else {
-            d.state = DeliveryState::Read;
-        }
-    }
-}
-
-fn collect_turn_inputs(deliveries: &[Delivery], input: &SettleInput) -> Vec<Delivery> {
+fn consume_turn_inputs(deliveries: &mut [Delivery], input: &SettleInput) -> Vec<Delivery> {
     deliveries
-        .iter()
+        .iter_mut()
         .filter(|d| {
             d.to.session_id() == Some(input.session.as_str())
                 && d.turn.as_deref() == Some(input.turn_id.as_str())
-                && d.state == DeliveryState::Read
         })
-        .cloned()
+        .filter_map(|d| {
+            if d.state == DeliveryState::Taken {
+                d.state = DeliveryState::Read;
+            }
+            (d.state == DeliveryState::Read).then(|| d.clone())
+        })
         .collect()
-}
-
-fn should_requeue_failed(input: &SettleInput) -> bool {
-    (input.outcome == TurnOutcome::Failed
-        && !matches!(
-            input.cause,
-            TurnCause::InputRecorded | TurnCause::OutputLimit | TurnCause::HandlerFailed
-        ))
-        || input.cause == TurnCause::NotStarted
-}
-
-fn requeue_failed_inputs(deliveries: &mut [Delivery], input: &SettleInput) {
-    for d in deliveries {
-        if d.to.session_id() == Some(input.session.as_str())
-            && d.turn.as_deref() == Some(input.turn_id.as_str())
-            && matches!(d.state, DeliveryState::Taken | DeliveryState::Read)
-        {
-            d.state = DeliveryState::Pending;
-            d.turn = None;
-            d.wake = false;
-            d.steered = false;
-        }
-    }
 }
 
 fn update_discord_reply_to(replies: &mut [FinalReply], inputs: &[Delivery]) {

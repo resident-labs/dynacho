@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
+use dyna_room::types::{Delivery, DeliveryState, TurnCause};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -172,18 +173,23 @@ async fn commit_switch<H: Host + ?Sized>(
     }
     let active = rt.value.active_turn.take();
     let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
+    let retry_input = req.cause == TurnCause::InputUnsent
+        && matches!(reason, Continuation::AccountChange { .. })
+        && requeue_unsent(&mut rt.value.open_deliveries, req);
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
     rt.value.continuation = Some(reason);
-    rt.value.queued_steers.insert(
-        0,
-        SteerItem {
-            prompt: "Continue where you left off.".to_owned(),
-            images: Vec::new(),
-            attachments: Vec::new(),
-        },
-    );
+    if !retry_input {
+        rt.value.queued_steers.insert(
+            0,
+            SteerItem {
+                prompt: "Continue where you left off.".to_owned(),
+                images: Vec::new(),
+                attachments: Vec::new(),
+            },
+        );
+    }
     let paused_self = rt.value.paused;
     rt.save(host).await?;
     drop(rt);
@@ -206,4 +212,20 @@ async fn commit_switch<H: Host + ?Sized>(
         targets,
         parent,
     }))
+}
+
+fn requeue_unsent(deliveries: &mut [Delivery], req: &SettleRequest) -> bool {
+    let mut requeued = false;
+    for d in deliveries.iter_mut().filter(|d| {
+        d.to.session_id() == Some(req.session_id.as_str())
+            && d.turn.as_deref() == Some(req.turn_id.as_str())
+            && d.state == DeliveryState::Taken
+    }) {
+        d.state = DeliveryState::Pending;
+        d.turn = None;
+        d.wake = true;
+        d.steered = false;
+        requeued = true;
+    }
+    requeued
 }

@@ -3,11 +3,11 @@ use nacho_contracts::agent::LoopPhase;
 use nacho_contracts::services;
 
 use super::*;
+use crate::models::SessionRuntime;
 use crate::wake::SettleRequest;
 use crate::{account_switch, handoff_prepare, profile::TurnModel};
 
-#[tokio::test]
-async fn switch_settlement_queues_one_continuation_without_reset_or_file_write() {
+async fn settle_account_switch(cause: TurnCause) -> SessionRuntime {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -28,7 +28,7 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
     .await
     .unwrap();
     host.wakes.lock().unwrap().clear();
-    wake::settle_active_turn(
+    let out = wake::settle_active_turn(
         &state,
         &host,
         SettleRequest {
@@ -36,13 +36,14 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
             session_id: session.clone(),
             turn_id: "t1".to_owned(),
             outcome: TurnOutcome::Failed,
-            cause: TurnCause::InputRecorded,
+            cause,
             final_text: String::new(),
             error: "quota".to_owned(),
         },
     )
     .await
     .unwrap();
+    assert!(out.replies.is_empty());
     assert!(host.clears.lock().unwrap().is_empty());
     assert!(host.local_writes.lock().unwrap().is_empty());
     assert_eq!(
@@ -53,12 +54,6 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
         .await
         .unwrap()
         .value;
-    assert_eq!(runtime.queued_steers.len(), 1);
-    assert_eq!(
-        runtime.queued_steers[0].prompt,
-        "Continue where you left off."
-    );
-    assert_eq!(runtime.replies_owed.len(), 1);
     assert_eq!(
         runtime.continuation,
         Some(account_switch::Continuation::AccountChange {
@@ -66,6 +61,34 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
             from: "acc-a".into(),
         })
     );
+    runtime
+}
+
+#[tokio::test]
+async fn switch_without_unsent_proof_consumes_input_and_queues_one_continuation() {
+    for cause in [TurnCause::None, TurnCause::InputRecorded] {
+        let runtime = settle_account_switch(cause).await;
+        assert_eq!(runtime.open_deliveries[0].state, DeliveryState::Read);
+        assert_eq!(runtime.open_deliveries[0].turn.as_deref(), Some("t1"));
+        assert_eq!(runtime.queued_steers.len(), 1);
+        assert_eq!(
+            runtime.queued_steers[0].prompt,
+            "Continue where you left off."
+        );
+        assert_eq!(runtime.replies_owed.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn confirmed_switch_retries_proven_unsent_input_without_a_continuation_prompt() {
+    let runtime = settle_account_switch(TurnCause::InputUnsent).await;
+    let retried = &runtime.open_deliveries[0];
+    assert_eq!(retried.state, DeliveryState::Pending);
+    assert!(retried.turn.is_none() && retried.wake);
+    assert!(!retried.steered);
+    assert_eq!(retried.reply.kind, dyna_room::types::ReplyKind::Final);
+    assert!(runtime.queued_steers.is_empty());
+    assert!(runtime.replies_owed.is_empty());
 }
 
 const ACP: &str = "service.mock.cli";
@@ -320,6 +343,8 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
         final_text: String::new(),
         error: "model switch unsupported".into(),
         input_recorded: true,
+        deferred_pre_dispatch: false,
+        log_cursor: None,
     };
     let ids = (room.as_str(), sid.as_str(), "t1");
     assert!(
@@ -333,7 +358,7 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
             .is_err()
     );
     let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
-    assert!(runtime.active_turn.as_ref().unwrap().parked);
+    assert!(!runtime.active_turn.as_ref().unwrap().parked);
     assert!(runtime.active_turn.unwrap().settlement.is_some());
     assert!(
         !host
