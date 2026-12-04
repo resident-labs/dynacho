@@ -43,14 +43,14 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     let error = |field: Field| field_error(editor, field);
     let mut children = Vec::new();
     if profile.is_none() {
-        children.push(nodes::field_group(
+        children.push(field_group(
             "Name",
             Some("Letters, digits, '-', '_' or '.'"),
             nodes::text_input(&field_id("name", g), "e.g. careful-reviewer", ""),
             error(Field::Name),
         ));
     }
-    children.push(nodes::field_group(
+    children.push(field_group(
         "Description",
         Some("Optional"),
         nodes::text_input(
@@ -79,6 +79,18 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
     nodes::panel(children)
 }
 
+fn field_group(label: &str, hint: Option<&str>, control: UiNode, error: Option<&str>) -> UiNode {
+    let mut header = vec![nodes::bold(label, TextSize::Xs, UiTone::Default)];
+    if let Some(hint) = hint {
+        header.push(nodes::text(hint, TextSize::Xs, UiTone::Muted));
+    }
+    let mut children = vec![nodes::column(2, header), control];
+    if let Some(error) = error {
+        children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
+    }
+    nodes::column(6, children)
+}
+
 fn field_error(editor: &Editor, field: Field) -> Option<&str> {
     editor
         .error
@@ -105,7 +117,7 @@ fn provider_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
     let picker = Dropdown::new(&format!("profile-provider-{g}"), &label)
         .items(items)
         .build();
-    nodes::field_group(
+    field_group(
         "Provider",
         (!hint.is_empty()).then_some(hint.as_str()),
         nodes::row(0, vec![picker]),
@@ -161,7 +173,7 @@ fn model_field(editor: &Editor, data: &Data, error: Option<&str>) -> UiNode {
         .custom_action(Some(custom_action))
         .items(items)
         .build();
-    nodes::field_group("Model", hint, nodes::row(0, vec![picker]), error)
+    field_group("Model", hint, nodes::row(0, vec![picker]), error)
 }
 
 fn model_item(g: u64, editor: &Editor, option: &ModelOption) -> DropdownItem {
@@ -205,7 +217,7 @@ fn thinking_field(editor: &Editor) -> UiNode {
         .iter()
         .find(|(level, _)| *level == editor.thinking)
         .map_or("Model default", |(_, label)| *label);
-    nodes::field_group(
+    field_group(
         "Thinking",
         None,
         nodes::row(
@@ -277,13 +289,13 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
             } else {
                 value.to_string()
             };
-            nodes::grow(nodes::column(
+            nodes::column(
                 4,
                 vec![
                     nodes::text(*label, TextSize::Xs, UiTone::Muted),
                     nodes::text_input(&field_id(kind, g), "–", &shown),
                 ],
-            ))
+            )
         })
         .collect();
     let heading = nodes::column(
@@ -297,7 +309,12 @@ fn ratings_field(editor: &Editor, profile: Option<&Profile>, error: Option<&str>
             ),
         ],
     );
-    let mut children = vec![heading, nodes::row(8, inputs)];
+    let grid = UiNode::Grid {
+        columns: 2,
+        gap: 8,
+        children: inputs,
+    };
+    let mut children = vec![heading, grid];
     if let Some(error) = error {
         children.push(nodes::text(error, TextSize::Xs, UiTone::Danger));
     }
@@ -331,12 +348,12 @@ fn footer(editor: &Editor) -> UiNode {
         .label("Cancel")
         .variant(ButtonVariant::Ghost)
         .build();
-    let mut left = vec![save, cancel];
+    let mut items = vec![save, cancel];
     if editor.status == EditorStatus::Saved {
-        left.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
+        items.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
     }
-    let mut items = vec![nodes::row(8, left)];
     if editor.existing.is_some() {
+        items.push(UiNode::Spacer);
         items.push(
             Action::new(
                 ID,
@@ -351,7 +368,7 @@ fn footer(editor: &Editor) -> UiNode {
             .build(),
         );
     }
-    nodes::justify_row(8, Justify::Between, items)
+    nodes::row(8, items)
 }
 
 fn confirm_delete(editor: &Editor, profile: &Profile) -> UiNode {
