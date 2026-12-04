@@ -279,3 +279,40 @@ async fn session_post_refuses_unknown_forward_and_empty_post() {
     assert!(empty.summary.contains("invalid_argument"));
     assert_eq!(empty.output, "post text, paths, or a forward is required");
 }
+
+#[tokio::test]
+async fn session_forwards_a_recent_post_after_the_first_page_without_a_feed_head() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room_id = &created.room.id;
+    let session_id = &created.root_session.id;
+    owner_says(&state, &host, room_id, json!({"text": "filler"})).await;
+    let mut entry = store::read_feed(&host, room_id, 0, None)
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    for i in 0..256 {
+        entry.id = format!("evt_filler_{i}");
+        store::append_post(&host, room_id, &entry).await.unwrap();
+    }
+    entry.id = "evt_recent".to_owned();
+    entry.post.text = "recent update".to_owned();
+    store::append_post(&host, room_id, &entry).await.unwrap();
+    store::del_kv(&host, store::NS_INDEX, &store::feed_head_key(room_id))
+        .await
+        .unwrap();
+    assert_eq!(store::feed_head(&host, room_id).await.unwrap(), None);
+
+    let res = tool_call(
+        &state,
+        &host,
+        session_id,
+        "post",
+        json!({"forward": entry.id}),
+    )
+    .await;
+    assert!(res.ok, "{}: {}", res.summary, res.output);
+    assert!(last_text(&host, room_id).await.contains("> recent update"));
+}
