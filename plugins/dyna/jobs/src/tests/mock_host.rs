@@ -21,6 +21,7 @@ use crate::state::JobsState;
 enum SandboxLaunchFault {
     Refused,
     LostReply,
+    StartFails,
 }
 
 struct MockState {
@@ -180,6 +181,10 @@ impl MockHost {
 
     pub(crate) fn lose_sandbox_launch_reply(&self) {
         self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::LostReply);
+    }
+
+    pub(crate) fn fail_sandbox_launch_start(&self) {
+        self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::StartFails);
     }
 
     pub(crate) fn refuse_sandbox_launch(&self) {
@@ -587,6 +592,15 @@ impl MockHost {
                 crate::shell::SANDBOX_EXEC_NOT_DISPATCHED,
                 "sandbox refused the launch",
             ));
+        }
+        if matches!(fault, Some(SandboxLaunchFault::StartFails)) {
+            return Ok(json!({
+                "ok": false,
+                "summary": "sandbox shell result",
+                "output": "no setsid",
+                "backend_used": "fake",
+                "exit_code": 1,
+            }));
         }
         let out = self.shell(arguments)?;
         if matches!(fault, Some(SandboxLaunchFault::LostReply)) {

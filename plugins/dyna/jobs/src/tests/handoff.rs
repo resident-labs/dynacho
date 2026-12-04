@@ -4,7 +4,7 @@ use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use serde_json::{Value, json};
 
 use crate::api::on_event;
-use crate::manifest::{TOPIC_POLL, TOPIC_SESSION_CLOSED};
+use crate::manifest::{LAUNCH_CLOCK_SKEW_MS, LAUNCH_WINDOW_MS, TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::state::JobsState;
 use crate::store::session_jobs;
 use crate::tests::mock_host::{MockHost, rig, tool};
@@ -155,6 +155,26 @@ async fn a_launch_that_fails_after_the_handoff_reports_why() {
     assert!(text.contains("did not start"));
     assert!(text.contains("sandbox refused the launch"));
     assert!(!text.contains("not submitted"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_error_after_the_handoff_ends_the_job_and_wakes() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "true" })).await;
+    host.fail_sandbox_launch_start();
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "stopping");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    assert!(host.notices().is_empty());
+    host.advance(LAUNCH_WINDOW_MS + LAUNCH_CLOCK_SKEW_MS + 1);
+    poll(&host, &id).await;
+    assert_ne!(host.row(&id)["state"], "stopping");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("did not start"));
+    assert!(text.contains("could not start the detached shell runner"));
 }
 
 #[tokio::test(start_paused = true)]

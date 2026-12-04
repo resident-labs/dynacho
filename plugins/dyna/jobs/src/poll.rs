@@ -261,7 +261,7 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
                 row.state.in_flight().then(|| row.error = Some(message))
             })
             .await?;
-            if launch_failed(host, &job.id, &error).await? {
+            if launch_failed(host, &job.id, &error, false).await? {
                 schedule(host, &job.id, 0).await;
             }
             Ok(())

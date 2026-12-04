@@ -218,7 +218,10 @@ pub(crate) async fn launch(
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
     if update(host, &job.id, |row| {
-        (row.state == JobState::Launching && row.wake_on_completion == resumed).then(|| {
+        (row.state == JobState::Launching
+            && row.wake_on_completion == resumed
+            && (!resumed || row.launch.is_some()))
+        .then(|| {
             row.dir = Some(dir.clone());
             row.launch = None;
             row.sandbox_service.clone_from(&job.sandbox_service);
@@ -255,7 +258,7 @@ async fn fail_launch(
     id: &str,
     error: HostError,
 ) -> Result<InvokeToolRes, HostError> {
-    if launch_failed(host, id, &error).await? {
+    if launch_failed(host, id, &error, true).await? {
         Err(error)
     } else {
         Ok(cancelled_result())
@@ -267,12 +270,13 @@ pub(crate) async fn launch_failed(
     host: &dyn Host,
     id: &str,
     error: &HostError,
+    foreground_only: bool,
 ) -> Result<bool, HostError> {
     let Some(row) = get_job(host, id).await? else {
         return Ok(false);
     };
     if row.dir.is_some() && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
-        return request_stop(host, id, true, "launch").await;
+        return request_stop(host, id, foreground_only, "launch").await;
     }
     Ok(finish(
         host,

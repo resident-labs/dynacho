@@ -139,7 +139,7 @@ pub(crate) async fn request_stop(
             row.cause = Some(cause.to_owned());
             #[cfg(not(any(feature = "native", test)))]
             {
-                row.wake_on_completion &= cause == "timeout";
+                row.wake_on_completion &= matches!(cause, "timeout" | "launch");
             }
             return Some(());
         }
