@@ -22,7 +22,7 @@ async fn spawn_streams_stdin_stdout_and_kills_on_forced_kill_with_blocked_stdin(
 
     let mut cat = host.spawn(spec("cat", &[], dir.path())).await.unwrap();
     cat.stdin.write_all(b"hello\n").await.unwrap();
-    cat.stdin.shutdown().await.unwrap();
+    drop(cat.stdin);
     let mut out = String::new();
     cat.stdout.read_to_string(&mut out).await.unwrap();
     assert_eq!(out, "hello\n");
