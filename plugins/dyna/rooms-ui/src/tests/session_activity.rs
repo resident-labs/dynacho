@@ -4,8 +4,6 @@ use nacho_contracts::ui::{DiffLine, DiffLineKind, UiNode, UiSurface};
 use super::session_chat::{event, page};
 use super::*;
 
-const REPLACEMENT_MARKER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
-
 async fn render_surface(events: impl FnOnce(&str) -> Vec<Value>) -> (String, UiSurface, String) {
     let host = FakeHost::default();
     let created = setup_room(&host).await;
@@ -80,9 +78,8 @@ fn expected_diff_lines() -> Vec<DiffLine> {
 }
 
 #[tokio::test]
-async fn prompt_diff_uses_diff_view_with_hunks_exact_counts_and_unmodified_prose() {
-    let diff = concat!(
-        "[System context updated]\n",
+async fn reworded_and_headerless_unified_diffs_render_in_diff_view() {
+    let body = concat!(
         "@@ -1,3 +1,3 @@\n",
         "  unchanged indented line\n",
         "----\n",
@@ -92,65 +89,83 @@ async fn prompt_diff_uses_diff_view_with_hunks_exact_counts_and_unmodified_prose
         "+  new line with   spaces\n",
         "+https://example.test/very-long-unbroken-segment-for-horizontal-scroll-check"
     );
-    let (sid, surface, _) =
-        render_surface(|sid| vec![event(2, sid, "context_message", json!({ "content": diff }))])
-            .await;
+    let reworded = format!("[Prompt rules changed]\n{body}");
+    let (sid, surface, _) = render_surface(|sid| {
+        vec![
+            event(1, sid, "context_message", json!({ "content": reworded })),
+            event(2, sid, "context_message", json!({ "content": body })),
+        ]
+    })
+    .await;
 
-    let id = format!("context-message-{sid}-2");
-    let node = find_collapsible(&surface.root, &id).unwrap();
-    let UiNode::Collapsible {
-        title,
-        subtitle,
-        icon,
-        default_open,
-        children,
-        ..
-    } = node
-    else {
-        panic!("expected collapsible node");
-    };
-    assert_eq!(title, "System prompt update · +3 \u{2212}2");
-    assert_eq!(subtitle, &None);
-    assert_eq!(icon.as_deref(), Some("file-diff"));
-    assert!(!default_open);
-    assert_eq!(children.len(), 1);
-    let UiNode::DiffView {
-        path,
-        additions,
-        deletions,
-        lines,
-    } = &children[0]
-    else {
-        panic!("expected DiffView child");
-    };
-    assert_eq!(path, "System prompt");
-    assert_eq!((*additions, *deletions), (3, 2));
-    assert_eq!(lines, &expected_diff_lines());
+    for (seq, expected_title, expected_path) in [
+        (
+            1,
+            "Prompt rules changed · +3 \u{2212}2",
+            "Prompt rules changed",
+        ),
+        (2, "Context update · +3 \u{2212}2", "Context update"),
+    ] {
+        let id = format!("context-message-{sid}-{seq}");
+        let node = find_collapsible(&surface.root, &id).unwrap();
+        let UiNode::Collapsible {
+            title,
+            subtitle,
+            icon,
+            default_open,
+            children,
+            ..
+        } = node
+        else {
+            panic!("expected collapsible node");
+        };
+        assert_eq!(title, expected_title);
+        assert_eq!(subtitle, &None);
+        assert_eq!(icon.as_deref(), Some("file-diff"));
+        assert!(!default_open);
+        let UiNode::DiffView {
+            path,
+            additions,
+            deletions,
+            lines,
+        } = &children[0]
+        else {
+            panic!("expected DiffView child");
+        };
+        assert_eq!(path, expected_path);
+        assert_eq!((*additions, *deletions), (3, 2));
+        assert_eq!(lines, &expected_diff_lines());
+    }
 }
 
 #[tokio::test]
-async fn other_context_messages_show_single_title_preview_and_exact_prose() {
-    let live = "\n  Holds:   g123\n\tWaiting: none  ";
-    let bullets = "[System context updated]\n- bullet one\n- bullet two";
-    let long = format!("Contacts: you=lead\n{}", "x".repeat(140));
+async fn unknown_bracket_titles_and_small_replacements_expand_with_producer_words() {
+    let notice = "[Workspace notice]\n  line one\n\tline two  ";
+    let small_replacement = "[Your current instructions. They replace the system prompt at the start of this conversation.]\nshort instructions";
+    let headerless = format!("Contacts: you=lead\n{}", "x".repeat(140));
     let (sid, surface, raw) = render_surface(|sid| {
         vec![
-            event(1, sid, "context_message", json!({ "content": live })),
-            event(2, sid, "context_message", json!({ "content": bullets })),
-            event(3, sid, "context_message", json!({ "content": long })),
+            event(1, sid, "context_message", json!({ "content": notice })),
+            event(
+                2,
+                sid,
+                "context_message",
+                json!({ "content": small_replacement }),
+            ),
+            event(3, sid, "context_message", json!({ "content": headerless })),
         ]
     })
     .await;
 
     let long_title = format!("Context update · Contacts: you=lead · {}…", "x".repeat(74));
     let cases = [
-        (1, live, "Context update · Holds: g123 · Waiting: none"),
+        (1, notice, "Workspace notice"),
         (
             2,
-            bullets,
-            "Context update · [System context updated] · - bullet one · - bullet two",
+            small_replacement,
+            "Your current instructions. They replace the system prompt at the start of this conversation.",
         ),
-        (3, long.as_str(), long_title.as_str()),
+        (3, headerless.as_str(), long_title.as_str()),
     ];
     for (seq, expected, expected_title) in cases {
         let id = format!("context-message-{sid}-{seq}");
@@ -180,56 +195,73 @@ async fn other_context_messages_show_single_title_preview_and_exact_prose() {
 }
 
 #[tokio::test]
-async fn full_replacement_prompt_is_plain_row_aligned_and_never_serializes_prompt_text() {
-    let unix = format!("{REPLACEMENT_MARKER}\nSECRET_SYSTEM_PROMPT_UNIX");
-    let crlf = format!("{REPLACEMENT_MARKER}\r\nSECRET_SYSTEM_PROMPT_CRLF");
-    let (_, _, raw) = render_surface(|sid| {
+async fn malformed_hunks_fall_back_to_selectable_text_not_diff_view() {
+    let bad_header = "[Custom diff]\n@@ -bad +hunk @@\n-old\n+new";
+    let bad_body = "@@ -1,1 +1,1 @@\nprose without sign\n+new";
+    let no_changes = "[Diff note]\n@@ -1,1 +1,1 @@\n unchanged";
+    let (sid, surface, raw) = render_surface(|sid| {
         vec![
-            event(1, sid, "context_message", json!({ "content": unix })),
-            event(2, sid, "context_message", json!({ "content": crlf })),
+            event(1, sid, "context_message", json!({ "content": bad_header })),
+            event(2, sid, "context_message", json!({ "content": bad_body })),
+            event(3, sid, "context_message", json!({ "content": no_changes })),
         ]
     })
     .await;
 
-    assert_eq!(raw.matches("System prompt updated").count(), 2);
-    assert_eq!(raw.matches("\"width\":14").count(), 2);
-    assert!(!raw.contains("\"type\":\"collapsible\""));
-    assert!(!raw.contains("SECRET_SYSTEM_PROMPT_UNIX"));
-    assert!(!raw.contains("SECRET_SYSTEM_PROMPT_CRLF"));
-    assert!(!raw.contains(REPLACEMENT_MARKER));
+    assert!(!raw.contains("\"type\":\"diff_view\""));
+    for (seq, expected) in [(1, bad_header), (2, bad_body), (3, no_changes)] {
+        let id = format!("context-message-{sid}-{seq}");
+        let body_id = format!("context-message-body-{sid}-{seq}");
+        let node = find_collapsible(&surface.root, &id).unwrap();
+        assert_eq!(find_selectable(node, &body_id), Some(expected));
+    }
 }
 
 #[tokio::test]
-async fn replacement_marker_only_matches_exact_first_line() {
-    let on_line_two = format!("Note:\n{REPLACEMENT_MARKER}\nbody");
-    let leading_space = format!(" {REPLACEMENT_MARKER}\nbody");
-    let trailing_text = format!("{REPLACEMENT_MARKER} extra\nbody");
+async fn oversized_bodies_and_huge_first_lines_render_plain_rows_without_leaking_text() {
+    let exact_16k = "a".repeat(16 * 1024);
+    let over_16k_body = format!("SECRET_OVER_BODY_{}", "b".repeat(16 * 1024 - 16));
+    assert_eq!(over_16k_body.len(), 16 * 1024 + 1);
+    let over_with_header = format!("[Large producer payload]\n{over_16k_body}");
+    let huge_bracket_line = format!("[SECRET_HUGE_FIRST_LINE_{}]", "c".repeat(16 * 1024));
     let (sid, surface, raw) = render_surface(|sid| {
         vec![
-            event(1, sid, "context_message", json!({ "content": on_line_two })),
+            event(1, sid, "context_message", json!({ "content": exact_16k })),
             event(
                 2,
                 sid,
                 "context_message",
-                json!({ "content": leading_space }),
+                json!({ "content": over_with_header }),
             ),
             event(
                 3,
                 sid,
                 "context_message",
-                json!({ "content": trailing_text }),
+                json!({ "content": over_16k_body }),
+            ),
+            event(
+                4,
+                sid,
+                "context_message",
+                json!({ "content": huge_bracket_line }),
             ),
         ]
     })
     .await;
 
-    assert!(!raw.contains("System prompt updated"));
-    for (seq, expected) in [(1, on_line_two), (2, leading_space), (3, trailing_text)] {
-        let id = format!("context-message-{sid}-{seq}");
-        let body_id = format!("context-message-body-{sid}-{seq}");
-        let node = find_collapsible(&surface.root, &id).unwrap();
-        assert_eq!(find_selectable(node, &body_id), Some(expected.as_str()));
-    }
+    let exact_node = find_collapsible(&surface.root, &format!("context-message-{sid}-1")).unwrap();
+    assert_eq!(
+        find_selectable(exact_node, &format!("context-message-body-{sid}-1")),
+        Some(exact_16k.as_str())
+    );
+    assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-2")).is_none());
+    assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-3")).is_none());
+    assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-4")).is_none());
+    assert!(raw.contains("Large producer payload · 17 KB"));
+    assert_eq!(raw.matches("Context update · 17 KB").count(), 2);
+    assert_eq!(raw.matches("\"width\":14").count(), 3);
+    assert!(!raw.contains("SECRET_OVER_BODY_"));
+    assert!(!raw.contains("SECRET_HUGE_FIRST_LINE_"));
 }
 
 #[tokio::test]

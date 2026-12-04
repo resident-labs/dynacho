@@ -4,13 +4,16 @@ use nacho_contracts::ui::{
 };
 use serde_json::Value;
 
+use crate::chat::attachments::format_bytes;
 use crate::chat::nodes;
 
-const PROMPT_DIFF_HEADER: &str = "[System context updated]";
-const PROMPT_REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
+const DEFAULT_TITLE: &str = "Context update";
+const MAX_INLINE_BYTES: usize = 16 * 1024;
+const MAX_HEADER_BYTES: usize = 200;
+const MAX_TITLE_CHARS: usize = 120;
 const MAX_PREVIEW_CHARS: usize = 96;
 
-struct PromptDiff {
+struct ParsedDiff {
     additions: u32,
     deletions: u32,
     lines: Vec<DiffLine>,
@@ -21,31 +24,58 @@ pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<
     if text.trim().is_empty() {
         return None;
     }
-    if text.lines().next() == Some(PROMPT_REPLACEMENT_HEADER) {
-        return Some(plain_row("file-diff", "System prompt updated"));
+    let (bracket_title, body) = split_header(text);
+    if body.len() > MAX_INLINE_BYTES {
+        let label = bracket_title.as_deref().unwrap_or(DEFAULT_TITLE);
+        let size = format_bytes(u64::try_from(body.len()).unwrap_or(u64::MAX));
+        return Some(plain_row("info", &format!("{label} · {size}")));
     }
-    let (title, icon, body) = match parse_prompt_diff(text) {
-        Some(diff) => (
-            format!(
-                "System prompt update · +{} \u{2212}{}",
-                diff.additions, diff.deletions
-            ),
-            "file-diff",
-            diff_body(diff),
-        ),
-        None => {
-            let title = match context_preview(text) {
-                Some(preview) => format!("Context update · {preview}"),
-                None => "Context update".to_owned(),
-            };
-            (title, "info", context_body(session_id, event.seq, text))
+    if let Some(diff) = parse_unified_diff(body) {
+        let base = bracket_title.as_deref().unwrap_or(DEFAULT_TITLE);
+        let title = format!("{base} · +{} \u{2212}{}", diff.additions, diff.deletions);
+        let node = diff_body(base, diff);
+        return Some(disclosure(session_id, event.seq, title, "file-diff", node));
+    }
+    if let Some(title) = bracket_title {
+        if body.trim().is_empty() {
+            return Some(plain_row("info", &title));
         }
+        let node = context_body(session_id, event.seq, text);
+        return Some(disclosure(session_id, event.seq, title, "info", node));
+    }
+    let title = match context_preview(text) {
+        Some(preview) => format!("{DEFAULT_TITLE} · {preview}"),
+        None => DEFAULT_TITLE.to_owned(),
     };
-    Some(disclosure(session_id, event.seq, title, icon, body))
+    let node = context_body(session_id, event.seq, text);
+    Some(disclosure(session_id, event.seq, title, "info", node))
 }
 
 pub(super) fn compacted() -> UiNode {
     plain_row("info", "Conversation compacted")
+}
+
+fn split_header(text: &str) -> (Option<String>, &str) {
+    let (first, rest) = match text.split_once('\n') {
+        Some((first, rest)) => (first.strip_suffix('\r').unwrap_or(first), rest),
+        None => (text.strip_suffix('\r').unwrap_or(text), ""),
+    };
+    match parse_bracket_header(first) {
+        Some(title) => (Some(title), rest),
+        None => (None, text),
+    }
+}
+
+fn parse_bracket_header(line: &str) -> Option<String> {
+    let inner = line.strip_prefix('[')?.strip_suffix(']')?;
+    if inner.len() > MAX_HEADER_BYTES || inner.contains('[') || inner.contains(']') {
+        return None;
+    }
+    let compact = inner.split_whitespace().collect::<Vec<_>>().join(" ");
+    if compact.is_empty() {
+        return None;
+    }
+    Some(truncate_chars(&compact, MAX_TITLE_CHARS))
 }
 
 fn disclosure(session_id: &str, seq: u64, title: String, icon: &str, body: UiNode) -> UiNode {
@@ -62,9 +92,9 @@ fn disclosure(session_id: &str, seq: u64, title: String, icon: &str, body: UiNod
     }
 }
 
-fn diff_body(diff: PromptDiff) -> UiNode {
+fn diff_body(path: &str, diff: ParsedDiff) -> UiNode {
     UiNode::DiffView {
-        path: "System prompt".to_owned(),
+        path: path.to_owned(),
         additions: diff.additions,
         deletions: diff.deletions,
         lines: diff.lines,
@@ -134,35 +164,30 @@ fn context_preview(text: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let joined = parts.join(" · ");
-    if joined.chars().count() <= MAX_PREVIEW_CHARS {
-        return Some(joined);
-    }
-    let prefix: String = joined
-        .chars()
-        .take(MAX_PREVIEW_CHARS.saturating_sub(1))
-        .collect();
-    Some(format!("{}…", prefix.trim_end()))
+    Some(truncate_chars(&parts.join(" · "), MAX_PREVIEW_CHARS))
 }
 
-fn parse_prompt_diff(text: &str) -> Option<PromptDiff> {
-    let mut lines = text.lines();
-    if lines.next()? != PROMPT_DIFF_HEADER {
-        return None;
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_owned();
     }
+    let prefix: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+    format!("{}…", prefix.trim_end())
+}
+
+fn parse_unified_diff(body: &str) -> Option<ParsedDiff> {
     let mut saw_hunk = false;
     let mut additions = 0u32;
     let mut deletions = 0u32;
     let mut diff_lines = Vec::new();
-    for line in lines {
+    for line in body.lines() {
         if is_hunk_header(line) {
             saw_hunk = true;
             diff_lines.push(diff_line(DiffLineKind::Context, line));
             continue;
         }
         if !saw_hunk {
-            diff_lines.push(diff_line(DiffLineKind::Context, line));
-            continue;
+            return None;
         }
         if let Some(rest) = line.strip_prefix('+') {
             additions = additions.saturating_add(1);
@@ -170,12 +195,13 @@ fn parse_prompt_diff(text: &str) -> Option<PromptDiff> {
         } else if let Some(rest) = line.strip_prefix('-') {
             deletions = deletions.saturating_add(1);
             diff_lines.push(diff_line(DiffLineKind::Remove, rest));
-        } else {
-            let rest = line.strip_prefix(' ').unwrap_or(line);
+        } else if let Some(rest) = line.strip_prefix(' ') {
             diff_lines.push(diff_line(DiffLineKind::Context, rest));
+        } else {
+            return None;
         }
     }
-    (saw_hunk && (additions > 0 || deletions > 0)).then_some(PromptDiff {
+    (saw_hunk && (additions > 0 || deletions > 0)).then_some(ParsedDiff {
         additions,
         deletions,
         lines: diff_lines,
@@ -191,5 +217,25 @@ fn diff_line(kind: DiffLineKind, text: &str) -> DiffLine {
 }
 
 fn is_hunk_header(line: &str) -> bool {
-    line.starts_with("@@ ") && line.ends_with(" @@") && line.len() >= 6
+    let Some(rest) = line.strip_prefix("@@ -") else {
+        return false;
+    };
+    let Some((old_range, rest)) = rest.split_once(" +") else {
+        return false;
+    };
+    let Some((new_range, tail)) = rest.split_once(" @@") else {
+        return false;
+    };
+    is_range(old_range) && is_range(new_range) && (tail.is_empty() || tail.starts_with(' '))
+}
+
+fn is_range(text: &str) -> bool {
+    match text.split_once(',') {
+        Some((start, len)) => is_digits(start) && is_digits(len),
+        None => is_digits(text),
+    }
+}
+
+fn is_digits(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
