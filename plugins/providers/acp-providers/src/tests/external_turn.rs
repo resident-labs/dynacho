@@ -163,12 +163,12 @@ async fn run_external_turn_projects_mcp_timing_for_run_prefixed_titles() {
         json!({"update":{"sessionUpdate":"tool_call","toolCallId":"tc_1","title":"Run mcp_sandbox_read_file","rawInput":{"path":"a.rs"}}}),
         json!({"update":{"sessionUpdate":"tool_call_update","toolCallId":"tc_1","status":"completed"}}),
     ]));
-    let state = test_state(
+    let mut state = test_state(
         "ext_timing",
         vec![FakeVendor::arc("fake-agy", true)],
         Arc::clone(&log),
     );
-    state.set_mcp_addr("127.0.0.1:1".parse().unwrap());
+    state.mcp_addr = Some("127.0.0.1:1".parse().unwrap());
     let sid = "ses_timing";
     let (res, ()) = tokio::join!(
         api::dispatch(

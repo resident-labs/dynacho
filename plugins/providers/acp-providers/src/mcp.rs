@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -13,8 +12,6 @@ use dyna_session_contracts::{TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::sync::oneshot;
 
 use crate::boxed_mcp::{self, BoxedRuns, Grant, IssueReq, RunKey};
 use crate::host::{Host, HostError, call_json, decode, encode};
@@ -200,25 +197,6 @@ impl McpRegistry {
     }
 }
 
-pub(crate) struct McpServerHandle {
-    pub addr: SocketAddr,
-    _shutdown: oneshot::Sender<()>,
-}
-
-struct McpState<H> {
-    host: Arc<H>,
-    registry: Arc<McpRegistry>,
-}
-
-impl<H> Clone for McpState<H> {
-    fn clone(&self) -> Self {
-        Self {
-            host: Arc::clone(&self.host),
-            registry: Arc::clone(&self.registry),
-        }
-    }
-}
-
 struct InFlightGuard(Arc<AtomicUsize>);
 
 impl InFlightGuard {
@@ -234,48 +212,34 @@ impl Drop for InFlightGuard {
     }
 }
 
-pub(crate) async fn spawn_server<H: Host + 'static>(
-    bind_addr: &str,
-    host: Arc<H>,
-    registry: Arc<McpRegistry>,
-) -> Result<McpServerHandle, HostError> {
-    let listener = TcpListener::bind(bind_addr)
-        .await
-        .map_err(|err| HostError::new("mcp_bind", err.to_string()))?;
-    let addr = listener
-        .local_addr()
-        .map_err(|err| HostError::new("mcp_addr", err.to_string()))?;
-    if !addr.ip().is_loopback() {
-        return Err(HostError::new(
-            "mcp_bind",
-            "ACP sandbox MCP must listen on loopback",
-        ));
-    }
-    let app = Router::new()
-        .route("/mcp/{sid}/sandbox", post(sandbox_route::<H>))
-        .with_state(McpState { host, registry });
-    let (tx, rx) = oneshot::channel();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
-                let _ = rx.await;
-            })
-            .await;
-    });
-    Ok(McpServerHandle {
-        addr,
-        _shutdown: tx,
-    })
+pub(crate) fn sandbox_router<H, F>(resolve: F) -> Router
+where
+    H: Host + 'static,
+    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
+{
+    Router::new()
+        .route("/mcp/{sid}/sandbox", post(sandbox_route::<H, F>))
+        .with_state(Arc::new(resolve))
 }
 
-async fn sandbox_route<H: Host + 'static>(
-    State(state): State<McpState<H>>,
+async fn sandbox_route<H, F>(
+    State(resolve): State<Arc<F>>,
     AxumPath(sid): AxumPath<String>,
     headers: HeaderMap,
     Json(body): Json<Value>,
-) -> (StatusCode, Json<Value>) {
-    let auth = authorize(&state.registry, &sid, &headers).map(Caller::Cli);
-    handle_mcp(&*state.host, &sid, auth, body).await
+) -> (StatusCode, Json<Value>)
+where
+    H: Host + 'static,
+    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
+{
+    let Some((host, registry)) = resolve() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "sandbox_mcp_unavailable" })),
+        );
+    };
+    let auth = authorize(&registry, &sid, &headers).map(Caller::Cli);
+    handle_mcp(&*host, &sid, auth, body).await
 }
 
 pub(crate) fn boxed_router<H, F>(resolve: F) -> Router

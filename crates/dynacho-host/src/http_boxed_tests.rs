@@ -146,3 +146,38 @@ async fn boxed_mcp_uses_the_current_plugin_mount_without_rebuilding_the_router()
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn sandbox_mcp_bind_failure_fails_only_acp_plugin_and_keeps_rooms_up() {
+    let occupied = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let occupied_addr = occupied.local_addr().unwrap().to_string();
+    for bind_addr in [occupied_addr, "0.0.0.0:0".to_owned()] {
+        let mut plugins = crate::config::PluginsConfig::default();
+        plugins.agent_cli.bind_addr = Some(bind_addr.clone());
+        let host = DynachoHost::boot_in_memory(&plugins, true)
+            .await
+            .unwrap_or_else(|err| panic!("host boot must survive ACP bind failure ({bind_addr}): {err}"));
+        let acp_res = host
+            .kernel
+            .call_service(
+                dyna_acp_providers::SERVICE,
+                "boxed_tools_available",
+                Payload::empty(),
+            )
+            .await;
+        assert!(
+            matches!(
+                acp_res,
+                Err(nacho_kernel::KernelError::ServiceNotFound(ref svc))
+                    if svc == dyna_acp_providers::SERVICE
+            ),
+            "dyna.acp-agent must not provide its service after bind failure ({bind_addr}), got: {acp_res:?}"
+        );
+        host.kernel
+            .call_service("service.dyna_rooms", "list_rooms", Payload::empty())
+            .await
+            .expect("Rooms must still be available when ACP bind fails");
+        host.shutdown().await;
+    }
+    drop(occupied);
+}

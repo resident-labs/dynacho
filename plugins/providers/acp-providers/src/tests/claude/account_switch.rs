@@ -147,19 +147,13 @@ async fn selected_claude_account_starts_fresh_without_a_switch_marker_warm_or_co
 
 #[tokio::test]
 async fn failed_replacement_handle_read_keeps_the_warm_clients_mcp_authorization() {
-    use crate::{mcp, tests::mcp_and_accounts::post_mcp};
+    use crate::tests::{mcp_and_accounts::post_mcp, spawn_sandbox_test_server};
 
     let host = Arc::new(FakeHost::new());
     let log = Arc::new(FakeClaudeLog::default());
-    let (state, dir) = claude_test_state("claude-warm-mcp-auth", Arc::clone(&log));
-    let server = mcp::spawn_server(
-        "127.0.0.1:0",
-        Arc::clone(&host),
-        Arc::clone(&state.mcp_registry),
-    )
-    .await
-    .unwrap();
-    state.set_mcp_addr(server.addr);
+    let (mut state, dir) = claude_test_state("claude-warm-mcp-auth", Arc::clone(&log));
+    let server = spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&state.mcp_registry)).await;
+    state.mcp_addr = Some(server.addr);
     turn_for(&state, &host, "a", "old prompt").await.unwrap();
     let path = dir.join("sessions").join(SESSION).join(MCP_CONFIG_FILE);
     let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
