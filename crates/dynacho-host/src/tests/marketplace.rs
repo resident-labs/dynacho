@@ -122,7 +122,7 @@ async fn only_explicit_refresh_fetches_the_fixed_public_catalog() {
         .unwrap();
     for (method, payload) in [
         ("get_state", json!({})),
-        ("install", json!({"id": "plugin.example"})),
+        ("install_plugin", json!({"plugin_id": "plugin.example"})),
         ("refresh", json!({"url": "https://example.invalid"})),
         ("refresh", json!({"token": "ignored"})),
     ] {

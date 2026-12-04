@@ -3,8 +3,12 @@ use std::sync::Mutex;
 use nacho_contracts::services;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::{Catalog, SERVICE};
+
+#[cfg(test)]
+mod tests;
 
 const ID: &str = "dyna.marketplace";
 
@@ -74,9 +78,13 @@ impl PluginInstance for DynaMarketplacePlugin {
                     KernelError::plugin("not_mounted", "dyna.marketplace plugin is not mounted")
                 })?;
             let index = nacho_plugin_repos::read_official_index(&ctx).await?;
-            let catalog: Catalog = serde_json::from_value(index)
-                .map_err(|err| KernelError::plugin("invalid_catalog", err.to_string()))?;
-            Payload::json(&catalog)
+            project_catalog(index)
         })
     }
+}
+
+fn project_catalog(index: Value) -> Result<Payload, KernelError> {
+    let catalog: Catalog = serde_json::from_value(index)
+        .map_err(|err| KernelError::plugin("invalid_catalog", err.to_string()))?;
+    Payload::json(&catalog)
 }
