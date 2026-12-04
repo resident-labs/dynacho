@@ -7,6 +7,7 @@ members = [
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
     "crates/dynacho-host",
+    "crates/runtime-process",
     "crates/sandbox-binding",
     "crates/sandbox-codemode",
     "crates/sandbox-file-page",
@@ -27,6 +28,7 @@ members = [
     "plugins/dyna/workflows",
     "plugins/dyna/workflows/core",
     "plugins/files/office-preview",
+    "plugins/machines/agent-cli-host",
     "plugins/machines/runtime-boat",
     "plugins/machines/runtime-incus",
     "plugins/machines/sandbox-router",
@@ -77,6 +79,7 @@ getrandom = "0.3"
 nacho-contracts = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
 nacho-kernel = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
 nacho-sdk = { git = "https://github.com/resident-labs/nacho.git", rev = "f142b477" }
+runtime-process = { path = "crates/runtime-process" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 sandbox-binding = { path = "crates/sandbox-binding" }
 sandbox-codemode = { path = "crates/sandbox-codemode" }

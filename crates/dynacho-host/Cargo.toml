@@ -19,6 +19,7 @@ base64 = { workspace = true }
 dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
 dyna-acp-providers = { path = "../../plugins/providers/acp-providers" }
+dyna-agent-cli-host = { path = "../../plugins/machines/agent-cli-host" }
 dyna-agents-md = { path = "../../plugins/prompts/agents-md", features = ["native"] }
 dyna-connect = { path = "../../plugins/remote/connect" }
 dyna-context = { path = "../../plugins/dyna/context", features = ["native"] }

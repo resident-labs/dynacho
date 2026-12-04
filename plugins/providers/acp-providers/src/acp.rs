@@ -1,18 +1,16 @@
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ImageAttachment;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::host::{HostError, HostFuture};
-use crate::vendor::VendorLaunchSpec;
+use crate::process_stream::ProcessCloser;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
@@ -36,60 +34,23 @@ pub struct AcpClient {
     pending: PendingMap,
     updates_tx: UpdateSink,
     allowed_mcp_servers: AllowedServers,
-    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    closer: Arc<tokio::sync::Mutex<Option<ProcessCloser>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AcpClient {
-    pub fn spawn_from_spec(
-        spec: &VendorLaunchSpec,
-        cwd: &Path,
-        allowed_mcp_servers: Vec<String>,
-    ) -> Result<Self, HostError> {
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if spec.clear_env {
-            cmd.env_clear();
-        }
-        for (key, value) in &spec.env {
-            cmd.env(key, value);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| HostError::new("acp_spawn", err.to_string()))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| HostError::new("acp_spawn", "missing child stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HostError::new("acp_spawn", "missing child stdout"))?;
-        Ok(Self::from_io_with_child(
-            stdout,
-            stdin,
-            Some(child),
-            allowed_mcp_servers,
-        ))
-    }
-
     pub fn from_io<R, W>(reader: R, writer: W) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_child(reader, writer, None, vec!["sandbox".to_owned()])
+        Self::from_stream(reader, writer, None, vec!["sandbox".to_owned()])
     }
 
-    fn from_io_with_child<R, W>(
+    pub(crate) fn from_stream<R, W>(
         reader: R,
         writer: W,
-        child: Option<Child>,
+        closer: Option<ProcessCloser>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -113,7 +74,7 @@ impl AcpClient {
             pending,
             updates_tx,
             allowed_mcp_servers,
-            child: Arc::new(tokio::sync::Mutex::new(child)),
+            closer: Arc::new(tokio::sync::Mutex::new(closer)),
             reader_task: Mutex::new(Some(reader_task)),
         }
     }
@@ -242,10 +203,8 @@ impl AcpClient {
     }
 
     pub async fn kill(&self) -> std::io::Result<()> {
-        let mut child_guard = self.child.lock().await;
-        if let Some(child) = child_guard.as_mut() {
-            child.kill().await?;
-            *child_guard = None;
+        if let Some(closer) = self.closer.lock().await.take() {
+            let _ = closer().await;
         }
         if let Some(task) = self
             .reader_task

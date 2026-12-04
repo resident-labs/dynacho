@@ -1,19 +1,16 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ImageAttachment;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::acp::PromptInput;
 use crate::host::{HostError, HostFuture};
-use crate::vendor::VendorLaunchSpec;
+use crate::process_stream::ProcessCloser;
 
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, HostError>>>>>;
@@ -35,56 +32,17 @@ pub struct ClaudeStreamClient {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
-    child: Arc<tokio::sync::Mutex<Option<Child>>>,
+    closer: Arc<tokio::sync::Mutex<Option<ProcessCloser>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl ClaudeStreamClient {
-    pub fn spawn_from_spec(
-        spec: &VendorLaunchSpec,
-        cwd: &Path,
-        session_id: String,
-        allowed_mcp_servers: Vec<String>,
-    ) -> Result<Self, HostError> {
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args)
-            .current_dir(cwd)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if spec.clear_env {
-            cmd.env_clear();
-        }
-        for (key, value) in &spec.env {
-            cmd.env(key, value);
-        }
-        let mut child = cmd
-            .spawn()
-            .map_err(|err| HostError::new("claude_spawn", err.to_string()))?;
-        let stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| HostError::new("claude_spawn", "missing child stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| HostError::new("claude_spawn", "missing child stdout"))?;
-        Ok(Self::from_io_with_child(
-            stdout,
-            stdin,
-            session_id,
-            Some(child),
-            allowed_mcp_servers,
-        ))
-    }
-
     pub fn from_io<R, W>(reader: R, writer: W, session_id: String) -> Self
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
     {
-        Self::from_io_with_child(
+        Self::from_stream(
             reader,
             writer,
             session_id,
@@ -93,11 +51,11 @@ impl ClaudeStreamClient {
         )
     }
 
-    fn from_io_with_child<R, W>(
+    pub(crate) fn from_stream<R, W>(
         reader: R,
         writer: W,
         session_id: String,
-        child: Option<Child>,
+        closer: Option<ProcessCloser>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -120,7 +78,7 @@ impl ClaudeStreamClient {
             writer,
             pending_controls,
             active_turn,
-            child: Arc::new(tokio::sync::Mutex::new(child)),
+            closer: Arc::new(tokio::sync::Mutex::new(closer)),
             reader_task: Mutex::new(Some(reader_task)),
         }
     }
@@ -198,10 +156,8 @@ impl ClaudeStreamClient {
     }
 
     pub async fn kill(&self) -> std::io::Result<()> {
-        let mut child_guard = self.child.lock().await;
-        if let Some(child) = child_guard.as_mut() {
-            child.kill().await?;
-            *child_guard = None;
+        if let Some(closer) = self.closer.lock().await.take() {
+            let _ = closer().await;
         }
         if let Some(task) = self
             .reader_task

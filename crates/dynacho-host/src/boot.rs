@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_providers::{DynaAgentCliNativePlugin, VendorBinaryOverrides, default_vendors};
+use dyna_agent_cli_host::AgentCliHostNativePlugin;
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
@@ -300,6 +301,13 @@ async fn mount_stage_3_infra(
     register(
         kernel,
         Arc::new(DynaOfficePreviewNativePlugin::new()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
+    register(
+        kernel,
+        Arc::new(AgentCliHostNativePlugin::new()),
         Payload::empty(),
         mounted,
     )

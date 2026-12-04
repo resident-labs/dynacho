@@ -1,0 +1,21 @@
+[package]
+name = "dyna-agent-cli-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Local native process host providing service.agent_cli_runtime for external agent CLIs."
+
+[dependencies]
+base64 = { workspace = true }
+getrandom = { workspace = true }
+nacho-kernel = { workspace = true }
+runtime-process = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+
+[lints]
+workspace = true

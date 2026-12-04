@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use nacho_contracts::llm::ImageAttachment;
 use serde_json::{Value, json};
@@ -7,7 +8,8 @@ use tokio::sync::mpsc;
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::extract_session_id_from_args;
 use crate::claude::stream::ClaudeStreamClient;
-use crate::host::{HostError, HostFuture};
+use crate::host::{Host, HostError, HostFuture};
+use crate::process_stream::spawn_via_runtime;
 use crate::vendor::{VendorLaunchSpec, VendorTransport};
 
 pub enum SessionClient {
@@ -16,27 +18,31 @@ pub enum SessionClient {
 }
 
 impl SessionClient {
-    pub fn spawn_from_spec(
+    pub async fn spawn_via_runtime(
+        host: Arc<dyn Host>,
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
         allowed_mcp_servers: Vec<String>,
     ) -> Result<Self, HostError> {
+        let (reader, writer, closer) = spawn_via_runtime(host, spec, cwd).await?;
         match transport {
-            VendorTransport::Acp => Ok(Self::Acp(AcpClient::spawn_from_spec(
-                spec,
-                cwd,
+            VendorTransport::Acp => Ok(Self::Acp(AcpClient::from_stream(
+                reader,
+                writer,
+                Some(closer),
                 allowed_mcp_servers,
-            )?)),
+            ))),
             VendorTransport::ClaudeStream => {
                 let session_id = extract_session_id_from_args(&spec.args)
                     .unwrap_or_else(|| "claude_session".to_owned());
-                Ok(Self::Claude(ClaudeStreamClient::spawn_from_spec(
-                    spec,
-                    cwd,
+                Ok(Self::Claude(ClaudeStreamClient::from_stream(
+                    reader,
+                    writer,
                     session_id,
+                    Some(closer),
                     allowed_mcp_servers,
-                )?))
+                )))
             }
         }
     }

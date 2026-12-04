@@ -137,6 +137,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
+            state.set_process_host(Arc::clone(&host) as Arc<dyn Host>);
             let emit_host = Arc::clone(&host);
             state.set_ui_notifier(Arc::new(move |reason| {
                 let emit_host = Arc::clone(&emit_host);
