@@ -28,6 +28,9 @@ use tokio::time::{interval, timeout};
 
 use super::{host_config, loopback};
 
+#[path = "api_handoff.rs"]
+mod api_handoff;
+
 const LIMIT: Duration = Duration::from_secs(10);
 const PROVIDER: &str = "opencode-go";
 const MODEL: &str = "glm-5.3";
