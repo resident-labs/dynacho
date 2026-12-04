@@ -8,7 +8,7 @@ use crate::chat::nodes;
 
 const PROMPT_DIFF_HEADER: &str = "[System context updated]";
 const PROMPT_REPLACEMENT_HEADER: &str = "[Your current instructions. They replace the system prompt at the start of this conversation.]";
-const MAX_PREVIEW_CHARS: usize = 96;
+const MAX_PREVIEW_CHARS: usize = 26;
 
 struct DisclosureHeader {
     title: String,
@@ -144,15 +144,32 @@ fn context_preview(text: &str) -> Option<String> {
     if parts.is_empty() {
         return None;
     }
-    let joined = parts.join(" · ");
-    if joined.chars().count() <= MAX_PREVIEW_CHARS {
-        return Some(joined);
+    let excerpt = turn_time_excerpt(&parts).unwrap_or_else(|| {
+        if parts.len() > 1 && parts[0].starts_with("Contacts:") {
+            parts[1..].join(" · ")
+        } else {
+            parts.join(" · ")
+        }
+    });
+    let full = format!("· {excerpt}");
+    if full.chars().count() <= MAX_PREVIEW_CHARS {
+        return Some(full);
     }
-    let prefix: String = joined
+    let prefix: String = full
         .chars()
         .take(MAX_PREVIEW_CHARS.saturating_sub(1))
         .collect();
-    Some(format!("{prefix}…"))
+    Some(format!("{}…", prefix.trim_end()))
+}
+
+fn turn_time_excerpt(lines: &[String]) -> Option<String> {
+    let rest = lines
+        .iter()
+        .find_map(|line| line.strip_prefix("Turn started: "))?;
+    if let Some((before, _)) = rest.split_once(" UTC") {
+        return Some(format!("{before} UTC"));
+    }
+    Some(rest.trim_end_matches('.').to_owned())
 }
 
 fn parse_prompt_diff(text: &str) -> Option<PromptDiff> {
