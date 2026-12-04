@@ -101,7 +101,6 @@ async fn stop_probe_does_not_signal_a_reused_group() -> Result<(), Box<dyn Error
         format!("{dir}/pid"),
         format!("{pid} 0 00000000-0000-0000-0000-000000000000\n"),
     )?;
-    // Use the real group probe, but intercept any attempt to terminate it.
     let command = format!(
         r#"kill() {{ if [ "$1" = -KILL ]; then echo unexpected-signal; else command kill "$@"; fi; }}; {}"#,
         probe_command(dir, true)

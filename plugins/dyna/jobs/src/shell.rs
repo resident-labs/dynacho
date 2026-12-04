@@ -44,9 +44,6 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
-// The comm field of /proc/PID/stat can contain spaces and parentheses. Remove
-// it before splitting, then prepend the PID: state (field 3) is $2, starttime
-// (field 22) is ${21}. Require the PID to still lead both its group and session.
 const GROUP_IDENTITY: &str = r#"
     group_identity() (
         set -f
@@ -73,8 +70,6 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     } else {
         ""
     };
-    // Publish one record so cleanup cannot leave a reader with the PID but
-    // without its evidence. PID-only records remain the compatibility format.
     let runner = quote(&format!(
         "{GROUP_IDENTITY}\n\
          record=$$; if identity=$(group_identity \"$$\"); then record=\"$$ $identity\"; fi; \
