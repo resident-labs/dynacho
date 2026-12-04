@@ -410,6 +410,24 @@ async fn assert_steer_switch(dm: Option<&str>) {
         fixture.wait_for_settlement().await,
         fixture.wait_for_settlement().await,
     ];
+    assert_steer_settlements(&settlements);
+    assert_steer_wire(&mut fixture, dm);
+
+    let replies = fixture.replies().await;
+    assert_eq!(replies.len(), 1 + usize::from(dm.is_some()), "{replies:?}");
+    assert_eq!(replies[0], before[0]);
+    if dm.is_some() {
+        assert_eq!(
+            replies[1]["post"]["home"],
+            json!({"kind":"dm", "session":fixture.sid})
+        );
+        assert_eq!(replies[1]["post"]["text"], ANSWER);
+    }
+    assert!(fixture.settled.try_recv().is_err());
+    fixture.upstream.shutdown().await;
+}
+
+fn assert_steer_settlements(settlements: &[Value; 2]) {
     let failed = settlements
         .iter()
         .find(|event| event["outcome"] == "failed")
@@ -427,20 +445,6 @@ async fn assert_steer_switch(dm: Option<&str>) {
         "{failed}"
     );
     assert_eq!(completed["final_text"], ANSWER);
-    assert_steer_wire(&mut fixture, dm);
-
-    let replies = fixture.replies().await;
-    assert_eq!(replies.len(), 1 + usize::from(dm.is_some()), "{replies:?}");
-    assert_eq!(replies[0], before[0]);
-    if dm.is_some() {
-        assert_eq!(
-            replies[1]["post"]["home"],
-            json!({"kind":"dm", "session":fixture.sid})
-        );
-        assert_eq!(replies[1]["post"]["text"], ANSWER);
-    }
-    assert!(fixture.settled.try_recv().is_err());
-    fixture.upstream.shutdown().await;
 }
 
 fn assert_steer_wire(fixture: &mut SwitchingRoom, dm: Option<&str>) {
