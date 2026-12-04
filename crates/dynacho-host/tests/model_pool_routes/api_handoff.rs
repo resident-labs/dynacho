@@ -493,13 +493,7 @@ fn assert_steer_wire(fixture: &mut SwitchingRoom, dm: Option<&str>) {
         wire.headers[header::AUTHORIZATION].to_str().unwrap(),
         format!("Bearer {}", fixture.target_key)
     );
-    let users: Vec<_> = wire.req["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(|message| message["content"].as_str().unwrap())
-        .collect();
+    let users: Vec<_> = user_prompts(&wire.req).collect();
     let [inline] = users.as_slice() else {
         panic!("expected one user prompt, got {users:?}");
     };
@@ -526,13 +520,7 @@ fn assert_handoff_wire(fixture: &mut SwitchingRoom) -> (String, usize) {
     );
     assert_eq!(wire.req["model"], MODEL);
     assert!(!wire.req.to_string().contains(A_ONLY));
-    let users: Vec<_> = wire.req["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(|message| message["content"].as_str().unwrap())
-        .collect();
+    let users: Vec<_> = user_prompts(&wire.req).collect();
     assert_eq!(
         users.len(),
         1,
@@ -615,13 +603,7 @@ fn assert_denial_recovery_wire(fixture: &mut SwitchingRoom) {
     for excluded in [DENIED, OLD_REQUEST, "Provider context handoff."] {
         assert!(!body.contains(excluded), "{body}");
     }
-    let user_messages: Vec<_> = wire.req["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(|message| message["content"].as_str().unwrap())
-        .collect();
+    let user_messages: Vec<_> = user_prompts(&wire.req).collect();
     let expected = format!(
         "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\n{AFTER_DENIAL}"
     );

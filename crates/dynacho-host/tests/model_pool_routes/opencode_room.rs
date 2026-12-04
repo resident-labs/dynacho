@@ -237,17 +237,29 @@ async fn await_controlled_reply(
     (status, [(header::CONTENT_TYPE, mime)], body)
 }
 
-fn quota_prompt(req: &Value) -> bool {
+fn user_prompts(req: &Value) -> impl DoubleEndedIterator<Item = &str> {
     req["messages"]
         .as_array()
-        .and_then(|messages| messages.iter().rfind(|message| message["role"] == "user"))
-        .and_then(|message| message["content"].as_str())
-        .is_some_and(|prompt| {
-            let current = prompt
-                .rsplit_once("\n\nUser message:\n")
-                .map_or(prompt, |(_, current)| current);
-            current.contains(REFUSAL_PROMPT)
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .map(|message| message["content"].as_str().unwrap())
+        .filter(|text| {
+            !text
+                .strip_prefix("Contacts: you=root, parent=owner\nTurn started: ")
+                .is_some_and(|timestamp| {
+                    !timestamp.contains('\n') && timestamp.ends_with(" owner time).")
+                })
         })
+}
+
+fn quota_prompt(req: &Value) -> bool {
+    user_prompts(req).next_back().is_some_and(|prompt| {
+        let current = prompt
+            .rsplit_once("\n\nUser message:\n")
+            .map_or(prompt, |(_, current)| current);
+        current.contains(REFUSAL_PROMPT)
+    })
 }
 
 fn delta(text: &str) -> String {

@@ -18,7 +18,7 @@ async fn legacy_clear_keeps_prior_inputs_out_of_automatic_handoff_after_upgrade(
     assert_eq!(first["final_text"], ANSWER);
     let wire_a = fixture.upstream.requests.try_recv().unwrap();
     assert_pinned_route(&wire_a, &fixture.sid, &source);
-    let users = user_messages(&wire_a);
+    let users: Vec<_> = user_prompts(&wire_a.req).collect();
     assert!(users.contains(&AFTER_CLEAR), "{users:?}");
     assert!(
         users.iter().any(|text| text.ends_with(FIRST_MANAGED)),
@@ -114,7 +114,7 @@ async fn legacy_turn(fixture: &mut SwitchingRoom, source: &Pin, text: &str) {
     );
     let wire = fixture.upstream.requests.try_recv().unwrap();
     assert_pinned_route(&wire, &fixture.sid, source);
-    assert!(user_messages(&wire).contains(&text));
+    assert!(user_prompts(&wire.req).any(|prompt| prompt == text));
     if text == AFTER_CLEAR {
         assert_excludes(&wire, &[BEFORE_CLEAR]);
     }
@@ -127,7 +127,7 @@ fn assert_switch_wire(wire: &Received, source: &Pin) {
         format!("Bearer {other_key}")
     );
     assert_excludes(wire, &[BEFORE_CLEAR, AFTER_CLEAR]);
-    let users = user_messages(wire);
+    let users: Vec<_> = user_prompts(&wire.req).collect();
     let [inline] = users.as_slice() else {
         panic!("expected only the new input with its inline history: {users:?}");
     };
@@ -137,16 +137,6 @@ fn assert_switch_wire(wire: &Received, source: &Pin) {
     assert!(!history.contains(AFTER_SWITCH), "{history}");
     assert!(!current.contains(FIRST_MANAGED), "{current}");
     assert!(current.ends_with(AFTER_SWITCH), "{current}");
-}
-
-fn user_messages(wire: &Received) -> Vec<&str> {
-    wire.req["messages"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|message| message["role"] == "user")
-        .map(|message| message["content"].as_str().unwrap())
-        .collect()
 }
 
 fn assert_excludes(wire: &Received, needles: &[&str]) {
