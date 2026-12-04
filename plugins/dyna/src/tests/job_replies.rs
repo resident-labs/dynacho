@@ -355,3 +355,138 @@ async fn close_hands_up_unknown_holds_but_discards_earlier_and_late_job_waits() 
             .all(|entry| entry.notice_kind.is_none())
     );
 }
+
+#[tokio::test]
+async fn a_handler_receives_a_natural_result_by_id_without_a_wait_or_runtime_wake() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room = &created.room.id;
+    let handler: StartSessionRes = decode(owner_call(&state, &host, "owner_start_session", json!({
+        "room_id": room, "name": "wf-run", "parent": created.root_session.id, "profile": "test",
+        "handler_service": "service.dyna_workflows", "handler_owner": "dyna.workflows",
+    })).await.unwrap()).unwrap();
+    let sid = &handler.session.id;
+    register_wait(&state, &host, sid, "a").await;
+    assert!(
+        crate::resp::list_holds(&host, sid)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let result = job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished).await;
+    assert!(result.delivered && !result.woke);
+    assert!(
+        !job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished)
+            .await
+            .delivered
+    );
+    assert!(
+        !job_notice(&state, &host, sid, "b", JobCompletionStatus::Cancelled)
+            .await
+            .delivered
+    );
+    {
+        let calls = host.handler_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "service.dyna_workflows");
+        assert_eq!(calls[0].1["session_id"], *sid);
+        assert_eq!(calls[0].1["handler_owner"], "dyna.workflows");
+        assert_eq!(calls[0].1["mentions"], json!(["wf-run"]));
+        assert_eq!(calls[0].1["text"], "job a ended");
+    }
+    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert_eq!(runtime.open_deliveries.len(), 1);
+    assert_eq!(runtime.open_deliveries[0].state, DeliveryState::Read);
+    assert!(host.wakes.lock().unwrap().is_empty());
+    assert!(host.runtime_steers.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_close_tree_write_keeps_the_open_sessions_job_wait() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room = &created.room.id;
+    let session = start_child(&state, &host, room, "worker", &created.root_session.id)
+        .await
+        .session;
+    register_wait(&state, &host, &session.id, "a").await;
+    *host.fail_put.lock().unwrap() = Some(store::NS_TREE.to_owned());
+    let error = owner_call(
+        &state,
+        &host,
+        "owner_close_session",
+        json!({
+            "room_id": room, "session_id": session.id,
+        }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(error.code, "put_failed");
+    let tree = ops::load_tree(&host, room).await.unwrap();
+    assert_eq!(tree.sessions[&session.id].state, SessionState::Open);
+    assert!(
+        crate::job_wait::on_wait(
+            &state,
+            &host,
+            &job_wait(&session.id, "a", JobWaitTransition::Cancelled)
+        )
+        .await
+        .unwrap()
+    );
+}
+
+#[tokio::test]
+async fn startup_discards_waits_and_debt_for_a_durably_closed_id() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let room = &created.room.id;
+    let session = start_child(&state, &host, room, "worker", &created.root_session.id)
+        .await
+        .session;
+    let sid = &session.id;
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({
+            "room_id": room, "session_id": sid, "text": "Tell me when the job ends."
+        }),
+    )
+    .await
+    .unwrap();
+    claim_pending_as_orphan(&state, &host, room, sid, "start").await;
+    register_wait(&state, &host, sid, "a").await;
+    settle(&state, &host, room, sid, "start", "Waiting for the job.").await;
+    assert_eq!(
+        load_session(&state, &host, room, sid)
+            .await
+            .unwrap()
+            .value
+            .replies_owed
+            .len(),
+        1
+    );
+
+    // Simulate interruption after writing the tree but before runtime and wait cleanup.
+    let mut tree = ops::load_tree(&host, room).await.unwrap();
+    tree.sessions.get_mut(sid).unwrap().state = SessionState::Closed;
+    store::put_tree(&host, room, &tree).await.unwrap();
+    let restarted = RoomsState::new(RoomsConfig::default());
+    wake::reconcile_startup(&restarted, &host).await.unwrap();
+    assert!(
+        crate::resp::list_holds(&host, sid)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    let runtime: crate::models::SessionRuntime =
+        store::get_kv(&host, store::NS_SESS, &store::sess_key(sid))
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(runtime.replies_owed.is_empty());
+}

@@ -64,7 +64,7 @@ async fn stock_cancel_kills_the_process_group_without_a_wake() {
     )
     .await;
     assert!(res.ok);
-    assert!(res.output.contains("you will not be woken"));
+    assert_eq!(res.output, format!("job {id} is stopping"));
     assert!(host.kills().is_empty());
     assert_eq!(host.row(&id)["state"], "stopping");
     assert_eq!(host.job_holder(&id), None);

@@ -1,5 +1,3 @@
-#[cfg(any(feature = "native", test))]
-use dyna_session_contracts::JobWaitTransition;
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::Value;
@@ -162,22 +160,8 @@ pub(crate) async fn request_stop(
 }
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
-    #[cfg(any(feature = "native", test))]
-    let waiting = job.state.active()
-        && job.wake_on_completion
-        && host
-            .job_wait(job.wait_event(JobWaitTransition::Cancelled))
-            .await
-            .unwrap_or(false);
-    #[cfg(not(any(feature = "native", test)))]
-    let waiting = false;
     if request_stop(host, &job.id, false, "cancelled").await? {
-        let note = if waiting {
-            ""
-        } else {
-            "; you will not be woken for it"
-        };
-        return Ok(format!("job {} is stopping{note}", job.id));
+        return Ok(format!("job {} is stopping", job.id));
     }
     Err(HostError::new(
         "not_running",

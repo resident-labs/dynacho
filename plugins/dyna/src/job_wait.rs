@@ -1,11 +1,13 @@
 use dyna_room::settle::NoticeKind;
 use dyna_room::types::{Conversation, PostCreated, Principal, ReplyChannel, SessionState, Surface};
-use dyna_session_contracts::{DeliverReq, DeliverRes, JobCompletion, JobWait, JobWaitTransition};
+use dyna_session_contracts::{
+    DeliverReq, DeliverRes, JobCompletion, JobCompletionStatus, JobWait, JobWaitTransition,
+};
 
 use crate::api::RoomsState;
 use crate::fold::standing;
 use crate::host::{Host, HostError};
-use crate::models::{EntryDelivery, FeedEntry, RoomTree};
+use crate::models::{EntryDelivery, FeedEntry};
 use crate::{ops, redraw, resp, store};
 
 pub(crate) async fn on_wait<H: Host + ?Sized>(
@@ -21,7 +23,11 @@ pub(crate) async fn on_wait<H: Host + ?Sized>(
         .hold_owned()
         .await;
     let tree = ops::load_tree(host, &room_id).await?;
-    if !runs_room_turns(&tree, &event.session_id) {
+    if !tree
+        .sessions
+        .get(&event.session_id)
+        .is_some_and(|s| s.state != SessionState::Closed && !s.has_handler())
+    {
         return Ok(false);
     }
     match event.transition {
@@ -61,7 +67,15 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
     // holder of a responsibility can retarget an execution result.
     let session = state.gate(&store::sess_key(session_id)).hold_owned().await;
     let tree = ops::load_tree(host, &room_id).await?;
-    if !runs_room_turns(&tree, session_id) {
+    let Some(target) = tree
+        .sessions
+        .get(session_id)
+        .filter(|s| s.state != SessionState::Closed)
+    else {
+        return Ok(skipped);
+    };
+    let has_handler = target.has_handler();
+    if has_handler && job.status == JobCompletionStatus::Cancelled {
         return Ok(skipped);
     }
     let paused =
@@ -92,22 +106,26 @@ pub(crate) async fn post_completion<H: Host + ?Sized>(
         notice_kind: Some(NoticeKind::JobCompletion(job.clone())),
         attachments: Vec::new(),
     };
-    store::append_post(host, &room_id, &entry).await?;
+    let seq = store::append_post(host, &room_id, &entry).await?;
     drop(session);
-    // Do not steer even when the runtime accepts it: an acknowledgement is
-    // not proof that the active turn took the result into model input.
-    if !paused {
+    let woke = !has_handler && !paused;
+    if let Some(handler) = ops::HandlerDelivery::for_session(target, seq) {
+        ops::deliver_handler_post(
+            state,
+            host,
+            &room_id,
+            &entry,
+            std::slice::from_ref(&target.name),
+            handler,
+        )
+        .await;
+    } else if woke {
+        // Scheduling a room turn leaves the input pending until claim.
         host.spawn_wake(room_id, session_id.clone());
     }
     redraw::emit_ui_updated(host, "post_created").await;
     Ok(DeliverRes {
         delivered: true,
-        woke: !paused,
+        woke,
     })
-}
-
-fn runs_room_turns(tree: &RoomTree, session_id: &str) -> bool {
-    tree.sessions
-        .get(session_id)
-        .is_some_and(|s| s.state != SessionState::Closed && !s.has_handler())
 }

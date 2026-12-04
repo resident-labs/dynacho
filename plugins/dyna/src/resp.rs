@@ -93,6 +93,18 @@ pub(crate) async fn release<H: Host + ?Sized>(
     Ok(())
 }
 
+pub(crate) async fn discard_job_holds<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    for hold in list_holds(host, session_id).await? {
+        if is_job_kind(&hold.kind) {
+            release(host, session_id, &hold.kind, &hold.id).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) async fn transfer_non_jobs<H: Host + ?Sized>(
     host: &H,
     from_session_id: &str,

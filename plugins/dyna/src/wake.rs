@@ -679,12 +679,14 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     let held = state.gate(&sess_key(session_id)).hold_owned().await;
     let found = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
     if let Some(mut rt) = found
-        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty())
+        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty() || !rt.replies_owed.is_empty())
     {
         rt.active_turn = None;
         rt.open_deliveries.clear();
+        rt.replies_owed.clear();
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
     }
+    resp::discard_job_holds(host, session_id).await?;
     drop(held);
     state.drop_gate(&sess_key(session_id));
     let _ = crate::account_switch::clear_fresh(host, session_id).await;

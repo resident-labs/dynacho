@@ -387,18 +387,13 @@ async fn commit_close<H: Host + ?Sized>(
         let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
         store::append_post(host, &req.room_id, &entry).await?;
     }
-    // All closing session gates are held. Registration sees either this
-    // cleanup or the committed Closed record, never an open session after it.
-    for (id, _) in &runtimes {
-        for hold in resp::list_holds(host, id).await? {
-            if resp::is_job_kind(&hold.kind) {
-                resp::release(host, id, &hold.kind, &hold.id).await?;
-            }
-        }
-    }
     put_tree(host, &req.room_id, &tree).await?;
-    for (_, rt) in &runtimes {
+    for (id, rt) in &runtimes {
         rt.save(host).await?;
+        // The close is durable and the session gate still excludes handoff.
+        // A failed discard must not prevent closed callbacks from reaping jobs.
+        // Startup reconciliation finishes cleanup for this closed ID.
+        let _ = resp::discard_job_holds(host, id).await;
     }
     Ok(CloseCommit {
         res: CloseSessionRes {

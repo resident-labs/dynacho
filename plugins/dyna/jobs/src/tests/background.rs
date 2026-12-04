@@ -310,7 +310,7 @@ async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
             assert_eq!(result.ok, cancel_wins);
             if cancel_wins {
                 assert_eq!(host.row(&id)["state"], "stopping");
-                assert!(!result.output.contains("you will not be woken"));
+                assert_eq!(result.output, format!("job {id} is stopping"));
             }
             pause.resume.notify_one();
         };

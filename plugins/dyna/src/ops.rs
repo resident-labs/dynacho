@@ -172,11 +172,23 @@ pub(crate) async fn execute_approved<H: Host + ?Sized>(
     }
 }
 
-struct HandlerDelivery {
+pub(crate) struct HandlerDelivery {
     session_id: SessionId,
     service: String,
     handler_owner: Option<String>,
     seq: u64,
+}
+
+impl HandlerDelivery {
+    pub(crate) fn for_session(session: &SessionRecord, seq: u64) -> Option<Self> {
+        let service = session.handler_service.as_ref().filter(|svc| !svc.is_empty())?;
+        Some(Self {
+            session_id: session.id.clone(),
+            service: service.clone(),
+            handler_owner: session.handler_owner.clone(),
+            seq,
+        })
+    }
 }
 
 pub(crate) async fn post_message<H: Host + ?Sized>(
@@ -269,7 +281,10 @@ async fn post_message_inner<H: Host + ?Sized>(
         );
         delivered_to.push(target_id.to_owned());
     }
-    deliver_handler_posts(state, host, &input, &event_id, handler_deliveries).await;
+    for delivery in handler_deliveries {
+        deliver_handler_post(state, host, &input.room_id, &entry, &input.req.mentions, delivery)
+            .await;
+    }
     if !meta.paused {
         let post = runtime_route::ActivePost::new(&input.room_id, &room_tree, seq, &entry);
         runtime_route::steer_or_wake(state, host, &post, to_wake).await?;
@@ -278,33 +293,31 @@ async fn post_message_inner<H: Host + ?Sized>(
     Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
 }
 
-async fn deliver_handler_posts<H: Host + ?Sized>(
+pub(crate) async fn deliver_handler_post<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    input: &PostInput,
-    event_id: &str,
-    deliveries: Vec<HandlerDelivery>,
+    room_id: &str,
+    entry: &FeedEntry,
+    mentions: &[String],
+    delivery: HandlerDelivery,
 ) {
-    for hd in deliveries {
-        let payload = json!({
-            "room_id": input.room_id,
-            "session_id": hd.session_id,
-            "event_id": event_id,
-            "from": input.from,
-            "text": input.req.text,
-            "mentions": input.req.mentions,
-            "handler_owner": hd.handler_owner,
-        });
-        let delivered = host
-            .call(&hd.service, "deliver_post", payload)
-            .await
-            .ok()
-            .and_then(|val| val.get("delivered").and_then(Value::as_bool))
-            .unwrap_or(false);
-        if delivered {
-            let ids = (input.room_id.as_str(), hd.session_id.as_str());
-            let _ = mark_delivery_read(state, host, ids, hd.seq).await;
-        }
+    let payload = json!({
+        "room_id": room_id,
+        "session_id": delivery.session_id,
+        "event_id": entry.id,
+        "from": entry.from,
+        "text": entry.post.text,
+        "mentions": mentions,
+        "handler_owner": delivery.handler_owner,
+    });
+    let delivered = host
+        .call(&delivery.service, "deliver_post", payload)
+        .await
+        .ok()
+        .and_then(|val| val.get("delivered").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if delivered {
+        let _ = mark_delivery_read(state, host, (room_id, &delivery.session_id), delivery.seq).await;
     }
 }
 
@@ -340,15 +353,8 @@ fn route_delivery_target(
 ) {
     let (target_id, seq) = at;
     let (to_wake, handler_deliveries) = acc;
-    if let Some(rec) = sess
-        && let Some(svc) = rec.handler_service.as_deref().filter(|s| !s.is_empty())
-    {
-        handler_deliveries.push(HandlerDelivery {
-            session_id: target_id.to_owned(),
-            service: svc.to_owned(),
-            handler_owner: rec.handler_owner.clone(),
-            seq,
-        });
+    if let Some(handler) = sess.and_then(|rec| HandlerDelivery::for_session(rec, seq)) {
+        handler_deliveries.push(handler);
         return;
     }
     if !delivery.wake || rt.paused {
