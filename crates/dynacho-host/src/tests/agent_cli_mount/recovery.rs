@@ -11,7 +11,7 @@ use super::*;
 mod late_dm;
 mod steer_history;
 
-const ROOMS: &str = "service.dyna_rooms";
+pub(super) const ROOMS: &str = "service.dyna_rooms";
 const PROVIDER: &str = "antigravity";
 const ACCOUNT: &str = "native-recovery-fixture-account";
 const OLD_MODEL: &str = "gemini-3-pro";
@@ -247,7 +247,7 @@ async fn assert_owner_replies(kernel: &Kernel, room_id: &str, session_id: &str, 
     assert_eq!(feed["post"]["text"], RECOVERED_ANSWER);
 }
 
-async fn subscribe_settlements(host: &DynachoHost) -> mpsc::UnboundedReceiver<Value> {
+pub(super) async fn subscribe_settlements(host: &DynachoHost) -> mpsc::UnboundedReceiver<Value> {
     let (tx, rx) = mpsc::unbounded_channel();
     host.kernel
         .register_plugin(Arc::new(Settles(tx)), Payload::empty())
@@ -280,7 +280,7 @@ async fn create_room(host: &DynachoHost) -> Value {
     .await
 }
 
-async fn call(kernel: &Kernel, service: &str, method: &str, body: Value) -> Value {
+pub(super) async fn call(kernel: &Kernel, service: &str, method: &str, body: Value) -> Value {
     kernel
         .call_service(service, method, Payload::json(&body).unwrap())
         .await
@@ -299,7 +299,7 @@ async fn post(kernel: &Kernel, room: &str, text: &str) {
     .await;
 }
 
-async fn next_settle(rx: &mut mpsc::UnboundedReceiver<Value>) -> Value {
+pub(super) async fn next_settle(rx: &mut mpsc::UnboundedReceiver<Value>) -> Value {
     tokio::time::timeout(Duration::from_secs(15), rx.recv())
         .await
         .expect("Rooms did not settle")
@@ -406,11 +406,11 @@ fn two_wire_prompts(frames: &[Value]) -> [&Value; 2] {
     [original, fresh]
 }
 
-fn prompt_text(frame: &Value) -> &str {
+pub(super) fn prompt_text(frame: &Value) -> &str {
     frame["params"]["prompt"][0]["text"].as_str().unwrap()
 }
 
-fn handoff_parts(frame: &Value) -> (&str, &str) {
+pub(super) fn handoff_parts(frame: &Value) -> (&str, &str) {
     let (history, input) = prompt_text(frame)
         .rsplit_once("\n\nUser message:\n")
         .unwrap();

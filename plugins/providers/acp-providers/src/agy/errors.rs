@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use crate::host::HostError;
-use crate::vendor::TurnErrorKind;
+use crate::vendor::{TurnErrorKind, account_restriction_diagnostic};
 
 const MAX_MESSAGE_CHARS: usize = 4096;
 
@@ -50,7 +50,8 @@ pub(super) fn classify_completion(answer: &str) -> Option<String> {
 pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {
     let text = &error.message;
     let message = safe_message(&error.to_string());
-    if error.code == "acp_403" || is_restricted(text) {
+    let lower = text.to_ascii_lowercase();
+    if error.code == "acp_403" || account_restriction_diagnostic(&lower) || is_restricted(text) {
         return TurnErrorKind::Restricted { message };
     }
     if error.code == "acp_429" {
@@ -59,7 +60,6 @@ pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {
             message,
         };
     }
-    let lower = text.to_ascii_lowercase();
     if has_http_code(text, "429")
         || [
             "resource_exhausted",

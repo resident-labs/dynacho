@@ -38,7 +38,13 @@ done
 "#;
 
 #[derive(Default)]
-struct SwitchEvents(AtomicUsize);
+pub(super) struct SwitchEvents(AtomicUsize);
+
+impl SwitchEvents {
+    pub(super) fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
 
 impl PluginInstance for SwitchEvents {
     fn describe(&self) -> Manifest {
@@ -86,7 +92,7 @@ async fn resume_restriction_quarantines_without_prompting_or_switching() {
     );
     assert_wire_stopped_at_resume(dir.path());
     assert_quarantined(&host).await;
-    assert_eq!(switches.0.load(Ordering::Relaxed), 0);
+    assert_eq!(switches.count(), 0);
     host.shutdown().await;
 }
 

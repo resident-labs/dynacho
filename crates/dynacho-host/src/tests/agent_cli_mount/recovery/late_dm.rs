@@ -1,10 +1,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use dyna_accounts_contracts::{
-    AccountProvider, LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability,
-    REGISTER_PROVIDER, REPORT_OUTCOME,
-};
+use dyna_accounts_contracts::{REGISTER_PROVIDER, REPORT_OUTCOME};
 use nacho_contracts::llm::{CompleteReq, CompleteRes};
 use nacho_contracts::runtime::{
     METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_LIST_TOOLS, SandboxEnsureReq, SandboxEnsureRes,
@@ -167,7 +164,6 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Value {
         }}),
     )
     .await;
-    allow_fixture_switch(kernel).await;
     register_provider(
         kernel,
         json!({
@@ -200,29 +196,6 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Value {
         }),
     )
     .await
-}
-
-async fn allow_fixture_switch(kernel: &Kernel) {
-    let listed: ListAccountProvidersRes = serde_json::from_value(
-        call(
-            kernel,
-            ACCOUNTS_SERVICE,
-            LIST_ACCOUNT_PROVIDERS,
-            Value::Null,
-        )
-        .await,
-    )
-    .unwrap();
-    let mut descriptor: AccountProvider = listed
-        .providers
-        .into_iter()
-        .find(|provider| provider.id == PROVIDER)
-        .unwrap();
-    descriptor
-        .capabilities
-        .retain(|cap| *cap != ProviderCapability::StayOnAccount);
-    assert_eq!(descriptor.service, dyna_acp_providers::SERVICE);
-    register_provider(kernel, json!(descriptor)).await;
 }
 
 async fn register_provider(kernel: &Kernel, provider: Value) {

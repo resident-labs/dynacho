@@ -361,10 +361,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
     if let Some(existing) = supervisor.get(sid) {
         if existing.account_id == account && existing.provider_id == provider {
             if Some(existing.acp_session_id.as_str()) == abandoned_id {
-                return Err(PrepareTurnError::Refused(HostError::new(
-                    "conversation_reset_required",
-                    "Reset the abandoned CLI conversation before opening a replacement.",
-                )));
+                return Err(abandoned_conversation());
             }
             sync_live_model(host, vendor, (&existing, false), launch, &account_dir).await?;
             return Ok((existing, false));
@@ -377,13 +374,15 @@ async fn ensure_live_session<H: Host + ?Sized>(
         }
     }
     let resume = supervisor
-        .reusable_session_id(host, sid, provider, account)
+        .reusable_session_id(
+            host,
+            sid,
+            (provider, account),
+            vendor.provider().supports_quota_handoff(),
+        )
         .await?;
     if resume.is_some() && resume.as_deref() == abandoned_id {
-        return Err(PrepareTurnError::Refused(HostError::new(
-            "conversation_reset_required",
-            "Reset the abandoned CLI conversation before opening a replacement.",
-        )));
+        return Err(abandoned_conversation());
     }
     let (managed, is_new) = launch_session(state, host, vendor, launch, (bearer, resume))
         .await
@@ -404,6 +403,13 @@ async fn ensure_live_session<H: Host + ?Sized>(
         let _ = old.client.kill().await;
     }
     Ok((managed, is_new))
+}
+
+fn abandoned_conversation() -> PrepareTurnError {
+    PrepareTurnError::Refused(HostError::new(
+        "conversation_reset_required",
+        "Reset the abandoned CLI conversation before opening a replacement.",
+    ))
 }
 
 async fn launch_session<H: Host + ?Sized>(

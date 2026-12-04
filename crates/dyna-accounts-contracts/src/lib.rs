@@ -60,7 +60,7 @@ pub enum ProviderCapability {
     Usage,
     Preferred,
     Serves,
-    StayOnAccount,
+    QuotaHandoff,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -103,6 +103,13 @@ pub struct AccountProvider {
     pub auth_kind: AuthKind,
     #[serde(default)]
     pub capabilities: Vec<ProviderCapability>,
+}
+
+impl AccountProvider {
+    pub fn supports_quota_handoff(&self) -> bool {
+        self.capabilities
+            .contains(&ProviderCapability::QuotaHandoff)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -342,6 +349,10 @@ pub struct AcquireAccountReq {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_account_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_account_id: Option<String>,
     #[serde(default)]
     pub continuing: bool,
     #[serde(default)]

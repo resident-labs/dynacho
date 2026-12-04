@@ -1,8 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
-    LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability, ROUTING_SNAPSHOT,
-    RoutingAccountView, RoutingSnapshotReq, RoutingSnapshotRes,
+    LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ROUTING_SNAPSHOT, RoutingAccountView,
+    RoutingSnapshotReq, RoutingSnapshotRes,
 };
 use nacho_contracts::agent::{LoopCheckpoint, PreTurnPayload};
 use nacho_contracts::providers::non_default_account_id;
@@ -11,7 +11,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 
 use crate::manifest::{ACCOUNTS_SERVICE, SESSION_SERVICE};
 
-pub(crate) async fn stays_on_account(
+pub(crate) async fn supports_quota_handoff(
     ctx: &Context,
     provider_id: &str,
 ) -> Result<bool, KernelError> {
@@ -19,12 +19,10 @@ pub(crate) async fn stays_on_account(
         .call_service(ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS, Payload::empty())
         .await?
         .parse_json()?;
-    Ok(providers.providers.iter().any(|provider| {
-        provider.id == provider_id
-            && provider
-                .capabilities
-                .contains(&ProviderCapability::StayOnAccount)
-    }))
+    Ok(providers
+        .providers
+        .iter()
+        .any(|provider| provider.id == provider_id && provider.supports_quota_handoff()))
 }
 
 pub(crate) async fn requested_account(
@@ -32,6 +30,9 @@ pub(crate) async fn requested_account(
     provider_id: &str,
     payload: &PreTurnPayload,
 ) -> Result<Option<String>, KernelError> {
+    if let Some(requested) = non_default_account_id(payload.model_config.account_id.as_deref()) {
+        return Ok(Some(requested));
+    }
     let req = CheckpointGetReq {
         session_id: payload.session_id.clone(),
     };
@@ -44,10 +45,9 @@ pub(crate) async fn requested_account(
         .map(serde_json::from_value::<LoopCheckpoint>)
         .transpose()
         .map_err(|err| KernelError::plugin("checkpoint_decode", err.to_string()))?;
-    let pinned = checkpoint
+    Ok(checkpoint
         .filter(|cp| cp.model_config.provider.trim() == provider_id)
-        .and_then(|cp| non_default_account_id(cp.model_config.account_id.as_deref()));
-    Ok(pinned.or_else(|| non_default_account_id(payload.model_config.account_id.as_deref())))
+        .and_then(|cp| non_default_account_id(cp.model_config.account_id.as_deref())))
 }
 
 pub(crate) async fn denial(

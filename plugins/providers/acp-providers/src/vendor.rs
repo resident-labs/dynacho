@@ -44,6 +44,20 @@ pub enum TurnErrorKind {
     },
 }
 
+pub(crate) fn account_restriction_diagnostic(lower_text: &str) -> bool {
+    [
+        "verif",
+        "restrict",
+        "suspend",
+        "disabled",
+        "banned",
+        "forbidden",
+        "terms of service",
+    ]
+    .iter()
+    .any(|stem| lower_text.contains(stem))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VendorTransport {
     Acp,

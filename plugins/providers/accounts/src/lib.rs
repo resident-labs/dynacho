@@ -168,10 +168,11 @@ impl DynaAccountsPlugin {
 
     async fn handle_acquire_account(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: AcquireAccountReq = input.parse_json()?;
+        let quota_handoff = self.supports_quota_handoff(&req.provider_id)?;
         let ctx = self.ctx.get();
         let res = self
             .quota
-            .acquire_account(ctx.as_ref(), req, now_unix_ms())
+            .acquire_account(ctx.as_ref(), req, now_unix_ms(), quota_handoff)
             .await
             .map_err(quota_to_kernel_err)?;
         Payload::json(&res)
@@ -179,13 +180,21 @@ impl DynaAccountsPlugin {
 
     async fn handle_report_outcome(&self, input: Payload) -> Result<Payload, KernelError> {
         let req: ReportOutcomeReq = input.parse_json()?;
+        let quota_handoff = self.supports_quota_handoff(&req.provider_id)?;
         let ctx = self.ctx.get();
         let res = self
             .quota
-            .report_outcome(ctx.as_ref(), req, now_unix_ms())
+            .report_outcome(ctx.as_ref(), req, now_unix_ms(), quota_handoff)
             .await
             .map_err(quota_to_kernel_err)?;
         Payload::json(&res)
+    }
+
+    fn supports_quota_handoff(&self, provider_id: &str) -> Result<bool, KernelError> {
+        Ok(self
+            .registry
+            .get(provider_id)?
+            .is_some_and(|p| p.supports_quota_handoff()))
     }
 
     async fn handle_publish_reading(&self, input: Payload) -> Result<Payload, KernelError> {

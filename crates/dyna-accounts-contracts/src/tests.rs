@@ -204,6 +204,8 @@ fn registration_and_acquire_contracts_round_trip() {
         model: "claude-sonnet-4".to_owned(),
         session_id: Some("ses-1".to_owned()),
         continuing: true,
+        previous_account_id: None,
+        requested_account_id: None,
         tried: vec!["acc-1".to_owned()],
     };
     assert_eq!(
