@@ -44,7 +44,6 @@ fn the_transport_sees_a_on_every_step_until_the_next_turn_stages_b() {
     call(&host, "complete", req.clone()).unwrap();
 
     host.add_session(SESSION, "room_1", "opus");
-    // As on a parked resume, send the original checkpoint alias, not a new resolve.
     call(&host, "complete", req.clone()).unwrap();
 
     let b = staged_config(&host, "opus", "turn_b", "c1");

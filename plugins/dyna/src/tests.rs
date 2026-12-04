@@ -79,6 +79,7 @@ struct FakeHost {
     clears: Mutex<Vec<(String, Value)>>,
     account_providers: Mutex<Vec<dyna_accounts_contracts::AccountProvider>>,
     clear_failure: Mutex<Option<String>>,
+    clear_busy: Mutex<Option<String>>,
     now_ms: Mutex<Option<i64>>,
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
@@ -484,6 +485,9 @@ impl FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((service.to_owned(), input));
+        if self.clear_busy.lock().unwrap().as_deref() == Some(service) {
+            return Err(HostError::new("session_busy", "the conversation is busy"));
+        }
         if self.clear_failure.lock().unwrap().as_deref() == Some(service) {
             return Err(HostError::new(
                 "reset_failed",

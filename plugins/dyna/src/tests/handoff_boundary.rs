@@ -1,4 +1,7 @@
 use nacho_contracts::commands::RunCommandRes;
+use nacho_contracts::exec::ExecBackendHint;
+
+const CLI: &str = "service.mock.cli";
 
 use super::*;
 use crate::{handoff_boundary, handoff_context, history};
@@ -170,36 +173,109 @@ async fn registered_legacy_cli_checkpoint_resets_only_verified_native_owner_afte
         let state = RoomsState::new(RoomsConfig::default());
         let host = FakeHost::default();
         let sid = setup_room(&state, &host).await.root_session.id;
-        let service = "service.mock.cli";
-        *host.account_providers.lock().unwrap() = decode(json!([
-            {"id":"cli","name":"CLI","icon":"","service":service,"runtime_id":"cli"}
-        ]))
-        .unwrap();
-        *host.handoff_checkpoint.lock().unwrap() = Some(
-            decode(json!({
-                "session_id": sid, "turn_id": 1, "step": 1, "max_steps": 10,
-                "phase": LoopPhase::Completed { answer: "old".to_owned() }, "messages": [],
-                "model_config": {"provider": "cli", "model": "old", "account_id": "older-pin"}
-            }))
-            .unwrap(),
-        );
-        if known_owner {
-            *host.native_binding.lock().unwrap() = Some(json!({
-                "owner": {"provider_id": "cli", "account_id": "current-pin", "native_session_id": "old-sid"},
-                "unusable": false, "in_flight": false
-            }));
-        }
+        seed_legacy_cli(&host, &sid, known_owner);
         let response = clear_context(&state, &host, &sid).await;
         assert!(response.error.is_none(), "{:?}", response.error);
         let mut expected = vec![(services::LOOP.to_owned(), json!({"session_id": sid}))];
         if known_owner {
             expected.push((
-                service.to_owned(),
+                CLI.to_owned(),
                 json!({
                     "session_id": sid, "provider_id": "cli", "account_id": "current-pin"
                 }),
             ));
         }
         assert_eq!(*host.clears.lock().unwrap(), expected);
+    }
+}
+
+fn seed_checkpoint(host: &FakeHost, sid: &str, phase: LoopPhase) {
+    *host.handoff_checkpoint.lock().unwrap() = Some(
+        decode(json!({
+            "session_id": sid, "turn_id": 1, "step": 1, "max_steps": 10, "phase": phase, "messages": [],
+            "model_config": {"provider": "cli", "model": "old", "account_id": "older-pin"}
+        })).unwrap(),
+    );
+}
+
+fn seed_legacy_cli(host: &FakeHost, sid: &str, known_owner: bool) {
+    *host.account_providers.lock().unwrap() = decode(json!([
+        {"id":"cli","name":"CLI","icon":"","service":CLI,"runtime_id":"cli"}
+    ]))
+    .unwrap();
+    seed_checkpoint(
+        host,
+        sid,
+        LoopPhase::Completed {
+            answer: "old".to_owned(),
+        },
+    );
+    if known_owner {
+        *host.native_binding.lock().unwrap() = Some(json!({
+            "owner": {"provider_id": "cli", "account_id": "current-pin", "native_session_id": "old-sid"},
+            "unusable": false, "in_flight": false
+        }));
+    }
+}
+
+#[tokio::test]
+async fn stale_checkpoint_does_not_advance_context_even_when_loop_reports_idle() {
+    for phase in [
+        LoopPhase::PendingModel,
+        LoopPhase::PendingExec {
+            call_id: "old-call".to_owned(),
+            code: String::new(),
+            language: "sh".to_owned(),
+            backend: ExecBackendHint::Isolate,
+        },
+    ] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let sid = setup_room(&state, &host).await.root_session.id;
+        seed_checkpoint(&host, &sid, phase);
+        log(&host, &sid, 19, "old");
+        let response = clear_context(&state, &host, &sid).await;
+        assert!(response.found && response.banner.is_none());
+        assert!(response.error.unwrap().contains("OlaHulleberg/nacho#91"));
+        assert!(boundary(&host, &sid).is_none());
+        assert_eq!(handoff_boundary::ensure(&host, &sid).await.unwrap(), 0);
+        assert!(host.clears.lock().unwrap().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn loop_busy_preserves_the_old_cutoff_but_native_busy_leaves_the_new_reset_pending() {
+    for (busy, expected) in [(services::LOOP, "applied"), (CLI, "pending")] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let sid = setup_room(&state, &host).await.root_session.id;
+        seed_legacy_cli(&host, &sid, true);
+        store::put_kv(
+            &host,
+            store::NS_SESS,
+            &boundary_key(&sid),
+            &json!({"state": "applied", "seq": 3}),
+        )
+        .await
+        .unwrap();
+        log(&host, &sid, 19, "old");
+        *host.clear_busy.lock().unwrap() = Some(busy.to_owned());
+        let response = clear_context(&state, &host, &sid).await;
+        assert!(response.error.is_some());
+        let seq = if busy == services::LOOP { 3 } else { 19 };
+        assert_eq!(
+            boundary(&host, &sid),
+            Some(json!({"state": expected, "seq": seq}))
+        );
+        assert_eq!(
+            host.clears.lock().unwrap().len(),
+            if busy == services::LOOP { 1 } else { 2 }
+        );
+        *host.clear_busy.lock().unwrap() = None;
+        assert_eq!(handoff_boundary::ensure(&host, &sid).await.unwrap(), seq);
+        assert_eq!(
+            boundary(&host, &sid),
+            Some(json!({"state": "applied", "seq": seq}))
+        );
     }
 }
