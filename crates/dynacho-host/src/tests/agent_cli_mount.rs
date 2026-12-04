@@ -162,7 +162,7 @@ async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
     host.shutdown().await;
 }
 
-async fn upsert_account(host: &DynachoHost, id: &str, provider_id: &str) {
+pub(super) async fn upsert_account(host: &DynachoHost, id: &str, provider_id: &str) {
     let req = UpsertAccountReq {
         id: id.to_owned(),
         provider_id: provider_id.to_owned(),

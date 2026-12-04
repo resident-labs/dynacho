@@ -75,14 +75,19 @@ async fn start_waiting_job() -> (DynachoHost, Arc<StopFixture>, String, String) 
     timeout(LIMIT, fixture.settled.notified())
         .await
         .expect("the owner DM turn should settle waiting");
-    let (_, id) = fixture.dir.get().unwrap().rsplit_once('/').unwrap();
+    let feed: Vec<Value> = call(kernel, ROOMS, "read_feed", json!({"room_id": ROOM})).await;
+    let (_, id) = fixture
+        .dir
+        .get()
+        .unwrap_or_else(|| panic!("the initial turn did not start a job: {feed:?}"))
+        .rsplit_once('/')
+        .unwrap();
     let running = job_row(kernel, id).await;
     assert_eq!(running["state"], "running");
     assert_eq!(running["background"], true);
     let holds = job_holds(kernel, &sid).await;
     assert_eq!(holds.len(), 1, "{holds:?}");
     assert_eq!(holds[0]["id"], id);
-    let feed: Vec<Value> = call(kernel, ROOMS, "read_feed", json!({"room_id": ROOM})).await;
     assert!(feed.iter().any(|e| {
         e["post"]["text"]
             .as_str()
