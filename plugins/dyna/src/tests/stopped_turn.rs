@@ -145,20 +145,45 @@ async fn a_cancelled_event_for_another_turn_is_not_this_turns_stop() {
 }
 
 #[tokio::test]
-async fn a_failed_log_read_still_delivers_the_answer() {
+async fn a_failed_log_read_defers_settlement_until_the_cancelled_event_is_readable() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let (room_id, lead) = lead_with_brief(&state, &host).await;
-    queue_turn(&host, &lead, 1, "answer anyway");
+    queue_turn(&host, &lead, 1, "do not send this answer");
     log_cancelled(&host, 1, &lead, 1);
     *host.get_events_fails.lock().unwrap() = true;
+    let error = wake::wake_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "unavailable");
+    assert!(replies_from(&host, &room_id, &lead).await.is_empty());
+    let active = load_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap()
+        .value
+        .active_turn
+        .unwrap();
+    super::terminal_recovery::terminal_checkpoint(
+        &host,
+        &lead,
+        &active.turn_id,
+        1,
+        "do not send this answer",
+    )
+    .await;
+    *host.get_events_fails.lock().unwrap() = false;
     wake::wake_session(&state, &host, &room_id, &lead)
         .await
         .unwrap();
-    assert_eq!(
-        replies_from(&host, &room_id, &lead).await,
-        vec!["answer anyway"]
-    );
+    assert!(replies_from(&host, &room_id, &lead).await.is_empty());
+    let rt = load_session(&state, &host, &room_id, &lead)
+        .await
+        .unwrap()
+        .value;
+    assert!(rt.active_turn.is_none());
+    assert_eq!(rt.last_log_seq, 1);
+    assert_eq!(host.turn_reqs.lock().unwrap().len(), 1);
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
 }
 
 fn log_messages(host: &FakeHost, session_id: &str, count: u64) {

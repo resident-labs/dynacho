@@ -9,6 +9,10 @@ fn with_agent_cli_profile(host: &FakeHost, name: &str) {
         .lock()
         .unwrap()
         .insert(name.to_owned(), "agent-cli".to_owned());
+    let provider = decode(json!({
+        "id":"mock", "name":"mock", "icon":"", "service":"service.mock.cli", "runtime_id":"agent-cli"
+    })).unwrap();
+    host.account_providers.lock().unwrap().push(provider);
 }
 
 fn set_steer_reply(host: &FakeHost, reply: Result<Value, HostError>) {

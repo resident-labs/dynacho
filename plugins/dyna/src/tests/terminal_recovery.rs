@@ -21,7 +21,7 @@ async fn next_tick_restores_terminal_checkpoint_after_first_rooms_save_fails() {
     .await
     .unwrap();
     claim_pending_as_orphan(&state, &host, room, sid, "t1").await;
-    terminal_checkpoint(&host, sid).await;
+    terminal_checkpoint(&host, sid, "t1", 42, "Recovered exact result.").await;
     let ids = (room.as_str(), sid.as_str(), "t1");
     *host.fail_put.lock().unwrap() = Some(store::NS_SESS.to_owned());
     let pending = PendingSettlement {
@@ -83,7 +83,13 @@ async fn assert_recovered_result(host: &FakeHost, room: &str, sid: &str) {
     );
 }
 
-async fn terminal_checkpoint(host: &FakeHost, sid: &str) {
+pub(super) async fn terminal_checkpoint(
+    host: &FakeHost,
+    sid: &str,
+    turn: &str,
+    loop_turn_id: u64,
+    answer: &str,
+) {
     handoff_state::save(
         host,
         sid,
@@ -95,8 +101,8 @@ async fn terminal_checkpoint(host: &FakeHost, sid: &str) {
                 reasoning: None,
                 runtime: None,
             },
-            room_turn_id: "t1".into(),
-            loop_turn_id: 42,
+            room_turn_id: turn.into(),
+            loop_turn_id,
             route_provider: "api".into(),
             route_model: "m".into(),
             delivery: HandoffDelivery::Pending,
@@ -107,8 +113,8 @@ async fn terminal_checkpoint(host: &FakeHost, sid: &str) {
     .unwrap();
     *host.handoff_checkpoint.lock().unwrap() = Some(
         decode(json!({
-            "session_id":sid, "turn_id":42, "step":1, "max_steps":10,
-            "phase":LoopPhase::Completed {answer:"Recovered exact result.".into()},
+            "session_id":sid, "turn_id":loop_turn_id, "step":1, "max_steps":10,
+            "phase":LoopPhase::Completed {answer:answer.into()},
             "messages":[], "model_config":{"provider":"api", "model":"m", "account_id":"a"}
         }))
         .unwrap(),
@@ -248,7 +254,7 @@ async fn unknown_orphan_emits_one_failure_for_its_original_turn_and_keeps_the_dm
         .unwrap();
         claim_pending_as_orphan(&state, &host, room, sid, "t1").await;
         if wrong_checkpoint {
-            terminal_checkpoint(&host, sid).await;
+            terminal_checkpoint(&host, sid, "t1", 42, "Recovered exact result.").await;
             host.handoff_checkpoint
                 .lock()
                 .unwrap()
