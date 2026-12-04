@@ -50,22 +50,35 @@ async fn head(host: &FakeHost, room_id: &str) -> u64 {
         .seq
 }
 
+fn folded_group(row: &UiNode) -> (&str, &[UiNode]) {
+    let UiNode::Box { children, .. } = row else {
+        panic!("expected event-run wrapper, got {row:?}");
+    };
+    let [UiNode::Collapsible { id, children, .. }] = children.as_slice() else {
+        panic!("expected folded event collapsible, got {children:?}");
+    };
+    (id.as_str(), children.as_slice())
+}
+
 #[tokio::test]
-async fn the_feed_scroll_holds_one_row_per_notice_and_no_sessions_tree() {
+async fn the_feed_scroll_folds_notice_runs_and_has_no_sessions_tree() {
     let host = FakeHost::default();
     let created = setup_room(&host).await;
     let room_id = &created.room.id;
     host.set_selection(Some(room_id.as_str()), None);
     notice(&host, room_id, "zero").await;
-    let before = feed_rows(&host).await.len();
+    let before = feed_rows(&host).await;
     for text in ["one", "two", "three"] {
         notice(&host, room_id, text).await;
     }
     let rows = feed_rows(&host).await;
-    assert_eq!(rows.len(), before + 3);
+    assert_eq!(rows.len(), before.len());
+    let (group_id, children) = folded_group(rows.last().unwrap());
+    assert!(group_id.starts_with("feed-events-"));
+    assert!(children.len() >= 4);
     let info = "\"name\":\"info\"";
     assert!(
-        rows[before..]
+        children[children.len() - 4..]
             .iter()
             .all(|row| serde_json::to_string(row).unwrap().contains(info))
     );
@@ -92,22 +105,27 @@ async fn the_feed_window_moves_in_steps_and_a_post_only_appends() {
     let tail = first_head.saturating_sub(50) / 50 * 50;
     assert_eq!(tail % 50, 0);
     let rows = feed_rows(&host).await;
-    assert_eq!(rows.len() as u64, first_head - tail);
-    assert!(rows.len() >= 50 && rows.len() < 100);
+    assert_eq!(rows.len(), 1);
+    let (group_id, children) = folded_group(&rows[0]);
+    assert_eq!(children.len() as u64, first_head - tail);
+    assert!(children.len() >= 50 && children.len() < 100);
     let entries = rooms::read_feed(&host, room_id, tail, Some(1))
         .await
         .unwrap();
     let first_text = entries[0].post.text.clone();
     assert!(
-        serde_json::to_string(&rows[0])
+        serde_json::to_string(&children[0])
             .unwrap()
             .contains(&first_text)
     );
 
     notice(&host, room_id, "one more").await;
     let next = feed_rows(&host).await;
-    assert_eq!(next.len(), rows.len() + 1);
-    assert_eq!(next[..rows.len()], rows[..]);
+    assert_eq!(next.len(), 1);
+    let (next_id, next_children) = folded_group(&next[0]);
+    assert_eq!(next_id, group_id);
+    assert_eq!(next_children.len(), children.len() + 1);
+    assert_eq!(next_children[..children.len()], children[..]);
 }
 
 #[tokio::test]
@@ -210,8 +228,10 @@ async fn enough_recent_notices_do_not_scan_the_old_dm_prefix() {
     reads.lock().unwrap().clear();
 
     let rows = feed_rows(&host).await;
-    assert_eq!(rows.len(), 60);
-    for (i, row) in rows.iter().enumerate() {
+    assert_eq!(rows.len(), 1);
+    let (_, children) = folded_group(&rows[0]);
+    assert_eq!(children.len(), 60);
+    for (i, row) in children.iter().enumerate() {
         assert!(
             serde_json::to_string(row)
                 .unwrap()

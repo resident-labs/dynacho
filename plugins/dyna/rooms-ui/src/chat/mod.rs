@@ -1,5 +1,6 @@
 pub(crate) mod attachments;
 pub(crate) mod composer;
+pub(crate) mod event_run;
 pub(crate) mod events;
 pub(crate) mod header;
 pub(crate) mod history;

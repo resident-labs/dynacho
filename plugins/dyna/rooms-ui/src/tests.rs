@@ -24,6 +24,7 @@ mod attachments;
 mod commands;
 mod composer_suggest;
 mod event_rows;
+mod feed_event_runs;
 mod feed_tail;
 mod forward;
 mod mentions;

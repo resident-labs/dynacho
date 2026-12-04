@@ -2,12 +2,13 @@ use dyna_room::api::{FeedEntry, SessionSummary};
 use dyna_room::time::Clock;
 use dyna_room::types::Principal;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeStyle, OverflowMode,
-    PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, NodeStyle, OverflowMode, PositionSpec,
+    ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
 use crate::chat::attachments::{self, AttachmentMeta};
+use crate::chat::event_run;
 use crate::chat::header::clean_title;
 use crate::chat::nodes::{self, Action, FORWARD_ICON};
 use crate::chat::notice;
@@ -22,8 +23,6 @@ const NAME_CHARS: usize = 36;
 const NAME_MAX_WIDTH: u16 = 320;
 const LINE_HEIGHT: u16 = 18;
 const LINE_GAP: u16 = 8;
-const EVENT_ICON: u16 = 14;
-const EVENT_GAP: u16 = 10;
 pub(crate) const COLUMN_AT_920: u16 = 564;
 const BAR_WIDTH: u16 = 52;
 const BAR_TOP: i16 = -14;
@@ -78,8 +77,11 @@ pub(crate) fn build(
         .collect();
     visible
         .chunk_by(|a, b| {
+            if is_event(&a.from) && is_event(&b.from) {
+                return true;
+            }
             a.from == b.from
-                && matches!(a.from, Principal::Owner | Principal::Session { .. })
+                && !is_event(&a.from)
                 && a.post.mentions == b.post.mentions
                 && clock.day(a.created_at_ms) == clock.day(b.created_at_ms)
         })
@@ -90,30 +92,16 @@ pub(crate) fn build(
 impl Feed<'_> {
     fn run(&self, run: &[&FeedEntry]) -> Option<UiNode> {
         let (&first, _) = run.split_first()?;
-        let text = &first.post.text;
+        if is_event(&first.from) {
+            return self.event_run(run);
+        }
         let author = match &first.from {
-            Principal::Engine => {
-                let mentions = &first.post.mentions;
-                let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
-                let to = named.then(|| format!("→ {}", self.recipients(mentions)));
-                let id = format!("feed-notice-{}", first.id);
-                return Some(nodes::boxed(
-                    NodeStyle {
-                        animation: Some(nodes::slide_up()),
-                        ..NodeStyle::default()
-                    },
-                    vec![notice::engine_notice(id, to, text)],
-                ));
-            }
-            Principal::Service { name } => {
-                let icon = if name == "github" { "github" } else { "info" };
-                return Some(event_row(icon, Some(name.clone()), text));
-            }
             Principal::Owner => Author {
                 name: OWNER_LABEL.to_owned(),
                 face: Face::Owner,
             },
             Principal::Session { session } => self.author(session),
+            Principal::Engine | Principal::Service { .. } => return None,
         };
         let rows = run
             .iter()
@@ -128,6 +116,38 @@ impl Feed<'_> {
             },
             rows,
         ))
+    }
+
+    fn event_run(&self, run: &[&FeedEntry]) -> Option<UiNode> {
+        let first = *run.first()?;
+        let mut rows = Vec::with_capacity(run.len());
+        let mut latest_title = String::new();
+        for &entry in run {
+            let (row, title) = self.event_item(entry)?;
+            rows.push(row);
+            latest_title = title;
+        }
+        event_run::render(format!("feed-events-{}", first.id), &latest_title, rows)
+    }
+
+    fn event_item(&self, entry: &FeedEntry) -> Option<(UiNode, String)> {
+        let text = &entry.post.text;
+        match &entry.from {
+            Principal::Engine => {
+                let mentions = &entry.post.mentions;
+                let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
+                let to = named.then(|| format!("→ {}", self.recipients(mentions)));
+                let id = format!("feed-notice-{}", entry.id);
+                Some((
+                    notice::quiet_engine_notice(id, to, text),
+                    notice::title(text),
+                ))
+            }
+            Principal::Service { name } => {
+                Some((service_row(name, text), service_title(name, text)))
+            }
+            Principal::Owner | Principal::Session { .. } => None,
+        }
     }
 
     fn author(&self, session: &str) -> Author {
@@ -309,68 +329,49 @@ impl Feed<'_> {
     }
 }
 
-fn event_row(icon: &str, name: Option<String>, text: &str) -> UiNode {
-    let mut line = Vec::new();
-    let mut said = text.to_owned();
-    if let Some(name) = name {
-        line.push(UiNode::RichText {
-            value: clean_title(&name, NAME_CHARS),
-            size: TextSize::Sm,
-            tone: UiTone::Default,
-            bold: false,
-            mono: false,
-            color: None,
-            size_px: None,
-            weight: Some(FontWeightSpec::Medium),
-        });
-        said = format!("· {text}");
-    }
-    line.push(nodes::boxed(
+fn is_event(principal: &Principal) -> bool {
+    matches!(principal, Principal::Engine | Principal::Service { .. })
+}
+
+fn service_row(name: &str, text: &str) -> UiNode {
+    let icon = if name == "github" { "github" } else { "info" };
+    let name_node = UiNode::RichText {
+        value: clean_title(name, NAME_CHARS),
+        size: TextSize::Xs,
+        tone: UiTone::Muted,
+        bold: false,
+        mono: false,
+        color: None,
+        size_px: None,
+        weight: Some(FontWeightSpec::Medium),
+    };
+    let said = nodes::boxed(
         NodeStyle {
             flex_grow: Some(1),
             ..NodeStyle::default()
         },
-        vec![nodes::text(said, TextSize::Sm, UiTone::Muted)],
-    ));
-    let gutter = event_gutter(icon);
-    let words = nodes::boxed(
+        vec![nodes::text(
+            format!("· {text}"),
+            TextSize::Xs,
+            UiTone::Muted,
+        )],
+    );
+    let label = nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
-            flex_grow: Some(1),
             gap: Some(4),
             ..NodeStyle::default()
         },
-        line,
+        vec![name_node, said],
     );
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            gap: Some(EVENT_GAP),
-            animation: Some(nodes::slide_up()),
-            ..NodeStyle::default()
-        },
-        vec![gutter, words],
-    )
+    nodes::plain_activity_row(icon, label, None, None)
 }
 
-fn event_gutter(icon: &str) -> UiNode {
-    let icon = UiNode::Icon {
-        name: icon.to_owned(),
-        size: Some(EVENT_ICON),
-        tone: UiTone::Muted,
-        color: None,
-    };
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            width: Some(TILE + 16 - EVENT_GAP),
-            height: Some(LINE_HEIGHT),
-            align: Some(Align::Center),
-            justify: Some(Justify::End),
-            ..NodeStyle::default()
-        },
-        vec![icon],
-    )
+fn service_title(name: &str, text: &str) -> String {
+    match text.lines().map(str::trim).find(|line| !line.is_empty()) {
+        Some(line) => format!("{name} · {line}"),
+        None => name.to_owned(),
+    }
 }
 
 pub(crate) fn target_line(to: &str, max_chars: usize) -> UiNode {
