@@ -260,6 +260,41 @@ async fn the_timeout_applies_while_resumed_readiness_is_pending() {
     assert!(host.started().is_empty());
 }
 
+#[cfg(feature = "native")]
+#[tokio::test(start_paused = true)]
+async fn a_gate_held_across_the_timeout_after_readiness_never_submits() {
+    use crate::host::Host;
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(5_000);
+    let pause = host.pause_next("sandbox_ensure");
+    let resumed = poll(&host, &id);
+    let hold = async {
+        pause.entered.notified().await;
+        let guard = host.gate().hold().await;
+        pause.resume.notify_one();
+        for _ in 0..10 {
+            tokio::task::yield_now().await;
+        }
+        host.advance(40_000);
+        drop(guard);
+    };
+    let joined = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        tokio::join!(resumed, hold)
+    })
+    .await;
+    assert!(joined.is_ok());
+    poll(&host, &id).await;
+    assert!(host.started().is_empty());
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "timeout");
+}
+
 #[tokio::test(start_paused = true)]
 async fn readiness_after_the_timeout_never_submits() {
     let (state, host) = rig();

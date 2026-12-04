@@ -319,7 +319,6 @@ async fn claim_launch(
     resumed: bool,
     #[cfg(any(feature = "native", test))] attempt: Option<(shell::BoxedBootstrap, i64, &str)>,
 ) -> Result<Claim, HostError> {
-    let claimed_ms = host.now_ms();
     let _hold = host.gate().hold().await;
     let Some(mut row) = get_job(host, &job.id).await? else {
         return Ok(Claim::Lost);
@@ -327,6 +326,7 @@ async fn claim_launch(
     if !row.can_launch(resumed) {
         return Ok(Claim::Lost);
     }
+    let claimed_ms = host.now_ms();
     if resumed && row.timed_out(claimed_ms) {
         return Ok(Claim::TimedOut);
     }
