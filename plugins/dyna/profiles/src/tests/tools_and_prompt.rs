@@ -54,7 +54,6 @@ fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
     let res = invoke(host, json!({ "action": "update", "profile": profile }));
     assert_eq!(res["ok"], true, "{res}");
 
-    // The fake approval host records the request but does not execute it.
     let submitted = host.emits_to(TOPIC_APPROVAL_CHECK).pop().unwrap();
     edit(host, submitted["args"].clone()).unwrap();
 

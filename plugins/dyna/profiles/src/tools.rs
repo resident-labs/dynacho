@@ -207,7 +207,6 @@ fn needed_name(name: Option<&str>) -> Result<String, HostError> {
 fn needed_profile(profile: Option<Profile>) -> Result<Profile, HostError> {
     let mut profile =
         profile.ok_or_else(|| HostError::new("invalid_input", "this action needs profile"))?;
-    // Some tool callers must supply a value even for optional integer arguments.
     profile.max_concurrent = profile.max_concurrent.filter(|&cap| cap != 0);
     profile.context_budget = profile.context_budget.filter(|&budget| budget != 0);
     Ok(profile)
