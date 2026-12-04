@@ -3,13 +3,9 @@ use super::*;
 use nacho_contracts::ui::{ScrollMode, UiNode, UiSurface};
 
 pub(super) async fn feed_rows(host: &FakeHost) -> Vec<UiNode> {
-    let value = owner_call(
-        host,
-        "render_ui",
-        json!({ "slot": "dyna_rooms_main" }),
-    )
-    .await
-    .unwrap();
+    let value = owner_call(host, "render_ui", json!({ "slot": "dyna_rooms_main" }))
+        .await
+        .unwrap();
     let surface: UiSurface = decode(value).unwrap();
     let UiNode::Box { children, .. } = surface.root else {
         panic!("main view root is not a box");
@@ -112,4 +108,33 @@ async fn the_feed_window_moves_in_steps_and_a_post_only_appends() {
     let next = feed_rows(&host).await;
     assert_eq!(next.len(), rows.len() + 1);
     assert_eq!(next[..rows.len()], rows[..]);
+}
+
+#[tokio::test]
+async fn a_long_feed_without_a_stored_head_shows_the_newest_post() {
+    let host = FakeHost::default();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    host.set_selection(Some(room_id.as_str()), None);
+    for n in 1..=1001 {
+        notice(&host, room_id, &format!("headless-post-{n:04}")).await;
+    }
+    let key = format!("feed_head:{room_id}");
+    host.kernel_call(
+        services::STORAGE,
+        "kv_delete",
+        json!({"namespace": "dyna_rooms_index", "key": key}),
+    )
+    .await
+    .unwrap();
+    assert!(host.rooms_kv_get("dyna_rooms_index", &key).await.is_none());
+
+    let rows = feed_rows(&host).await;
+    let last = serde_json::to_string(rows.last().unwrap()).unwrap();
+    assert!(last.contains("headless-post-1001"), "last row: {last}");
+    assert!(rows.len() <= 100);
+    assert!(host.rooms_kv_get("dyna_rooms_index", &key).await.is_none());
+
+    host.rooms_kv_put("dyna_rooms_index", &key, json!(50)).await;
+    assert_eq!(feed_rows(&host).await, rows);
 }
