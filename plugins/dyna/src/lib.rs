@@ -38,6 +38,7 @@ mod stopped;
 mod store;
 mod tools;
 mod turn_handoff;
+mod turn_settlement;
 mod waiting;
 mod wake;
 mod workspace;

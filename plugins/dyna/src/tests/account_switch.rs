@@ -36,7 +36,7 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
             session_id: session.clone(),
             turn_id: "t1".to_owned(),
             outcome: TurnOutcome::Failed,
-            cause: TurnCause::None,
+            cause: TurnCause::InputRecorded,
             final_text: String::new(),
             error: "quota".to_owned(),
         },
@@ -235,7 +235,7 @@ async fn correlated_definitive_native_refusal_queues_one_same_account_continuati
                 session_id: sid.clone(),
                 turn_id: "t1".into(),
                 outcome: TurnOutcome::Failed,
-                cause: TurnCause::None,
+                cause: TurnCause::InputRecorded,
                 final_text: String::new(),
                 error: reason.into(),
             },
@@ -289,4 +289,83 @@ async fn a_matching_api_checkpoint_prevents_a_second_prepend_without_proving_acc
         .unwrap();
     assert_eq!(followup.prompt, "unmodified next user input");
     assert!(host.clears.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_running() {
+    use crate::turn_settlement::{self, PendingSettlement};
+
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    prior_cli(&host);
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    owner_call(
+        &state,
+        &host,
+        "owner_dm",
+        json!({"room_id":room,"session_id":sid,"text":"change model"}),
+    )
+    .await
+    .unwrap();
+    claim_pending_as_orphan(&state, &host, room, sid, "t1").await;
+    prepare_native_refusal(&host, sid, "model_switch_unsupported").await;
+    let facts = host
+        .native_binding
+        .lock()
+        .unwrap()
+        .replace(json!({"in_flight":false}));
+    let pending = PendingSettlement {
+        outcome: TurnOutcome::Failed,
+        final_text: String::new(),
+        error: "model switch unsupported".into(),
+        input_recorded: true,
+    };
+    let ids = (room.as_str(), sid.as_str(), "t1");
+    assert!(
+        turn_settlement::save(&state, &host, ids, pending.clone())
+            .await
+            .unwrap()
+    );
+    assert!(
+        turn_settlement::finish(&state, &host, ids, pending)
+            .await
+            .is_err()
+    );
+    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert!(runtime.active_turn.as_ref().unwrap().parked);
+    assert!(runtime.active_turn.unwrap().settlement.is_some());
+    assert!(
+        !host
+            .events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED)
+    );
+
+    *host.native_binding.lock().unwrap() = facts;
+    host.wakes.lock().unwrap().clear();
+    wake::wake_session(&state, &host, room, sid).await.unwrap();
+    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert!(runtime.active_turn.is_none());
+    assert_eq!(runtime.queued_steers.len(), 1);
+    assert_eq!(runtime.replies_owed.len(), 1);
+    assert!(
+        runtime
+            .open_deliveries
+            .iter()
+            .all(|delivery| delivery.state != DeliveryState::Pending)
+    );
+    assert_eq!(
+        host.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED)
+            .count(),
+        1
+    );
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
 }

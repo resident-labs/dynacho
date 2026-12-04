@@ -65,10 +65,14 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
     update_discord_reply_to(&mut replies, &turn_inputs);
 
     if input.deferred_retry || input.cause == TurnCause::Closed {
+        let mut next_owed = input.previous_owed.clone();
+        if input.deferred_retry && input.cause == TurnCause::InputRecorded {
+            record_waiting_debt(&mut next_owed, &replies, input);
+        }
         return SettleOutput {
             replies: Vec::new(),
             waiting_notice: None,
-            next_owed: input.previous_owed.clone(),
+            next_owed,
         };
     }
 
@@ -118,7 +122,7 @@ fn should_requeue_failed(input: &SettleInput) -> bool {
     (input.outcome == TurnOutcome::Failed
         && !matches!(
             input.cause,
-            TurnCause::OutputLimit | TurnCause::HandlerFailed
+            TurnCause::InputRecorded | TurnCause::OutputLimit | TurnCause::HandlerFailed
         ))
         || input.cause == TurnCause::NotStarted
 }
@@ -259,9 +263,7 @@ pub fn mark_superseded_notices(
     let mut newest_restart: Option<u64> = None;
     let mut newest_disk: HashMap<&str, u64> = HashMap::new();
     for d in deliveries.iter() {
-        if d.to.session_id() != Some(session)
-            || !d.state.is_open()
-        {
+        if d.to.session_id() != Some(session) || !d.state.is_open() {
             continue;
         }
         match kinds.get(&d.seq) {
@@ -277,15 +279,17 @@ pub fn mark_superseded_notices(
     }
     let mut marked = 0;
     for d in deliveries.iter_mut() {
-        if d.to.session_id() != Some(session) || d.state != DeliveryState::Pending || d.turn.is_some()
+        if d.to.session_id() != Some(session)
+            || d.state != DeliveryState::Pending
+            || d.turn.is_some()
         {
             continue;
         }
         let superseded = match kinds.get(&d.seq) {
             Some(NoticeKind::EngineRestarted) => newest_restart.is_some_and(|max| d.seq < max),
-            Some(NoticeKind::HostDiskLow { host }) => {
-                newest_disk.get(host.as_str()).is_some_and(|&max| d.seq < max)
-            }
+            Some(NoticeKind::HostDiskLow { host }) => newest_disk
+                .get(host.as_str())
+                .is_some_and(|&max| d.seq < max),
             _ => false,
         };
         if superseded {

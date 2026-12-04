@@ -7,7 +7,6 @@ use crate::host::{Host, HostError, call_json};
 use crate::manifest::SERVICE;
 use crate::{route, store};
 
-// ':' is not allowed in a legacy profile name.
 const ALIAS_PREFIX: &str = "turn:";
 
 #[derive(Serialize, Deserialize)]
@@ -77,8 +76,6 @@ pub(crate) async fn load<H: Host + ?Sized>(
     config: &ModelConfig,
 ) -> Result<StagedApiTurn, HostError> {
     let missing = || HostError::new("staged_turn_not_found", "no matching staged API turn");
-    // Durable-loop's compaction request has no stream session, but does carry
-    // the same pinned config. Keep its summary on the checkpoint's binding too.
     let (session_id, _) = config
         .model
         .strip_prefix(ALIAS_PREFIX)

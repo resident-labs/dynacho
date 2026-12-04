@@ -146,6 +146,7 @@ async fn live_context_ends_with_the_turn_start_in_utc_and_owner_time() {
         start_feed_seq: 0,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(&host).await.unwrap();
     drop(rt);

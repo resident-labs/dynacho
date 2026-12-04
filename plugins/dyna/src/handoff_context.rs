@@ -17,6 +17,7 @@ pub(crate) async fn select<H: Host + ?Sized>(
     host: &H,
     request: &RunTurnReq,
     after_boundary: u64,
+    reason: Option<&str>,
 ) -> Result<Option<InlineContext>, HostError> {
     let events = read_all_after(host, &request.session_id, after_boundary).await?;
     let tail_seq = events.last().map_or(after_boundary, |event| event.seq);
@@ -35,6 +36,7 @@ pub(crate) async fn select<H: Host + ?Sized>(
             text,
         })
         .collect();
+    let reason = reason.map(|reason| format!("Reason: {reason}\n"));
     let budget = handoff_budget(BudgetInput {
         token_cap: None,
         user_text: &request.prompt,
@@ -42,11 +44,18 @@ pub(crate) async fn select<H: Host + ?Sized>(
         model_context_window: request.context_window.map(u64::from),
         native_context_estimate: 0,
         usage: None,
-    });
+    })
+    .saturating_sub(reason.as_ref().map_or(0, |line| line.len() + 1));
     let selected = select_history(&history, None, budget)
         .map_err(|error| HostError::new("context_handoff_budget", error.to_string()))?;
     Ok(selected.map(|selection| {
-        let (prompt, prefix_bytes) = compose_inline(&render_history(&selection), &request.prompt);
+        let mut history = render_history(&selection);
+        if let Some(reason) = reason
+            && let Some(line_end) = history.find('\n')
+        {
+            history.insert_str(line_end + 1, &reason);
+        }
+        let (prompt, prefix_bytes) = compose_inline(&history, &request.prompt);
         InlineContext {
             tail_seq,
             prompt,

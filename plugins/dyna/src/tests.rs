@@ -786,6 +786,7 @@ async fn set_active_turn(state: &RoomsState, host: &FakeHost, room_id: &str, ses
         start_feed_seq: 0,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(host).await.unwrap();
 }
@@ -1497,6 +1498,7 @@ async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &
         start_feed_seq: 0,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(host).await.unwrap();
 }

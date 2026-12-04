@@ -107,7 +107,6 @@ pub(crate) async fn on_agent_done(
         continuing: turn.continuing,
         outcome,
     };
-    // Accounts emits any switch event as part of reporting the outcome.
     let _ = ctx
         .call_service(ACCOUNTS_SERVICE, REPORT_OUTCOME, Payload::json(&req)?)
         .await;

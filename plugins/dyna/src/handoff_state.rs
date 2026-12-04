@@ -102,13 +102,16 @@ pub(crate) async fn finish<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     room_turn_id: &str,
-) -> Result<(), HostError> {
+) -> Result<Option<Delivery>, HostError> {
     let Some(mut turn) = read(host, session_id)
         .await?
-        .filter(|turn| turn.room_turn_id == room_turn_id && turn.delivery == Delivery::Pending)
+        .filter(|turn| turn.room_turn_id == room_turn_id)
     else {
-        return Ok(());
+        return Ok(None);
     };
+    if turn.delivery != Delivery::Pending {
+        return Ok(Some(turn.delivery));
+    }
     turn.delivery = if turn.binding.runtime.is_some() {
         let providers = crate::handoff_admission::providers(host).await?;
         let provider = crate::handoff_admission::provider(&providers, &turn.binding.provider)?;
@@ -144,7 +147,7 @@ pub(crate) async fn finish<H: Host + ?Sized>(
     if turn.delivery != Delivery::Pending {
         save(host, session_id, &turn).await?;
     }
-    Ok(())
+    Ok(Some(turn.delivery))
 }
 
 pub(crate) async fn may_have_dispatched<H: Host + ?Sized>(

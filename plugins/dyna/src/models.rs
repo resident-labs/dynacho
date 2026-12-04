@@ -52,6 +52,8 @@ pub(crate) struct ActiveTurn {
     pub parked: bool,
     #[serde(default)]
     pub steps_completed: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<crate::turn_settlement::PendingSettlement>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

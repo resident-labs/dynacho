@@ -54,7 +54,13 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
     let fresh =
         handoff_transition::needs_fresh(previous.as_ref(), checkpoint.as_ref(), &native, &target);
     let had_prefix = if fresh {
-        prepare_fresh(host, request, checkpoint.as_ref(), source, &native).await?
+        prepare_fresh(
+            host,
+            request,
+            (checkpoint.as_ref(), source, &native),
+            handoff_transition::reason(previous.as_ref(), &target, &native),
+        )
+        .await?
     } else {
         false
     };
@@ -163,11 +169,14 @@ async fn admit<H: Host + ?Sized>(
 async fn prepare_fresh<H: Host + ?Sized>(
     host: &H,
     request: &mut RunTurnReq,
-    checkpoint: Option<&LoopCheckpoint>,
-    outgoing: Option<&AccountProvider>,
-    native: &SessionBindingRes,
+    (checkpoint, outgoing, native): (
+        Option<&LoopCheckpoint>,
+        Option<&AccountProvider>,
+        &SessionBindingRes,
+    ),
+    reason: &str,
 ) -> Result<bool, HostError> {
-    let inline = handoff_context::select(host, request, 0).await?;
+    let inline = handoff_context::select(host, request, 0, Some(reason)).await?;
     if checkpoint.is_some() || native.owner.is_some() || native.in_flight {
         handoff_transition::reset(host, &request.session_id, outgoing, native).await?;
     }

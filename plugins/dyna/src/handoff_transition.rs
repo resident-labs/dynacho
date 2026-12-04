@@ -43,6 +43,27 @@ pub(crate) fn needs_fresh(
     ) == Transition::CreateWithHandoff
 }
 
+pub(crate) fn reason(
+    previous: Option<&AdmittedTurn>,
+    target: &BoundModel,
+    native: &SessionBindingRes,
+) -> &'static str {
+    let Some(previous) = previous else {
+        return "Earlier conversation could not be reused safely.";
+    };
+    if previous.binding.runtime.is_some() && previous.delivery == Delivery::Pending {
+        "Previous delivery could not be confirmed. The request was not resent."
+    } else if previous.binding.provider != target.provider {
+        "The provider changed."
+    } else if previous.binding.account != target.account {
+        "The account changed."
+    } else if native.unusable || previous.delivery == Delivery::NativeRefused {
+        "The CLI could not continue the previous conversation."
+    } else {
+        "Earlier conversation could not be reused safely."
+    }
+}
+
 pub(crate) async fn reset<H: Host + ?Sized>(
     host: &H,
     session_id: &str,

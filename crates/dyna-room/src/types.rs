@@ -281,6 +281,7 @@ pub enum TurnCause {
     None,
     Closed,
     NotStarted,
+    InputRecorded,
     OutputLimit,
     HandlerFailed,
 }

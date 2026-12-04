@@ -309,7 +309,6 @@ pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
                 };
             }
             Err(err) => {
-                // Do not present a stale alias as a vendor to the pool.
                 payload.abort_reason = Some(format!("{}: {}", err.code, err.message));
                 return encode(&payload);
             }

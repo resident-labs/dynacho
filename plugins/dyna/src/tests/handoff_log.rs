@@ -119,7 +119,7 @@ async fn later_handoff_pages_past_a_thousand_events_and_keeps_the_genuine_reques
         "model_config":{"provider":"mock","model":"mock"}
     }))
     .unwrap();
-    let context = crate::handoff_context::select(&host, &request, 0)
+    let context = crate::handoff_context::select(&host, &request, 0, None)
         .await
         .unwrap()
         .unwrap();

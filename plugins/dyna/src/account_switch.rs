@@ -8,7 +8,7 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError};
 use crate::models::{SessionRecord, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
-use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input, commit_settle};
+use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct FreshSwitchRecord {
@@ -91,7 +91,7 @@ pub(crate) async fn clear_fresh<H: Host + ?Sized>(
 pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
-    req: &mut SettleRequest,
+    req: &SettleRequest,
 ) -> Result<Option<SettleCommit>, HostError> {
     let event = get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?;
     let reason = if let Some(event) = &event {
@@ -113,18 +113,11 @@ pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     } else {
         return Ok(None);
     };
-    match commit_switch(state, host, req, reason).await {
-        Ok(commit) => {
-            if event.is_some() {
-                let _ = clear_fresh(host, &req.session_id).await;
-            }
-            Ok(commit)
-        }
-        Err(err) => {
-            req.error = format!("Could not queue the continuation: {}", err.message);
-            Ok(Some(commit_settle(state, host, req).await?))
-        }
+    let commit = commit_switch(state, host, req, reason).await?;
+    if event.is_some() {
+        let _ = clear_fresh(host, &req.session_id).await;
     }
+    Ok(commit)
 }
 
 pub(crate) async fn settle_continuation<H: Host + ?Sized>(

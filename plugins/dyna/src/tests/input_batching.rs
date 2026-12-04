@@ -440,6 +440,7 @@ async fn child_failure_and_notice_mid_parent_turn_wake_parent_immediately_on_set
         start_feed_seq: parent_rt.value.watermark,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     parent_rt.value.last_log_seq = 0;
     parent_rt.save(&host).await.unwrap();
@@ -498,6 +499,7 @@ async fn settle_uses_feed_watermark_not_session_log_seq_for_batch_cutoff() {
         start_feed_seq: rt.value.watermark,
         parked: false,
         steps_completed: 0,
+        settlement: None,
     });
     rt.save(&host).await.unwrap();
     drop(rt);
