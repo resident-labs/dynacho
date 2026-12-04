@@ -19,7 +19,8 @@ use crate::fold::{Standing, load_session, standing};
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::ID;
 use crate::models::{
-    EntryDelivery, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime, post_entry,
+    EntryDelivery, FeedEntry, RoomMeta, RoomTree, SessionBehavior, SessionRecord, SessionRuntime,
+    post_entry,
 };
 use crate::ops_sessions::{
     StartCaller, close_session_inner, move_session_inner, start_session_inner,
