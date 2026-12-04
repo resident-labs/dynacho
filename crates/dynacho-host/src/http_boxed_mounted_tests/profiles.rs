@@ -295,8 +295,21 @@ async fn native_codemode_profile_rejects_the_entire_mixed_tool_batch() -> TestRe
     .await?;
     let event = settle(&mut rx, &mounted.session_id).await?;
     assert_eq!(event["outcome"], "failed", "{event}");
+    assert!(
+        event["error"].as_str().is_some_and(|message| {
+            message.contains("The model requested a tool that was not declared for this turn.")
+        }),
+        "{event}"
+    );
     assert_eq!(mounted.fixture.model_calls.load(Ordering::SeqCst), 1);
-    assert!(mounted.fixture.job_id.get().is_none());
+    let jobs: nacho_contracts::storage::KvListRes = call(
+        &mounted.host.kernel,
+        services::STORAGE,
+        "kv_list",
+        json!({"namespace": NAMESPACE, "prefix": dyna_jobs::manifest::JOB_PREFIX}),
+    )
+    .await?;
+    assert!(jobs.entries.is_empty());
     assert!(
         !feed(&mounted)
             .await?
