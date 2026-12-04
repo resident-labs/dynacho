@@ -134,8 +134,12 @@ async fn load<H: Host + ?Sized>(host: &H) -> Result<Option<NewRoomState>, HostEr
 pub(crate) async fn modal<H: Host + ?Sized>(
     host: &H,
     rooms: &[RoomView],
+    active_view: &str,
 ) -> Result<Option<UiNode>, HostError> {
     let first = rooms.is_empty();
+    if first && active_view == crate::shell::VIEW_SETTINGS {
+        return Ok(None);
+    }
     let Some(state) = load(host)
         .await?
         .or_else(|| first.then(NewRoomState::default))
@@ -283,7 +287,7 @@ fn form_body(
     };
     let intro =
         "Each room is one feed with its own root session. Root starts as soon as the room exists.";
-    let profile = field_group("Root profile", None, picker(state, profiles), None);
+    let profile = field_group("Root profile", None, picker(state, profiles, first), None);
     let runtime = runtime_field(state, runtimes);
     let repository = repo_form_field(state);
     let mut children = vec![
@@ -394,16 +398,36 @@ fn runtime_field(
     field_group("Runtime", None, dropdown, None)
 }
 
-fn picker(state: &NewRoomState, profiles: Result<Vec<ProfileView>, HostError>) -> UiNode {
+fn empty_profiles_notice(first: bool) -> UiNode {
+    let copy = nodes::text(
+        "Add a profile in Settings > Profiles before continuing.",
+        TextSize::Xs,
+        UiTone::Muted,
+    );
+    if !first {
+        return copy;
+    }
+    let open_profiles = Action::new(
+        ID,
+        "dyna.ui.new-room.open-profiles",
+        SERVICE,
+        crate::settings::ACTION_SET_TAB,
+    )
+    .label("Open Profiles")
+    .variant(ButtonVariant::Secondary)
+    .payload(json!({ "tab": "profiles" }))
+    .build();
+    nodes::column(8, vec![copy, nodes::row(0, vec![open_profiles])])
+}
+
+fn picker(
+    state: &NewRoomState,
+    profiles: Result<Vec<ProfileView>, HostError>,
+    first: bool,
+) -> UiNode {
     let profiles = match profiles {
         Ok(list) if !list.is_empty() => list,
-        Ok(_) => {
-            return nodes::text(
-                "Add a profile in Settings > Profiles before continuing.",
-                TextSize::Xs,
-                UiTone::Muted,
-            );
-        }
+        Ok(_) => return empty_profiles_notice(first),
         Err(err) => {
             return nodes::text(
                 format!("Couldn't load profiles: {}", err.message),
@@ -455,6 +479,10 @@ pub(crate) async fn handle<H: Host + ?Sized>(
 }
 
 async fn open<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
+    if rooms::list_rooms(host).await?.is_empty() {
+        crate::api::select_home(host).await?;
+        return Ok(done());
+    }
     let form = store::get::<_, u32>(host, FORM_KEY)
         .await?
         .unwrap_or_default()

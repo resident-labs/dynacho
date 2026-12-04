@@ -35,7 +35,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
             children.push(sessions_panel(nodes));
         }
     }
-    children.extend(new_room::modal(host, &rooms).await?);
+    children.extend(new_room::modal(host, &rooms, &studio.active_view).await?);
     let root = UiNode::Box {
         style: NodeStyle {
             axis: Axis::Horizontal,

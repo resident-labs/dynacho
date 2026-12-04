@@ -437,3 +437,69 @@ fn new_room_partial_failure_can_open_created_room_and_stale_retry_is_noop() {
     );
     assert_eq!(calls(&host, "register_repo").len(), 1);
 }
+
+#[test]
+fn first_room_empty_profiles_offers_profiles_action_and_restores_after_settings() {
+    let host = FakeHost::default();
+    *host.rooms.lock().unwrap() = Some(json!([]));
+    *host.profiles.lock().unwrap() = Some(json!([]));
+    super::rail::seed_studio(&host, json!({ "active_view": "home" }));
+
+    let overlay = modal(&host).unwrap();
+    assert_eq!(overlay["dismiss"], Value::Null);
+    assert!(find(&overlay, "id", "dyna.ui.new-room.close").is_none());
+    let btn = find(&overlay, "id", "dyna.ui.new-room.open-profiles").unwrap();
+    assert_eq!(btn["action_id"], crate::settings::ACTION_SET_TAB);
+    assert_eq!(btn["payload"], json!({ "tab": "profiles" }));
+
+    act(
+        &host,
+        btn["action_id"].as_str().unwrap(),
+        btn["payload"].clone(),
+    );
+    assert_eq!(last_view(&host), "dyna.settings");
+    assert_eq!(block_on(store::settings_tab(&host)).unwrap(), "profiles");
+
+    super::rail::seed_studio(&host, json!({ "active_view": "dyna.settings" }));
+    assert!(modal(&host).is_none());
+    *host.profiles.lock().unwrap() = None;
+    assert!(modal(&host).is_none());
+
+    super::rail::seed_studio(&host, json!({ "active_view": "home" }));
+    let restored = modal(&host).unwrap();
+    assert_eq!(restored["dismiss"], Value::Null);
+    assert!(find(&restored, "id", "dyna.ui.new-room.open-profiles").is_none());
+    let picker = find(&restored, "id", "dyna.ui.new-room.profile").unwrap();
+    assert_eq!(picker["items"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn first_room_stays_mandatory_outside_settings_and_rail_plus_returns_home() {
+    let host = FakeHost::default();
+    *host.rooms.lock().unwrap() = Some(json!([]));
+    super::rail::seed_studio(&host, json!({ "active_view": "plugins" }));
+    assert_eq!(modal(&host).unwrap()["dismiss"], Value::Null);
+
+    super::rail::seed_studio(&host, json!({ "active_view": "dyna.settings" }));
+    assert!(modal(&host).is_none());
+    act(&host, "new_room.open", Value::Null);
+    assert_eq!(last_view(&host), "home");
+}
+
+#[test]
+fn open_profiles_button_is_omitted_for_normal_rooms_and_profile_errors() {
+    let host = FakeHost::default();
+    *host.profiles.lock().unwrap() = Some(json!([]));
+    super::rail::seed_studio(&host, json!({ "active_view": "dyna.settings" }));
+    act(&host, "new_room.open", Value::Null);
+    let normal = modal(&host).unwrap();
+    assert!(find(&normal, "id", "dyna.ui.new-room.open-profiles").is_none());
+    assert_eq!(normal["dismiss"]["action_id"], "new_room.cancel");
+
+    let empty = FakeHost::default();
+    *empty.rooms.lock().unwrap() = Some(json!([]));
+    fail(&empty, "list_profiles", "profiles service down");
+    let errored = modal(&empty).unwrap();
+    assert!(find(&errored, "value", "Couldn't load profiles: profiles service down").is_some());
+    assert!(find(&errored, "id", "dyna.ui.new-room.open-profiles").is_none());
+}

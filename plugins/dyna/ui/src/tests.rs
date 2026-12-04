@@ -144,14 +144,23 @@ impl FakeHost {
         }
     }
 
-    fn profile_list(&self) -> Value {
+    fn profile_list(&self) -> Result<Value, HostError> {
+        if let Some(message) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("list_profiles")
+            .cloned()
+        {
+            return Err(HostError::new("failed", message));
+        }
         let profiles = self.profiles.lock().unwrap_or_else(|e| e.into_inner());
-        profiles.clone().unwrap_or_else(|| {
+        Ok(profiles.clone().unwrap_or_else(|| {
             json!([
                 { "name": "opus", "model": "claude-opus" },
                 { "name": "sonnet", "model": "claude-sonnet" },
             ])
-        })
+        }))
     }
 
     fn github(&self, method: &str, input: Value) -> Result<Value, HostError> {
@@ -296,7 +305,9 @@ impl FakeHost {
 
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
-            ("service.dyna_profiles", "list") => Ok(json!({ "profiles": self.profile_list() })),
+            ("service.dyna_profiles", "list") => {
+                Ok(json!({ "profiles": self.profile_list()? }))
+            }
             (ROOMS_SERVICE, "create_room") => {
                 let room = json!({ "id": "r9", "name": input["name"], "paused": false });
                 self.record(service, method, input)?;
