@@ -130,16 +130,18 @@ async fn rooms_does_not_replay_an_uncertain_prompt_when_the_owner_posts_again() 
     let room_id = room["room"]["id"].as_str().unwrap();
     let session_id = room["root_session"]["id"].as_str().unwrap();
 
-    post(&host.kernel, room_id, UNCERTAIN_INPUT).await;
+    call(
+        &host.kernel,
+        ROOMS,
+        "owner_dm",
+        json!({"room_id": room_id, "session_id": session_id, "text": UNCERTAIN_INPUT}),
+    )
+    .await;
     let failed = next_settle(&mut rx).await;
     assert_eq!(failed["session_id"], session_id);
     assert_eq!(failed["outcome"], "failed", "{failed}");
-    assert!(
-        failed["error"]
-            .as_str()
-            .unwrap()
-            .contains("Fixture transient HTTP 503")
-    );
+    let failure = failed["error"].as_str().unwrap();
+    assert!(failure.contains("Fixture transient HTTP 503"));
     let binding: SessionBindingRes = serde_json::from_value(
         call(
             &host.kernel,
@@ -171,8 +173,29 @@ async fn rooms_does_not_replay_an_uncertain_prompt_when_the_owner_posts_again() 
     assert_eq!(completed["outcome"], "completed", "{completed}");
     assert_eq!(completed["final_text"], RECOVERED_ANSWER);
     assert_uncertain_wire(dir.path());
+    assert_owner_replies(&host.kernel, room_id, session_id, failure).await;
     assert!(rx.try_recv().is_err());
     host.shutdown().await;
+}
+
+async fn assert_owner_replies(kernel: &Kernel, room_id: &str, session_id: &str, failure: &str) {
+    let feed = call(kernel, ROOMS, "read_feed", json!({"room_id": room_id})).await;
+    let replies: Vec<_> = feed
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|entry| entry["from"]["session"] == session_id)
+        .collect();
+    let [dm, feed] = replies.as_slice() else {
+        panic!("expected one DM failure reply and one feed reply: {replies:?}");
+    };
+    assert_eq!(
+        dm["post"]["home"],
+        json!({"kind": "dm", "session": session_id})
+    );
+    assert_eq!(dm["post"]["text"], format!("turn failed: {failure}"));
+    assert_eq!(feed["post"]["home"], json!({"kind": "feed"}));
+    assert_eq!(feed["post"]["text"], RECOVERED_ANSWER);
 }
 
 async fn subscribe_settlements(host: &DynachoHost) -> mpsc::UnboundedReceiver<Value> {
@@ -314,12 +337,18 @@ fn assert_uncertain_wire(dir: &Path) {
     };
     assert_eq!(original["params"]["sessionId"], "original");
     assert_eq!(prompt_text(original).matches(UNCERTAIN_INPUT).count(), 1);
+    let dm_frame =
+        "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.";
+    assert!(prompt_text(original).contains(&format!("{dm_frame}\n\n{UNCERTAIN_INPUT}")));
     assert_eq!(fresh["params"]["sessionId"], "fresh");
     let (history, current) = handoff_parts(fresh);
     assert_eq!(history.matches(UNCERTAIN_INPUT).count(), 1);
     assert!(!history.contains(NEXT_INPUT));
     let (frame, input) = current.split_once("\n\n").unwrap();
-    assert!(frame.starts_with("[Dyna] From the owner, in the room feed."));
+    assert_eq!(
+        frame,
+        "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed."
+    );
     assert_eq!(input, NEXT_INPUT);
 }
 
