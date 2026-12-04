@@ -90,6 +90,8 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
         methods,
         [
             "register_view",
+            "register_view",
+            "register_slot_provider",
             "register_slot_provider",
             "register_slot_provider",
             "register_slot_provider",
@@ -97,10 +99,13 @@ fn mount_registers_the_view_and_providers_and_opens_home() {
         ]
     );
     assert_eq!(calls[0].1["id"], "dyna.settings");
-    assert_eq!(calls[1].1["slot"], "left_rail");
-    assert_eq!(calls[2].1["slot"], "dyna_settings_main");
-    assert_eq!(calls[3].1["slot"], "home_notices");
-    assert_eq!(calls[4].1["payload"]["view"], "home");
+    assert_eq!(calls[1].1["id"], "plugins");
+    assert_eq!(calls[1].1["slot"], "dyna_plugins_main");
+    assert_eq!(calls[2].1["slot"], "left_rail");
+    assert_eq!(calls[3].1["slot"], "dyna_settings_main");
+    assert_eq!(calls[4].1["slot"], "dyna_plugins_main");
+    assert_eq!(calls[5].1["slot"], "home_notices");
+    assert_eq!(calls[6].1["payload"]["view"], "home");
 }
 
 #[test]
@@ -188,6 +193,8 @@ fn the_sessions_panel_sits_beside_the_rail_in_room_views_only_when_open() {
     seed_studio(&host, json!({ "active_view": "home" }));
     assert_eq!(sessions_panel_children(&host), 0);
     seed_studio(&host, json!({ "active_view": "dyna.settings" }));
+    assert_eq!(sessions_panel_children(&host), 0);
+    seed_studio(&host, json!({ "active_view": "plugins" }));
     assert_eq!(sessions_panel_children(&host), 0);
 }
 
@@ -330,7 +337,16 @@ fn every_rail_button_is_one_icon_button_box() {
     let surface = rooms_rail();
     let mut all = Vec::new();
     buttons(rail_children(&surface), &mut all);
-    assert_eq!(all.len(), 6);
+    assert_eq!(all.len(), 7);
+    assert!(all.iter().any(|node| matches!(
+        node,
+        UiNode::ActionButton { id, icon, service, action_id, payload, .. }
+            if id == "dyna.ui.rail.plugins"
+                && icon.as_deref() == Some("puzzle")
+                && service == "service.ui.shell"
+                && action_id == "set_view"
+                && *payload == json!({ "view": "plugins" })
+    )));
     all.iter().copied().for_each(assert_icon_only);
     for room_id in ["r1", "r2"] {
         let (style, _) = tile_parts(&surface, room_id);

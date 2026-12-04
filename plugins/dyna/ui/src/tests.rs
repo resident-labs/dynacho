@@ -29,6 +29,9 @@ struct FakeHost {
     repos: Mutex<Vec<Value>>,
     profiles: Mutex<Option<Value>>,
     runtimes: Mutex<Option<Value>>,
+    kernel_status: Mutex<Option<Value>>,
+    marketplace: Mutex<Option<Value>>,
+    marketplace_calls: Mutex<usize>,
     failing: Mutex<BTreeMap<String, String>>,
 }
 
@@ -232,6 +235,47 @@ impl FakeHost {
         Ok(json!({ "ok": true }))
     }
 
+    fn kernel_status_call(&self) -> Result<Value, HostError> {
+        if let Some(message) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("kernel_status")
+            .cloned()
+        {
+            return Err(HostError::new("failed", message));
+        }
+        let status = self.kernel_status.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(status.clone().unwrap_or_else(|| json!({ "plugins": [] })))
+    }
+
+    fn marketplace_refresh_call(&self, input: &Value) -> Result<Value, HostError> {
+        let valid_input = input.is_null()
+            || input
+                .as_object()
+                .is_some_and(serde_json::Map::is_empty);
+        if !valid_input {
+            return Err(HostError::new("invalid_input", "refresh takes no fields"));
+        }
+        *self
+            .marketplace_calls
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) += 1;
+        if let Some(message) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("marketplace_refresh")
+            .cloned()
+        {
+            return Err(HostError::new("failed", message));
+        }
+        let catalog = self.marketplace.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(catalog
+            .clone()
+            .unwrap_or_else(|| json!({ "plugins": [], "bundles": [] })))
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             ("service.dyna_profiles", "list") => Ok(json!({ "profiles": self.profile_list() })),
@@ -249,6 +293,10 @@ impl FakeHost {
             }
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
+            (services::KERNEL_CONTROL, "status") => self.kernel_status_call(),
+            (crate::manifest::MARKETPLACE_SERVICE, "refresh") => {
+                self.marketplace_refresh_call(&input)
+            }
             (services::RUNTIMES, "list") => {
                 let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
                 Ok(runtimes
@@ -445,6 +493,7 @@ fn get_selection_defaults_to_first_room_and_persists_it() {
 
 mod new_room;
 mod paused_rooms;
+mod plugins;
 mod rail;
 mod settings;
 mod settings_room_repos;
