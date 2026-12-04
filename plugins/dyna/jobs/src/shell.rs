@@ -176,7 +176,18 @@ async fn run_in(
             services::SHELL_LOCAL,
             "run",
             &json!({ "cwd": cwd, "command": command, "timeout_ms": 15_000, "session_id": session_id }),
-        ).await,
+        )
+        .await
+        .map_err(|err| {
+            if err.code == "service_not_found" {
+                HostError::new(
+                    "shell_local_unavailable",
+                    "local shell execution is unavailable because service.shell_local is not mounted",
+                )
+            } else {
+                err
+            }
+        }),
         Place::Sandbox { service, session_id, cwd } => {
             let req = InvokeToolReq {
                 session_id: session_id.to_owned(),
