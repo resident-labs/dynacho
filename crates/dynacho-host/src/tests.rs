@@ -46,7 +46,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
 ];
 
 const EXPECTED_NACHO_PLUGINS: &[&str] = &[
-    "nacho.host.browser-auth",
     "nacho.host.env-local",
     "nacho.host.exec-local-wasm",
     "nacho.host.http-local",
@@ -62,25 +61,14 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.commands",
     "nacho.durable-loop",
     "nacho.ui-registry",
-    "nacho.providers",
     "nacho.catalog.models-dev",
-    "nacho.provider.anthropic",
-    "nacho.provider.deepseek",
-    "nacho.provider.openai",
-    "nacho.provider.openrouter",
-    "nacho.provider.gemini",
-    "nacho.provider.ollama",
-    "nacho.provider.alibaba-token-plan",
-    "nacho.provider.opencode-go",
     "nacho.accounts",
     "nacho.github",
-    "nacho.plugin-repos",
     "nacho.runtime.registry",
     "nacho.runtime.local",
     "nacho.runtime.cloudflare",
     "nacho.ui.theme-obsidian",
     "nacho.ui.shell",
-    "nacho.ui.conversation",
     "nacho.rpc-acp",
 ];
 
@@ -506,7 +494,45 @@ async fn a_host_without_the_wasm_ui_boots_and_does_not_have_it() {
         .unwrap();
     let ids: Vec<String> = host.kernel.status().plugins.into_iter().map(|p| p.id).collect();
     assert!(!ids.iter().any(|id| id == "dyna.home" || id == "dyna.ui" || id == "dyna.rooms-ui"));
+    assert_shell_without_room_views(&host).await;
     host.shutdown().await;
+}
+
+#[tokio::test]
+async fn safe_mode_has_no_stock_conversation_fallback() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), true)
+        .await
+        .unwrap();
+    assert_shell_without_room_views(&host).await;
+    host.shutdown().await;
+}
+
+async fn assert_shell_without_room_views(host: &DynachoHost) {
+    let (center_stage, surface) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let center_stage: Value = host
+            .kernel
+            .call_service(
+                "service.ui.shell",
+                "render_slot",
+                Payload::json(&json!({"slot": "center_stage"})).unwrap(),
+            )
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        let surface: nacho_contracts::ui::UiSurface = host
+            .kernel
+            .call_service("service.ui.shell", "render_ui", Payload::empty())
+            .await
+            .unwrap()
+            .parse_json()
+            .unwrap();
+        (center_stage, surface)
+    })
+    .await
+    .expect("the shell renders without Dyna views");
+    assert_eq!(center_stage, json!({"nodes": []}));
+    assert_eq!(surface.id, "nacho.ui.shell.window-root");
 }
 
 #[tokio::test(flavor = "multi_thread")]

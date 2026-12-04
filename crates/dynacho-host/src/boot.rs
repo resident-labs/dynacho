@@ -41,12 +41,24 @@ use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const REPLACED_NACHO_PLUGINS: [&str; 5] = [
+const REPLACED_NACHO_PLUGINS: [&str; 17] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
+    "nacho.ui.conversation",
     "nacho.ui.workbench",
     "nacho.plugin-devtools",
+    "nacho.provider.anthropic",
+    "nacho.provider.deepseek",
+    "nacho.provider.openai",
+    "nacho.provider.openrouter",
+    "nacho.provider.gemini",
+    "nacho.provider.ollama",
+    "nacho.provider.alibaba-token-plan",
+    "nacho.provider.opencode-go",
+    "nacho.providers",
+    "nacho.plugin-repos",
+    "nacho.host.browser-auth",
 ];
 const STRIPPED_NACHO_TOOL_PLUGINS: [&str; 1] = ["nacho.github"];
 static EPHEMERAL_CONNECT_SEQ: AtomicU64 = AtomicU64::new(1);
