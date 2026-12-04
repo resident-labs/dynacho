@@ -86,12 +86,17 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
             && selection.active_room_id.as_deref() == Some(room.id.as_str());
         room_tile(room, active)
     }));
+    let new_room_action = if rooms.is_empty() && studio.active_view == VIEW_SETTINGS {
+        "ui.select_home"
+    } else {
+        new_room::ACTION_OPEN
+    };
     body.push(button(
         "dyna.ui.rail.new-room".to_owned(),
         "Create a room",
         "plus",
         ButtonVariant::Icon,
-        own_target(new_room::ACTION_OPEN, Value::Null),
+        own_target(new_room_action, Value::Null),
     ));
     let plugins = shell_view_button(
         "dyna.ui.rail.plugins",

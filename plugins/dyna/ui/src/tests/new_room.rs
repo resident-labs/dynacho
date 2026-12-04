@@ -482,7 +482,14 @@ fn first_room_stays_mandatory_outside_settings_and_rail_plus_returns_home() {
 
     super::rail::seed_studio(&host, json!({ "active_view": "dyna.settings" }));
     assert!(modal(&host).is_none());
-    act(&host, "new_room.open", Value::Null);
+    let tree = serde_json::to_value(render(&host, "left_rail")).unwrap();
+    let plus = find(&tree, "id", "dyna.ui.rail.new-room").unwrap();
+    assert_eq!(plus["action_id"], "ui.select_home");
+    act(
+        &host,
+        plus["action_id"].as_str().unwrap(),
+        plus["payload"].clone(),
+    );
     assert_eq!(last_view(&host), "home");
 }
 

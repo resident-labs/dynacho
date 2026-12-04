@@ -479,10 +479,6 @@ pub(crate) async fn handle<H: Host + ?Sized>(
 }
 
 async fn open<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    if rooms::list_rooms(host).await?.is_empty() {
-        crate::api::select_home(host).await?;
-        return Ok(done());
-    }
     let form = store::get::<_, u32>(host, FORM_KEY)
         .await?
         .unwrap_or_default()
