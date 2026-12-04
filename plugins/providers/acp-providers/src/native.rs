@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -17,10 +16,10 @@ use crate::boxed_mcp;
 use crate::external_turn;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
-    DEFAULT_BIND_ADDR, ID, PRE_TURN_PRIORITY, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED,
+    ID, PRE_TURN_PRIORITY, PROVIDES, REQUIRES, SERVICE, TOPIC_UI_UPDATED,
     TOPIC_USAGE_REFRESH_REQUESTED, VERSION,
 };
-use crate::mcp::{self, McpServerHandle};
+use crate::mcp;
 use crate::supervisor::{DEFAULT_IDLE_TIMEOUT, DEFAULT_REAP_INTERVAL, spawn_reaper};
 use crate::turn::AgentCliState;
 use crate::vendor::AcpVendor;
@@ -30,14 +29,13 @@ struct PluginConfig {
     #[serde(default)]
     data_dir: Option<PathBuf>,
     #[serde(default)]
-    bind_addr: Option<String>,
+    mcp_base_url: Option<String>,
     boxed_mcp_base_url: Option<String>,
 }
 
 struct MountedState {
     ctx: Context,
     state: Arc<AgentCliState>,
-    mcp_server: McpServerHandle,
     _reaper_shutdown: oneshot::Sender<()>,
 }
 
@@ -62,12 +60,14 @@ impl DynaAgentCliNativePlugin {
         }
     }
 
-    pub fn mcp_addr(&self) -> Option<SocketAddr> {
-        self.mounted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .map(|m| m.mcp_server.addr)
+    pub fn sandbox_mcp_router(self: Arc<Self>) -> Router {
+        mcp::sandbox_router(move || {
+            let (ctx, state) = self.mounted_pair().ok()?;
+            Some((
+                Arc::new(ContextHost { ctx }),
+                Arc::clone(&state.mcp_registry),
+            ))
+        })
     }
 
     pub fn boxed_mcp_router(self: Arc<Self>) -> Router {
@@ -148,11 +148,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 config.parse_json().unwrap_or_default()
             };
             let data_dir = cfg.data_dir.unwrap_or_else(|| self.default_data_dir.clone());
-            let bind_addr = cfg
-                .bind_addr
-                .as_deref()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or(DEFAULT_BIND_ADDR);
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
@@ -162,6 +157,12 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 self.vendors.clone(),
                 Arc::clone(&self.process_runtime),
             );
+            state.mcp_base_url = cfg
+                .mcp_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.trim_end_matches('/').to_owned());
             state.boxed_mcp_base_url = cfg
                 .boxed_mcp_base_url
                 .as_deref()
@@ -178,11 +179,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                         .await;
                 })
             }));
-            let mcp_server =
-                mcp::spawn_server(bind_addr, Arc::clone(&host), Arc::clone(&state.mcp_registry))
-                    .await
-                    .map_err(kernel_error)?;
-            state.set_mcp_addr(mcp_server.addr);
             api::register_services(&state, &*host)
                 .await
                 .map_err(kernel_error)?;
@@ -194,7 +190,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             *self.mounted.lock().unwrap_or_else(|e| e.into_inner()) = Some(MountedState {
                 ctx,
                 state,
-                mcp_server,
                 _reaper_shutdown: reaper_shutdown,
             });
             Ok(())

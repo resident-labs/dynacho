@@ -10,7 +10,7 @@ use super::{FakeHost, make_mcp_auth, post_mcp};
 use crate::api::dispatch;
 use crate::boxed_mcp::{AVAILABLE, ISSUE, REVOKE};
 use crate::manifest::TOOLS_SERVICE;
-use crate::mcp::{self, McpRegistry};
+use crate::mcp;
 use crate::tests::temp_data_dir;
 use crate::turn::AgentCliState;
 
@@ -259,13 +259,11 @@ async fn cli_and_box_listeners_do_not_accept_each_others_credentials() {
     let auth = make_mcp_auth();
     let cli_bearer = auth.bearer.clone();
     rig.state.mcp_registry.insert(SID.to_owned(), auth);
-    let cli = mcp::spawn_server(
-        "127.0.0.1:0",
+    let cli = crate::tests::spawn_sandbox_test_server(
         Arc::clone(&rig.host),
         Arc::clone(&rig.state.mcp_registry),
     )
-    .await
-    .unwrap();
+    .await;
     let list = rpc("tools/list", Value::Null);
     let cli_url = format!("http://{}/mcp/{SID}/sandbox", cli.addr);
     assert_eq!(post_mcp(&rig.url, &cli_bearer, list.clone()).await.0, 401);
@@ -305,13 +303,11 @@ async fn declaration_hook_enriches_only_model_tools_after_exclusions() {
     auth.excluded_tools.push("external".to_owned());
     let cli_bearer = auth.bearer.clone();
     rig.state.mcp_registry.insert(SID.to_owned(), auth);
-    let cli = mcp::spawn_server(
-        "127.0.0.1:0",
+    let cli = crate::tests::spawn_sandbox_test_server(
         Arc::clone(&rig.host),
         Arc::clone(&rig.state.mcp_registry),
     )
-    .await
-    .unwrap();
+    .await;
     let list = rpc("tools/list", Value::Null);
     let cli_url = format!("http://{}/mcp/{SID}/sandbox", cli.addr);
     let (_, model) = post_mcp(&cli_url, &cli_bearer, list.clone()).await;
@@ -382,11 +378,4 @@ async fn boxed_body_is_limited_and_cli_binding_rejects_non_loopback() {
         .await
         .unwrap();
     assert_eq!(response.status().as_u16(), 413);
-    let result = mcp::spawn_server(
-        "0.0.0.0:0",
-        Arc::clone(&rig.host),
-        Arc::new(McpRegistry::default()),
-    )
-    .await;
-    assert!(matches!(result, Err(error) if error.code == "mcp_bind"));
 }

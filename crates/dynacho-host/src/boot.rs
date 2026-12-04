@@ -89,6 +89,7 @@ pub struct DynachoHost {
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
+    sandbox_mcp_shutdown: std::sync::Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     mounted_ids: Vec<String>,
 }
 
@@ -174,22 +175,22 @@ impl DynachoHost {
             let loaded = load_wasm_dir(&kernel, dir).await;
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
-        let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner, boxed_mcp) =
-            mount_all_stages(&kernel, &opts, &mut mounted_ids).await?;
+        let core = mount_all_stages(&kernel, &opts, &mut mounted_ids).await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }
         Ok(Self {
             kernel,
             rpc,
-            owner,
-            connect,
+            owner: core.owner,
+            connect: core.connect,
             connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
             git_bind,
-            boxed_mcp,
+            boxed_mcp: core.boxed_mcp,
             app_path: crate::http::app_path(),
-            ephemeral_connect_dir,
-            ephemeral_files_dir,
+            ephemeral_connect_dir: core.ephemeral_connect_dir,
+            ephemeral_files_dir: core.ephemeral_files_dir,
+            sandbox_mcp_shutdown: std::sync::Mutex::new(Some(core.sandbox_mcp_shutdown)),
             mounted_ids,
         })
     }
@@ -202,6 +203,11 @@ impl DynachoHost {
         for plugin_id in self.mounted_ids.iter().rev() {
             let _ = self.kernel.unload(plugin_id).await;
         }
+        let _ = self
+            .sandbox_mcp_shutdown
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
         if let Some(dir) = self.ephemeral_connect_dir.as_deref() {
             let _ = std::fs::remove_dir_all(dir);
         }
@@ -211,13 +217,20 @@ impl DynachoHost {
     }
 }
 
-type MountedCore = (
-    Arc<DynaConnectNativePlugin>,
-    Option<PathBuf>,
-    Option<PathBuf>,
-    Arc<OwnerBridgePlugin>,
-    Option<axum::Router>,
-);
+struct MountedCore {
+    connect: Arc<DynaConnectNativePlugin>,
+    ephemeral_connect_dir: Option<PathBuf>,
+    ephemeral_files_dir: Option<PathBuf>,
+    owner: Arc<OwnerBridgePlugin>,
+    boxed_mcp: Option<axum::Router>,
+    sandbox_mcp_shutdown: tokio::sync::oneshot::Sender<()>,
+}
+
+struct Stage3Infra {
+    ephemeral_files_dir: Option<PathBuf>,
+    boxed_mcp: Option<axum::Router>,
+    sandbox_mcp_shutdown: tokio::sync::oneshot::Sender<()>,
+}
 
 async fn mount_all_stages(
     kernel: &Kernel,
@@ -226,7 +239,7 @@ async fn mount_all_stages(
 ) -> Result<MountedCore, BootError> {
     let plugins = opts.plugins;
     mount_stage_2_core(kernel, plugins, mounted_ids).await?;
-    let (ephemeral_files_dir, boxed_mcp) = mount_stage_3_infra(kernel, opts, mounted_ids).await?;
+    let stage3 = mount_stage_3_infra(kernel, opts, mounted_ids).await?;
     let (connect, ephemeral_connect_dir) = mount_connect(
         kernel,
         &plugins.connect,
@@ -244,13 +257,14 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    Ok((
+    Ok(MountedCore {
         connect,
         ephemeral_connect_dir,
-        ephemeral_files_dir,
+        ephemeral_files_dir: stage3.ephemeral_files_dir,
         owner,
-        boxed_mcp,
-    ))
+        boxed_mcp: stage3.boxed_mcp,
+        sandbox_mcp_shutdown: stage3.sandbox_mcp_shutdown,
+    })
 }
 
 async fn mount_stage_2_core(
@@ -307,7 +321,7 @@ async fn mount_stage_3_infra(
     kernel: &Kernel,
     opts: &BootOpts<'_>,
     mounted: &mut Vec<String>,
-) -> Result<(Option<PathBuf>, Option<axum::Router>), BootError> {
+) -> Result<Stage3Infra, BootError> {
     mount_runtimes(kernel, mounted).await?;
     let ephemeral_files_dir = mount_attachments_stack(kernel, opts.nacho_db, mounted).await?;
     register(
@@ -320,7 +334,8 @@ async fn mount_stage_3_infra(
     let boxed_mcp_base_url = opts
         .git_bind
         .and(opts.plugins.agent_cli.boxed_mcp_base_url.as_deref());
-    let (agent_cli, agent_cli_payload) = build_agent_cli(opts, boxed_mcp_base_url)?;
+    let (agent_cli, agent_cli_payload, sandbox_mcp_shutdown) =
+        build_agent_cli(opts, boxed_mcp_base_url).await?;
     register(
         kernel,
         Arc::clone(&agent_cli) as Arc<dyn PluginInstance>,
@@ -335,10 +350,11 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    Ok((
+    Ok(Stage3Infra {
         ephemeral_files_dir,
-        boxed_mcp_base_url.map(|_| agent_cli.boxed_mcp_router()),
-    ))
+        boxed_mcp: boxed_mcp_base_url.map(|_| agent_cli.boxed_mcp_router()),
+        sandbox_mcp_shutdown,
+    })
 }
 
 async fn mount_runtimes(
@@ -437,10 +453,40 @@ async fn mount_connect(
     Ok((connect, ephemeral))
 }
 
-fn build_agent_cli(
+async fn spawn_sandbox_mcp_listener(
+    bind_addr: &str,
+    router: axum::Router,
+) -> Result<(String, tokio::sync::oneshot::Sender<()>), BootError> {
+    let listener = tokio::net::TcpListener::bind(bind_addr).await?;
+    let addr = listener.local_addr()?;
+    if !addr.ip().is_loopback() {
+        return Err(BootError::Io(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "ACP sandbox MCP must listen on loopback",
+        )));
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router)
+            .with_graceful_shutdown(async move {
+                let _ = rx.await;
+            })
+            .await;
+    });
+    Ok((format!("http://{addr}"), tx))
+}
+
+async fn build_agent_cli(
     opts: &BootOpts<'_>,
     boxed_mcp_base_url: Option<&str>,
-) -> Result<(Arc<DynaAgentCliNativePlugin>, Payload), BootError> {
+) -> Result<
+    (
+        Arc<DynaAgentCliNativePlugin>,
+        Payload,
+        tokio::sync::oneshot::Sender<()>,
+    ),
+    BootError,
+> {
     let cfg = &opts.plugins.agent_cli;
     let data_dir = cfg
         .data_dir
@@ -464,12 +510,20 @@ fn build_agent_cli(
         vendors,
         process_runtime,
     ));
+    let bind_addr = cfg
+        .bind_addr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1:0");
+    let (mcp_base_url, sandbox_mcp_shutdown) =
+        spawn_sandbox_mcp_listener(bind_addr, Arc::clone(&plugin).sandbox_mcp_router()).await?;
     let payload = json_payload(&json!({
         "data_dir": data_dir,
-        "bind_addr": cfg.bind_addr,
+        "mcp_base_url": mcp_base_url,
         "boxed_mcp_base_url": boxed_mcp_base_url,
     }))?;
-    Ok((plugin, payload))
+    Ok((plugin, payload, sandbox_mcp_shutdown))
 }
 
 async fn mount_stage_4_coordination(

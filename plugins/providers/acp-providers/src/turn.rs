@@ -1,5 +1,4 @@
 use std::collections::HashMap;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -38,7 +37,7 @@ pub struct AgentCliState {
     pub vendors: HashMap<String, Arc<dyn AcpVendor>>,
     pub(crate) supervisor: Arc<Supervisor>,
     pub(crate) mcp_registry: Arc<McpRegistry>,
-    pub(crate) mcp_addr: Mutex<Option<SocketAddr>>,
+    pub(crate) mcp_base_url: Option<String>,
     pub(crate) boxed_mcp_base_url: Option<String>,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
@@ -61,7 +60,7 @@ impl AgentCliState {
             vendors,
             supervisor: Arc::new(Supervisor::default()),
             mcp_registry: Arc::new(McpRegistry::default()),
-            mcp_addr: Mutex::new(None),
+            mcp_base_url: None,
             boxed_mcp_base_url: None,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
@@ -95,10 +94,6 @@ impl AgentCliState {
 
     pub(crate) fn process_runtime(&self) -> Arc<dyn ProcessRuntime> {
         Arc::clone(&self.process_runtime)
-    }
-
-    pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {
-        *self.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr);
     }
 
     async fn spawn_client(
@@ -725,11 +720,11 @@ async fn mcp_server_specs<H: Host + ?Sized>(
     bearer: &str,
 ) -> (Vec<Value>, Vec<String>, bool) {
     let mut servers = Vec::new();
-    if let Some(addr) = *state.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) {
+    if let Some(base_url) = state.mcp_base_url.as_deref() {
         servers.push(json!({
             "name": "sandbox",
             "type": "http",
-            "url": format!("http://{addr}/mcp/{session_id}/sandbox"),
+            "url": format!("{base_url}/mcp/{session_id}/sandbox"),
             "headers": [{ "name": "Authorization", "value": format!("Bearer {bearer}") }],
         }));
     }

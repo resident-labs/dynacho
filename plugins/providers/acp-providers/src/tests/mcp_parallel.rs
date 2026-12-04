@@ -41,9 +41,8 @@ async fn mcp_pr_finishes_while_same_session_shell_invoke_is_waiting() {
     let auth = make_mcp_auth();
     let in_flight = Arc::clone(&auth.in_flight);
     registry.insert("parallel".to_owned(), auth);
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let url = format!("http://{}/mcp/parallel/sandbox", server.addr);
     let probe = async {
         let (shell, ()) = tokio::join!(

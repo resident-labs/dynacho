@@ -68,7 +68,7 @@ async fn mcp_sandbox_bearer_auth_and_roundtrip_via_tools_core() {
     let host = Arc::new(FakeHost::new());
     host.thread_sandboxes.lock().unwrap().insert("s_remote".to_owned(), "fake-sandbox".to_owned());
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry)).await.unwrap();
+    let server = crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     registry.insert("s_remote".to_owned(), make_mcp_auth());
     registry.insert("s_local".to_owned(), make_mcp_auth());
 
@@ -160,9 +160,8 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
         json!({ "name": "write_file", "description": "fs", "parameters": {} }),
     ]);
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth = make_mcp_auth();
     auth.excluded_tools = excluded;
     registry.insert("s_dedup".to_owned(), auth);
@@ -178,7 +177,7 @@ async fn mcp_sandbox_excludes_extra_mcp_server_tools_and_glob_patterns() {
     assert_eq!(names, ["read_file", "write_file"]);
 }
 
-async fn setup_mode_mcp(sid: &str, mode: &str) -> (Arc<FakeHost>, mcp::McpServerHandle, String) {
+async fn setup_mode_mcp(sid: &str, mode: &str) -> (Arc<FakeHost>, crate::tests::TestSandboxServer, String) {
     let host = Arc::new(FakeHost::new());
     host.tool_defs.lock().unwrap().push(json!({
         "name": "code_exec",
@@ -190,9 +189,8 @@ async fn setup_mode_mcp(sid: &str, mode: &str) -> (Arc<FakeHost>, mcp::McpServer
         .unwrap()
         .insert(sid.to_owned(), mode.to_owned());
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     registry.insert(sid.to_owned(), make_mcp_auth());
     let url = format!("http://{}/mcp/{sid}/sandbox", server.addr);
     (host, server, url)
@@ -326,9 +324,8 @@ async fn a_missing_acp_result_saves_the_exact_capped_mcp_reply() {
     let host = Arc::new(FakeHost::new());
     let registry = Arc::new(McpRegistry::default());
     registry.insert("ses_r".to_owned(), make_mcp_auth());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let url = format!("http://{}/mcp/ses_r/sandbox", server.addr);
     let arguments = json!({"path":"🦊".repeat(4_000), "toolSummary":"read"});
     let (_, response) = post_mcp(&url, "secret123", json!({
@@ -362,9 +359,8 @@ async fn uncapped_mcp_replies_are_retained_for_success_and_failure_within_the_bo
     auth.vendor = FakeVendor::arc("fake-vibe", false);
     let vendor = Arc::clone(&auth.vendor);
     registry.insert("ses_r".to_owned(), auth);
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let url = format!("http://{}/mcp/ses_r/sandbox", server.addr);
     let mut projection = TurnProjection::with_mcp(registry.session_telemetry("ses_r"), vendor);
     for (tool, arguments, ok, retained) in [
@@ -534,9 +530,8 @@ fn late_telemetry_from_an_old_attempt_cannot_match_in_the_next_attempt() {
 async fn mcp_sandbox_forwards_code_exec_js_arguments_intact() {
     let host = Arc::new(FakeHost::new());
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     registry.insert("s_box".to_owned(), make_mcp_auth());
 
     let url = format!("http://{}/mcp/s_box/sandbox", server.addr);
@@ -583,9 +578,8 @@ async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct
         json!({ "name": "github_whoami", "description": "excluded tool", "parameters": {} }),
     ]);
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth = make_mcp_auth();
     auth.excluded_tools = vec!["github_*".to_owned()];
     registry.insert("s_managed".to_owned(), auth);
@@ -630,9 +624,8 @@ async fn mcp_bridge_routes_registered_managed_tool_via_tools_core_without_direct
 async fn mcp_bridge_enforces_exclusions_cross_session_isolation_ping_and_revocation() {
     let host = Arc::new(FakeHost::new());
     let registry = Arc::new(McpRegistry::default());
-    let server = mcp::spawn_server("127.0.0.1:0", Arc::clone(&host), Arc::clone(&registry))
-        .await
-        .unwrap();
+    let server =
+        crate::tests::spawn_sandbox_test_server(Arc::clone(&host), Arc::clone(&registry)).await;
     let mut auth_a = make_mcp_auth();
     auth_a.bearer = "token_a".to_owned();
     auth_a.excluded_tools = vec!["github_*".to_owned()];

@@ -775,6 +775,32 @@ pub(crate) fn test_process_runtime() -> Arc<dyn runtime_process::ProcessRuntime>
     Arc::new(agent_cli_host::AgentCliHost::new())
 }
 
+pub(crate) struct TestSandboxServer {
+    pub(crate) addr: std::net::SocketAddr,
+    _shutdown: tokio::sync::oneshot::Sender<()>,
+}
+
+pub(crate) async fn spawn_sandbox_test_server<H: crate::host::Host + 'static>(
+    host: Arc<H>,
+    registry: Arc<crate::mcp::McpRegistry>,
+) -> TestSandboxServer {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = crate::mcp::sandbox_router(move || Some((Arc::clone(&host), Arc::clone(&registry))));
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app)
+            .with_graceful_shutdown(async move {
+                let _ = rx.await;
+            })
+            .await;
+    });
+    TestSandboxServer {
+        addr,
+        _shutdown: tx,
+    }
+}
+
 fn test_state(tag: &str, vendors: Vec<Arc<dyn AcpVendor>>, log: Arc<FakeAcpLog>) -> AgentCliState {
     let mut state = AgentCliState::new(temp_data_dir(tag), vendors, test_process_runtime());
     state.cancel_timeout = Duration::from_millis(80);

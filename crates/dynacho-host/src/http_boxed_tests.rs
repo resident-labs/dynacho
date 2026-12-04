@@ -146,3 +146,17 @@ async fn boxed_mcp_uses_the_current_plugin_mount_without_rebuilding_the_router()
     );
     host.shutdown().await;
 }
+
+#[tokio::test]
+async fn sandbox_mcp_listener_rejects_non_loopback_bind_addr() {
+    let mut plugins = crate::config::PluginsConfig::default();
+    plugins.agent_cli.bind_addr = Some("0.0.0.0:0".to_owned());
+    let err = DynachoHost::boot_in_memory(&plugins, true)
+        .await
+        .err()
+        .expect("non-loopback sandbox MCP bind address must fail");
+    assert!(
+        err.to_string().contains("loopback"),
+        "expected loopback rejection, got: {err}"
+    );
+}
