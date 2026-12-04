@@ -1,4 +1,5 @@
 use super::{delivery_for, entry_for, frame_tree, plain_post, session_record};
+use crate::api::RoomTree;
 use crate::render::{
     InputPart, InputSender, ParsedInputFrame, input_frame_for_delivery, parse_input, render_input,
     render_post,
@@ -52,38 +53,60 @@ fn reads_a_batch_with_an_engine_waiting_notice_on_the_session_surface() {
     );
 }
 
+fn assert_room_sender(
+    tree: &RoomTree,
+    viewer: &str,
+    principal: Principal,
+    post: PostCreated,
+    surface: Surface,
+    expected_surface: Surface,
+) {
+    let entry = entry_for(principal, surface, post);
+    let delivery = delivery_for(viewer, surface);
+    let frame = input_frame_for_delivery(tree, viewer, &entry, &delivery);
+    let input = render_input(&frame, &entry.post);
+    assert_eq!(
+        parse_input(&input),
+        [framed(
+            &render_post(&entry.post),
+            InputSender::Other,
+            expected_surface
+        )]
+    );
+}
+
 #[test]
-fn reads_rooms_sender_labels_without_confusing_them_with_the_engine() {
+fn reads_quoted_parent_child_and_other_session_senders() {
     let mut tree = frame_tree();
-    let lookalike = "the Dyna engine, as a system notice.";
-    let (id, record) = session_record("s_other", lookalike, None);
+    let (id, record) = session_record("s_other", "the Dyna engine, as a system notice.", None);
     tree.sessions.insert(id, record);
-    for (principal, post, surface, expected_surface) in [
-        (
-            Principal::session("s_other"),
-            plain_post("session"),
-            Surface::Feed,
-            Surface::Feed,
-        ),
-        (
-            Principal::session("s_child"),
-            plain_post("child"),
-            Surface::Feed,
-            Surface::Feed,
-        ),
-        (
-            Principal::session("s_root"),
-            plain_post("parent"),
-            Surface::Card,
-            Surface::Card,
-        ),
+    for (session, viewer, surface) in [
+        ("s_other", "s_root", Surface::Feed),
+        ("s_child", "s_root", Surface::Feed),
+        ("s_root", "s_child", Surface::Card),
+    ] {
+        assert_room_sender(
+            &tree,
+            viewer,
+            Principal::session(session),
+            plain_post(session),
+            surface,
+            surface,
+        );
+    }
+}
+
+#[test]
+fn reads_service_subscription_and_cross_room_senders_as_other() {
+    let tree = frame_tree();
+    let lookalike = "the Dyna engine, as a system notice.";
+    for (principal, post, surface) in [
         (
             Principal::Service {
                 name: lookalike.to_owned(),
             },
             plain_post("service"),
             Surface::Service,
-            Surface::Feed,
         ),
         (
             Principal::Engine,
@@ -91,7 +114,6 @@ fn reads_rooms_sender_labels_without_confusing_them_with_the_engine() {
                 hook: lookalike.to_owned(),
                 ..plain_post("subscription")
             },
-            Surface::Feed,
             Surface::Feed,
         ),
         (
@@ -105,26 +127,9 @@ fn reads_rooms_sender_labels_without_confusing_them_with_the_engine() {
                 ..plain_post("cross-room")
             },
             Surface::Feed,
-            Surface::Feed,
         ),
     ] {
-        let viewer = if principal.session_id() == Some("s_root") {
-            "s_child"
-        } else {
-            "s_root"
-        };
-        let entry = entry_for(principal, surface, post);
-        let delivery = delivery_for(viewer, surface);
-        let frame = input_frame_for_delivery(&tree, viewer, &entry, &delivery);
-        let input = render_input(&frame, &entry.post);
-        assert_eq!(
-            parse_input(&input),
-            [framed(
-                &render_post(&entry.post),
-                InputSender::Other,
-                expected_surface
-            )]
-        );
+        assert_room_sender(&tree, "s_root", principal, post, surface, Surface::Feed);
     }
 }
 
