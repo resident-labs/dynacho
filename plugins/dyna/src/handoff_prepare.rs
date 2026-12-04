@@ -5,7 +5,7 @@ use dyna_session_contracts::{
 use nacho_contracts::agent::{LoopCheckpoint, RunTurnReq};
 use nacho_contracts::providers::non_default_account_id;
 
-use crate::account_switch;
+use crate::account_switch::{self, Continuation};
 use crate::handoff_admission::{self, AccountRequest};
 use crate::handoff_log;
 use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
@@ -37,10 +37,9 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
         admit(
             host,
             &providers,
-            previous.as_ref(),
-            checkpoint.as_ref(),
+            (previous.as_ref(), checkpoint.as_ref(), &native),
             &profile,
-            request,
+            session_id,
         )
         .await?
     } else {
@@ -100,38 +99,55 @@ fn outgoing<'a>(
 async fn admit<H: Host + ?Sized>(
     host: &H,
     providers: &[AccountProvider],
-    previous: Option<&AdmittedTurn>,
-    checkpoint: Option<&LoopCheckpoint>,
+    (previous, checkpoint, native): (
+        Option<&AdmittedTurn>,
+        Option<&LoopCheckpoint>,
+        &SessionBindingRes,
+    ),
     profile: &TurnModel,
-    request: &RunTurnReq,
+    session_id: &str,
 ) -> Result<BoundModel, HostError> {
-    let config = &request.model_config;
+    let config = &profile.model_config;
     let api = profile.api_binding.as_ref();
     let id = api.map_or(config.provider.as_str(), |b| &b.provider_id);
     let model = api.map_or(config.model.as_str(), |b| &b.model);
     let provider = handoff_admission::provider(providers, id)?;
-    let previous_account = previous
-        .filter(|turn| turn.binding.provider == id)
-        .and_then(|turn| non_default_account_id(Some(&turn.binding.account)))
+    let previous_account = native
+        .owner
+        .as_ref()
+        .filter(|owner| owner.provider_id == id)
+        .map(|owner| owner.account_id.as_str())
+        .or_else(|| {
+            previous
+                .filter(|turn| turn.binding.provider == id)
+                .map(|turn| turn.binding.account.as_str())
+        })
         .or_else(|| {
             checkpoint
                 .filter(|cp| cp.model_config.provider == id)
-                .and_then(|cp| non_default_account_id(cp.model_config.account_id.as_deref()))
+                .and_then(|cp| cp.model_config.account_id.as_deref())
         });
-    let from = account_switch::source(host, &request.session_id).await?;
+    let previous_account = non_default_account_id(previous_account);
+    let continuation = account_switch::source(host, session_id).await?;
+    let (from_account, recovered_account) = match continuation.as_ref() {
+        Some(Continuation::AccountChange { provider, from }) if provider == id => {
+            (Some(from.as_str()), None)
+        }
+        Some(Continuation::NativeRecovery { provider, account }) if provider == id => {
+            (None, Some(account.as_str()))
+        }
+        _ => (None, None),
+    };
     let account = handoff_admission::account(
         host,
         AccountRequest {
-            session_id: &request.session_id,
+            session_id,
             provider,
             model,
-            explicit: config.account_id.as_deref(),
+            explicit: config.account_id.as_deref().or(recovered_account),
             previous_account: previous_account.as_deref(),
             continuing: previous.map_or(checkpoint.is_some(), |turn| turn.binding.provider == id),
-            from_account: from
-                .as_ref()
-                .filter(|source| source.provider_id == id)
-                .map(|source| source.from_account_id.as_str()),
+            from_account,
         },
     )
     .await?;

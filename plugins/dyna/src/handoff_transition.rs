@@ -20,7 +20,10 @@ pub(crate) fn needs_fresh(
     let source = &previous.binding;
     let confirmed = if source.runtime.is_some() {
         !native.unusable
-            && previous.delivery != Delivery::Pending
+            && !matches!(
+                previous.delivery,
+                Delivery::Pending | Delivery::NativeRefused
+            )
             && native.owner.as_ref().is_some_and(|owner| {
                 owner.provider_id == source.provider && owner.account_id == source.account
             })

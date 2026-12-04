@@ -1,5 +1,6 @@
 use dyna_accounts_contracts::{
-    AccountProvider, PromptOutcome, SESSION_BINDING, SessionBindingReq, SessionBindingRes,
+    AccountProvider, PromptOutcome, PromptRefusalReason, SESSION_BINDING, SessionBindingReq,
+    SessionBindingRes,
 };
 use dyna_handoff::Binding;
 use nacho_contracts::agent::LoopCheckpoint;
@@ -45,6 +46,7 @@ fn effort_name(effort: ReasoningEffort) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) enum Delivery {
     Unsent,
+    NativeRefused,
     Pending,
     Inline,
 }
@@ -115,12 +117,19 @@ pub(crate) async fn finish<H: Host + ?Sized>(
             .last_prompt
             .filter(|prompt| prompt.turn_id == turn.loop_turn_id)
         {
-            Some(prompt) => match prompt.outcome {
-                PromptOutcome::Accepted => Delivery::Inline,
-                PromptOutcome::RefusedBeforePrompt | PromptOutcome::PromptDropped => {
+            Some(prompt) => match (prompt.outcome, prompt.refusal_reason) {
+                (PromptOutcome::Accepted, _) => Delivery::Inline,
+                (
+                    PromptOutcome::RefusedBeforePrompt,
+                    Some(
+                        PromptRefusalReason::NativeSessionLost
+                        | PromptRefusalReason::ModelSwitchUnsupported,
+                    ),
+                ) => Delivery::NativeRefused,
+                (PromptOutcome::RefusedBeforePrompt | PromptOutcome::PromptDropped, _) => {
                     Delivery::Unsent
                 }
-                PromptOutcome::Uncertain => Delivery::Pending,
+                (PromptOutcome::Uncertain, _) => Delivery::Pending,
             },
             None => Delivery::Pending,
         }
@@ -151,5 +160,5 @@ pub(crate) async fn may_have_dispatched<H: Host + ?Sized>(
     };
     Ok(checkpoint(host, session_id)
         .await?
-        .is_some_and(|cp| turn.checkpoint_matches(&cp)))
+        .is_some_and(|cp| cp.turn_id >= turn.loop_turn_id))
 }

@@ -353,15 +353,7 @@ pub(crate) async fn commit_settle<H: Host + ?Sized>(
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
     let active = rt.value.active_turn.take();
-    if let Some(source) = &rt.value.switch_source
-        && let Ok(Some(admitted)) = crate::handoff_state::read(host, &req.session_id).await
-        && admitted.room_turn_id == req.turn_id
-        && admitted.delivery == crate::handoff_state::Delivery::Inline
-        && (admitted.binding.provider != source.provider_id
-            || admitted.binding.account != source.from_account_id)
-    {
-        rt.value.switch_source = None;
-    }
+    crate::account_switch::settle_continuation(host, &mut rt.value, req).await;
     let settle_meta = settle_meta(&tree, req);
     let settle_in =
         build_settle_input(host, &tree, &rt.value, active.as_ref(), &settle_meta).await?;

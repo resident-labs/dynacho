@@ -17,6 +17,23 @@ pub(crate) struct FreshSwitchRecord {
     pub at: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) enum Continuation {
+    AccountChange { provider: String, from: String },
+    NativeRecovery { provider: String, account: String },
+}
+
+impl Continuation {
+    pub(crate) fn settled_on(&self, binding: &crate::handoff_state::BoundModel) -> bool {
+        match self {
+            Self::AccountChange { provider, from } => {
+                binding.provider != *provider || binding.account != *from
+            }
+            Self::NativeRecovery { .. } => true,
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct SessionClosedEvent {
     #[serde(default)]
@@ -76,12 +93,33 @@ pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     host: &H,
     req: &mut SettleRequest,
 ) -> Result<Option<SettleCommit>, HostError> {
-    match commit_switch(state, host, req).await {
-        Ok(Some(commit)) => {
-            let _ = clear_fresh(host, &req.session_id).await;
-            Ok(Some(commit))
+    let event = get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?;
+    let reason = if let Some(event) = &event {
+        Continuation::AccountChange {
+            provider: event.provider_id.clone(),
+            from: event.from_account_id.clone(),
         }
-        Ok(None) => Ok(None),
+    } else if let Some(turn) = crate::handoff_state::read(host, &req.session_id)
+        .await?
+        .filter(|turn| {
+            turn.room_turn_id == req.turn_id
+                && turn.delivery == crate::handoff_state::Delivery::NativeRefused
+        })
+    {
+        Continuation::NativeRecovery {
+            provider: turn.binding.provider,
+            account: turn.binding.account,
+        }
+    } else {
+        return Ok(None);
+    };
+    match commit_switch(state, host, req, reason).await {
+        Ok(commit) => {
+            if event.is_some() {
+                let _ = clear_fresh(host, &req.session_id).await;
+            }
+            Ok(commit)
+        }
         Err(err) => {
             req.error = format!("Could not queue the continuation: {}", err.message);
             Ok(Some(commit_settle(state, host, req).await?))
@@ -89,29 +127,40 @@ pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
     }
 }
 
+pub(crate) async fn settle_continuation<H: Host + ?Sized>(
+    host: &H,
+    runtime: &mut crate::models::SessionRuntime,
+    req: &SettleRequest,
+) {
+    if let Some(source) = &runtime.continuation
+        && let Ok(Some(admitted)) = crate::handoff_state::read(host, &req.session_id).await
+        && admitted.room_turn_id == req.turn_id
+        && admitted.delivery == crate::handoff_state::Delivery::Inline
+        && source.settled_on(&admitted.binding)
+    {
+        runtime.continuation = None;
+    }
+}
+
 pub(crate) async fn source<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-) -> Result<Option<FreshSwitchRecord>, HostError> {
+) -> Result<Option<Continuation>, HostError> {
     let runtime = get_kv::<H, crate::models::SessionRuntime>(
         host,
         NS_SESS,
         &crate::store::sess_key(session_id),
     )
     .await?;
-    Ok(runtime.and_then(|runtime| runtime.switch_source))
+    Ok(runtime.and_then(|runtime| runtime.continuation))
 }
 
 async fn commit_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
+    reason: Continuation,
 ) -> Result<Option<SettleCommit>, HostError> {
-    let Some(fresh) =
-        get_kv::<H, FreshSwitchRecord>(host, NS_SESS, &fresh_key(&req.session_id)).await?
-    else {
-        return Ok(None);
-    };
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
@@ -119,9 +168,13 @@ async fn commit_switch<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
-    if rt.value.switch_source.as_ref().is_some_and(|prior| {
-        prior.provider_id == fresh.provider_id && prior.from_account_id == fresh.from_account_id
-    }) {
+    if rt.value.continuation.as_ref() == Some(&reason)
+        || rt
+            .value
+            .active_turn
+            .as_ref()
+            .is_none_or(|active| active.turn_id != req.turn_id)
+    {
         return Ok(None);
     }
     let active = rt.value.active_turn.take();
@@ -129,7 +182,7 @@ async fn commit_switch<H: Host + ?Sized>(
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
-    rt.value.switch_source = Some(fresh);
+    rt.value.continuation = Some(reason);
     rt.value.queued_steers.insert(
         0,
         SteerItem {

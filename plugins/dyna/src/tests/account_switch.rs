@@ -59,7 +59,13 @@ async fn switch_settlement_queues_one_continuation_without_reset_or_file_write()
         "Continue where you left off."
     );
     assert_eq!(runtime.replies_owed.len(), 1);
-    assert_eq!(runtime.switch_source.unwrap().from_account_id, "acc-a");
+    assert_eq!(
+        runtime.continuation,
+        Some(account_switch::Continuation::AccountChange {
+            provider: "codex".into(),
+            from: "acc-a".into(),
+        })
+    );
 }
 
 const ACP: &str = "service.mock.cli";
@@ -162,4 +168,125 @@ async fn insufficient_budget_or_failed_loop_clear_never_releases_native_owner() 
                 .is_none()
         );
     }
+}
+
+async fn prepare_native_refusal(host: &FakeHost, sid: &str, reason: &str) {
+    use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
+    handoff_state::save(
+        host,
+        sid,
+        &AdmittedTurn {
+            binding: BoundModel {
+                provider: "old-cli".into(),
+                model: "new".into(),
+                account: "acc-a".into(),
+                reasoning: None,
+                runtime: Some("cli".into()),
+            },
+            room_turn_id: "t1".into(),
+            loop_turn_id: 8,
+            route_provider: "old-cli".into(),
+            route_model: "new".into(),
+            delivery: Delivery::Pending,
+            had_prefix: false,
+        },
+    )
+    .await
+    .unwrap();
+    *host.native_binding.lock().unwrap() = Some(json!({
+        "unusable": true, "in_flight": false, "last_prompt": {
+            "turn_id": 8, "outcome": "refused_before_prompt", "refusal_reason": (!reason.is_empty()).then_some(reason)
+        }
+    }));
+}
+
+#[tokio::test]
+async fn correlated_definitive_native_refusal_queues_one_same_account_continuation() {
+    use crate::handoff_state;
+
+    for (reason, should_retry) in [
+        ("model_switch_unsupported", true),
+        ("native_session_lost", true),
+        ("same_native_id_returned", false),
+        ("", false),
+    ] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        prior_cli(&host);
+        let created = setup_room(&state, &host).await;
+        let (room, sid) = (&created.room.id, &created.root_session.id);
+        owner_call(
+            &state,
+            &host,
+            "owner_post",
+            json!({"room_id":room,"text":"change model"}),
+        )
+        .await
+        .unwrap();
+        claim_pending_as_orphan(&state, &host, room, sid, "t1").await;
+        prepare_native_refusal(&host, sid, reason).await;
+        host.wakes.lock().unwrap().clear();
+        handoff_state::finish(&host, sid, "t1").await.unwrap();
+        wake::settle_active_turn(
+            &state,
+            &host,
+            SettleRequest {
+                room_id: room.clone(),
+                session_id: sid.clone(),
+                turn_id: "t1".into(),
+                outcome: TurnOutcome::Failed,
+                cause: TurnCause::None,
+                final_text: String::new(),
+                error: reason.into(),
+            },
+        )
+        .await
+        .unwrap();
+        let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+        assert_eq!(runtime.queued_steers.len(), usize::from(should_retry));
+        assert_eq!(host.wakes.lock().unwrap().len(), usize::from(should_retry));
+        if should_retry {
+            assert_eq!(
+                runtime.continuation,
+                Some(account_switch::Continuation::NativeRecovery {
+                    provider: "old-cli".into(),
+                    account: "acc-a".into(),
+                })
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_matching_api_checkpoint_prevents_a_second_prepend_without_proving_acceptance() {
+    use crate::handoff_state::{self, Delivery};
+
+    let host = FakeHost::default();
+    prior_cli(&host);
+    let (model, mut requested) = api_target(100_000);
+    handoff_prepare::prepare(&host, "s1", "first", model, &mut requested)
+        .await
+        .unwrap();
+    let stored = handoff_state::read(&host, "s1").await.unwrap().unwrap();
+    assert!(stored.had_prefix);
+    *host.handoff_checkpoint.lock().unwrap() = Some(
+        serde_json::from_value(json!({
+            "session_id":"s1", "turn_id":stored.loop_turn_id, "step":0, "max_steps":32,
+            "phase":LoopPhase::PendingModel,
+            "model_config":requested.model_config,
+            "messages":[{"role":"user","content":requested.prompt}]
+        }))
+        .unwrap(),
+    );
+    handoff_state::finish(&host, "s1", "first").await.unwrap();
+    let stored = handoff_state::read(&host, "s1").await.unwrap().unwrap();
+    assert!(stored.delivery == Delivery::Pending);
+    let (model, mut followup) = api_target(100_000);
+    followup.prompt = "unmodified next user input".to_owned();
+    host.clears.lock().unwrap().clear();
+    handoff_prepare::prepare(&host, "s1", "second", model, &mut followup)
+        .await
+        .unwrap();
+    assert_eq!(followup.prompt, "unmodified next user input");
+    assert!(host.clears.lock().unwrap().is_empty());
 }

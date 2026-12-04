@@ -2,8 +2,10 @@ use dyna_room::types::AttachmentRef;
 use nacho_contracts::agent::{ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
+use nacho_contracts::session::AppendEventReq;
+use serde_json::json;
 
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError, call_json, call_void};
 use crate::profile;
 use crate::{handoff_log, handoff_prepare};
 
@@ -87,7 +89,17 @@ async fn start_turn<H: Host + ?Sized>(
         supports_vision: model.supports_vision,
         context_window: model.context_window,
     };
-    handoff_prepare::prepare(host, session_id, turn_id, model, &mut request).await?;
+    if let Err(error) =
+        handoff_prepare::prepare(host, session_id, turn_id, model, &mut request).await
+    {
+        let notice = AppendEventReq {
+            session_id: session_id.to_owned(),
+            kind: "error".to_owned(),
+            payload: json!({"role":"system", "content": error.message}),
+        };
+        let _ = call_void(host, services::SESSION, "append_event", &notice).await;
+        return Err(error);
+    }
     let result = execute_run_turn(host, &request).await;
     let _ = handoff_log::reconcile(host, session_id).await;
     result
