@@ -4,6 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use dyna_accounts_contracts::{
     AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
 };
+use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 
 use crate::claude::PROVIDER_ID as CLAUDE_PROVIDER_ID;
@@ -26,6 +27,14 @@ const VIBE_BINARY_MISSING_MSG: &str =
     "vibe-app-server was not found; install Mistral Vibe CLI or add a Mistral Vibe API key in Settings > Usage.";
 const CLAUDE_BINARY_MISSING_MSG: &str =
     "Claude Code CLI was not found; install Claude Code or add a standalone Claude token in Settings > Usage.";
+const RUNTIME_UNAVAILABLE_MSG: &str = "agent CLI process runtime is not configured";
+
+pub(crate) struct UsageProbeConfig<'a> {
+    pub(crate) data_dir: &'a Path,
+    pub(crate) binary: Option<&'a Path>,
+    pub(crate) timeout: Duration,
+    pub(crate) runtime: Option<&'a dyn ProcessRuntime>,
+}
 
 pub(crate) fn vibe_source_id(account_id: &str) -> String {
     format!("account:{VIBE_PROVIDER_ID}:{account_id}")
@@ -84,12 +93,16 @@ pub(crate) async fn remove_account<H: Host + ?Sized>(host: &H, account_id: &str)
 }
 
 pub(crate) async fn sync_all_vibe_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
+    let runtime = state.process_runtime();
     for acct in list_provider_accounts(host, VIBE_PROVIDER_ID).await {
         sync_vibe_summary(
             host,
-            &state.data_dir,
-            state.vibe_binary_path(),
-            DEFAULT_BUDGET_TIMEOUT,
+            UsageProbeConfig {
+                data_dir: &state.data_dir,
+                binary: state.vibe_binary_path(),
+                timeout: DEFAULT_BUDGET_TIMEOUT,
+                runtime: runtime.as_deref(),
+            },
             &acct,
         )
         .await;
@@ -101,13 +114,17 @@ pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(
     host: &H,
     account_id: &str,
 ) {
+    let runtime = state.process_runtime();
     let accounts = list_provider_accounts(host, VIBE_PROVIDER_ID).await;
     if let Some(acct) = accounts.into_iter().find(|a| a.id == account_id) {
         sync_vibe_summary(
             host,
-            &state.data_dir,
-            state.vibe_binary_path(),
-            DEFAULT_BUDGET_TIMEOUT,
+            UsageProbeConfig {
+                data_dir: &state.data_dir,
+                binary: state.vibe_binary_path(),
+                timeout: DEFAULT_BUDGET_TIMEOUT,
+                runtime: runtime.as_deref(),
+            },
             &acct,
         )
         .await;
@@ -115,12 +132,16 @@ pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(
 }
 
 pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(state: &AgentCliState, host: &H) {
+    let runtime = state.process_runtime();
     for acct in list_provider_accounts(host, CLAUDE_PROVIDER_ID).await {
         sync_claude_summary(
             host,
-            &state.data_dir,
-            state.claude_binary_path(),
-            DEFAULT_USAGE_TIMEOUT,
+            UsageProbeConfig {
+                data_dir: &state.data_dir,
+                binary: state.claude_binary_path(),
+                timeout: DEFAULT_USAGE_TIMEOUT,
+                runtime: runtime.as_deref(),
+            },
             &acct,
         )
         .await;
@@ -132,13 +153,17 @@ pub(crate) async fn sync_claude_account<H: Host + ?Sized>(
     host: &H,
     account_id: &str,
 ) {
+    let runtime = state.process_runtime();
     let accounts = list_provider_accounts(host, CLAUDE_PROVIDER_ID).await;
     if let Some(acct) = accounts.into_iter().find(|a| a.id == account_id) {
         sync_claude_summary(
             host,
-            &state.data_dir,
-            state.claude_binary_path(),
-            DEFAULT_USAGE_TIMEOUT,
+            UsageProbeConfig {
+                data_dir: &state.data_dir,
+                binary: state.claude_binary_path(),
+                timeout: DEFAULT_USAGE_TIMEOUT,
+                runtime: runtime.as_deref(),
+            },
             &acct,
         )
         .await;
@@ -160,9 +185,7 @@ async fn list_provider_accounts<H: Host + ?Sized>(
 
 pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
     host: &H,
-    data_dir: &Path,
-    claude_binary: Option<&Path>,
-    timeout: Duration,
+    config: UsageProbeConfig<'_>,
     acct: &AccountSummary,
 ) {
     let source_id = claude_source_id(&acct.id);
@@ -184,15 +207,21 @@ pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
     if !enabled {
         return;
     }
-    let account_dir = data_dir
+    let account_dir = config
+        .data_dir
         .join(CLAUDE_PROVIDER_ID)
         .join("accounts")
         .join(&acct.id);
-    let outcome = match resolve_claude_binary(claude_binary) {
-        Some(bin) => fetch_claude_usage(&bin, &account_dir, timeout).await,
-        None => Err(ClaudeUsageError::Unsupported(
+    let outcome = match (resolve_claude_binary(config.binary), config.runtime) {
+        (None, _) => Err(ClaudeUsageError::Unsupported(
             CLAUDE_BINARY_MISSING_MSG.to_owned(),
         )),
+        (Some(_), None) => Err(ClaudeUsageError::ProbeFailed(
+            RUNTIME_UNAVAILABLE_MSG.to_owned(),
+        )),
+        (Some(bin), Some(runtime)) => {
+            fetch_claude_usage(runtime, &bin, &account_dir, config.timeout).await
+        }
     };
     let now_secs = now_unix_secs();
     let snapshot_body = build_claude_snapshot_body(&source_id, acct, now_secs, outcome);
@@ -203,9 +232,7 @@ pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
 
 pub(crate) async fn sync_vibe_summary<H: Host + ?Sized>(
     host: &H,
-    data_dir: &Path,
-    vibe_acp_path: Option<&Path>,
-    timeout: Duration,
+    config: UsageProbeConfig<'_>,
     acct: &AccountSummary,
 ) {
     let source_id = vibe_source_id(&acct.id);
@@ -227,12 +254,21 @@ pub(crate) async fn sync_vibe_summary<H: Host + ?Sized>(
     if !enabled {
         return;
     }
-    let account_dir = data_dir.join(VIBE_PROVIDER_ID).join("accounts").join(&acct.id);
-    let outcome = match resolve_app_server_binary(vibe_acp_path) {
-        Some(bin) => fetch_vibe_budget(&bin, &account_dir, timeout).await,
-        None => Err(VibeBudgetError::Unsupported(
+    let account_dir = config
+        .data_dir
+        .join(VIBE_PROVIDER_ID)
+        .join("accounts")
+        .join(&acct.id);
+    let outcome = match (resolve_app_server_binary(config.binary), config.runtime) {
+        (None, _) => Err(VibeBudgetError::Unsupported(
             VIBE_BINARY_MISSING_MSG.to_owned(),
         )),
+        (Some(_), None) => Err(VibeBudgetError::ProbeFailed(
+            RUNTIME_UNAVAILABLE_MSG.to_owned(),
+        )),
+        (Some(bin), Some(runtime)) => {
+            fetch_vibe_budget(runtime, &bin, &account_dir, config.timeout).await
+        }
     };
     let now_secs = now_unix_secs();
     let snapshot_body = build_vibe_snapshot_body(&source_id, acct, now_secs, outcome);
