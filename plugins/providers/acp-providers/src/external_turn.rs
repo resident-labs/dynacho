@@ -1,7 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use dyna_accounts_contracts::{LIST_ACCOUNT_PROVIDERS, ListAccountProvidersRes, ProviderCapability};
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::tools::CancelTurnReq;
@@ -10,47 +9,25 @@ use tokio::sync::mpsc;
 
 use crate::acp::PromptInput;
 use crate::events::{self, TurnProjection};
-use crate::host::{Host, HostError, HostFuture, call_json, decode, encode};
-use crate::manifest::{ACCOUNTS_SERVICE, SERVICE};
+use crate::host::{Host, HostError, HostFuture, decode, encode};
+use crate::manifest::SERVICE;
 use crate::turn::{
     AgentCliState, TurnContext, TurnLaunchInput, classify_terminal_error, drive_prompt,
     prepare_turn, vendor_for,
 };
 use crate::vendor::{AcpVendor, TurnErrorKind};
 
-pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
-    state: &AgentCliState,
-    host: &H,
-    input: Value,
-) -> Result<Value, HostError> {
+pub(crate) fn on_pre_turn(state: &AgentCliState, input: Value) -> Result<Value, HostError> {
     let mut payload: PreTurnPayload = decode(input)?;
     if non_empty(payload.external_loop_service.as_deref()).is_some()
         || non_empty(payload.abort_reason.as_deref()).is_some()
     {
         return encode(&payload);
     }
-    let Some(vendor) = state.vendors.get(payload.model_config.provider.trim()) else {
-        return encode(&payload);
-    };
-    let descriptor = vendor.provider();
-    if descriptor.capabilities.contains(&ProviderCapability::StayOnAccount) {
-        let registered = call_json::<_, _, ListAccountProvidersRes>(
-            host,
-            ACCOUNTS_SERVICE,
-            LIST_ACCOUNT_PROVIDERS,
-            &Value::Null,
-        )
-        .await
-        .is_ok_and(|res| res.providers.contains(&descriptor));
-        if !registered {
-            payload.abort_reason = Some(format!(
-                "The Accounts registration for {} is missing or changed. Check Settings > Accounts before trying again.",
-                descriptor.name
-            ));
-            return encode(&payload);
-        }
+    let provider_id = payload.model_config.provider.trim();
+    if state.vendors.contains_key(provider_id) {
+        payload.external_loop_service = Some(SERVICE.to_owned());
     }
-    payload.external_loop_service = Some(SERVICE.to_owned());
     encode(&payload)
 }
 
