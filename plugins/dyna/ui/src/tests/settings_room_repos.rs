@@ -43,6 +43,15 @@ fn open_room_shows_empty_repositories_state_and_add_control() {
     assert!(find(&tree, "value", "Repositories").is_some());
     assert!(find(&tree, "value", "owner/name").is_none());
     assert_eq!(
+        find(
+            &tree,
+            "value",
+            "Sessions check out these repositories. Turn on PR events to watch pull request updates for this room."
+        )
+        .unwrap()["tone"],
+        "muted"
+    );
+    assert_eq!(
         find(&tree, "value", "No repositories linked to this room yet.").unwrap()["tone"],
         "muted"
     );

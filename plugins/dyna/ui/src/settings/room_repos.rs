@@ -19,6 +19,7 @@ pub(crate) const ACTION_SET_PR_EVENTS: &str = "ui.set_room_repo_pr_events";
 pub(crate) const ACTION_REMOVE: &str = "ui.remove_room_repo";
 
 const STATE_KEY: &str = "settings_room_repos";
+const REPOS_HELPER: &str = "Sessions check out these repositories. Turn on PR events to watch pull request updates for this room.";
 
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct RepoUiState {
@@ -88,7 +89,7 @@ pub(crate) fn section(
     repos: Result<&[RoomRepo], &HostError>,
     ui: &RepoUiState,
 ) -> UiNode {
-    let mut children = Vec::new();
+    let mut children = vec![nodes::text(REPOS_HELPER, TextSize::Xs, UiTone::Muted)];
     match repos {
         Ok([]) => children.push(nodes::text(
             "No repositories linked to this room yet.",
@@ -132,11 +133,7 @@ fn repo_list(room_id: &str, repos: &[RoomRepo]) -> UiNode {
 }
 
 fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
-    let label = nodes::grow(nodes::bold(
-        repo.repo.as_str(),
-        TextSize::Sm,
-        UiTone::Default,
-    ));
+    let label = nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default);
     let toggle = UiNode::ToggleSwitch {
         id: format!("dyna.ui.settings.room-repo-pr.{room_id}.{}", repo.repo),
         label: None,
@@ -164,17 +161,25 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
     .variant(ButtonVariant::CompactIcon)
     .payload(json!({ "room_id": room_id, "repo": repo.repo }))
     .build();
-    nodes::boxed(
+    let controls = nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(12),
+            justify: Some(Justify::End),
+            gap: Some(10),
+            flex_grow: Some(1),
+            ..NodeStyle::default()
+        },
+        vec![pr_events, remove],
+    );
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
             padding_x: Some(12),
             padding_y: Some(10),
             ..NodeStyle::default()
         },
-        vec![label, nodes::row(10, vec![pr_events, remove])],
+        vec![nodes::row(12, vec![label, controls])],
     )
 }
 
