@@ -29,10 +29,11 @@ async fn rooms_restricted_acp_owner_cannot_be_replaced_on_a_later_request() {
 }
 
 #[tokio::test]
-async fn rooms_account_verification_blocks_rotation_even_with_quota_rpc_codes() {
+async fn rooms_account_restriction_blocks_rotation_even_with_quota_rpc_codes() {
     for vendor in [AGY, VIBE] {
         assert_restriction_holds(vendor, vendor.quota_code, "Account verification required").await;
         assert_restriction_holds(vendor, -32603, "ACCOUNT VERIFICATION REQUIRED").await;
+        assert_restriction_holds(vendor, vendor.quota_code, "Your account is restricted.").await;
     }
 }
 

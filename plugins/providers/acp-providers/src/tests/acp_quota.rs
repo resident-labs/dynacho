@@ -129,6 +129,36 @@ async fn vibe_rate_limit_code_has_no_reset_but_generic_budget_prose_is_not_quota
 }
 
 #[test]
+fn account_restriction_stems_take_precedence_over_both_vendor_quota_codes() {
+    use crate::{agy, vibe};
+
+    for message in [
+        "VERIFICATION required",
+        "Your account is restricted.",
+        "Account suspended",
+        "Account disabled",
+        "Account banned",
+        "Forbidden",
+        "Terms of Service violation",
+    ] {
+        let agy_error = HostError::new("acp_429", message);
+        let vibe_error = HostError::new("acp_-31001", message);
+        assert_eq!(
+            agy::errors::classify_error(&agy_error, 0),
+            TurnErrorKind::Restricted {
+                message: agy_error.to_string()
+            }
+        );
+        assert_eq!(
+            vibe::errors::classify_error(&vibe_error),
+            TurnErrorKind::Restricted {
+                message: vibe_error.to_string()
+            }
+        );
+    }
+}
+
+#[test]
 fn vibe_recognizes_explicit_status_codes_not_incidental_digits() {
     use crate::vibe::errors::classify_error;
 

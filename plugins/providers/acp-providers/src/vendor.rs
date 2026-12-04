@@ -46,17 +46,16 @@ pub enum TurnErrorKind {
 
 pub(crate) fn account_restriction_diagnostic(lower_text: &str) -> bool {
     [
-        "account verification required",
-        "account verification is required",
-        "account_verification_required",
-        "verify your account",
-        "account suspended",
-        "account restricted",
-        "account has been suspended",
-        "account has been restricted",
+        "verif",
+        "restrict",
+        "suspend",
+        "disabled",
+        "banned",
+        "forbidden",
+        "terms of service",
     ]
     .iter()
-    .any(|marker| lower_text.contains(marker))
+    .any(|stem| lower_text.contains(stem))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

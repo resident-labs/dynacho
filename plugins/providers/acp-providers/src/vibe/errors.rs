@@ -8,7 +8,7 @@ pub fn classify_error(error: &HostError) -> TurnErrorKind {
     if error.code == "acp_403"
         || has_http_code(&text, "403")
         || account_restriction_diagnostic(&text)
-        || ["forbidden", "tos_violation", "permission denied"]
+        || ["tos_violation", "permission denied"]
             .iter()
             .any(|marker| text.contains(marker))
     {
