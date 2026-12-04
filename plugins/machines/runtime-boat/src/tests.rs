@@ -20,6 +20,7 @@ use crate::host::{Gate, Host, HostError, HostFuture, decode};
 use crate::manifest::{SERVICE, TOPIC_SWEEP};
 use crate::sweep;
 
+mod clear;
 mod search;
 
 #[derive(Default)]
