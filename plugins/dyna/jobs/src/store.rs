@@ -6,6 +6,22 @@ use crate::host::{Host, HostError, call_json, call_void, decode};
 use crate::manifest::{JOB_PREFIX, NAMESPACE, job_key};
 use crate::shell::{self, Place};
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum StopNote {
+    GroupUnverified,
+}
+
+impl StopNote {
+    pub(crate) fn message(self) -> &'static str {
+        match self {
+            Self::GroupUnverified => {
+                "The job process group was already gone or could not be verified; no signal was sent by the final probe."
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum JobState {
@@ -55,6 +71,8 @@ pub(crate) struct Job {
     pub woken: bool,
     pub timeout_ms: Option<i64>,
     pub cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_note: Option<StopNote>,
     pub ended_ms: Option<i64>,
     pub read_offset: usize,
     pub polls: u32,
@@ -186,6 +204,7 @@ pub(crate) struct End<'a> {
     pub state: JobState,
     pub code: Option<i32>,
     pub cause: Option<&'a str>,
+    pub stop_note: Option<StopNote>,
     pub ended_ms: Option<i64>,
 }
 
@@ -211,6 +230,7 @@ pub(crate) async fn finish_if(
         job.state = end.state;
         job.exit_code = end.code;
         job.cause = end.cause.map(str::to_owned);
+        job.stop_note = end.stop_note;
         job.ended_ms = Some(end.ended_ms.unwrap_or(now).max(job.started_ms));
         Some(job.clone())
     })

@@ -66,7 +66,13 @@ async fn describe(host: &dyn Host, job: &Job, tail_bytes: usize) -> String {
         None => Vec::new(),
     };
     let (tail, _) = tail_lossy(&raw, tail_bytes);
-    format!("job {} {how}: {}\n{tail}", job.id, clip(&job.command, 100))
+    let note = job.stop_note.map_or("", crate::store::StopNote::message);
+    let separator = if note.is_empty() { "" } else { "\n" };
+    format!(
+        "job {} {how}: {}{separator}{note}\n{tail}",
+        job.id,
+        clip(&job.command, 100)
+    )
 }
 
 async fn status(host: &dyn Host, session_id: &str, id: Option<&str>) -> Result<String, HostError> {

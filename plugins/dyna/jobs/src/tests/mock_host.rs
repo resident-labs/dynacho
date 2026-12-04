@@ -194,6 +194,14 @@ impl MockHost {
         }
     }
 
+    pub(crate) fn mark_group_reused(&self, id: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .files
+            .insert(format!("/tmp/dyna-jobs/{id}/pid"), "stale".to_owned());
+    }
+
     pub(crate) fn write_exit_record(&self, id: &str, record: &str) {
         self.state
             .lock()
@@ -407,17 +415,19 @@ impl MockHost {
         let id = dir.rsplit('/').next().unwrap();
         let exit = s.files.get(&format!("{dir}/exit")).filter(|exit| {
             !command.contains("read -r code")
-                || exit.split_whitespace()
+                || exit
+                    .split_whitespace()
                     .next()
                     .is_some_and(|code| code.parse::<i32>().is_ok())
         });
         let status = if let Some(exit) = exit {
             format!("exit {exit}")
         } else if let Some(pgid) = s.pgids.get(id).copied() {
+            if command.contains("echo unverified") && s.files.contains_key(&format!("{dir}/pid")) {
+                return ("unverified".to_owned(), 0);
+            }
             if s.alive.contains(&pgid) {
-                if command.contains("kill -KILL")
-                    && !s.files.contains_key(&format!("{dir}/exit"))
-                {
+                if command.contains("kill -KILL") && !s.files.contains_key(&format!("{dir}/exit")) {
                     s.kills.push(pgid);
                     s.alive.remove(&pgid);
                 }
@@ -433,7 +443,10 @@ impl MockHost {
 
     fn tail(s: &MockState, path: &str, command: &str) -> String {
         let keep = usize::try_from(number_after(command, "tail -c ")).unwrap_or(0);
-        let bytes = s.files.get(path).map_or(&[][..], |output| output.as_bytes());
+        let bytes = s
+            .files
+            .get(path)
+            .map_or(&[][..], |output| output.as_bytes());
         STANDARD.encode(&bytes[bytes.len().saturating_sub(keep)..])
     }
 

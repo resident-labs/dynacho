@@ -44,21 +44,44 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "'\\''"))
 }
 
+const GROUP_IDENTITY: &str = r#"
+    group_identity() (
+        set -f
+        stat=$(cat "/proc/$1/stat") && boot=$(cat /proc/sys/kernel/random/boot_id) || exit 1
+        stat=${stat##*) }
+        set -- "$1" $stat
+        [ "$#" -ge 21 ] && [ "$4" = "$1" ] && [ "$5" = "$1" ] || exit 1
+        case "$2" in Z|X|x) exit 1;; esac
+        case "${21}" in ""|*[!0-9]*) exit 1;; esac
+        [ -n "$boot" ] || exit 1
+        printf "%s %s\n" "${21}" "$boot"
+    ) 2>/dev/null
+"#;
+
 pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     let dir = quote(dir);
     let encoded = STANDARD.encode(script);
     let expiry_secs = expiry_ms.div_euclid(1000);
-    let record_cwd = if cfg!(all(not(target_arch = "wasm32"), any(feature = "native", test))) {
+    let record_cwd = if cfg!(all(
+        not(target_arch = "wasm32"),
+        any(feature = "native", test)
+    )) {
         "&& { pwd -P 2>/dev/null >\"$d/cwd\" || :; } "
     } else {
         ""
     };
+    let runner = quote(&format!(
+        "{GROUP_IDENTITY}\n\
+         record=$$; if identity=$(group_identity \"$$\"); then record=\"$$ $identity\"; fi; \
+         printf '%s\\n' \"$record\" >\"$d/pid.tmp\" && mv \"$d/pid.tmp\" \"$d/pid\" || exit 1; \
+         if [ \"$(date +%s)\" -lt \"$1\" ]; then \
+         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
+         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\""
+    ));
     format!(
         "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         {record_cwd}&& {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
-         shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
-         printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
+         {record_cwd}&& {{ setsid sh -c {runner} sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
          i=0; while {{ [ ! -f \"$d/pid\" ] || [ ! -s \"$d/pid\" ]; }} && [ $i -lt 50 ]; do sleep 0.1; i=$((i+1)); done; \
          test -f \"$d/pid\" && test -s \"$d/pid\""
@@ -83,19 +106,27 @@ fn read_command(dir: &str, from: usize) -> String {
 
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
+    let check = r#"pid=${record%% *};
+        case "$pid" in ""|*[!0-9]*) echo unverified; exit 0;; esac;
+        if ! [ "$pid" -gt 1 ] 2>/dev/null; then echo unverified; exit 0; fi;
+        if [ "$record" != "$pid" ]; then
+            if ! current=$(group_identity "$pid") || [ "$record" != "$pid $current" ]; then
+                echo unverified; exit 0
+            fi
+        fi; "#;
     let signal = if stopping {
         "if [ \"$has_exit\" = no ]; then kill -KILL \"-$pid\" 2>/dev/null || :; fi; "
     } else {
         ""
     };
     format!(
-        "d={dir}; has_exit=no; code=; ended=; \
+        "d={dir}; {GROUP_IDENTITY}\n has_exit=no; code=; ended=; \
          if [ -f \"$d/exit\" ]; then has_exit=yes; read -r code ended rest 2>/dev/null <\"$d/exit\" || :; fi; \
          if [ \"$code\" -ge -2147483648 ] 2>/dev/null && [ \"$code\" -le 2147483647 ] 2>/dev/null; then \
            printf 'exit %s %s\\n' \"$code\" \"$ended\"; \
          elif [ ! -s \"$d/pid\" ]; then echo pending; \
-         elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
-           if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
+         elif record=$(cat \"$d/pid\" 2>/dev/null); then \
+           {check}if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
          else exit 1; fi"
     )
 }
@@ -104,6 +135,7 @@ pub(crate) enum Process {
     Pending,
     Alive,
     Gone,
+    Unverified,
     Exited(ExitInfo),
 }
 
@@ -119,6 +151,7 @@ pub(crate) async fn probe(
             "pending" => return Ok(Process::Pending),
             "alive" => return Ok(Process::Alive),
             "gone" => return Ok(Process::Gone),
+            "unverified" => return Ok(Process::Unverified),
             status if status.starts_with("exit ") => {
                 return parse_exit(status[5..].split_whitespace()).map(Process::Exited);
             }
