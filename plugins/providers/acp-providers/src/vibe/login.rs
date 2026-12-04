@@ -193,7 +193,7 @@ async fn spawn_vibe_login(
     let env = build_clean_env(&base, account_dir, tmp_dir);
     runtime
         .spawn(ProcessSpawnSpec {
-            program: binary.to_string_lossy().into_owned(),
+            program: binary.to_path_buf(),
             args: Vec::new(),
             env,
             clear_env: true,

@@ -39,7 +39,7 @@ impl std::error::Error for ProcessError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpawnSpec {
-    pub program: String,
+    pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub clear_env: bool,

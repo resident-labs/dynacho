@@ -252,7 +252,7 @@ async fn spawn_login(
     let env = build_clean_env(&base, scratch, tmp, true);
     runtime
         .spawn(ProcessSpawnSpec {
-            program: binary.to_string_lossy().into_owned(),
+            program: binary.to_path_buf(),
             args: vec!["auth".to_owned(), "login".to_owned()],
             env,
             clear_env: true,

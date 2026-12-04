@@ -27,7 +27,7 @@ impl SessionClient {
     ) -> Result<Self, HostError> {
         let proc = runtime
             .spawn(ProcessSpawnSpec {
-                program: spec.program.clone(),
+                program: spec.program.clone().into(),
                 args: spec.args.clone(),
                 env: spec.env.clone(),
                 clear_env: spec.clear_env,

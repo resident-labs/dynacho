@@ -70,7 +70,7 @@ pub(crate) async fn fetch_vibe_budget(
     let env = crate::vibe::config::build_clean_env(&base_env, account_dir, &tmp_dir);
     let mut proc = runtime
         .spawn(ProcessSpawnSpec {
-            program: binary.to_string_lossy().into_owned(),
+            program: binary.to_path_buf(),
             args: Vec::new(),
             env,
             clear_env: true,

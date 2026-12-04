@@ -89,11 +89,10 @@ impl AgentCliHost {
 impl ProcessRuntime for AgentCliHost {
     fn spawn(&self, spec: ProcessSpawnSpec) -> ProcessFuture<'_, Result<AgentProcess, ProcessError>> {
         Box::pin(async move {
-            let program = spec.program.trim();
-            if program.is_empty() {
+            if spec.program.as_os_str().is_empty() {
                 return Err(ProcessError::new("invalid_input", "program is required"));
             }
-            let mut cmd = Command::new(program);
+            let mut cmd = Command::new(&spec.program);
             cmd.args(&spec.args)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())

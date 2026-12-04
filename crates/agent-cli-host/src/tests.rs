@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::time::Duration;
 
 use runtime_process::{ProcessRuntime, ProcessSpawnSpec};
@@ -5,9 +6,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::AgentCliHost;
 
-fn spec(program: &str, args: &[&str], cwd: &std::path::Path) -> ProcessSpawnSpec {
+fn spec(program: impl Into<PathBuf>, args: &[&str], cwd: &std::path::Path) -> ProcessSpawnSpec {
     ProcessSpawnSpec {
-        program: program.to_owned(),
+        program: program.into(),
         args: args.iter().map(|s| (*s).to_owned()).collect(),
         env: Vec::new(),
         clear_env: false,
@@ -88,4 +89,41 @@ async fn capture_stderr_streams_stderr() {
     stderr.read_to_string(&mut err_out).await.unwrap();
     assert_eq!(err_out, "err\n");
     assert!(proc.guard.wait().await.unwrap());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn spawn_preserves_trailing_space_in_program_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("echo-ok ");
+    std::fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let host = AgentCliHost::new();
+    let mut proc = host.spawn(spec(&script, &[], dir.path())).await.unwrap();
+    let mut out = String::new();
+    proc.stdout.read_to_string(&mut out).await.unwrap();
+    assert_eq!(out, "ok\n");
+    assert!(proc.guard.wait().await.unwrap());
+}
+
+#[tokio::test]
+async fn dropping_last_guard_kills_child_while_pipes_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = AgentCliHost::new();
+    let mut sleeper = host
+        .spawn(spec("sleep", &["30"], dir.path()))
+        .await
+        .unwrap();
+    let _stdin = sleeper.stdin;
+    drop(sleeper.guard);
+
+    let mut out = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(2), sleeper.stdout.read_to_string(&mut out))
+        .await
+        .expect("dropping the last guard must kill the child and close stdout")
+        .unwrap();
+    assert_eq!(read, 0);
 }
