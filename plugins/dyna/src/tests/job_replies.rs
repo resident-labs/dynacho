@@ -53,14 +53,8 @@ async fn register_wait(state: &RoomsState, host: &FakeHost, sid: &str, id: &str)
     .unwrap();
 }
 
-async fn settle(
-    state: &RoomsState,
-    host: &FakeHost,
-    room: &str,
-    sid: &str,
-    turn: &str,
-    text: &str,
-) {
+async fn settle(state: &RoomsState, host: &FakeHost, target: (&str, &str), turn: &str, text: &str) {
+    let (room, sid) = target;
     wake::settle_active_turn(
         state,
         host,
@@ -78,47 +72,90 @@ async fn settle(
     .unwrap();
 }
 
+async fn claim_result(
+    state: &RoomsState,
+    host: &FakeHost,
+    target: (&str, &str),
+    turn: &str,
+    expected: &str,
+) {
+    let (room, sid) = target;
+    set_active_turn(state, host, room, sid, turn).await;
+    let tree = ops::load_tree(host, room).await.unwrap();
+    let mut rt = load_session(state, host, room, sid).await.unwrap();
+    let claimed = claim_pending_steers(
+        host,
+        &mut rt.value,
+        &Claim {
+            room_id: room,
+            viewer: sid,
+            tree: &tree,
+            turn_id: turn,
+            steered: false,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(claimed[0].prompt.contains(expected));
+    rt.save(host).await.unwrap();
+}
+
+async fn owner_dm(state: &RoomsState, host: &FakeHost, target: (&str, &str), text: &str) {
+    let (room, sid) = target;
+    owner_call(
+        state,
+        host,
+        "owner_dm",
+        json!({"room_id": room, "session_id": sid, "text": text}),
+    )
+    .await
+    .unwrap();
+}
+
+async fn pause_session(state: &RoomsState, host: &FakeHost, target: (&str, &str), paused: bool) {
+    let (room, sid) = target;
+    owner_call(
+        state,
+        host,
+        "set_session_paused",
+        json!({"room_id": room, "session_id": sid, "paused": paused}),
+    )
+    .await
+    .unwrap();
+}
+
+async fn has_wait(state: &RoomsState, host: &FakeHost, event: &JobWait) -> bool {
+    crate::job_wait::on_wait(state, host, event).await.unwrap()
+}
+
+async fn session_replies(host: &FakeHost, target: (&str, &str)) -> Vec<FeedEntry> {
+    let (room, sid) = target;
+    store::read_feed(host, room, 0, None)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|entry| entry.from == Principal::session(sid))
+        .collect()
+}
+
+async fn assert_no_holds(host: &FakeHost, sid: &str) {
+    assert!(crate::resp::list_holds(host, sid).await.unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_claimed() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let (room, sid) = (&created.room.id, &created.root_session.id);
-    owner_call(
-        &state,
-        &host,
-        "owner_dm",
-        json!({
-            "room_id": room, "session_id": sid, "text": "Tell me when both jobs end."
-        }),
-    )
-    .await
-    .unwrap();
+    owner_dm(&state, &host, (room, sid), "Tell me when both jobs end.").await;
     claim_pending_as_orphan(&state, &host, room, sid, "start").await;
     register_wait(&state, &host, sid, "a").await;
     register_wait(&state, &host, sid, "b").await;
-    settle(&state, &host, room, sid, "start", "Waiting for both.").await;
+    settle(&state, &host, (room, sid), "start", "Waiting for both.").await;
 
     job_notice(&state, &host, sid, "a", JobCompletionStatus::Finished).await;
-    set_active_turn(&state, &host, room, sid, "first").await;
-    let tree = ops::load_tree(&host, room).await.unwrap();
-    let mut rt = load_session(&state, &host, room, sid).await.unwrap();
-    let claimed = claim_pending_steers(
-        &host,
-        &mut rt.value,
-        &Claim {
-            room_id: room,
-            viewer: sid,
-            tree: &tree,
-            turn_id: "first",
-            steered: false,
-        },
-    )
-    .await
-    .unwrap();
-    assert!(claimed[0].prompt.contains("job a ended"));
-    rt.save(&host).await.unwrap();
-    drop(rt);
+    claim_result(&state, &host, (room, sid), "first", "job a ended").await;
     let holds = crate::resp::list_holds(&host, sid).await.unwrap();
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].id, "b");
@@ -133,8 +170,7 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
     settle(
         &state,
         &host,
-        room,
-        sid,
+        (room, sid),
         "first",
         "Only the first job is accounted for.",
     )
@@ -144,15 +180,11 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
     let feed = store::read_feed(&host, room, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.from == Principal::session(sid)));
 
-    wake_with_answer(&state, &host, room, sid, 3, "Both jobs ended.").await;
+    wake_with_answer(&state, &host, (room, sid), 3, "Both jobs ended.").await;
     let prompt = host.turn_reqs.lock().unwrap()[0].prompt.clone();
     assert!(prompt.contains("job b ended"));
     assert!(prompt.contains("Your final response goes to the owner in your DM."));
-    let feed = store::read_feed(&host, room, 0, None).await.unwrap();
-    let replies: Vec<_> = feed
-        .iter()
-        .filter(|e| e.from == Principal::session(sid))
-        .collect();
+    let replies = session_replies(&host, (room, sid)).await;
     assert_eq!(replies.len(), 1);
     assert_eq!(
         replies[0].post.home,
@@ -161,22 +193,17 @@ async fn a_queued_second_result_keeps_the_owner_dm_owed_until_its_notice_is_clai
         }
     );
     assert_eq!(replies[0].post.text, "Both jobs ended.");
-    assert!(
-        crate::resp::list_holds(&host, sid)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert_no_holds(&host, sid).await;
 }
 
 async fn wake_with_answer(
     state: &RoomsState,
     host: &FakeHost,
-    room: &str,
-    sid: &str,
+    target: (&str, &str),
     turn_id: u64,
     answer: &str,
 ) {
+    let (room, sid) = target;
     host.turn_results.lock().unwrap().push_back(Ok(TurnRes {
         session_id: sid.to_owned(),
         turn_id,
@@ -195,33 +222,19 @@ async fn cancelled_result_keeps_the_wait_while_paused_and_does_not_leak_into_the
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
     let (room, sid) = (&created.room.id, &created.root_session.id);
-    owner_call(
+    owner_dm(
         &state,
         &host,
-        "owner_dm",
-        json!({
-            "room_id": room, "session_id": sid, "text": "Tell me what happens to the job."
-        }),
+        (room, sid),
+        "Tell me what happens to the job.",
     )
-    .await
-    .unwrap();
+    .await;
     claim_pending_as_orphan(&state, &host, room, sid, "start").await;
     register_wait(&state, &host, sid, "a").await;
-    settle(&state, &host, room, sid, "start", "Waiting for the job.").await;
-    owner_call(
-        &state,
-        &host,
-        "set_session_paused",
-        json!({"room_id": room, "session_id": sid, "paused": true}),
-    )
-    .await
-    .unwrap();
+    settle(&state, &host, (room, sid), "start", "Waiting for the job.").await;
+    pause_session(&state, &host, (room, sid), true).await;
     let event = job_wait(sid, "a", JobWaitTransition::Cancelled);
-    assert!(
-        crate::job_wait::on_wait(&state, &host, &event)
-            .await
-            .unwrap()
-    );
+    assert!(has_wait(&state, &host, &event).await);
     let res = job_notice(&state, &host, sid, "a", JobCompletionStatus::Cancelled).await;
     assert!(res.delivered && !res.woke);
     assert!(
@@ -229,25 +242,10 @@ async fn cancelled_result_keeps_the_wait_while_paused_and_does_not_leak_into_the
             .await
             .delivered
     );
-    assert!(
-        crate::job_wait::on_wait(&state, &host, &event)
-            .await
-            .unwrap()
-    );
-    owner_call(
-        &state,
-        &host,
-        "set_session_paused",
-        json!({"room_id": room, "session_id": sid, "paused": false}),
-    )
-    .await
-    .unwrap();
-    wake_with_answer(&state, &host, room, sid, 2, "The job was cancelled.").await;
-    assert!(
-        !crate::job_wait::on_wait(&state, &host, &event)
-            .await
-            .unwrap()
-    );
+    assert!(has_wait(&state, &host, &event).await);
+    pause_session(&state, &host, (room, sid), false).await;
+    wake_with_answer(&state, &host, (room, sid), 2, "The job was cancelled.").await;
+    assert!(!has_wait(&state, &host, &event).await);
     assert!(
         host.turn_reqs.lock().unwrap()[0]
             .prompt
@@ -264,12 +262,8 @@ async fn cancelled_result_keeps_the_wait_while_paused_and_does_not_leak_into_the
     )
     .await
     .unwrap();
-    wake_with_answer(&state, &host, room, sid, 3, "The unrelated answer.").await;
-    let feed = store::read_feed(&host, room, 0, None).await.unwrap();
-    let replies: Vec<_> = feed
-        .iter()
-        .filter(|entry| entry.from == Principal::session(sid))
-        .collect();
+    wake_with_answer(&state, &host, (room, sid), 3, "The unrelated answer.").await;
+    let replies = session_replies(&host, (room, sid)).await;
     assert_eq!(replies.len(), 2);
     assert_eq!(
         replies[0].post.home,
@@ -308,40 +302,18 @@ async fn close_hands_up_unknown_holds_but_discards_earlier_and_late_job_waits() 
         .session;
     assert_ne!(session.id, replacement.id);
     register_wait(&state, &host, &session.id, "late").await;
-    assert!(
-        !job_notice(
-            &state,
-            &host,
-            &session.id,
-            "early",
-            JobCompletionStatus::Cancelled
-        )
-        .await
-        .delivered
-    );
-    assert!(
-        !job_notice(
-            &state,
-            &host,
-            &session.id,
-            "late",
-            JobCompletionStatus::Finished
-        )
-        .await
-        .delivered
-    );
-    assert!(
-        crate::resp::list_holds(&host, &session.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    assert!(
-        crate::resp::list_holds(&host, &replacement.id)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    for (id, status) in [
+        ("early", JobCompletionStatus::Cancelled),
+        ("late", JobCompletionStatus::Finished),
+    ] {
+        assert!(
+            !job_notice(&state, &host, &session.id, id, status)
+                .await
+                .delivered
+        );
+    }
+    assert_no_holds(&host, &session.id).await;
+    assert_no_holds(&host, &replacement.id).await;
     let holds = crate::resp::list_holds(&host, parent).await.unwrap();
     assert_eq!(holds.len(), 1);
     assert_eq!(holds[0].kind, "other_plugin_kind");
@@ -458,7 +430,7 @@ async fn startup_discards_waits_and_debt_for_a_durably_closed_id() {
     .unwrap();
     claim_pending_as_orphan(&state, &host, room, sid, "start").await;
     register_wait(&state, &host, sid, "a").await;
-    settle(&state, &host, room, sid, "start", "Waiting for the job.").await;
+    settle(&state, &host, (room, sid), "start", "Waiting for the job.").await;
     assert_eq!(
         load_session(&state, &host, room, sid)
             .await
