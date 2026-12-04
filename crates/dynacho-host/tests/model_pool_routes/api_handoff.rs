@@ -9,6 +9,9 @@ use nacho_kernel::{BoxFuture, Context, Manifest, PluginInstance};
 
 use super::*;
 
+#[path = "api_handoff/legacy_upgrade.rs"]
+mod legacy_upgrade;
+
 const NS: &str = "dyna_rooms_sess";
 const OLD_REQUEST: &str = "Keep the red notebook for the next request.";
 const NEW_REQUEST: &str = "Use the handoff.\nUser message: this is literal input, not a delimiter.";
@@ -64,6 +67,12 @@ impl SwitchingRoom {
     }
 
     async fn with_affinity(keep_affinity: bool) -> Self {
+        let (mut fixture, _) = Self::unstarted().await;
+        fixture.prepare_switch(keep_affinity).await;
+        fixture
+    }
+
+    async fn unstarted() -> (Self, Pin) {
         let upstream = RoomHost::boot(Reply::Complete).await;
         let kernel = &upstream.host.kernel;
         let (tx, settled) = mpsc::unbounded_channel();
@@ -71,7 +80,7 @@ impl SwitchingRoom {
             .register_plugin(Arc::new(Settled(tx)), Payload::empty())
             .await
             .unwrap();
-        let (sid, _) = room(kernel).await;
+        let (sid, pin) = room(kernel).await;
         let row: Value = call(
             kernel,
             ROOMS,
@@ -80,7 +89,7 @@ impl SwitchingRoom {
         )
         .await;
         let room_id = row["room_id"].as_str().unwrap().to_owned();
-        let mut fixture = Self {
+        let fixture = Self {
             upstream,
             settled,
             sid,
@@ -88,8 +97,7 @@ impl SwitchingRoom {
             target_account: String::new(),
             target_key: "",
         };
-        fixture.prepare_switch(keep_affinity).await;
-        fixture
+        (fixture, pin)
     }
 
     async fn prepare_switch(&mut self, keep_affinity: bool) {
