@@ -201,7 +201,6 @@ pub(crate) async fn launch(
     spec: &LaunchSpec,
     resumed: bool,
 ) -> Result<Launch, HostError> {
-    let script = spec.script.as_deref().unwrap_or(&job.command);
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if !prepare_sandbox(host, job, spec.require_sandbox, resumed).await? {
@@ -209,6 +208,7 @@ pub(crate) async fn launch(
     }
     #[cfg(not(any(feature = "native", test)))]
     let _ = spec.require_sandbox;
+    let script = spec.script.as_deref().unwrap_or(&job.command);
     let root;
     let place = match job.sandbox_service.as_deref() {
         Some(service) => Place::Sandbox {
@@ -233,22 +233,21 @@ pub(crate) async fn launch(
     } else {
         None
     };
-    let claimed_ms = host.now_ms();
-    let (boxed_script, stored) = match claim_launch(
+    let (claimed_ms, boxed_script, stored) = match claim_launch(
         host,
         job,
         &dir,
         resumed,
-        claimed_ms,
         #[cfg(any(feature = "native", test))]
         attempt,
     )
     .await?
     {
         Claim::Won {
+            claimed_ms,
             boxed_script,
             stored,
-        } => (boxed_script, stored),
+        } => (claimed_ms, boxed_script, stored),
         Claim::TimedOut => return Ok(Launch::TimedOut),
         Claim::Lost => return Ok(Launch::Cancelled),
     };
@@ -256,7 +255,7 @@ pub(crate) async fn launch(
     job.launch_ms = Some(claimed_ms);
     stored?;
     let script = boxed_script.as_deref().unwrap_or(script);
-    submit_launch(host, job, place, dir, script, resumed).await
+    submit_launch(host, job, place, dir, script).await
 }
 
 async fn submit_launch(
@@ -265,7 +264,6 @@ async fn submit_launch(
     place: Place<'_>,
     dir: String,
     script: &str,
-    resumed: bool,
 ) -> Result<Launch, HostError> {
     match shell::start(host, place, &dir, script, job.launch_expiry_ms()).await? {
         Start::Unconfirmed => return Ok(Launch::Unconfirmed),
@@ -273,7 +271,7 @@ async fn submit_launch(
         Start::Acknowledged(None) => {}
     }
     Ok(update(host, &job.id, |row| {
-        (row.state == JobState::Launching && row.wake_on_completion == resumed)
+        (row.state == JobState::Launching && row.wake_on_completion == job.wake_on_completion)
             .then(|| row.state = JobState::Running)
     })
     .await?
@@ -306,6 +304,7 @@ async fn prepare_sandbox(
 
 enum Claim {
     Won {
+        claimed_ms: i64,
         boxed_script: Option<String>,
         stored: Result<(), HostError>,
     },
@@ -318,9 +317,9 @@ async fn claim_launch(
     job: &Job,
     dir: &str,
     resumed: bool,
-    claimed_ms: i64,
     #[cfg(any(feature = "native", test))] attempt: Option<(shell::BoxedBootstrap, i64, &str)>,
 ) -> Result<Claim, HostError> {
+    let claimed_ms = host.now_ms();
     let _hold = host.gate().hold().await;
     let Some(mut row) = get_job(host, &job.id).await? else {
         return Ok(Claim::Lost);
@@ -351,6 +350,7 @@ async fn claim_launch(
     row.launch_ms = Some(claimed_ms);
     row.sandbox_service.clone_from(&job.sandbox_service);
     Ok(Claim::Won {
+        claimed_ms,
         boxed_script,
         stored: put_job(host, &row).await,
     })
