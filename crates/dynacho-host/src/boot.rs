@@ -41,7 +41,8 @@ use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const REPLACED_NACHO_PLUGINS: [&str; 17] = [
+// The OpenCode Go pool route uses the stock adapter, which registers with nacho.providers.
+const REPLACED_NACHO_PLUGINS: [&str; 15] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
@@ -55,8 +56,6 @@ const REPLACED_NACHO_PLUGINS: [&str; 17] = [
     "nacho.provider.gemini",
     "nacho.provider.ollama",
     "nacho.provider.alibaba-token-plan",
-    "nacho.provider.opencode-go",
-    "nacho.providers",
     "nacho.plugin-repos",
     "nacho.host.browser-auth",
 ];

@@ -61,6 +61,8 @@ const EXPECTED_NACHO_PLUGINS: &[&str] = &[
     "nacho.commands",
     "nacho.durable-loop",
     "nacho.ui-registry",
+    "nacho.providers",
+    "nacho.provider.opencode-go",
     "nacho.catalog.models-dev",
     "nacho.accounts",
     "nacho.github",
