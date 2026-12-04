@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -9,7 +9,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use runtime_process::{
     MAX_READ_MAX_BYTES, MAX_READ_WAIT_MS, ProcessCloseReq, ProcessReadReq, ProcessReadRes,
-    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq, StagedFile,
+    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
@@ -43,7 +43,6 @@ struct ReaderState {
 
 struct ManagedProcess {
     id: String,
-    owner: String,
     stdin: AsyncMutex<Option<ChildStdin>>,
     reader: AsyncMutex<ReaderState>,
     child: AsyncMutex<Option<Child>>,
@@ -61,13 +60,11 @@ impl ProcessManager {
     }
 
     pub fn spawn(&self, req: ProcessSpawnReq) -> Result<ProcessSpawnRes, ProcessError> {
-        let owner = validate_owner(&req.owner)?;
         let program = req.program.trim();
         if program.is_empty() {
             return Err(ProcessError::new("invalid_input", "program is required"));
         }
         let cwd = resolve_cwd(req.cwd.as_deref())?;
-        stage_files(&cwd, &req.stage_files)?;
         let mut child = spawn_child(program, &req, &cwd)?;
         let stdin = child
             .stdin
@@ -82,7 +79,6 @@ impl ProcessManager {
         let process_id = random_hex(PROCESS_ID_BYTES)?;
         let entry = Arc::new(ManagedProcess {
             id: process_id.clone(),
-            owner: owner.to_owned(),
             stdin: AsyncMutex::new(Some(stdin)),
             reader: AsyncMutex::new(ReaderState {
                 rx,
@@ -99,21 +95,21 @@ impl ProcessManager {
     }
 
     pub async fn write(&self, req: ProcessWriteReq) -> Result<(), ProcessError> {
-        let proc = self.lookup(&req.process_id, &req.owner)?;
+        let proc = self.lookup(&req.process_id)?;
         let bytes = decode_base64(&req.data_base64)?;
         let mut guard = proc.stdin.lock().await;
         if !bytes.is_empty() {
             let stdin = guard
                 .as_mut()
                 .ok_or_else(|| ProcessError::new("stdin_closed", "process stdin is closed"))?;
-            stdin
-                .write_all(&bytes)
-                .await
-                .map_err(|err| ProcessError::new("process_write", err.to_string()))?;
-            stdin
-                .flush()
-                .await
-                .map_err(|err| ProcessError::new("process_write", err.to_string()))?;
+            if let Err(err) = stdin.write_all(&bytes).await {
+                *guard = None;
+                return Err(ProcessError::new("process_write", err.to_string()));
+            }
+            if let Err(err) = stdin.flush().await {
+                *guard = None;
+                return Err(ProcessError::new("process_write", err.to_string()));
+            }
         }
         if req.eof {
             *guard = None;
@@ -122,14 +118,16 @@ impl ProcessManager {
     }
 
     pub async fn read(&self, req: ProcessReadReq) -> Result<ProcessReadRes, ProcessError> {
-        let proc = self.lookup(&req.process_id, &req.owner)?;
+        let proc = self.lookup(&req.process_id)?;
         let max_bytes = req.max_bytes.clamp(1, MAX_READ_MAX_BYTES);
         let wait_ms = req.wait_ms.min(MAX_READ_WAIT_MS);
         let mut reader = proc.reader.lock().await;
         let mut out = drain_leftover(&mut reader.leftover, max_bytes);
         if out.is_empty() {
             match await_next_chunk(&mut reader.rx, wait_ms).await {
-                ChunkOutcome::Data(chunk) => append_capped(&mut out, &mut reader.leftover, chunk, max_bytes),
+                ChunkOutcome::Data(chunk) => {
+                    append_capped(&mut out, &mut reader.leftover, chunk, max_bytes);
+                }
                 ChunkOutcome::Timeout => {
                     return Ok(ProcessReadRes {
                         stream: "stdout".to_owned(),
@@ -160,7 +158,7 @@ impl ProcessManager {
     }
 
     pub async fn close(&self, req: ProcessCloseReq) -> Result<(), ProcessError> {
-        let proc = self.take_owned(&req.process_id, &req.owner)?;
+        let proc = self.take_handle(&req.process_id)?;
         terminate_process(&proc, req.force).await;
         Ok(())
     }
@@ -175,24 +173,20 @@ impl ProcessManager {
         }
     }
 
-    fn lookup(&self, process_id: &str, owner: &str) -> Result<Arc<ManagedProcess>, ProcessError> {
+    fn lookup(&self, process_id: &str) -> Result<Arc<ManagedProcess>, ProcessError> {
         let guard = self.processes.lock().unwrap_or_else(|e| e.into_inner());
         let found = guard
             .get(process_id)
-            .filter(|proc| {
-                constant_time_eq(proc.id.as_bytes(), process_id.as_bytes())
-                    && constant_time_eq(proc.owner.as_bytes(), owner.as_bytes())
-            })
+            .filter(|proc| constant_time_eq(proc.id.as_bytes(), process_id.as_bytes()))
             .cloned();
         found.ok_or_else(|| ProcessError::new("process_not_found", "unknown process handle"))
     }
 
-    fn take_owned(&self, process_id: &str, owner: &str) -> Result<Arc<ManagedProcess>, ProcessError> {
+    fn take_handle(&self, process_id: &str) -> Result<Arc<ManagedProcess>, ProcessError> {
         let mut guard = self.processes.lock().unwrap_or_else(|e| e.into_inner());
-        let matches = guard.get(process_id).is_some_and(|proc| {
-            constant_time_eq(proc.id.as_bytes(), process_id.as_bytes())
-                && constant_time_eq(proc.owner.as_bytes(), owner.as_bytes())
-        });
+        let matches = guard
+            .get(process_id)
+            .is_some_and(|proc| constant_time_eq(proc.id.as_bytes(), process_id.as_bytes()));
         if !matches {
             return Err(ProcessError::new("process_not_found", "unknown process handle"));
         }
@@ -286,7 +280,6 @@ fn spawn_stdout_pump(mut stdout: ChildStdout, tx: mpsc::Sender<Vec<u8>>) -> Join
 }
 
 async fn terminate_process(proc: &ManagedProcess, force: bool) {
-    *proc.stdin.lock().await = None;
     if let Some(task) = proc
         .pump_task
         .lock()
@@ -295,6 +288,9 @@ async fn terminate_process(proc: &ManagedProcess, force: bool) {
     {
         task.abort();
     }
+    if !force && let Ok(mut stdin_guard) = proc.stdin.try_lock() {
+        *stdin_guard = None;
+    }
     let mut child_guard = proc.child.lock().await;
     if let Some(child) = child_guard.as_mut() {
         if force {
@@ -302,6 +298,9 @@ async fn terminate_process(proc: &ManagedProcess, force: bool) {
         }
         let _ = tokio::time::timeout(EXIT_WAIT_TIMEOUT, child.wait()).await;
         *child_guard = None;
+    }
+    if let Ok(mut stdin_guard) = proc.stdin.try_lock() {
+        *stdin_guard = None;
     }
 }
 
@@ -323,14 +322,6 @@ fn spawn_child(program: &str, req: &ProcessSpawnReq, cwd: &Path) -> Result<Child
         .map_err(|err| ProcessError::new("process_spawn", err.to_string()))
 }
 
-fn validate_owner(owner: &str) -> Result<&str, ProcessError> {
-    let trimmed = owner.trim();
-    if trimmed.is_empty() {
-        return Err(ProcessError::new("invalid_input", "owner is required"));
-    }
-    Ok(trimmed)
-}
-
 fn resolve_cwd(cwd: Option<&str>) -> Result<PathBuf, ProcessError> {
     match cwd.map(str::trim).filter(|s| !s.is_empty()) {
         Some(dir) => {
@@ -342,56 +333,6 @@ fn resolve_cwd(cwd: Option<&str>) -> Result<PathBuf, ProcessError> {
         None => std::env::current_dir()
             .map_err(|err| ProcessError::new("fs_error", err.to_string())),
     }
-}
-
-fn stage_files(base: &Path, files: &[StagedFile]) -> Result<(), ProcessError> {
-    for file in files {
-        let rel = validate_rel_path(&file.rel_path)?;
-        let target = base.join(rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|err| ProcessError::new("fs_error", err.to_string()))?;
-        }
-        write_atomic(&target, file.content.as_bytes(), file.mode)?;
-    }
-    Ok(())
-}
-
-fn validate_rel_path(raw: &str) -> Result<&Path, ProcessError> {
-    let path = Path::new(raw);
-    if raw.trim().is_empty() || path.is_absolute() {
-        return Err(ProcessError::new(
-            "invalid_input",
-            "staged file path must be relative",
-        ));
-    }
-    for comp in path.components() {
-        if !matches!(comp, Component::Normal(_)) {
-            return Err(ProcessError::new(
-                "invalid_input",
-                "staged file path cannot traverse directories",
-            ));
-        }
-    }
-    Ok(path)
-}
-
-fn write_atomic(path: &Path, bytes: &[u8], mode: Option<u32>) -> Result<(), ProcessError> {
-    let parent = path.parent().unwrap_or_else(|| Path::new("."));
-    let tmp = parent.join(format!(".tmp-{}", random_hex(6)?));
-    fs::write(&tmp, bytes).map_err(|err| ProcessError::new("fs_error", err.to_string()))?;
-    #[cfg(unix)]
-    if let Some(bits) = mode {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(bits));
-    }
-    #[cfg(not(unix))]
-    let _ = mode;
-    if let Err(err) = fs::rename(&tmp, path) {
-        let _ = fs::remove_file(&tmp);
-        return Err(ProcessError::new("fs_error", err.to_string()));
-    }
-    Ok(())
 }
 
 fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProcessError> {

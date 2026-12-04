@@ -23,16 +23,7 @@ fn default_read_wait_ms() -> u64 {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StagedFile {
-    pub rel_path: String,
-    pub content: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<u32>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessSpawnReq {
-    pub owner: String,
     pub program: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -42,8 +33,6 @@ pub struct ProcessSpawnReq {
     pub clear_env: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
-    #[serde(default)]
-    pub stage_files: Vec<StagedFile>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,7 +43,6 @@ pub struct ProcessSpawnRes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessWriteReq {
     pub process_id: String,
-    pub owner: String,
     #[serde(default)]
     pub data_base64: String,
     #[serde(default)]
@@ -64,7 +52,6 @@ pub struct ProcessWriteReq {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessReadReq {
     pub process_id: String,
-    pub owner: String,
     #[serde(default = "default_read_max_bytes")]
     pub max_bytes: usize,
     #[serde(default = "default_read_wait_ms")]
@@ -85,7 +72,6 @@ pub struct ProcessReadRes {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProcessCloseReq {
     pub process_id: String,
-    pub owner: String,
     #[serde(default)]
     pub force: bool,
 }
