@@ -117,6 +117,20 @@ fn transcript_keeps_full_text_and_args_and_truncates_large_tool_results() {
     assert!(!md.contains(&"z".repeat(100)));
 }
 
+async fn feed_len(host: &FakeHost, room_id: &str) -> usize {
+    store::read_feed(host, room_id, 0, None)
+        .await
+        .unwrap()
+        .len()
+}
+
+fn has_switch_marker(host: &FakeHost, session_id: &str) -> bool {
+    host.kv.lock().unwrap().contains_key(&(
+        store::NS_SESS.to_owned(),
+        account_switch::fresh_key(session_id),
+    ))
+}
+
 #[tokio::test]
 async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
     let state = RoomsState::new(RoomsConfig::default());
@@ -130,32 +144,18 @@ async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
     let dm = json!({"room_id": &room_id, "session_id": &root_id, "text": "urgent follow-up DM"});
     owner_call(&state, &host, "owner_dm", dm).await.unwrap();
     host.wakes.lock().unwrap().clear();
-    let feed_before = store::read_feed(&host, &room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
+    let feed_before = feed_len(&host, &room_id).await;
 
     settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
 
-    assert!(!host.kv.lock().unwrap().contains_key(&(
-        store::NS_SESS.to_owned(),
-        account_switch::fresh_key(&root_id),
-    )));
-    let feed_after = store::read_feed(&host, &room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
-    assert_eq!(feed_after, feed_before);
+    assert!(!has_switch_marker(&host, &root_id));
+    assert_eq!(feed_len(&host, &room_id).await, feed_before);
     let writes = host.local_writes.lock().unwrap().clone();
     assert_eq!(writes.len(), 1);
     let path = writes[0]["path"].as_str().unwrap().to_owned();
     assert!(path.starts_with(".dyna/transcripts/"));
-    assert!(
-        writes[0]["content"]
-            .as_str()
-            .unwrap()
-            .contains("initial task")
-    );
+    let content = writes[0]["content"].as_str().unwrap();
+    assert!(content.contains("initial task"));
     assert_eq!(
         *host.clears.lock().unwrap(),
         [
@@ -180,16 +180,12 @@ async fn failed_turn_with_switch_and_queued_dm_starts_one_handoff_turn() {
         .unwrap();
     let reqs = host.turn_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
-    assert_eq!(
-        reqs[0]
-            .prompt
-            .matches("Your account changed, so this is a new conversation")
-            .count(),
-        1
-    );
+    let prompt = &reqs[0].prompt;
+    let steer = "Your account changed, so this is a new conversation";
+    assert_eq!(prompt.matches(steer).count(), 1);
     assert_ne!(reqs[0].model_config.provider, "claude-code");
-    assert!(reqs[0].prompt.contains(&path));
-    assert!(reqs[0].prompt.contains("urgent follow-up DM"));
+    assert!(prompt.contains(&path));
+    assert!(prompt.contains("urgent follow-up DM"));
 }
 
 fn completed_turn(session_id: &str) -> TurnRes {
@@ -258,10 +254,7 @@ async fn reset_or_loop_clear_failure_settles_without_handoff() {
                 && event["outcome"] == "failed"
                 && event["error"] == "Could not switch accounts: could not clear conversation"
         }));
-        assert!(!host.kv.lock().unwrap().contains_key(&(
-            store::NS_SESS.to_owned(),
-            account_switch::fresh_key(&root_id),
-        )));
+        assert!(!has_switch_marker(&host, &root_id));
     }
 }
 
@@ -298,10 +291,7 @@ async fn marker_cleanup_failure_after_save_reports_an_error_without_another_sett
     let (room_id, root_id) = setup_active_switch_turn(&state, &host, "task", "claude-code").await;
     *host.fail_delete_key.lock().unwrap() = Some(account_switch::fresh_key(&root_id));
     host.wakes.lock().unwrap().clear();
-    let feed_before = store::read_feed(&host, &room_id, 0, None)
-        .await
-        .unwrap()
-        .len();
+    let feed_before = feed_len(&host, &room_id).await;
 
     settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
 
@@ -312,13 +302,7 @@ async fn marker_cleanup_failure_after_save_reports_an_error_without_another_sett
         .unwrap();
     assert!(rt.value.active_turn.is_none());
     assert_eq!(rt.value.queued_steers.len(), 1);
-    assert_eq!(
-        store::read_feed(&host, &room_id, 0, None)
-            .await
-            .unwrap()
-            .len(),
-        feed_before
-    );
+    assert_eq!(feed_len(&host, &room_id).await, feed_before);
     let events = host.session_events.lock().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0]["kind"], "error");

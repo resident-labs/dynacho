@@ -52,6 +52,7 @@ struct FakeHost {
     preferred: Mutex<BTreeMap<String, String>>,
     fail_affinity_clear: Mutex<bool>,
     fail_accounts_list: Mutex<bool>,
+    fail_kv_get: Mutex<Option<String>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -73,6 +74,7 @@ impl FakeHost {
             preferred: Mutex::new(BTreeMap::new()),
             fail_affinity_clear: Mutex::new(false),
             fail_accounts_list: Mutex::new(false),
+            fail_kv_get: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -319,6 +321,12 @@ impl FakeHost {
         match method {
             "kv_get" => {
                 let req: KvGetReq = decode(input)?;
+                if self.fail_kv_get.lock().unwrap().as_deref() == Some(req.key.as_str()) {
+                    return Err(HostError::new(
+                        "storage_error",
+                        "could not read conversation handle",
+                    ));
+                }
                 encode(&KvGetRes {
                     value: kv.get(&(req.namespace, req.key)).cloned(),
                 })

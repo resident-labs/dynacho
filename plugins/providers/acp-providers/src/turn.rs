@@ -344,49 +344,47 @@ async fn ensure_live_session<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
-    mcp_bearer: String,
+    bearer: String,
 ) -> Result<(ManagedSession, bool), HostError> {
-    if let Some(existing) = state.supervisor.get(launch.session_id)
-        && existing.account_id == launch.account_id
-        && existing.provider_id == launch.provider_id
+    let (sid, provider, account) = (launch.session_id, launch.provider_id, launch.account_id);
+    let supervisor = &state.supervisor;
+    if let Some(existing) = supervisor.get(sid)
+        && existing.account_id == account
+        && existing.provider_id == provider
     {
         sync_model(&existing, launch.model).await;
         return Ok((existing, false));
     }
-    let acct_dir = state.account_dir(launch.provider_id, launch.account_id);
-    let cwd = state.session_cwd(launch.session_id);
+    let resume = supervisor
+        .reusable_session_id(host, sid, provider, account)
+        .await?;
+    let acct_dir = state.account_dir(provider, account);
+    let cwd = state.session_cwd(sid);
     std::fs::create_dir_all(&acct_dir)
         .map_err(|err| HostError::new("fs_error", err.to_string()))?;
     std::fs::create_dir_all(&cwd).map_err(|err| HostError::new("fs_error", err.to_string()))?;
-    let (mcp_servers, mut excluded_tools, has_only_local_mcp) =
-        mcp_server_specs(state, host, launch.session_id, &mcp_bearer).await;
-    excluded_tools.extend(crate::mcp::discover_extra_mcp_tools(&mcp_servers).await);
-    let in_flight_mcp = register_session_mcp(
-        state,
-        launch.session_id,
-        vendor,
-        mcp_bearer.clone(),
-        (excluded_tools, has_only_local_mcp),
-    );
+    let (mcp_servers, mut excluded, local_only) = mcp_server_specs(state, host, sid, &bearer).await;
+    excluded.extend(crate::mcp::discover_extra_mcp_tools(&mcp_servers).await);
+    let in_flight_mcp = register_session_mcp(state, sid, vendor, bearer, (excluded, local_only));
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
+            let paths = (&acct_dir, &cwd, mcp_servers, resume);
             let (client, sid, is_new) =
-                spawn_acp_session(state, host, vendor, launch, (&acct_dir, &cwd, mcp_servers))
-                    .await?;
+                spawn_acp_session(state, host, vendor, launch, paths).await?;
             (client, sid, is_new, String::new())
         }
         VendorTransport::ClaudeStream => {
+            let paths = (&acct_dir, &cwd, mcp_servers.as_slice(), resume);
             let (client, sid, is_new) =
-                open_or_resume_claude(state, host, vendor, launch, (&acct_dir, &cwd, &mcp_servers))
-                    .await?;
+                open_or_resume_claude(state, host, vendor, launch, paths).await?;
             (client, sid, is_new, launch.model.to_owned())
         }
     };
     let managed = ManagedSession {
         client,
         acp_session_id,
-        account_id: launch.account_id.to_owned(),
-        provider_id: launch.provider_id.to_owned(),
+        account_id: account.to_owned(),
+        provider_id: provider.to_owned(),
         applied_model: Arc::new(Mutex::new(initial_model)),
         in_flight_prompts: Arc::new(AtomicUsize::new(0)),
         in_flight_mcp,
@@ -396,10 +394,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
         cancel_requested: Arc::new(AtomicBool::new(false)),
     };
     sync_model(&managed, launch.model).await;
-    if let Some(old) = state
-        .supervisor
-        .insert(launch.session_id.to_owned(), managed.clone())
-    {
+    if let Some(old) = supervisor.insert(sid.to_owned(), managed.clone()) {
         let _ = old.client.kill().await;
     }
     Ok((managed, is_new))
@@ -410,18 +405,9 @@ async fn spawn_acp_session<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
-    paths: (&Path, &Path, Vec<Value>),
+    paths: (&Path, &Path, Vec<Value>, Option<String>),
 ) -> Result<(Arc<SessionClient>, String, bool), HostError> {
-    let (acct_dir, cwd, mcp_servers) = paths;
-    let resume_id = state
-        .supervisor
-        .reusable_session_id(
-            host,
-            launch.session_id,
-            launch.provider_id,
-            launch.account_id,
-        )
-        .await?;
+    let (acct_dir, cwd, mcp_servers, resume_id) = paths;
     let ctx = LaunchContext {
         account_dir: acct_dir,
         session_cwd: cwd,
@@ -456,9 +442,9 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
     host: &H,
     vendor: &Arc<dyn AcpVendor>,
     launch: &LaunchInputs<'_>,
-    paths: (&Path, &Path, &[Value]),
+    paths: (&Path, &Path, &[Value], Option<String>),
 ) -> Result<(Arc<SessionClient>, String, bool), HostError> {
-    let (acct_dir, cwd, mcp_servers) = paths;
+    let (acct_dir, cwd, mcp_servers, resume_id) = paths;
     let allowed = crate::mcp::allowed_mcp_server_names(mcp_servers);
     let ctx = LaunchContext {
         account_dir: acct_dir,
@@ -469,16 +455,7 @@ async fn open_or_resume_claude<H: Host + ?Sized>(
         mcp_servers,
         resume_session_id: None,
     };
-    if let Some(sid) = state
-        .supervisor
-        .reusable_session_id(
-            host,
-            launch.session_id,
-            launch.provider_id,
-            launch.account_id,
-        )
-        .await?
-    {
+    if let Some(sid) = resume_id {
         let ctx = LaunchContext {
             resume_session_id: Some(&sid),
             ..ctx

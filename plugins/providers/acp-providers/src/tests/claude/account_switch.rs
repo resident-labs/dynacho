@@ -148,6 +148,46 @@ async fn selected_claude_account_starts_fresh_without_a_switch_marker_warm_or_co
 }
 
 #[tokio::test]
+async fn failed_replacement_handle_read_keeps_the_warm_clients_mcp_authorization() {
+    use crate::{mcp, tests::mcp_and_accounts::post_mcp};
+
+    let host = Arc::new(FakeHost::new());
+    let log = Arc::new(FakeClaudeLog::default());
+    let (state, dir) = claude_test_state("claude-warm-mcp-auth", Arc::clone(&log));
+    let server = mcp::spawn_server(
+        "127.0.0.1:0",
+        Arc::clone(&host),
+        Arc::clone(&state.mcp_registry),
+    )
+    .await
+    .unwrap();
+    state.set_mcp_addr(server.addr);
+    turn_for(&state, &host, "a", "old prompt").await.unwrap();
+    let path = dir.join("sessions").join(SESSION).join(MCP_CONFIG_FILE);
+    let config: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let sandbox = &config["mcpServers"]["sandbox"];
+    let url = sandbox["url"].as_str().unwrap();
+    let bearer = sandbox["headers"]["Authorization"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("Bearer ")
+        .unwrap();
+
+    *host.fail_kv_get.lock().unwrap() = Some(acp_sid_key(SESSION));
+    assert_eq!(
+        turn_for(&state, &host, "b", "replacement")
+            .await
+            .unwrap_err()
+            .code,
+        "storage_error"
+    );
+    assert_eq!(log.spawn_args.lock().unwrap().len(), 1);
+    assert_eq!(state.supervisor.get(SESSION).unwrap().account_id, "a");
+    let (status, _) = post_mcp(url, bearer, json!({"jsonrpc":"2.0","id":1,"method":"ping"})).await;
+    assert_eq!(status, 200);
+}
+
+#[tokio::test]
 async fn cold_legacy_owner_lookup_errors_propagate_but_an_unknown_owner_starts_fresh() {
     let host = FakeHost::new();
     let log = Arc::new(FakeClaudeLog::default());
