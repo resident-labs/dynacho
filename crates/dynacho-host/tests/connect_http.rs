@@ -27,6 +27,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
+#[path = "connect_http/allowlist.rs"]
 mod allowlist;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
