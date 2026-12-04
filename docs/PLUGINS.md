@@ -51,6 +51,10 @@ Native jobs report results with `job_completion: { id, status }` (`finished` or 
 
 The optional synchronous `dyna.jobs.wait` hook carries `session_id`, `id`, `label`, `transition`, and a `waiting` response flag. On `background`, rooms register a job responsibility before the handoff returns. On `cancelled`, rooms only report whether the job still has a wait; jobs then send the cancelled result through the same inbox. Stock sessions and foreground Stop do not wake on cancellation. Closing clears job waits instead of transferring them to a parent.
 
+### `service.session` job activity
+
+Native Jobs requires `service.session` and uses `append_event` to record display-only `activity` events with payload `{ "text": "…" }` in the owning session. It appends after each committed transition: the first handoff to background and the end of a background job. The text includes the job ID and status, and on completion the elapsed time and exit code when known. It never includes the command, description, output, or paths. Activity is best effort and not replayed; it does not replace or trigger inbox delivery or wakes. The standalone WASM guest does not publish these events.
+
 ### `service.dyna_profiles` `stage_api_turn`
 
 `resolve` and `dyna.profiles.lookup` include `api_binding` for API profiles only: the concrete provider ID, model and optional reasoning effort, without credentials. Rooms uses this binding for admission, then calls `stage_api_turn` once for each serialized API turn start with `{ session_id, turn_id, binding, account_id }`. The account ID is the one already admitted for that binding. Pass the returned `model_config` unchanged to the loop. Its opaque model alias stays valid through parked resumes until the next API turn is staged for that session. A staged completion requires the admitted account and, when it streams, the matching session ID. A non-streaming summary can use the same pinned alias. Neither falls back to the live profile.

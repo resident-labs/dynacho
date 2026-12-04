@@ -1,3 +1,4 @@
+mod activity;
 mod background;
 mod code;
 mod manage;

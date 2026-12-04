@@ -558,6 +558,13 @@ async fn cold_readiness_hands_off_as_launching_not_as_running() {
     poll(host.as_ref(), id).await;
     assert_eq!(host.row(id)["cause"], "not_submitted");
     assert_eq!(host.row(id)["state"], "failed");
+    assert_eq!(
+        host.activity_calls().last(),
+        Some(&crate::tests::activity::event(
+            "s1",
+            format!("Job {id} failed to start · 0s"),
+        )),
+    );
     assert!(host.started().is_empty());
     let notices = host.notices();
     assert_eq!(notices.len(), 1);

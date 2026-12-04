@@ -53,6 +53,8 @@ struct MockState {
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
+    activity_calls: Vec<Value>,
+    fail_activity: usize,
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
     sandbox: Option<String>,
@@ -117,6 +119,8 @@ impl MockHost {
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
+                activity_calls: Vec::new(),
+                fail_activity: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
                 sandbox: None,
@@ -307,6 +311,14 @@ impl MockHost {
 
     pub(crate) fn notices(&self) -> Vec<Value> {
         self.state.lock().unwrap().notices.clone()
+    }
+
+    pub(crate) fn activity_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().activity_calls.clone()
+    }
+
+    pub(crate) fn fail_activity(&self, count: usize) {
+        self.state.lock().unwrap().fail_activity = count;
     }
 
     pub(crate) fn tool_calls(&self) -> Vec<(String, Value)> {
@@ -599,6 +611,14 @@ impl MockHost {
             }
             (services::TIMER, _) => {
                 s.timers.push(json!({ "method": method, "input": input }));
+                Ok(json!({}))
+            }
+            (services::SESSION, "append_event") => {
+                s.activity_calls.push(input);
+                if s.fail_activity > 0 {
+                    s.fail_activity -= 1;
+                    return Err(HostError::new("unavailable", "session log is down"));
+                }
                 Ok(json!({}))
             }
             (services::TOOLS, _) => {

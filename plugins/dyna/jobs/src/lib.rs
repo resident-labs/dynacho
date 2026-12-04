@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[cfg(any(feature = "native", test))]
+mod activity;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod api;
 #[cfg(any(feature = "native", test))]

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use crate::api::on_event;
 use crate::manifest::{TOPIC_POLL, TOPIC_SESSION_CLOSED};
 use crate::state::JobsState;
+use crate::tests::activity::event;
 use crate::tests::mock_host::{MockHost, rig, tool};
 use crate::tools::mounted;
 use std::sync::Arc;
@@ -75,6 +76,13 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
     poll(&host, &id).await;
     assert_eq!(host.notices().len(), 1);
+    assert_eq!(
+        host.activity_calls(),
+        [
+            event("s1", format!("Job {id} moved to the background")),
+            event("s1", format!("Job {id} finished · exit 0 · 32s")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -107,6 +115,7 @@ async fn a_failed_post_leaves_the_row_for_a_retry() {
             .unwrap()
             .contains("exit 1")
     );
+    assert_eq!(host.activity_calls().len(), 2);
 }
 
 #[tokio::test]
@@ -120,6 +129,10 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "failed");
     assert_eq!(host.row(&id)["cause"], "timeout");
+    assert_eq!(
+        host.activity_calls().last(),
+        Some(&event("s1", format!("Job {id} timed out · 1m 1s")))
+    );
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
     assert!(notices[0]["text"].as_str().unwrap().starts_with(&format!(
@@ -155,6 +168,13 @@ async fn assert_cancelled_once(host: &Arc<MockHost>, id: &str) {
     );
     poll(host, id).await;
     assert_eq!(host.notices().len(), 1);
+    assert_eq!(
+        host.activity_calls(),
+        [
+            event("s1", format!("Job {id} moved to the background")),
+            event("s1", format!("Job {id} cancelled · 30s")),
+        ]
+    );
 }
 
 #[tokio::test]
@@ -232,6 +252,13 @@ async fn a_recovered_row_whose_process_is_gone_becomes_lost_and_wakes_once() {
     );
     mounted(host.as_ref()).await;
     assert_eq!(host.notices().len(), 1);
+    assert_eq!(
+        host.activity_calls(),
+        [
+            event("s1", format!("Job {id} moved to the background")),
+            event("s1", format!("Job {id} lost · 30s")),
+        ]
+    );
 }
 
 #[tokio::test]
