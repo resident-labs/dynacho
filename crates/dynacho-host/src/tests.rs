@@ -29,7 +29,6 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "nacho.file-store-local",
     "nacho.media-viewer",
     "dyna.office-preview",
-    "dyna.agent-cli-host",
     "dyna.acp-agent",
     "dyna.marketplace",
     "dyna.connect",
@@ -690,27 +689,6 @@ async fn append_activity_sentinel(kernel: &nacho_kernel::Kernel, session_id: &st
     assert_eq!(event.session_id, session_id);
     assert_eq!(event.kind, "activity");
     assert_eq!(event.payload["text"], ACTIVITY_SENTINEL);
-}
-
-#[tokio::test]
-async fn http_service_routes_reject_agent_cli_runtime() {
-    let plugins = PluginsConfig::default();
-    let host = DynachoHost::boot_in_memory(&plugins, false).await.unwrap();
-    let app = build_router(&host, None);
-    for uri in [
-        "/sessions/s1/service/service.agent_cli_runtime/process_spawn",
-        "/owner/service/service.agent_cli_runtime/process_spawn",
-    ] {
-        let req = Request::builder()
-            .method("POST")
-            .uri(uri)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(Body::from(json!({ "program": "true" }).to_string()))
-            .unwrap();
-        let resp = app.clone().oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "expected 403 for {uri}");
-    }
-    host.shutdown().await;
 }
 
 mod agent_cli_mount;

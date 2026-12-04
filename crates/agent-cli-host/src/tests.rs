@@ -1,17 +1,12 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
-use nacho_kernel::{Kernel, Payload};
 use runtime_process::{
-    AGENT_CLI_RUNTIME_SERVICE, DEFAULT_READ_MAX_BYTES, METHOD_PROCESS_CLOSE, METHOD_PROCESS_READ,
-    METHOD_PROCESS_SPAWN, METHOD_PROCESS_WRITE, ProcessCloseReq, ProcessReadReq, ProcessReadRes,
-    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq,
+    DEFAULT_READ_MAX_BYTES, ProcessCloseReq, ProcessReadReq, ProcessRuntime, ProcessSpawnReq,
+    ProcessWriteReq,
 };
 
-use crate::AgentCliHostNativePlugin;
-use crate::process::ProcessManager;
+use crate::AgentCliHost;
 
 fn spawn_req(program: &str, args: &[&str], cwd: &std::path::Path) -> ProcessSpawnReq {
     ProcessSpawnReq {
@@ -26,14 +21,14 @@ fn spawn_req(program: &str, args: &[&str], cwd: &std::path::Path) -> ProcessSpaw
 #[tokio::test]
 async fn spawn_write_read_eof_and_exit_code() {
     let dir = tempfile::tempdir().unwrap();
-    let mgr = ProcessManager::new();
-    let spawned = mgr.spawn(spawn_req("cat", &[], dir.path())).unwrap();
+    let host = AgentCliHost::new();
+    let spawned = host.spawn(spawn_req("cat", &[], dir.path())).await.unwrap();
     assert_eq!(spawned.process_id.len(), 32);
     assert!(spawned.process_id.chars().all(|c| c.is_ascii_hexdigit()));
 
-    mgr.write(ProcessWriteReq {
+    host.write(ProcessWriteReq {
         process_id: spawned.process_id.clone(),
-        data_base64: STANDARD.encode(b"hello world\n"),
+        data: b"hello world\n".to_vec(),
         eof: true,
     })
     .await
@@ -42,7 +37,7 @@ async fn spawn_write_read_eof_and_exit_code() {
     let mut collected = Vec::new();
     let exit_code;
     loop {
-        let res = mgr
+        let res = host
             .read(ProcessReadReq {
                 process_id: spawned.process_id.clone(),
                 max_bytes: DEFAULT_READ_MAX_BYTES,
@@ -50,9 +45,7 @@ async fn spawn_write_read_eof_and_exit_code() {
             })
             .await
             .unwrap();
-        if !res.data_base64.is_empty() {
-            collected.extend_from_slice(&STANDARD.decode(&res.data_base64).unwrap());
-        }
+        collected.extend_from_slice(&res.data);
         if res.eof {
             exit_code = res.exit_code;
             break;
@@ -64,10 +57,10 @@ async fn spawn_write_read_eof_and_exit_code() {
 
 #[tokio::test]
 async fn unknown_handle_rejected_across_operations() {
-    let mgr = ProcessManager::new();
+    let host = AgentCliHost::new();
     let fake = "00000000000000000000000000000000".to_owned();
     assert_eq!(
-        mgr.read(ProcessReadReq {
+        host.read(ProcessReadReq {
             process_id: fake.clone(),
             max_bytes: 1024,
             wait_ms: 10,
@@ -78,9 +71,9 @@ async fn unknown_handle_rejected_across_operations() {
         "process_not_found"
     );
     assert_eq!(
-        mgr.write(ProcessWriteReq {
+        host.write(ProcessWriteReq {
             process_id: fake.clone(),
-            data_base64: STANDARD.encode(b"x"),
+            data: b"x".to_vec(),
             eof: false,
         })
         .await
@@ -89,7 +82,7 @@ async fn unknown_handle_rejected_across_operations() {
         "process_not_found"
     );
     assert_eq!(
-        mgr.close(ProcessCloseReq {
+        host.close(ProcessCloseReq {
             process_id: fake,
             force: true,
         })
@@ -103,19 +96,20 @@ async fn unknown_handle_rejected_across_operations() {
 #[tokio::test]
 async fn force_close_kills_process_without_waiting_on_blocked_stdin_write() {
     let dir = tempfile::tempdir().unwrap();
-    let mgr = Arc::new(ProcessManager::new());
-    let spawned = mgr
+    let host = Arc::new(AgentCliHost::new());
+    let spawned = host
         .spawn(spawn_req("sleep", &["30"], dir.path()))
+        .await
         .unwrap();
 
-    let big_payload = STANDARD.encode(vec![b'x'; 2 * 1024 * 1024]);
-    let write_mgr = Arc::clone(&mgr);
+    let big_payload = vec![b'x'; 2 * 1024 * 1024];
+    let write_host = Arc::clone(&host);
     let write_pid = spawned.process_id.clone();
     let writer = tokio::spawn(async move {
-        write_mgr
+        write_host
             .write(ProcessWriteReq {
                 process_id: write_pid,
-                data_base64: big_payload,
+                data: big_payload,
                 eof: false,
             })
             .await
@@ -124,7 +118,7 @@ async fn force_close_kills_process_without_waiting_on_blocked_stdin_write() {
 
     let close_res = tokio::time::timeout(
         Duration::from_secs(2),
-        mgr.close(ProcessCloseReq {
+        host.close(ProcessCloseReq {
             process_id: spawned.process_id,
             force: true,
         }),
@@ -142,17 +136,18 @@ async fn force_close_kills_process_without_waiting_on_blocked_stdin_write() {
 #[tokio::test]
 async fn throughput_ten_thousand_lines_over_pull_stream() {
     let dir = tempfile::tempdir().unwrap();
-    let mgr = ProcessManager::new();
+    let host = AgentCliHost::new();
     let script = r#"i=0; while [ $i -lt 10000 ]; do printf '{"jsonrpc":"2.0","method":"session/update","params":{"seq":%d,"text":"chunk-payload-0123456789"}}\n' "$i"; i=$((i+1)); done"#;
     let started = Instant::now();
-    let spawned = mgr
+    let spawned = host
         .spawn(spawn_req("sh", &["-c", script], dir.path()))
+        .await
         .unwrap();
 
     let mut collected = Vec::new();
     let mut reads = 0usize;
     loop {
-        let res = mgr
+        let res = host
             .read(ProcessReadReq {
                 process_id: spawned.process_id.clone(),
                 max_bytes: DEFAULT_READ_MAX_BYTES,
@@ -161,9 +156,7 @@ async fn throughput_ten_thousand_lines_over_pull_stream() {
             .await
             .unwrap();
         reads += 1;
-        if !res.data_base64.is_empty() {
-            collected.extend_from_slice(&STANDARD.decode(&res.data_base64).unwrap());
-        }
+        collected.extend_from_slice(&res.data);
         if res.eof {
             assert_eq!(res.exit_code, Some(0));
             break;
@@ -187,15 +180,16 @@ async fn throughput_ten_thousand_lines_over_pull_stream() {
 #[tokio::test]
 async fn bounded_buffer_backpressures_fast_writer_without_data_loss() {
     let dir = tempfile::tempdir().unwrap();
-    let mgr = ProcessManager::new();
+    let host = AgentCliHost::new();
     let script = r#"i=0; while [ $i -lt 512 ]; do printf '%01024d\n' "$i"; i=$((i+1)); done"#;
-    let spawned = mgr
+    let spawned = host
         .spawn(spawn_req("sh", &["-c", script], dir.path()))
+        .await
         .unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
     let mut total = 0usize;
     loop {
-        let res = mgr
+        let res = host
             .read(ProcessReadReq {
                 process_id: spawned.process_id.clone(),
                 max_bytes: 16 * 1024,
@@ -203,63 +197,11 @@ async fn bounded_buffer_backpressures_fast_writer_without_data_loss() {
             })
             .await
             .unwrap();
-        if !res.data_base64.is_empty() {
-            total += STANDARD.decode(&res.data_base64).unwrap().len();
-        }
+        total += res.data.len();
         if res.eof {
             assert_eq!(res.exit_code, Some(0));
             break;
         }
     }
     assert_eq!(total, 512 * 1025);
-}
-
-#[tokio::test]
-async fn kernel_service_dispatch_round_trip() {
-    let dir = tempfile::tempdir().unwrap();
-    let kernel = Kernel::new();
-    kernel
-        .register_plugin(Arc::new(AgentCliHostNativePlugin::new()), Payload::empty())
-        .await
-        .unwrap();
-
-    let spawn = spawn_req("cat", &[], dir.path());
-    let spawned: ProcessSpawnRes = kernel
-        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_SPAWN, Payload::json(&spawn).unwrap())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-
-    let write = ProcessWriteReq {
-        process_id: spawned.process_id.clone(),
-        data_base64: STANDARD.encode(b"ping\n"),
-        eof: false,
-    };
-    kernel
-        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_WRITE, Payload::json(&write).unwrap())
-        .await
-        .unwrap();
-
-    let read = ProcessReadReq {
-        process_id: spawned.process_id.clone(),
-        max_bytes: 1024,
-        wait_ms: 5_000,
-    };
-    let read_res: ProcessReadRes = kernel
-        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_READ, Payload::json(&read).unwrap())
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert_eq!(STANDARD.decode(&read_res.data_base64).unwrap(), b"ping\n");
-
-    let close = ProcessCloseReq {
-        process_id: spawned.process_id,
-        force: true,
-    };
-    kernel
-        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_CLOSE, Payload::json(&close).unwrap())
-        .await
-        .unwrap();
 }

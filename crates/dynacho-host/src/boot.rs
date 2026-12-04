@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use agent_cli_host::AgentCliHost;
 use dyna_accounts::DynaAccountsPlugin;
 use dyna_acp_providers::{DynaAgentCliNativePlugin, VendorBinaryOverrides, default_vendors};
-use dyna_agent_cli_host::AgentCliHostNativePlugin;
 use dyna_agents_md::DynaAgentsMdNativePlugin;
 use dyna_connect::{ConnectConfig, DynaConnectNativePlugin};
 use dyna_context::DynaContextNativePlugin;
@@ -305,13 +305,6 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    register(
-        kernel,
-        Arc::new(AgentCliHostNativePlugin::new()),
-        Payload::empty(),
-        mounted,
-    )
-    .await?;
     let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
     register(kernel, agent_cli, agent_cli_payload, mounted).await?;
     register(
@@ -437,7 +430,12 @@ fn build_agent_cli(
         claude_binary: cfg.claude_binary.clone(),
     };
     let vendors = default_vendors(&data_dir, &overrides);
-    let plugin = Arc::new(DynaAgentCliNativePlugin::new(data_dir.clone(), vendors));
+    let process_runtime = Arc::new(AgentCliHost::new());
+    let plugin = Arc::new(DynaAgentCliNativePlugin::new(
+        data_dir.clone(),
+        vendors,
+        process_runtime,
+    ));
     let payload = json_payload(&json!({
         "data_dir": data_dir,
         "bind_addr": cfg.bind_addr,

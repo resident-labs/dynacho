@@ -3,12 +3,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use runtime_process::{
-    AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_CLOSE, METHOD_PROCESS_READ, METHOD_PROCESS_SPAWN,
-    METHOD_PROCESS_WRITE, ProcessCloseReq, ProcessReadReq, ProcessReadRes, ProcessSpawnReq,
-    ProcessSpawnRes, ProcessWriteReq,
+    ProcessCloseReq, ProcessError, ProcessFuture, ProcessReadReq, ProcessReadRes, ProcessRuntime,
+    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq,
 };
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
@@ -16,7 +13,6 @@ use tokio::sync::Mutex as AsyncMutex;
 
 use crate::acp::PromptInput;
 use crate::client::SessionClient;
-use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::vendor::{VendorLaunchSpec, VendorTransport};
 
 struct MockProcess {
@@ -24,26 +20,35 @@ struct MockProcess {
     from_peer: AsyncMutex<DuplexStream>,
 }
 
-struct MockRuntimeHost {
+struct MockProcessRuntime {
     processes: Mutex<HashMap<String, Arc<MockProcess>>>,
-    events: Mutex<Vec<String>>,
     transport: VendorTransport,
     fail_reads: AtomicBool,
     exit_after_first_prompt: AtomicBool,
 }
 
-impl MockRuntimeHost {
+impl MockProcessRuntime {
     fn new(transport: VendorTransport) -> Self {
         Self {
             processes: Mutex::new(HashMap::new()),
-            events: Mutex::new(Vec::new()),
             transport,
             fail_reads: AtomicBool::new(false),
             exit_after_first_prompt: AtomicBool::new(false),
         }
     }
 
-    fn spawn_peer(&self, _req: ProcessSpawnReq) -> Result<Value, HostError> {
+    fn lookup(&self, pid: &str) -> Result<Arc<MockProcess>, ProcessError> {
+        self.processes
+            .lock()
+            .unwrap()
+            .get(pid)
+            .cloned()
+            .ok_or_else(|| ProcessError::new("process_not_found", "unknown process"))
+    }
+}
+
+impl ProcessRuntime for MockProcessRuntime {
+    fn spawn(&self, _req: ProcessSpawnReq) -> ProcessFuture<'_, Result<ProcessSpawnRes, ProcessError>> {
         let (to_peer, peer_in) = tokio::io::duplex(64 * 1024);
         let (peer_out, from_peer) = tokio::io::duplex(64 * 1024);
         let transport = self.transport;
@@ -57,94 +62,64 @@ impl MockRuntimeHost {
             from_peer: AsyncMutex::new(from_peer),
         });
         self.processes.lock().unwrap().insert(pid.clone(), proc);
-        encode(&ProcessSpawnRes { process_id: pid })
+        Box::pin(async move { Ok(ProcessSpawnRes { process_id: pid }) })
     }
 
-    fn lookup(&self, pid: &str) -> Result<Arc<MockProcess>, HostError> {
-        self.processes
-            .lock()
-            .unwrap()
-            .get(pid)
-            .cloned()
-            .ok_or_else(|| HostError::new("process_not_found", "unknown process"))
-    }
-}
-
-impl Host for MockRuntimeHost {
-    fn call<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Value,
-    ) -> HostFuture<'a, Result<Value, HostError>> {
-        let service = service.to_owned();
-        let method = method.to_owned();
+    fn write(&self, req: ProcessWriteReq) -> ProcessFuture<'_, Result<(), ProcessError>> {
         Box::pin(async move {
-            if service != AGENT_CLI_RUNTIME_SERVICE {
-                return Err(HostError::new("unexpected_service", service));
+            let proc = self.lookup(&req.process_id)?;
+            let mut guard = proc.to_peer.lock().await;
+            if !req.data.is_empty() {
+                let w = guard
+                    .as_mut()
+                    .ok_or_else(|| ProcessError::new("stdin_closed", "stdin closed"))?;
+                w.write_all(&req.data)
+                    .await
+                    .map_err(|err| ProcessError::new("process_write", err.to_string()))?;
             }
-            match method.as_str() {
-                METHOD_PROCESS_SPAWN => self.spawn_peer(decode(input)?),
-                METHOD_PROCESS_WRITE => self.handle_write(decode(input)?).await,
-                METHOD_PROCESS_READ => self.handle_read(decode(input)?).await,
-                METHOD_PROCESS_CLOSE => {
-                    let req: ProcessCloseReq = decode(input)?;
-                    self.processes.lock().unwrap().remove(&req.process_id);
-                    Ok(Value::Null)
-                }
-                other => Err(HostError::new("unknown_method", other)),
+            if req.eof {
+                *guard = None;
             }
+            Ok(())
         })
     }
 
-    fn emit<'a>(&'a self, topic: &'a str, _data: Value) -> HostFuture<'a, Result<Value, HostError>> {
-        self.events.lock().unwrap().push(topic.to_owned());
-        Box::pin(async { Ok(Value::Null) })
-    }
-}
-
-impl MockRuntimeHost {
-    async fn handle_write(&self, req: ProcessWriteReq) -> Result<Value, HostError> {
-        let proc = self.lookup(&req.process_id)?;
-        let mut guard = proc.to_peer.lock().await;
-        if !req.data_base64.is_empty() {
-            let bytes = STANDARD.decode(&req.data_base64).unwrap();
-            let w = guard
-                .as_mut()
-                .ok_or_else(|| HostError::new("stdin_closed", "stdin closed"))?;
-            w.write_all(&bytes)
-                .await
-                .map_err(|err| HostError::new("process_write", err.to_string()))?;
-        }
-        if req.eof {
-            *guard = None;
-        }
-        Ok(Value::Null)
-    }
-
-    async fn handle_read(&self, req: ProcessReadReq) -> Result<Value, HostError> {
-        if self.fail_reads.load(Ordering::SeqCst) {
-            return Err(HostError::new("read_failed", "simulated reader failure"));
-        }
-        let proc = self.lookup(&req.process_id)?;
-        let mut guard = proc.from_peer.lock().await;
-        let mut buf = vec![0u8; req.max_bytes.min(64 * 1024)];
-        let n = guard.read(&mut buf).await.unwrap_or(0);
-        if n == 0 {
-            self.processes.lock().unwrap().remove(&req.process_id);
-            return encode(&ProcessReadRes {
+    fn read(&self, req: ProcessReadReq) -> ProcessFuture<'_, Result<ProcessReadRes, ProcessError>> {
+        Box::pin(async move {
+            if self.fail_reads.load(Ordering::SeqCst) {
+                return Err(ProcessError::new("read_failed", "simulated reader failure"));
+            }
+            let proc = self.lookup(&req.process_id)?;
+            let mut guard = proc.from_peer.lock().await;
+            let mut buf = vec![0u8; req.max_bytes.min(64 * 1024)];
+            let n = guard.read(&mut buf).await.unwrap_or(0);
+            if n == 0 {
+                self.processes.lock().unwrap().remove(&req.process_id);
+                return Ok(ProcessReadRes {
+                    stream: "stdout".to_owned(),
+                    data: Vec::new(),
+                    eof: true,
+                    exit_code: Some(0),
+                });
+            }
+            buf.truncate(n);
+            Ok(ProcessReadRes {
                 stream: "stdout".to_owned(),
-                data_base64: String::new(),
-                eof: true,
-                exit_code: Some(0),
-            });
-        }
-        encode(&ProcessReadRes {
-            stream: "stdout".to_owned(),
-            data_base64: STANDARD.encode(&buf[..n]),
-            eof: false,
-            exit_code: None,
+                data: buf,
+                eof: false,
+                exit_code: None,
+            })
         })
+    }
+
+    fn close(&self, req: ProcessCloseReq) -> ProcessFuture<'_, Result<(), ProcessError>> {
+        self.processes.lock().unwrap().remove(&req.process_id);
+        Box::pin(async { Ok(()) })
+    }
+
+    fn close_all(&self) -> ProcessFuture<'_, ()> {
+        self.processes.lock().unwrap().clear();
+        Box::pin(async {})
     }
 }
 
@@ -159,9 +134,8 @@ async fn run_mock_peer(
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let (reply, is_prompt) = match mock_reply(transport, &msg, &mut peer_out).await {
-            Some(pair) => pair,
-            None => continue,
+        let Some((reply, is_prompt)) = mock_reply(transport, &msg, &mut peer_out).await else {
+            continue;
         };
         let mut bytes = serde_json::to_vec(&reply).unwrap();
         bytes.push(b'\n');
@@ -244,7 +218,7 @@ fn dummy_spec(args: Vec<String>) -> VendorLaunchSpec {
 }
 
 #[tokio::test]
-async fn acp_and_claude_spawn_via_runtime_emit_no_kernel_events() {
+async fn acp_and_claude_spawn_via_runtime() {
     for (transport, args) in [
         (VendorTransport::Acp, vec!["acp".to_owned()]),
         (
@@ -252,9 +226,9 @@ async fn acp_and_claude_spawn_via_runtime_emit_no_kernel_events() {
             vec!["--session-id".to_owned(), "cl_1".to_owned()],
         ),
     ] {
-        let host = Arc::new(MockRuntimeHost::new(transport));
+        let runtime = Arc::new(MockProcessRuntime::new(transport));
         let client = SessionClient::spawn_via_runtime(
-            Arc::clone(&host) as Arc<dyn Host>,
+            Arc::clone(&runtime) as Arc<dyn ProcessRuntime>,
             transport,
             &dummy_spec(args),
             Path::new("/tmp"),
@@ -271,10 +245,7 @@ async fn acp_and_claude_spawn_via_runtime_emit_no_kernel_events() {
         let res = fut.await.unwrap();
         assert!(res.is_object());
         client.kill().await.unwrap();
-        assert!(
-            host.events.lock().unwrap().is_empty(),
-            "process I/O must never emit kernel events"
-        );
+        assert!(runtime.processes.lock().unwrap().is_empty());
     }
 }
 
@@ -287,10 +258,10 @@ async fn cli_exit_between_turns_fails_next_request_for_acp_and_claude() {
             vec!["--session-id".to_owned(), "cl_exit".to_owned()],
         ),
     ] {
-        let host = Arc::new(MockRuntimeHost::new(transport));
-        host.exit_after_first_prompt.store(true, Ordering::SeqCst);
+        let runtime = Arc::new(MockProcessRuntime::new(transport));
+        runtime.exit_after_first_prompt.store(true, Ordering::SeqCst);
         let client = SessionClient::spawn_via_runtime(
-            Arc::clone(&host) as Arc<dyn Host>,
+            Arc::clone(&runtime) as Arc<dyn ProcessRuntime>,
             transport,
             &dummy_spec(args),
             Path::new("/tmp"),
@@ -308,7 +279,7 @@ async fn cli_exit_between_turns_fails_next_request_for_acp_and_claude() {
             .unwrap();
         assert!(res1.is_object());
         for _ in 0..40 {
-            if host.processes.lock().unwrap().is_empty() {
+            if runtime.processes.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
@@ -325,10 +296,10 @@ async fn cli_exit_between_turns_fails_next_request_for_acp_and_claude() {
 
 #[tokio::test]
 async fn reader_failure_closes_runtime_process_while_client_is_held() {
-    let host = Arc::new(MockRuntimeHost::new(VendorTransport::Acp));
-    host.fail_reads.store(true, Ordering::SeqCst);
+    let runtime = Arc::new(MockProcessRuntime::new(VendorTransport::Acp));
+    runtime.fail_reads.store(true, Ordering::SeqCst);
     let _held_client = SessionClient::spawn_via_runtime(
-        Arc::clone(&host) as Arc<dyn Host>,
+        Arc::clone(&runtime) as Arc<dyn ProcessRuntime>,
         VendorTransport::Acp,
         &dummy_spec(vec!["acp".to_owned()]),
         Path::new("/tmp"),
@@ -337,22 +308,22 @@ async fn reader_failure_closes_runtime_process_while_client_is_held() {
     .await
     .unwrap();
     for _ in 0..40 {
-        if host.processes.lock().unwrap().is_empty() {
+        if runtime.processes.lock().unwrap().is_empty() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert!(
-        host.processes.lock().unwrap().is_empty(),
+        runtime.processes.lock().unwrap().is_empty(),
         "reader failure must close runtime process even while client is still held"
     );
 }
 
 #[tokio::test]
 async fn ten_thousand_line_turn_through_runtime_process_stream() {
-    let host = Arc::new(MockRuntimeHost::new(VendorTransport::Acp));
+    let runtime = Arc::new(MockProcessRuntime::new(VendorTransport::Acp));
     let client = SessionClient::spawn_via_runtime(
-        Arc::clone(&host) as Arc<dyn Host>,
+        Arc::clone(&runtime) as Arc<dyn ProcessRuntime>,
         VendorTransport::Acp,
         &dummy_spec(vec!["acp".to_owned()]),
         Path::new("/tmp"),
@@ -378,7 +349,6 @@ async fn ten_thousand_line_turn_through_runtime_process_stream() {
     assert!(elapsed < std::time::Duration::from_secs(10));
     eprintln!("acp-providers 10k-line full RuntimeProcessStream turn: {received} updates in {elapsed:?}");
     client.kill().await.unwrap();
-    assert!(host.events.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -390,9 +360,9 @@ async fn dropping_client_without_kill_closes_runtime_process() {
             vec!["--session-id".to_owned(), "cl_drop".to_owned()],
         ),
     ] {
-        let host = Arc::new(MockRuntimeHost::new(transport));
+        let runtime = Arc::new(MockProcessRuntime::new(transport));
         let client = SessionClient::spawn_via_runtime(
-            Arc::clone(&host) as Arc<dyn Host>,
+            Arc::clone(&runtime) as Arc<dyn ProcessRuntime>,
             transport,
             &dummy_spec(args),
             Path::new("/tmp"),
@@ -400,16 +370,16 @@ async fn dropping_client_without_kill_closes_runtime_process() {
         )
         .await
         .unwrap();
-        assert_eq!(host.processes.lock().unwrap().len(), 1);
+        assert_eq!(runtime.processes.lock().unwrap().len(), 1);
         drop(client);
         for _ in 0..40 {
-            if host.processes.lock().unwrap().is_empty() {
+            if runtime.processes.lock().unwrap().is_empty() {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         assert!(
-            host.processes.lock().unwrap().is_empty(),
+            runtime.processes.lock().unwrap().is_empty(),
             "dropping client without kill() must close its runtime process"
         );
     }

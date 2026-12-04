@@ -1,18 +1,43 @@
 #![forbid(unsafe_code)]
 
+use std::future::Future;
+use std::pin::Pin;
+
 use serde::{Deserialize, Serialize};
-
-pub const AGENT_CLI_RUNTIME_SERVICE: &str = "service.agent_cli_runtime";
-
-pub const METHOD_PROCESS_SPAWN: &str = "process_spawn";
-pub const METHOD_PROCESS_WRITE: &str = "process_write";
-pub const METHOD_PROCESS_READ: &str = "process_read";
-pub const METHOD_PROCESS_CLOSE: &str = "process_close";
 
 pub const DEFAULT_READ_MAX_BYTES: usize = 64 * 1024;
 pub const MAX_READ_MAX_BYTES: usize = 256 * 1024;
 pub const DEFAULT_READ_WAIT_MS: u64 = 30_000;
 pub const MAX_READ_WAIT_MS: u64 = 60_000;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub type ProcessFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[cfg(target_arch = "wasm32")]
+pub type ProcessFuture<'a, T> = Pin<Box<dyn Future<Output = T> + 'a>>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessError {
+    pub code: String,
+    pub message: String,
+}
+
+impl ProcessError {
+    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            code: code.into(),
+            message: message.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for ProcessError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for ProcessError {}
 
 fn default_read_max_bytes() -> usize {
     DEFAULT_READ_MAX_BYTES
@@ -44,7 +69,7 @@ pub struct ProcessSpawnRes {
 pub struct ProcessWriteReq {
     pub process_id: String,
     #[serde(default)]
-    pub data_base64: String,
+    pub data: Vec<u8>,
     #[serde(default)]
     pub eof: bool,
 }
@@ -62,7 +87,7 @@ pub struct ProcessReadReq {
 pub struct ProcessReadRes {
     pub stream: String,
     #[serde(default)]
-    pub data_base64: String,
+    pub data: Vec<u8>,
     #[serde(default)]
     pub eof: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -74,4 +99,16 @@ pub struct ProcessCloseReq {
     pub process_id: String,
     #[serde(default)]
     pub force: bool,
+}
+
+pub trait ProcessRuntime: Send + Sync {
+    fn spawn(&self, req: ProcessSpawnReq) -> ProcessFuture<'_, Result<ProcessSpawnRes, ProcessError>>;
+
+    fn write(&self, req: ProcessWriteReq) -> ProcessFuture<'_, Result<(), ProcessError>>;
+
+    fn read(&self, req: ProcessReadReq) -> ProcessFuture<'_, Result<ProcessReadRes, ProcessError>>;
+
+    fn close(&self, req: ProcessCloseReq) -> ProcessFuture<'_, Result<(), ProcessError>>;
+
+    fn close_all(&self) -> ProcessFuture<'_, ()>;
 }

@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -5,36 +7,23 @@ use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use runtime_process::{
-    MAX_READ_MAX_BYTES, MAX_READ_WAIT_MS, ProcessCloseReq, ProcessReadReq, ProcessReadRes,
-    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq,
+    MAX_READ_MAX_BYTES, MAX_READ_WAIT_MS, ProcessCloseReq, ProcessError, ProcessFuture,
+    ProcessReadReq, ProcessReadRes, ProcessRuntime, ProcessSpawnReq, ProcessSpawnRes,
+    ProcessWriteReq,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{Mutex as AsyncMutex, mpsc};
 use tokio::task::JoinHandle;
 
+#[cfg(test)]
+mod tests;
+
 const PROCESS_ID_BYTES: usize = 16;
 const STDOUT_CHUNK_BYTES: usize = 16 * 1024;
 const STDOUT_CHANNEL_SLOTS: usize = 16;
 const EXIT_WAIT_TIMEOUT: Duration = Duration::from_secs(2);
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProcessError {
-    pub code: String,
-    pub message: String,
-}
-
-impl ProcessError {
-    pub fn new(code: impl Into<String>, message: impl Into<String>) -> Self {
-        Self {
-            code: code.into(),
-            message: message.into(),
-        }
-    }
-}
 
 struct ReaderState {
     rx: mpsc::Receiver<Vec<u8>>,
@@ -50,16 +39,16 @@ struct ManagedProcess {
 }
 
 #[derive(Default)]
-pub struct ProcessManager {
+pub struct AgentCliHost {
     processes: Mutex<HashMap<String, Arc<ManagedProcess>>>,
 }
 
-impl ProcessManager {
+impl AgentCliHost {
     pub fn new() -> Self {
         Self::default()
     }
 
-    pub fn spawn(&self, req: ProcessSpawnReq) -> Result<ProcessSpawnRes, ProcessError> {
+    pub fn spawn_process(&self, req: ProcessSpawnReq) -> Result<ProcessSpawnRes, ProcessError> {
         let program = req.program.trim();
         if program.is_empty() {
             return Err(ProcessError::new("invalid_input", "program is required"));
@@ -94,15 +83,14 @@ impl ProcessManager {
         Ok(ProcessSpawnRes { process_id })
     }
 
-    pub async fn write(&self, req: ProcessWriteReq) -> Result<(), ProcessError> {
+    pub async fn write_process(&self, req: ProcessWriteReq) -> Result<(), ProcessError> {
         let proc = self.lookup(&req.process_id)?;
-        let bytes = decode_base64(&req.data_base64)?;
         let mut guard = proc.stdin.lock().await;
-        if !bytes.is_empty() {
+        if !req.data.is_empty() {
             let stdin = guard
                 .as_mut()
                 .ok_or_else(|| ProcessError::new("stdin_closed", "process stdin is closed"))?;
-            if let Err(err) = stdin.write_all(&bytes).await {
+            if let Err(err) = stdin.write_all(&req.data).await {
                 *guard = None;
                 return Err(ProcessError::new("process_write", err.to_string()));
             }
@@ -117,7 +105,7 @@ impl ProcessManager {
         Ok(())
     }
 
-    pub async fn read(&self, req: ProcessReadReq) -> Result<ProcessReadRes, ProcessError> {
+    pub async fn read_process(&self, req: ProcessReadReq) -> Result<ProcessReadRes, ProcessError> {
         let proc = self.lookup(&req.process_id)?;
         let max_bytes = req.max_bytes.clamp(1, MAX_READ_MAX_BYTES);
         let wait_ms = req.wait_ms.min(MAX_READ_WAIT_MS);
@@ -131,7 +119,7 @@ impl ProcessManager {
                 ChunkOutcome::Timeout => {
                     return Ok(ProcessReadRes {
                         stream: "stdout".to_owned(),
-                        data_base64: String::new(),
+                        data: Vec::new(),
                         eof: false,
                         exit_code: None,
                     });
@@ -141,7 +129,7 @@ impl ProcessManager {
                     let exit_code = self.finish_process(&proc).await;
                     return Ok(ProcessReadRes {
                         stream: "stdout".to_owned(),
-                        data_base64: String::new(),
+                        data: Vec::new(),
                         eof: true,
                         exit_code,
                     });
@@ -151,19 +139,19 @@ impl ProcessManager {
         drain_ready_chunks(&mut reader, &mut out, max_bytes);
         Ok(ProcessReadRes {
             stream: "stdout".to_owned(),
-            data_base64: STANDARD.encode(&out),
+            data: out,
             eof: false,
             exit_code: None,
         })
     }
 
-    pub async fn close(&self, req: ProcessCloseReq) -> Result<(), ProcessError> {
+    pub async fn close_process(&self, req: ProcessCloseReq) -> Result<(), ProcessError> {
         let proc = self.take_handle(&req.process_id)?;
         terminate_process(&proc, req.force).await;
         Ok(())
     }
 
-    pub async fn close_all(&self) {
+    pub async fn close_all_processes(&self) {
         let drained: Vec<Arc<ManagedProcess>> = {
             let mut guard = self.processes.lock().unwrap_or_else(|e| e.into_inner());
             guard.drain().map(|(_, proc)| proc).collect()
@@ -209,6 +197,29 @@ impl ProcessManager {
             }
             _ => None,
         }
+    }
+}
+
+impl ProcessRuntime for AgentCliHost {
+    fn spawn(&self, req: ProcessSpawnReq) -> ProcessFuture<'_, Result<ProcessSpawnRes, ProcessError>> {
+        let result = self.spawn_process(req);
+        Box::pin(async move { result })
+    }
+
+    fn write(&self, req: ProcessWriteReq) -> ProcessFuture<'_, Result<(), ProcessError>> {
+        Box::pin(self.write_process(req))
+    }
+
+    fn read(&self, req: ProcessReadReq) -> ProcessFuture<'_, Result<ProcessReadRes, ProcessError>> {
+        Box::pin(self.read_process(req))
+    }
+
+    fn close(&self, req: ProcessCloseReq) -> ProcessFuture<'_, Result<(), ProcessError>> {
+        Box::pin(self.close_process(req))
+    }
+
+    fn close_all(&self) -> ProcessFuture<'_, ()> {
+        Box::pin(self.close_all_processes())
     }
 }
 
@@ -333,15 +344,6 @@ fn resolve_cwd(cwd: Option<&str>) -> Result<PathBuf, ProcessError> {
         None => std::env::current_dir()
             .map_err(|err| ProcessError::new("fs_error", err.to_string())),
     }
-}
-
-fn decode_base64(encoded: &str) -> Result<Vec<u8>, ProcessError> {
-    if encoded.is_empty() {
-        return Ok(Vec::new());
-    }
-    STANDARD
-        .decode(encoded)
-        .map_err(|err| ProcessError::new("invalid_input", format!("invalid base64: {err}")))
 }
 
 fn random_hex(bytes_len: usize) -> Result<String, ProcessError> {

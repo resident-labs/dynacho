@@ -5,24 +5,20 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use runtime_process::{
-    DEFAULT_READ_MAX_BYTES, DEFAULT_READ_WAIT_MS, METHOD_PROCESS_CLOSE, METHOD_PROCESS_READ,
-    METHOD_PROCESS_SPAWN, METHOD_PROCESS_WRITE, ProcessCloseReq, ProcessReadReq, ProcessReadRes,
-    ProcessSpawnReq, ProcessSpawnRes, ProcessWriteReq,
+    DEFAULT_READ_MAX_BYTES, DEFAULT_READ_WAIT_MS, ProcessCloseReq, ProcessError, ProcessReadReq,
+    ProcessRuntime, ProcessSpawnReq, ProcessWriteReq,
 };
 use tokio::io::{AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::task::JoinHandle;
 
-use crate::host::{Host, HostError, HostFuture, call_json, call_void};
-use crate::manifest::CLI_RUNTIME_SERVICE;
+use crate::host::{HostError, HostFuture};
 use crate::vendor::VendorLaunchSpec;
 
 const DUPLEX_BUF_BYTES: usize = 64 * 1024;
 
 struct ProcessShared {
-    host: Arc<dyn Host>,
+    runtime: Arc<dyn ProcessRuntime>,
     process_id: String,
     failed: AtomicBool,
     close_sent: AtomicBool,
@@ -46,7 +42,7 @@ impl ProcessShared {
             process_id: self.process_id.clone(),
             force: true,
         };
-        let _ = call_void(&*self.host, CLI_RUNTIME_SERVICE, METHOD_PROCESS_CLOSE, &req).await;
+        let _ = self.runtime.close(req).await;
     }
 }
 
@@ -86,7 +82,7 @@ impl Drop for ProcessHandle {
 pub(crate) struct RuntimeStdin {
     shared: Arc<ProcessShared>,
     pending: Vec<u8>,
-    in_flight: Option<HostFuture<'static, Result<(), HostError>>>,
+    in_flight: Option<HostFuture<'static, Result<(), ProcessError>>>,
 }
 
 impl RuntimeStdin {
@@ -116,19 +112,15 @@ impl RuntimeStdin {
         }
     }
 
-    fn start_write(&mut self, bytes: Vec<u8>, eof: bool) {
+    fn start_write(&mut self, data: Vec<u8>, eof: bool) {
         let shared = Arc::clone(&self.shared);
         self.in_flight = Some(Box::pin(async move {
             let req = ProcessWriteReq {
                 process_id: shared.process_id.clone(),
-                data_base64: if bytes.is_empty() {
-                    String::new()
-                } else {
-                    STANDARD.encode(&bytes)
-                },
+                data,
                 eof,
             };
-            call_void(&*shared.host, CLI_RUNTIME_SERVICE, METHOD_PROCESS_WRITE, &req).await
+            shared.runtime.write(req).await
         }));
     }
 }
@@ -190,7 +182,7 @@ impl AsyncWrite for RuntimeStdin {
 }
 
 pub(crate) async fn spawn_via_runtime(
-    host: Arc<dyn Host>,
+    runtime: Arc<dyn ProcessRuntime>,
     spec: &VendorLaunchSpec,
     cwd: &Path,
 ) -> Result<(DuplexStream, RuntimeStdin, ProcessHandle), HostError> {
@@ -201,10 +193,12 @@ pub(crate) async fn spawn_via_runtime(
         clear_env: spec.clear_env,
         cwd: Some(cwd.to_string_lossy().into_owned()),
     };
-    let spawned: ProcessSpawnRes =
-        call_json(&*host, CLI_RUNTIME_SERVICE, METHOD_PROCESS_SPAWN, &req).await?;
+    let spawned = runtime
+        .spawn(req)
+        .await
+        .map_err(|err| HostError::new(err.code, err.message))?;
     let shared = Arc::new(ProcessShared {
-        host,
+        runtime,
         process_id: spawned.process_id,
         failed: AtomicBool::new(false),
         close_sent: AtomicBool::new(false),
@@ -228,23 +222,11 @@ fn spawn_reader_bridge(shared: Arc<ProcessShared>, mut sink: DuplexStream) -> Jo
                 max_bytes: DEFAULT_READ_MAX_BYTES,
                 wait_ms: DEFAULT_READ_WAIT_MS,
             };
-            let Ok(res) = call_json::<_, _, ProcessReadRes>(
-                &*shared.host,
-                CLI_RUNTIME_SERVICE,
-                METHOD_PROCESS_READ,
-                &req,
-            )
-            .await
-            else {
+            let Ok(res) = shared.runtime.read(req).await else {
                 break;
             };
-            if !res.data_base64.is_empty() {
-                let Ok(bytes) = STANDARD.decode(&res.data_base64) else {
-                    break;
-                };
-                if sink.write_all(&bytes).await.is_err() {
-                    break;
-                }
+            if !res.data.is_empty() && sink.write_all(&res.data).await.is_err() {
+                break;
             }
             if res.eof {
                 clean_eof = true;

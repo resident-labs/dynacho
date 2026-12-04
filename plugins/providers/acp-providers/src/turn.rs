@@ -11,6 +11,7 @@ use nacho_contracts::agent::{
 use nacho_contracts::providers::{DEFAULT_ACCOUNT_ID, ProviderErrorKind, non_default_account_id};
 use nacho_contracts::tools::{CancelTurnReq, TurnStatusReq, TurnStatusRes};
 use nacho_contracts::topics;
+use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 
 pub(crate) const TOPIC_AGENT_CLI_MCP_SERVERS: &str = "agent_cli.mcp_servers";
@@ -40,7 +41,7 @@ pub struct AgentCliState {
     pub(crate) mcp_addr: Mutex<Option<SocketAddr>>,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
-    process_host: Mutex<Option<Arc<dyn Host>>>,
+    process_runtime: Mutex<Option<Arc<dyn ProcessRuntime>>>,
     ui_notifier: Mutex<Option<UiNotifier>>,
 }
 
@@ -58,7 +59,7 @@ impl AgentCliState {
             mcp_addr: Mutex::new(None),
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
-            process_host: Mutex::new(None),
+            process_runtime: Mutex::new(None),
             ui_notifier: Mutex::new(None),
         }
     }
@@ -86,8 +87,8 @@ impl AgentCliState {
             .clone()
     }
 
-    pub fn set_process_host(&self, host: Arc<dyn Host>) {
-        *self.process_host.lock().unwrap_or_else(|e| e.into_inner()) = Some(host);
+    pub fn set_process_runtime(&self, runtime: Arc<dyn ProcessRuntime>) {
+        *self.process_runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
     }
 
     pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {
@@ -104,18 +105,18 @@ impl AgentCliState {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
         }
-        let host = self
-            .process_host
+        let runtime = self
+            .process_runtime
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()
             .ok_or_else(|| {
                 HostError::new(
                     "cli_runtime_unavailable",
-                    "agent CLI runtime host is not mounted",
+                    "agent CLI process runtime is not configured",
                 )
             })?;
-        SessionClient::spawn_via_runtime(host, transport, spec, cwd, allowed_mcp_servers).await
+        SessionClient::spawn_via_runtime(runtime, transport, spec, cwd, allowed_mcp_servers).await
     }
 
     pub(crate) fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {

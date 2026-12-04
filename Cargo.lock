@@ -18,6 +18,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-cli-host"
+version = "0.1.0"
+dependencies = [
+ "getrandom 0.3.4",
+ "runtime-process",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "agent-client-protocol"
 version = "5.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1000,20 +1010,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "dyna-agent-cli-host"
-version = "0.1.0"
-dependencies = [
- "base64 0.22.1",
- "getrandom 0.3.4",
- "nacho-kernel",
- "runtime-process",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
-]
-
-[[package]]
 name = "dyna-agents-md"
 version = "0.1.0"
 dependencies = [
@@ -1452,12 +1448,12 @@ dependencies = [
 name = "dynacho-host"
 version = "0.1.0"
 dependencies = [
+ "agent-cli-host",
  "axum",
  "base64 0.22.1",
  "dyna-accounts",
  "dyna-accounts-contracts",
  "dyna-acp-providers",
- "dyna-agent-cli-host",
  "dyna-agents-md",
  "dyna-connect",
  "dyna-context",

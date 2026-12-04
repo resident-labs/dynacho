@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/agent-cli-host",
     "crates/dyna-accounts-contracts",
     "crates/dyna-handoff",
     "crates/dyna-room",
@@ -28,7 +29,6 @@ members = [
     "plugins/dyna/workflows",
     "plugins/dyna/workflows/core",
     "plugins/files/office-preview",
-    "plugins/machines/agent-cli-host",
     "plugins/machines/runtime-boat",
     "plugins/machines/runtime-incus",
     "plugins/machines/sandbox-router",
@@ -65,6 +65,7 @@ todo = "deny"
 dbg_macro = "deny"
 
 [workspace.dependencies]
+agent-cli-host = { path = "crates/agent-cli-host" }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }

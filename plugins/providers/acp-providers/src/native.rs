@@ -6,6 +6,7 @@ use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
 };
+use runtime_process::ProcessRuntime;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -40,14 +41,20 @@ struct MountedState {
 pub struct DynaAgentCliNativePlugin {
     vendors: Vec<Arc<dyn AcpVendor>>,
     default_data_dir: PathBuf,
+    process_runtime: Arc<dyn ProcessRuntime>,
     mounted: Mutex<Option<MountedState>>,
 }
 
 impl DynaAgentCliNativePlugin {
-    pub fn new(default_data_dir: PathBuf, vendors: Vec<Arc<dyn AcpVendor>>) -> Self {
+    pub fn new(
+        default_data_dir: PathBuf,
+        vendors: Vec<Arc<dyn AcpVendor>>,
+        process_runtime: Arc<dyn ProcessRuntime>,
+    ) -> Self {
         Self {
             vendors,
             default_data_dir,
+            process_runtime,
             mounted: Mutex::new(None),
         }
     }
@@ -137,7 +144,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
             let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
-            state.set_process_host(Arc::clone(&host) as Arc<dyn Host>);
+            state.set_process_runtime(Arc::clone(&self.process_runtime));
             let emit_host = Arc::clone(&host);
             state.set_ui_notifier(Arc::new(move |reason| {
                 let emit_host = Arc::clone(&emit_host);
@@ -181,6 +188,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 let host = ContextHost { ctx: mounted.ctx };
                 api::unregister_services(&mounted.state, &host).await;
             }
+            self.process_runtime.close_all().await;
             Ok(())
         })
     }

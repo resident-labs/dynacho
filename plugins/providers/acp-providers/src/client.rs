@@ -2,13 +2,14 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nacho_contracts::llm::ImageAttachment;
+use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::extract_session_id_from_args;
 use crate::claude::stream::ClaudeStreamClient;
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::{HostError, HostFuture};
 use crate::process_stream::spawn_via_runtime;
 use crate::vendor::{VendorLaunchSpec, VendorTransport};
 
@@ -19,13 +20,13 @@ pub enum SessionClient {
 
 impl SessionClient {
     pub async fn spawn_via_runtime(
-        host: Arc<dyn Host>,
+        runtime: Arc<dyn ProcessRuntime>,
         transport: VendorTransport,
         spec: &VendorLaunchSpec,
         cwd: &Path,
         allowed_mcp_servers: Vec<String>,
     ) -> Result<Self, HostError> {
-        let (reader, writer, closer) = spawn_via_runtime(host, spec, cwd).await?;
+        let (reader, writer, closer) = spawn_via_runtime(runtime, spec, cwd).await?;
         match transport {
             VendorTransport::Acp => Ok(Self::Acp(AcpClient::from_stream(
                 reader,
