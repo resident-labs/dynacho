@@ -430,23 +430,26 @@ fn render_input_parts(
     session_id: &str,
     seq: u64,
     input: &str,
-    mut images: Vec<ImageAttachment>,
+    images: Vec<ImageAttachment>,
 ) -> Vec<UiNode> {
     let parts = parse_input(input);
-    let single = parts.len() == 1;
-    let mut out = Vec::with_capacity(parts.len());
+    if let [part] = parts.as_slice()
+        && !is_engine_part(part)
+    {
+        return vec![user_bubble(&seq.to_string(), part.body, images, None)];
+    }
+    let mut out = Vec::with_capacity(parts.len() + usize::from(!images.is_empty()));
     for (idx, part) in parts.iter().enumerate() {
         if is_engine_part(part) {
             let id = format!("session-notice-{session_id}-{seq}-{idx}");
             out.push(notice::engine_notice(id, None, part.body));
         } else {
-            let key = if single {
-                seq.to_string()
-            } else {
-                format!("{seq}-{idx}")
-            };
-            let part_images = std::mem::take(&mut images);
-            out.push(user_bubble(&key, part.body, part_images, None));
+            out.push(user_bubble(
+                &format!("{seq}-{idx}"),
+                part.body,
+                Vec::new(),
+                None,
+            ));
         }
     }
     if !images.is_empty() {

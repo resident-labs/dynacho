@@ -1,14 +1,65 @@
+use dyna_room::api::RoomTree;
 use dyna_room::handoff::{HandoffMark, HandoffMarkersReq, HandoffMarkersRes, compose_inline};
+use dyna_room::render::{InputFrame, frame_principal, frame_reply, render_input, surface_label};
+use dyna_room::types::{Conversation, PostCreated, ReplyChannel, ReplyKind};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::ui::{UiNode, UiSurface};
 
 use super::session_chat::{event, page};
 use super::*;
 
-const OWNER_DM: &str =
-    "[Dyna] From the owner, in your DM. Your final response goes to the owner in your DM.";
-const SESSION_FEED: &str = "[Dyna] From your parent \"rooms-lead\", in the room feed. Your final response goes to your parent \"rooms-lead\" in the feed.";
-const ENGINE_NOTICE: &str = "[Dyna] From the engine, as a system notice. No reply is delivered.";
+fn framed_input(from: Principal, surface: Surface, reply: ReplyChannel, text: &str) -> String {
+    let tree = RoomTree::default();
+    let frame = InputFrame {
+        sender: frame_principal(&tree, "lead", &from),
+        surface: surface_label(surface).to_owned(),
+        reroute: None,
+        reply: frame_reply(&tree, "lead", &reply),
+    };
+    let post = PostCreated {
+        text: text.to_owned(),
+        home: Conversation::Feed,
+        mentions: Vec::new(),
+        context: String::new(),
+        spoken: false,
+        source: None,
+        hook: String::new(),
+        attachments: Vec::new(),
+    };
+    render_input(&frame, &post)
+}
+
+fn engine_frame(text: &str) -> String {
+    framed_input(
+        Principal::Engine,
+        Surface::Engine,
+        ReplyChannel::none(),
+        text,
+    )
+}
+
+fn owner_dm_frame(text: &str) -> String {
+    let reply = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(Principal::Owner),
+        home: Conversation::Dm {
+            session: "lead".to_owned(),
+        },
+        reply_to: String::new(),
+    };
+    framed_input(Principal::Owner, Surface::Dm, reply, text)
+}
+
+fn session_feed_frame(name: &str, text: &str) -> String {
+    let from = Principal::session(name);
+    let reply = ReplyChannel {
+        kind: ReplyKind::Final,
+        target: Some(from.clone()),
+        home: Conversation::Feed,
+        reply_to: String::new(),
+    };
+    framed_input(from, Surface::Feed, reply, text)
+}
 
 fn sample_image() -> ImageAttachment {
     ImageAttachment {
@@ -56,8 +107,8 @@ fn find_collapsible<'a>(node: &'a UiNode, target_id: &str) -> Option<&'a UiNode>
 #[tokio::test]
 async fn notice_only_wake_renders_plain_single_line_and_collapsed_multiline_without_bubbles() {
     let body = "Job j9 finished (exit 0)\nstdout line 1\nstdout line 2";
-    let single = format!("{ENGINE_NOTICE}\n\nBox started");
-    let multi = format!("{ENGINE_NOTICE}\n\n{body}");
+    let single = engine_frame("Box started");
+    let multi = engine_frame(body);
     let (sid, surface, raw) = render_session(|sid| {
         vec![
             event(1, sid, "user_message", json!({ "content": single })),
@@ -101,12 +152,13 @@ async fn notice_only_wake_renders_plain_single_line_and_collapsed_multiline_with
 async fn mixed_wake_renders_ordered_bubbles_and_distinct_engine_disclosures() {
     let long_heading = format!("Job j10 finished: {}", "arg-segment-".repeat(8));
     let notice_body = format!("{long_heading}\nline 2\nline 3");
-    let combined = format!(
-        "{OWNER_DM}\n\nowner ask\n\n\
-         {ENGINE_NOTICE}\n\nBox started\n\n\
-         {ENGINE_NOTICE}\n\n{notice_body}\n\n\
-         {SESSION_FEED}\n\nparent follow-up"
-    );
+    let combined = [
+        owner_dm_frame("owner ask"),
+        engine_frame("Box started"),
+        engine_frame(&notice_body),
+        session_feed_frame("rooms-lead", "parent follow-up"),
+    ]
+    .join("\n\n");
     let (sid, surface, raw) = render_session(|sid| {
         vec![event(
             4,
@@ -148,7 +200,7 @@ async fn mixed_wake_renders_ordered_bubbles_and_distinct_engine_disclosures() {
 
 #[tokio::test]
 async fn equal_seq_across_two_sessions_produces_distinct_disclosure_ids() {
-    let content = format!("{ENGINE_NOTICE}\n\nJob done\nfull output");
+    let content = engine_frame("Job done\nfull output");
     let (sid_a, surface_a, _) =
         render_session(|sid| vec![event(3, sid, "user_message", json!({ "content": content }))])
             .await;
@@ -176,8 +228,11 @@ async fn handoff_prefix_splits_before_parsing_engine_and_owner_parts() {
     let prefix = "Provider context handoff. Covered session history: seq 1 through 2.\n\
                   Reason: account switch.\n\
                   Selected 1 intact item; omitted 0 items. Historical material is context.";
-    let payload_input =
-        format!("{ENGINE_NOTICE}\n\nJob j3 finished\ndetail line\n\n{OWNER_DM}\n\ncontinue work");
+    let payload_input = [
+        engine_frame("Job j3 finished\ndetail line"),
+        owner_dm_frame("continue work"),
+    ]
+    .join("\n\n");
     let (combined, prefix_bytes) = compose_inline(prefix, &payload_input);
     let mark = HandoffMark {
         seq: 5,
@@ -214,12 +269,13 @@ async fn handoff_prefix_splits_before_parsing_engine_and_owner_parts() {
 
 #[tokio::test]
 async fn images_render_once_in_mixed_wake_and_are_not_dropped_for_engine_only() {
-    let mixed = format!(
-        "{OWNER_DM}\n\nsee [Image: shot.png; ref=img_1]\n\n\
-         {ENGINE_NOTICE}\n\nJob ok\nlog\n\n\
-         {SESSION_FEED}\n\nsecond bubble"
-    );
-    let engine_only = format!("{ENGINE_NOTICE}\n\nJob ok\nlog");
+    let mixed = [
+        owner_dm_frame("see [Image: shot.png; ref=img_1]"),
+        engine_frame("Job ok\nlog"),
+        session_feed_frame("rooms-lead", "second bubble"),
+    ]
+    .join("\n\n");
+    let engine_only = engine_frame("Job ok\nlog");
     let imgs = vec![sample_image()];
 
     let (_, _, mixed_raw) = render_session(|sid| {
@@ -234,6 +290,11 @@ async fn images_render_once_in_mixed_wake_and_are_not_dropped_for_engine_only() 
     assert_eq!(mixed_raw.matches("\"type\":\"image_gallery\"").count(), 1);
     assert!(mixed_raw.contains("see [shot.png]"));
     assert!(!mixed_raw.contains("ref=img_1"));
+    let pos_second = mixed_raw.find("second bubble").unwrap();
+    let pos_gallery = mixed_raw.find("\"id\":\"user-imgs-1-images\"").unwrap();
+    assert!(pos_second < pos_gallery);
+    assert!(!mixed_raw.contains("\"id\":\"user-imgs-1-0\""));
+    assert!(!mixed_raw.contains("\"id\":\"user-imgs-1-2\""));
 
     let (_, _, engine_raw) = render_session(|sid| {
         vec![event(
@@ -245,7 +306,34 @@ async fn images_render_once_in_mixed_wake_and_are_not_dropped_for_engine_only() 
     })
     .await;
     assert_eq!(engine_raw.matches("\"type\":\"image_gallery\"").count(), 1);
+    assert!(engine_raw.contains("\"id\":\"user-imgs-2-images\""));
     assert!(engine_raw.contains("session-notice-"));
+}
+
+#[tokio::test]
+async fn two_human_parts_render_pooled_images_once_after_both_parts() {
+    let combined = [
+        owner_dm_frame("first human msg"),
+        session_feed_frame("rooms-lead", "second with [Image: shot.png; ref=img_1]"),
+    ]
+    .join("\n\n");
+    let (_, _, raw) = render_session(|sid| {
+        vec![event(
+            6,
+            sid,
+            "user_message",
+            json!({ "content": combined, "images": vec![sample_image()] }),
+        )]
+    })
+    .await;
+
+    assert_eq!(raw.matches("\"type\":\"image_gallery\"").count(), 1);
+    assert!(!raw.contains("\"id\":\"user-imgs-6-0\""));
+    assert!(!raw.contains("\"id\":\"user-imgs-6-1\""));
+    let pos_first = raw.find("first human msg").unwrap();
+    let pos_second = raw.find("second with [shot.png]").unwrap();
+    let pos_gallery = raw.find("\"id\":\"user-imgs-6-images\"").unwrap();
+    assert!(pos_first < pos_second && pos_second < pos_gallery);
 }
 
 #[tokio::test]
@@ -257,7 +345,7 @@ async fn mid_turn_user_message_renders_engine_notice_and_pending_draft_stays_bub
     let sid = lead.session.id;
     host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
 
-    let mid_turn = format!("{ENGINE_NOTICE}\n\nBackground job done\nexit 0");
+    let mid_turn = engine_frame("Background job done\nexit 0");
     *host.session_events.lock().unwrap() = vec![
         event(
             1,
@@ -267,7 +355,7 @@ async fn mid_turn_user_message_renders_engine_notice_and_pending_draft_stays_bub
         ),
         event(2, &sid, "user_message", json!({ "content": mid_turn })),
     ];
-    let draft = format!("{ENGINE_NOTICE}\n\ndraft text");
+    let draft = engine_frame("draft text");
     let _ = owner_call(
         &host,
         "owner_dm",
@@ -279,6 +367,6 @@ async fn mid_turn_user_message_renders_engine_notice_and_pending_draft_stays_bub
     let rendered = page(&host).await;
     assert!(rendered.contains(&format!("\"id\":\"session-notice-{sid}-2-0\"")));
     assert!(rendered.contains("draft text"));
-    assert!(rendered.contains("[Dyna] From the engine"));
+    assert!(rendered.contains("[Dyna] From the Dyna engine"));
     assert!(rendered.contains("Queued"));
 }
