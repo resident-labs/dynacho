@@ -23,6 +23,8 @@ use crate::mcp::{self, McpRegistry, SessionMcpAuth};
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::SignInCompleted;
 
+#[path = "boxed_mcp.rs"]
+mod boxed;
 #[path = "mcp_parallel.rs"]
 mod parallel;
 

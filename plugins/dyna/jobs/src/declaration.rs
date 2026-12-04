@@ -1,0 +1,65 @@
+use dyna_session_contracts::ToolDeclarations;
+use nacho_contracts::llm::ToolDef;
+
+use crate::code::CODE_EXEC;
+use crate::host::Host;
+
+const SUMMARY_CHARS: usize = 160;
+
+pub(crate) async fn contribute(host: &dyn Host, declaration: &mut ToolDeclarations) -> bool {
+    let Some(index) = declaration
+        .tools
+        .iter()
+        .position(|tool| tool.name == CODE_EXEC)
+    else {
+        return false;
+    };
+    if !crate::sandbox::is_bound(host, &declaration.session_id)
+        .await
+        .unwrap_or(false)
+        || !crate::boxed_tools::available(host).await
+    {
+        return false;
+    }
+    enrich(&mut declaration.tools, index);
+    true
+}
+
+fn enrich(tools: &mut [ToolDef], index: usize) {
+    let (before, from_code) = tools.split_at_mut(index);
+    let (code, after) = from_code.split_at_mut(1);
+    let description = &mut code[0].description;
+    description.push_str(
+        "\n\n`tools.*` requires a supported, provisioned Linux box. In that box's JavaScript, call the tools below with `await tools.<name>(args)`. Use `tools.search` to find tools and `tools.describe` for full descriptions and argument schemas. Use `tools.call(name, args)` for a tool whose name is also a helper or a JavaScript property.\n",
+    );
+    for tool in before.iter().chain(after.iter()) {
+        description.push_str("\n- ");
+        description.push_str(&tool.name);
+        let summary = first_sentence(&tool.description);
+        if !summary.is_empty() {
+            description.push_str(": ");
+            description.push_str(&summary);
+        }
+    }
+}
+
+fn first_sentence(description: &str) -> String {
+    let text = description.trim_start();
+    let max_end = text
+        .char_indices()
+        .nth(SUMMARY_CHARS)
+        .map_or(text.len(), |(offset, _)| offset);
+    let end = text[..max_end]
+        .char_indices()
+        .find_map(|(offset, ch)| {
+            let end = offset + ch.len_utf8();
+            (matches!(ch, '.' | '!' | '?')
+                && text[end..].chars().next().is_none_or(char::is_whitespace))
+            .then_some(end)
+        })
+        .unwrap_or(max_end);
+    text[..end].split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+#[cfg(test)]
+mod tests;

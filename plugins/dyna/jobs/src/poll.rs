@@ -8,7 +8,7 @@ use nacho_contracts::services;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_void};
-use crate::manage::request_stop;
+use crate::manage::{request_stop, request_stop_if};
 use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
@@ -221,6 +221,7 @@ async fn ended(host: &dyn Host, job: &Job, info: ExitInfo) -> Result<(), HostErr
             cause: None,
             stop_note: None,
             ended_ms: info.ended_ms,
+            error: None,
         },
     )
     .await
@@ -236,6 +237,7 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
             cause: None,
             stop_note: None,
             ended_ms: None,
+            error: None,
         },
     )
     .await
@@ -246,7 +248,7 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         return Ok(());
     };
     if job.timed_out(host.now_ms()) {
-        request_stop(host, &job.id, false, "timeout").await?;
+        request_stop_if(host, &job.id, "timeout", |row| row.can_launch(true)).await?;
         return Ok(());
     }
     let mut job = job.clone();
@@ -254,16 +256,12 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         Ok(Launch::Completed(_, completion)) => ended(host, &job, completion.info).await,
         Ok(Launch::Running(_) | Launch::Unconfirmed) => reschedule(host, &job).await,
         Ok(Launch::Cancelled) => Ok(()),
-        Ok(Launch::TimedOut) => request_stop(host, &job.id, false, "timeout")
-            .await
-            .map(|_| ()),
+        Ok(Launch::TimedOut) => {
+            request_stop_if(host, &job.id, "timeout", |row| row.can_launch(true)).await?;
+            Ok(())
+        }
         Err(error) => {
-            let message = error.message.clone();
-            let _ = update(host, &job.id, |row| {
-                row.state.in_flight().then(|| row.error = Some(message))
-            })
-            .await?;
-            if launch_failed(host, &job.id, &error, false).await? {
+            if launch_failed(host, &job, &error, true).await? {
                 schedule(host, &job.id, 0).await;
             }
             Ok(())
@@ -288,6 +286,7 @@ async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
                 cause: Some("not_submitted"),
                 stop_note: None,
                 ended_ms: None,
+                error: None,
             },
         )
         .await;
@@ -345,6 +344,7 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         cause: job.cause.as_deref(),
         stop_note,
         ended_ms: None,
+        error: None,
     };
     match finish_if(host, &job.id, outcome, |row| {
         row.state == JobState::Stopping && row.cause == job.cause

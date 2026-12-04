@@ -3,7 +3,7 @@ use nacho_contracts::llm::{CompleteReq, CompleteRes, ModelConfig};
 use nacho_contracts::providers::non_default_account_id;
 use serde::{Deserialize, Serialize};
 
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, HostError};
 use crate::manifest::SERVICE;
 use crate::{route, store};
 
@@ -107,11 +107,5 @@ pub(crate) async fn complete<H: Host + ?Sized>(
         max_tokens: req.config.max_tokens,
         ..turn.concrete_config()
     };
-    call_json(
-        host,
-        &turn.target_service,
-        "complete",
-        &CompleteReq { config, ..req },
-    )
-    .await
+    route::forward_complete(host, &turn.target_service, CompleteReq { config, ..req }).await
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::body::{Body, Bytes};
-use axum::extract::{Path, Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, Request, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -63,8 +63,29 @@ pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
         ))
         .with_state(owner_state);
     nacho_host_local::build_router_with_token(host.kernel.clone(), Arc::clone(&host.rpc), token)
+        .layer(axum::middleware::from_fn(reject_boxed_mcp_control))
         .merge(owner_router)
         .merge(office_router())
+}
+
+async fn reject_boxed_mcp_control(request: Request, next: Next) -> Response {
+    let service_route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .is_some_and(|path| path.as_str() == "/sessions/{session_id}/service/{service}/{method}");
+    if !service_route {
+        return next.run(request).await;
+    }
+    let (mut parts, body) = request.into_parts();
+    match Path::<(String, String, String)>::from_request_parts(&mut parts, &()).await {
+        Ok(Path((_, service, method)))
+            if dyna_acp_providers::is_boxed_mcp_control(&service, &method) =>
+        {
+            StatusCode::FORBIDDEN.into_response()
+        }
+        Ok(_) => next.run(Request::from_parts(parts, body)).await,
+        Err(error) => error.into_response(),
+    }
 }
 
 pub fn build_connect_router(host: &DynachoHost) -> Router {
@@ -164,9 +185,11 @@ where
     };
     let git_srv = async move {
         match git_listener {
-            Some(l) => axum::serve(l, crate::git_http::build_git_router(Arc::clone(&host.owner)))
-                .with_graceful_shutdown(wait_shutdown(rx))
-                .await,
+            Some(l) => {
+                axum::serve(l, build_box_router(host))
+                    .with_graceful_shutdown(wait_shutdown(rx))
+                    .await
+            }
             None => Ok(()),
         }
     };
@@ -174,6 +197,14 @@ where
     main_res?;
     connect_res?;
     git_res
+}
+
+fn build_box_router(host: &DynachoHost) -> Router {
+    let git = crate::git_http::build_git_router(Arc::clone(&host.owner));
+    match &host.boxed_mcp {
+        Some(boxed_mcp) => git.merge(boxed_mcp.clone()),
+        None => git,
+    }
 }
 
 async fn wait_shutdown(mut rx: tokio::sync::watch::Receiver<bool>) {
@@ -287,6 +318,9 @@ async fn owner_call_service(
     Path((service, method)): Path<(String, String)>,
     body: Bytes,
 ) -> Response {
+    if dyna_acp_providers::is_boxed_mcp_control(&service, &method) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let payload = match body_payload(&body) {
         Ok(payload) => payload,
         Err((status, msg)) => return (status, Json(json!({ "error": msg }))).into_response(),
@@ -323,6 +357,10 @@ fn kernel_error_response(error: &KernelError) -> Response {
     };
     (status, Json(json!({ "error": error.to_string() }))).into_response()
 }
+
+#[cfg(test)]
+#[path = "http_boxed_tests.rs"]
+mod boxed_tests;
 
 async fn shutdown_signal() {
     #[cfg(unix)]

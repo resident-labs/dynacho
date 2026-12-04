@@ -63,6 +63,8 @@ struct FakeHost {
     runtimes: Mutex<Vec<Value>>,
     thread_sandboxes: Mutex<BTreeMap<String, String>>,
     tool_defs: Mutex<Vec<Value>>,
+    code_description: Mutex<Option<String>>,
+    boxed_call_reply: Mutex<Option<Result<Value, HostError>>>,
     session_tool_modes: Mutex<BTreeMap<String, String>>,
     extra_mcp_servers: Mutex<Vec<Value>>,
     pre_model_messages: Mutex<Vec<PreModelMessage>>,
@@ -100,6 +102,8 @@ impl FakeHost {
                 "description": "host read",
                 "parameters": { "type": "object" }
             })]),
+            code_description: Mutex::new(None),
+            boxed_call_reply: Mutex::new(None),
             session_tool_modes: Mutex::new(BTreeMap::new()),
             extra_mcp_servers: Mutex::new(Vec::new()),
             pre_model_messages: Mutex::new(Vec::new()),
@@ -419,6 +423,26 @@ impl Host for FakeHost {
                     "sections": [],
                 }))
             });
+        }
+        if topic == dyna_session_contracts::TOPIC_BOXED_TOOL_CALL {
+            let reply = self
+                .boxed_call_reply
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or(Ok(data));
+            return Box::pin(async move { reply });
+        }
+        if topic == dyna_session_contracts::TOPIC_TOOL_DECLARATIONS {
+            let mut out = data;
+            if let Some(description) = self.code_description.lock().unwrap().as_deref()
+                && let Some(tool) = out["tools"]
+                    .as_array_mut()
+                    .and_then(|tools| tools.iter_mut().find(|tool| tool["name"] == "code_exec"))
+            {
+                tool["description"] = json!(description);
+            }
+            return Box::pin(async move { Ok(out) });
         }
         if topic == TOPIC_AGENT_CLI_MCP_SERVERS {
             let mut out = data;

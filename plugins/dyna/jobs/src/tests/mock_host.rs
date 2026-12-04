@@ -62,6 +62,8 @@ struct MockState {
     sandbox: Option<String>,
     unavailable_sandbox: Option<String>,
     sandbox_calls: Vec<(String, String)>,
+    boxed_tools_digest: Option<String>,
+    boxed_tools_calls: Vec<(String, Value)>,
 }
 
 pub(crate) struct MockHost {
@@ -129,6 +131,8 @@ impl MockHost {
                 sandbox: None,
                 unavailable_sandbox: None,
                 sandbox_calls: Vec::new(),
+                boxed_tools_digest: None,
+                boxed_tools_calls: Vec::new(),
             }),
             gate: Gate::default(),
             paused_command: Mutex::new(None),
@@ -137,6 +141,14 @@ impl MockHost {
 
     pub(crate) fn set_sandbox(&self, id: &str) {
         self.state.lock().unwrap().sandbox = Some(id.to_owned());
+    }
+
+    pub(crate) fn set_boxed_tools_digest(&self, digest: &str) {
+        self.state.lock().unwrap().boxed_tools_digest = Some(digest.to_owned());
+    }
+
+    pub(crate) fn boxed_tools_calls(&self) -> Vec<(String, Value)> {
+        self.state.lock().unwrap().boxed_tools_calls.clone()
     }
 
     pub(crate) fn pause_next(&self, contains: &'static str) -> Arc<Pause> {
@@ -415,7 +427,10 @@ impl MockHost {
     }
 
     fn exec(s: &mut MockState, command: &str) -> (String, i32) {
-        if command.contains("setsid") {
+        if command.starts_with("node -e ") && command.contains("server.listen(") {
+            let digest = s.boxed_tools_digest.as_deref().unwrap_or_default();
+            (format!("tools-aaaaaaaaaaaa.sock {digest}"), 0)
+        } else if command.contains("setsid") {
             Self::start(s, command)
         } else if command.contains("tail -c +") {
             (Self::tail_from(s, command), 0)
@@ -621,6 +636,25 @@ impl MockHost {
         }))
     }
 
+    fn boxed_tools(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        let mut s = self.state.lock().unwrap();
+        match method {
+            "boxed_tools_available" => Ok(json!(s.boxed_tools_digest.is_some())),
+            "issue_boxed_run" | "revoke_boxed_run" => {
+                s.boxed_tools_calls.push((method.to_owned(), input));
+                if method == "issue_boxed_run" {
+                    Ok(json!({ "url": "http://box-fixture.invalid/mcp/boxed/s1/run1" }))
+                } else {
+                    Ok(Value::Null)
+                }
+            }
+            _ => Err(HostError::new(
+                "unknown_service",
+                format!("service.dyna_acp_agent.{method}"),
+            )),
+        }
+    }
+
     fn other(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         let mut s = self.state.lock().unwrap();
         match (service, method) {
@@ -630,7 +664,8 @@ impl MockHost {
             (services::RUNTIMES, METHOD_SANDBOX_ENSURE) => Ok(json!({
                 "session_id": input["session_id"],
                 "runtime_id": if s.sandbox.as_deref() == Some("router") { "box-a" } else { s.sandbox.as_deref().unwrap() },
-                "ready": true
+                "ready": true,
+                "instance_id": (s.sandbox.as_deref() != Some("host")).then_some("fixture-box")
             })),
             (services::RUNTIMES, "list") => {
                 let runtimes = ["box-a", "box-b"].map(|id| json!({
@@ -714,6 +749,12 @@ impl Host for MockHost {
                 }
             };
             if let Some(pause) = pause {
+                if service == "service.dyna_acp_agent" && method == "issue_boxed_run" {
+                    let response = self.boxed_tools(method, input);
+                    pause.entered.notify_one();
+                    pause.resume.notified().await;
+                    return response;
+                }
                 pause.entered.notify_one();
                 pause.resume.notified().await;
             }
@@ -729,6 +770,7 @@ impl Host for MockHost {
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
                 (services::SESSION, "append_event") => self.append_activity(input),
                 (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
+                ("service.dyna_acp_agent", _) => self.boxed_tools(method, input),
                 _ => self.other(service, method, input),
             }
         })

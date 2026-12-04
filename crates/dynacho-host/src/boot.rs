@@ -85,6 +85,7 @@ pub struct DynachoHost {
     pub connect: Arc<DynaConnectNativePlugin>,
     pub connect_port: Option<u16>,
     pub git_bind: Option<std::net::SocketAddr>,
+    pub(crate) boxed_mcp: Option<axum::Router>,
     pub(crate) app_path: Option<PathBuf>,
     ephemeral_connect_dir: Option<PathBuf>,
     ephemeral_files_dir: Option<PathBuf>,
@@ -152,7 +153,7 @@ impl DynachoHost {
             safe_mode,
             plugins,
             git_bind,
-            git_base_url,
+            ..
         } = opts;
         let (kernel, rpc) =
             nacho_host_local::boot_full_kernel_with_options(nacho_db, safe_mode).await?;
@@ -173,8 +174,8 @@ impl DynachoHost {
             let loaded = load_wasm_dir(&kernel, dir).await;
             mounted_ids.extend(settle_wasm_sources(&kernel, loaded).await);
         }
-        let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner) =
-            mount_all_stages(&kernel, plugins, nacho_db, git_base_url, &mut mounted_ids).await?;
+        let (connect, ephemeral_connect_dir, ephemeral_files_dir, owner, boxed_mcp) =
+            mount_all_stages(&kernel, &opts, &mut mounted_ids).await?;
         if let (Some(dir), false) = (wasm_dir, safe_mode) {
             report_missing(&kernel, dir);
         }
@@ -185,6 +186,7 @@ impl DynachoHost {
             connect,
             connect_port: (plugins.connect.app_port > 0).then_some(plugins.connect.app_port),
             git_bind,
+            boxed_mcp,
             app_path: crate::http::app_path(),
             ephemeral_connect_dir,
             ephemeral_files_dir,
@@ -214,20 +216,25 @@ type MountedCore = (
     Option<PathBuf>,
     Option<PathBuf>,
     Arc<OwnerBridgePlugin>,
+    Option<axum::Router>,
 );
 
 async fn mount_all_stages(
     kernel: &Kernel,
-    plugins: &PluginsConfig,
-    nacho_db: Option<&Path>,
-    git_base_url: Option<&str>,
+    opts: &BootOpts<'_>,
     mounted_ids: &mut Vec<String>,
 ) -> Result<MountedCore, BootError> {
+    let plugins = opts.plugins;
     mount_stage_2_core(kernel, plugins, mounted_ids).await?;
-    let ephemeral_files_dir = mount_stage_3_infra(kernel, plugins, nacho_db, mounted_ids).await?;
-    let (connect, ephemeral_connect_dir) =
-        mount_connect(kernel, &plugins.connect, nacho_db.is_none(), mounted_ids).await?;
-    mount_stage_4_coordination(kernel, plugins, git_base_url, mounted_ids).await?;
+    let (ephemeral_files_dir, boxed_mcp) = mount_stage_3_infra(kernel, opts, mounted_ids).await?;
+    let (connect, ephemeral_connect_dir) = mount_connect(
+        kernel,
+        &plugins.connect,
+        opts.nacho_db.is_none(),
+        mounted_ids,
+    )
+    .await?;
+    mount_stage_4_coordination(kernel, plugins, opts.git_base_url, mounted_ids).await?;
     mount_stage_5_prompt_hooks(kernel, plugins, mounted_ids).await?;
     let owner = Arc::new(OwnerBridgePlugin::new());
     register(
@@ -237,7 +244,13 @@ async fn mount_all_stages(
         mounted_ids,
     )
     .await?;
-    Ok((connect, ephemeral_connect_dir, ephemeral_files_dir, owner))
+    Ok((
+        connect,
+        ephemeral_connect_dir,
+        ephemeral_files_dir,
+        owner,
+        boxed_mcp,
+    ))
 }
 
 async fn mount_stage_2_core(
@@ -292,12 +305,11 @@ async fn mount_stage_2_core(
 
 async fn mount_stage_3_infra(
     kernel: &Kernel,
-    plugins: &PluginsConfig,
-    nacho_db: Option<&Path>,
+    opts: &BootOpts<'_>,
     mounted: &mut Vec<String>,
-) -> Result<Option<PathBuf>, BootError> {
+) -> Result<(Option<PathBuf>, Option<axum::Router>), BootError> {
     mount_runtimes(kernel, mounted).await?;
-    let ephemeral_files_dir = mount_attachments_stack(kernel, nacho_db, mounted).await?;
+    let ephemeral_files_dir = mount_attachments_stack(kernel, opts.nacho_db, mounted).await?;
     register(
         kernel,
         Arc::new(DynaOfficePreviewNativePlugin::new()),
@@ -305,8 +317,17 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
-    register(kernel, agent_cli, agent_cli_payload, mounted).await?;
+    let boxed_mcp_base_url = opts
+        .git_bind
+        .and(opts.plugins.agent_cli.boxed_mcp_base_url.as_deref());
+    let (agent_cli, agent_cli_payload) = build_agent_cli(opts, boxed_mcp_base_url)?;
+    register(
+        kernel,
+        Arc::clone(&agent_cli) as Arc<dyn PluginInstance>,
+        agent_cli_payload,
+        mounted,
+    )
+    .await?;
     register(
         kernel,
         Arc::new(DynaMarketplacePlugin::default()),
@@ -314,7 +335,10 @@ async fn mount_stage_3_infra(
         mounted,
     )
     .await?;
-    Ok(ephemeral_files_dir)
+    Ok((
+        ephemeral_files_dir,
+        boxed_mcp_base_url.map(|_| agent_cli.boxed_mcp_router()),
+    ))
 }
 
 async fn mount_runtimes(
@@ -414,14 +438,18 @@ async fn mount_connect(
 }
 
 fn build_agent_cli(
-    plugins: &PluginsConfig,
-    nacho_db: Option<&Path>,
-) -> Result<(Arc<dyn PluginInstance>, Payload), BootError> {
-    let cfg = &plugins.agent_cli;
+    opts: &BootOpts<'_>,
+    boxed_mcp_base_url: Option<&str>,
+) -> Result<(Arc<DynaAgentCliNativePlugin>, Payload), BootError> {
+    let cfg = &opts.plugins.agent_cli;
     let data_dir = cfg
         .data_dir
         .clone()
-        .or_else(|| nacho_db.and_then(Path::parent).map(|p| p.join("agent-cli")))
+        .or_else(|| {
+            opts.nacho_db
+                .and_then(Path::parent)
+                .map(|p| p.join("agent-cli"))
+        })
         .unwrap_or_else(|| std::env::temp_dir().join("dynacho-in-memory-agent-cli"));
     let overrides = VendorBinaryOverrides {
         agy_binary: cfg.agy_binary.clone(),
@@ -439,6 +467,7 @@ fn build_agent_cli(
     let payload = json_payload(&json!({
         "data_dir": data_dir,
         "bind_addr": cfg.bind_addr,
+        "boxed_mcp_base_url": boxed_mcp_base_url,
     }))?;
     Ok((plugin, payload))
 }

@@ -2,6 +2,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
+use axum::Router;
 use nacho_contracts::topics;
 use nacho_kernel::{
     BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
@@ -12,6 +13,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
 use crate::api;
+use crate::boxed_mcp;
 use crate::external_turn;
 use crate::host::{Host, HostError, HostFuture};
 use crate::manifest::{
@@ -29,6 +31,7 @@ struct PluginConfig {
     data_dir: Option<PathBuf>,
     #[serde(default)]
     bind_addr: Option<String>,
+    boxed_mcp_base_url: Option<String>,
 }
 
 struct MountedState {
@@ -65,6 +68,17 @@ impl DynaAgentCliNativePlugin {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
             .map(|m| m.mcp_server.addr)
+    }
+
+    pub fn boxed_mcp_router(self: Arc<Self>) -> Router {
+        mcp::boxed_router(move || {
+            let (ctx, state) = self.mounted_pair().ok()?;
+            state.boxed_mcp_base_url.as_ref()?;
+            Some((
+                Arc::new(ContextHost { ctx }),
+                Arc::clone(&state.mcp_registry),
+            ))
+        })
     }
 
     fn mounted_pair(&self) -> Result<(Context, Arc<AgentCliState>), KernelError> {
@@ -143,7 +157,14 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
-            let state = Arc::new(AgentCliState::new(data_dir, self.vendors.clone()));
+            let mut state = AgentCliState::new(data_dir, self.vendors.clone());
+            state.boxed_mcp_base_url = cfg
+                .boxed_mcp_base_url
+                .as_deref()
+                .map(boxed_mcp::base_url)
+                .transpose()
+                .map_err(kernel_error)?;
+            let state = Arc::new(state);
             state.set_process_runtime(Arc::clone(&self.process_runtime));
             let emit_host = Arc::clone(&host);
             state.set_ui_notifier(Arc::new(move |reason| {
@@ -185,6 +206,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
             if let Some(mounted) = taken {
+                mounted.state.mcp_registry.boxed.close();
                 let host = ContextHost { ctx: mounted.ctx };
                 api::unregister_services(&mounted.state, &host).await;
             }

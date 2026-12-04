@@ -10,7 +10,7 @@ pub(super) fn event(session_id: &str, text: String) -> Value {
 
 #[cfg(feature = "native")]
 fn recovered_foreground_job() -> crate::store::Job {
-    use crate::store::{Job, JobState};
+    use crate::store::{Job, JobKind, JobState};
 
     Job {
         id: "j-recovered".to_owned(),
@@ -33,6 +33,7 @@ fn recovered_foreground_job() -> crate::store::Job {
         launch: None,
         error: None,
         launch_ms: None,
+        kind: JobKind::Workspace,
     }
 }
 
@@ -63,6 +64,7 @@ async fn recovered_foreground_job_appends_before_a_racing_completion_and_never_r
                 cause: None,
                 stop_note: None,
                 ended_ms: Some(1_042_000),
+                error: None,
             }
         ));
         tokio::select! {

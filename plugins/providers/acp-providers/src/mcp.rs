@@ -2,20 +2,22 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use axum::extract::{Path as AxumPath, State};
+use axum::extract::{DefaultBodyLimit, Path as AxumPath, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::post;
 use axum::{Json, Router};
+use dyna_session_contracts::{TOPIC_TOOL_DECLARATIONS, ToolDeclarations};
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::tools::{InvokeToolReq, InvokeToolRes, ListToolsReq, ListToolsRes};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
-use crate::host::{Host, HostError, call_json};
+use crate::boxed_mcp::{self, BoxedRuns, Grant, IssueReq, RunKey};
+use crate::host::{Host, HostError, call_json, decode, encode};
 use crate::manifest::TOOLS_SERVICE;
 use crate::tool_telemetry::{Invocation, ToolCallTelemetry, ToolTelemetry};
 use crate::vendor::AcpVendor;
@@ -146,9 +148,24 @@ fn tool_is_excluded(name: &str, patterns: &[String]) -> bool {
 #[derive(Default)]
 pub(crate) struct McpRegistry {
     sessions: RwLock<HashMap<String, SessionMcpAuth>>,
+    pub(crate) boxed: BoxedRuns,
 }
 
 impl McpRegistry {
+    pub(crate) fn issue_boxed(
+        &self,
+        base_url: &str,
+        mut input: IssueReq,
+    ) -> Result<Grant, HostError> {
+        let sessions = self.sessions.read().unwrap_or_else(|err| err.into_inner());
+        if let Some(auth) = sessions.get(&input.run.session_id) {
+            input
+                .excluded_tools
+                .extend(auth.excluded_tools.iter().cloned());
+        }
+        self.boxed.issue(base_url, input)
+    }
+
     pub(crate) fn insert(&self, session_id: String, auth: SessionMcpAuth) {
         self.sessions
             .write()
@@ -157,10 +174,9 @@ impl McpRegistry {
     }
 
     pub(crate) fn remove(&self, session_id: &str) {
-        self.sessions
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(session_id);
+        let mut sessions = self.sessions.write().unwrap_or_else(|err| err.into_inner());
+        sessions.remove(session_id);
+        self.boxed.revoke_session(session_id);
     }
 
     fn get(&self, session_id: &str) -> Option<SessionMcpAuth> {
@@ -229,10 +245,15 @@ pub(crate) async fn spawn_server<H: Host + 'static>(
     let addr = listener
         .local_addr()
         .map_err(|err| HostError::new("mcp_addr", err.to_string()))?;
-    let state = McpState { host, registry };
+    if !addr.ip().is_loopback() {
+        return Err(HostError::new(
+            "mcp_bind",
+            "ACP sandbox MCP must listen on loopback",
+        ));
+    }
     let app = Router::new()
         .route("/mcp/{sid}/sandbox", post(sandbox_route::<H>))
-        .with_state(state);
+        .with_state(McpState { host, registry });
     let (tx, rx) = oneshot::channel();
     tokio::spawn(async move {
         let _ = axum::serve(listener, app)
@@ -253,53 +274,109 @@ async fn sandbox_route<H: Host + 'static>(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
-    handle_mcp(&state, &sid, &headers, body).await
+    let auth = authorize(&state.registry, &sid, &headers).map(Caller::Cli);
+    handle_mcp(&*state.host, &sid, auth, body).await
 }
 
-async fn handle_mcp<H: Host + 'static>(
-    state: &McpState<H>,
+pub(crate) fn boxed_router<H, F>(resolve: F) -> Router
+where
+    H: Host + 'static,
+    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
+{
+    Router::new()
+        .route(boxed_mcp::ROUTE, post(boxed_route::<H, F>))
+        .layer(DefaultBodyLimit::max(1024 * 1024))
+        .with_state(Arc::new(resolve))
+}
+
+async fn boxed_route<H, F>(
+    State(resolve): State<Arc<F>>,
+    AxumPath((session_id, run_id)): AxumPath<(String, String)>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> (StatusCode, Json<Value>)
+where
+    H: Host + 'static,
+    F: Fn() -> Option<(Arc<H>, Arc<McpRegistry>)> + Send + Sync + 'static,
+{
+    let Some((host, registry)) = resolve() else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "boxed_mcp_unavailable" })),
+        );
+    };
+    let key = RunKey { session_id, run_id };
+    let auth = bearer(&headers)
+        .and_then(|token| registry.boxed.authorize(&key, token))
+        .map(Caller::Boxed);
+    handle_mcp(&*host, &key.session_id, auth, body).await
+}
+
+enum Caller {
+    Cli(SessionMcpAuth),
+    Boxed(Vec<String>),
+}
+
+impl Caller {
+    fn excludes(&self, name: &str) -> bool {
+        match self {
+            Self::Cli(auth) => tool_is_excluded(name, &auth.excluded_tools),
+            Self::Boxed(exclusions) => tool_is_excluded(name, exclusions),
+        }
+    }
+}
+
+async fn handle_mcp<H: Host + ?Sized>(
+    host: &H,
     sid: &str,
-    headers: &HeaderMap,
+    caller: Option<Caller>,
     body: Value,
 ) -> (StatusCode, Json<Value>) {
-    let Some(auth) = authorize(&state.registry, sid, headers) else {
+    let Some(caller) = caller else {
         return (
             StatusCode::UNAUTHORIZED,
             Json(json!({ "error": "unauthorized" })),
         );
     };
-    let _guard = InFlightGuard::enter(&auth.in_flight);
+    let _guard = match &caller {
+        Caller::Cli(auth) => Some(InFlightGuard::enter(&auth.in_flight)),
+        Caller::Boxed(_) => None,
+    };
+    let include_error_code = matches!(&caller, Caller::Boxed(_));
     let id = body.get("id").cloned().unwrap_or(Value::Null);
     let method = body
         .get("method")
         .and_then(Value::as_str)
         .unwrap_or_default();
     let params = body.get("params").cloned().unwrap_or(Value::Null);
-    let result = dispatch_rpc(&*state.host, sid, &auth, method, params).await;
-    match result {
-        Ok(val) => (StatusCode::OK, Json(json!({ "jsonrpc": "2.0", "id": id, "result": val }))),
-        Err(err) => (
-            StatusCode::OK,
-            Json(json!({
-                "jsonrpc": "2.0",
-                "id": id,
-                "error": { "code": -32000, "message": err.message },
-            })),
-        ),
-    }
+    let result = dispatch_rpc(host, sid, caller, method, params).await;
+    let reply = match result {
+        Ok(val) => json!({ "jsonrpc": "2.0", "id": id, "result": val }),
+        Err(err) => {
+            let mut error = json!({ "code": -32000, "message": err.message });
+            if include_error_code {
+                error["data"] = json!({ "code": err.code });
+            }
+            json!({ "jsonrpc": "2.0", "id": id, "error": error })
+        }
+    };
+    (StatusCode::OK, Json(reply))
 }
 
 fn authorize(registry: &McpRegistry, sid: &str, headers: &HeaderMap) -> Option<SessionMcpAuth> {
     let auth = registry.get(sid)?;
-    let raw = headers
+    constant_time_eq(bearer(headers)?.as_bytes(), auth.bearer.as_bytes()).then_some(auth)
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
-        .map(str::trim)?;
-    constant_time_eq(raw.as_bytes(), auth.bearer.as_bytes()).then_some(auth)
+        .map(str::trim)
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -313,7 +390,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 async fn dispatch_rpc<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    auth: &SessionMcpAuth,
+    caller: Caller,
     method: &str,
     params: Value,
 ) -> Result<Value, HostError> {
@@ -324,8 +401,8 @@ async fn dispatch_rpc<H: Host + ?Sized>(
             "serverInfo": { "name": "nacho-sandbox", "version": "0.1.0" },
         })),
         "notifications/initialized" | "ping" => Ok(json!({})),
-        "tools/list" => sandbox_tools_list(host, sid, auth).await,
-        "tools/call" => sandbox_tools_call(host, sid, auth, params).await,
+        "tools/list" => sandbox_tools_list(host, sid, &caller).await,
+        "tools/call" => sandbox_tools_call(host, sid, caller, params).await,
         _ => Err(HostError::new(
             "method_not_found",
             format!("unknown MCP method {method}"),
@@ -336,26 +413,38 @@ async fn dispatch_rpc<H: Host + ?Sized>(
 async fn sandbox_tools_list<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    auth: &SessionMcpAuth,
+    caller: &Caller,
 ) -> Result<Value, HostError> {
     let req = ListToolsReq {
         session_id: Some(sid.to_owned()),
         host_only: false,
     };
     let listed: ListToolsRes = call_json(host, TOOLS_SERVICE, "list_defs", &req).await?;
-    let tools: Vec<Value> = listed
+    let tools: Vec<ToolDef> = listed
         .tools
         .into_iter()
-        .filter(|def| !tool_is_excluded(&def.name, &auth.excluded_tools))
-        .map(mcp_tool_json)
+        .filter(|def| !caller.excludes(&def.name))
         .collect();
-    Ok(json!({ "tools": tools }))
+    let tools = match caller {
+        Caller::Cli(_) => {
+            let payload = ToolDeclarations {
+                session_id: sid.to_owned(),
+                tools,
+            };
+            let result = host
+                .emit(TOPIC_TOOL_DECLARATIONS, encode(&payload)?)
+                .await?;
+            decode::<ToolDeclarations>(result)?.tools
+        }
+        Caller::Boxed(_) => tools,
+    };
+    Ok(json!({ "tools": tools.into_iter().map(mcp_tool_json).collect::<Vec<_>>() }))
 }
 
 async fn sandbox_tools_call<H: Host + ?Sized>(
     host: &H,
     sid: &str,
-    auth: &SessionMcpAuth,
+    caller: Caller,
     params: Value,
 ) -> Result<Value, HostError> {
     let mcp_started_at_ms = unix_ms();
@@ -368,24 +457,54 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
     if name.is_empty() {
         return Err(HostError::new("invalid_params", "tool name is required"));
     }
-    if tool_is_excluded(&name, &auth.excluded_tools) {
+    if caller.excludes(&name) {
         return Err(HostError::new(
             "tool_excluded",
             format!("tool '{name}' is excluded for this session"),
         ));
     }
     let raw_args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
+    let (arguments, cli) = match caller {
+        Caller::Cli(auth) => (auth.vendor.strip_tool_args(raw_args), Some(auth)),
+        Caller::Boxed(_) => (raw_args, None),
+    };
     let req = InvokeToolReq {
         session_id: sid.to_owned(),
-        tool_name: name.clone(),
-        arguments: auth.vendor.strip_tool_args(raw_args),
+        tool_name: name,
+        arguments,
         host_only: false,
     };
-    let pending = auth.telemetry.as_ref().and_then(|telemetry| {
-        telemetry.begin(Invocation { name, arguments: req.arguments.clone() })
-    });
+    if cli.is_none() {
+        boxed_mcp::authorize_call(host, &req).await?;
+    }
+    let pending = cli
+        .as_ref()
+        .and_then(|auth| auth.telemetry.as_ref())
+        .and_then(|telemetry| {
+            telemetry.begin(Invocation {
+                name: req.tool_name.clone(),
+                arguments: req.arguments.clone(),
+            })
+        });
     let started = Instant::now();
     let res: InvokeToolRes = call_json(host, TOOLS_SERVICE, "invoke", &req).await?;
+    match cli {
+        Some(auth) => Ok(cli_result(
+            &auth,
+            res,
+            pending,
+            (mcp_started_at_ms, started),
+        )),
+        None => encode(&res),
+    }
+}
+
+fn cli_result(
+    auth: &SessionMcpAuth,
+    res: InvokeToolRes,
+    pending: Option<Arc<OnceLock<ToolCallTelemetry>>>,
+    (mcp_started_at_ms, started): (u64, Instant),
+) -> Value {
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let (reply, text) = mcp_tool_result(&res, auth.vendor.max_tool_result_bytes());
     if let Some(pending) = pending {
@@ -398,7 +517,7 @@ async fn sandbox_tools_call<H: Host + ?Sized>(
             mcp_finished_at_ms: unix_ms(),
         });
     }
-    Ok(reply)
+    reply
 }
 
 fn unix_ms() -> u64 {

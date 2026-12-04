@@ -8,6 +8,7 @@ description = "Shared zero-logic JSON contracts for service.session_inbox and se
 [dependencies]
 nacho-contracts = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 
 [lints]
 workspace = true

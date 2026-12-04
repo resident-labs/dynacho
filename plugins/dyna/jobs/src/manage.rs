@@ -130,8 +130,20 @@ pub(crate) async fn request_stop(
     foreground_only: bool,
     cause: &str,
 ) -> Result<bool, HostError> {
+    request_stop_if(host, id, cause, |row| {
+        !foreground_only || !row.wake_on_completion
+    })
+    .await
+}
+
+pub(crate) async fn request_stop_if(
+    host: &dyn Host,
+    id: &str,
+    cause: &str,
+    applies: impl FnOnce(&Job) -> bool,
+) -> Result<bool, HostError> {
     let updated = update(host, id, |row| {
-        if foreground_only && row.wake_on_completion {
+        if !applies(row) {
             return None;
         }
         if row.state.in_flight() {
@@ -141,7 +153,7 @@ pub(crate) async fn request_stop(
             {
                 row.wake_on_completion &= matches!(cause, "timeout" | "launch");
             }
-            return Some(());
+            return Some(row.clone());
         }
         if row.state == JobState::Stopping
             && row.wake_on_completion
@@ -153,16 +165,18 @@ pub(crate) async fn request_stop(
                 row.wake_on_completion = false;
             }
             row.cause = Some(cause.to_owned());
-            return Some(());
+            return Some(row.clone());
         }
         None
     })
-    .await?
-    .is_some();
-    if updated {
+    .await?;
+    if let Some(_job) = updated {
+        #[cfg(any(feature = "native", test))]
+        crate::boxed_tools::revoke(host, &_job).await;
         schedule(host, id, 0).await;
+        return Ok(true);
     }
-    Ok(updated)
+    Ok(false)
 }
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
