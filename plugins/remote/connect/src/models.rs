@@ -164,6 +164,8 @@ pub struct ConnectSession {
     pub relay_device: String,
     pub origin: String,
     pub jkt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_jkt: Option<String>,
     pub user: String,
     pub epoch: i64,
     pub generation: i64,
@@ -174,6 +176,10 @@ pub struct ConnectSession {
     pub grant_checked_at: i64,
     pub access_until: i64,
     pub end: i64,
+}
+
+pub(crate) fn matches_device_jkt(jkt: &str, proof_jkt: &str, trusted_jkt: Option<&str>) -> bool {
+    jkt == proof_jkt || trusted_jkt == Some(jkt)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

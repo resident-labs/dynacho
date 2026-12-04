@@ -3,7 +3,7 @@ use crate::host::Host;
 use crate::models::{
     ApproveDeviceReq, AuthOutcome, ConnectError, ConnectSession, ConnectSettings, ListDevicesRes,
     ListSessionsRes, ReportedEndpoint, RevokeDeviceReq, RoutesRes, SessionSummary, SetSettingsReq,
-    TrustedDevice,
+    TrustedDevice, matches_device_jkt,
 };
 use crate::store;
 
@@ -41,7 +41,8 @@ impl SessionManager {
         store::delete_device(host, &req.jkt).await?;
         let mut rt = self.runtime.lock().unwrap_or_else(|err| err.into_inner());
         rt.codes.retain(|_, code| code.jkt != req.jkt);
-        rt.handoffs.retain(|_, h| h.session.jkt != req.jkt);
+        rt.handoffs
+            .retain(|_, h| !matches_device_jkt(&req.jkt, &h.jkt, h.trusted_jkt.as_deref()));
         Ok(())
     }
 
