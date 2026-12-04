@@ -234,12 +234,15 @@ async fn reset_or_loop_clear_failure_settles_without_handoff() {
         let host = FakeHost::default();
         let (room_id, root_id) =
             setup_active_switch_turn(&state, &host, "task", "claude-code").await;
+        let dm = json!({"room_id": &room_id, "session_id": &root_id, "text": "follow-up while switching"});
+        owner_call(&state, &host, "owner_dm", dm).await.unwrap();
         *host.clear_failure.lock().unwrap() = Some(service.to_owned());
         host.wakes.lock().unwrap().clear();
 
         settle_failed_turn(&state, &host, &room_id, &root_id, "t1").await;
 
         assert!(host.wakes.lock().unwrap().is_empty());
+        assert!(host.turn_reqs.lock().unwrap().is_empty());
         assert_eq!(
             host.clears.lock().unwrap().len(),
             if service == services::LOOP { 1 } else { 2 }
@@ -249,6 +252,7 @@ async fn reset_or_loop_clear_failure_settles_without_handoff() {
             .unwrap();
         assert!(rt.value.active_turn.is_none());
         assert!(rt.value.queued_steers.is_empty());
+        assert!(crate::waiting::has_pending_wake(&rt.value));
         assert!(host.events.lock().unwrap().iter().any(|(topic, event)| {
             topic == TOPIC_SESSION_TURN_SETTLED
                 && event["outcome"] == "failed"

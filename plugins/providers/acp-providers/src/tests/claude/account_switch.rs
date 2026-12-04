@@ -29,7 +29,7 @@ async fn reset(state: &AgentCliState, host: &FakeHost, account: &str) -> Result<
 }
 
 #[tokio::test]
-async fn switching_claude_accounts_requires_a_scoped_reset_and_starts_fresh() {
+async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() {
     let host = FakeHost::new();
     host.thread_sandboxes
         .lock()
@@ -55,13 +55,6 @@ async fn switching_claude_accounts_requires_a_scoped_reset_and_starts_fresh() {
     let events = host.session_events.lock().unwrap().clone();
 
     assert_eq!(
-        turn_for(&state, &host, "b", "too soon")
-            .await
-            .unwrap_err()
-            .code,
-        "conversation_owner_mismatch"
-    );
-    assert_eq!(
         reset(&state, &host, "b").await.unwrap_err().code,
         "conversation_owner_mismatch"
     );
@@ -69,13 +62,6 @@ async fn switching_claude_accounts_requires_a_scoped_reset_and_starts_fresh() {
     assert_eq!(
         reset(&state, &host, "a").await.unwrap_err().code,
         "storage_error"
-    );
-    assert_eq!(
-        turn_for(&state, &host, "b", "still too soon")
-            .await
-            .unwrap_err()
-            .code,
-        "conversation_owner_mismatch"
     );
     assert_eq!(log.spawn_args.lock().unwrap().len(), 1);
     assert_eq!(
@@ -125,6 +111,81 @@ async fn switching_claude_accounts_requires_a_scoped_reset_and_starts_fresh() {
         log.user_messages.lock().unwrap()[1]["message"]["content"],
         "Read .dyna/transcripts/t1.md and continue."
     );
+}
+
+#[tokio::test]
+async fn selected_claude_account_starts_fresh_without_a_switch_marker_warm_or_cold() {
+    for warm in [true, false] {
+        let host = FakeHost::new();
+        let log = Arc::new(FakeClaudeLog::default());
+        let (state, _dir) = claude_test_state("claude-selected-account", Arc::clone(&log));
+        turn_for(&state, &host, "a", "old prompt").await.unwrap();
+        let old = persisted_acp_session(&host, SESSION)
+            .await
+            .unwrap()
+            .unwrap();
+        if !warm {
+            assert_eq!(state.supervisor.reap_idle(Duration::ZERO).await, [SESSION]);
+        }
+
+        turn_for(&state, &host, "b", "next prompt").await.unwrap();
+
+        let new = persisted_acp_session(&host, SESSION)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(new.account_id, "b");
+        assert_ne!(new.acp_session_id, old.acp_session_id);
+        let spawns = log.spawn_args.lock().unwrap();
+        assert_eq!(spawns.len(), 2);
+        assert!(spawns[1].iter().any(|arg| arg == "--session-id"));
+        assert!(!spawns[1].iter().any(|arg| arg == "--resume"));
+        assert!(
+            host.calls_to(ACCOUNTS_SERVICE, CLEAR_SESSION_AFFINITY)
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn cold_legacy_owner_lookup_errors_propagate_but_an_unknown_owner_starts_fresh() {
+    let host = FakeHost::new();
+    let log = Arc::new(FakeClaudeLog::default());
+    let (state, _dir) = claude_test_state("claude-unknown-owner", Arc::clone(&log));
+    kv_put(
+        &host,
+        NS,
+        &acp_sid_key(SESSION),
+        &json!({"account_id":"deleted", "acp_session_id":"legacy"}),
+    )
+    .await
+    .unwrap();
+
+    *host.fail_accounts_list.lock().unwrap() = true;
+    assert_eq!(
+        turn_for(&state, &host, "deleted", "next prompt")
+            .await
+            .unwrap_err()
+            .code,
+        "storage_error"
+    );
+    assert!(log.spawn_args.lock().unwrap().is_empty());
+    *host.fail_accounts_list.lock().unwrap() = false;
+
+    turn_for(&state, &host, "deleted", "next prompt")
+        .await
+        .unwrap();
+
+    let handle = persisted_acp_session(&host, SESSION)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(handle.provider_id.as_deref(), Some("claude-code"));
+    assert_ne!(handle.acp_session_id, "legacy");
+    let spawns = log.spawn_args.lock().unwrap();
+    assert_eq!(spawns.len(), 1);
+    assert!(spawns[0].iter().any(|arg| arg == "--session-id"));
+    assert!(!spawns[0].iter().any(|arg| arg == "--resume"));
 }
 
 #[tokio::test]

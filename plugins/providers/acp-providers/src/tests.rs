@@ -51,6 +51,7 @@ struct FakeHost {
     accounts: Mutex<BTreeMap<String, AccountSummary>>,
     preferred: Mutex<BTreeMap<String, String>>,
     fail_affinity_clear: Mutex<bool>,
+    fail_accounts_list: Mutex<bool>,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -71,6 +72,7 @@ impl FakeHost {
             accounts: Mutex::new(BTreeMap::new()),
             preferred: Mutex::new(BTreeMap::new()),
             fail_affinity_clear: Mutex::new(false),
+            fail_accounts_list: Mutex::new(false),
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -216,6 +218,9 @@ impl FakeHost {
                 Err(HostError::new("storage_error", "could not clear affinity"))
             }
             CLEAR_SESSION_AFFINITY => Ok(Value::Null),
+            LIST_ACCOUNTS if *self.fail_accounts_list.lock().unwrap() => {
+                Err(HostError::new("storage_error", "could not list accounts"))
+            }
             LIST_ACCOUNTS => {
                 let req: ListAccountsReq = decode(input).unwrap_or_default();
                 let accounts = self

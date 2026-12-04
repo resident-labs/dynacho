@@ -191,6 +191,39 @@ impl Supervisor {
         })
     }
 
+    pub(crate) async fn reusable_session_id<H: Host + ?Sized>(
+        &self,
+        host: &H,
+        session_id: &str,
+        provider_id: &str,
+        account_id: &str,
+    ) -> Result<Option<String>, HostError> {
+        let Some(record) = persisted_acp_session(host, session_id)
+            .await?
+            .filter(|record| record.account_id == account_id)
+        else {
+            return Ok(None);
+        };
+        let live = self.get(session_id);
+        match record.owner_provider(host, live.as_ref()).await {
+            Ok(owner) if owner == provider_id => {}
+            Ok(_) => return Ok(None),
+            Err(err) if err.code == "conversation_owner_unknown" => return Ok(None),
+            Err(err) => return Err(err),
+        }
+        if record.provider_id.is_none() {
+            save_acp_session(
+                host,
+                session_id,
+                provider_id,
+                account_id,
+                &record.acp_session_id,
+            )
+            .await?;
+        }
+        Ok(Some(record.acp_session_id))
+    }
+
     pub(crate) async fn reset_account_conversation<H: Host + ?Sized>(
         &self,
         host: &H,
@@ -274,7 +307,7 @@ pub(crate) struct PersistedAcpSession {
     pub acp_session_id: String,
 }
 
-pub(crate) fn check_owner(
+fn check_owner(
     owned_provider: &str,
     owned_account: &str,
     provider_id: &str,
@@ -290,7 +323,7 @@ pub(crate) fn check_owner(
 }
 
 impl PersistedAcpSession {
-    pub(crate) async fn owner_provider<H: Host + ?Sized>(
+    async fn owner_provider<H: Host + ?Sized>(
         &self,
         host: &H,
         live: Option<&ManagedSession>,
