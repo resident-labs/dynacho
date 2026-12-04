@@ -9,7 +9,7 @@ use dyna_room::time::civil_from_days;
 use nacho_contracts::agent::{ClearReq, ClearRes};
 use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionProjectRes};
 use nacho_contracts::services;
-use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
+use nacho_contracts::session::{AppendEventReq, GetEventsReq, GetEventsRes, SessionEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,7 +18,7 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError, call_json, call_void};
 use crate::models::{SessionRecord, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
-use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
+use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input, commit_settle};
 
 pub(crate) const TOOL_RESULT_MAX_BYTES: usize = 2048;
 
@@ -75,7 +75,40 @@ pub(crate) async fn clear_fresh<H: Host + ?Sized>(
     del_kv(host, NS_SESS, &fresh_key(session_id)).await
 }
 
-pub(crate) async fn commit_switch<H: Host + ?Sized>(
+pub(crate) async fn settle_failed_switch<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    req: &mut SettleRequest,
+) -> Result<Option<SettleCommit>, HostError> {
+    match commit_switch(state, host, req).await {
+        Ok(Some(mut commit)) => {
+            if let Err(err) = clear_fresh(host, &req.session_id).await {
+                req.error = format!(
+                    "Conversation reset, but could not finish the account switch: {}",
+                    err.message
+                );
+                commit.targets.clear();
+                let event = AppendEventReq {
+                    session_id: req.session_id.clone(),
+                    kind: "error".to_owned(),
+                    payload: json!({"role": "system", "content": req.error}),
+                };
+                let _ = call_void(host, services::SESSION, "append_event", &event).await;
+            }
+            Ok(Some(commit))
+        }
+        Ok(None) => Ok(None),
+        Err(err) => {
+            let _ = clear_fresh(host, &req.session_id).await;
+            req.error = format!("Could not switch accounts: {}", err.message);
+            let mut commit = commit_settle(state, host, req).await?;
+            commit.targets.retain(|target| target != &req.session_id);
+            Ok(Some(commit))
+        }
+    }
+}
+
+async fn commit_switch<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,

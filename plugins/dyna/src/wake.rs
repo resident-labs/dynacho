@@ -11,7 +11,6 @@ use dyna_room::types::{
 use nacho_contracts::agent::{LoopPhase, ResumeReq, RunTurnReq, TurnRes};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::services;
-use nacho_contracts::session::AppendEventReq;
 use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use serde_json::{Value, json};
 
@@ -400,36 +399,12 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     host: &H,
     mut req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
-    let switch = if req.outcome == TurnOutcome::Failed {
-        crate::account_switch::commit_switch(state, host, &req).await
+    let outcome = if req.outcome == TurnOutcome::Failed
+        && let Some(commit) = crate::account_switch::settle_failed_switch(state, host, &mut req).await?
+    {
+        commit
     } else {
-        Ok(None)
-    };
-    let outcome = match switch {
-        Ok(Some(mut commit)) => {
-            if let Err(err) = crate::account_switch::clear_fresh(host, &req.session_id).await {
-                req.error = format!(
-                    "Conversation reset, but could not finish the account switch: {}",
-                    err.message
-                );
-                commit.targets.clear();
-                let event = AppendEventReq {
-                    session_id: req.session_id.clone(),
-                    kind: "error".to_owned(),
-                    payload: json!({"role": "system", "content": req.error}),
-                };
-                let _ = call_void(host, services::SESSION, "append_event", &event).await;
-            }
-            commit
-        }
-        Ok(None) => commit_settle(state, host, &req).await?,
-        Err(err) => {
-            let _ = crate::account_switch::clear_fresh(host, &req.session_id).await;
-            req.error = format!("Could not switch accounts: {}", err.message);
-            let mut commit = commit_settle(state, host, &req).await?;
-            commit.targets.retain(|target| target != &req.session_id);
-            commit
-        }
+        commit_settle(state, host, &req).await?
     };
     if !outcome.paused {
         for target in outcome.targets {
@@ -450,7 +425,7 @@ pub(crate) struct SettleCommit {
     pub parent: Option<SessionId>,
 }
 
-async fn commit_settle<H: Host + ?Sized>(
+pub(crate) async fn commit_settle<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     req: &SettleRequest,
