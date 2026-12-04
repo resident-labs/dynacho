@@ -17,6 +17,9 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::time::timeout;
 
+#[path = "model_pool_routes/opencode_room.rs"]
+mod opencode_room;
+
 const CODEX_ACCOUNT: &str = "test-codex";
 const OPENCODE_ACCOUNT: &str = "test-opencode";
 const CODEX_TOKEN: &str = "local-codex-fixture";
@@ -31,19 +34,9 @@ async fn booted_model_pool_completes_through_codex_and_opencode_go() {
             "/inference/go/openai/v1/chat/completions",
             post(opencode_response),
         );
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let base = format!("http://{}", listener.local_addr().unwrap());
-    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
-
+    let (base, server) = loopback(upstream).await;
     let data = tempfile::tempdir().unwrap();
-    let mut file = HostFileConfig::default();
-    file.plugins.connect.no_tunnel = true;
-    file.plugins.model_pool.opencode_go_root = Some(base.clone());
-    let args = ServeArgs {
-        data_dir: Some(data.path().to_owned()),
-        ..ServeArgs::default()
-    };
-    let config = ResolvedConfig::resolve(&args, file, None).unwrap();
+    let config = host_config(data.path(), base.clone());
     seed_grants(&config.nacho_db_path).await;
     let host = DynachoHost::boot(&config).await.unwrap();
 
@@ -70,6 +63,24 @@ async fn booted_model_pool_completes_through_codex_and_opencode_go() {
 
     host.shutdown().await;
     server.abort();
+}
+
+async fn loopback(upstream: Router) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, upstream).await.unwrap() });
+    (base, server)
+}
+
+fn host_config(data: &Path, base: String) -> ResolvedConfig {
+    let mut file = HostFileConfig::default();
+    file.plugins.connect.no_tunnel = true;
+    file.plugins.model_pool.opencode_go_root = Some(base);
+    let args = ServeArgs {
+        data_dir: Some(data.to_owned()),
+        ..ServeArgs::default()
+    };
+    ResolvedConfig::resolve(&args, file, None).unwrap()
 }
 
 async fn complete(

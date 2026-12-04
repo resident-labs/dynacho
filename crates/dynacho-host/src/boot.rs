@@ -41,7 +41,7 @@ use crate::config::{ModelPoolHostConfig, PluginsConfig, ResolvedConfig};
 use crate::owner_bridge::OwnerBridgePlugin;
 use crate::wasm_plugins::{load_wasm_dir, report_missing, settle_wasm_sources};
 
-const REPLACED_NACHO_PLUGINS: [&str; 15] = [
+const REPLACED_NACHO_PLUGINS: [&str; 17] = [
     "nacho.orchestration",
     "nacho.swarm",
     "nacho.ui.sidebar",
@@ -55,6 +55,8 @@ const REPLACED_NACHO_PLUGINS: [&str; 15] = [
     "nacho.provider.gemini",
     "nacho.provider.ollama",
     "nacho.provider.alibaba-token-plan",
+    "nacho.provider.opencode-go",
+    "nacho.providers",
     "nacho.plugin-repos",
     "nacho.host.browser-auth",
 ];
