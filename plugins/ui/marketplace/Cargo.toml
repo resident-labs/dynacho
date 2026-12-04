@@ -1,0 +1,19 @@
+[package]
+name = "dyna-marketplace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Read-only access to Nacho's signed official plugin catalog."
+
+[dependencies]
+nacho-contracts = { workspace = true, optional = true }
+nacho-kernel = { workspace = true, optional = true }
+nacho-plugin-repos = { git = "https://github.com/resident-labs/nacho.git", rev = "05338b1a", features = ["native"], optional = true }
+serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+
+[features]
+native = ["dep:nacho-contracts", "dep:nacho-kernel", "dep:nacho-plugin-repos", "dep:serde_json"]
+
+[lints]
+workspace = true
