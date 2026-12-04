@@ -14,6 +14,7 @@ use nacho_kernel::Payload;
 
 use super::*;
 
+mod account_switch;
 mod pinned;
 mod recovery;
 mod restriction;

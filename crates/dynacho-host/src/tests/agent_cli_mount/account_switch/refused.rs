@@ -1,0 +1,200 @@
+use nacho_contracts::agent::{LoopCheckpoint, LoopPhase, TurnRes};
+
+use super::*;
+
+const RESTRICTED: &str = "Fixture HTTP 403 restricted";
+const AFTER_CLEAR: &str = "A fresh request with marker Peridot-84.";
+
+#[tokio::test]
+async fn rooms_exact_acp_account_pin_does_not_fall_back_after_quota() {
+    for vendor in [AGY, VIBE] {
+        let mut room = SwitchRoom::boot(vendor, true).await;
+        prefer_b(&room).await;
+        room.pin(A).await;
+        room.dm(REFUSED).await;
+        assert_terminal_failure(&mut room, vendor.quota_message).await;
+        assert_eq!(room.account(A).await.state, "spent");
+        assert!(room.account(B).await.rank.is_some());
+
+        room.dm(NEXT).await;
+        assert_terminal_failure(&mut room, "Settings > Accounts").await;
+        assert_only_refused_a(&room);
+        room.finish().await;
+    }
+}
+
+#[tokio::test]
+async fn rooms_restricted_acp_owner_cannot_be_replaced_on_a_later_request() {
+    let mut room = SwitchRoom::boot(AGY, true).await;
+    room.refuse_on_a(403, RESTRICTED);
+    room.dm(REFUSED).await;
+    assert_terminal_failure(&mut room, RESTRICTED).await;
+    let a = room.account(A).await;
+    assert_eq!(a.state, "quarantined");
+    assert!(a.reason.as_deref().unwrap().contains(RESTRICTED), "{a:?}");
+    assert!(room.account(B).await.rank.is_some());
+
+    prefer_b(&room).await;
+    room.dm(NEXT).await;
+    assert_terminal_failure(&mut room, "Settings > Accounts").await;
+    assert_only_refused_a(&room);
+
+    room.pin(B).await;
+    room.dm("A further ordinary request marked Opal-10.").await;
+    assert_terminal_failure(&mut room, "Settings > Accounts").await;
+    assert_only_refused_a(&room);
+    assert_eq!(room.binding().await.owner.unwrap().account_id, A);
+    room.finish().await;
+}
+
+#[tokio::test]
+async fn rooms_waits_for_new_input_when_acp_quota_has_no_alternate() {
+    let mut room = SwitchRoom::boot(VIBE, false).await;
+    room.dm(HISTORY).await;
+    assert_completed(&room.settled().await, A_ANSWER);
+    room.dm(REFUSED).await;
+    assert_terminal_failure(&mut room, VIBE.quota_message).await;
+    assert_eq!(room.account(A).await.state, "spent");
+    room.quiet().await;
+
+    upsert_account(&room.host, B, VIBE.id).await;
+    room.quiet().await;
+    assert_eq!(room.launches(), [A]);
+    assert_eq!(room.switches.count(), 0);
+    assert_eq!(prompts(&room.wire()).len(), 2);
+
+    room.dm(NEXT).await;
+    let mut result = room.settled().await;
+    if result["continuation_committed"] == true {
+        assert_eq!(result["outcome"], "failed", "{result}");
+        result = room.settled().await;
+    }
+    assert_completed(&result, B_ANSWER);
+    assert_late_alternate_prompt(&room.wire());
+    assert_eq!(room.launches(), [A, B]);
+    room.finish().await;
+}
+
+fn assert_late_alternate_prompt(frames: &[Value]) {
+    let [old, refused, next] = prompts(frames)[..] else {
+        panic!("expected two A prompts and one B prompt: {frames:?}");
+    };
+    assert_eq!(old["account"], A);
+    assert_eq!(refused["account"], A);
+    assert_eq!(refused["params"]["sessionId"], A_HANDLE);
+    let (history, current) = handoff_parts(next);
+    assert!(
+        history.contains(HISTORY) && history.contains(A_ANSWER),
+        "{history}"
+    );
+    assert_eq!(history.matches(HANDOFF).count(), 1, "{history}");
+    assert_eq!(history.matches(REFUSED).count(), 1, "{history}");
+    assert!(!history.contains(NEXT), "{history}");
+    assert_eq!(current.matches(NEXT).count(), 1, "{current}");
+    assert!(!current.contains(REFUSED), "{current}");
+    assert_fresh_b(frames);
+}
+
+#[tokio::test]
+async fn raw_loop_clear_does_not_authorize_a_new_native_account_but_rooms_clear_does() {
+    let mut room = SwitchRoom::boot(AGY, true).await;
+    room.dm(HISTORY).await;
+    assert_completed(&room.settled().await, A_ANSWER);
+    let owner = room.binding().await.owner.unwrap();
+    assert_eq!(owner.account_id, A);
+    assert_eq!(owner.native_session_id, A_HANDLE);
+
+    clear_loop_only(&room).await;
+    assert_eq!(room.binding().await.owner.as_ref(), Some(&owner));
+    let before = room.wire();
+    assert_raw_b_refused(&room).await;
+    assert_eq!(room.wire(), before);
+    assert_eq!(room.launches(), [A]);
+    assert_eq!(room.binding().await.owner.as_ref(), Some(&owner));
+
+    let clear = call(
+        &room.host.kernel,
+        ROOMS,
+        "clear_context",
+        json!({"session_id": room.sid}),
+    )
+    .await;
+    assert!(
+        clear["error"].is_null() && clear["banner"].is_string(),
+        "{clear}"
+    );
+    assert!(room.binding().await.owner.is_none());
+    room.pin(B).await;
+    room.dm(AFTER_CLEAR).await;
+    assert_completed(&room.settled().await, B_ANSWER);
+    let frames = room.wire();
+    let [_, next] = prompts(&frames)[..] else {
+        panic!("expected one A prompt and one B prompt: {frames:?}");
+    };
+    let current = prompt_text(next);
+    assert!(current.contains(AFTER_CLEAR), "{current}");
+    for cleared in [HISTORY, A_ANSWER, NEXT, HANDOFF] {
+        assert!(!current.contains(cleared), "{current}");
+    }
+    assert_fresh_b(&frames);
+    assert_eq!(room.launches(), [A, B]);
+    room.finish().await;
+}
+
+async fn clear_loop_only(room: &SwitchRoom) {
+    let kernel = &room.host.kernel;
+    let clear = call(
+        kernel,
+        services::LOOP,
+        "clear",
+        json!({"session_id": room.sid}),
+    )
+    .await;
+    assert_eq!(clear["session_id"], room.sid);
+    let stored = call(
+        kernel,
+        services::SESSION,
+        "get_checkpoint",
+        json!({"session_id": room.sid}),
+    )
+    .await;
+    let checkpoint: LoopCheckpoint = serde_json::from_value(stored["checkpoint"].clone()).unwrap();
+    assert_eq!(checkpoint.phase, LoopPhase::Idle);
+    assert!(checkpoint.messages.is_empty());
+}
+
+async fn assert_raw_b_refused(room: &SwitchRoom) {
+    let raw = tokio::time::timeout(Duration::from_secs(15), call(&room.host.kernel, services::LOOP, "run_turn", json!({
+        "session_id": room.sid, "prompt": NEXT,
+        "model_config": {"provider": room.vendor.id, "model": room.vendor.model, "account_id": B}
+    }))).await.unwrap();
+    let raw: TurnRes = serde_json::from_value(raw).unwrap();
+    assert!(matches!(&raw.phase, LoopPhase::Failed { .. }), "{raw:?}");
+}
+
+async fn assert_terminal_failure(room: &mut SwitchRoom, message: &str) {
+    let failed = room.settled().await;
+    assert_failure(&failed, message);
+    assert_ne!(failed["continuation_committed"], true, "{failed}");
+}
+
+async fn prefer_b(room: &SwitchRoom) {
+    accounts_write(
+        &room.host.kernel,
+        ACCOUNT_SET_PREFERRED,
+        json!({"account_id": B, "preferred": true}),
+    )
+    .await;
+}
+
+fn assert_only_refused_a(room: &SwitchRoom) {
+    assert_eq!(room.launches(), [A]);
+    assert_eq!(room.switches.count(), 0);
+    let frames = room.wire();
+    let [a] = prompts(&frames)[..] else {
+        panic!("expected only the refused A prompt: {frames:?}");
+    };
+    assert_eq!(a["account"], A);
+    assert_eq!(a["params"]["sessionId"], A_HANDLE);
+    assert_eq!(prompt_text(a).matches(REFUSED).count(), 1);
+}
