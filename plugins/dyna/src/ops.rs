@@ -287,8 +287,9 @@ async fn post_message_inner<H: Host + ?Sized>(
             .await;
     }
     if !meta.paused {
-        let post = runtime_route::ActivePost::new(&input.room_id, &room_tree, seq, &entry);
-        runtime_route::steer_or_wake(state, host, &post, to_wake).await?;
+        for target in to_wake {
+            host.spawn_wake(input.room_id.clone(), target);
+        }
     }
     redraw::emit_ui_updated(host, "post_created").await;
     Ok(PostRes { event_id, seq, delivered_to, attachments: entry.attachments })
