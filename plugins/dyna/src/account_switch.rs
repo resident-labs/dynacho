@@ -11,7 +11,7 @@ use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionPr
 use nacho_contracts::services;
 use nacho_contracts::session::{AppendEventReq, GetEventsReq, GetEventsRes, SessionEvent};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
