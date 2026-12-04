@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::extract::State;
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use dyna_accounts_contracts::{
@@ -36,10 +36,12 @@ const ROOMS: &str = "service.dyna_rooms";
 const KEYS: [&str; 2] = ["local-key-first", "local-key-second"];
 const ANSWER: &str = "from local GLM";
 const DRAFT: &str = "partial GLM reply";
+const REFUSAL_PROMPT: &str = "Ask the local vendor to return quota refusal";
 
 #[derive(Clone, Copy)]
 enum Reply {
     Complete,
+    QuotaOnFollowup,
     HoldDraft,
     HoldPartialFrame,
     HoldHeaders,
@@ -121,8 +123,14 @@ async fn infer(
     State(upstream): State<Upstream>,
     headers: HeaderMap,
     Json(req): Json<Value>,
-) -> ([(header::HeaderName, &'static str); 1], Body) {
-    let (body, held) = match upstream.reply {
+) -> (StatusCode, [(header::HeaderName, &'static str); 1], Body) {
+    let (status, mime, body, held) = match upstream.reply {
+        Reply::QuotaOnFollowup if quota_prompt(&req) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "application/json",
+            Body::from(r#"{"error":{"message":"local fixture quota exhausted"}}"#),
+            None,
+        ),
         Reply::HoldHeaders => {
             upstream
                 .received
@@ -134,9 +142,11 @@ async fn infer(
                 .unwrap();
             return pending().await;
         }
-        Reply::Complete => {
+        Reply::Complete | Reply::QuotaOnFollowup => {
             let finish = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
             (
+                StatusCode::OK,
+                "text/event-stream",
                 Body::from(format!(
                     "{}data: {finish}\n\ndata: [DONE]\n\n",
                     delta(ANSWER)
@@ -156,14 +166,27 @@ async fn infer(
                     .await
                     .map(|bytes| (Ok::<_, Infallible>(bytes), rx))
             });
-            (Body::from_stream(bytes), Some(tx))
+            (
+                StatusCode::OK,
+                "text/event-stream",
+                Body::from_stream(bytes),
+                Some(tx),
+            )
         }
     };
     upstream
         .received
         .send(Received { headers, req, held })
         .unwrap();
-    ([(header::CONTENT_TYPE, "text/event-stream")], body)
+    (status, [(header::CONTENT_TYPE, mime)], body)
+}
+
+fn quota_prompt(req: &Value) -> bool {
+    req["messages"].as_array().is_some_and(|messages| {
+        messages
+            .iter()
+            .any(|message| message["role"] == "user" && message["content"] == REFUSAL_PROMPT)
+    })
 }
 
 fn delta(text: &str) -> String {
@@ -301,6 +324,9 @@ async fn room_glm_works_with_no_stock_provider_services() {
     assert!(fixture.requests.try_recv().is_err());
     fixture.shutdown().await;
 }
+
+#[path = "opencode_room/quota.rs"]
+mod quota;
 
 async fn wait_for_draft(kernel: &Kernel, sid: &str) {
     let mut tick = interval(Duration::from_millis(10));
