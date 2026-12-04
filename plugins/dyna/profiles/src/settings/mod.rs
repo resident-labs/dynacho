@@ -46,6 +46,14 @@ pub(crate) enum Field {
     Form,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum EditorStatus {
+    #[default]
+    Editing,
+    Saved,
+    ConfirmingDelete,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Editor {
     pub existing: Option<String>,
@@ -55,8 +63,7 @@ pub(crate) struct Editor {
     pub codemode_only: bool,
     pub generation: u64,
     pub error: Option<(Field, String)>,
-    pub saved: bool,
-    pub confirming: bool,
+    pub status: EditorStatus,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -84,8 +91,7 @@ impl UiState {
             codemode_only: profile.is_some_and(|p| p.codemode_only),
             generation,
             error: None,
-            saved: false,
-            confirming: false,
+            status: EditorStatus::Editing,
         });
     }
 }

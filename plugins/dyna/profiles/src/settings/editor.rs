@@ -9,8 +9,8 @@ use serde_json::json;
 use super::nodes::{self, Action, Dropdown, MenuItem};
 use super::{
     ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
-    ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, Field, field_id,
-    is_native_completion_provider,
+    ACTION_MODEL, ACTION_PROVIDER, ACTION_SAVE, ACTION_THINKING, Data, Editor, EditorStatus, Field,
+    field_id, is_native_completion_provider,
 };
 use crate::manifest::{ID, SERVICE};
 use crate::models::Profile;
@@ -71,7 +71,9 @@ pub(crate) fn editor_panel(editor: &Editor, profile: Option<&Profile>, data: &Da
         children.push(nodes::text(message, TextSize::Xs, UiTone::Danger));
     }
     children.push(match profile {
-        Some(profile) if editor.confirming => confirm_delete(editor, profile),
+        Some(profile) if editor.status == EditorStatus::ConfirmingDelete => {
+            confirm_delete(editor, profile)
+        }
         _ => footer(editor),
     });
     nodes::panel(children)
@@ -330,7 +332,7 @@ fn footer(editor: &Editor) -> UiNode {
         .variant(ButtonVariant::Ghost)
         .build();
     let mut left = vec![save, cancel];
-    if editor.saved {
+    if editor.status == EditorStatus::Saved {
         left.push(nodes::text("Saved.", TextSize::Xs, UiTone::Success));
     }
     let mut items = vec![nodes::row(8, left)];

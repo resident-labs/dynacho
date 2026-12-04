@@ -35,7 +35,7 @@ pub(crate) struct Profile {
     pub max_concurrent: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_budget: Option<u32>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub codemode_only: bool,
 }
 
