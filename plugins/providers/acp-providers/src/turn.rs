@@ -368,13 +368,13 @@ async fn ensure_live_session<H: Host + ?Sized>(
     let in_flight_mcp = register_session_mcp(state, sid, vendor, bearer, (excluded, local_only));
     let (client, acp_session_id, is_new, initial_model) = match vendor.transport() {
         VendorTransport::Acp => {
-            let paths = (&acct_dir, &cwd, mcp_servers, resume);
+            let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers, resume);
             let (client, sid, is_new) =
                 spawn_acp_session(state, host, vendor, launch, paths).await?;
             (client, sid, is_new, String::new())
         }
         VendorTransport::ClaudeStream => {
-            let paths = (&acct_dir, &cwd, mcp_servers.as_slice(), resume);
+            let paths = (acct_dir.as_path(), cwd.as_path(), mcp_servers.as_slice(), resume);
             let (client, sid, is_new) =
                 open_or_resume_claude(state, host, vendor, launch, paths).await?;
             (client, sid, is_new, launch.model.to_owned())
