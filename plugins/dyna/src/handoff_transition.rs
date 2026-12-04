@@ -49,7 +49,7 @@ pub(crate) fn reason(
     native: &SessionBindingRes,
 ) -> &'static str {
     let Some(previous) = previous else {
-        return "Earlier conversation could not be reused safely.";
+        return "Dynacho was updated; earlier conversation carried over as a handoff.";
     };
     if previous.binding.runtime.is_some() && previous.delivery == Delivery::Pending {
         "Previous delivery could not be confirmed. The request was not resent."
