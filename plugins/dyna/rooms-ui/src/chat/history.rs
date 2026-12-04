@@ -113,7 +113,12 @@ impl SessionEntry {
         }
     }
 
-    fn render_output(&mut self, place: &events::PostPlace<'_>, error: Option<&str>) -> HistoryView {
+    fn render_output(
+        &mut self,
+        place: &events::PostPlace<'_>,
+        error: Option<&str>,
+        keep_trailing_open: bool,
+    ) -> HistoryView {
         if self.cursor == 0 {
             if let Some(message) = error {
                 return HistoryView {
@@ -132,7 +137,7 @@ impl SessionEntry {
         }
         let slice = self.events.make_contiguous();
         HistoryView {
-            nodes: events::build(slice, &self.handoff_marks, place),
+            nodes: events::build(slice, &self.handoff_marks, place, keep_trailing_open),
             last_error: events::last_error_message(slice),
             empty_log: false,
             refresh_notice: error.map(|_| refresh_error_notice()),
@@ -152,18 +157,25 @@ impl LoadedHistory {
         self,
         cache: &SessionEventsCache,
         place: &events::PostPlace<'_>,
+        keep_trailing_open: bool,
     ) -> HistoryView {
         if let Some(slot) = self.slot {
-            return commit_existing(&slot, self.delta, self.error.as_deref(), place);
+            return commit_existing(
+                &slot,
+                self.delta,
+                self.error.as_deref(),
+                place,
+                keep_trailing_open,
+            );
         }
         if self.delta.events.is_empty()
             && let Some(message) = self.error.as_deref()
         {
-            return fallback_or_error(cache, &self.session_id, message, place);
+            return fallback_or_error(cache, &self.session_id, message, place, keep_trailing_open);
         }
         let mut entry = SessionEntry::empty();
         entry.apply_delta(self.delta);
-        let out = entry.render_output(place, self.error.as_deref());
+        let out = entry.render_output(place, self.error.as_deref(), keep_trailing_open);
         match cache.insert_if_absent(&self.session_id, entry) {
             InsertOutcome::Inserted => out,
             InsertOutcome::Existing(existing, entry) => commit_existing(
@@ -175,6 +187,7 @@ impl LoadedHistory {
                 },
                 self.error.as_deref(),
                 place,
+                keep_trailing_open,
             ),
         }
     }
@@ -285,10 +298,11 @@ fn commit_existing(
     delta: EventDelta,
     error: Option<&str>,
     place: &events::PostPlace<'_>,
+    keep_trailing_open: bool,
 ) -> HistoryView {
     let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
     guard.apply_delta(delta);
-    guard.render_output(place, error)
+    guard.render_output(place, error, keep_trailing_open)
 }
 
 fn fallback_or_error(
@@ -296,10 +310,11 @@ fn fallback_or_error(
     session_id: &str,
     message: &str,
     place: &events::PostPlace<'_>,
+    keep_trailing_open: bool,
 ) -> HistoryView {
     if let Some(existing) = cache.get(session_id) {
         let mut guard = existing.lock().unwrap_or_else(|err| err.into_inner());
-        return guard.render_output(place, Some(message));
+        return guard.render_output(place, Some(message), keep_trailing_open);
     }
     HistoryView {
         nodes: vec![read_error_card(message)],

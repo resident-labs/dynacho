@@ -40,7 +40,8 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     )
     .await;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
-    let history = loaded_events.into_view(cache, input.place);
+    let keep_trailing_open = running && stream_draft.is_none();
+    let history = loaded_events.into_view(cache, input.place, keep_trailing_open);
     let session = &input.selected.session;
     let queued = pending::owner_pending(
         host,

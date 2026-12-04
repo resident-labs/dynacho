@@ -265,11 +265,11 @@ async fn rolling_cutoff_trims_event_run_head_and_keeps_new_group_id_stable() {
 }
 
 #[test]
-fn event_run_handles_empty_input_and_session_notice_keeps_default_tone() {
+fn event_run_handles_empty_input_and_engine_notice_is_muted() {
     assert!(event_run::render("id".to_owned(), "x", Vec::new()).is_none());
     let session = notice::engine_notice("session-1".to_owned(), None, "head\nbody");
     let UiNode::Collapsible { tone, .. } = session else {
         panic!("expected collapsible session notice");
     };
-    assert_eq!(tone, UiTone::Default);
+    assert_eq!(tone, UiTone::Muted);
 }

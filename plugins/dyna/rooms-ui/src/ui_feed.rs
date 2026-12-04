@@ -138,10 +138,7 @@ impl Feed<'_> {
                 let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
                 let to = named.then(|| format!("→ {}", self.recipients(mentions)));
                 let id = format!("feed-notice-{}", entry.id);
-                Some((
-                    notice::quiet_engine_notice(id, to, text),
-                    notice::title(text),
-                ))
+                Some((notice::engine_notice(id, to, text), notice::title(text)))
             }
             Principal::Service { name } => {
                 Some((service_row(name, text), service_title(name, text)))

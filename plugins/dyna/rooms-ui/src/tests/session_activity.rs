@@ -257,8 +257,16 @@ async fn oversized_bodies_and_huge_first_lines_render_plain_rows_without_leaking
     assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-2")).is_none());
     assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-3")).is_none());
     assert!(find_collapsible(&surface.root, &format!("context-message-{sid}-4")).is_none());
-    assert!(raw.contains("Large producer payload · 17 KB"));
-    assert_eq!(raw.matches("Context update · 17 KB").count(), 2);
+    let mut texts = Vec::new();
+    collect_rich_texts(&surface.root, &mut texts);
+    assert!(texts.contains(&"Large producer payload · 17 KB"));
+    assert_eq!(
+        texts
+            .iter()
+            .filter(|&&t| t == "Context update · 17 KB")
+            .count(),
+        2
+    );
     assert_eq!(raw.matches("\"width\":14").count(), 3);
     assert!(!raw.contains("SECRET_OVER_BODY_"));
     assert!(!raw.contains("SECRET_HUGE_FIRST_LINE_"));
@@ -467,9 +475,9 @@ async fn activity_events_render_producer_text_verbatim_as_plain_info_rows() {
     assert_eq!(raw.matches("\"width\":14").count(), 3);
     assert_eq!(raw.matches("\"name\":\"info\"").count(), 3);
     assert!(!raw.contains("\"type\":\"markdown\""));
-    assert!(!raw.contains("\"type\":\"collapsible\""));
     assert!(!raw.contains("SECRET_ACTIVITY_EXTRA"));
-    let pos = [short_label, literal_markdown, long_label].map(|s| raw.find(s).unwrap());
+    let pos = [short_label, literal_markdown, long_label]
+        .map(|s| texts.iter().position(|&t| t == s).unwrap());
     assert!(pos[0] < pos[1] && pos[1] < pos[2]);
 }
 

@@ -20,7 +20,7 @@ struct ParsedDiff {
     lines: Vec<DiffLine>,
 }
 
-pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<UiNode> {
+pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<(String, UiNode)> {
     let text = event.payload.get("content").and_then(Value::as_str)?;
     if text.trim().is_empty() {
         return None;
@@ -29,27 +29,39 @@ pub(super) fn context_message(session_id: &str, event: &SessionEvent) -> Option<
     if body.len() > MAX_INLINE_BYTES {
         let label = bracket_title.as_deref().unwrap_or(DEFAULT_TITLE);
         let size = format_bytes(u64::try_from(body.len()).unwrap_or(u64::MAX));
-        return Some(plain_row("info", &format!("{label} · {size}")));
+        let title = format!("{label} · {size}");
+        let node = plain_row("info", &title);
+        return Some((title, node));
     }
     if let Some(diff) = parse_unified_diff(body) {
         let base = bracket_title.as_deref().unwrap_or(DEFAULT_TITLE);
         let title = format!("{base} · +{} \u{2212}{}", diff.additions, diff.deletions);
         let node = diff_body(base, diff);
-        return Some(disclosure(session_id, event.seq, title, "file-diff", node));
+        return Some((
+            title.clone(),
+            disclosure(session_id, event.seq, title, "file-diff", node),
+        ));
     }
     if let Some(title) = bracket_title {
         if body.trim().is_empty() {
-            return Some(plain_row("info", &title));
+            let node = plain_row("info", &title);
+            return Some((title, node));
         }
         let node = context_body(session_id, event.seq, text);
-        return Some(disclosure(session_id, event.seq, title, "info", node));
+        return Some((
+            title.clone(),
+            disclosure(session_id, event.seq, title, "info", node),
+        ));
     }
     let title = match context_preview(text) {
         Some(preview) => format!("{DEFAULT_TITLE} · {preview}"),
         None => DEFAULT_TITLE.to_owned(),
     };
     let node = context_body(session_id, event.seq, text);
-    Some(disclosure(session_id, event.seq, title, "info", node))
+    Some((
+        title.clone(),
+        disclosure(session_id, event.seq, title, "info", node),
+    ))
 }
 
 pub(super) fn compacted() -> UiNode {
@@ -86,7 +98,7 @@ fn disclosure(session_id: &str, seq: u64, title: String, icon: &str, body: UiNod
         subtitle: None,
         trailing: None,
         icon: Some(icon.to_owned()),
-        tone: UiTone::Default,
+        tone: UiTone::Muted,
         default_open: false,
         live: false,
         children: vec![body],

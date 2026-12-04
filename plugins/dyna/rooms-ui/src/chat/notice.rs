@@ -11,11 +11,24 @@ const SCROLL_LINE_THRESHOLD: usize = 16;
 const MAX_BODY_HEIGHT: u16 = 320;
 
 pub(crate) fn engine_notice(id: String, recipient: Option<String>, text: &str) -> UiNode {
-    render_engine_notice(id, recipient, text, UiTone::Default)
-}
-
-pub(crate) fn quiet_engine_notice(id: String, recipient: Option<String>, text: &str) -> UiNode {
-    render_engine_notice(id, recipient, text, UiTone::Muted)
+    let heading = title(text);
+    let trailing = recipient
+        .map(|label| clean_title(&label, RECIPIENT_CHARS))
+        .filter(|label| !label.is_empty());
+    if !has_body_beyond_title(text, &heading) {
+        return plain_notice_row(heading, trailing);
+    }
+    UiNode::Collapsible {
+        id,
+        title: heading,
+        subtitle: None,
+        trailing,
+        icon: Some("info".to_owned()),
+        tone: UiTone::Muted,
+        default_open: false,
+        live: false,
+        children: vec![notice_body(text)],
+    }
 }
 
 pub(crate) fn title(text: &str) -> String {
@@ -26,37 +39,16 @@ pub(crate) fn title(text: &str) -> String {
         .to_owned()
 }
 
-fn render_engine_notice(id: String, recipient: Option<String>, text: &str, tone: UiTone) -> UiNode {
-    let heading = title(text);
-    let trailing = recipient
-        .map(|label| clean_title(&label, RECIPIENT_CHARS))
-        .filter(|label| !label.is_empty());
-    if !has_body_beyond_title(text, &heading) {
-        return plain_notice_row(heading, trailing, tone);
-    }
-    UiNode::Collapsible {
-        id,
-        title: heading,
-        subtitle: None,
-        trailing,
-        icon: Some("info".to_owned()),
-        tone,
-        default_open: false,
-        live: false,
-        children: vec![notice_body(text)],
-    }
-}
-
 fn has_body_beyond_title(text: &str, title: &str) -> bool {
     let trimmed = text.trim();
     !trimmed.is_empty() && trimmed != title
 }
 
-fn plain_notice_row(title: String, trailing: Option<String>, tone: UiTone) -> UiNode {
+fn plain_notice_row(title: String, trailing: Option<String>) -> UiNode {
     let label = UiNode::RichText {
         value: title,
         size: TextSize::Xs,
-        tone,
+        tone: UiTone::Muted,
         bold: false,
         mono: false,
         color: None,

@@ -4,12 +4,10 @@ use serde_json::Value;
 
 use crate::chat::nodes;
 
-pub(super) fn row(event: &SessionEvent) -> Option<UiNode> {
+pub(super) fn row(event: &SessionEvent) -> Option<(String, UiNode)> {
     let text = event.payload.get("text").and_then(Value::as_str)?;
-    if text.trim().is_empty() {
-        return None;
-    }
-    Some(plain_row("info", text))
+    let title = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    Some((title.to_owned(), plain_row("info", text)))
 }
 
 pub(super) fn plain_row(icon: &str, label: &str) -> UiNode {
