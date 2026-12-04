@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use dyna_ui_nodes::{self as nodes, Action, field_group};
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
-    UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiActionRes, UiNode,
+    UiTone,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -133,13 +133,7 @@ fn repo_list(room_id: &str, repos: &[RoomRepo]) -> UiNode {
 }
 
 fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
-    let label = nodes::boxed(
-        NodeStyle {
-            max_width: Some(360),
-            ..NodeStyle::default()
-        },
-        vec![nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default)],
-    );
+    let label = nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default);
     let toggle = UiNode::ToggleSwitch {
         id: format!("dyna.ui.settings.room-repo-pr.{room_id}.{}", repo.repo),
         label: None,
@@ -176,10 +170,8 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
     );
     nodes::boxed(
         NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            justify: Some(Justify::Between),
-            gap: Some(12),
+            axis: Axis::Vertical,
+            gap: Some(8),
             padding_x: Some(12),
             padding_y: Some(10),
             ..NodeStyle::default()
