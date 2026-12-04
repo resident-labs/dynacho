@@ -133,7 +133,13 @@ fn repo_list(room_id: &str, repos: &[RoomRepo]) -> UiNode {
 }
 
 fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
-    let label = nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default);
+    let label = nodes::boxed(
+        NodeStyle {
+            max_width: Some(360),
+            ..NodeStyle::default()
+        },
+        vec![nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default)],
+    );
     let toggle = UiNode::ToggleSwitch {
         id: format!("dyna.ui.settings.room-repo-pr.{room_id}.{}", repo.repo),
         label: None,
