@@ -29,6 +29,7 @@ use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod handoff_log;
 mod job_replies;
 mod pre_model_tests;
 mod runtime_route;

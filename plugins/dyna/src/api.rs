@@ -110,9 +110,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         "link_tool" | "link_tool_defs" => dispatch_link(state, host, meta.method, input).await,
         "post_notice" => dispatch_notice(state, host, input).await,
         "execute_approved" => dispatch_execute_approved(state, host, input).await,
-        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session" => {
-            dispatch_satellite(host, meta.method, input).await
-        }
+        "get_room" | "list_rooms" | "list_sessions" | "get_session_room" | "get_session"
+        | "get_handoff_markers" => dispatch_satellite(host, meta.method, input).await,
         "interrupt_pending" => encode(&interrupt::interrupt_pending(host, decode(input)?).await?),
         "run_command" => encode(&commands::run_command(state, host, decode(input)?).await?),
         _ => Err(HostError::new(
@@ -391,6 +390,7 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             let req: SessionIdReq = decode(input)?;
             encode(&profile::get_session(host, &req.session_id).await?)
         }
+        "get_handoff_markers" => encode(&crate::handoff_log::get_marks(host, decode(input)?).await?),
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }
 }

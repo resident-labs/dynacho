@@ -1,0 +1,158 @@
+use dyna_room::handoff::{
+    HANDOFF_MARKS_PAGE, HandoffMark, HandoffMarkersReq, HandoffMarkersRes, could_carry_inline,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::history::read_page;
+use crate::host::{Host, HostError};
+use crate::store::{NS_SESS, del_kv, get_kv, get_session_room, put_kv};
+
+#[derive(Deserialize, Serialize)]
+struct PendingInput {
+    after_seq: u64,
+    prefix_bytes: usize,
+    prompt_bytes: usize,
+    prompt_digest: [u8; 32],
+}
+
+fn pending_key(session_id: &str) -> String {
+    format!("handoff_input/{session_id}")
+}
+
+fn mark_key(session_id: &str, seq: u64) -> String {
+    format!("handoff_mark/{session_id}/{seq}")
+}
+
+fn digest(text: &str) -> [u8; 32] {
+    Sha256::digest(text.as_bytes()).into()
+}
+
+pub(crate) async fn prepare<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_seq: u64,
+    prefix_bytes: usize,
+    prompt: &str,
+) -> Result<(), HostError> {
+    let pending = PendingInput {
+        after_seq,
+        prefix_bytes,
+        prompt_bytes: prompt.len(),
+        prompt_digest: digest(prompt),
+    };
+    put_kv(host, NS_SESS, &pending_key(session_id), &pending).await
+}
+
+pub(crate) async fn reconcile<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(), HostError> {
+    let key = pending_key(session_id);
+    let Some(pending) = get_kv::<_, PendingInput>(host, NS_SESS, &key).await? else {
+        return Ok(());
+    };
+    if let Some(mark) = find_input(host, session_id, &pending).await? {
+        put_kv(
+            host,
+            NS_SESS,
+            &mark_key(session_id, mark.seq),
+            &mark.prefix_bytes,
+        )
+        .await?;
+    }
+    del_kv(host, NS_SESS, &key).await
+}
+
+async fn find_input<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    pending: &PendingInput,
+) -> Result<Option<HandoffMark>, HostError> {
+    let mut after_seq = pending.after_seq;
+    loop {
+        let events = read_page(host, session_id, after_seq, HANDOFF_MARKS_PAGE).await?;
+        if let Some(event) = events.iter().find(|event| event.kind == "user_message") {
+            return Ok(event.payload["content"]
+                .as_str()
+                .and_then(|text| text.get(..pending.prompt_bytes))
+                .filter(|text| digest(text) == pending.prompt_digest)
+                .map(|_| HandoffMark {
+                    seq: event.seq,
+                    prefix_bytes: pending.prefix_bytes,
+                }));
+        }
+        if events.len() != HANDOFF_MARKS_PAGE {
+            return Ok(None);
+        }
+        after_seq = events
+            .last()
+            .filter(|event| event.seq > after_seq)
+            .map(|event| event.seq)
+            .ok_or_else(|| HostError::new("history_cursor", "session log page did not advance"))?;
+    }
+}
+
+pub(crate) async fn mark_for_input<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    seq: u64,
+    content: &str,
+) -> Result<Option<usize>, HostError> {
+    if !could_carry_inline(content) {
+        return Ok(None);
+    }
+    if let Some(bytes) = get_kv(host, NS_SESS, &mark_key(session_id, seq)).await? {
+        return Ok(Some(bytes));
+    }
+    Ok(running_mark(host, session_id, seq)
+        .await?
+        .filter(|mark| mark.seq == seq)
+        .map(|mark| mark.prefix_bytes))
+}
+
+async fn running_mark<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    newest_query_seq: u64,
+) -> Result<Option<HandoffMark>, HostError> {
+    match get_kv::<_, PendingInput>(host, NS_SESS, &pending_key(session_id)).await? {
+        Some(pending) if newest_query_seq > pending.after_seq => {
+            find_input(host, session_id, &pending).await
+        }
+        _ => Ok(None),
+    }
+}
+
+pub(crate) async fn get_marks<H: Host + ?Sized>(
+    host: &H,
+    mut req: HandoffMarkersReq,
+) -> Result<HandoffMarkersRes, HostError> {
+    if req.seqs.len() > HANDOFF_MARKS_PAGE {
+        return Err(HostError::new("invalid_args", "too many handoff sequences"));
+    }
+    if get_session_room(host, &req.session_id).await?.is_none() {
+        return Err(HostError::new(
+            "session_not_found",
+            "session is not in a room",
+        ));
+    }
+    req.seqs.sort_unstable();
+    req.seqs.dedup();
+    let mut marks = Vec::new();
+    let mut newest_unmarked = None;
+    for &seq in &req.seqs {
+        match get_kv(host, NS_SESS, &mark_key(&req.session_id, seq)).await? {
+            Some(prefix_bytes) => marks.push(HandoffMark { seq, prefix_bytes }),
+            None => newest_unmarked = Some(seq),
+        }
+    }
+    if let Some(seq) = newest_unmarked
+        && let Some(mark) = running_mark(host, &req.session_id, seq).await?
+        && req.seqs.binary_search(&mark.seq).is_ok()
+        && !marks.iter().any(|known| known.seq == mark.seq)
+    {
+        marks.push(mark);
+    }
+    Ok(HandoffMarkersRes { marks })
+}
