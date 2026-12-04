@@ -1,6 +1,3 @@
-use std::fs::File;
-use std::io::Read;
-
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -258,9 +255,7 @@ fn percent_encode_into(input: &str, out: &mut String) {
 
 pub(crate) fn generate_pkce_verifier() -> Result<String, VendorError> {
     let mut bytes = [0_u8; 96];
-    let mut file = File::open("/dev/urandom")
-        .map_err(|_| VendorError::Other("failed to open entropy source".to_owned()))?;
-    file.read_exact(&mut bytes)
+    getrandom::fill(&mut bytes)
         .map_err(|_| VendorError::Other("failed to read random bytes".to_owned()))?;
     Ok(base64url_encode(&bytes))
 }
