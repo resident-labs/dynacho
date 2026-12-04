@@ -29,7 +29,7 @@ use crate::models::{
 };
 use crate::question_climb;
 use crate::store::{
-    get_op_bucket, get_op_index, get_question_index, get_room_questions, list_op_buckets,
+    get_op_bucket, get_op_index, get_operation, get_question_index, get_room_questions, list_op_buckets,
     list_room_questions, put_op_bucket, put_op_index, put_question_index, put_room_questions,
     replay_key,
 };
@@ -551,15 +551,7 @@ pub(crate) async fn handle_op_get<H: Host + ?Sized>(
     req: OpGetReq,
 ) -> Result<OpGetRes, HostError> {
     let actor = resolve_action_actor(req.actor_session.as_deref());
-    let idx = get_op_index(host, &req.id)
-        .await?
-        .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
-    let bucket = get_op_bucket(host, &idx.room_id).await?;
-    let mut op = bucket
-        .ops
-        .into_iter()
-        .find(|o| o.id == req.id)
-        .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
+    let (idx, mut op) = get_operation(host, &req.id).await?;
     if !can_view_room(&op.room_id, &actor, req.room_id.as_deref()) {
         return Err(HostError::new(
             "forbidden",

@@ -57,13 +57,17 @@ pub(crate) async fn submit_edit<H: Host + ?Sized>(
     let op = res.operation;
     match op.state.as_str() {
         "done" => Ok(op.result.map(|r| r.output).unwrap_or(Value::Null)),
-        "pending" => Err(HostError::new(
+        "pending" => {
+            let mut error = HostError::new(
             "approval_pending",
             format!(
                 "request {} waits for a session above you with authority over {EDIT_KIND}",
                 op.id
             ),
-        )),
+            );
+            error.request_id = Some(op.id);
+            Err(error)
+        }
         state => Err(HostError::new(
             "edit_failed",
             format!(

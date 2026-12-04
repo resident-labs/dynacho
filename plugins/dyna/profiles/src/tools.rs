@@ -147,7 +147,15 @@ async fn run_tool<H: Host + ?Sized>(
         Ok((action, output)) => {
             tool_result(true, format!("profile {action} ok"), output.to_string())
         }
-        Err(err) => tool_result(false, format!("error [{}]", err.code), err.message),
+        Err(err) => {
+            let output = match err.request_id {
+                Some(id) => {
+                    json!({"id": id, "state": "pending", "message": err.message}).to_string()
+                }
+                None => err.message,
+            };
+            tool_result(false, format!("error [{}]", err.code), output)
+        }
     }
 }
 

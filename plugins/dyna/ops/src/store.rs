@@ -5,7 +5,9 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::host::{Host, HostError, call_json, decode, encode};
-use crate::models::{AuthorityRecord, OpBucket, OpIndexEntry, QuestionIndexEntry, RoomQuestions};
+use crate::models::{
+    AuthorityRecord, OpBucket, OpIndexEntry, Operation, QuestionIndexEntry, RoomQuestions,
+};
 
 pub(crate) const NS_ROOM_OPS: &str = "dyna_ops_room";
 pub(crate) const NS_GLOBAL_OPS: &str = "dyna_ops_global";
@@ -129,6 +131,21 @@ pub(crate) async fn get_op_index<H: Host + ?Sized>(
     op_id: &str,
 ) -> Result<Option<OpIndexEntry>, HostError> {
     get_kv(host, NS_OP_INDEX, &op_index_key(op_id)).await
+}
+
+pub(crate) async fn get_operation<H: Host + ?Sized>(
+    host: &H,
+    id: &str,
+) -> Result<(OpIndexEntry, Operation), HostError> {
+    let missing = || HostError::new("not_found", format!("operation '{id}' not found"));
+    let idx = get_op_index(host, id).await?.ok_or_else(missing)?;
+    let op = get_op_bucket(host, &idx.room_id)
+        .await?
+        .ops
+        .into_iter()
+        .find(|op| op.id == id)
+        .ok_or_else(missing)?;
+    Ok((idx, op))
 }
 
 pub(crate) async fn put_op_index<H: Host + ?Sized>(

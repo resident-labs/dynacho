@@ -51,6 +51,13 @@ function boxedTools(url, bearer) {
   const call = (name, args = {}) => request('tools/call', { name, arguments: args });
   const discovery = {
     call,
+    waitForRequest: async (id) => {
+      for (;;) {
+        const status = await request('requests/status', { id });
+        if (status.state !== 'pending') return status;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+      }
+    },
     search: async (query = '') => {
       const result = await list();
       if (!result.tools) return result;

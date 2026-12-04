@@ -11,6 +11,7 @@ use serde_json::Value;
 pub(crate) struct HostError {
     pub code: String,
     pub message: String,
+    pub request_id: Option<String>,
 }
 
 impl HostError {
@@ -18,6 +19,7 @@ impl HostError {
         Self {
             code: code.into(),
             message: message.into(),
+            request_id: None,
         }
     }
 }

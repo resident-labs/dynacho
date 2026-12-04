@@ -20,7 +20,7 @@ use crate::models::{
 use crate::store::{get_question_index, get_room_questions, put_room_questions};
 use crate::ui;
 
-const QUESTION_PREFIX: &str = "q_";
+pub(crate) const QUESTION_PREFIX: &str = "q_";
 
 fn hold_label(question: &QuestionRecord, waiting_on: &str) -> String {
     truncate_label(
@@ -97,7 +97,7 @@ pub(crate) async fn waiting_on<H: Host + ?Sized>(
         .collect())
 }
 
-async fn room_of<H: Host + ?Sized>(host: &H, id: &str) -> Result<String, HostError> {
+pub(crate) async fn room_of<H: Host + ?Sized>(host: &H, id: &str) -> Result<String, HostError> {
     let idx = get_question_index(host, id)
         .await?
         .ok_or_else(|| HostError::new("not_found", format!("question '{id}' not found")))?;
@@ -250,12 +250,7 @@ pub(crate) async fn handle_get<H: Host + ?Sized>(
     }
     let actor = resolve_action_actor(req.actor_session.as_deref());
     let room_id = room_of(host, &req.id).await?;
-    let rooms = get_room_questions(host, &room_id).await?;
-    let question = rooms
-        .questions
-        .into_iter()
-        .find(|q| q.id == req.id)
-        .ok_or_else(|| HostError::new("not_found", format!("question '{}' not found", req.id)))?;
+    let question = get_question(host, &room_id, &req.id).await?;
     if !can_view_room(&question.room_id, &actor, req.room_id.as_deref()) {
         return Err(HostError::new(
             "forbidden",
@@ -268,6 +263,19 @@ pub(crate) async fn handle_get<H: Host + ?Sized>(
         question,
         waiting_on,
     })
+}
+
+pub(crate) async fn get_question<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    id: &str,
+) -> Result<QuestionRecord, HostError> {
+    get_room_questions(host, room_id)
+        .await?
+        .questions
+        .into_iter()
+        .find(|q| q.id == id)
+        .ok_or_else(|| HostError::new("not_found", format!("question '{id}' not found")))
 }
 
 pub(crate) async fn handle_withdraw<H: Host + ?Sized>(

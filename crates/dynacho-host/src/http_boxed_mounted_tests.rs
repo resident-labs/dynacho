@@ -26,6 +26,11 @@ use super::{
     DynachoHost, HostFileConfig, Payload, ResolvedConfig, ServeArgs, Value, build_box_router, json,
 };
 
+#[path = "http_boxed_mounted_tests/lifecycle.rs"]
+mod lifecycle;
+#[path = "http_boxed_mounted_tests/requests.rs"]
+mod requests;
+
 const MOCK: &str = "test.boxed-codemode";
 const MODEL: &str = "service.test_boxed_codemode_model";
 const SANDBOX: &str = "service.test_boxed_codemode_sandbox";
@@ -39,12 +44,18 @@ const page = await tools.history({action: 'list', after_seq: 0, seq: null, offse
 const message = JSON.parse(page.output).items.find(item => item.kind === 'user_message');
 const read = await tools.history({action: 'read', after_seq: null, seq: message.seq, offset: 0});
 const recursive = await tools.code_exec({code: 'return 42;', description: 'Must not recurse'});
+const registered_shell = await tools.describe('run_command');
+const shell = await tools.run_command({command: 'printf not-dispatched', description: 'Must not create a second job'});
+const helper_stdout = run_command('printf inline-shell').stdout;
 const turn_ending = await tools.post({text: 'invalid turn-ending post', end_turn: true});
 return {
   found: found.some(tool => tool.name === 'history'),
   schema: schema.inputSchema.properties.action.type,
   input: JSON.parse(read.output).text,
   recursive,
+  registered_shell,
+  shell,
+  helper_stdout,
   turn_ending,
 };
 "#;
@@ -55,6 +66,8 @@ struct Fixture {
     bearer: OnceLock<String>,
     launcher: OnceLock<String>,
     model_calls: AtomicUsize,
+    script: &'static str,
+    lifecycle: Option<lifecycle::Control>,
 }
 
 async fn capture_bearer(State(fixture): State<Arc<Fixture>>, req: Request, next: Next) -> Response {
@@ -74,14 +87,11 @@ fn fixture_error(message: &str) -> KernelError {
 }
 
 impl Fixture {
-    async fn shell(&self, req: InvokeToolReq) -> Result<Payload, KernelError> {
-        assert_eq!(req.tool_name, "run_command");
-        assert!(!req.host_only);
-        let command = req.arguments["command"]
-            .as_str()
-            .ok_or_else(|| fixture_error("missing command"))?;
-        let bootstrap = command.starts_with("node -e ");
-        assert!(bootstrap || command.starts_with("d='") || command.starts_with("timeout "));
+    fn track_job_command<'a>(
+        &self,
+        command: &'a str,
+        bootstrap: bool,
+    ) -> Result<&'a str, KernelError> {
         let (_, path) = command
             .split_once(JOB_PREFIX)
             .ok_or_else(|| fixture_error("missing job path"))?;
@@ -91,10 +101,35 @@ impl Fixture {
             assert!(self.job_id.set(id.to_owned()).is_ok());
         } else {
             assert!(self.job_id.get().is_some_and(|job| job == id));
-            if command.starts_with("d='") {
+            if command.contains("setsid sh -c") {
                 assert!(self.launcher.set(command.to_owned()).is_ok());
             }
         }
+        Ok(id)
+    }
+
+    async fn shell(&self, req: InvokeToolReq) -> Result<Payload, KernelError> {
+        assert_eq!(req.tool_name, "run_command");
+        assert!(!req.host_only);
+        let command = req.arguments["command"]
+            .as_str()
+            .ok_or_else(|| fixture_error("missing command"))?;
+        let bootstrap = command.starts_with("node -e ");
+        let id = self.track_job_command(command, bootstrap)?;
+        if command.contains("kill -KILL") {
+            let control = self
+                .lifecycle
+                .as_ref()
+                .ok_or_else(|| fixture_error("unexpected stop probe"))?;
+            return control.finish_stop_probe().await;
+        }
+        let command = if let Some(control) = &self.lifecycle {
+            control
+                .before_shell(&self.workspace.join(id), command)
+                .await
+        } else {
+            command
+        };
         let command = command.replace(JOB_PREFIX, &format!("{}/", self.workspace.display()));
         let output = Command::new("sh")
             .arg("-c")
@@ -145,11 +180,19 @@ impl Fixture {
         assert!(code.description.contains("tools.describe"));
         let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
         let (tool_calls, content, finish_reason) = if call == 0 {
-            (vec![ToolCall {
-                id: "boxed-history-script".to_owned(),
-                name: "code_exec".to_owned(),
-                arguments: json!({"code": SCRIPT, "description": "Read history in a boxed script", "timeout_ms": 12_000}).to_string(),
-            }], "", "tool_calls")
+            (
+                vec![ToolCall {
+                    id: "boxed-script".to_owned(),
+                    name: "code_exec".to_owned(),
+                    arguments:
+                        json!({"code": self.script, "description": "Run boxed fixture script"})
+                            .to_string(),
+                }],
+                "",
+                "tool_calls",
+            )
+        } else if let Some(control) = &self.lifecycle {
+            (Vec::new(), control.answer(&req)?, "stop")
         } else {
             assert_eq!(call, 1);
             (Vec::new(), "Boxed script finished.", "stop")
@@ -177,6 +220,9 @@ impl PluginInstance for Fixture {
         Box::pin(async move {
             ctx.provide_service(MODEL)?;
             ctx.provide_service(SANDBOX)?;
+            if self.lifecycle.is_some() {
+                ctx.subscribe(dyna_rooms::TOPIC_SESSION_TURN_SETTLED)?;
+            }
             Ok(())
         })
     }
@@ -207,6 +253,15 @@ impl PluginInstance for Fixture {
                     format!("{service}/{method}"),
                 )),
             }
+        })
+    }
+
+    fn on_event<'a>(&'a self, _: &'a str, data: Payload) -> BoxFuture<'a, Result<(), KernelError>> {
+        Box::pin(async move {
+            if let Some(control) = &self.lifecycle {
+                control.on_settled(data.parse_json()?);
+            }
+            Ok(())
         })
     }
 }
@@ -252,7 +307,7 @@ async fn setup(host: &DynachoHost, fixture: Arc<Fixture>) -> Result<(String, Str
         "service.dyna_rooms",
         "create_room",
         json!({
-            "name": "boxed-codemode", "root_profile": "boxed", "runtime": RUNTIME
+            "id": "research.lab", "name": "boxed-codemode", "root_profile": "boxed", "runtime": RUNTIME
         }),
     )
     .await?;
@@ -346,12 +401,21 @@ fn assert_sandbox_artifacts(dir: &Path, bearer: &str) -> Result<(), Box<dyn std:
     let raw = std::fs::read_to_string(dir.join("out"))?;
     let result: Value =
         serde_json::from_str(&raw).map_err(|_| "script did not return a JSON result")?;
+    assert_script_result(&result);
+    Ok(())
+}
+
+fn assert_script_result(result: &Value) {
     assert_eq!(result["found"], true);
     assert_eq!(result["schema"], "string");
     assert_eq!(result["input"], PROMPT);
     assert_eq!(result["recursive"]["ok"], false);
     assert_eq!(result["recursive"]["code"], "tool_excluded");
     assert!(result["recursive"]["summary"].is_string());
+    assert_eq!(result["registered_shell"]["code"], "tool_unavailable");
+    assert_eq!(result["shell"]["ok"], false);
+    assert_eq!(result["shell"]["code"], "tool_excluded");
+    assert_eq!(result["helper_stdout"], "inline-shell");
     assert_eq!(
         result["turn_ending"],
         json!({
@@ -360,12 +424,52 @@ fn assert_sandbox_artifacts(dir: &Path, bearer: &str) -> Result<(), Box<dyn std:
             "summary": "post cannot end the enclosing script's turn"
         })
     );
-    Ok(())
 }
 
-#[tokio::test]
-async fn mounted_boxed_script_discovers_and_calls_session_tools_without_leaking_its_bearer()
--> Result<(), Box<dyn std::error::Error>> {
+struct Mounted {
+    host: DynachoHost,
+    fixture: Arc<Fixture>,
+    room_id: String,
+    session_id: String,
+    server: tokio::task::JoinHandle<std::io::Result<()>>,
+    _data: tempfile::TempDir,
+}
+
+impl Mounted {
+    async fn run_turn_for(&self, session_id: &str, prompt: &str) -> Result<TurnRes, KernelError> {
+        call(
+            &self.host.kernel,
+            services::RUNTIMES,
+            "run_turn",
+            json!({
+                "session_id": session_id, "prompt": prompt,
+                "model_config": {"provider": dyna_profiles::SERVICE, "model": "boxed"}
+            }),
+        )
+        .await
+    }
+
+    async fn start_child(&self, name: &str, parent: &str) -> Result<String, KernelError> {
+        let created: Value = call(&self.host.kernel, "service.dyna_rooms", "owner_start_session", json!({
+            "room_id": self.room_id, "name": name, "parent": parent, "profile": "boxed", "runtime": RUNTIME,
+        })).await?;
+        created["session"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| fixture_error("missing child session ID"))
+    }
+}
+
+impl Drop for Mounted {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn mount(
+    script: &'static str,
+    control: Option<lifecycle::Control>,
+) -> Result<Mounted, Box<dyn std::error::Error>> {
     let data = tempfile::tempdir()?;
     let workspace = data.path().join("sandbox");
     std::fs::create_dir(&workspace)?;
@@ -387,29 +491,44 @@ async fn mounted_boxed_script_discovers_and_calls_session_tools_without_leaking_
         bearer: OnceLock::new(),
         launcher: OnceLock::new(),
         model_calls: AtomicUsize::new(0),
+        script,
+        lifecycle: control,
     });
     let router = build_box_router(&host).layer(middleware::from_fn_with_state(
         Arc::clone(&fixture),
         capture_bearer,
     ));
-    let server = tokio::spawn(async move { axum::serve(listener, router).await });
     let (room_id, session_id) = setup(&host, Arc::clone(&fixture)).await?;
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+    Ok(Mounted {
+        host,
+        fixture,
+        room_id,
+        session_id,
+        server,
+        _data: data,
+    })
+}
+
+#[tokio::test]
+async fn mounted_boxed_script_discovers_and_calls_session_tools_without_leaking_its_bearer()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mounted = mount(SCRIPT, None).await?;
+    let Mounted {
+        host,
+        fixture,
+        room_id,
+        session_id,
+        ..
+    } = &mounted;
     let turn: TurnRes = tokio::time::timeout(
         Duration::from_secs(20),
-        call(
-            &host.kernel,
-            services::RUNTIMES,
-            "run_turn",
-            json!({
-                "session_id": session_id, "prompt": PROMPT,
-                "model_config": {"provider": dyna_profiles::SERVICE, "model": "boxed"}
-            }),
-        ),
+        mounted.run_turn_for(session_id, PROMPT),
     )
     .await??;
     assert!(matches!(turn.phase, LoopPhase::Completed { .. }));
     assert_eq!(fixture.model_calls.load(Ordering::SeqCst), 2);
-    assert_boxed_run(&host, &fixture, &session_id).await?;
+    assert_boxed_run(host, fixture, session_id).await?;
     let feed: Vec<Value> = call(
         &host.kernel,
         "service.dyna_rooms",
@@ -422,7 +541,6 @@ async fn mounted_boxed_script_discovers_and_calls_session_tools_without_leaking_
             .iter()
             .any(|entry| entry["post"]["text"] == "invalid turn-ending post")
     );
-    server.abort();
     host.shutdown().await;
     Ok(())
 }

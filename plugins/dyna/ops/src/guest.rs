@@ -1,3 +1,4 @@
+use dyna_session_contracts::TOPIC_BOXED_REQUEST_STATUS;
 use nacho_sdk::{InterceptOutcome, Manifest, NachoPlugin, Payload, PluginCtx, PluginError};
 use serde_json::Value;
 
@@ -67,6 +68,7 @@ impl NachoPlugin for DynaOpsPlugin {
     fn mount(&self, ctx: PluginCtx, _config: Payload) -> Result<(), PluginError> {
         let _ = ctx.provide_service(SERVICE)?;
         let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
+        let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
         let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
         let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
         let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -117,14 +119,21 @@ impl NachoPlugin for DynaOpsPlugin {
         topic: &str,
         data: Payload,
     ) -> Result<InterceptOutcome, PluginError> {
-        if topic != TOPIC_APPROVAL_CHECK {
-            return Ok(InterceptOutcome::Pass(data));
-        }
-        let value = request_json(&data)?;
         let host = WasmHost { ctx };
-        let output =
-            block_on(api::on_approval_check(&host, &Gate, value)).map_err(plugin_error)?;
-        Ok(InterceptOutcome::Halt(Payload::json(&output)?))
+        let output = match topic {
+            TOPIC_APPROVAL_CHECK => {
+                let output = block_on(api::on_approval_check(&host, &Gate, request_json(&data)?))
+                    .map_err(plugin_error)?;
+                Payload::json(&output)?
+            }
+            TOPIC_BOXED_REQUEST_STATUS => {
+                let status = block_on(crate::boxed_request::status(&host, data.parse_json()?))
+                    .map_err(plugin_error)?;
+                Payload::json(&status)?
+            }
+            _ => return Ok(InterceptOutcome::Pass(data)),
+        };
+        Ok(InterceptOutcome::Halt(output))
     }
 }
 

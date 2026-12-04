@@ -7,6 +7,7 @@ use crate::shell::{self, BoxedBootstrap, Place};
 use crate::store::{Job, JobKind};
 
 const SERVICE: &str = "service.dyna_acp_agent";
+pub(crate) const EXCLUDED_TOOLS: [&str; 2] = [crate::code::CODE_EXEC, crate::manifest::RUN_COMMAND];
 
 pub(crate) async fn available(host: &dyn Host) -> bool {
     call_json(
@@ -71,7 +72,7 @@ pub(crate) async fn issue(
         "issue_boxed_run",
         &json!({
             "session_id": job.session_id, "run_id": job.id, "ttl_ms": ttl_ms,
-            "bearer_sha256": attempt.digest, "excluded_tools": [crate::code::CODE_EXEC],
+            "bearer_sha256": attempt.digest, "excluded_tools": EXCLUDED_TOOLS,
         }),
     )
     .await
