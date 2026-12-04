@@ -1,3 +1,4 @@
+mod activity;
 mod context;
 mod post;
 mod tools;
@@ -87,6 +88,11 @@ pub(crate) fn build(
             "assistant_message" => {
                 let show_actions = !next_in_same_turn(&events[idx + 1..]);
                 turn_items.push(assistant_message(event, show_actions));
+            }
+            "activity" => {
+                if let Some(row) = activity::row(event) {
+                    turn_items.push(row);
+                }
             }
             "context_message" => {
                 if let Some(row) = context::context_message(place.session_id, event) {

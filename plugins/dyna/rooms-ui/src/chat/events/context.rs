@@ -1,9 +1,10 @@
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, DiffLine, DiffLineKind, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
+    BorderSide, DiffLine, DiffLineKind, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 use serde_json::Value;
 
+use super::activity::plain_row;
 use crate::chat::attachments::format_bytes;
 use crate::chat::nodes;
 
@@ -117,41 +118,6 @@ fn context_body(session_id: &str, seq: u64, text: &str) -> UiNode {
             size: TextSize::Xs,
             tone: UiTone::Default,
         }],
-    )
-}
-
-fn plain_row(icon: &str, label: &str) -> UiNode {
-    let chevron_spacer = nodes::boxed(
-        NodeStyle {
-            width: Some(14),
-            ..NodeStyle::default()
-        },
-        Vec::new(),
-    );
-    let glyph = UiNode::Icon {
-        name: icon.to_owned(),
-        size: Some(14),
-        tone: UiTone::Muted,
-        color: None,
-    };
-    let text = nodes::boxed(
-        NodeStyle {
-            flex_grow: Some(1),
-            ..NodeStyle::default()
-        },
-        vec![nodes::text(label, TextSize::Xs, UiTone::Muted)],
-    );
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            gap: Some(8),
-            padding_x: Some(8),
-            padding_y: Some(4),
-            animation: Some(nodes::slide_up()),
-            ..NodeStyle::default()
-        },
-        vec![chevron_spacer, glyph, text],
     )
 }
 
