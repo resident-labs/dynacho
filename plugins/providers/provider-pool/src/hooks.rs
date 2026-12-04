@@ -38,7 +38,7 @@ pub(crate) async fn on_pre_turn(
         return Payload::json(&payload);
     }
     let continuing = payload.turn_id > 1 && state.get_handoff(&payload.session_id).is_none();
-    if let Some(explicit) = explicit_account(&payload) {
+    if let Some(explicit) = non_default_account_id(payload.model_config.account_id.as_deref()) {
         apply_account(state, &mut payload, &provider_id, explicit, continuing);
         return Payload::json(&payload);
     }
@@ -155,7 +155,6 @@ fn apply_account(
     account_id: String,
     continuing: bool,
 ) {
-    payload.account_id = Some(account_id.clone());
     payload.model_config.account_id = Some(account_id.clone());
     if !payload.session_id.trim().is_empty() {
         state.record_turn(
@@ -169,12 +168,6 @@ fn apply_account(
             },
         );
     }
-}
-
-fn explicit_account(payload: &PreTurnPayload) -> Option<String> {
-    non_empty(payload.account_id.as_deref())
-        .map(str::to_owned)
-        .or_else(|| non_default_account_id(payload.model_config.account_id.as_deref()))
 }
 
 async fn provider_has_accounts(ctx: &Context, provider_id: &str) -> bool {

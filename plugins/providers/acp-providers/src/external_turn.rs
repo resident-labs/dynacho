@@ -3,7 +3,6 @@ use std::sync::atomic::Ordering;
 
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
-use nacho_contracts::providers::DEFAULT_ACCOUNT_ID;
 use nacho_contracts::tools::CancelTurnReq;
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -37,16 +36,13 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
     host: &H,
     req: ExternalTurnReq,
 ) -> Result<ExternalTurnRes, HostError> {
-    let preferred_account = non_empty(req.account_id.as_deref()).or_else(|| {
-        non_empty(req.model_config.account_id.as_deref()).filter(|id| *id != DEFAULT_ACCOUNT_ID)
-    });
     let input = TurnLaunchInput {
         session_id: &req.session_id,
         turn_id: req.turn_id,
         provider: &req.model_config.provider,
         model: &req.model_config.model,
         prompt: &req.prompt,
-        account_id: preferred_account,
+        account_id: req.model_config.account_id.as_deref(),
         system_prompt: req.system_prompt.as_deref().unwrap_or_default(),
     };
     let ctx = prepare_turn(state, host, input).await?;

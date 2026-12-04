@@ -174,7 +174,6 @@ fn pre_turn(session_id: &str, turn_id: u64, provider: &str) -> PreTurnPayload {
             max_tokens: None,
             reasoning_effort: None,
         },
-        account_id: None,
         external_loop_service: None,
         abort_reason: None,
     }
@@ -213,7 +212,6 @@ async fn pre_turn_injects_selected_account_and_skips_unpooled_provider() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert_eq!(resolved.account_id.as_deref(), Some("acct-1"));
     assert_eq!(resolved.model_config.account_id.as_deref(), Some("acct-1"));
     assert!(resolved.abort_reason.is_none());
 
@@ -226,7 +224,7 @@ async fn pre_turn_injects_selected_account_and_skips_unpooled_provider() {
         .unwrap()
         .parse_json()
         .unwrap();
-    assert!(untouched.account_id.is_none());
+    assert!(untouched.model_config.account_id.is_none());
     assert!(untouched.abort_reason.is_none());
     assert_eq!(state.lock().unwrap().acquire_calls.len(), 1);
 }

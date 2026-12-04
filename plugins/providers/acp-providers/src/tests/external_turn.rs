@@ -26,13 +26,12 @@ fn external_req(
         model_config: ModelConfig {
             provider: provider.to_owned(),
             model: "fake-model".to_owned(),
-            account_id: None,
+            account_id: account_id.map(str::to_owned),
             api_key: None,
             base_url: None,
             max_tokens: None,
             reasoning_effort: None,
         },
-        account_id: account_id.map(str::to_owned),
     })
     .unwrap()
 }
@@ -50,7 +49,6 @@ fn pre_turn_payload(provider: &str) -> PreTurnPayload {
             max_tokens: None,
             reasoning_effort: None,
         },
-        account_id: None,
         external_loop_service: None,
         abort_reason: None,
     }
