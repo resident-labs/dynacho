@@ -255,6 +255,8 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
     assert_absent(
         &after,
         &[
+            "\"type\":\"grid\"",
+            "#1c1732",
             "install_repo_plugin",
             "install_repo_bundle",
             "remove_repo_bundle",

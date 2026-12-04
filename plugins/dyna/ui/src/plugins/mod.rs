@@ -72,7 +72,7 @@ pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, Host
         style: NodeStyle {
             axis: Axis::Vertical,
             flex_grow: Some(1),
-            padding_x: Some(32),
+            padding_x: Some(20),
             padding_y: Some(24),
             animation: Some(nodes::fade_in()),
             ..NodeStyle::default()

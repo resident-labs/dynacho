@@ -201,11 +201,11 @@ fn plugin_row(row: &PluginRow) -> UiNode {
 
 fn fallback_icon(row: &PluginRow) -> &'static str {
     let id = row.id.as_str();
-    if id.contains("provider") || id.contains("model") || id.contains("account") || id == "nacho.llm" {
+    if id.contains("provider") || id.contains("model") || id.contains("account") || id.contains("llm") {
         "zap"
     } else if id.contains("runtime") || id.contains("sandbox") {
         "laptop"
-    } else if id.contains(".ui") || id.ends_with("-ui") || id == "dyna.home" {
+    } else if id.contains(".ui") || id.ends_with("-ui") || id.contains("home") {
         "panel-left"
     } else if id.contains("github") || id.contains("rooms") {
         "git-branch"

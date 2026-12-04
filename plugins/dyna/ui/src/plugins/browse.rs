@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use dyna_ui_nodes::{self as nodes, Action};
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeColors, NodeStyle,
-    SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeStyle, SurfaceBg,
+    TextSize, UiNode, UiTone,
 };
 use serde_json::json;
 
@@ -73,7 +73,7 @@ fn catalog_sections(
         sections.push(empty_box("No plugins match the current search or category."));
     } else if !items.is_empty() {
         if matched_bundles.is_empty() {
-            sections.push(catalog_grid(&items, installed));
+            sections.push(catalog_list(&items, installed));
         } else {
             sections.push(plugins_section(&items, installed));
         }
@@ -95,7 +95,7 @@ fn plugins_section(items: &[&CatalogPlugin], installed: &BTreeMap<String, String
             gap: Some(10),
             ..NodeStyle::default()
         },
-        vec![header, catalog_grid(items, installed)],
+        vec![header, catalog_list(items, installed)],
     )
 }
 
@@ -289,7 +289,7 @@ fn banner_subtitle(state: &CatalogState) -> String {
 
 fn storefront_banner(state: &CatalogState) -> UiNode {
     let subtitle = banner_subtitle(state);
-    let badge = color_pill("OFFICIAL CATALOG", "#ff6b2c2a", "#ff6b2c66", "#ffb088");
+    let badge = nodes::badge("Official catalog", UiTone::Accent);
     let title = UiNode::RichText {
         value: "Discover Plugins".to_owned(),
         size: TextSize::Lg,
@@ -306,18 +306,11 @@ fn storefront_banner(state: &CatalogState) -> UiNode {
             align: Some(Align::Center),
             justify: Some(Justify::Between),
             gap: Some(14),
-            padding_x: Some(18),
-            padding_y: Some(16),
-            radius: Some(14),
+            padding_x: Some(16),
+            padding_y: Some(14),
+            radius: Some(12),
+            bg: Some(SurfaceBg::Card),
             border: Some(BorderSide::All),
-            colors: Some(NodeColors {
-                bg: Some("#1c1732".to_owned()),
-                border: Some("#8b5cf648".to_owned()),
-                hover_bg: None,
-                hover_border: None,
-                text: None,
-                hover_text: None,
-            }),
             ..NodeStyle::default()
         },
         vec![
@@ -333,118 +326,34 @@ fn storefront_banner(state: &CatalogState) -> UiNode {
                     nodes::text(subtitle, TextSize::Xs, UiTone::Muted),
                 ],
             ),
-            colored_icon_tile("sparkles", "#ff6b2c2e", "#ff6b2c66", "#ff8b52", 42),
+            nodes::icon_tile("sparkles", false),
         ],
     )
 }
 
-struct CategoryTheme {
-    icon: &'static str,
-    label: &'static str,
-    bg: &'static str,
-    border: &'static str,
-    fg: &'static str,
-    card_hover: &'static str,
-}
-
-const DEFAULT_THEME: CategoryTheme = CategoryTheme {
-    icon: "package",
-    label: "Plugin",
-    bg: "#6366f124",
-    border: "#818cf850",
-    fg: "#a5b4fc",
-    card_hover: "#6366f112",
-};
-
-const CATEGORY_THEMES: [(&str, CategoryTheme); 6] = [
-    (
-        "providers",
-        CategoryTheme {
-            icon: "cpu",
-            label: "Providers",
-            bg: "#f59e0b26",
-            border: "#f59e0b55",
-            fg: "#fbbf24",
-            card_hover: "#f59e0b14",
-        },
-    ),
-    (
-        "ui",
-        CategoryTheme {
-            icon: "layout-grid",
-            label: "UI",
-            bg: "#8b5cf626",
-            border: "#a78bfa55",
-            fg: "#c4b5fd",
-            card_hover: "#8b5cf614",
-        },
-    ),
-    (
-        "runtimes",
-        CategoryTheme {
-            icon: "cloud",
-            label: "Runtimes",
-            bg: "#06b6d426",
-            border: "#22d3ee55",
-            fg: "#67e8f9",
-            card_hover: "#06b6d414",
-        },
-    ),
-    (
-        "tools",
-        CategoryTheme {
-            icon: "wrench",
-            label: "Tools",
-            bg: "#10b98126",
-            border: "#34d39955",
-            fg: "#6ee7b7",
-            card_hover: "#10b98114",
-        },
-    ),
-    (
-        "core",
-        CategoryTheme {
-            icon: "layers",
-            label: "Core",
-            bg: "#3b82f626",
-            border: "#60a5fa55",
-            fg: "#93c5fd",
-            card_hover: "#3b82f614",
-        },
-    ),
-    (
-        "themes",
-        CategoryTheme {
-            icon: "palette",
-            label: "Themes",
-            bg: "#ec489926",
-            border: "#f472b655",
-            fg: "#f9a8d4",
-            card_hover: "#ec489914",
-        },
-    ),
-];
-
-fn category_theme(category: &str) -> &'static CategoryTheme {
-    let key = category.trim();
-    CATEGORY_THEMES
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case(key))
-        .map_or(&DEFAULT_THEME, |(_, theme)| theme)
-}
-
-fn catalog_grid(items: &[&CatalogPlugin], installed: &BTreeMap<String, String>) -> UiNode {
-    UiNode::Grid {
-        columns: 2,
-        gap: 12,
-        children: items
-            .iter()
-            .map(|item| catalog_card(item, installed.get(&item.id).map(String::as_str)))
-            .collect(),
+fn category_meta(category: &str) -> (&'static str, &'static str) {
+    match category.trim().to_ascii_lowercase().as_str() {
+        "providers" => ("cpu", "Providers"),
+        "ui" => ("layout-grid", "UI"),
+        "runtimes" => ("cloud", "Runtimes"),
+        "tools" => ("wrench", "Tools"),
+        "core" => ("layers", "Core"),
+        "themes" => ("palette", "Themes"),
+        _ => ("package", "Plugin"),
     }
 }
 
-fn catalog_card_head(item: &CatalogPlugin, theme: &CategoryTheme) -> UiNode {
+fn catalog_list(items: &[&CatalogPlugin], installed: &BTreeMap<String, String>) -> UiNode {
+    nodes::column(
+        12,
+        items
+            .iter()
+            .map(|item| catalog_card(item, installed.get(&item.id).map(String::as_str)))
+            .collect(),
+    )
+}
+
+fn catalog_card_head(item: &CatalogPlugin, icon: &str, label: &str) -> UiNode {
     nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
@@ -453,7 +362,7 @@ fn catalog_card_head(item: &CatalogPlugin, theme: &CategoryTheme) -> UiNode {
             ..NodeStyle::default()
         },
         vec![
-            colored_icon_tile(theme.icon, theme.bg, theme.border, theme.fg, 40),
+            nodes::icon_tile(icon, true),
             nodes::boxed(
                 NodeStyle {
                     axis: Axis::Vertical,
@@ -466,13 +375,13 @@ fn catalog_card_head(item: &CatalogPlugin, theme: &CategoryTheme) -> UiNode {
                     nodes::text(&item.id, TextSize::Xs, UiTone::Muted),
                 ],
             ),
-            color_pill(theme.label, theme.bg, theme.border, theme.fg),
+            nodes::badge(label, UiTone::Muted),
         ],
     )
 }
 
 fn catalog_card(item: &CatalogPlugin, installed_version: Option<&str>) -> UiNode {
-    let theme = category_theme(&item.category);
+    let (icon, label) = category_meta(&item.category);
     let summary = if item.summary.trim().is_empty() {
         item.id.clone()
     } else {
@@ -490,27 +399,17 @@ fn catalog_card(item: &CatalogPlugin, installed_version: Option<&str>) -> UiNode
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(11),
+            gap: Some(10),
             padding_x: Some(15),
             padding_y: Some(14),
-            radius: Some(14),
+            radius: Some(12),
             bg: Some(SurfaceBg::Card),
             border: Some(BorderSide::All),
-            full_height: true,
-            colors: Some(NodeColors {
-                bg: None,
-                border: Some(theme.border.to_owned()),
-                hover_bg: Some(theme.card_hover.to_owned()),
-                hover_border: Some(theme.fg.to_owned()),
-                text: None,
-                hover_text: None,
-            }),
             ..NodeStyle::default()
         },
         vec![
-            catalog_card_head(item, theme),
+            catalog_card_head(item, icon, label),
             nodes::text(summary, TextSize::Xs, UiTone::Muted),
-            UiNode::Spacer,
             foot,
         ],
     )
@@ -523,67 +422,6 @@ fn installed_status_badge(item: &CatalogPlugin, installed_version: Option<&str>)
     } else {
         Some(nodes::badge(format!("Installed v{ver}"), UiTone::Accent))
     }
-}
-
-pub(super) fn colored_icon_tile(icon: &str, bg: &str, border: &str, fg: &str, size: u16) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            width: Some(size),
-            height: Some(size),
-            radius: Some(11),
-            border: Some(BorderSide::All),
-            align: Some(Align::Center),
-            justify: Some(Justify::Center),
-            colors: Some(NodeColors {
-                bg: Some(bg.to_owned()),
-                border: Some(border.to_owned()),
-                hover_bg: None,
-                hover_border: None,
-                text: None,
-                hover_text: None,
-            }),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::Icon {
-            name: icon.to_owned(),
-            size: Some(size / 2 - 2),
-            tone: UiTone::Default,
-            color: Some(fg.to_owned()),
-        }],
-    )
-}
-
-pub(super) fn color_pill(label: &str, bg: &str, border: &str, fg: &str) -> UiNode {
-    nodes::boxed(
-        NodeStyle {
-            axis: Axis::Horizontal,
-            align: Some(Align::Center),
-            padding_x: Some(8),
-            padding_y: Some(2),
-            radius: Some(99),
-            border: Some(BorderSide::All),
-            colors: Some(NodeColors {
-                bg: Some(bg.to_owned()),
-                border: Some(border.to_owned()),
-                hover_bg: None,
-                hover_border: None,
-                text: None,
-                hover_text: None,
-            }),
-            ..NodeStyle::default()
-        },
-        vec![UiNode::RichText {
-            value: label.to_owned(),
-            size: TextSize::Xs,
-            tone: UiTone::Default,
-            bold: true,
-            mono: false,
-            color: Some(fg.to_owned()),
-            size_px: Some(10),
-            weight: Some(FontWeightSpec::Semibold),
-        }],
-    )
 }
 
 fn empty_box(text: &str) -> UiNode {

@@ -2,10 +2,9 @@ use std::collections::BTreeMap;
 
 use dyna_ui_nodes as nodes;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, Justify, NodeColors, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
+    Align, Axis, BorderSide, Justify, NodeStyle, SurfaceBg, TextSize, UiNode, UiTone,
 };
 
-use super::browse::{color_pill, colored_icon_tile};
 use super::model::{CatalogBundle, PluginsViewState};
 
 pub(super) fn matches_bundle(bundle: &CatalogBundle, view: &PluginsViewState) -> bool {
@@ -37,21 +36,20 @@ pub(super) fn section(
             nodes::badge(format!("{}", items.len()), UiTone::Muted),
         ],
     );
-    let grid = UiNode::Grid {
-        columns: 2,
-        gap: 12,
-        children: items
+    let list = nodes::column(
+        12,
+        items
             .iter()
             .map(|bundle| bundle_card(bundle, installed))
             .collect(),
-    };
+    );
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             gap: Some(10),
             ..NodeStyle::default()
         },
-        vec![header, grid],
+        vec![header, list],
     )
 }
 
@@ -70,21 +68,12 @@ fn bundle_card(bundle: &CatalogBundle, installed: &BTreeMap<String, String>) -> 
     nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
-            gap: Some(11),
+            gap: Some(10),
             padding_x: Some(15),
             padding_y: Some(14),
-            radius: Some(14),
+            radius: Some(12),
             bg: Some(SurfaceBg::Card),
             border: Some(BorderSide::All),
-            full_height: true,
-            colors: Some(NodeColors {
-                bg: None,
-                border: Some("#818cf855".to_owned()),
-                hover_bg: Some("#6366f114".to_owned()),
-                hover_border: Some("#a5b4fc".to_owned()),
-                text: None,
-                hover_text: None,
-            }),
             ..NodeStyle::default()
         },
         vec![
@@ -100,7 +89,6 @@ fn bundle_card(bundle: &CatalogBundle, installed: &BTreeMap<String, String>) -> 
                 size_px: Some(11),
                 weight: None,
             },
-            UiNode::Spacer,
             foot,
         ],
     )
@@ -116,7 +104,7 @@ fn bundle_card_head(bundle: &CatalogBundle) -> UiNode {
             ..NodeStyle::default()
         },
         vec![
-            colored_icon_tile("layers", "#6366f126", "#818cf855", "#a5b4fc", 40),
+            nodes::icon_tile("layers", false),
             nodes::boxed(
                 NodeStyle {
                     axis: Axis::Vertical,
@@ -129,7 +117,7 @@ fn bundle_card_head(bundle: &CatalogBundle) -> UiNode {
                     nodes::text(&bundle.id, TextSize::Xs, UiTone::Muted),
                 ],
             ),
-            color_pill(&count_pill, "#6366f126", "#818cf855", "#a5b4fc"),
+            nodes::badge(count_pill, UiTone::Accent),
         ],
     )
 }
