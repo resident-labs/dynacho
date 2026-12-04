@@ -102,7 +102,7 @@ async fn agy_login_never_writes_outside_data_dir_even_without_help_guard() {
         ),
     );
     let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: PendingSignIn = decode(
@@ -147,7 +147,7 @@ async fn vibe_login_never_writes_outside_data_dir_even_without_version_guard() {
         ),
     );
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(script));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let _: PendingSignIn = decode(
@@ -185,7 +185,7 @@ async fn claude_login_never_writes_outside_data_dir() {
         ),
     );
     let vendor: Arc<dyn AcpVendor> = Arc::new(ClaudeVendor::new(script));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: PendingSignIn = decode(

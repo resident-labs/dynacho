@@ -132,7 +132,7 @@ async fn vibe_browser_auth_delegated_start_and_complete_flow() {
     let dir = temp_data_dir("vibe-login");
     let script = write_fake_vibe_login_script(&dir);
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(script));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: PendingSignIn = decode(
@@ -256,7 +256,7 @@ async fn vibe_login_without_label_assigns_numbered_default_whoami_email_and_hide
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let vendor: Arc<dyn AcpVendor> = Arc::new(VibeVendor::new(script));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let _: PendingSignIn = decode(

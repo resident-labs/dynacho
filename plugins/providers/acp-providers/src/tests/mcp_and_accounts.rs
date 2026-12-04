@@ -829,6 +829,7 @@ async fn reconcile_marks_missing_credentials_expired_and_delete_credentials_remo
             Arc::new(crate::VibeVendor::new(dir.join("vibe-acp"))),
             Arc::new(crate::ClaudeVendor::new(dir.join("claude"))),
         ],
+        crate::tests::test_process_runtime(),
     );
 
     reconcile_missing_credentials(&host, &state.vendors, &state.data_dir).await;

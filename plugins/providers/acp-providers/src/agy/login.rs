@@ -1,15 +1,14 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use dyna_accounts_contracts::{PendingSignIn, SignInFinishReq, SignInStep};
+use runtime_process::{AgentProcess, ProcessGuard, ProcessRuntime, ProcessSpawnSpec};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{Child, ChildStdin, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::Mutex as AsyncMutex;
 
 use crate::agy::config::{APP_DATA_DIR, acp_args, build_clean_env};
@@ -30,8 +29,8 @@ struct ActiveLogin {
     pending: PendingSignIn,
     state: String,
     scratch_dir: PathBuf,
-    child: Child,
-    stdin: Option<ChildStdin>,
+    guard: Arc<dyn ProcessGuard>,
+    stdin: Option<Box<dyn AsyncWrite + Send + Unpin>>,
 }
 
 #[derive(Default)]
@@ -50,6 +49,7 @@ impl LoginManager {
 
     pub async fn start_login(
         &self,
+        runtime: &dyn ProcessRuntime,
         binary: &Path,
         data_dir: &Path,
         reconnect_account_id: Option<String>,
@@ -66,17 +66,17 @@ impl LoginManager {
         let tmp = scratch_dir.join("tmp");
         create_private_dir(&cwd)?;
         create_private_dir(&tmp)?;
-        let (mut child, stdin, stdout) = spawn_login(binary, &scratch_dir, &cwd, &tmp)?;
-        let auth_url = match read_auth_url(stdout).await {
+        let proc = spawn_login(runtime, binary, &scratch_dir, &cwd, &tmp).await?;
+        let auth_url = match read_auth_url(proc.stdout).await {
             Ok(url) => url,
             Err(err) => {
-                let _ = child.kill().await;
+                let _ = proc.guard.kill().await;
                 let _ = fs::remove_dir_all(&scratch_dir);
                 return Err(err);
             }
         };
         let Some(state) = validate_auth_url(&auth_url) else {
-            let _ = child.kill().await;
+            let _ = proc.guard.kill().await;
             let _ = fs::remove_dir_all(&scratch_dir);
             return Err(HostError::new(
                 "invalid_auth_url",
@@ -99,8 +99,8 @@ impl LoginManager {
             pending: pending.clone(),
             state,
             scratch_dir,
-            child,
-            stdin: Some(stdin),
+            guard: proc.guard,
+            stdin: Some(proc.stdin),
         });
         Ok(pending)
     }
@@ -153,10 +153,10 @@ async fn complete_login(
         let _ = stdin.write_all(format!("{line}\n").as_bytes()).await;
         let _ = stdin.flush().await;
     }
-    let status = tokio::time::timeout(FINISH_TIMEOUT, active.child.wait()).await;
-    let ok = matches!(status, Ok(Ok(s)) if s.success());
+    let status = tokio::time::timeout(FINISH_TIMEOUT, active.guard.wait()).await;
+    let ok = matches!(status, Ok(Ok(true)));
     if !ok {
-        let _ = active.child.kill().await;
+        let _ = active.guard.kill().await;
         let _ = fs::remove_dir_all(&active.scratch_dir);
         return Err(HostError::new(
             "signin_failed",
@@ -213,38 +213,29 @@ fn non_empty_str(value: Option<&Value>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn spawn_login(
+async fn spawn_login(
+    runtime: &dyn ProcessRuntime,
     binary: &Path,
     scratch: &Path,
     cwd: &Path,
     tmp: &Path,
-) -> Result<(Child, ChildStdin, tokio::process::ChildStdout), HostError> {
+) -> Result<AgentProcess, HostError> {
     let base: Vec<(String, String)> = std::env::vars().collect();
     let env = build_clean_env(&base, scratch, tmp, true);
-    let mut cmd = Command::new(binary);
-    cmd.args(acp_args(scratch, &["--login"]))
-        .current_dir(cwd)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| HostError::new("agy_spawn", err.to_string()))?;
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| HostError::new("agy_spawn", "missing login stdin"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| HostError::new("agy_spawn", "missing login stdout"))?;
-    Ok((child, stdin, stdout))
+    runtime
+        .spawn(ProcessSpawnSpec {
+            program: binary.to_path_buf(),
+            args: acp_args(scratch, &["--login"]),
+            env,
+            clear_env: true,
+            cwd: Some(cwd.to_path_buf()),
+            capture_stderr: false,
+        })
+        .await
+        .map_err(|err| HostError::new("agy_spawn", err.to_string()))
 }
 
-async fn read_auth_url(stdout: tokio::process::ChildStdout) -> Result<String, HostError> {
+async fn read_auth_url<R: AsyncRead + Unpin>(stdout: R) -> Result<String, HostError> {
     let mut lines = BufReader::new(stdout).lines();
     let read = async {
         while let Ok(Some(line)) = lines.next_line().await {
@@ -263,8 +254,8 @@ async fn read_auth_url(stdout: tokio::process::ChildStdout) -> Result<String, Ho
         .map_err(|_| HostError::new("signin_timeout", "timed out waiting for sign-in link"))?
 }
 
-async fn cleanup_login(mut active: ActiveLogin) {
-    let _ = active.child.kill().await;
+async fn cleanup_login(active: ActiveLogin) {
+    let _ = active.guard.kill().await;
     let _ = fs::remove_dir_all(&active.scratch_dir);
 }
 

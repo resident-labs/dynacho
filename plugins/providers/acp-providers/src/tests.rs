@@ -771,8 +771,12 @@ fn temp_data_dir(tag: &str) -> PathBuf {
     dir
 }
 
+pub(crate) fn test_process_runtime() -> Arc<dyn runtime_process::ProcessRuntime> {
+    Arc::new(agent_cli_host::AgentCliHost::new())
+}
+
 fn test_state(tag: &str, vendors: Vec<Arc<dyn AcpVendor>>, log: Arc<FakeAcpLog>) -> AgentCliState {
-    let mut state = AgentCliState::new(temp_data_dir(tag), vendors);
+    let mut state = AgentCliState::new(temp_data_dir(tag), vendors, test_process_runtime());
     state.cancel_timeout = Duration::from_millis(80);
     state.client_factory = Some(fake_acp_factory(log));
     state

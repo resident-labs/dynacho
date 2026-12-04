@@ -114,11 +114,12 @@ pub(crate) async fn fetch_claude_usage(
     .collect();
     let mut proc = runtime
         .spawn(ProcessSpawnSpec {
-            program: binary.to_string_lossy().into_owned(),
+            program: binary.to_path_buf(),
             args,
             env,
             clear_env: true,
             cwd: None,
+            capture_stderr: false,
         })
         .await
         .map_err(|err| {

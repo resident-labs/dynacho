@@ -162,7 +162,8 @@ fn claude_turn_input(sid: &str, model: &str, prompt: &str) -> Value {
 fn claude_test_state(tag: &str, log: Arc<FakeClaudeLog>) -> (AgentCliState, PathBuf) {
     let dir = temp_data_dir(tag);
     let vendor: Arc<dyn AcpVendor> = Arc::new(ClaudeVendor::new(dir.join("claude")));
-    let mut state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let mut state =
+        AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     state.cancel_timeout = Duration::from_millis(80);
     state.client_factory = Some(fake_claude_factory(log));
     (state, dir)
@@ -583,7 +584,7 @@ async fn claude_login_mock_cli_oauth_flow_and_cancel() {
     let script = write_mock_claude_script(&dir);
     let host = FakeHost::new();
     let vendor: Arc<dyn AcpVendor> = Arc::new(ClaudeVendor::new(script));
-    let state = AgentCliState::new(dir.clone(), vec![Arc::clone(&vendor)]);
+    let state = AgentCliState::new(dir.clone(), vec![Arc::clone(&vendor)], crate::tests::test_process_runtime());
 
     let started: PendingSignIn = decode(
         api::dispatch(&state, &host, SIGNIN_START, json!({ "provider_id": "claude-code" }))
@@ -657,7 +658,11 @@ async fn claude_missing_binary_runs_installer_and_transitions_to_oauth() {
     };
     let vendor: Arc<dyn AcpVendor> =
         Arc::new(ClaudeVendor::new(missing_bin).with_install_spec(install_spec));
-    let state = AgentCliState::new(dir, vec![Arc::clone(&vendor)]);
+    let state = AgentCliState::new(
+        dir,
+        vec![Arc::clone(&vendor)],
+        crate::tests::test_process_runtime(),
+    );
 
     let installing: PendingSignIn = decode(
         api::dispatch(&state, &host, SIGNIN_START, json!({ "provider_id": "claude-code" }))

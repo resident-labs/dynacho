@@ -39,20 +39,23 @@ impl std::error::Error for ProcessError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProcessSpawnSpec {
-    pub program: String,
+    pub program: PathBuf,
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub clear_env: bool,
     pub cwd: Option<PathBuf>,
+    pub capture_stderr: bool,
 }
 
 pub trait ProcessGuard: Send + Sync {
     fn kill(&self) -> ProcessFuture<'_, io::Result<()>>;
+    fn wait(&self) -> ProcessFuture<'_, io::Result<bool>>;
 }
 
 pub struct AgentProcess {
     pub stdin: Box<dyn AsyncWrite + Send + Unpin>,
     pub stdout: Box<dyn AsyncRead + Send + Unpin>,
+    pub stderr: Option<Box<dyn AsyncRead + Send + Unpin>>,
     pub guard: Arc<dyn ProcessGuard>,
 }
 

@@ -152,7 +152,12 @@ async fn signin_start<H: Host + ?Sized>(
         )
     })?;
     let pending = vendor
-        .signin_start(&state.data_dir, &req, state.ui_notifier())
+        .signin_start(
+            &state.data_dir,
+            &req,
+            state.process_runtime(),
+            state.ui_notifier(),
+        )
         .await?;
     let _ = host
         .emit(

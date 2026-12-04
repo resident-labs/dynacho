@@ -122,9 +122,10 @@ async fn login_rejects_path_traversal_reconnect_account_id() {
     let root = temp_data_dir("agy-login-bad-id");
     let script = write_fake_login_script(&root);
     let login = LoginManager::default();
+    let runtime = agent_cli_host::AgentCliHost::new();
     for bad in ["", "../escape", "a/b", "a\\b", "bad.id"] {
         let err = login
-            .start_login(&script, &root, Some(bad.to_owned()))
+            .start_login(&runtime, &script, &root, Some(bad.to_owned()))
             .await
             .expect_err("invalid reconnect_account_id must fail");
         assert_eq!(err.code, "invalid_account_id");
@@ -173,7 +174,7 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
     let dir = temp_data_dir("agy-login");
     let script = write_fake_login_script(&dir);
     let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: dyna_accounts_contracts::PendingSignIn = decode(
@@ -272,7 +273,7 @@ async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: dyna_accounts_contracts::PendingSignIn = decode(

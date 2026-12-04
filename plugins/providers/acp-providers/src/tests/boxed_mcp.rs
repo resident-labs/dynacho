@@ -35,7 +35,11 @@ impl Drop for BoxListener {
 
 async fn rig() -> Rig {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut state = AgentCliState::new(temp_data_dir("boxed-mcp"), Vec::new());
+    let mut state = AgentCliState::new(
+        temp_data_dir("boxed-mcp"),
+        Vec::new(),
+        crate::tests::test_process_runtime(),
+    );
     state.boxed_mcp_base_url = Some(format!("http://{}", listener.local_addr().unwrap()));
     let host = Arc::new(FakeHost::new());
     host.tool_defs
@@ -340,7 +344,11 @@ async fn declaration_hook_enriches_only_model_tools_after_exclusions() {
 #[tokio::test]
 async fn boxed_availability_and_expiry_do_not_require_a_vendor() {
     let host = FakeHost::new();
-    let mut state = AgentCliState::new(temp_data_dir("boxed-mcp-available"), Vec::new());
+    let mut state = AgentCliState::new(
+        temp_data_dir("boxed-mcp-available"),
+        Vec::new(),
+        crate::tests::test_process_runtime(),
+    );
     assert_eq!(
         dispatch(&state, &host, AVAILABLE, Value::Null)
             .await

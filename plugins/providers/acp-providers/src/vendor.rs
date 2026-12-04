@@ -1,8 +1,10 @@
 use std::path::Path;
+use std::sync::Arc;
 
 use dyna_accounts_contracts::{
     AccountProvider, ModelOption, PendingSignIn, SignInCancelReq, SignInFinishReq, SignInStartReq,
 };
+use runtime_process::ProcessRuntime;
 use serde_json::Value;
 
 use crate::host::{HostError, HostFuture};
@@ -135,6 +137,7 @@ pub trait AcpVendor: Send + Sync {
         &'a self,
         _data_dir: &'a Path,
         _req: &'a SignInStartReq,
+        _runtime: Arc<dyn ProcessRuntime>,
         _notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async {

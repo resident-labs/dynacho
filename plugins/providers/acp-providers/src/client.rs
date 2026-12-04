@@ -27,11 +27,12 @@ impl SessionClient {
     ) -> Result<Self, HostError> {
         let proc = runtime
             .spawn(ProcessSpawnSpec {
-                program: spec.program.clone(),
+                program: spec.program.clone().into(),
                 args: spec.args.clone(),
                 env: spec.env.clone(),
                 clear_env: spec.clear_env,
                 cwd: Some(cwd.to_path_buf()),
+                capture_stderr: false,
             })
             .await
             .map_err(|err| HostError::new(err.code, err.message))?;

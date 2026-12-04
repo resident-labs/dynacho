@@ -157,7 +157,11 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
             let _ = ctx.subscribe(TOPIC_USAGE_REFRESH_REQUESTED)?;
             let host = Arc::new(ContextHost { ctx: ctx.clone() });
-            let mut state = AgentCliState::new(data_dir, self.vendors.clone());
+            let mut state = AgentCliState::new(
+                data_dir,
+                self.vendors.clone(),
+                Arc::clone(&self.process_runtime),
+            );
             state.boxed_mcp_base_url = cfg
                 .boxed_mcp_base_url
                 .as_deref()
@@ -165,7 +169,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 .transpose()
                 .map_err(kernel_error)?;
             let state = Arc::new(state);
-            state.set_process_runtime(Arc::clone(&self.process_runtime));
             let emit_host = Arc::clone(&host);
             state.set_ui_notifier(Arc::new(move |reason| {
                 let emit_host = Arc::clone(&emit_host);

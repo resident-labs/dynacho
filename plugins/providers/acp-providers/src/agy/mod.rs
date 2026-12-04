@@ -12,6 +12,7 @@ use dyna_accounts_contracts::{
     AccountProvider, ModelOption, PendingSignIn, ProviderCapability, SignInCancelReq,
     SignInFinishReq, SignInStartReq,
 };
+use runtime_process::ProcessRuntime;
 use serde_json::{Value, json};
 
 use crate::agy::login::LoginManager;
@@ -180,6 +181,7 @@ impl AcpVendor for AgyVendor {
         &'a self,
         data_dir: &'a Path,
         req: &'a SignInStartReq,
+        runtime: Arc<dyn ProcessRuntime>,
         notifier: Option<UiNotifier>,
     ) -> HostFuture<'a, Result<PendingSignIn, HostError>> {
         Box::pin(async move {
@@ -188,6 +190,7 @@ impl AcpVendor for AgyVendor {
                 return self
                     .login
                     .start_login(
+                        &*runtime,
                         &self.binary_path,
                         data_dir,
                         req.reconnect_account_id.clone(),
@@ -213,9 +216,10 @@ impl AcpVendor for AgyVendor {
                     spec,
                     notifier,
                     on_installed: Box::new(move || {
+                        let runtime = Arc::clone(&runtime);
                         Box::pin(async move {
                             login
-                                .start_login(&binary_path, &data_dir_owned, reconnect)
+                                .start_login(&*runtime, &binary_path, &data_dir_owned, reconnect)
                                 .await
                                 .map(|_| ())
                         })
