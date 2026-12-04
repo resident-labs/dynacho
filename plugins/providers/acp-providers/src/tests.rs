@@ -621,13 +621,7 @@ async fn run_fake_acp(
             .push((method.clone(), params.clone()));
         let id = msg.get("id").cloned();
         match method.as_str() {
-            "initialize" => {
-                send_json(
-                    &mut writer,
-                    json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}),
-                )
-                .await
-            }
+            "initialize" => fake_response(&mut writer, id, json!({"ok":true}), None).await,
             "session/new" => {
                 fake_response(
                     &mut writer,

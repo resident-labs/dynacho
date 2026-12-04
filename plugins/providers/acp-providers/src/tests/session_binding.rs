@@ -214,24 +214,7 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
     assert!(reset_facts.last_prompt.is_none());
     assert!(reset_facts.unusable);
 
-    let broken = Arc::new(FakeAcpLog {
-        new_rpc_error: Some(json!({"code":-32000,"message":"could not open"})),
-        ..Default::default()
-    });
-    let restarted = fake_state(&broken);
-    assert_eq!(
-        turn(&restarted, &host, "a", "small", 1)
-            .await
-            .unwrap()
-            .error_code
-            .as_deref(),
-        Some("acp_-32000")
-    );
-    assert_eq!(
-        facts(&restarted, &host).await.unwrap().abandoned_native,
-        expected
-    );
-    assert!(broken.params_for("session/prompt").is_empty());
+    assert_failed_open_keeps_abandonment(&host, &expected).await;
     assert_eq!(
         turn(&state, &host, "a", "small", 1)
             .await
@@ -262,6 +245,30 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
         log.params_for("session/prompt")[1]["prompt"][0]["text"],
         "the composed prompt"
     );
+}
+
+async fn assert_failed_open_keeps_abandonment(
+    host: &FakeHost,
+    expected: &Option<NativeSessionOwner>,
+) {
+    let broken = Arc::new(FakeAcpLog {
+        new_rpc_error: Some(json!({"code":-32000,"message":"could not open"})),
+        ..Default::default()
+    });
+    let restarted = fake_state(&broken);
+    assert_eq!(
+        turn(&restarted, host, "a", "small", 1)
+            .await
+            .unwrap()
+            .error_code
+            .as_deref(),
+        Some("acp_-32000")
+    );
+    assert_eq!(
+        facts(&restarted, host).await.unwrap().abandoned_native,
+        *expected
+    );
+    assert!(broken.params_for("session/prompt").is_empty());
 }
 
 #[tokio::test]

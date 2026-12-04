@@ -56,19 +56,22 @@ fn the_transport_sees_a_on_every_step_until_the_next_turn_stages_b() {
     let sent = host.calls_to(TEST_POOL_SERVICE, "complete");
     assert_eq!(sent.len(), 3);
     for req in &sent[..2] {
-        let config = &req["config"];
-        assert_eq!(config["provider"], "openai");
-        assert_eq!(config["model"], "gpt-5-codex");
-        assert_eq!(config["account_id"], "o1");
-        assert_eq!(config["reasoning_effort"], "high");
-        assert_eq!(config["max_tokens"], 512);
-        assert!(config["api_key"].is_null());
-        assert!(config["base_url"].is_null());
+        assert_account_a_config(&req["config"]);
     }
     let config = &sent[2]["config"];
     assert_eq!(config["provider"], "anthropic");
     assert_eq!(config["model"], "claude-opus-4-5");
     assert_eq!(config["account_id"], "c1");
+}
+
+fn assert_account_a_config(config: &Value) {
+    assert_eq!(config["provider"], "openai");
+    assert_eq!(config["model"], "gpt-5-codex");
+    assert_eq!(config["account_id"], "o1");
+    assert_eq!(config["reasoning_effort"], "high");
+    assert_eq!(config["max_tokens"], 512);
+    assert!(config["api_key"].is_null());
+    assert!(config["base_url"].is_null());
 }
 
 #[test]
