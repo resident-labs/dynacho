@@ -176,6 +176,14 @@ impl MockHost {
         }
     }
 
+    pub(crate) fn write_exit_record(&self, id: &str, record: &str) {
+        self.state
+            .lock()
+            .unwrap()
+            .files
+            .insert(format!("/tmp/dyna-jobs/{id}/exit"), record.to_owned());
+    }
+
     pub(crate) fn write_out(&self, id: &str, out: &str) {
         let path = format!("/tmp/dyna-jobs/{id}/out");
         self.state
@@ -379,7 +387,13 @@ impl MockHost {
     fn probe(s: &mut MockState, command: &str) -> (String, i32) {
         let dir = quoted(command);
         let id = dir.rsplit('/').next().unwrap();
-        let status = if let Some(exit) = s.files.get(&format!("{dir}/exit")) {
+        let exit = s.files.get(&format!("{dir}/exit")).filter(|exit| {
+            !command.contains("read -r code")
+                || exit.split_whitespace()
+                    .next()
+                    .is_some_and(|code| code.parse::<i32>().is_ok())
+        });
+        let status = if let Some(exit) = exit {
             format!("exit {exit}")
         } else if let Some(pgid) = s.pgids.get(id).copied() {
             if s.alive.contains(&pgid) {

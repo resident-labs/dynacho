@@ -46,6 +46,8 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
         let _leader_input = leader.stdin.take().ok_or("missing leader stdin pipe")?;
         let _member_input = member.stdin.take().ok_or("missing member stdin pipe")?;
         fs::write(format!("{dir}/pid"), pid.to_string())?;
+        let exit = format!("{dir}/exit");
+        fs::write(&exit, "")?;
         assert_eq!(
             shell_output(shell, &probe_command(dir, false)).await?,
             "alive\n"
@@ -62,6 +64,12 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
             shell_output(shell, &probe_command(dir, true)).await?,
             "gone\n"
         );
+        fs::write(&exit, "garbled\n")?;
+        assert_eq!(
+            shell_output(shell, &probe_command(dir, false)).await?,
+            "gone\n"
+        );
+        fs::remove_file(&exit)?;
         fs::remove_file(format!("{dir}/pid"))?;
     }
     shell_output("sh", &start_command(dir, "touch \"$d/was-run\"; exit 0", 0)).await?;

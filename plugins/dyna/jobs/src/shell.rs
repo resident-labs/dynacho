@@ -83,8 +83,12 @@ pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     } else {
         ""
     };
+    // A failed write (for example, on a full disk) can leave an empty exit file.
+    // Only a usable exit code takes precedence over probing the process group.
     format!(
-        "d={dir}; if [ -f \"$d/exit\" ]; then printf 'exit '; cat \"$d/exit\"; \
+        "d={dir}; code=; ended=; if [ -f \"$d/exit\" ]; then read -r code ended rest <\"$d/exit\" || :; fi; \
+         if [ \"$code\" -ge -2147483648 ] 2>/dev/null && [ \"$code\" -le 2147483647 ] 2>/dev/null; then \
+           printf 'exit %s %s\\n' \"$code\" \"$ended\"; \
          elif [ ! -s \"$d/pid\" ]; then echo pending; \
          elif pid=$(cat \"$d/pid\") && [ \"$pid\" -gt 1 ]; then \
            if kill -0 \"-$pid\" 2>/dev/null; then {signal}echo alive; else echo gone; fi; \
