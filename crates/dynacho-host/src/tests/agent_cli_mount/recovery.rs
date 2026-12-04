@@ -7,6 +7,7 @@ use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, PluginInst
 use tokio::sync::mpsc;
 
 use super::*;
+use crate::tests::{ACTIVITY_SENTINEL, append_activity_sentinel};
 
 mod late_dm;
 mod steer_history;
@@ -39,6 +40,8 @@ while IFS= read -r line; do
                 : > "$root/first-handle"
                 result='{"sessionId":"original"}'
             fi ;;
+        *'"method":"session/resume"'*'"sessionId":"original"'*)
+            result='{}' ;;
         *'"method":"session/set_config_option"'*'"sessionId":"original"'*'"value":"gemini-2.5-flash"'*)
             printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Cannot switch the original handle"}}\n' "$id"
             continue ;;
@@ -106,6 +109,7 @@ async fn rooms_recovers_an_unsupported_native_switch_on_a_separate_wake() {
     assert_eq!(first["session_id"], session_id);
     assert_eq!(first["outcome"], "completed", "{first}");
     assert_eq!(first["final_text"], HISTORY_ANSWER);
+    append_activity_sentinel(&host.kernel, session_id).await;
 
     call(
         &host.kernel,
@@ -121,6 +125,57 @@ async fn rooms_recovers_an_unsupported_native_switch_on_a_separate_wake() {
     assert_recovery_settles(settlements, &first);
     assert!(rx.try_recv().is_err());
     assert_wire(dir.path());
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn activity_stays_off_acp_wire_on_warm_turn_and_native_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
+    let mut rx = subscribe_settlements(&host).await;
+    let room = create_room(&host).await;
+    let room_id = room["room"]["id"].as_str().unwrap();
+    let session_id = room["root_session"]["id"].as_str().unwrap();
+    post(&host.kernel, room_id, HISTORY_INPUT).await;
+    assert_eq!(next_settle(&mut rx).await["outcome"], "completed");
+    append_activity_sentinel(&host.kernel, session_id).await;
+    post(&host.kernel, room_id, "Warm follow-up").await;
+    assert_eq!(next_settle(&mut rx).await["outcome"], "completed");
+    let warm = wire_requests(dir.path());
+    let [_, follow_up] = two_wire_prompts(&warm);
+    assert_eq!(follow_up["params"]["sessionId"], "original");
+    assert!(prompt_text(follow_up).contains("Warm follow-up"));
+    assert!(!warm.iter().any(|frame| frame["method"] == "session/resume"));
+    host.shutdown().await;
+    drop(host);
+
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
+    upsert_account(&host, ACCOUNT, PROVIDER).await;
+    let mut rx = subscribe_settlements(&host).await;
+    post(&host.kernel, room_id, NEXT_INPUT).await;
+    let settled = next_settle(&mut rx).await;
+    assert_eq!(settled["outcome"], "completed", "{settled}");
+    let frames = wire_requests(dir.path());
+    let restarted = &frames[warm.len()..];
+    assert!(
+        !restarted
+            .iter()
+            .any(|frame| frame["method"] == "session/new")
+    );
+    let resume = restarted
+        .iter()
+        .find(|frame| frame["method"] == "session/resume")
+        .unwrap();
+    assert_eq!(resume["params"]["sessionId"], "original");
+    let prompt = restarted.last().unwrap();
+    assert_eq!(prompt["method"], "session/prompt");
+    assert_eq!(prompt["params"]["sessionId"], "original");
+    assert!(prompt_text(prompt).contains(NEXT_INPUT));
+    assert!(
+        frames
+            .iter()
+            .all(|frame| !frame.to_string().contains(ACTIVITY_SENTINEL))
+    );
     host.shutdown().await;
 }
 
@@ -371,6 +426,7 @@ fn assert_wire(dir: &Path) {
     let (history, continuation) = handoff_parts(&frames[8]);
     assert!(history.contains(HISTORY_INPUT));
     assert!(history.contains(HISTORY_ANSWER));
+    assert!(!prompt_text(&frames[8]).contains(ACTIVITY_SENTINEL));
     assert_eq!(history.matches(SWITCH_INPUT).count(), 1);
     assert_eq!(continuation, "Continue where you left off.");
 }

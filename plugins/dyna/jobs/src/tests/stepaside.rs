@@ -33,6 +33,7 @@ async fn a_slice_cancelled_by_stop_kills_the_job_and_sends_no_wake() {
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "cancelled");
     assert!(host.notices().is_empty());
+    assert!(host.activity_calls().is_empty());
 }
 
 #[tokio::test]

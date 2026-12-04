@@ -306,9 +306,16 @@ async fn full_hidden_source_page_advances_and_exact_reads_reject_hidden_sequence
         "checkpoint",
         "images",
     ];
-    for kind in hidden.into_iter().cycle().take(64) {
+    for kind in hidden.into_iter().cycle().take(63) {
         append(&kernel, &root, kind, json!({"content":"not visible"})).await;
     }
+    let activity = append(
+        &kernel,
+        &root,
+        "activity",
+        json!({"text":"Job j-sentinel finished · exit 0 · 42s"}),
+    )
+    .await;
     let gap = append(&kernel, &root, "user_message", json!({"content":"deleted"})).await;
     let seq = append(
         &kernel,
@@ -334,7 +341,7 @@ async fn full_hidden_source_page_advances_and_exact_reads_reject_hidden_sequence
         body(&next),
         json!({"items":[{"seq":seq,"kind":"cancelled"}],"next_after_seq":null})
     );
-    for hidden_or_absent in (1..=5).chain([gap, seq + 1]) {
+    for hidden_or_absent in (1..=5).chain([activity, gap, seq + 1]) {
         let args = read_args(hidden_or_absent, None);
         error_code(
             native(&kernel, &root, args).await.unwrap_err(),

@@ -193,6 +193,13 @@ pub(crate) async fn begin_background(
     if !job.wake_on_completion {
         job.wake_on_completion = true;
         put_job(host, &job).await?;
+        #[cfg(any(feature = "native", test))]
+        crate::activity::append(
+            host,
+            &job,
+            format!("Job {} moved to the background", job.id),
+        )
+        .await;
     }
     #[cfg(any(feature = "native", test))]
     host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
@@ -223,7 +230,7 @@ pub(crate) async fn finish_if(
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
-    update(host, id, |job| {
+    let finished = update(host, id, |job| {
         if !job.state.active() || !applies(job) {
             return None;
         }
@@ -234,7 +241,12 @@ pub(crate) async fn finish_if(
         job.ended_ms = Some(end.ended_ms.unwrap_or(now).max(job.started_ms));
         Some(job.clone())
     })
-    .await
+    .await?;
+    #[cfg(any(feature = "native", test))]
+    if let Some(job) = finished.as_ref().filter(|job| job.wake_on_completion) {
+        crate::activity::append(host, job, crate::activity::finished_text(job)).await;
+    }
+    Ok(finished)
 }
 
 pub(crate) async fn list_jobs(host: &dyn Host) -> Result<Vec<Job>, HostError> {

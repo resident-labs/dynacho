@@ -670,6 +670,27 @@ async fn boot_registers_all_expected_runtimes() {
     host.shutdown().await;
 }
 
+const ACTIVITY_SENTINEL: &str = "Job j-sentinel finished · exit 0 · 42s";
+
+async fn append_activity_sentinel(kernel: &nacho_kernel::Kernel, session_id: &str) {
+    let event: nacho_contracts::session::SessionEvent = kernel
+        .call_service(
+            nacho_contracts::services::SESSION,
+            "append_event",
+            Payload::json(&json!({
+                "session_id": session_id, "kind": "activity", "payload": {"text": ACTIVITY_SENTINEL}
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap();
+    assert_eq!(event.session_id, session_id);
+    assert_eq!(event.kind, "activity");
+    assert_eq!(event.payload["text"], ACTIVITY_SENTINEL);
+}
+
 mod agent_cli_mount;
 mod allowed_tools;
 mod connect_page;

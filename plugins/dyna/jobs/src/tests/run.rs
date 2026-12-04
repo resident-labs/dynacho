@@ -19,6 +19,7 @@ async fn a_fast_command_returns_inline_with_its_exit_code() {
     assert_eq!(host.row(&id)["state"], "done");
     assert_eq!(host.row(&id)["background"], false);
     assert!(host.notices().is_empty());
+    assert!(host.activity_calls().is_empty());
     assert!(host.timers().is_empty());
 }
 

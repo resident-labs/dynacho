@@ -53,6 +53,8 @@ struct MockState {
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
+    activity_calls: Vec<Value>,
+    fail_activity: usize,
     tool_calls: Vec<(String, Value)>,
     timers: Vec<Value>,
     sandbox: Option<String>,
@@ -117,6 +119,8 @@ impl MockHost {
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
+                activity_calls: Vec::new(),
+                fail_activity: 0,
                 tool_calls: Vec::new(),
                 timers: Vec::new(),
                 sandbox: None,
@@ -307,6 +311,14 @@ impl MockHost {
 
     pub(crate) fn notices(&self) -> Vec<Value> {
         self.state.lock().unwrap().notices.clone()
+    }
+
+    pub(crate) fn activity_calls(&self) -> Vec<Value> {
+        self.state.lock().unwrap().activity_calls.clone()
+    }
+
+    pub(crate) fn fail_activity(&self, count: usize) {
+        self.state.lock().unwrap().fail_activity = count;
     }
 
     pub(crate) fn tool_calls(&self) -> Vec<(String, Value)> {
@@ -541,6 +553,16 @@ impl MockHost {
         .unwrap())
     }
 
+    fn append_activity(&self, input: Value) -> Result<Value, HostError> {
+        let mut s = self.state.lock().unwrap();
+        s.activity_calls.push(input);
+        if s.fail_activity > 0 {
+            s.fail_activity -= 1;
+            return Err(HostError::new("unavailable", "session log is down"));
+        }
+        Ok(json!({}))
+    }
+
     fn sandbox_exec(&self, service: &str, input: Value) -> Result<Value, HostError> {
         assert_eq!(input["tool_name"], "run_command");
         let session_id = input["session_id"].as_str().unwrap().to_owned();
@@ -679,6 +701,7 @@ impl Host for MockHost {
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
                 (services::SHELL_LOCAL, _) => self.shell(&input),
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),
+                (services::SESSION, "append_event") => self.append_activity(input),
                 (_, METHOD_SANDBOX_INVOKE_TOOL) => self.sandbox_exec(service, input),
                 _ => self.other(service, method, input),
             }

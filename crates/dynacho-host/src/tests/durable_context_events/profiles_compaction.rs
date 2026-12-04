@@ -8,7 +8,8 @@ use nacho_contracts::storage::KvGetRes;
 use nacho_kernel::{Kernel, Payload, PluginInstance};
 
 use super::{
-    Arc, GetEventsRes, LoopPhase, MockPromptProvider, PROVIDER, TurnRes, Value, call, json,
+    ACTIVITY_SENTINEL, Arc, GetEventsRes, LoopPhase, MockPromptProvider, PROVIDER, TurnRes, Value,
+    append_activity_sentinel, call, json,
 };
 use crate::boot::DynachoHost;
 use crate::config::PluginsConfig;
@@ -120,6 +121,7 @@ async fn room_profile_budget_automatically_compacts_before_the_next_model_step()
     let older = "older-context ".repeat(7_500);
     let newest = "newest-input ".repeat(8_000);
     post_and_wait(kernel, &room, "first short turn", 1).await;
+    append_activity_sentinel(kernel, &sid).await;
     post_and_wait(kernel, &room, &older, 2).await;
     {
         let requests = mock.requests.lock().unwrap();
@@ -156,6 +158,13 @@ fn assert_automatic_summary(mock: &MockPromptProvider, sid: &str, older: &str, n
     let [_, before, summary, after] = requests.as_slice() else {
         panic!("expected three room turns and exactly one summary");
     };
+    for request in [before, summary, after] {
+        assert!(
+            !serde_json::to_string(request)
+                .unwrap()
+                .contains(ACTIVITY_SENTINEL)
+        );
+    }
     assert_eq!(summary.stream_session_id, None);
     assert_eq!(summary.config.account_id.as_deref(), Some(ACCOUNT));
     assert_eq!(summary.config.max_tokens, Some(4096));

@@ -1,9 +1,17 @@
 use serde_json::{Value, json};
 
 use crate::api::dispatch;
-use crate::manifest::SERVICE;
+use crate::manifest::{GUEST_REQUIRES, REQUIRES, SERVICE};
 use crate::tests::mock_host::rig;
 use crate::tools::{mounted, unmounted};
+
+#[test]
+fn only_native_jobs_require_the_session_log() {
+    use nacho_contracts::services::SESSION;
+
+    assert!(REQUIRES.contains(&SESSION));
+    assert!(!GUEST_REQUIRES.contains(&SESSION));
+}
 
 #[tokio::test]
 async fn mount_registers_the_tools_then_hides_the_builtin_shell() {
