@@ -6,7 +6,7 @@ use crate::host::HostError;
 use crate::tools::shell_quote;
 
 pub(crate) const CAPTURE_FAILURE: i32 = 125;
-const SCRATCH: &str = "/var/lib/nacho/incus-exec";
+pub(super) const SCRATCH: &str = "/var/lib/nacho/incus-exec";
 const STREAM_LIMIT: usize = 256 * 1024;
 const STREAM_WITH_OVERFLOW_BYTE: usize = STREAM_LIMIT + 1;
 const RESULT_LIMIT: usize = (2 * STREAM_WITH_OVERFLOW_BYTE).div_ceil(3) * 4 + 64;
@@ -69,18 +69,12 @@ pub(crate) fn decode(resp: &HttpResponse) -> Result<IncusExecRes, HostError> {
             ),
         ));
     }
-    let invalid = || {
-        HostError::new(
-            "incus_exec_invalid_result",
-            "Incus exec result was incomplete or invalid",
-        )
-    };
     if resp.body.len() > RESULT_LIMIT.div_ceil(3) * 4 {
-        return Err(invalid());
+        return Err(invalid_result());
     }
     let body = decode_http_body(resp);
     if body.is_empty() || body.len() > RESULT_LIMIT {
-        return Err(invalid());
+        return Err(invalid_result());
     }
     if resp.status == 206 {
         let complete = format!("bytes 0-{}/{}", body.len() - 1, body.len());
@@ -89,27 +83,38 @@ pub(crate) fn decode(resp: &HttpResponse) -> Result<IncusExecRes, HostError> {
             .iter()
             .any(|(k, v)| k.eq_ignore_ascii_case("content-range") && v == &complete)
         {
-            return Err(invalid());
+            return Err(invalid_result());
         }
     }
-    let (header, encoded) = body.split_once('\n').ok_or_else(invalid)?;
+    decode_frame(&body)
+}
+
+fn invalid_result() -> HostError {
+    HostError::new(
+        "incus_exec_invalid_result",
+        "Incus exec result was incomplete or invalid",
+    )
+}
+
+fn decode_frame(body: &str) -> Result<IncusExecRes, HostError> {
+    let (header, encoded) = body.split_once('\n').ok_or_else(invalid_result)?;
     let mut fields = header.split_whitespace();
     let exit_code = fields
         .next()
         .and_then(|v| v.parse::<u8>().ok())
-        .ok_or_else(invalid)?;
+        .ok_or_else(invalid_result)?;
     let mut lengths = fields.map(str::parse::<usize>);
     let (Some(Ok(stdout_len)), Some(Ok(stderr_len)), None) =
         (lengths.next(), lengths.next(), lengths.next())
     else {
-        return Err(invalid());
+        return Err(invalid_result());
     };
     if stdout_len > STREAM_WITH_OVERFLOW_BYTE || stderr_len > STREAM_WITH_OVERFLOW_BYTE {
-        return Err(invalid());
+        return Err(invalid_result());
     }
-    let bytes = STANDARD.decode(encoded).map_err(|_| invalid())?;
+    let bytes = STANDARD.decode(encoded).map_err(|_| invalid_result())?;
     if bytes.len() != stdout_len + stderr_len {
-        return Err(invalid());
+        return Err(invalid_result());
     }
     if stdout_len > STREAM_LIMIT || stderr_len > STREAM_LIMIT {
         return Err(HostError::new(

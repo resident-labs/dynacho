@@ -1,5 +1,7 @@
+use std::path::{Path, PathBuf};
+
 use super::*;
-use crate::exec_output::{Capture, decode as decode_capture};
+use crate::exec_output::{Capture, SCRATCH, decode as decode_capture};
 
 #[test]
 fn decodes_complete_range_with_nonzero_exit_and_separate_streams() {
@@ -53,7 +55,7 @@ fn guest_wrapper_preserves_results_and_reports_overflow() {
         Capture::new("printf '%s' \"one's output\"; printf '%s' stderr >&2; exit 7").unwrap();
     let second = Capture::new("head -c 262144 /dev/zero; head -c 400000 /dev/zero >&2").unwrap();
     assert_ne!(first.result_path, second.result_path);
-    let scratch = std::env::temp_dir().join(first.result_path.split('/').nth_back(1).unwrap());
+    let scratch = test_scratch(&first);
     let active = scratch.join("exec-active");
     let expired = scratch.join("exec-expired");
     std::fs::create_dir_all(&active).unwrap();
@@ -67,56 +69,61 @@ fn guest_wrapper_preserves_results_and_reports_overflow() {
             .set_times(std::fs::FileTimes::new().set_modified(old))
             .unwrap();
     }
-    let run = |capture: &Capture| {
-        let command = capture
-            .command
-            .replace("/var/lib/nacho/incus-exec", scratch.to_str().unwrap());
-        std::process::Command::new("sh")
-            .args(["-c", &command])
-            .status()
-            .unwrap()
-    };
-    assert!(run(&first).success());
-    assert!(run(&second).success());
+    let result = run_guest_capture(&first, &scratch);
+    let overflow = run_guest_capture(&second, &scratch);
     assert!(!expired.exists());
     assert_eq!(
         std::fs::read_to_string(active.join("out")).unwrap(),
         "still running"
     );
-    let read = |capture: &Capture| HttpResponse {
-        status: 200,
-        headers: BTreeMap::new(),
-        body: std::fs::read_to_string(
-            capture
-                .result_path
-                .replace("/var/lib/nacho/incus-exec", scratch.to_str().unwrap()),
-        )
-        .unwrap(),
-    };
-    let res = decode_capture(&read(&first)).unwrap();
+    let res = decode_capture(&result).unwrap();
     assert_eq!(res.exit_code, 7);
     assert_eq!(res.stdout, "one's output");
     assert_eq!(res.stderr, "stderr");
-    for (command, code) in [
-        ("exit 125", 125),
-        ("exit 126", 126),
-        ("/nonexistent-nacho-incus-test-command", 127),
-    ] {
-        let capture = Capture::new(command).unwrap();
-        assert!(run(&capture).success());
-        let res = decode_capture(&read(&capture)).unwrap();
-        assert_eq!(res.exit_code, code);
-        if code == 127 {
-            assert!(res.stderr.contains(command));
-        }
-    }
-    let overflow = read(&second);
     assert!(overflow.body.starts_with("0 262144 262145\n"));
     assert_eq!(
         decode_capture(&overflow).err().unwrap().code,
         "incus_exec_output_too_large",
     );
     std::fs::remove_dir_all(scratch).unwrap();
+}
+
+#[test]
+fn guest_wrapper_publishes_reserved_child_exits_successfully() {
+    for (command, code) in [
+        ("exit 125", 125),
+        ("exit 126", 126),
+        ("/nonexistent-nacho-incus-test-command", 127),
+    ] {
+        let capture = Capture::new(command).unwrap();
+        let scratch = test_scratch(&capture);
+        let response = run_guest_capture(&capture, &scratch);
+        std::fs::remove_dir_all(scratch).unwrap();
+        let res = decode_capture(&response).unwrap();
+        assert_eq!(res.exit_code, code);
+        if code == 127 {
+            assert!(res.stderr.contains(command));
+        }
+    }
+}
+
+fn test_scratch(capture: &Capture) -> PathBuf {
+    std::env::temp_dir().join(capture.result_path.split('/').nth_back(1).unwrap())
+}
+
+fn run_guest_capture(capture: &Capture, scratch: &Path) -> HttpResponse {
+    let scratch = scratch.to_str().unwrap();
+    let command = capture.command.replace(SCRATCH, scratch);
+    let status = std::process::Command::new("sh")
+        .args(["-c", &command])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    HttpResponse {
+        status: 200,
+        headers: BTreeMap::new(),
+        body: std::fs::read_to_string(capture.result_path.replace(SCRATCH, scratch)).unwrap(),
+    }
 }
 
 fn mock_exec_operation(host: &FakeHost, name: &str, wrapper_status: i32) {
