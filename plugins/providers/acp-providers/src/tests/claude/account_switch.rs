@@ -3,7 +3,7 @@ use dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION;
 use super::*;
 use crate::host::kv_put;
 use crate::manifest::NS;
-use crate::supervisor::{acp_sid_key, persisted_acp_session};
+use crate::supervisor::{PersistedAcpSession, acp_sid_key, persisted_acp_session};
 
 const SESSION: &str = "ses_switch";
 
@@ -48,6 +48,18 @@ async fn scoped_reset_failure_keeps_the_outgoing_conversation() {
     assert_eq!(persisted_acp_session(&host, SESSION).await.unwrap(), old);
 }
 
+async fn saved_handle(host: &FakeHost) -> PersistedAcpSession {
+    persisted_acp_session(host, SESSION).await.unwrap().unwrap()
+}
+
+fn assert_fresh_launch(log: &FakeClaudeLog, count: usize) {
+    let spawns = log.spawn_args.lock().unwrap();
+    assert_eq!(spawns.len(), count);
+    let launch = spawns.last().unwrap();
+    assert!(launch.iter().any(|arg| arg == "--session-id"));
+    assert!(!launch.iter().any(|arg| arg == "--resume"));
+}
+
 #[tokio::test]
 async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() {
     let host = FakeHost::new();
@@ -58,10 +70,7 @@ async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() 
     let log = Arc::new(FakeClaudeLog::default());
     let (state, dir) = claude_test_state("claude-switch", Arc::clone(&log));
     turn_for(&state, &host, "a", "original work").await.unwrap();
-    let old = persisted_acp_session(&host, SESSION)
-        .await
-        .unwrap()
-        .unwrap();
+    let old = saved_handle(&host).await;
     let marker = dir
         .join("sessions")
         .join(SESSION)
@@ -100,17 +109,11 @@ async fn scoped_reset_preserves_the_workspace_and_next_claude_launch_is_fresh() 
     )
     .await
     .unwrap();
-    let new = persisted_acp_session(&host, SESSION)
-        .await
-        .unwrap()
-        .unwrap();
+    let new = saved_handle(&host).await;
     assert_eq!(new.provider_id.as_deref(), Some("claude-code"));
     assert_eq!(new.account_id, "b");
     assert_ne!(new.acp_session_id, old.acp_session_id);
-    let spawns = log.spawn_args.lock().unwrap();
-    assert_eq!(spawns.len(), 2);
-    assert!(spawns[1].iter().any(|arg| arg == "--session-id"));
-    assert!(!spawns[1].iter().any(|arg| arg == "--resume"));
+    assert_fresh_launch(&log, 2);
     assert_eq!(
         log.user_messages.lock().unwrap()[1]["message"]["content"],
         "Read .dyna/transcripts/t1.md and continue."
@@ -124,26 +127,17 @@ async fn selected_claude_account_starts_fresh_without_a_switch_marker_warm_or_co
         let log = Arc::new(FakeClaudeLog::default());
         let (state, _dir) = claude_test_state("claude-selected-account", Arc::clone(&log));
         turn_for(&state, &host, "a", "old prompt").await.unwrap();
-        let old = persisted_acp_session(&host, SESSION)
-            .await
-            .unwrap()
-            .unwrap();
+        let old = saved_handle(&host).await;
         if !warm {
             assert_eq!(state.supervisor.reap_idle(Duration::ZERO).await, [SESSION]);
         }
 
         turn_for(&state, &host, "b", "next prompt").await.unwrap();
 
-        let new = persisted_acp_session(&host, SESSION)
-            .await
-            .unwrap()
-            .unwrap();
+        let new = saved_handle(&host).await;
         assert_eq!(new.account_id, "b");
         assert_ne!(new.acp_session_id, old.acp_session_id);
-        let spawns = log.spawn_args.lock().unwrap();
-        assert_eq!(spawns.len(), 2);
-        assert!(spawns[1].iter().any(|arg| arg == "--session-id"));
-        assert!(!spawns[1].iter().any(|arg| arg == "--resume"));
+        assert_fresh_launch(&log, 2);
         assert!(
             host.calls_to(ACCOUNTS_SERVICE, CLEAR_SESSION_AFFINITY)
                 .is_empty()
@@ -224,16 +218,10 @@ async fn cold_legacy_owner_lookup_errors_propagate_but_an_unknown_owner_starts_f
         .await
         .unwrap();
 
-    let handle = persisted_acp_session(&host, SESSION)
-        .await
-        .unwrap()
-        .unwrap();
+    let handle = saved_handle(&host).await;
     assert_eq!(handle.provider_id.as_deref(), Some("claude-code"));
     assert_ne!(handle.acp_session_id, "legacy");
-    let spawns = log.spawn_args.lock().unwrap();
-    assert_eq!(spawns.len(), 1);
-    assert!(spawns[0].iter().any(|arg| arg == "--session-id"));
-    assert!(!spawns[0].iter().any(|arg| arg == "--resume"));
+    assert_fresh_launch(&log, 1);
 }
 
 #[tokio::test]
