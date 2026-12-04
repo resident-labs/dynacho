@@ -22,6 +22,7 @@ const ALLOWED_SESSION_TOOLS: &[&str] = &[
     "job",
     "post",
     "session",
+    "history",
     "pr",
     "issue",
     "github",
@@ -264,10 +265,12 @@ async fn sessions_on_every_runtime_expose_only_allowed_tools() {
         let sid = format!("ses_allowed_{label}");
         let names = list_session_tools(&host, &sid, runtime).await;
         assert_tools_allowed(label, &names);
-        assert!(
-            names.iter().any(|n| n == "post") && names.iter().any(|n| n == "session"),
-            "{label}: missing core dyna tools in {names:?}"
-        );
+        for tool in ["post", "session", "history"] {
+            assert!(
+                names.iter().any(|name| name == tool),
+                "{label}: missing {tool} in {names:?}"
+            );
+        }
         if matches!(label, "incus" | "boat") {
             assert!(
                 names.iter().any(|n| n == "search_files"),

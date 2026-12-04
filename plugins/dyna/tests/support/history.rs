@@ -1,5 +1,6 @@
 use std::sync::atomic::Ordering;
 
+use nacho_contracts::exec::CodeModeRunRes;
 use nacho_contracts::llm::ToolDef;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::tools::ListToolsRes;
@@ -108,6 +109,14 @@ async fn registered_native_and_link_definitions_advertise_the_same_contract() {
         .unwrap();
     assert_eq!(native_def.parameters, link_def.parameters);
     assert_eq!(native_def.parameters["additionalProperties"], false);
+    assert!(native_def.parameters.get("oneOf").is_none());
+    assert!(
+        native_def.parameters["properties"]
+            .as_object()
+            .unwrap()
+            .values()
+            .all(Value::is_object)
+    );
     assert!(native_def.description.contains("UTF-8 byte"));
     assert_eq!(native_def.description, link_def.description);
 }
@@ -334,12 +343,41 @@ async fn pages_escaped_multibyte_tool_output_without_skipping_bytes() {
         }),
     )
     .await;
+    assert_reconstructed_tool_result(&kernel, &root, seq, &text).await;
+}
+
+#[tokio::test]
+async fn pages_both_codemode_streams_without_exposing_other_result_fields() {
+    let (kernel, _) = history_kernel().await;
+    let (_, root) = create_room_ids(&kernel).await.unwrap();
+    let stdout = "stdout é💡\n".repeat(1_000);
+    let stderr = "stderr \u{001f}終\n".repeat(1_000);
+    let expected = format!("stdout:\n{stdout}\n\nstderr:\n{stderr}");
+    let result = CodeModeRunRes {
+        stdout,
+        stderr,
+        exit_code: 1,
+        files_modified: vec!["private-modified-path".to_owned()],
+        files_deleted: vec!["private-deleted-path".to_owned()],
+        backend_used: "private-backend".to_owned(),
+    };
+    let seq = append(
+        &kernel,
+        &root,
+        "tool_result",
+        json!({"name":"code_exec", "result":result, "internal":"private-metadata"}),
+    )
+    .await;
+    assert_reconstructed_tool_result(&kernel, &root, seq, &expected).await;
+}
+
+async fn assert_reconstructed_tool_result(kernel: &Kernel, root: &str, seq: u64, text: &str) {
     let mut offset = 0;
     let mut reconstructed = String::new();
     loop {
         let result = native(
-            &kernel,
-            &root,
+            kernel,
+            root,
             json!({"action":"read","seq":seq,"offset":offset}),
         )
         .await

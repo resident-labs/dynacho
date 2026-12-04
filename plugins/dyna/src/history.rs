@@ -79,13 +79,15 @@ impl VisibleKind {
             ),
             Self::ToolResult => {
                 let result = &payload["result"];
-                Cow::Borrowed(
-                    result["output"]
-                        .as_str()
-                        .filter(|text| !text.is_empty())
-                        .or_else(|| result["summary"].as_str())
-                        .unwrap_or_default(),
-                )
+                if let Some(output) = result["output"].as_str().filter(|text| !text.is_empty()) {
+                    return Cow::Borrowed(output);
+                }
+                let stdout = result["stdout"].as_str().unwrap_or_default();
+                let stderr = result["stderr"].as_str().unwrap_or_default();
+                match (stdout, stderr) {
+                    ("", "") => Cow::Borrowed(result["summary"].as_str().unwrap_or_default()),
+                    _ => Cow::Owned(format!("stdout:\n{stdout}\n\nstderr:\n{stderr}")),
+                }
             }
         }
     }
