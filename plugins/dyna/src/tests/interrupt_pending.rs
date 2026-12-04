@@ -145,7 +145,9 @@ async fn owner_says(rig: &Rig, session_id: &str, text: &str) {
         .unwrap();
 }
 
-async fn seed_acp_session(rig: &Rig, session_id: &str) {
+const AT: i64 = 1_700_000_000_000;
+
+async fn seed_binding(rig: &Rig, session_id: &str, room_turn_id: &str, runtime: Option<&str>) {
     use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
     handoff_state::save(
         &rig.host,
@@ -156,9 +158,9 @@ async fn seed_acp_session(rig: &Rig, session_id: &str) {
                 model: "default".into(),
                 account: "mock-account".into(),
                 reasoning: None,
-                runtime: Some("acp".into()),
+                runtime: runtime.map(str::to_owned),
             },
-            room_turn_id: "turn_1".into(),
+            room_turn_id: room_turn_id.into(),
             loop_turn_id: 1,
             route_provider: "mock".into(),
             route_model: "default".into(),
@@ -171,71 +173,69 @@ async fn seed_acp_session(rig: &Rig, session_id: &str) {
 }
 
 #[tokio::test]
-async fn a_message_not_newer_than_since_ms_does_not_interrupt() {
+async fn an_api_session_ignores_since_ms_for_the_owner() {
     let rig = rig().await;
     let sid = rig.worker.session.id.clone();
-    rig.host.set_now_ms(1_700_000_000_000);
+    rig.host.set_now_ms(AT);
     owner_says(&rig, &sid, "look").await;
-    rig.host.set_now_ms(1_700_000_005_000);
+    rig.host.set_now_ms(AT + 5_000);
     let owner = json!({ "kind": "owner", "name": "owner" });
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_699_999_999_000)).await,
-        owner
-    );
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_699_999_999_999)).await,
-        owner
-    );
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_000_000)).await,
-        Value::Null
-    );
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
-        Value::Null
-    );
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, owner);
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 60_000)).await, owner);
     assert_eq!(interrupt(&rig, &sid).await, owner);
 }
 
 #[tokio::test]
-async fn an_ancestor_message_not_newer_than_since_ms_does_not_interrupt() {
+async fn an_api_session_ignores_since_ms_for_an_ancestor() {
     let rig = rig().await;
     let sid = rig.worker.session.id.clone();
-    rig.host.set_now_ms(1_700_000_000_000);
+    rig.host.set_now_ms(AT);
     post_as(&rig, &rig.root.id, "worker").await;
-    rig.host.set_now_ms(1_700_000_005_000);
+    rig.host.set_now_ms(AT + 5_000);
     let above = json!({ "kind": "above", "name": rig.root.name });
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, above);
+}
+
+#[tokio::test]
+async fn an_acp_session_cuts_a_message_off_at_since_ms() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    seed_binding(&rig, &sid, "turn_1", Some("acp")).await;
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
+    let owner = json!({ "kind": "owner", "name": "owner" });
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 1)).await, Value::Null);
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT)).await, owner);
+    rig.host.set_now_ms(AT + 10_000);
+    owner_says(&rig, &sid, "again").await;
+    assert_eq!(interrupt_since(&rig, &sid, Some(AT + 5_000)).await, owner);
+}
+
+#[tokio::test]
+async fn a_binding_for_another_turn_leaves_the_message_interrupting() {
+    let rig = rig().await;
+    let sid = rig.worker.session.id.clone();
+    seed_binding(&rig, &sid, "turn_9", Some("acp")).await;
+    rig.host.set_now_ms(AT);
+    owner_says(&rig, &sid, "look").await;
+    rig.host.set_now_ms(AT + 5_000);
     assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_699_999_999_000)).await,
-        above
-    );
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
-        Value::Null
+        interrupt_since(&rig, &sid, Some(AT + 1)).await,
+        json!({ "kind": "owner", "name": "owner" })
     );
 }
 
 #[tokio::test]
-async fn an_acp_session_hears_only_a_message_newer_than_since_ms() {
+async fn a_binding_without_a_runtime_leaves_the_message_interrupting() {
     let rig = rig().await;
     let sid = rig.worker.session.id.clone();
-    seed_acp_session(&rig, &sid).await;
-    rig.host.set_now_ms(1_700_000_000_000);
+    seed_binding(&rig, &sid, "turn_1", None).await;
+    rig.host.set_now_ms(AT);
     owner_says(&rig, &sid, "look").await;
-    rig.host.set_now_ms(1_700_000_005_000);
-    let owner = json!({ "kind": "owner", "name": "owner" });
+    rig.host.set_now_ms(AT + 5_000);
     assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_699_999_999_000)).await,
-        owner
-    );
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
-        Value::Null
-    );
-    rig.host.set_now_ms(1_700_000_010_000);
-    owner_says(&rig, &sid, "again").await;
-    assert_eq!(
-        interrupt_since(&rig, &sid, Some(1_700_000_005_000)).await,
-        owner
+        interrupt_since(&rig, &sid, Some(AT + 1)).await,
+        json!({ "kind": "owner", "name": "owner" })
     );
 }
