@@ -9,7 +9,6 @@ use super::{events, nodes};
 use crate::host::{Host, call_json};
 
 const EVENT_PAGE_LIMIT: usize = 1000;
-const MAX_PAGES_PER_RENDER: usize = 8;
 const MAX_CACHED_SESSIONS: usize = 4;
 
 type CachedSlot = Arc<Mutex<SessionEntry>>;
@@ -66,8 +65,13 @@ struct EventDelta {
 struct SessionEntry {
     cursor: u64,
     events: VecDeque<SessionEvent>,
-    nodes: Vec<UiNode>,
-    last_error: Option<String>,
+}
+
+pub(crate) struct HistoryView {
+    pub(crate) nodes: Vec<UiNode>,
+    pub(crate) last_error: Option<String>,
+    pub(crate) empty_log: bool,
+    pub(crate) refresh_notice: Option<UiNode>,
 }
 
 impl SessionEntry {
@@ -75,12 +79,10 @@ impl SessionEntry {
         Self {
             cursor: 0,
             events: VecDeque::new(),
-            nodes: Vec::new(),
-            last_error: None,
         }
     }
 
-    fn apply_delta(&mut self, delta: EventDelta, place: &events::PostPlace<'_>) {
+    fn apply_delta(&mut self, delta: EventDelta) {
         if delta.events.is_empty() || delta.cursor <= self.cursor {
             return;
         }
@@ -95,23 +97,32 @@ impl SessionEntry {
         }
         push_retained(&mut self.events, fresh);
         self.cursor = delta.cursor;
-        self.rebuild_projection(place);
     }
 
-    fn rebuild_projection(&mut self, place: &events::PostPlace<'_>) {
+    fn render_output(&mut self, place: &events::PostPlace<'_>, error: Option<&str>) -> HistoryView {
+        if self.cursor == 0 {
+            if let Some(message) = error {
+                return HistoryView {
+                    nodes: vec![read_error_card(message)],
+                    last_error: None,
+                    empty_log: false,
+                    refresh_notice: None,
+                };
+            }
+            return HistoryView {
+                nodes: Vec::new(),
+                last_error: None,
+                empty_log: true,
+                refresh_notice: None,
+            };
+        }
         let slice = self.events.make_contiguous();
-        self.nodes = events::build(slice, place);
-        self.last_error = events::last_error_message(slice);
-    }
-
-    fn render_output(&self, error: Option<&str>) -> (Vec<UiNode>, Option<String>) {
-        if !self.nodes.is_empty() {
-            return (self.nodes.clone(), self.last_error.clone());
+        HistoryView {
+            nodes: events::build(slice, place),
+            last_error: events::last_error_message(slice),
+            empty_log: false,
+            refresh_notice: error.map(|_| refresh_error_notice()),
         }
-        if let Some(message) = error {
-            return (vec![read_error_card(message)], None);
-        }
-        (Vec::new(), None)
     }
 }
 
@@ -123,26 +134,25 @@ pub(crate) struct LoadedHistory {
 }
 
 impl LoadedHistory {
-    pub(crate) fn into_nodes(
+    pub(crate) fn into_view(
         self,
         cache: &SessionEventsCache,
         place: &events::PostPlace<'_>,
-    ) -> (Vec<UiNode>, Option<String>) {
+    ) -> HistoryView {
         if let Some(slot) = self.slot {
             return commit_existing(&slot, self.delta, self.error.as_deref(), place);
         }
         if self.delta.events.is_empty()
             && let Some(message) = self.error.as_deref()
         {
-            return fallback_or_error(cache, &self.session_id, message);
+            return fallback_or_error(cache, &self.session_id, message, place);
         }
         let mut entry = SessionEntry::empty();
         if !self.delta.events.is_empty() {
             entry.events = self.delta.events;
             entry.cursor = self.delta.cursor;
-            entry.rebuild_projection(place);
         }
-        let out = entry.render_output(self.error.as_deref());
+        let out = entry.render_output(place, self.error.as_deref());
         match cache.insert_if_absent(&self.session_id, entry) {
             InsertOutcome::Inserted => out,
             InsertOutcome::Existing(existing, entry) => commit_existing(
@@ -170,7 +180,7 @@ pub(crate) async fn load<H: Host + ?Sized>(
     let mut events = VecDeque::new();
     let mut error = None;
 
-    for _ in 0..MAX_PAGES_PER_RENDER {
+    loop {
         match fetch_events_page(host, session_id, cursor).await {
             Ok(page) if page.is_empty() => break,
             Ok(page) => match page_next_cursor(&page, session_id, cursor) {
@@ -203,22 +213,28 @@ fn commit_existing(
     delta: EventDelta,
     error: Option<&str>,
     place: &events::PostPlace<'_>,
-) -> (Vec<UiNode>, Option<String>) {
+) -> HistoryView {
     let mut guard = slot.lock().unwrap_or_else(|err| err.into_inner());
-    guard.apply_delta(delta, place);
-    guard.render_output(error)
+    guard.apply_delta(delta);
+    guard.render_output(place, error)
 }
 
 fn fallback_or_error(
     cache: &SessionEventsCache,
     session_id: &str,
     message: &str,
-) -> (Vec<UiNode>, Option<String>) {
+    place: &events::PostPlace<'_>,
+) -> HistoryView {
     if let Some(existing) = cache.get(session_id) {
-        let guard = existing.lock().unwrap_or_else(|err| err.into_inner());
-        return guard.render_output(Some(message));
+        let mut guard = existing.lock().unwrap_or_else(|err| err.into_inner());
+        return guard.render_output(place, Some(message));
     }
-    (vec![read_error_card(message)], None)
+    HistoryView {
+        nodes: vec![read_error_card(message)],
+        last_error: None,
+        empty_log: false,
+        refresh_notice: None,
+    }
 }
 
 async fn fetch_events_page<H: Host + ?Sized>(
@@ -273,4 +289,8 @@ fn read_error_card(message: &str) -> UiNode {
         tone: UiTone::Danger,
         children: vec![nodes::text(message, TextSize::Sm, UiTone::Danger)],
     }
+}
+
+fn refresh_error_notice() -> UiNode {
+    nodes::text("Couldn't refresh messages", TextSize::Xs, UiTone::Danger)
 }

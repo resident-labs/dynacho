@@ -40,16 +40,17 @@ pub(crate) async fn stage<H: Host + ?Sized>(
     )
     .await;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
-    let (mut transcript, last_error) = loaded_events.into_nodes(cache, input.place);
+    let history = loaded_events.into_view(cache, input.place);
     let session = &input.selected.session;
     let queued = pending::owner_pending(
         host,
         &session.room_id,
         session_id,
         input.selected.busy,
-        last_error.as_deref(),
+        history.last_error.as_deref(),
     )
     .await;
+    let mut transcript = history.nodes;
     transcript.extend(queued);
     let bottom_left = if session.state == SessionState::Closed {
         Vec::new()
@@ -69,14 +70,15 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         bottom_left,
         suggest: Vec::new(),
     };
+    let extras = StreamExtras {
+        running,
+        draft: stream_draft.as_deref(),
+        exec_draft: exec_draft.as_ref(),
+        empty_placeholder: history.empty_log.then_some("No messages yet"),
+        notice: history.refresh_notice,
+    };
     let main = vec![
-        stream(
-            format!("{SCROLL_ID_PREFIX}{session_id}"),
-            transcript,
-            running,
-            stream_draft.as_deref(),
-            exec_draft.as_ref(),
-        ),
+        stream(format!("{SCROLL_ID_PREFIX}{session_id}"), transcript, extras),
         dock(composer, None),
     ];
     stage_body(main, input.panel)
@@ -102,8 +104,12 @@ pub(crate) fn feed_stage(
     composer: ComposerData,
     quote: Option<UiNode>,
 ) -> UiNode {
+    let extras = StreamExtras {
+        empty_placeholder: Some("No messages yet"),
+        ..StreamExtras::default()
+    };
     nodes::stage(vec![
-        stream(scroll_id, children, false, None, None),
+        stream(scroll_id, children, extras),
         dock(composer, quote),
     ])
 }
@@ -209,28 +215,41 @@ pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<
     }
 }
 
-fn stream(
-    scroll_id: String,
-    mut children: Vec<UiNode>,
+#[derive(Default)]
+struct StreamExtras<'a> {
     running: bool,
-    draft: Option<&str>,
-    exec_draft: Option<&ExecStreamDraft>,
-) -> UiNode {
+    draft: Option<&'a str>,
+    exec_draft: Option<&'a ExecStreamDraft>,
+    empty_placeholder: Option<&'static str>,
+    notice: Option<UiNode>,
+}
+
+fn stream(scroll_id: String, mut children: Vec<UiNode>, extras: StreamExtras<'_>) -> UiNode {
     let mut live_items = Vec::new();
-    if let Some(exec) = exec_draft {
+    if let Some(exec) = extras.exec_draft {
         live_items.push(live_exec_output(exec));
     }
-    if let Some(text) = draft {
+    if let Some(text) = extras.draft {
         live_items.push(live_draft(text));
     }
-    if running {
-        live_items.push(running_row(draft.is_some(), exec_draft.is_some()));
+    if extras.running {
+        live_items.push(running_row(
+            extras.draft.is_some(),
+            extras.exec_draft.is_some(),
+        ));
     }
-    if children.is_empty() && live_items.is_empty() {
-        children.push(nodes::text("No messages yet", TextSize::Sm, UiTone::Muted));
+    if children.is_empty()
+        && live_items.is_empty()
+        && extras.notice.is_none()
+        && let Some(empty) = extras.empty_placeholder
+    {
+        children.push(nodes::text(empty, TextSize::Sm, UiTone::Muted));
     }
     if !live_items.is_empty() {
         append_live_items(&mut children, live_items);
+    }
+    if let Some(notice) = extras.notice {
+        children.push(notice);
     }
     let inner = nodes::centered(736, 18, children);
     UiNode::Scroll {

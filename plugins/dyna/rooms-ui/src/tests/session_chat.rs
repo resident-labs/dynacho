@@ -475,36 +475,29 @@ async fn short_nonempty_pages_continue_until_empty() {
 }
 
 #[tokio::test]
-async fn finite_budget_persists_progress_and_resumes_next_render() {
+async fn long_session_pages_to_tail_on_first_render_then_reads_from_cursor() {
     let (host, calls) = recording_host();
     let (_, sid) = select_lead(&host).await;
     *host.session_events.lock().unwrap() = numbered_messages(&sid, 9500);
 
     let first = page(&host).await;
-    let first_calls = take_calls(&calls);
-    assert_eq!(first_calls.len(), 8);
-    assert_eq!(first_calls[0], (0, Some(1000)));
-    assert_eq!(first_calls[7], (7000, Some(1000)));
-    assert!(!first.contains("msg-7000"));
-    assert!(first.contains("msg-7001"));
-    assert!(first.contains("msg-8000"));
-    assert!(!first.contains("msg-8001"));
+    let mut expected_calls: Vec<(u64, Option<u64>)> =
+        (0..10).map(|i| (i * 1000, Some(1000))).collect();
+    expected_calls.push((9500, Some(1000)));
+    assert_eq!(take_calls(&calls), expected_calls);
+    assert!(!first.contains("msg-8500"));
+    assert!(first.find("msg-8501").unwrap() < first.find("msg-9001").unwrap());
+    assert!(first.find("msg-9001").unwrap() < first.find("msg-9500").unwrap());
     assert!(!first.contains("Couldn't load messages"));
+    assert!(!first.contains("Couldn't refresh messages"));
     assert!(!first.contains("No messages yet"));
 
     let second = page(&host).await;
-    assert_eq!(
-        take_calls(&calls),
-        vec![(8000, Some(1000)), (9000, Some(1000)), (9500, Some(1000))]
-    );
-    assert!(!second.contains("msg-8500"));
-    assert!(second.find("msg-8501").unwrap() < second.find("msg-9001").unwrap());
-    assert!(second.find("msg-9001").unwrap() < second.find("msg-9500").unwrap());
-
-    let third = page(&host).await;
     assert_eq!(take_calls(&calls), vec![(9500, Some(1000))]);
-    assert!(third.contains("msg-8501"));
-    assert!(third.contains("msg-9500"));
+    assert!(!second.contains("msg-8500"));
+    assert!(second.contains("msg-8501"));
+    assert!(second.contains("msg-9500"));
+    assert!(!second.contains("Couldn't refresh messages"));
 }
 
 #[tokio::test]
@@ -536,9 +529,10 @@ async fn later_page_failure_retains_tail_preserves_draft_and_resumes() {
 
     let first = page(&host).await;
     assert_eq!(take_calls(&calls), vec![(0, Some(1000)), (1000, Some(1000))]);
-    assert!(first.contains("msg-0001"));
-    assert!(first.contains("msg-1000"));
-    assert!(first.contains("still typing"));
+    assert!(first.find("msg-0001").unwrap() < first.find("msg-1000").unwrap());
+    assert!(first.find("msg-1000").unwrap() < first.find("still typing").unwrap());
+    assert!(first.find("still typing").unwrap() < first.find("Couldn't refresh messages").unwrap());
+    assert!(!first.contains("Couldn't load messages"));
     assert!(!first.contains("No messages yet"));
 
     fail_later.store(false, Ordering::SeqCst);
@@ -549,6 +543,9 @@ async fn later_page_failure_retains_tail_preserves_draft_and_resumes() {
     );
     assert!(!second.contains("msg-0500"));
     assert!(second.find("msg-0501").unwrap() < second.find("msg-1500").unwrap());
+    assert!(second.contains("still typing"));
+    assert!(!second.contains("Couldn't refresh messages"));
+    assert!(!second.contains("Couldn't load messages"));
 }
 
 #[tokio::test]
@@ -570,8 +567,9 @@ async fn nonadvancing_cursor_on_later_page_retains_tail_and_stops() {
 
     let rendered = page(&host).await;
     assert_eq!(*calls.lock().unwrap(), 2);
-    assert!(rendered.contains("msg-0001"));
-    assert!(rendered.contains("msg-1000"));
+    assert!(rendered.find("msg-0001").unwrap() < rendered.find("msg-1000").unwrap());
+    assert!(rendered.find("msg-1000").unwrap() < rendered.find("Couldn't refresh messages").unwrap());
+    assert!(!rendered.contains("Couldn't load messages"));
     assert!(!rendered.contains("No messages yet"));
 }
 
@@ -606,10 +604,12 @@ async fn first_page_failures_render_read_error_never_no_messages_yet() {
     assert!(err.contains("Couldn't load messages"));
     assert!(err.contains("log offline"));
     assert!(err.contains("live while broken"));
+    assert!(!err.contains("Couldn't refresh messages"));
     assert!(!err.contains("No messages yet"));
 
     let bad_json = render_first_page_failure(|_| Ok(json!({ "broken": true })), false).await;
     assert!(bad_json.contains("Couldn't load messages"));
+    assert!(!bad_json.contains("Couldn't refresh messages"));
     assert!(!bad_json.contains("No messages yet"));
 
     let bad_cursor = render_first_page_failure(
@@ -622,6 +622,7 @@ async fn first_page_failures_render_read_error_never_no_messages_yet() {
     )
     .await;
     assert!(bad_cursor.contains("Couldn't load messages"));
+    assert!(!bad_cursor.contains("Couldn't refresh messages"));
     assert!(!bad_cursor.contains("No messages yet"));
 }
 
@@ -631,13 +632,10 @@ async fn cached_refresh_failure_retains_tail_and_cached_empty_failure_renders_er
     let failing = Arc::clone(&fail);
     let host = FakeHost {
         services: Some(Box::new(move |service, method, _| {
-            if service == services::SESSION
+            let broken = service == services::SESSION
                 && method == "get_events"
-                && failing.load(Ordering::SeqCst)
-            {
-                return Some(Ok(json!({ "broken": true })));
-            }
-            None
+                && failing.load(Ordering::SeqCst);
+            broken.then(|| Ok(json!({ "broken": true })))
         })),
         ..FakeHost::default()
     };
@@ -646,6 +644,7 @@ async fn cached_refresh_failure_retains_tail_and_cached_empty_failure_renders_er
     let warm = page(&host).await;
     assert!(warm.contains("msg-0201"));
     assert!(warm.contains("msg-1200"));
+    assert!(!warm.contains("Couldn't refresh messages"));
 
     let empty = start_child(&host, &room_id, "empty", &sid).await;
     host.set_selection(Some(room_id.as_str()), Some(empty.session.id.as_str()));
@@ -654,15 +653,139 @@ async fn cached_refresh_failure_retains_tail_and_cached_empty_failure_renders_er
     fail.store(true, Ordering::SeqCst);
     let empty_err = page(&host).await;
     assert!(empty_err.contains("Couldn't load messages"));
+    assert!(!empty_err.contains("Couldn't refresh messages"));
     assert!(!empty_err.contains("No messages yet"));
 
     host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
     set_live_draft(&host, &sid, "draft during outage", None);
     let kept = page(&host).await;
-    assert!(kept.contains("msg-0201"));
-    assert!(kept.contains("msg-1200"));
-    assert!(kept.contains("draft during outage"));
+    assert!(kept.find("msg-0201").unwrap() < kept.find("msg-1200").unwrap());
+    assert!(kept.find("msg-1200").unwrap() < kept.find("draft during outage").unwrap());
+    assert!(
+        kept.find("draft during outage").unwrap() < kept.find("Couldn't refresh messages").unwrap()
+    );
+    assert!(!kept.contains("Couldn't load messages"));
     assert!(!kept.contains("No messages yet"));
+
+    fail.store(false, Ordering::SeqCst);
+    let recovered = page(&host).await;
+    assert!(recovered.contains("msg-0201"));
+    assert!(recovered.contains("msg-1200"));
+    assert!(recovered.contains("draft during outage"));
+    assert!(!recovered.contains("Couldn't refresh messages"));
+
+    host.session_events
+        .lock()
+        .unwrap()
+        .extend(numbered_range(&sid, 1201, 1202));
+    let resumed = page(&host).await;
+    assert!(!resumed.contains("msg-0202"));
+    assert!(resumed.contains("msg-0203"));
+    assert!(resumed.contains("msg-1202"));
+    assert!(!resumed.contains("Couldn't refresh messages"));
+}
+
+#[tokio::test]
+async fn hidden_retained_tail_does_not_show_no_messages_yet() {
+    let (host, calls) = recording_host();
+    let (_, sid) = select_lead(&host).await;
+    let mut events = numbered_range(&sid, 1, 5);
+    events.extend((6..=1005).map(|seq| {
+        event(
+            seq,
+            &sid,
+            "context_message",
+            json!({ "content": format!("ctx-{seq}") }),
+        )
+    }));
+    *host.session_events.lock().unwrap() = events;
+
+    let first = page(&host).await;
+    assert_eq!(
+        take_calls(&calls),
+        vec![(0, Some(1000)), (1000, Some(1000)), (1005, Some(1000))]
+    );
+    assert!(!first.contains("No messages yet"));
+    assert!(!first.contains("Couldn't load messages"));
+    assert!(!first.contains("Couldn't refresh messages"));
+    assert!(!first.contains("msg-0001"));
+    assert!(!first.contains("ctx-1005"));
+    assert!(first.contains("\"type\":\"composer\""));
+
+    let second = page(&host).await;
+    assert_eq!(take_calls(&calls), vec![(1005, Some(1000))]);
+    assert!(!second.contains("No messages yet"));
+    assert!(!second.contains("Couldn't load messages"));
+    assert!(!second.contains("Couldn't refresh messages"));
+}
+
+fn post_events_for_rename(sid: &str, root_id: &str, ci_id: &str) -> Vec<Value> {
+    let sent_output =
+        json!({ "event_id": "e1", "seq": 1, "delivered_to": [root_id, ci_id] }).to_string();
+    vec![
+        event(1, sid, "user_message", json!({ "content": "report" })),
+        event(
+            2,
+            sid,
+            "tool_call",
+            json!({
+                "call_id": "p2",
+                "name": "post",
+                "arguments": { "text": "Status", "mentions": ["@parent", "ci-lead"] }
+            }),
+        ),
+        event(
+            3,
+            sid,
+            "tool_result",
+            json!({
+                "call_id": "p2",
+                "result": { "ok": true, "summary": "post sent", "output": sent_output }
+            }),
+        ),
+        event(
+            4,
+            sid,
+            "tool_call",
+            json!({
+                "call_id": "p4",
+                "name": "post",
+                "arguments": { "text": "Heads up", "mentions": ["@siblings"] }
+            }),
+        ),
+    ]
+}
+
+#[tokio::test]
+async fn cached_post_labels_update_on_room_and_session_rename_without_new_events() {
+    let (host, calls) = recording_host();
+    let created = setup_room(&host).await;
+    let room_id = created.room.id;
+    let root_id = created.root_session.id;
+    let lead = start_child(&host, &room_id, "lead", &root_id).await;
+    let ci = start_child(&host, &room_id, "ci-lead", &root_id).await;
+    let sid = lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+    *host.session_events.lock().unwrap() = post_events_for_rename(&sid, &root_id, &ci.session.id);
+
+    let first = page(&host).await;
+    assert_eq!(take_calls(&calls), vec![(0, Some(1000)), (4, Some(1000))]);
+    assert!(first.contains("\"→ root, ci-lead in #dyna\""));
+    assert!(first.contains("\"→ ci-lead in #dyna\""));
+
+    let rename = json!({ "room_id": &room_id, "name": "ops" });
+    owner_call(&host, "update_room", rename).await.unwrap();
+    let tree_key = format!("room:{room_id}");
+    let mut tree = host.rooms_kv_get("dyna_rooms_tree", &tree_key).await.unwrap();
+    tree["sessions"][&ci.session.id]["name"] = json!("release-ci");
+    host.rooms_kv_put("dyna_rooms_tree", &tree_key, tree).await;
+
+    let second = page(&host).await;
+    assert_eq!(take_calls(&calls), vec![(4, Some(1000))]);
+    assert!(second.contains("\"→ root, release-ci in #ops\""));
+    assert!(second.contains("\"→ release-ci in #ops\""));
+    assert!(!second.contains("ci-lead"));
+    assert!(!second.contains("#dyna"));
 }
 
 #[tokio::test]
