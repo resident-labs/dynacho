@@ -1,3 +1,5 @@
+use std::error::Error;
+
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::{Path, Request};
@@ -8,7 +10,7 @@ use tower::ServiceExt as _;
 use super::{guard_stock_routes, stock_browser_handler};
 
 #[tokio::test]
-async fn stock_reentry_accepts_only_the_matching_browser_route() {
+async fn stock_reentry_accepts_only_the_matching_browser_route() -> Result<(), Box<dyn Error>> {
     let stock = guard_stock_routes(
         Router::new()
             .route(
@@ -47,15 +49,14 @@ async fn stock_reentry_accepts_only_the_matching_browser_route() {
                 Request::builder()
                     .method(method)
                     .uri(path)
-                    .body(Body::empty())
-                    .unwrap(),
+                    .body(Body::empty())?,
             )
-            .await
-            .unwrap();
+            .await?;
         assert_eq!(response.status(), status, "{path}");
         assert_eq!(
-            to_bytes(response.into_body(), 100).await.unwrap().as_ref(),
+            to_bytes(response.into_body(), 100).await?.as_ref(),
             body.as_bytes()
         );
     }
+    Ok(())
 }
