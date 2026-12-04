@@ -1,3 +1,4 @@
+pub(crate) use dyna_marketplace::{Catalog, CatalogBundle, CatalogPlugin};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -20,42 +21,6 @@ pub(crate) struct PluginRow {
     pub state: Value,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Catalog {
-    #[serde(default)]
-    pub plugins: Vec<CatalogPlugin>,
-    #[serde(default)]
-    pub bundles: Vec<CatalogBundle>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct CatalogPlugin {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub source_url: String,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct CatalogBundle {
-    pub id: String,
-    pub name: String,
-    pub version: String,
-    #[serde(default)]
-    pub summary: String,
-    #[serde(default)]
-    pub category: String,
-    #[serde(default)]
-    pub source_url: String,
-    #[serde(default)]
-    pub plugins: Vec<String>,
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct PluginsViewState {
     #[serde(default)]
@@ -73,7 +38,6 @@ pub(crate) struct PluginsViewState {
 pub(crate) enum CatalogState {
     #[default]
     NotLoaded,
-    Loading,
     Loaded {
         catalog: Catalog,
     },
@@ -89,12 +53,8 @@ impl CatalogState {
         match self {
             Self::Loaded { catalog } => Some(catalog),
             Self::Error { cached, .. } => cached.as_ref(),
-            Self::NotLoaded | Self::Loading => None,
+            Self::NotLoaded => None,
         }
-    }
-
-    pub(crate) fn is_loading(&self) -> bool {
-        matches!(self, Self::Loading)
     }
 }
 

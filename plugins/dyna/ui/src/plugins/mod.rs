@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::api::invalid_action;
 use crate::host::{Host, HostError, decode};
-use crate::manifest::{ID, MARKETPLACE_SERVICE, SERVICE};
+use crate::manifest::{ID, SERVICE};
 use crate::shell::{self, PLUGINS_PROVIDER_ID};
 use crate::store;
 
@@ -184,17 +184,11 @@ fn tabs_bar(
             tab_button("browse", &browse_label, "package", tab),
         ],
     );
-    let refresh_label = if catalog.is_loading() {
-        "Refreshing..."
-    } else {
-        "Refresh"
-    };
     let refresh = Action::new(ID, "marketplace-refresh", SERVICE, ACTION_REFRESH)
         .icon("refresh-cw")
-        .label(refresh_label)
+        .label("Refresh")
         .tooltip("Fetch official signed catalog")
         .variant(ButtonVariant::Secondary)
-        .disabled(catalog.is_loading())
         .build();
     nodes::justify_row(10, Justify::Between, vec![left, refresh])
 }
@@ -294,11 +288,13 @@ async fn set_category<H: Host + ?Sized>(
 }
 
 async fn refresh_catalog<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    let previous = load_catalog_state(host).await.cached_catalog().cloned();
-    store::put(host, CATALOG_STATE_KEY, &CatalogState::Loading).await?;
-    emit_plugins_updated(host).await;
+    let previous = store::get::<_, CatalogState>(host, CATALOG_STATE_KEY)
+        .await?
+        .unwrap_or_default()
+        .cached_catalog()
+        .cloned();
     let fetched = host
-        .call(MARKETPLACE_SERVICE, "refresh", json!({}))
+        .call(dyna_marketplace::SERVICE, "refresh", json!({}))
         .await
         .and_then(decode::<Catalog>);
     match fetched {

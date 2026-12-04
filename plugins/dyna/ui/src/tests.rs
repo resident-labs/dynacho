@@ -37,6 +37,15 @@ struct FakeHost {
 
 impl FakeHost {
     fn kv_get(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(message) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("kv_get")
+            .cloned()
+        {
+            return Err(HostError::new("storage_error", message));
+        }
         let req: KvGetReq = decode(input)?;
         let guard = self.kv.lock().unwrap_or_else(|e| e.into_inner());
         let value = guard.get(&(req.namespace, req.key)).cloned();
@@ -44,6 +53,15 @@ impl FakeHost {
     }
 
     fn kv_put(&self, input: Value) -> Result<Value, HostError> {
+        if let Some(message) = self
+            .failing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get("kv_put")
+            .cloned()
+        {
+            return Err(HostError::new("storage_error", message));
+        }
         let req: KvPutReq = decode(input)?;
         self.kv
             .lock()
@@ -294,9 +312,7 @@ impl FakeHost {
             (services::STORAGE, "kv_get") => self.kv_get(input),
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::KERNEL_CONTROL, "status") => self.kernel_status_call(),
-            (crate::manifest::MARKETPLACE_SERVICE, "refresh") => {
-                self.marketplace_refresh_call(&input)
-            }
+            (dyna_marketplace::SERVICE, "refresh") => self.marketplace_refresh_call(&input),
             (services::RUNTIMES, "list") => {
                 let runtimes = self.runtimes.lock().unwrap_or_else(|e| e.into_inner());
                 Ok(runtimes

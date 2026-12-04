@@ -23,9 +23,6 @@ pub(super) fn section(
         CatalogState::NotLoaded => {
             sections.push(not_loaded_card());
         }
-        CatalogState::Loading => {
-            sections.push(loading_card());
-        }
         CatalogState::Error { message, cached } => {
             if let Some(catalog) = cached {
                 sections.push(error_banner(message));
@@ -191,15 +188,6 @@ fn not_loaded_card() -> UiNode {
     )
 }
 
-fn loading_card() -> UiNode {
-    state_action_card(
-        "Loading official catalog...",
-        "Fetching and verifying the signed plugin index from the official Nacho catalog.",
-        UiTone::Default,
-        None,
-    )
-}
-
 fn empty_catalog_card() -> UiNode {
     let refresh = Action::new(ID, "marketplace-refresh-again", SERVICE, ACTION_REFRESH)
         .icon("refresh-cw")
@@ -284,9 +272,6 @@ fn banner_subtitle(state: &CatalogState) -> String {
     match state {
         CatalogState::NotLoaded => {
             "Official Nacho signed catalog · Fetched only on request · Read-only".to_owned()
-        }
-        CatalogState::Loading => {
-            "Fetching and verifying the official Nacho signed catalog...".to_owned()
         }
         CatalogState::Error { cached: None, .. } => {
             "Official Nacho signed catalog · Last refresh failed".to_owned()

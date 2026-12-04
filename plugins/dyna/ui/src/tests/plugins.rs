@@ -210,15 +210,9 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
 }
 
 #[test]
-fn browse_tab_renders_loading_empty_and_error_states_honestly() {
+fn browse_tab_renders_empty_and_error_states_honestly() {
     let host = FakeHost::default();
     assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
-
-    block_on(store::put(&host, "plugins_catalog", &CatalogState::Loading)).unwrap();
-    let loading = render_plugins(&host);
-    assert!(loading.contains("Loading official catalog..."));
-    assert!(loading.contains("Refreshing..."));
-    assert!(loading.contains("\"disabled\":true"));
 
     let empty_res = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
     assert!(empty_res.ok);
@@ -241,6 +235,69 @@ fn browse_tab_renders_loading_empty_and_error_states_honestly() {
     let errored = render_plugins(&host);
     assert!(errored.contains("Failed to load official catalog"));
     assert!(errored.contains("Retry refresh"));
+}
+
+#[test]
+fn last_verified_snapshot_survives_failed_terminal_write_with_refresh_available() {
+    let host = FakeHost::default();
+    *host.kernel_status.lock().unwrap() = Some(sample_kernel_status());
+    *host.marketplace.lock().unwrap() = Some(sample_catalog());
+    assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
+
+    host.failing
+        .lock()
+        .unwrap()
+        .insert("kv_put".to_owned(), "disk full".to_owned());
+    let meta = CallMeta {
+        service: SERVICE,
+        method: "ui_action",
+    };
+    let err = block_on(api::dispatch(
+        &host,
+        meta,
+        action_req("ui.plugins.refresh", Value::Null),
+    ))
+    .unwrap_err();
+    assert_eq!(err.code, "storage_error");
+    host.failing.lock().unwrap().remove("kv_put");
+
+    let rendered = render_plugins(&host);
+    assert!(rendered.contains("Browse (3)"));
+    assert!(rendered.contains("Starter Pack"));
+    assert!(rendered.contains("Nord Theme"));
+    assert!(rendered.contains("marketplace-refresh"));
+    assert!(!rendered.contains("\"disabled\":true"));
+}
+
+#[test]
+fn refresh_propagates_storage_read_failure_without_overwriting_snapshot() {
+    let host = FakeHost::default();
+    *host.marketplace.lock().unwrap() = Some(sample_catalog());
+    assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
+
+    host.failing
+        .lock()
+        .unwrap()
+        .insert("kv_get".to_owned(), "storage read failed".to_owned());
+    let meta = CallMeta {
+        service: SERVICE,
+        method: "ui_action",
+    };
+    let err = block_on(api::dispatch(
+        &host,
+        meta,
+        action_req("ui.plugins.refresh", Value::Null),
+    ))
+    .unwrap_err();
+    assert_eq!(err.code, "storage_error");
+    assert_eq!(*host.marketplace_calls.lock().unwrap(), 1);
+    host.failing.lock().unwrap().remove("kv_get");
+
+    let rendered = render_plugins(&host);
+    assert!(rendered.contains("Browse (3)"));
+    assert!(rendered.contains("Nord Theme"));
 }
 
 #[test]
