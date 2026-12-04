@@ -139,7 +139,7 @@ impl AsyncWrite for RuntimeStdin {
         cx: &mut Context<'_>,
         buf: &[u8],
     ) -> Poll<io::Result<usize>> {
-        if let Poll::Pending = self.poll_in_flight(cx)? {
+        if self.poll_in_flight(cx)?.is_pending() {
             return Poll::Pending;
         }
         if self.shared.is_failed() {
@@ -153,7 +153,7 @@ impl AsyncWrite for RuntimeStdin {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Poll::Pending = self.poll_in_flight(cx)? {
+        if self.poll_in_flight(cx)?.is_pending() {
             return Poll::Pending;
         }
         if self.shared.is_failed() {
@@ -172,7 +172,7 @@ impl AsyncWrite for RuntimeStdin {
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        if let Poll::Pending = self.poll_in_flight(cx)? {
+        if self.poll_in_flight(cx)?.is_pending() {
             return Poll::Pending;
         }
         if self.shared.is_failed() {
