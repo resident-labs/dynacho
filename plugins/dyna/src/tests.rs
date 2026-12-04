@@ -21,10 +21,10 @@ use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
     SERVICE, TOPIC_APPROVAL_CHECK, TOPIC_SESSION_STEP, TOPIC_SESSION_TURN_SETTLED,
 };
-use crate::models::{ActiveTurn, FeedEntry, RoomsConfig};
+use crate::models::{ActiveTurn, FeedEntry, RoomsConfig, SteerSessionRes};
 use crate::ops::{
     self, CreateRoomRes, ListSessionsRes, MoveSessionRes, PostInput, PostReq, PostRes,
-    SetSessionPausedRes, StartSessionRes, SteerSessionRes,
+    SetSessionPausedRes, StartSessionRes,
 };
 use crate::pre_model;
 use crate::store;

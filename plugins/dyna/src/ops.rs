@@ -35,7 +35,7 @@ use crate::store::{
 };
 
 pub(crate) use crate::models::{
-    CreateRoomReq, CreateRoomRes, PostInput, PostNoticeReq, PostReq, SteerSessionRes,
+    CreateRoomReq, CreateRoomRes, PostInput, PostNoticeReq, PostReq,
 };
 #[cfg(test)]
 pub(crate) use crate::models::SetSessionPausedRes;
