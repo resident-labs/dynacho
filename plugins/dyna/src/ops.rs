@@ -51,6 +51,12 @@ pub(crate) async fn create_room<H: Host + ?Sized>(
     req: CreateRoomReq,
 ) -> Result<CreateRoomRes, HostError> {
     let room_id = match req.id.as_deref() {
+        Some(id) if id.trim() != id => {
+            return Err(HostError::new(
+                "invalid_args",
+                "room ID cannot start or end with whitespace",
+            ));
+        }
         Some(id) if !id.is_empty() => id.to_owned(),
         _ => generate_id("room")?,
     };

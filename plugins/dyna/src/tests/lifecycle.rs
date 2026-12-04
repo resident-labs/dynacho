@@ -22,6 +22,44 @@ async fn creation_with_the_tree_missing_is_not_a_room() {
 }
 
 #[tokio::test]
+async fn create_room_rejects_ids_with_surrounding_whitespace() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    for id in [" room_x", "room_x ", " \t\n"] {
+        let err = owner_call(
+            &state,
+            &host,
+            "create_room",
+            json!({"id": id, "name": "x", "root_profile": "test"}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, "invalid_args", "room ID {id:?}");
+    }
+    assert!(listed_rooms(&state, &host).await.is_empty());
+
+    for id in ["room_x", ""] {
+        let created: CreateRoomRes = decode(
+            owner_call(
+                &state,
+                &host,
+                "create_room",
+                json!({"id": id, "name": "x", "root_profile": "test"}),
+            )
+            .await
+            .unwrap(),
+        )
+        .unwrap();
+        if id.is_empty() {
+            assert!(created.room.id.starts_with("room_"));
+            assert_ne!(created.room.id, "room_x");
+        } else {
+            assert_eq!(created.room.id, id);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_legacy_rooms_key_is_migrated_to_index_keys_at_startup() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
