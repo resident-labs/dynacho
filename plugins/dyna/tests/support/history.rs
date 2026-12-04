@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used)]
+
 use std::sync::atomic::Ordering;
 
 use nacho_contracts::exec::CodeModeRunRes;
