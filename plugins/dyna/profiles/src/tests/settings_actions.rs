@@ -508,7 +508,8 @@ fn editor_layout_stacks_field_hints() {
         assert_eq!(header["children"][1]["value"], hint);
     }
     assert!(act(&host, &ui, ACTION_NEW, json!({})));
-    let name_header = find_field_header(&render(&host, &ui), "Name").unwrap();
+    let new_root = render(&host, &ui);
+    let name_header = find_field_header(&new_root, "Name").unwrap();
     assert_eq!(name_header["style"]["axis"], "vertical");
     assert_eq!(
         name_header["children"][1]["value"],
