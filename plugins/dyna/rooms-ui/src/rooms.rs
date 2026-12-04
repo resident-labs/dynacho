@@ -2,6 +2,7 @@ use dyna_room::api::{
     FeedEntry, ListRoomsRes, ListSessionsRes, OwnerDmReq, OwnerPendingReq, OwnerPostReq, PostRes,
     ReadFeedReq, SetPausedReq,
 };
+use dyna_room::handoff::{HandoffMarkersReq, HandoffMarkersRes};
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json};
@@ -99,4 +100,16 @@ pub(crate) async fn owner_set_session_runtime<H: Host + ?Sized>(
         &json!({ "room_id": room_id, "session_id": session_id, "runtime": runtime }),
     )
     .await
+}
+
+pub(crate) async fn get_handoff_markers<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    seqs: &[u64],
+) -> Result<HandoffMarkersRes, HostError> {
+    let req = HandoffMarkersReq {
+        session_id: session_id.to_owned(),
+        seqs: seqs.to_vec(),
+    };
+    call_json(host, ROOMS_SERVICE, "get_handoff_markers", &req).await
 }

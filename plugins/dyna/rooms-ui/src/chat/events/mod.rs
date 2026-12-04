@@ -3,6 +3,7 @@ mod tools;
 
 use std::collections::BTreeMap;
 
+use dyna_room::handoff::{could_carry_inline, split_marked_input};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::session::SessionEvent;
 use nacho_contracts::ui::{
@@ -42,7 +43,20 @@ pub(super) struct ToolResult {
     files_modified: Vec<String>,
 }
 
-pub(crate) fn build(events: &[SessionEvent], place: &PostPlace<'_>) -> Vec<UiNode> {
+pub(crate) fn is_handoff_candidate(event: &SessionEvent) -> bool {
+    event.kind == "user_message"
+        && event
+            .payload
+            .get("content")
+            .and_then(Value::as_str)
+            .is_some_and(could_carry_inline)
+}
+
+pub(crate) fn build(
+    events: &[SessionEvent],
+    marks: &BTreeMap<u64, usize>,
+    place: &PostPlace<'_>,
+) -> Vec<UiNode> {
     let results = collect_results(events);
     let mut seen_calls = std::collections::HashSet::<String>::new();
     let mut nodes: Vec<UiNode> = Vec::new();
@@ -67,7 +81,7 @@ pub(crate) fn build(events: &[SessionEvent], place: &PostPlace<'_>) -> Vec<UiNod
         match event.kind.as_str() {
             "user_message" => {
                 flush_assistant_turn(&mut turn_items, &mut nodes);
-                nodes.push(user_message(event));
+                nodes.push(user_message(event, marks.get(&event.seq).copied()));
             }
             "assistant_message" => {
                 let show_actions = !next_in_same_turn(&events[idx + 1..]);
@@ -390,10 +404,62 @@ fn mention_display_name(token: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-pub(crate) fn user_message(event: &SessionEvent) -> UiNode {
+pub(crate) fn user_message(event: &SessionEvent, prefix_bytes: Option<usize>) -> UiNode {
     let key = event.seq.to_string();
     let images = user_images(&event.payload);
-    user_bubble(&key, &content(&event.payload), images, None)
+    let raw = content(&event.payload);
+    let Some((prefix, input)) = prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes))
+    else {
+        return user_bubble(&key, &raw, images, None);
+    };
+    let bubble = user_bubble(&key, input, images, None);
+    nodes::boxed(
+        NodeStyle {
+            axis: Axis::Vertical,
+            gap: Some(8),
+            ..NodeStyle::default()
+        },
+        vec![handoff_disclosure(event.seq, prefix), bubble],
+    )
+}
+
+fn handoff_disclosure(seq: u64, prefix: &str) -> UiNode {
+    UiNode::Collapsible {
+        id: format!("handoff-context-{seq}"),
+        title: "Context handoff".to_owned(),
+        subtitle: handoff_subtitle(prefix),
+        trailing: None,
+        icon: Some("layers".to_owned()),
+        tone: UiTone::Default,
+        default_open: false,
+        live: false,
+        children: vec![nodes::post_body(
+            format!("handoff-context-body-{seq}"),
+            prefix,
+        )],
+    }
+}
+
+fn handoff_subtitle(prefix: &str) -> Option<String> {
+    let mut lines = prefix
+        .lines()
+        .take_while(|line| !line.trim().is_empty())
+        .take(4);
+    let coverage = lines
+        .next()
+        .and_then(|first| first.split_once("Covered session history: "))
+        .map(|(_, covered)| covered.trim().trim_end_matches('.'))
+        .filter(|covered| !covered.is_empty());
+    let reason = lines
+        .find_map(|line| line.strip_prefix("Reason: "))
+        .map(|reason| reason.trim().trim_end_matches('.'))
+        .filter(|reason| !reason.is_empty());
+    match (reason, coverage) {
+        (Some(reason), Some(coverage)) => Some(format!("{reason} · {coverage}")),
+        (Some(reason), None) => Some(reason.to_owned()),
+        (None, Some(coverage)) => Some(coverage.to_owned()),
+        (None, None) => None,
+    }
 }
 
 pub(crate) fn user_bubble(

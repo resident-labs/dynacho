@@ -32,6 +32,7 @@ mod post_body;
 mod room_composer;
 mod room_feed;
 mod session_chat;
+mod session_handoff;
 mod session_page;
 mod session_panel;
 mod session_post;
@@ -174,7 +175,10 @@ impl FakeHost {
                     .await
                     .unwrap();
                 kernel
-                    .register_plugin(Arc::new(session_log::SessionLogNativePlugin::new()), Payload::empty())
+                    .register_plugin(
+                        Arc::new(session_log::SessionLogNativePlugin::new()),
+                        Payload::empty(),
+                    )
                     .await
                     .unwrap();
                 let recorder = EventRecorder {
@@ -330,14 +334,17 @@ impl Host for FakeHost {
         method: &'a str,
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>> {
+        if let Some(res) = self
+            .services
+            .as_ref()
+            .and_then(|hook| hook(service, method, &input))
+        {
+            return Box::pin(async move { res });
+        }
         if service == ROOMS_SERVICE {
             return Box::pin(self.kernel_call(service, method, input));
         }
-        let hooked = self
-            .services
-            .as_ref()
-            .and_then(|hook| hook(service, method, &input));
-        let res = hooked.unwrap_or_else(|| self.handle(service, method, input));
+        let res = self.handle(service, method, input);
         Box::pin(async move { res })
     }
 
