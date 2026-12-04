@@ -64,6 +64,8 @@ fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
     let stored = writes.last().unwrap()["value"].clone();
     let receipt: Value = serde_json::from_str(res["output"].as_str().unwrap()).unwrap();
     assert_eq!(receipt["profile"], stored);
+    let saved = call(host, "get", json!({ "name": "sol" })).unwrap();
+    assert_eq!(receipt, saved);
     stored
 }
 
@@ -86,7 +88,9 @@ fn tool_update_preserves_positive_limits() {
     create(&host, sol.clone());
     sol["max_concurrent"] = json!(4);
     sol["context_budget"] = json!(256_000);
-    let stored = update_through_tool(&host, sol.clone());
+    let mut request = sol.clone();
+    request["description"] = json!("  for tests  ");
+    let stored = update_through_tool(&host, request);
     assert_eq!(stored, sol);
 }
 
