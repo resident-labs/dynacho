@@ -250,7 +250,7 @@ async fn the_timeout_applies_while_resumed_readiness_is_pending() {
         json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
     )
     .await;
-    host.advance(30_000);
+    host.advance(5_000);
     let _pause = host.pause_next("sandbox_ensure");
     let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
     assert!(resumed.is_ok());
