@@ -130,33 +130,6 @@ impl FakeHost {
             (services::RUNTIMES, "run_turn") | (services::LOOP, "run_turn") => self.run_turn(input),
             (services::RUNTIMES, "resume") | (services::LOOP, "resume") => self.resume_turn(input),
             (services::SESSION, "get_events") => self.get_events(&input),
-            (services::SESSION, "get_checkpoint") => {
-                Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
-            }
-            (
-                dyna_accounts_contracts::ACCOUNTS_SERVICE,
-                dyna_accounts_contracts::ACQUIRE_ACCOUNT,
-            ) => {
-                self.acquire_requests.lock().unwrap().push(input);
-                let account = self.selected_account.lock().unwrap();
-                Ok(json!({"kind":"use", "account_id":account.as_deref().unwrap_or("mock-account")}))
-            }
-            (_, dyna_accounts_contracts::SESSION_BINDING) => Ok(self
-                .native_binding
-                .lock()
-                .unwrap()
-                .clone()
-                .unwrap_or_else(|| json!({"unusable":false,"in_flight":false}))),
-            (
-                dyna_session_contracts::PROFILES_SERVICE,
-                dyna_session_contracts::METHOD_STAGE_API_TURN,
-            ) => Ok(
-                json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
-            ),
-            (services::SESSION, "append_event") => {
-                self.session_events.lock().unwrap().push(input);
-                Ok(Value::Null)
-            }
             (services::PROJECTS, "get_session_project") => {
                 if *self.project_lookup_fails.lock().unwrap() {
                     Err(HostError::new("unavailable", "project lookup failed"))
@@ -185,6 +158,40 @@ impl FakeHost {
             (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
+            (svc, "deliver_post") => self.deliver_post(svc, input),
+            _ => self.handle_handoff(service, method, input),
+        }
+    }
+
+    fn handle_handoff(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
+        match (service, method) {
+            (services::SESSION, "get_checkpoint") => {
+                Ok(json!({"checkpoint": *self.handoff_checkpoint.lock().unwrap()}))
+            }
+            (
+                dyna_accounts_contracts::ACCOUNTS_SERVICE,
+                dyna_accounts_contracts::ACQUIRE_ACCOUNT,
+            ) => {
+                self.acquire_requests.lock().unwrap().push(input);
+                let account = self.selected_account.lock().unwrap();
+                Ok(json!({"kind":"use", "account_id":account.as_deref().unwrap_or("mock-account")}))
+            }
+            (_, dyna_accounts_contracts::SESSION_BINDING) => Ok(self
+                .native_binding
+                .lock()
+                .unwrap()
+                .clone()
+                .unwrap_or_else(|| json!({"unusable":false,"in_flight":false}))),
+            (
+                dyna_session_contracts::PROFILES_SERVICE,
+                dyna_session_contracts::METHOD_STAGE_API_TURN,
+            ) => Ok(
+                json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
+            ),
+            (services::SESSION, "append_event") => {
+                self.session_events.lock().unwrap().push(input);
+                Ok(Value::Null)
+            }
             (
                 dyna_accounts_contracts::ACCOUNTS_SERVICE,
                 dyna_accounts_contracts::LIST_ACCOUNT_PROVIDERS,
@@ -193,7 +200,6 @@ impl FakeHost {
             | (_, dyna_accounts_contracts::RESET_ACCOUNT_CONVERSATION) => {
                 self.record_clear(service, input)
             }
-            (svc, "deliver_post") => self.deliver_post(svc, input),
             _ => Err(HostError::new("service_not_found", format!("{service}.{method}"))),
         }
     }

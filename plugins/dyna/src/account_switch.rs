@@ -9,6 +9,7 @@ use crate::fold::load_session;
 use crate::host::{Host, HostError};
 use crate::models::{SessionRecord, SessionRuntime, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
+use crate::turn_settlement::PendingSettlement;
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,26 +163,21 @@ async fn commit_switch<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
-    if rt.value.continuation.as_ref() == Some(&reason)
-        || rt
-            .value
-            .active_turn
-            .as_ref()
-            .is_none_or(|active| active.turn_id != req.turn_id)
-    {
+    if rt.value.continuation.as_ref() == Some(&reason) {
         return Ok(None);
     }
-    let active = rt.value.active_turn.take();
-    let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
+    let Some(active) = rt
+        .value
+        .active_turn
+        .take()
+        .filter(|active| active.turn_id == req.turn_id)
+    else {
+        return Ok(None);
+    };
+    let settle_in = build_switch_settle_input(host, &tree, &rt.value, Some(&active), req).await?;
     let retry_input = req.cause == TurnCause::InputUnsent
         && matches!(reason, Continuation::AccountChange { .. })
-        && requeue_unsent(
-            &mut rt.value,
-            req,
-            active
-                .and_then(|turn| turn.settlement)
-                .map_or_else(Vec::new, |pending| pending.retry_steers),
-        );
+        && requeue_unsent(&mut rt.value, req, active.settlement);
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
@@ -220,7 +216,12 @@ async fn commit_switch<H: Host + ?Sized>(
     }))
 }
 
-fn requeue_unsent(rt: &mut SessionRuntime, req: &SettleRequest, steers: Vec<SteerItem>) -> bool {
+fn requeue_unsent(
+    rt: &mut SessionRuntime,
+    req: &SettleRequest,
+    pending: Option<PendingSettlement>,
+) -> bool {
+    let steers = pending.map_or_else(Vec::new, |pending| pending.retry_steers);
     let mut requeued = !steers.is_empty();
     rt.queued_steers.splice(..0, steers);
     for d in rt.open_deliveries.iter_mut().filter(|d| {

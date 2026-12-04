@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use crate::api::RoomsState;
 use crate::claim::{Claim, claim_pending_steers};
 use crate::fold::{Session, load_session, standing};
-use crate::host::{Host, HostError, call_json, call_void};
+use crate::host::{Host, HostError, call_void};
 use crate::manifest::{
     ID, TICK_INTERVAL_MS, TICK_TIMER_ID, TOPIC_ROOMS_BATCH, TOPIC_ROOMS_TICK, TOPIC_SESSION_STEP,
     TOPIC_SESSION_TURN_SETTLED,
@@ -382,19 +382,17 @@ async fn commit_settle<H: Host + ?Sized>(
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
     let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
-    if rt
+    let Some(active) = rt
         .value
         .active_turn
-        .as_ref()
-        .is_none_or(|active| active.turn_id != req.turn_id)
-    {
+        .take()
+        .filter(|active| active.turn_id == req.turn_id)
+    else {
         return Ok(None);
-    }
-    let active = rt.value.active_turn.take();
+    };
     crate::account_switch::settle_continuation(host, &mut rt.value, req).await;
     let settle_meta = settle_meta(&tree, req);
-    let settle_in =
-        build_settle_input(host, &tree, &rt.value, active.as_ref(), &settle_meta).await?;
+    let settle_in = build_settle_input(host, &tree, &rt.value, Some(&active), &settle_meta).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     let now = host.now_ms();
@@ -411,7 +409,7 @@ async fn commit_settle<H: Host + ?Sized>(
         text: &reply_text,
         waiting_notice: out.waiting_notice.as_deref(),
         reply_seed: &req.turn_id,
-        after_seq: active.as_ref().map_or(0, |a| a.start_feed_seq),
+        after_seq: active.start_feed_seq,
     };
     let mut targets = deliver_turn_replies(host, &batch).await?;
     if !rt.value.paused && has_pending_wake(&rt.value) {

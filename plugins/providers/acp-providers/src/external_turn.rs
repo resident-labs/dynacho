@@ -172,18 +172,33 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 None => ok_result(projection.segment_text),
             })
         }
-        Err(err) if err.is_vendor_reply() => {
-            let now = host.now_secs();
-            let dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
-            let kind = vendor.classify_error(&dir, &ctx.managed.acp_session_id, &err, now);
-            let (code, message) = classify_terminal_error(now, kind);
-            Ok(error_result(code.to_owned(), message))
-        }
-        Err(err) => Ok(error_result(
-            "acp_turn_failed".to_owned(),
-            crate::agy::errors::safe_message(&err.to_string()),
+        Err(err) => Ok(prompt_failure(
+            state,
+            vendor.as_ref(),
+            ctx,
+            host.now_secs(),
+            err,
         )),
     }
+}
+
+fn prompt_failure(
+    state: &AgentCliState,
+    vendor: &dyn AcpVendor,
+    ctx: &TurnContext,
+    now: i64,
+    err: HostError,
+) -> ExternalTurnRes {
+    if !err.is_vendor_reply() {
+        return error_result(
+            "acp_turn_failed".to_owned(),
+            crate::agy::errors::safe_message(&err.to_string()),
+        );
+    }
+    let dir = state.account_dir(&ctx.provider_id, &ctx.account_id);
+    let kind = vendor.classify_error(&dir, &ctx.managed.acp_session_id, &err, now);
+    let (code, message) = classify_terminal_error(now, kind);
+    error_result(code.to_owned(), message)
 }
 
 async fn drive_prompt<H, F>(

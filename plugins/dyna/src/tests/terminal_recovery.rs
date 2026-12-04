@@ -59,10 +59,14 @@ async fn next_tick_restores_terminal_checkpoint_after_first_rooms_save_fails() {
     wake::wake_session(&restarted, &host, room, sid)
         .await
         .unwrap();
-    let replies = store::read_feed(&host, room, 0, None).await.unwrap();
+    assert_recovered_result(&host, room, sid).await;
+}
+
+async fn assert_recovered_result(host: &FakeHost, room: &str, sid: &str) {
+    let replies = store::read_feed(host, room, 0, None).await.unwrap();
     let answers: Vec<_> = replies
         .iter()
-        .filter(|entry| entry.from.session_id() == Some(sid.as_str()))
+        .filter(|entry| entry.from.session_id() == Some(sid))
         .collect();
     assert_eq!(answers.len(), 1);
     assert_eq!(answers[0].post.text, "Recovered exact result.");

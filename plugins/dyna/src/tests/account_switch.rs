@@ -338,15 +338,8 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
         .lock()
         .unwrap()
         .replace(json!({"in_flight":false}));
-    let pending = PendingSettlement {
-        outcome: TurnOutcome::Failed,
-        final_text: String::new(),
-        error: "model switch unsupported".into(),
-        input_recorded: true,
-        deferred_pre_dispatch: false,
-        retry_steers: Vec::new(),
-        log_cursor: None,
-    };
+    let mut pending = PendingSettlement::failed("model switch unsupported".into());
+    pending.input_recorded = true;
     let ids = (room.as_str(), sid.as_str(), "t1");
     assert!(
         turn_settlement::save(&state, &host, ids, pending.clone())
@@ -373,7 +366,16 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
     *host.native_binding.lock().unwrap() = facts;
     host.wakes.lock().unwrap().clear();
     wake::wake_session(&state, &host, room, sid).await.unwrap();
-    let runtime = load_session(&state, &host, room, sid).await.unwrap().value;
+    assert_reconciled_native_refusal(&state, &host, room, sid).await;
+}
+
+async fn assert_reconciled_native_refusal(
+    state: &RoomsState,
+    host: &FakeHost,
+    room: &str,
+    sid: &str,
+) {
+    let runtime = load_session(state, host, room, sid).await.unwrap().value;
     assert!(runtime.active_turn.is_none());
     assert_eq!(runtime.queued_steers.len(), 1);
     assert_eq!(runtime.replies_owed.len(), 1);

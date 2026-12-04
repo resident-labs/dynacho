@@ -73,23 +73,7 @@ pub(crate) async fn account<H: Host + ?Sized>(
         .map(str::to_owned)
         .or_else(|| non_default_account_id(request.explicit))
     {
-        let gate = RoutingSnapshotReq {
-            provider_id: request.provider.id.clone(),
-            model: request.model.to_owned(),
-        };
-        let snapshot: RoutingSnapshotRes =
-            call_json(host, ACCOUNTS_SERVICE, ROUTING_SNAPSHOT, &gate).await?;
-        if snapshot
-            .accounts
-            .iter()
-            .any(|account| account.account_id == pinned && account.rank.is_some())
-        {
-            return Ok(pinned);
-        }
-        return Err(HostError::new(
-            "account_pin_unavailable",
-            format!("Pinned account '{pinned}' is not available. Check Settings > Accounts."),
-        ));
+        return require_eligible_pin(host, request.provider, request.model, pinned).await;
     }
     let acquire = AcquireAccountReq {
         provider_id: request.provider.id.clone(),
@@ -124,6 +108,31 @@ pub(crate) async fn account<H: Host + ?Sized>(
             "account_cooldown",
             format!("All eligible accounts are cooling down (retry after {retry_after_ms} ms)."),
         )),
-        AcquireAccountRes::Unavailable { code, message } => Err(HostError::new(&code, message)),
+        AcquireAccountRes::Unavailable { code, message, .. } => Err(HostError::new(&code, message)),
     }
+}
+
+async fn require_eligible_pin<H: Host + ?Sized>(
+    host: &H,
+    provider: &AccountProvider,
+    model: &str,
+    pinned: String,
+) -> Result<String, HostError> {
+    let gate = RoutingSnapshotReq {
+        provider_id: provider.id.clone(),
+        model: model.to_owned(),
+    };
+    let snapshot: RoutingSnapshotRes =
+        call_json(host, ACCOUNTS_SERVICE, ROUTING_SNAPSHOT, &gate).await?;
+    if snapshot
+        .accounts
+        .iter()
+        .any(|account| account.account_id == pinned && account.rank.is_some())
+    {
+        return Ok(pinned);
+    }
+    Err(HostError::new(
+        "account_pin_unavailable",
+        format!("Pinned account '{pinned}' is not available. Check Settings > Accounts."),
+    ))
 }
