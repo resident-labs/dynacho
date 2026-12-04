@@ -175,7 +175,7 @@ fn an_engine_notice_to_the_owner_alone_names_no_one() {
     paused.post.mentions = vec![Principal::Owner];
     let rows = ui_feed::build(&[paused], &[], clock);
     let id = assert_code_notice(&rows[0], "dyna3 paused", None, "dyna3 paused");
-    assert_eq!(id, "feed-notice-1");
+    assert_eq!(id, "feed-notice-entry-1");
     assert!(!serde_json::to_string(&rows[0]).unwrap().contains('→'));
 }
 
@@ -192,27 +192,30 @@ fn multiline_engine_notice_uses_first_raw_line_and_expands_full_text() {
     let body = format!("{long_first}\n  stdout line 1\n\tstdout line 2");
     let mut entry = event_entry(Principal::Engine, &body);
     entry.seq = 7;
+    entry.id = "evt-7".to_owned();
 
     let leading_blank = "\n\n  First non-empty line  \nsecond line";
     let mut blank_lead = event_entry(Principal::Engine, leading_blank);
     blank_lead.seq = 8;
+    blank_lead.id = "evt-8".to_owned();
 
     let mut empty = event_entry(Principal::Engine, "   \n\t ");
     empty.seq = 9;
+    empty.id = "evt-9".to_owned();
 
     let rows = ui_feed::build(&[entry, blank_lead, empty], &[], clock);
     assert_eq!(rows.len(), 3);
     assert_eq!(
         assert_code_notice(&rows[0], &long_first, None, &body),
-        "feed-notice-7"
+        "feed-notice-evt-7"
     );
     assert_eq!(
         assert_code_notice(&rows[1], "First non-empty line", None, leading_blank),
-        "feed-notice-8"
+        "feed-notice-evt-8"
     );
     assert_eq!(
         assert_code_notice(&rows[2], "Engine notice", None, "   \n\t "),
-        "feed-notice-9"
+        "feed-notice-evt-9"
     );
 }
 
@@ -228,6 +231,7 @@ fn tall_engine_notice_wraps_code_body_in_bounded_vertical_scroll() {
         .join("\n");
     let mut entry = event_entry(Principal::Engine, &text);
     entry.seq = 12;
+    entry.id = "evt-12".to_owned();
 
     let rows = ui_feed::build(&[entry], &[], clock);
     let UiNode::Collapsible {
@@ -240,7 +244,7 @@ fn tall_engine_notice_wraps_code_body_in_bounded_vertical_scroll() {
     else {
         unreachable!();
     };
-    assert_eq!(id, "feed-notice-12");
+    assert_eq!(id, "feed-notice-evt-12");
     assert_eq!(title, "output line 01");
     assert!(!default_open);
     assert_eq!(children.len(), 1);
@@ -271,8 +275,10 @@ fn mixed_feed_keeps_distinct_engine_ids_and_non_engine_rows() {
     let owner = owner_entry(1, NOW_MS, Vec::new());
     let mut first_notice = event_entry(Principal::Engine, "notice one\ndetail");
     first_notice.seq = 2;
+    first_notice.id = "evt-2".to_owned();
     let mut second_notice = event_entry(Principal::Engine, "notice two\ndetail");
     second_notice.seq = 3;
+    second_notice.id = "evt-3".to_owned();
     let mut service = event_entry(
         Principal::Service {
             name: "github".to_owned(),
@@ -295,11 +301,34 @@ fn mixed_feed_keeps_distinct_engine_ids_and_non_engine_rows() {
     let UiNode::Collapsible { id: id2, .. } = unwrap_collapsible(&rows[2]) else {
         unreachable!();
     };
-    assert_eq!(id1, "feed-notice-2");
-    assert_eq!(id2, "feed-notice-3");
+    assert_eq!(id1, "feed-notice-evt-2");
+    assert_eq!(id2, "feed-notice-evt-3");
 
     let service_json = serde_json::to_string(&rows[3]).unwrap();
     assert!(service_json.contains("\"name\":\"github\""));
     assert!(service_json.contains("\"value\":\"· merged PR\""));
     assert!(!service_json.contains("\"type\":\"collapsible\""));
+}
+
+#[test]
+fn separate_feeds_with_equal_seq_get_distinct_disclosure_ids() {
+    let clock = Clock {
+        now_ms: NOW_MS,
+        offset_minutes: 0,
+    };
+    let mut room_a = event_entry(Principal::Engine, "room a notice");
+    room_a.seq = 5;
+    room_a.id = "evt_room_a_5".to_owned();
+    let mut room_b = event_entry(Principal::Engine, "room b notice");
+    room_b.seq = 5;
+    room_b.id = "evt_room_b_5".to_owned();
+
+    let rows_a = ui_feed::build(&[room_a], &[], clock);
+    let rows_b = ui_feed::build(&[room_b], &[], clock);
+
+    let id_a = assert_code_notice(&rows_a[0], "room a notice", None, "room a notice");
+    let id_b = assert_code_notice(&rows_b[0], "room b notice", None, "room b notice");
+    assert_eq!(id_a, "feed-notice-evt_room_a_5");
+    assert_eq!(id_b, "feed-notice-evt_room_b_5");
+    assert_ne!(id_a, id_b);
 }

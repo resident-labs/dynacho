@@ -96,7 +96,7 @@ impl Feed<'_> {
                 let mentions = &first.post.mentions;
                 let named = !mentions.is_empty() && mentions[..] != [Principal::Owner];
                 let to = named.then(|| format!("→ {}", self.recipients(mentions)));
-                let id = format!("feed-notice-{}", first.seq);
+                let id = format!("feed-notice-{}", first.id);
                 return Some(nodes::boxed(
                     NodeStyle {
                         animation: Some(nodes::slide_up()),
