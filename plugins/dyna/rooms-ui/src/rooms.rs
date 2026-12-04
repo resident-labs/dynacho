@@ -3,6 +3,7 @@ use dyna_room::api::{
     ReadFeedReq, SetPausedReq,
 };
 use dyna_room::handoff::{HandoffMarkersReq, HandoffMarkersRes};
+use nacho_contracts::commands::RunCommandRes;
 use serde_json::{Value, json};
 
 use crate::host::{Host, HostError, call_json};
@@ -112,4 +113,17 @@ pub(crate) async fn get_handoff_markers<H: Host + ?Sized>(
         seqs: seqs.to_vec(),
     };
     call_json(host, ROOMS_SERVICE, "get_handoff_markers", &req).await
+}
+
+pub(crate) async fn clear_context<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<RunCommandRes, HostError> {
+    call_json(
+        host,
+        ROOMS_SERVICE,
+        "clear_context",
+        &json!({ "session_id": session_id }),
+    )
+    .await
 }
