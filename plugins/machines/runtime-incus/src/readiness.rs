@@ -60,7 +60,6 @@ async fn ensure_workspace<H: Host>(
     let name = instance_name_for_session(session_id);
     let remote = client::get_instance(host, config, &name).await?;
     if let (Some(proof), Some(instance)) = (&saved, &remote)
-        && instance.has_identity(&name)
         && proof.matches(&name, &instance.created_at)
     {
         return reuse_prepared(host, config, session_id, (proof, instance), previous).await;
