@@ -148,3 +148,31 @@ async fn parked_resume_does_not_log_a_wake() {
     assert_eq!(host.resume_reqs.lock().unwrap().len(), 1);
     assert!(activities(&host).is_empty());
 }
+
+#[test]
+fn queued_instruction_is_named_when_no_post_woke_the_session() {
+    assert_eq!(
+        crate::activity::wake_text(&[], 1),
+        "Woke for a queued instruction"
+    );
+}
+
+#[test]
+fn waking_dm_takes_precedence_and_queued_instructions_count_as_other_inputs() {
+    let posts = [
+        crate::activity::ClaimedPost {
+            sender: "a service".to_owned(),
+            surface: Surface::Feed,
+            wake: false,
+        },
+        crate::activity::ClaimedPost {
+            sender: "the owner".to_owned(),
+            surface: Surface::Dm,
+            wake: true,
+        },
+    ];
+    assert_eq!(
+        crate::activity::wake_text(&posts, 1),
+        "Woke for a DM from the owner (+2 other inputs)"
+    );
+}

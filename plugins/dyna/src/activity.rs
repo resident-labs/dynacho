@@ -13,21 +13,18 @@ pub(crate) struct ClaimedPost {
 }
 
 pub(crate) fn wake_text(posts: &[ClaimedPost], direct: usize) -> String {
-    let (source, count) = if direct > 0 {
-        ("a queued steer".to_owned(), posts.len() + direct)
-    } else if let Some(post) = posts.iter().find(|post| post.wake) {
-        (
-            format!(
-                "{} from {}",
-                surface_name(post.surface),
-                frame_field(&post.sender)
-            ),
-            posts.len(),
+    let source = if let Some(post) = posts.iter().find(|post| post.wake) {
+        format!(
+            "{} from {}",
+            surface_name(post.surface),
+            frame_field(&post.sender)
         )
+    } else if direct > 0 {
+        "a queued instruction".to_owned()
     } else {
         return "Woke for pending room input".to_owned();
     };
-    match count.saturating_sub(1) {
+    match posts.len() + direct - 1 {
         0 => format!("Woke for {source}"),
         1 => format!("Woke for {source} (+1 other input)"),
         n => format!("Woke for {source} (+{n} other inputs)"),
