@@ -215,7 +215,7 @@ pub fn frame_reply(tree: &RoomTree, viewer: &str, reply: &ReplyChannel) -> Strin
             };
             format!("Your final response goes to {target_label} {place}.")
         }
-        ReplyKind::None | ReplyKind::Post => "No reply is delivered.".to_owned(),
+        ReplyKind::None | ReplyKind::Post => "This input has no automatic reply. Use `post` if someone is waiting for a result from it.".to_owned(),
     }
 }
 
