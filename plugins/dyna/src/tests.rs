@@ -35,6 +35,7 @@ mod handoff_log;
 mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
+mod activity;
 mod runtime_route;
 mod profiles;
 mod seams;
@@ -59,6 +60,7 @@ struct FakeHost {
     ops_submit: Option<OpsSubmitFn>,
     shell_calls: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
+    fail_activity: bool,
     loop_running: Mutex<bool>,
     runtimes_cancel: Mutex<bool>,
     cancels: Mutex<Vec<(String, Value)>>,
@@ -196,6 +198,9 @@ impl FakeHost {
                 json!({"model_config":{"provider":dyna_session_contracts::PROFILES_SERVICE,"model":format!("turn:{}:{}", input["session_id"], input["turn_id"]),"account_id":input["account_id"]}}),
             ),
             (services::SESSION, "append_event") => {
+                if self.fail_activity && input["kind"] == "activity" {
+                    return Err(HostError::new("unavailable", "activity append failed"));
+                }
                 self.session_events.lock().unwrap().push(input);
                 Ok(Value::Null)
             }

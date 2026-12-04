@@ -4,6 +4,7 @@ use dyna_room::render::{frame_reply, input_frame_for_delivery, render_input};
 use dyna_room::settle::{NoticeKind, mark_superseded_notices};
 use dyna_room::types::{Delivery, DeliveryState, ReplyKind};
 
+use crate::activity::ClaimedPost;
 use crate::host::{Host, HostError};
 use crate::models::{FeedEntry, RoomTree, SessionRuntime, SteerItem};
 use crate::{resp, store};
@@ -16,12 +17,18 @@ pub(crate) struct Claim<'a> {
     pub steered: bool,
 }
 
+pub(crate) struct ClaimedInputs {
+    pub items: Vec<SteerItem>,
+    pub posts: Vec<ClaimedPost>,
+}
+
 pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
     host: &H,
     rt: &mut SessionRuntime,
     claim: &Claim<'_>,
-) -> Result<Vec<SteerItem>, HostError> {
+) -> Result<ClaimedInputs, HostError> {
     let mut items: Vec<SteerItem> = std::mem::take(&mut rt.queued_steers);
+    let mut posts = Vec::new();
     let claimable = |d: &Delivery| d.state == DeliveryState::Pending && (!claim.steered || d.wake);
     let min_seq = rt
         .open_deliveries
@@ -30,7 +37,7 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         .map(|d| d.seq)
         .min();
     let Some(min_seq) = min_seq else {
-        return Ok(items);
+        return Ok(ClaimedInputs { items, posts });
     };
     let feed = store::read_feed(host, claim.room_id, min_seq.saturating_sub(1), None).await?;
     let by_seq: HashMap<u64, &FeedEntry> = feed.iter().map(|e| (e.seq, e)).collect();
@@ -63,7 +70,12 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
                 images: Vec::new(),
                 attachments: crate::attachments::entry_attachments(entry).to_vec(),
             });
+            posts.push(ClaimedPost {
+                sender: frame.sender,
+                surface: delivery.surface,
+                wake: delivery.wake,
+            });
         }
     }
-    Ok(items)
+    Ok(ClaimedInputs { items, posts })
 }

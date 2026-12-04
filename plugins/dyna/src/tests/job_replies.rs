@@ -96,7 +96,7 @@ async fn claim_result(
     )
     .await
     .unwrap();
-    assert!(claimed[0].prompt.contains(expected));
+    assert!(claimed.items[0].prompt.contains(expected));
     rt.save(host).await.unwrap();
 }
 
