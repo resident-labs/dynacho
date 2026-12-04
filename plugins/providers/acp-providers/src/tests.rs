@@ -43,6 +43,7 @@ mod external_turn;
 mod installer;
 mod login_isolation;
 mod mcp_and_accounts;
+mod resume;
 mod usage_sync;
 mod vibe;
 
@@ -523,6 +524,7 @@ struct FakeAcpLog {
     permission_reply: tokio::sync::Notify,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
     prompt_rpc_error: Option<Value>,
+    resume_rpc_error: Option<Value>,
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
     prompt_gate: Option<Arc<tokio::sync::Notify>>,
@@ -585,7 +587,13 @@ async fn run_fake_acp(
         match method.as_str() {
             "initialize" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
             "session/new" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"acp_1"}})).await,
-            "session/resume" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
+            "session/resume" => {
+                let response = match &log.resume_rpc_error {
+                    Some(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
+                    None => json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}),
+                };
+                send_json(&mut writer, response).await;
+            }
             "session/set_config_option" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
             "session/cancel" => {}
             "session/prompt" => {

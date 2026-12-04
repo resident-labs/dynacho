@@ -551,16 +551,15 @@ async fn open_or_resume_acp<H: Host + ?Sized>(
 ) -> Result<(String, bool), HostError> {
     if let Some(existing) = persisted_acp_session(host, launch.session_id).await?
         && existing.account_id == launch.account_id
-        && client
+    {
+        client
             .session_resume(
                 &existing.acp_session_id,
                 cwd,
-                mcp_servers.clone(),
+                mcp_servers,
                 launch.prompt_meta.clone(),
             )
-            .await
-            .is_ok()
-    {
+            .await?;
         return Ok((existing.acp_session_id, false));
     }
     let fresh = client

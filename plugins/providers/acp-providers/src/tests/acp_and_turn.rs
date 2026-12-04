@@ -184,7 +184,9 @@ async fn guarded_idle_reaper_skips_in_flight_reaps_idle_and_next_turn_resumes() 
     let _ = api::dispatch(&state, &host, "run_external_turn", external_turn_input("ses_r", "fake-agy", "m", "turn 2"))
         .await
         .unwrap();
-    assert!(log.methods.lock().unwrap().iter().any(|m| m == "session/resume"));
+    assert_eq!(log.params_for("session/resume").len(), 1);
+    assert_eq!(log.params_for("session/new").len(), 1);
+    assert_eq!(log.params_for("session/prompt").len(), 2);
 }
 
 #[tokio::test]
