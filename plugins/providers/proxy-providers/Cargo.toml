@@ -8,7 +8,7 @@ repository.workspace = true
 [dependencies]
 dyna-accounts-contracts = { workspace = true }
 futures-util = { workspace = true }
-llm = { git = "https://github.com/resident-labs/nacho.git", rev = "b50d985f" }
+llm = { git = "https://github.com/resident-labs/nacho.git", rev = "3c04e8cc" }
 nacho-contracts = { workspace = true }
 nacho-kernel = { workspace = true }
 serde = { workspace = true }

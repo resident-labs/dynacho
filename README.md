@@ -37,6 +37,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the workspace layout, host 
 | `dyna.agents-md` | `plugins/prompts/agents-md` | Loads standing global, room, and active-project `AGENTS.md` files into `agent.system_prompt`. | `service.storage`, `service.fs_local`, `service.projects` | Implemented |
 | `dyna.prompt-diff` | `plugins/prompts/prompt-diff` | Appends hidden compact diffs when the system prompt changes after turn 1 instead of rewriting the prompt. | `service.storage` | Implemented |
 | `dyna.home` | `plugins/ui/home` | Standalone Home host view (`home` / `dyna_home_main`), notice slot (`home_notices`), empty state, and `home_cards` slot, loaded as a hot-swappable WASM component. | `service.ui.shell` | Implemented |
+| `dyna.marketplace` | `plugins/ui/marketplace` | Reads Nacho's official signed catalog on request. No install, update, removal, sign-in, or repository settings. | `service.http` | Implemented |
 
 A plugin adds a card to Home by registering a slot provider for `home_cards` on `service.ui.shell`; `dyna.home` renders cards in priority order (Rooms at 0, Machines at 10, Model Usage at 20).
 

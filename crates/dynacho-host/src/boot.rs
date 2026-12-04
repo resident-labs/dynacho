@@ -11,6 +11,7 @@ use dyna_context::DynaContextNativePlugin;
 use dyna_github::DynaGithubNativePlugin;
 use dyna_goals::DynaGoalsNativePlugin;
 use dyna_jobs::DynaJobsNativePlugin;
+use dyna_marketplace::DynaMarketplacePlugin;
 use dyna_model_usage::ModelUsageNativePlugin;
 use dyna_provider_pool::DynaProviderPoolPlugin;
 use dyna_proxy_providers::DynaModelPoolPlugin;
@@ -305,6 +306,13 @@ async fn mount_stage_3_infra(
     .await?;
     let (agent_cli, agent_cli_payload) = build_agent_cli(plugins, nacho_db)?;
     register(kernel, agent_cli, agent_cli_payload, mounted).await?;
+    register(
+        kernel,
+        Arc::new(DynaMarketplacePlugin::default()),
+        Payload::empty(),
+        mounted,
+    )
+    .await?;
     Ok(ephemeral_files_dir)
 }
 

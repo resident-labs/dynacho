@@ -30,6 +30,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "nacho.media-viewer",
     "dyna.office-preview",
     "dyna.acp-agent",
+    "dyna.marketplace",
     "dyna.connect",
     "dyna.rooms",
     "dyna.jobs",
@@ -675,6 +676,7 @@ mod connect_page;
 mod durable_context_events;
 mod foreground_stop;
 mod launcher_routes;
+mod marketplace;
 mod office_preview;
 mod profile_resolution;
 mod wasm_sources;

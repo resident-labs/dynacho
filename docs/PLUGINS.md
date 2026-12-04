@@ -31,6 +31,7 @@ Complete catalog of plugins under `plugins/<domain>/<name>/`, read from each plu
 | `plugins/providers/proxy-providers` | `dyna.model-pool` | native | `service.dyna_model_pool` | `complete`, `add_key`, `oauth_start`, `oauth_callback`, `oauth_cancel`, `oauth_status`, `signin_start`, `signin_finish`, `signin_cancel`, `signin_pending`, `account_delete_credentials`, `list_models` | `agent.delta`, `ui.updated` |
 | `plugins/remote/connect` | `dyna.connect` | native | `service.connect` | `status`, `start_link`, `cancel_link`, `unlink`, `get_routes`, `refresh_routes`, `set_settings`, `list_devices`, `approve_device`, `revoke_device`, `list_sessions`, `revoke_session`, `render_ui`, `ui_action` | `dyna.connect.sweep`, `connect.routes_updated` |
 | `plugins/ui/home` | `dyna.home` | wasm + native | `service.dyna_home` | `render_ui` | — |
+| `plugins/ui/marketplace` | `dyna.marketplace` | native | `service.dyna_marketplace` | `refresh` | — |
 
 Incus `sandbox_invoke_tool` checks readiness before file operations even when the cached instance is awake: `/files` can otherwise succeed against a stopped container’s offline root, where guest mounts are absent.
 
@@ -45,6 +46,10 @@ Keep `plugins/dyna/jobs/src/shell.rs`'s probe using a shell builtin `kill` witho
 Native jobs report results with `job_completion: { id, status }` (`finished` or `cancelled`) and `wake: true`. Rooms dedupe by job ID, queue results to the exact session ID even if it is paused, and discard results for closed sessions. The wait ends only when rooms claim the result as turn input; a runtime acknowledgement does not count. Natural completions for handler sessions use their existing `deliver_post` callback without a room wait. The stock session adapter uses the existing text and dedupe key for natural completions.
 
 The optional synchronous `dyna.jobs.wait` hook carries `session_id`, `id`, `label`, `transition`, and a `waiting` response flag. On `background`, rooms register a job responsibility before the handoff returns. On `cancelled`, rooms only report whether the job still has a wait; jobs then send the cancelled result through the same inbox. Stock sessions and foreground Stop do not wake on cancellation. Closing clears job waits instead of transferring them to a parent.
+
+### Official catalog
+
+`service.dyna_marketplace.refresh {}` fetches the official index with Nacho's pinned key and returns the verified `plugins` and `bundles` as display metadata. No custom source, credential, or artifact URLs are accepted. The service does not fetch on mount, register agent tools, or provide plugin and repository controls.
 
 ### Managed skills
 

@@ -1116,6 +1116,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dyna-marketplace"
+version = "0.1.0"
+dependencies = [
+ "nacho-contracts",
+ "nacho-kernel",
+ "nacho-plugin-repos",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dyna-model-usage"
 version = "0.1.0"
 dependencies = [
@@ -1427,6 +1438,7 @@ dependencies = [
  "dyna-github-core",
  "dyna-goals",
  "dyna-jobs",
+ "dyna-marketplace",
  "dyna-model-usage",
  "dyna-office-preview",
  "dyna-ops",
@@ -2578,7 +2590,7 @@ checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 [[package]]
 name = "llm"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2706,7 +2718,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 [[package]]
 name = "nacho-accounts"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2718,7 +2730,7 @@ dependencies = [
 [[package]]
 name = "nacho-catalog-models-dev"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2730,7 +2742,7 @@ dependencies = [
 [[package]]
 name = "nacho-codemode"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2742,7 +2754,7 @@ dependencies = [
 [[package]]
 name = "nacho-commands"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2754,7 +2766,7 @@ dependencies = [
 [[package]]
 name = "nacho-contracts"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "serde",
  "serde_json",
@@ -2763,7 +2775,7 @@ dependencies = [
 [[package]]
 name = "nacho-durable-loop"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2776,7 +2788,7 @@ dependencies = [
 [[package]]
 name = "nacho-file-store-local"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -2790,7 +2802,7 @@ dependencies = [
 [[package]]
 name = "nacho-github"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "base64 0.22.1",
  "nacho-contracts",
@@ -2803,7 +2815,7 @@ dependencies = [
 [[package]]
 name = "nacho-host-local"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "agent-client-protocol",
  "axum",
@@ -2862,7 +2874,7 @@ dependencies = [
 [[package]]
 name = "nacho-kernel"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "serde",
  "serde_json",
@@ -2873,7 +2885,7 @@ dependencies = [
 [[package]]
 name = "nacho-media-viewer"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2884,7 +2896,7 @@ dependencies = [
 [[package]]
 name = "nacho-orchestration"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2897,7 +2909,7 @@ dependencies = [
 [[package]]
 name = "nacho-plugin-devtools"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2909,7 +2921,7 @@ dependencies = [
 [[package]]
 name = "nacho-plugin-repos"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -2925,7 +2937,7 @@ dependencies = [
 [[package]]
 name = "nacho-projects"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2937,7 +2949,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-alibaba-token-plan"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2949,7 +2961,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-anthropic"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2961,7 +2973,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-deepseek"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2973,7 +2985,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-gemini"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2985,7 +2997,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-ollama"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -2997,7 +3009,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-openai"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3009,7 +3021,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-opencode-go"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3021,7 +3033,7 @@ dependencies = [
 [[package]]
 name = "nacho-provider-openrouter"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3033,7 +3045,7 @@ dependencies = [
 [[package]]
 name = "nacho-providers"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3045,7 +3057,7 @@ dependencies = [
 [[package]]
 name = "nacho-runtime-cloudflare"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3058,7 +3070,7 @@ dependencies = [
 [[package]]
 name = "nacho-runtime-local"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3070,7 +3082,7 @@ dependencies = [
 [[package]]
 name = "nacho-runtime-registry"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3082,7 +3094,7 @@ dependencies = [
 [[package]]
 name = "nacho-sdk"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "serde",
  "serde_json",
@@ -3092,7 +3104,7 @@ dependencies = [
 [[package]]
 name = "nacho-swarm"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3105,7 +3117,7 @@ dependencies = [
 [[package]]
 name = "nacho-tools-core"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3117,7 +3129,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-conversation"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3129,7 +3141,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-registry"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3141,7 +3153,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-shell"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3153,7 +3165,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-sidebar"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3165,7 +3177,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-theme-obsidian"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3177,7 +3189,7 @@ dependencies = [
 [[package]]
 name = "nacho-ui-workbench"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -3189,7 +3201,7 @@ dependencies = [
 [[package]]
 name = "nacho-web"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 
 [[package]]
 name = "nom"
@@ -3798,7 +3810,7 @@ dependencies = [
 [[package]]
 name = "rpc-acp"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
@@ -4218,7 +4230,7 @@ dependencies = [
 [[package]]
 name = "session-log"
 version = "0.1.0"
-source = "git+https://github.com/resident-labs/nacho.git?rev=b50d985f#b50d985f161bbd95429775a44226ade668e8562f"
+source = "git+https://github.com/resident-labs/nacho.git?rev=3c04e8cc#3c04e8ccbb1f80f82a73d8e2a9eaff66ad060178"
 dependencies = [
  "nacho-contracts",
  "nacho-kernel",
