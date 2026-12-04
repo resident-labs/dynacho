@@ -14,7 +14,7 @@ name = "dynacho-host"
 path = "src/main.rs"
 
 [dependencies]
-axum = { workspace = true }
+axum = { workspace = true, features = ["ws"] }
 base64 = { workspace = true }
 dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
@@ -54,6 +54,7 @@ sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 toml = "0.8"
+tower = { version = "0.5", features = ["util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 wreq = { workspace = true }
 
@@ -62,7 +63,6 @@ ed25519-dalek = "2.2"
 http-body-util = "0.1"
 p256 = "0.13"
 tempfile = "3"
-tower = { version = "0.5", features = ["util"] }
 
 [lints]
 workspace = true
