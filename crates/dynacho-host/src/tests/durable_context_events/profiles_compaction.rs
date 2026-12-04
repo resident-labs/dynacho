@@ -132,38 +132,7 @@ async fn room_profile_budget_automatically_compacts_before_the_next_model_step()
     }
 
     post_and_wait(kernel, &room, &newest, 3).await;
-    {
-        let requests = mock.requests.lock().unwrap();
-        let [_, before, summary, after] = requests.as_slice() else {
-            panic!("expected three room turns and exactly one summary");
-        };
-        assert_eq!(summary.stream_session_id, None);
-        assert_eq!(summary.config.account_id.as_deref(), Some(ACCOUNT));
-        assert_eq!(summary.config.max_tokens, Some(4096));
-        assert!(summary.messages[1].content.contains(&older));
-        assert_eq!(after.stream_session_id.as_deref(), Some(sid.as_str()));
-        assert!(
-            after
-                .messages
-                .iter()
-                .any(|msg| msg.content.starts_with("[Conversation compacted"))
-        );
-        assert!(
-            after
-                .messages
-                .iter()
-                .all(|msg| !msg.content.contains(&older))
-        );
-        assert!(
-            after
-                .messages
-                .iter()
-                .any(|msg| msg.role == "user" && msg.content.contains(&newest))
-        );
-        let before_bytes: usize = before.messages.iter().map(|msg| msg.content.len()).sum();
-        let after_bytes: usize = after.messages.iter().map(|msg| msg.content.len()).sum();
-        assert!(after_bytes < before_bytes + newest.len());
-    }
+    assert_automatic_summary(&mock, &sid, &older, &newest);
     let events: GetEventsRes = call(
         kernel,
         services::SESSION,
@@ -180,6 +149,39 @@ async fn room_profile_budget_automatically_compacts_before_the_next_model_step()
         1
     );
     host.shutdown().await;
+}
+
+fn assert_automatic_summary(mock: &MockPromptProvider, sid: &str, older: &str, newest: &str) {
+    let requests = mock.requests.lock().unwrap();
+    let [_, before, summary, after] = requests.as_slice() else {
+        panic!("expected three room turns and exactly one summary");
+    };
+    assert_eq!(summary.stream_session_id, None);
+    assert_eq!(summary.config.account_id.as_deref(), Some(ACCOUNT));
+    assert_eq!(summary.config.max_tokens, Some(4096));
+    assert!(summary.messages[1].content.contains(older));
+    assert_eq!(after.stream_session_id.as_deref(), Some(sid));
+    assert!(
+        after
+            .messages
+            .iter()
+            .any(|msg| msg.content.starts_with("[Conversation compacted"))
+    );
+    assert!(
+        after
+            .messages
+            .iter()
+            .all(|msg| !msg.content.contains(older))
+    );
+    assert!(
+        after
+            .messages
+            .iter()
+            .any(|msg| msg.role == "user" && msg.content.contains(newest))
+    );
+    let before_bytes: usize = before.messages.iter().map(|msg| msg.content.len()).sum();
+    let after_bytes: usize = after.messages.iter().map(|msg| msg.content.len()).sum();
+    assert!(after_bytes < before_bytes + newest.len());
 }
 
 async fn post_and_wait(kernel: &Kernel, room: &str, text: &str, answers: usize) {
