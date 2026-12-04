@@ -1362,6 +1362,7 @@ dependencies = [
 name = "dyna-ui"
 version = "0.1.0"
 dependencies = [
+ "dyna-github-core",
  "dyna-ui-nodes",
  "nacho-contracts",
  "nacho-kernel",

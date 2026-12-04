@@ -244,3 +244,196 @@ fn new_room_runtime_picker_passes_selected_runtime_to_create_room() {
         })]
     );
 }
+
+#[test]
+fn new_room_with_valid_repo_creates_room_and_registers_repo() {
+    let host = FakeHost::default();
+    open_with(&host, "sonnet");
+    let overlay = modal(&host).unwrap();
+    assert!(find(&overlay, "field_id", "dyna.ui.new-room.repo.1").is_some());
+    assert!(find(&overlay, "value", "Optional").is_some());
+    assert!(
+        find(
+            &overlay,
+            "value",
+            "Sessions in the room clone it. If adding it fails, the room still exists."
+        )
+        .is_some()
+    );
+    act(
+        &host,
+        "new_room.create",
+        json!({
+            "form": 1,
+            "fields": {
+                "dyna.ui.new-room.name.1": "lab",
+                "dyna.ui.new-room.repo.1": " resident-labs/dynacho ",
+            }
+        }),
+    );
+    assert_eq!(
+        calls(&host, "create_room"),
+        vec![json!({ "name": "lab", "root_profile": "sonnet" })]
+    );
+    assert_eq!(
+        calls(&host, "register_repo"),
+        vec![json!({
+            "room_id": "r9",
+            "repo": "resident-labs/dynacho",
+        })]
+    );
+    assert!(modal(&host).is_none());
+    assert_eq!(selection(&host).active_room_id.as_deref(), Some("r9"));
+
+    act(
+        &host,
+        "new_room.create",
+        json!({
+            "form": 1,
+            "fields": { "dyna.ui.new-room.name.1": "lab" }
+        }),
+    );
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    assert!(modal(&host).is_none());
+}
+
+#[test]
+fn new_room_rejects_invalid_repo_before_creating_room() {
+    let host = FakeHost::default();
+    open_with(&host, "opus");
+    act(
+        &host,
+        "new_room.create",
+        json!({
+            "form": 1,
+            "fields": {
+                "dyna.ui.new-room.name.1": "lab",
+                "dyna.ui.new-room.repo.1": "not-a-repo",
+            }
+        }),
+    );
+    assert!(calls(&host, "create_room").is_empty());
+    assert!(calls(&host, "register_repo").is_empty());
+    let overlay = modal(&host).unwrap();
+    assert_eq!(
+        find(&overlay, "value", crate::repos::REPO_PATTERN_PROBLEM).unwrap()["tone"],
+        "danger"
+    );
+}
+
+#[test]
+fn new_room_repo_failure_shows_inline_error_and_retry_succeeds() {
+    let host = FakeHost::default();
+    open_with(&host, "opus");
+    fail(&host, "register_repo", "already registered to room r1");
+    act(
+        &host,
+        "new_room.create",
+        json!({
+            "form": 1,
+            "fields": {
+                "dyna.ui.new-room.name.1": "lab",
+                "dyna.ui.new-room.repo.1": "resident-labs/dynacho",
+            }
+        }),
+    );
+    let overlay = modal(&host).unwrap();
+    assert!(find(&overlay, "value", "Room created").is_some());
+    assert!(find(&overlay, "value", "Optional").is_none());
+    assert!(find(&overlay, "value", "owner/name").is_none());
+    assert_eq!(
+        find(&overlay, "value", "already registered to room r1").unwrap()["tone"],
+        "danger"
+    );
+    let retry = find(&overlay, "id", "dyna.ui.new-room.retry-repo").unwrap();
+    assert_eq!(retry["action_id"], "new_room.retry_repo");
+    assert_eq!(retry["payload"], json!({ "form": 1, "room_id": "r9" }));
+
+    host.failing.lock().unwrap().remove("register_repo");
+    act(
+        &host,
+        "new_room.retry_repo",
+        json!({
+            "form": 1,
+            "room_id": "r9",
+            "fields": { "dyna.ui.new-room.repo.1": "resident-labs/nacho" }
+        }),
+    );
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    assert_eq!(
+        calls(&host, "register_repo").last().unwrap(),
+        &json!({ "room_id": "r9", "repo": "resident-labs/nacho" })
+    );
+    assert!(modal(&host).is_none());
+    assert_eq!(selection(&host).active_room_id.as_deref(), Some("r9"));
+}
+
+#[test]
+fn new_room_ignores_queued_create_and_repeat_retry_actions() {
+    let host = FakeHost::default();
+    open_with(&host, "opus");
+    fail(&host, "register_repo", "already registered to room r1");
+    let create_payload = json!({
+        "form": 1,
+        "fields": {
+            "dyna.ui.new-room.name.1": "lab",
+            "dyna.ui.new-room.repo.1": "resident-labs/dynacho",
+        }
+    });
+    act(&host, "new_room.create", create_payload.clone());
+    act(&host, "new_room.create", create_payload);
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    assert_eq!(calls(&host, "register_repo").len(), 1);
+
+    host.failing.lock().unwrap().remove("register_repo");
+    let retry_payload = json!({
+        "form": 1,
+        "room_id": "r9",
+        "fields": { "dyna.ui.new-room.repo.1": "resident-labs/nacho" }
+    });
+    act(&host, "new_room.retry_repo", retry_payload.clone());
+    act(&host, "new_room.retry_repo", retry_payload);
+    assert_eq!(calls(&host, "register_repo").len(), 2);
+    assert!(modal(&host).is_none());
+}
+
+#[test]
+fn new_room_partial_failure_can_open_created_room_and_stale_retry_is_noop() {
+    let host = FakeHost::default();
+    open_with(&host, "opus");
+    fail(&host, "register_repo", "github unavailable");
+    act(
+        &host,
+        "new_room.create",
+        json!({
+            "form": 1,
+            "fields": {
+                "dyna.ui.new-room.name.1": "lab",
+                "dyna.ui.new-room.repo.1": "resident-labs/dynacho",
+            }
+        }),
+    );
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    act(
+        &host,
+        "new_room.open_created",
+        json!({ "form": 1, "room_id": "r9" }),
+    );
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    assert_eq!(calls(&host, "register_repo").len(), 1);
+    assert!(modal(&host).is_none());
+    assert_eq!(selection(&host).active_room_id.as_deref(), Some("r9"));
+    assert_eq!(last_view(&host), "dyna.room");
+
+    act(&host, "new_room.open", Value::Null);
+    act(
+        &host,
+        "new_room.retry_repo",
+        json!({
+            "form": 1,
+            "room_id": "r9",
+            "fields": { "dyna.ui.new-room.repo.1": "resident-labs/dynacho" }
+        }),
+    );
+    assert_eq!(calls(&host, "register_repo").len(), 1);
+}

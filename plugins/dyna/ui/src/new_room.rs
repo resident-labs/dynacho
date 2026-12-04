@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use dyna_ui_nodes::{self as nodes, Action, Dropdown, MenuItem, field_group, section_title};
 use nacho_contracts::services;
 use nacho_contracts::ui::{
@@ -11,14 +13,20 @@ use serde_json::{Value, json};
 use crate::api::{emit_selection_updated, handle_select_room, invalid_action, required_str};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, ROOMS_SERVICE, SERVICE};
+use crate::repos;
 use crate::rooms::{self, RoomView};
 use crate::store;
 
 pub(crate) const ACTION_OPEN: &str = "new_room.open";
 const ACTION_CANCEL: &str = "new_room.cancel";
 const ACTION_CREATE: &str = "new_room.create";
+const ACTION_RETRY_REPO: &str = "new_room.retry_repo";
+const ACTION_OPEN_CREATED: &str = "new_room.open_created";
 const ACTION_PROFILE: &str = "new_room.profile";
 const ACTION_RUNTIME: &str = "new_room.runtime";
+
+const REPO_HELPER: &str =
+    "Sessions in the room clone it. If adding it fails, the room still exists.";
 
 const PROFILES_SERVICE: &str = "service.dyna_profiles";
 const STATE_KEY: &str = "new_room";
@@ -37,9 +45,37 @@ struct NewRoomState {
     #[serde(default)]
     name: String,
     #[serde(default)]
+    repo: String,
+    #[serde(default)]
+    created_room_id: Option<String>,
+    #[serde(default)]
     problem: String,
     #[serde(default)]
+    repo_problem: String,
+    #[serde(default)]
     error: String,
+}
+
+#[derive(Default, Deserialize)]
+struct CreatePayload {
+    #[serde(default)]
+    form: Option<u32>,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct RetryRepoPayload {
+    form: u32,
+    room_id: String,
+    #[serde(default)]
+    fields: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct OpenCreatedPayload {
+    form: u32,
+    room_id: String,
 }
 
 #[derive(Deserialize)]
@@ -85,6 +121,10 @@ fn name_field(form: u32) -> String {
     format!("dyna.ui.new-room.name.{form}")
 }
 
+fn repo_field(form: u32) -> String {
+    format!("dyna.ui.new-room.repo.{form}")
+}
+
 async fn load<H: Host + ?Sized>(host: &H) -> Result<Option<NewRoomState>, HostError> {
     Ok(store::get::<_, Option<NewRoomState>>(host, STATE_KEY)
         .await?
@@ -115,6 +155,11 @@ fn overlay(
     runtimes: &nacho_contracts::runtime::ListRuntimesRes,
     first: bool,
 ) -> UiNode {
+    let dismissible = !first || state.created_room_id.is_some();
+    let content = match state.created_room_id.as_deref() {
+        Some(room_id) => repo_retry_body(state, room_id),
+        None => form_body(state, profiles, runtimes, first),
+    };
     let card = nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
@@ -125,12 +170,12 @@ fn overlay(
             animation: Some(nodes::slide_up()),
             ..NodeStyle::default()
         },
-        vec![header(first), form_body(state, profiles, runtimes, first)],
+        vec![header(!dismissible), content],
     );
     UiNode::Overlay {
         id: "dyna.ui.new-room".to_owned(),
         dim_backdrop: true,
-        dismiss: (!first).then(|| UiActionTarget {
+        dismiss: dismissible.then(|| UiActionTarget {
             service: SERVICE.to_owned(),
             plugin_id: ID.to_owned(),
             action_id: ACTION_CANCEL.to_owned(),
@@ -178,11 +223,11 @@ fn body(children: Vec<UiNode>) -> UiNode {
     )
 }
 
-fn input(field_id: String, placeholder: &str) -> UiNode {
+fn input(field_id: String, placeholder: &str, value: &str) -> UiNode {
     UiNode::TextInput {
         field_id,
         placeholder: placeholder.to_owned(),
-        value: String::new(),
+        value: value.to_owned(),
         icon: None,
         shortcut_hint: None,
         masked: false,
@@ -222,7 +267,12 @@ fn form_body(
     let name = nodes::column(
         6,
         vec![
-            field_group("Name", None, input(name_field(state.form), "name"), None),
+            field_group(
+                "Name",
+                None,
+                input(name_field(state.form), "name", &state.name),
+                None,
+            ),
             hint(state),
         ],
     );
@@ -235,7 +285,14 @@ fn form_body(
         "Each room is one feed with its own root session. Root starts as soon as the room exists.";
     let profile = field_group("Root profile", None, picker(state, profiles), None);
     let runtime = runtime_field(state, runtimes);
-    let mut children = vec![section_title(title, intro), name, profile, runtime];
+    let repository = repo_form_field(state);
+    let mut children = vec![
+        section_title(title, intro),
+        name,
+        profile,
+        runtime,
+        repository,
+    ];
     if !state.error.is_empty() {
         children.push(nodes::text(
             state.error.as_str(),
@@ -256,13 +313,71 @@ fn form_body(
         Action::new(ID, "dyna.ui.new-room.create", SERVICE, ACTION_CREATE)
             .label("Create room")
             .variant(ButtonVariant::Primary)
-            .payload(json!({}))
-            .fields([name_field(state.form)])
+            .payload(json!({ "form": state.form }))
+            .fields([name_field(state.form), repo_field(state.form)])
             .disabled(!chosen)
             .build(),
     );
     children.push(nodes::justify_row(8, Justify::End, buttons));
     body(children)
+}
+
+fn repo_form_field(state: &NewRoomState) -> UiNode {
+    let field = field_group(
+        "Repository",
+        Some("Optional"),
+        input(repo_field(state.form), "owner/name", &state.repo),
+        (!state.repo_problem.is_empty()).then_some(state.repo_problem.as_str()),
+    );
+    if !state.repo_problem.is_empty() {
+        return field;
+    }
+    nodes::column(
+        6,
+        vec![field, nodes::text(REPO_HELPER, TextSize::Xs, UiTone::Muted)],
+    )
+}
+
+fn repo_retry_body(state: &NewRoomState, room_id: &str) -> UiNode {
+    let intro = format!(
+        "Room #{} is ready, but its repository wasn't linked yet. Edit the repository and retry, or open the room now.",
+        state.name
+    );
+    let repository = field_group(
+        "Repository",
+        None,
+        input(repo_field(state.form), "owner/name", &state.repo),
+        (!state.repo_problem.is_empty()).then_some(state.repo_problem.as_str()),
+    );
+    let target = json!({ "form": state.form, "room_id": room_id });
+    let buttons = vec![
+        Action::new(
+            ID,
+            "dyna.ui.new-room.open-created",
+            SERVICE,
+            ACTION_OPEN_CREATED,
+        )
+        .label("Open room")
+        .variant(ButtonVariant::Secondary)
+        .payload(target.clone())
+        .build(),
+        Action::new(
+            ID,
+            "dyna.ui.new-room.retry-repo",
+            SERVICE,
+            ACTION_RETRY_REPO,
+        )
+        .label("Retry repository")
+        .variant(ButtonVariant::Primary)
+        .payload(target)
+        .fields([repo_field(state.form)])
+        .build(),
+    ];
+    body(vec![
+        section_title("Room created", &intro),
+        repository,
+        nodes::justify_row(8, Justify::End, buttons),
+    ])
 }
 
 fn runtime_field(
@@ -330,9 +445,11 @@ pub(crate) async fn handle<H: Host + ?Sized>(
     match action_id {
         ACTION_OPEN => open(host).await,
         ACTION_CANCEL => close(host).await,
+        ACTION_OPEN_CREATED => open_created(host, payload).await,
         ACTION_PROFILE => set_profile(host, payload).await,
         ACTION_RUNTIME => set_runtime(host, payload).await,
         ACTION_CREATE => create(host, payload).await,
+        ACTION_RETRY_REPO => retry_repo(host, payload).await,
         _ => Ok(invalid_action(&format!("unknown action '{action_id}'"))),
     }
 }
@@ -375,35 +492,134 @@ async fn set_runtime<H: Host + ?Sized>(
     save(host, &state).await
 }
 
+fn decode_create(payload: &Value) -> Result<CreatePayload, UiActionRes> {
+    if payload.is_null() {
+        return Ok(CreatePayload::default());
+    }
+    serde_json::from_value(payload.clone()).map_err(|_| invalid_action("invalid form payload"))
+}
+
 async fn create<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let mut state = load(host).await?.unwrap_or_default();
-    state.name = payload["fields"][name_field(state.form).as_str()]
-        .as_str()
-        .unwrap_or_default()
+    let req = match decode_create(payload) {
+        Ok(req) => req,
+        Err(res) => return Ok(res),
+    };
+    let rooms = rooms::list_rooms(host).await?;
+    let mut state = match load(host).await? {
+        Some(state) if state.created_room_id.is_some() => return Ok(done()),
+        Some(state) if req.form.is_some_and(|form| form != state.form) => return Ok(done()),
+        Some(state) => state,
+        None if !rooms.is_empty() || req.form.is_some_and(|form| form != 0) => return Ok(done()),
+        None => NewRoomState::default(),
+    };
+    state.name = req
+        .fields
+        .get(&name_field(state.form))
+        .map_or("", String::as_str)
+        .trim()
+        .to_owned();
+    state.repo = req
+        .fields
+        .get(&repo_field(state.form))
+        .map_or("", String::as_str)
         .trim()
         .to_owned();
     state.error.clear();
-    let rooms = rooms::list_rooms(host).await?;
+    state.repo_problem.clear();
     state.problem = name_problem(&state.name, &rooms)
         .unwrap_or_default()
         .to_owned();
-    if !state.problem.is_empty() {
+    if !state.repo.is_empty()
+        && let Err(msg) = repos::parse_repo(&state.repo)
+    {
+        state.repo_problem = msg.to_owned();
+    }
+    if !state.problem.is_empty() || !state.repo_problem.is_empty() {
         return save(host, &state).await;
     }
-    let mut req = json!({ "name": state.name, "root_profile": state.profile });
+    let mut create_req = json!({ "name": state.name, "root_profile": state.profile });
     if let Some(runtime) = state.runtime.as_deref() {
-        req["runtime"] = json!(runtime);
+        create_req["runtime"] = json!(runtime);
     }
-    match call_json::<_, _, CreateRoomRes>(host, ROOMS_SERVICE, "create_room", &req).await {
-        Ok(res) => {
+    match call_json::<_, _, CreateRoomRes>(host, ROOMS_SERVICE, "create_room", &create_req).await {
+        Ok(res) if state.repo.is_empty() => {
             clear(host).await?;
             handle_select_room(host, &json!({ "room_id": res.room.id })).await
+        }
+        Ok(res) => {
+            state.created_room_id = Some(res.room.id.clone());
+            register_and_open(host, &mut state, &res.room.id).await
         }
         Err(err) => {
             state.error = err.message;
             save(host, &state).await
         }
     }
+}
+
+async fn retry_repo<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
+    let Ok(req) = serde_json::from_value::<RetryRepoPayload>(payload.clone()) else {
+        return Ok(invalid_action("form and room_id are required"));
+    };
+    let Some(mut state) = load(host).await? else {
+        return Ok(done());
+    };
+    if state.form != req.form || state.created_room_id.as_deref() != Some(req.room_id.as_str()) {
+        return Ok(done());
+    }
+    state.repo = req
+        .fields
+        .get(&repo_field(state.form))
+        .map_or("", String::as_str)
+        .trim()
+        .to_owned();
+    state.error.clear();
+    state.repo_problem.clear();
+    if state.repo.is_empty() {
+        state.repo_problem =
+            "Enter owner/name to retry, or open the room without a repository.".to_owned();
+        return save(host, &state).await;
+    }
+    if let Err(msg) = repos::parse_repo(&state.repo) {
+        state.repo_problem = msg.to_owned();
+        return save(host, &state).await;
+    }
+    register_and_open(host, &mut state, &req.room_id).await
+}
+
+async fn register_and_open<H: Host + ?Sized>(
+    host: &H,
+    state: &mut NewRoomState,
+    room_id: &str,
+) -> Result<UiActionRes, HostError> {
+    match repos::register(host, room_id, &state.repo, None).await {
+        Ok(()) => {
+            clear(host).await?;
+            handle_select_room(host, &json!({ "room_id": room_id })).await
+        }
+        Err(err) => {
+            state.error.clear();
+            state.repo_problem = err.message;
+            save(host, state).await
+        }
+    }
+}
+
+async fn open_created<H: Host + ?Sized>(
+    host: &H,
+    payload: &Value,
+) -> Result<UiActionRes, HostError> {
+    let Ok(req) = serde_json::from_value::<OpenCreatedPayload>(payload.clone()) else {
+        return Ok(invalid_action("form and room_id are required"));
+    };
+    let Some(state) = load(host).await? else {
+        return Ok(done());
+    };
+    if state.form != req.form || state.created_room_id.as_deref() != Some(req.room_id.as_str()) {
+        return Ok(done());
+    }
+    clear(host).await?;
+    handle_select_room(host, &json!({ "room_id": req.room_id })).await
 }
 
 async fn save<H: Host + ?Sized>(host: &H, state: &NewRoomState) -> Result<UiActionRes, HostError> {

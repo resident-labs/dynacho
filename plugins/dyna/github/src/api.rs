@@ -17,6 +17,7 @@ use crate::open_gate;
 use crate::ops::{self, PluginState, Principal};
 use crate::ops_api;
 use crate::ops_open::ExecuteApprovedReq;
+use crate::repo_registry;
 use crate::tools;
 use crate::typed;
 use crate::workspace;
@@ -81,9 +82,12 @@ pub(crate) async fn dispatch_method(
         "github_api" => gate::github_api(state, host, principal, decode(input)?).await,
         "pr_open" => encode(&open_gate::pr_open(host, principal, decode(input)?).await?),
         "pr_track" => encode(&ops::pr_track(state, host, principal, decode(input)?).await?),
-        "pr_untrack" | "issue_untrack" | "register_repo" | "unregister_repo" | "poll" => {
-            api_unit::unit_method(state, host, principal, (method, input)).await
-        }
+        "pr_untrack"
+        | "issue_untrack"
+        | "register_repo"
+        | "unregister_repo"
+        | "set_repo_pr_events"
+        | "poll" => api_unit::unit_method(state, host, principal, (method, input)).await,
         "pr_status" => encode(&ops::pr_status(state, host.as_ref(), principal, decode(input)?).await?),
         "pr_list" => encode(&ops::pr_list(state, host.as_ref(), principal, decode(input)?).await?),
         "issue_track" => encode(&ops::issue_track(state, host, principal, decode(input)?).await?),
@@ -93,7 +97,9 @@ pub(crate) async fn dispatch_method(
         "issue_list" => {
             encode(&ops::issue_list(state, host.as_ref(), principal, decode(input)?).await?)
         }
-        "list_repos" => encode(&ops::list_repos(host.as_ref(), principal, decode(input)?).await?),
+        "list_repos" => {
+            encode(&repo_registry::list_repos(host.as_ref(), principal, decode(input)?).await?)
+        }
         "authorize_git_http" => {
             if principal.is_session() {
                 return Err(HostError::new("forbidden", "owner-only method"));
