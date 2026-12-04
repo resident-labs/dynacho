@@ -295,8 +295,18 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
         }
     }
     redraw::emit_ui_updated(host, "session_closed").await;
+    release_closed_sandboxes(state, host, &req.room_id, &res.closed).await;
+    Ok(res)
+}
+
+async fn release_closed_sandboxes<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    room_id: &str,
+    closed: &[SessionId],
+) {
     let mut failed = Vec::new();
-    for id in &res.closed {
+    for id in closed {
         if clear_bound_sandbox(host, id).await.is_err() {
             failed.push(id.as_str());
         }
@@ -306,7 +316,7 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
             state,
             host,
             PostNoticeReq {
-                room_id: req.room_id.clone(),
+                room_id: room_id.to_owned(),
                 target_session_id: None,
                 text: format!(
                     "Closed these sessions, but could not release their sandboxes: {}",
@@ -320,7 +330,6 @@ pub(crate) async fn close_session_inner<H: Host + ?Sized>(
         )
         .await;
     }
-    Ok(res)
 }
 
 async fn any_active_work<H: Host + ?Sized>(

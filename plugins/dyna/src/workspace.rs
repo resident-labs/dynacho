@@ -1,6 +1,6 @@
 use nacho_contracts::agent::ClearReq;
 use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, SandboxEnsureReq, SandboxEnsureRes};
-use sandbox_binding::{LookupError, bound_service};
+use sandbox_binding::{LookupError, bound_runtime_id, bound_service, registered_runtime_service};
 use serde_json::json;
 
 use crate::api::RoomsState;
@@ -70,18 +70,22 @@ pub(crate) async fn clear_bound_sandbox<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<(), HostError> {
-    let service = match bound_service(
-        |svc, method, input| host.call(svc, method, input),
-        session_id,
-    )
-    .await
-    {
-        Ok(Some(service)) => service,
-        Ok(None) => return Ok(()),
-        Err(LookupError::Call(err)) if err.code == "service_not_found" => return Ok(()),
-        Err(LookupError::Call(err)) => return Err(err),
-        Err(LookupError::Decode(err)) => return Err(HostError::new("deserialize", err.to_string())),
+    let call = |svc: &'static str, method: &'static str, input| host.call(svc, method, input);
+    let lookup_error = |err| match err {
+        LookupError::Call(err) => err,
+        LookupError::Decode(err) => HostError::new("deserialize", err.to_string()),
     };
+    let binding = match bound_runtime_id(call, session_id).await {
+        Err(LookupError::Call(err)) if err.code == "service_not_found" => return Ok(()),
+        result => result.map_err(lookup_error)?,
+    };
+    let Some(runtime_id) = binding else {
+        return Ok(());
+    };
+    let service = registered_runtime_service(call, &runtime_id)
+        .await
+        .map_err(lookup_error)?
+        .ok_or_else(|| HostError::new("runtime_not_registered", runtime_id))?;
     let request = ClearReq {
         session_id: session_id.to_owned(),
     };
