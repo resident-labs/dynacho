@@ -9,6 +9,7 @@ use tokio::sync::mpsc;
 use super::*;
 
 mod late_dm;
+mod steer_history;
 
 const ROOMS: &str = "service.dyna_rooms";
 const PROVIDER: &str = "antigravity";

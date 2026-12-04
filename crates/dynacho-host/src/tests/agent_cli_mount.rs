@@ -202,6 +202,10 @@ async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTu
 }
 
 async fn boot_with_fake_cli(dir: &Path, cli: &str) -> DynachoHost {
+    boot_with_fake_clis(dir, cli, None).await
+}
+
+async fn boot_with_fake_clis(dir: &Path, cli: &str, claude: Option<&str>) -> DynachoHost {
     let binary = dir.join("fake-acp");
     fs::write(&binary, cli).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
@@ -209,6 +213,12 @@ async fn boot_with_fake_cli(dir: &Path, cli: &str) -> DynachoHost {
     file.plugins.connect.no_tunnel = true;
     file.plugins.agent_cli.agy_binary = Some(binary.clone());
     file.plugins.agent_cli.vibe_binary = Some(binary);
+    if let Some(script) = claude {
+        let binary = dir.join("fake-claude");
+        fs::write(&binary, script).unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+        file.plugins.agent_cli.claude_binary = Some(binary);
+    }
     file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
     let args = ServeArgs {
         data_dir: Some(dir.to_path_buf()),
