@@ -70,7 +70,7 @@ fn guest_wrapper_preserves_results_and_reports_overflow() {
     let run = |capture: &Capture| {
         let command = capture
             .command
-            .replace("/tmp/.nacho-incus-exec", scratch.to_str().unwrap());
+            .replace("/var/lib/nacho/incus-exec", scratch.to_str().unwrap());
         std::process::Command::new("sh")
             .args(["-c", &command])
             .status()
@@ -89,7 +89,7 @@ fn guest_wrapper_preserves_results_and_reports_overflow() {
         body: std::fs::read_to_string(
             capture
                 .result_path
-                .replace("/tmp/.nacho-incus-exec", scratch.to_str().unwrap()),
+                .replace("/var/lib/nacho/incus-exec", scratch.to_str().unwrap()),
         )
         .unwrap(),
     };
@@ -134,6 +134,54 @@ fn mock_exec_operation(host: &FakeHost, name: &str, wrapper_status: i32) {
             "type": "sync",
             "metadata": { "err": "", "metadata": { "return": wrapper_status } },
         }),
+    );
+}
+
+#[tokio::test]
+async fn first_workspace_setup_survives_boot_tmp_cleanup() {
+    let host = FakeHost::default();
+    let gate = Gate::default();
+    let sid = "ses-boot-tmp-cleanup";
+    let name = instance_name_for_session(sid);
+    dispatch_ok(&host, &gate, "configure", configure_payload()).await;
+    host.mock_new_instance(&name);
+    host.set_http_json("POST", "/1.0/instances", 200, json!({ "type": "sync" }));
+    mock_exec_operation(&host, &name, 0);
+    host.mock_capture(0, "");
+    host.set_http_text("GET", "/files?path=/tmp/", 404, "not found");
+
+    let ensured: SandboxEnsureRes = decode(
+        dispatch_ok(
+            &host,
+            &gate,
+            METHOD_SANDBOX_ENSURE,
+            json!({ "session_id": sid }),
+        )
+        .await,
+    )
+    .unwrap();
+    assert!(ensured.ready);
+    let calls = host.http_calls.lock().unwrap();
+    let [lookup, create, exec, wait, result, identity] = calls.as_slice() else {
+        panic!("expected one workspace exec and result fetch during first ensure");
+    };
+    assert_eq!(lookup.url, identity.url);
+    assert!(create.url.ends_with("/1.0/instances"));
+    assert_eq!(exec.method, "POST");
+    assert!(exec.url.ends_with("/exec"));
+    assert!(wait.url.contains("/op-capture/wait?"));
+    let body: Value = serde_json::from_str(exec.body.as_deref().unwrap()).unwrap();
+    let script = body["command"][2].as_str().unwrap();
+    let dir = script
+        .lines()
+        .find_map(|line| line.strip_prefix("dir="))
+        .unwrap();
+    assert!(dir.starts_with("/var/lib/nacho/incus-exec/exec-"));
+    assert_eq!(result.method, "GET");
+    assert!(
+        result
+            .url
+            .ends_with(&format!("/1.0/instances/{name}/files?path={dir}/result"))
     );
 }
 

@@ -6,7 +6,7 @@ use crate::host::HostError;
 use crate::tools::shell_quote;
 
 pub(crate) const CAPTURE_FAILURE: i32 = 125;
-const SCRATCH: &str = "/tmp/.nacho-incus-exec";
+const SCRATCH: &str = "/var/lib/nacho/incus-exec";
 const STREAM_LIMIT: usize = 256 * 1024;
 const STREAM_WITH_OVERFLOW_BYTE: usize = STREAM_LIMIT + 1;
 const RESULT_LIMIT: usize = (2 * STREAM_WITH_OVERFLOW_BYTE).div_ceil(3) * 4 + 64;

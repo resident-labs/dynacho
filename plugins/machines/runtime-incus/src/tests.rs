@@ -24,7 +24,7 @@ use crate::sweep;
 
 const CREATED_AT: &str = "2026-12-02T00:00:00Z";
 
-const CAPTURE_URL: &str = "/files?path=/tmp/.nacho-incus-exec/";
+const CAPTURE_URL: &str = "/files?path=/var/lib/nacho/incus-exec/";
 
 fn capture_body(code: i32, stdout: &[u8], stderr: &[u8]) -> String {
     let encoded = STANDARD.encode([stdout, stderr].concat());
