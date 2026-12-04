@@ -12,7 +12,6 @@ pub(crate) async fn append(host: &dyn Host, job: &Job, text: String) {
         kind: "activity".to_owned(),
         payload: json!({ "text": text }),
     };
-    // The job row is authoritative; a missing activity row must not affect delivery.
     let _ = call_void(host, services::SESSION, "append_event", &req).await;
 }
 

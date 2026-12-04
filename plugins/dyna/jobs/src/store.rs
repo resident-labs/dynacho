@@ -193,7 +193,6 @@ pub(crate) async fn begin_background(
     if !job.wake_on_completion {
         job.wake_on_completion = true;
         put_job(host, &job).await?;
-        // Keep the gate until this append returns so completion cannot overtake it.
         #[cfg(any(feature = "native", test))]
         crate::activity::append(
             host,
