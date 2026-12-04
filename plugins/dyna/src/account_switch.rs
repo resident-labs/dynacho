@@ -9,7 +9,7 @@ use dyna_room::time::civil_from_days;
 use nacho_contracts::agent::{ClearReq, ClearRes};
 use nacho_contracts::projects::{GetSessionProjectReq, LocalFsWriteReq, SessionProjectRes};
 use nacho_contracts::services;
-use nacho_contracts::session::{AppendEventReq, GetEventsReq, GetEventsRes, SessionEvent};
+use nacho_contracts::session::{AppendEventReq, SessionEvent};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -174,7 +174,7 @@ async fn export_transcript<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<String, HostError> {
-    let events = load_session_events(host, session_id).await?;
+    let events = crate::history::read_all_after(host, session_id, 0).await?;
     let markdown = render_transcript(&events);
     let stamp = utc_stamp(host.now_ms());
     let local_path = format!(".dyna/transcripts/{stamp}.md");
@@ -244,20 +244,6 @@ async fn clear_conversation<H: Host + ?Sized>(
         call_void(host, &provider.service, RESET_ACCOUNT_CONVERSATION, &req).await?;
     }
     Ok(())
-}
-
-async fn load_session_events<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<Vec<SessionEvent>, HostError> {
-    let req = GetEventsReq {
-        session_id: session_id.to_owned(),
-        after_seq: 0,
-        limit: None,
-    };
-    call_json::<_, _, GetEventsRes>(host, services::SESSION, "get_events", &req)
-        .await
-        .map(|res| res.events)
 }
 
 pub(crate) fn render_transcript(events: &[SessionEvent]) -> String {

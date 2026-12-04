@@ -67,6 +67,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 base64 = "0.22"
 dyna-accounts-contracts = { path = "crates/dyna-accounts-contracts" }
 dyna-github-core = { path = "plugins/dyna/github/core" }
+dyna-handoff = { path = "crates/dyna-handoff" }
 dyna-room = { path = "crates/dyna-room" }
 dyna-session-contracts = { path = "crates/dyna-session-contracts" }
 dyna-ui-nodes = { path = "crates/dyna-ui-nodes" }

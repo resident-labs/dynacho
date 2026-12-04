@@ -4,6 +4,7 @@ pub mod address;
 pub mod api;
 pub mod batch;
 pub mod deliver;
+pub mod handoff;
 pub mod render;
 pub mod route;
 pub mod settle;

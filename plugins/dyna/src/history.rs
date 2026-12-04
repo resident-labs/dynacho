@@ -103,15 +103,45 @@ pub(crate) async fn read<H: Host + ?Sized>(
         HistoryArgs::List(args) => (args.after_seq, SOURCE_PAGE),
         HistoryArgs::Item(args) => (args.seq.get() - 1, 1),
     };
+    let events = read_page(host, session_id, after_seq, limit).await?;
+    match args {
+        HistoryArgs::List(_) => list(&events),
+        HistoryArgs::Item(args) => exact(&events, args),
+    }
+}
+
+pub(crate) async fn read_page<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_seq: u64,
+    limit: usize,
+) -> Result<Vec<SessionEvent>, HostError> {
     let req = GetEventsReq {
         session_id: session_id.to_owned(),
         after_seq,
         limit: Some(limit),
     };
     let page: GetEventsRes = call_json(host, services::SESSION, "get_events", &req).await?;
-    match args {
-        HistoryArgs::List(_) => list(&page.events),
-        HistoryArgs::Item(args) => exact(&page.events, args),
+    Ok(page.events)
+}
+
+pub(crate) async fn read_all_after<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    mut after_seq: u64,
+) -> Result<Vec<SessionEvent>, HostError> {
+    let mut events = Vec::new();
+    loop {
+        let page = read_page(host, session_id, after_seq, SOURCE_PAGE).await?;
+        let next = page.last().map(|event| event.seq);
+        let full = page.len() == SOURCE_PAGE;
+        events.extend(page);
+        if !full {
+            return Ok(events);
+        }
+        after_seq = next
+            .filter(|seq| *seq > after_seq)
+            .ok_or_else(|| HostError::new("history_cursor", "session log page did not advance"))?;
     }
 }
 

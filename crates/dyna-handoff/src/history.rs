@@ -3,6 +3,8 @@ use std::fmt;
 
 use crate::budget::json_string_bytes;
 
+pub const COVERAGE_PREFIX: &str = "Provider context handoff.";
+
 const HEADER_OVERHEAD: usize = 256;
 const MAX_LISTED_OMISSIONS: usize = 20;
 
@@ -70,7 +72,7 @@ impl std::error::Error for BudgetError {}
 
 pub fn handoff_coverage(coverage: Coverage) -> String {
     format!(
-        "Provider context handoff. Covered session history: seq {} through {}.\n\
+        "{COVERAGE_PREFIX} Covered session history: seq {} through {}.\n\
          Recover an omitted item only when the request needs it, using the history tool with action \"read\" and its sequence number. Use successive offsets for a long item. Included items need no read.",
         coverage.first_seq, coverage.last_seq,
     )
