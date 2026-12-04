@@ -10,6 +10,7 @@ use crate::host::{Host, HostError, call_json};
 use crate::manifest::{OUTPUT_PAGE_BYTES, RESULT_TAIL, RUN_COMMAND};
 
 pub(crate) const SANDBOX_EXEC_NOT_DISPATCHED: &str = "sandbox_exec_not_dispatched";
+pub(crate) const SHELL_LOCAL_UNAVAILABLE: &str = "shell_local_unavailable";
 
 #[derive(Clone, Copy)]
 pub(crate) enum Place<'a> {
@@ -181,7 +182,7 @@ async fn run_in(
         .map_err(|err| {
             if err.code == "service_not_found" {
                 HostError::new(
-                    "shell_local_unavailable",
+                    SHELL_LOCAL_UNAVAILABLE,
                     "local shell execution is unavailable because service.shell_local is not mounted",
                 )
             } else {

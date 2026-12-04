@@ -375,7 +375,11 @@ pub(crate) async fn launch_failed(
     resumed: bool,
 ) -> Result<bool, HostError> {
     let claimed = job.dir.is_some();
-    if claimed && error.code != shell::SANDBOX_EXEC_NOT_DISPATCHED {
+    let not_dispatched = matches!(
+        error.code.as_str(),
+        shell::SANDBOX_EXEC_NOT_DISPATCHED | shell::SHELL_LOCAL_UNAVAILABLE
+    );
+    if claimed && !not_dispatched {
         if resumed {
             let _ = update(host, &job.id, |row| {
                 row.state

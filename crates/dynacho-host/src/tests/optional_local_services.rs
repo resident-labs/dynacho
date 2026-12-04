@@ -28,6 +28,28 @@ async fn boot_kernel_without_local_workspace(agents_md_path: &Path) -> nacho_ker
     kernel
 }
 
+async fn call_jobs_tool(
+    kernel: &nacho_kernel::Kernel,
+    tool_name: &str,
+    arguments: Value,
+) -> Value {
+    kernel
+        .call_service(
+            dyna_jobs::manifest::SERVICE,
+            "invoke_tool",
+            Payload::json(&json!({
+                "session_id": "s_no_local",
+                "tool_name": tool_name,
+                "arguments": arguments,
+            }))
+            .unwrap(),
+        )
+        .await
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
 #[tokio::test]
 async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
     let dir = tempfile::tempdir().unwrap();
@@ -53,21 +75,12 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
         )
         .await
         .unwrap();
-    let job_res: Value = kernel
-        .call_service(
-            dyna_jobs::manifest::SERVICE,
-            "invoke_tool",
-            Payload::json(&json!({
-                "session_id": "s_no_local",
-                "tool_name": "run_command",
-                "arguments": { "command": "echo hi", "description": "local without shell" }
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let job_res = call_jobs_tool(
+        &kernel,
+        "run_command",
+        json!({ "command": "echo hi", "description": "local without shell" }),
+    )
+    .await;
     assert_eq!(job_res["ok"], false);
     assert!(
         job_res["output"]
@@ -76,6 +89,11 @@ async fn jobs_and_agents_md_mount_and_run_without_local_shell_or_fs() {
             .contains("service.shell_local is not mounted"),
         "unexpected jobs output: {job_res}"
     );
+    let status = call_jobs_tool(&kernel, "job", json!({ "action": "status" })).await;
+    assert_eq!(status["ok"], true);
+    let status_out = status["output"].as_str().unwrap_or_default();
+    assert!(status_out.contains("failed"), "expected terminal failed job: {status_out}");
+    assert!(!status_out.contains("stopping"), "job must not stay stopping: {status_out}");
     let prompt: Value = kernel
         .emit(
             "agent.system_prompt",
