@@ -1,8 +1,8 @@
 use dyna_ui_nodes::{self as nodes, Action, section_title};
 use nacho_contracts::runtime::ListRuntimesRes;
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiNode,
-    UiSurface, UiTone, WindowRegion,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
+    UiNode, UiSurface, UiTone, WindowRegion,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -47,6 +47,24 @@ async fn load_extra_sections<H: Host + ?Sized>(host: &H) -> Vec<ExtraSection> {
         .into_iter()
         .filter(|s| !SECTIONS.iter().any(|(id, _, _)| *id == s.id))
         .collect()
+}
+
+pub(crate) async fn handle<H: Host + ?Sized>(
+    host: &H,
+    action_id: &str,
+    payload: &Value,
+) -> Option<Result<UiActionRes, HostError>> {
+    match action_id {
+        runtimes::ACTION_SET_DEFAULT => Some(runtimes::set_default(host, payload).await),
+        rooms::ACTION_OPEN_ROOM => Some(rooms::open(host, payload).await),
+        rooms::ACTION_RENAME => Some(rooms::rename(host, payload).await),
+        rooms::ACTION_APPROVAL => Some(rooms::set_approval(host, payload).await),
+        rooms::ACTION_RUNTIME => Some(rooms::set_runtime(host, payload).await),
+        room_repos::ACTION_ADD => Some(room_repos::add(host, payload).await),
+        room_repos::ACTION_SET_PR_EVENTS => Some(room_repos::set_pr_events(host, payload).await),
+        room_repos::ACTION_REMOVE => Some(room_repos::remove(host, payload).await),
+        _ => None,
+    }
 }
 
 pub(crate) async fn render<H: Host + ?Sized>(host: &H) -> Result<UiSurface, HostError> {

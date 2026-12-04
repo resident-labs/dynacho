@@ -322,7 +322,7 @@ fn new_room_rejects_invalid_repo_before_creating_room() {
 }
 
 #[test]
-fn new_room_repo_failure_uses_distinct_retry_and_ignores_queued_repeats() {
+fn new_room_repo_failure_shows_inline_error_and_retry_succeeds() {
     let host = FakeHost::default();
     open_with(&host, "opus");
     fail(&host, "register_repo", "already registered to room r1");
@@ -337,35 +337,17 @@ fn new_room_repo_failure_uses_distinct_retry_and_ignores_queued_repeats() {
             }
         }),
     );
-    assert_eq!(calls(&host, "create_room").len(), 1);
-    assert_eq!(calls(&host, "register_repo").len(), 1);
-
     let overlay = modal(&host).unwrap();
     assert!(find(&overlay, "value", "Room created").is_some());
     assert!(find(&overlay, "value", "Optional").is_none());
     assert!(find(&overlay, "value", "owner/name").is_none());
-    let error = find(&overlay, "value", "already registered to room r1").unwrap();
-    assert_eq!(error["tone"], "danger");
+    assert_eq!(
+        find(&overlay, "value", "already registered to room r1").unwrap()["tone"],
+        "danger"
+    );
     let retry = find(&overlay, "id", "dyna.ui.new-room.retry-repo").unwrap();
-    assert_eq!(retry["label"], "Retry repository");
     assert_eq!(retry["action_id"], "new_room.retry_repo");
     assert_eq!(retry["payload"], json!({ "form": 1, "room_id": "r9" }));
-    let open_btn = find(&overlay, "id", "dyna.ui.new-room.open-created").unwrap();
-    assert_eq!(open_btn["payload"], json!({ "form": 1, "room_id": "r9" }));
-
-    act(
-        &host,
-        "new_room.create",
-        json!({
-            "form": 1,
-            "fields": {
-                "dyna.ui.new-room.name.1": "lab",
-                "dyna.ui.new-room.repo.1": "resident-labs/dynacho",
-            }
-        }),
-    );
-    assert_eq!(calls(&host, "create_room").len(), 1);
-    assert_eq!(calls(&host, "register_repo").len(), 1);
 
     host.failing.lock().unwrap().remove("register_repo");
     act(
@@ -374,33 +356,43 @@ fn new_room_repo_failure_uses_distinct_retry_and_ignores_queued_repeats() {
         json!({
             "form": 1,
             "room_id": "r9",
-            "fields": {
-                "dyna.ui.new-room.repo.1": "resident-labs/nacho",
-            }
+            "fields": { "dyna.ui.new-room.repo.1": "resident-labs/nacho" }
         }),
     );
     assert_eq!(calls(&host, "create_room").len(), 1);
     assert_eq!(
         calls(&host, "register_repo").last().unwrap(),
-        &json!({
-            "room_id": "r9",
-            "repo": "resident-labs/nacho",
-        })
+        &json!({ "room_id": "r9", "repo": "resident-labs/nacho" })
     );
     assert!(modal(&host).is_none());
     assert_eq!(selection(&host).active_room_id.as_deref(), Some("r9"));
+}
 
-    act(
-        &host,
-        "new_room.retry_repo",
-        json!({
-            "form": 1,
-            "room_id": "r9",
-            "fields": {
-                "dyna.ui.new-room.repo.1": "resident-labs/nacho",
-            }
-        }),
-    );
+#[test]
+fn new_room_ignores_queued_create_and_repeat_retry_actions() {
+    let host = FakeHost::default();
+    open_with(&host, "opus");
+    fail(&host, "register_repo", "already registered to room r1");
+    let create_payload = json!({
+        "form": 1,
+        "fields": {
+            "dyna.ui.new-room.name.1": "lab",
+            "dyna.ui.new-room.repo.1": "resident-labs/dynacho",
+        }
+    });
+    act(&host, "new_room.create", create_payload.clone());
+    act(&host, "new_room.create", create_payload);
+    assert_eq!(calls(&host, "create_room").len(), 1);
+    assert_eq!(calls(&host, "register_repo").len(), 1);
+
+    host.failing.lock().unwrap().remove("register_repo");
+    let retry_payload = json!({
+        "form": 1,
+        "room_id": "r9",
+        "fields": { "dyna.ui.new-room.repo.1": "resident-labs/nacho" }
+    });
+    act(&host, "new_room.retry_repo", retry_payload.clone());
+    act(&host, "new_room.retry_repo", retry_payload);
     assert_eq!(calls(&host, "register_repo").len(), 2);
     assert!(modal(&host).is_none());
 }

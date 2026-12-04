@@ -492,22 +492,24 @@ async fn set_runtime<H: Host + ?Sized>(
     save(host, &state).await
 }
 
+fn decode_create(payload: &Value) -> Result<CreatePayload, UiActionRes> {
+    if payload.is_null() {
+        return Ok(CreatePayload::default());
+    }
+    serde_json::from_value(payload.clone()).map_err(|_| invalid_action("invalid form payload"))
+}
+
 async fn create<H: Host + ?Sized>(host: &H, payload: &Value) -> Result<UiActionRes, HostError> {
-    let req = if payload.is_null() {
-        CreatePayload::default()
-    } else {
-        match serde_json::from_value::<CreatePayload>(payload.clone()) {
-            Ok(req) => req,
-            Err(_) => return Ok(invalid_action("invalid form payload")),
-        }
+    let req = match decode_create(payload) {
+        Ok(req) => req,
+        Err(res) => return Ok(res),
     };
     let rooms = rooms::list_rooms(host).await?;
     let mut state = match load(host).await? {
         Some(state) if state.created_room_id.is_some() => return Ok(done()),
         Some(state) if req.form.is_some_and(|form| form != state.form) => return Ok(done()),
         Some(state) => state,
-        None if !rooms.is_empty() => return Ok(done()),
-        None if req.form.is_some_and(|form| form != 0) => return Ok(done()),
+        None if !rooms.is_empty() || req.form.is_some_and(|form| form != 0) => return Ok(done()),
         None => NewRoomState::default(),
     };
     state.name = req

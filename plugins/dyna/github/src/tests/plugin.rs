@@ -9,7 +9,8 @@ use serde_json::json;
 use crate::api;
 use crate::host::Host;
 use crate::manifest::TOPIC_TRANSFERRED;
-use crate::ops::{PluginState, PrStatusRes, PrTrackRes, reconcile_room_watches};
+use crate::ops::{PluginState, PrStatusRes, PrTrackRes};
+use crate::repo_registry::reconcile_room_watches;
 use crate::store::load_room_watches;
 use crate::tests::mock_host::{MockHost, MockIssue, MockPull, call_owner, call_session};
 
@@ -436,14 +437,15 @@ async fn test_unregister_old_room_does_not_remove_reassigned_repo_or_watch() {
     .await
     .unwrap();
 
-    call_owner(
+    let err = call_owner(
         &state,
         &host,
         "unregister_repo",
         json!({ "repo": "owner/repo", "room_id": "room1" }),
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(err.code, "conflict");
 
     let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room2" }))
         .await
@@ -543,6 +545,16 @@ async fn test_set_repo_pr_events_updates_existing_only_and_enforces_room_ownersh
     let watches = load_room_watches(&*h).await.unwrap();
     assert_eq!(watches["Owner/Repo"][0].room, "room1");
 
+    let blank = call_owner(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({ "repo": "Owner/Repo", "room_id": "   ", "pr_events": true }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(blank.code, "invalid");
+
     let conflict = call_owner(
         &state,
         &host,
@@ -572,4 +584,62 @@ async fn test_set_repo_pr_events_updates_existing_only_and_enforces_room_ownersh
     assert_eq!(missing.code, "not_found");
     let list = call_owner(&state, &host, "list_repos", json!({})).await.unwrap();
     assert!(list["repos"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_exact_key_first_updates_only_matching_legacy_spelling() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    host.raw_put(
+        "dyna.github",
+        "repos",
+        json!({
+            "Owner/Repo": {
+                "repo": "Owner/Repo",
+                "room_id": "room1",
+                "registration": "reg_1",
+                "pr_events": false
+            },
+            "owner/repo": {
+                "repo": "owner/repo",
+                "room_id": "room1",
+                "registration": "reg_2",
+                "pr_events": false
+            }
+        }),
+    );
+
+    call_owner(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+
+    let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
+        .await
+        .unwrap();
+    let repos = list["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 2);
+    assert_eq!(repos[0]["repo"], "Owner/Repo");
+    assert_eq!(repos[0]["pr_events"], false);
+    assert_eq!(repos[1]["repo"], "owner/repo");
+    assert_eq!(repos[1]["pr_events"], true);
+
+    call_owner(
+        &state,
+        &host,
+        "unregister_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
+        .await
+        .unwrap();
+    let repos = list["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["repo"], "Owner/Repo");
 }

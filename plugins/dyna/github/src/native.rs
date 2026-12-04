@@ -15,7 +15,8 @@ use crate::manifest::{
     TOPIC_SESSION_CLOSED, TOPIC_SYSTEM_PROMPT, TOPIC_TICK, TOPIC_TRANSFERRED,
     TOPIC_WORKSPACE_PREPARE, VERSION, WORKSPACE_PREPARE_PRIORITY,
 };
-use crate::ops::{PluginState, reconcile_room_watches};
+use crate::ops::PluginState;
+use crate::repo_registry::reconcile_room_watches;
 use crate::tools;
 
 #[derive(Debug, Default, Deserialize)]

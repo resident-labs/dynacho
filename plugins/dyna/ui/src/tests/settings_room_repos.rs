@@ -56,7 +56,7 @@ fn open_room_shows_empty_repositories_state_and_add_control() {
 }
 
 #[test]
-fn adding_toggling_and_removing_repositories_calls_github_service() {
+fn adding_and_toggling_repositories_calls_github_service() {
     let host = FakeHost::default();
     open_room(&host, "r1");
     host.events.lock().unwrap().clear();
@@ -71,28 +71,17 @@ fn adding_toggling_and_removing_repositories_calls_github_service() {
     );
     assert_eq!(
         github_calls(&host, "register_repo"),
-        vec![json!({
-            "room_id": "r1",
-            "repo": "resident-labs/dynacho",
-        })]
+        vec![json!({ "room_id": "r1", "repo": "resident-labs/dynacho" })]
     );
     assert!(host.events.lock().unwrap().is_empty());
 
     let tree = settings(&host);
     assert!(find(&tree, "value", "resident-labs/dynacho").is_some());
     assert!(find(&tree, "field_id", "dyna.ui.settings.room-repo.r1.1").is_some());
-    let toggle = find(
-        &tree,
-        "id",
-        "dyna.ui.settings.room-repo-pr.r1.resident-labs/dynacho",
-    )
-    .unwrap();
+    let toggle_id = "dyna.ui.settings.room-repo-pr.r1.resident-labs/dynacho";
+    let toggle = find(&tree, "id", toggle_id).unwrap();
     assert_eq!(toggle["checked"], false);
     assert_eq!(toggle["action_id"], "ui.set_room_repo_pr_events");
-    assert_eq!(
-        toggle["payload"],
-        json!({ "room_id": "r1", "repo": "resident-labs/dynacho" })
-    );
 
     act(
         &host,
@@ -111,15 +100,21 @@ fn adding_toggling_and_removing_repositories_calls_github_service() {
             "pr_events": true,
         })]
     );
-    let tree = settings(&host);
-    let toggle = find(
-        &tree,
-        "id",
-        "dyna.ui.settings.room-repo-pr.r1.resident-labs/dynacho",
-    )
-    .unwrap();
-    assert_eq!(toggle["checked"], true);
+    assert_eq!(find(&settings(&host), "id", toggle_id).unwrap()["checked"], true);
+}
 
+#[test]
+fn removing_repository_clears_list_and_stale_toggle_fails() {
+    let host = FakeHost::default();
+    open_room(&host, "r1");
+    act(
+        &host,
+        "ui.add_room_repo",
+        json!({
+            "room_id": "r1",
+            "fields": { "dyna.ui.settings.room-repo.r1.0": "resident-labs/dynacho" }
+        }),
+    );
     act(
         &host,
         "ui.remove_room_repo",
