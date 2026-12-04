@@ -78,10 +78,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert_eq!(host.notices().len(), 1);
     assert_eq!(
         host.activity_calls(),
-        [
-            event("s1", format!("Job {id} moved to the background")),
-            event("s1", format!("Job {id} finished · exit 0 · 32s")),
-        ]
+        [event("s1", format!("Job {id} moved to the background"))]
     );
 }
 
@@ -115,7 +112,10 @@ async fn a_failed_post_leaves_the_row_for_a_retry() {
             .unwrap()
             .contains("exit 1")
     );
-    assert_eq!(host.activity_calls().len(), 2);
+    assert_eq!(
+        host.activity_calls(),
+        [event("s1", format!("Job {id} moved to the background"))]
+    );
 }
 
 #[tokio::test]
@@ -131,7 +131,7 @@ async fn a_timeout_kills_the_job_and_wakes_the_session() {
     assert_eq!(host.row(&id)["cause"], "timeout");
     assert_eq!(
         host.activity_calls().last(),
-        Some(&event("s1", format!("Job {id} timed out · 1m 1s")))
+        Some(&event("s1", format!("Job {id} moved to the background")))
     );
     let notices = host.notices();
     assert_eq!(notices.len(), 1);
@@ -170,10 +170,7 @@ async fn assert_cancelled_once(host: &Arc<MockHost>, id: &str) {
     assert_eq!(host.notices().len(), 1);
     assert_eq!(
         host.activity_calls(),
-        [
-            event("s1", format!("Job {id} moved to the background")),
-            event("s1", format!("Job {id} cancelled · 30s")),
-        ]
+        [event("s1", format!("Job {id} moved to the background"))]
     );
 }
 
@@ -254,10 +251,7 @@ async fn a_recovered_row_whose_process_is_gone_becomes_lost_and_wakes_once() {
     assert_eq!(host.notices().len(), 1);
     assert_eq!(
         host.activity_calls(),
-        [
-            event("s1", format!("Job {id} moved to the background")),
-            event("s1", format!("Job {id} lost · 30s")),
-        ]
+        [event("s1", format!("Job {id} moved to the background"))]
     );
 }
 

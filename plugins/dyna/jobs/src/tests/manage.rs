@@ -74,6 +74,13 @@ async fn stock_cancel_kills_the_process_group_without_a_wake() {
     assert_eq!(host.kills(), [host.pgid(&id)]);
     assert_eq!(host.row(&id)["state"], "cancelled");
     assert!(host.notices().is_empty());
+    assert_eq!(
+        host.activity_calls(),
+        [super::activity::event(
+            "s1",
+            format!("Job {id} moved to the background")
+        )]
+    );
     let again = tool(
         (&state, &host),
         "s1",

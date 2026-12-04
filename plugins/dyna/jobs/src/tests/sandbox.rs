@@ -562,7 +562,7 @@ async fn cold_readiness_hands_off_as_launching_not_as_running() {
         host.activity_calls().last(),
         Some(&crate::tests::activity::event(
             "s1",
-            format!("Job {id} failed to start · 0s"),
+            format!("Job {id} moved to the background"),
         )),
     );
     assert!(host.started().is_empty());

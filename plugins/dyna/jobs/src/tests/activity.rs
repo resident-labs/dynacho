@@ -80,17 +80,17 @@ async fn recovered_foreground_job_appends_before_a_racing_completion_and_never_r
     assert_eq!(host.notices().len(), 1);
     assert_eq!(
         host.activity_calls(),
-        [
-            event("owner-session", format!("Job {id} moved to the background")),
-            event("owner-session", format!("Job {id} finished · exit 0 · 42s")),
-        ]
+        [event(
+            "owner-session",
+            format!("Job {id} moved to the background")
+        )]
     );
 }
 
 #[tokio::test]
 async fn append_errors_neither_retry_activity_nor_change_background_delivery() {
     let (state, host) = rig();
-    host.fail_activity(2);
+    host.fail_activity(1);
     let res = tool(
         (&state, &host),
         "s2",
@@ -118,9 +118,6 @@ async fn append_errors_neither_retry_activity_nor_change_background_delivery() {
     assert_eq!(host.notices(), notices);
     assert_eq!(
         host.activity_calls(),
-        [
-            event("s2", format!("Job {id} moved to the background")),
-            event("s2", format!("Job {id} failed · exit 17 · 30s")),
-        ]
+        [event("s2", format!("Job {id} moved to the background"))]
     );
 }

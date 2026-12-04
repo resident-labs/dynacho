@@ -243,7 +243,7 @@ pub(crate) async fn finish_if(
     })
     .await?;
     #[cfg(any(feature = "native", test))]
-    if let Some(job) = finished.as_ref().filter(|job| job.wake_on_completion) {
+    if let Some(job) = finished.as_ref().filter(|job| !job.wake_on_completion) {
         crate::activity::append(host, job, crate::activity::finished_text(job)).await;
     }
     Ok(finished)
