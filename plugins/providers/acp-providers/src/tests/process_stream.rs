@@ -18,11 +18,10 @@ fn sh_spec(script: &str) -> VendorLaunchSpec {
 }
 
 #[tokio::test]
-async fn cli_exit_between_turns_fails_next_request_for_acp_and_claude() {
+async fn acp_cli_exit_between_turns_fails_next_request() {
     let dir = tempfile::tempdir().unwrap();
     let runtime: Arc<dyn ProcessRuntime> = Arc::new(AgentCliHost::new());
-
-    let acp_script = r#"
+    let script = r#"
 read -r _
 printf '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}\n'
 read -r _
@@ -30,9 +29,9 @@ printf '{"jsonrpc":"2.0","id":2,"result":{"stopReason":"end_turn"}}\n'
 exit 0
 "#;
     let acp = SessionClient::spawn_via_runtime(
-        Arc::clone(&runtime),
+        runtime,
         VendorTransport::Acp,
-        &sh_spec(acp_script),
+        &sh_spec(script),
         dir.path(),
         vec!["sandbox".to_owned()],
     )
@@ -55,8 +54,13 @@ exit 0
         .err()
         .expect("second ACP prompt after CLI exit must fail");
     assert_eq!(err.code, "acp_write");
+}
 
-    let claude_script = r#"
+#[tokio::test]
+async fn claude_cli_exit_between_turns_fails_next_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime: Arc<dyn ProcessRuntime> = Arc::new(AgentCliHost::new());
+    let script = r#"
 read -r _
 printf '{"type":"control_response","response":{"subtype":"success","request_id":"req_1","response":{}}}\n'
 read -r _
@@ -66,25 +70,25 @@ exit 0
     let claude = SessionClient::spawn_via_runtime(
         runtime,
         VendorTransport::ClaudeStream,
-        &sh_spec(claude_script),
+        &sh_spec(script),
         dir.path(),
         vec!["sandbox".to_owned()],
     )
     .await
     .unwrap();
     claude.initialize().await.unwrap();
-    let (tx3, _rx3) = tokio::sync::mpsc::unbounded_channel();
-    let res3 = claude
-        .submit_prompt("cl_1", PromptInput { text: "turn 1", images: &[] }, tx3)
+    let (tx1, _rx1) = tokio::sync::mpsc::unbounded_channel();
+    let res1 = claude
+        .submit_prompt("cl_1", PromptInput { text: "turn 1", images: &[] }, tx1)
         .await
         .unwrap()
         .await
         .unwrap();
-    assert_eq!(res3["result"], "ok");
+    assert_eq!(res1["result"], "ok");
     tokio::time::sleep(Duration::from_millis(50)).await;
-    let (tx4, _rx4) = tokio::sync::mpsc::unbounded_channel();
+    let (tx2, _rx2) = tokio::sync::mpsc::unbounded_channel();
     let err = claude
-        .submit_prompt("cl_1", PromptInput { text: "turn 2", images: &[] }, tx4)
+        .submit_prompt("cl_1", PromptInput { text: "turn 2", images: &[] }, tx2)
         .await
         .err()
         .expect("second Claude prompt after CLI exit must fail");
