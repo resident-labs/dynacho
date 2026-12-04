@@ -63,38 +63,7 @@ async fn booted_model_pool_completes_through_codex_and_opencode_go() {
             "from local OpenCode Go",
         ),
     ] {
-        // Credentials were loaded at mount; add account metadata after boot so
-        // this inference test does not trigger external usage lookups at startup.
-        let account = UpsertAccountReq {
-            id: id.to_owned(),
-            provider_id: provider.to_owned(),
-            label: id.to_owned(),
-            identity: id.to_owned(),
-            state: AccountState::Active,
-            reason: None,
-        };
-        host.kernel
-            .call_service(
-                ACCOUNTS_SERVICE,
-                UPSERT_ACCOUNT,
-                Payload::json(&account).unwrap(),
-            )
-            .await
-            .unwrap();
-        let req = Payload::json(&json!({
-            "config": { "provider": provider, "account_id": id, "model": model, "base_url": endpoint },
-            "messages": [{ "role": "user", "content": PROMPT }]
-        }))
-        .unwrap();
-        let res: CompleteRes = timeout(
-            Duration::from_secs(10),
-            host.kernel.call_service(SERVICE_NAME, "complete", req),
-        )
-        .await
-        .expect("local completion timed out")
-        .unwrap_or_else(|err| panic!("mounted {provider} completion failed: {err}"))
-        .parse_json()
-        .unwrap();
+        let res = complete(&host, provider, id, model, endpoint).await;
         assert_eq!(res.content, expected, "{provider}");
         assert_eq!(res.finish_reason, "stop", "{provider}");
     }
@@ -103,9 +72,46 @@ async fn booted_model_pool_completes_through_codex_and_opencode_go() {
     server.abort();
 }
 
+async fn complete(
+    host: &DynachoHost,
+    provider: &str,
+    id: &str,
+    model: &str,
+    endpoint: Option<String>,
+) -> CompleteRes {
+    let account = UpsertAccountReq {
+        id: id.to_owned(),
+        provider_id: provider.to_owned(),
+        label: id.to_owned(),
+        identity: id.to_owned(),
+        state: AccountState::Active,
+        reason: None,
+    };
+    host.kernel
+        .call_service(
+            ACCOUNTS_SERVICE,
+            UPSERT_ACCOUNT,
+            Payload::json(&account).unwrap(),
+        )
+        .await
+        .unwrap();
+    let req = Payload::json(&json!({
+        "config": { "provider": provider, "account_id": id, "model": model, "base_url": endpoint },
+        "messages": [{ "role": "user", "content": PROMPT }]
+    }))
+    .unwrap();
+    timeout(
+        Duration::from_secs(10),
+        host.kernel.call_service(SERVICE_NAME, "complete", req),
+    )
+    .await
+    .expect("local completion timed out")
+    .unwrap_or_else(|err| panic!("mounted {provider} completion failed: {err}"))
+    .parse_json()
+    .unwrap()
+}
+
 async fn seed_grants(path: &Path) {
-    // Seed the normal persisted grant format without an OAuth exchange or
-    // replacing the model pool (or any of its adapters) in the host under test.
     let seed = Kernel::new();
     seed.register_plugin(
         Arc::new(SqliteStoragePlugin::open(path).unwrap()),
