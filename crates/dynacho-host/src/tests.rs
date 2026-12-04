@@ -557,6 +557,28 @@ async fn the_wasm_ui_in_the_plugins_dir_is_active_after_boot() {
         .map(|p| p.id)
         .collect();
     assert!(active.iter().any(|id| id == "dyna.ui"), "{active:?}");
+    let settings = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        host.kernel.call_service(
+            "service.ui.shell",
+            "render_slot",
+            Payload::json(&json!({ "slot": "dyna_settings_main" })).unwrap(),
+        ),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let settings: Value = settings.parse_json().unwrap();
+    let rendered = settings.to_string();
+    assert!(rendered.contains("settings-tab-accounts"), "{settings}");
+    for absent in [
+        "settings-tab-models",
+        "nacho.ui.conversation",
+        "service.providers",
+        "service.provider.opencode-go",
+    ] {
+        assert!(!rendered.contains(absent), "Settings exposes {absent}");
+    }
     host.shutdown().await;
     std::fs::remove_dir_all(&dir).ok();
 }
