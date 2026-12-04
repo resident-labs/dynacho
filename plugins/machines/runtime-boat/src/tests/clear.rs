@@ -21,22 +21,28 @@ fn clear_retains_record_on_delete_error_and_retries_when_already_gone() {
     let (host, vm) = recorded_vm();
     let path = "/sandboxes/bx_clear";
     let req = json!({ "session_id": vm.session_id });
-    host.set_http("DELETE", path, 503, json!({ "error": "unavailable" }));
+    for status in [300, 503] {
+        let body = json!({ "error": "not deleted" });
+        host.set_http("DELETE", path, status, body.clone());
 
-    let err = call(&host, "clear", req.clone()).unwrap_err();
-    assert_eq!(err.code, "boat_http");
-    assert!(err.message.contains("HTTP 503"));
-    assert_eq!(
-        run(api::load_vm(&host, &vm.session_id)).unwrap().as_ref(),
-        Some(&vm)
-    );
+        let err = call(&host, "clear", req.clone()).unwrap_err();
+        assert_eq!(err.code, "boat_http");
+        assert_eq!(
+            err.message,
+            format!("boat API {path} returned HTTP {status}: {body}")
+        );
+        assert_eq!(
+            run(api::load_vm(&host, &vm.session_id)).unwrap().as_ref(),
+            Some(&vm)
+        );
+    }
 
     host.set_http("DELETE", path, 404, Value::Null);
     let cleared: ClearRes = decode(call(&host, "clear", req).unwrap()).unwrap();
     assert!(cleared.cleared);
     assert!(run(api::load_vm(&host, &vm.session_id)).unwrap().is_none());
     let calls = host.http_calls.lock().unwrap();
-    assert_eq!(calls.len(), 2);
+    assert_eq!(calls.len(), 3);
     assert!(
         calls
             .iter()

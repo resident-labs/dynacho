@@ -88,10 +88,10 @@ pub(crate) async fn delete_sandbox<H: Host>(
 ) -> Result<(), HostError> {
     let path = format!("/sandboxes/{sandbox_id}");
     let resp = send_raw(host, config, "DELETE", &path, None).await?;
-    if resp.status == 404 {
+    if (200..300).contains(&resp.status) || resp.status == 404 {
         return Ok(());
     }
-    ensure_ok(&path, &resp)
+    Err(http_error(&path, &resp))
 }
 
 pub(crate) async fn exec_command<H: Host>(
@@ -191,13 +191,17 @@ fn ensure_ok(path: &str, resp: &HttpResponse) -> Result<(), HostError> {
     if resp.status < 400 {
         return Ok(());
     }
+    Err(http_error(path, resp))
+}
+
+fn http_error(path: &str, resp: &HttpResponse) -> HostError {
     let detail = resp.body.trim();
     let msg = if detail.is_empty() {
         format!("boat API {path} returned HTTP {}", resp.status)
     } else {
         format!("boat API {path} returned HTTP {}: {detail}", resp.status)
     };
-    Err(HostError::new("boat_http", msg))
+    HostError::new("boat_http", msg)
 }
 
 fn parse_json<T: serde::de::DeserializeOwned>(body: &str) -> Result<T, HostError> {
