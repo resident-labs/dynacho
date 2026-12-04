@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use dyna_room::types::TurnOutcome;
 use dyna_workflows_core::{
     CancelFlag, MAX_STATE_BYTES, MAX_STEP_RESULT_BYTES, ScriptCall, ScriptReply, StepKind,
     StepState, StepUsage, WorkflowFeature, WorkflowRunRecord, WorkflowStepRecord,
@@ -26,8 +27,9 @@ pub(crate) struct TurnSettledEvent {
     #[allow(dead_code)]
     #[serde(default)]
     pub turn_id: String,
+    pub outcome: TurnOutcome,
     #[serde(default)]
-    pub outcome: String,
+    pub continuation_committed: bool,
     #[serde(default)]
     pub final_text: String,
     #[serde(default)]
@@ -35,6 +37,11 @@ pub(crate) struct TurnSettledEvent {
     #[allow(dead_code)]
     #[serde(default)]
     pub usage: StepUsage,
+}
+
+enum WorkerResult {
+    Reply(ScriptReply),
+    Stopped,
 }
 
 pub(crate) struct StepExecCtx {
@@ -75,9 +82,8 @@ pub(crate) async fn reattach_agent_step(
 ) -> ScriptReply {
     let worker_id = rec.worker_session_id.clone();
     let mut rx = ctx.engine.register_worker_waiter(&worker_id);
-    let reply = collect_worker_result(&ctx, &run, &worker_id, None, &mut rx).await;
-    finish_agent_step(&ctx, &run, &worker_id, rec, &reply).await;
-    reply
+    let result = collect_worker_result(&ctx, &run, &worker_id, None, &mut rx).await;
+    finish_agent_step(&ctx, &run, &worker_id, rec, result).await
 }
 
 async fn run_agent_with_permit(
@@ -119,9 +125,8 @@ async fn run_agent_with_permit(
     .await;
     integrations::progress_workflow(&*ctx.host, &run.starter, &run.id).await;
     let schema = call.opts.get("schema").filter(|v| !v.is_null()).cloned();
-    let reply = collect_worker_result(ctx, run, &worker_id, schema.as_ref(), &mut rx).await;
-    finish_agent_step(ctx, run, &worker_id, rec, &reply).await;
-    reply
+    let result = collect_worker_result(ctx, run, &worker_id, schema.as_ref(), &mut rx).await;
+    finish_agent_step(ctx, run, &worker_id, rec, result).await
 }
 
 async fn collect_worker_result(
@@ -130,25 +135,33 @@ async fn collect_worker_result(
     worker_id: &str,
     schema: Option<&Value>,
     rx: &mut mpsc::UnboundedReceiver<TurnSettledEvent>,
-) -> ScriptReply {
-    let max_turns = if schema.is_some() { MAX_SCHEMA_TURNS } else { 1 };
+) -> WorkerResult {
+    let max_turns = if schema.is_some() {
+        MAX_SCHEMA_TURNS
+    } else {
+        1
+    };
     let mut last_raw = String::new();
     let mut last_err = String::new();
     for attempt in 1..=max_turns {
         let Some(settled) = wait_turn_settled(rx, &ctx.cancel).await else {
-            return fail_reply(&ctx.step_key, "workflow cancelled", &last_raw);
+            return WorkerResult::Reply(fail_reply(&ctx.step_key, "workflow cancelled", &last_raw));
         };
-        if settled.outcome == "failed" {
-            let reason = if settled.error.is_empty() {
-                "worker turn failed".to_owned()
-            } else {
-                settled.error
-            };
-            return fail_reply(&ctx.step_key, &reason, &settled.final_text);
+        match settled.outcome {
+            TurnOutcome::Stopped => return WorkerResult::Stopped,
+            TurnOutcome::Failed => {
+                let reason = if settled.error.is_empty() {
+                    "worker turn failed"
+                } else {
+                    &settled.error
+                };
+                return WorkerResult::Reply(fail_reply(&ctx.step_key, reason, &settled.final_text));
+            }
+            TurnOutcome::Completed => {}
         }
         last_raw = settled.final_text.clone();
         match validate_worker_output(&settled.final_text, schema) {
-            Ok(val) => return ok_reply(val),
+            Ok(val) => return WorkerResult::Reply(ok_reply(val)),
             Err(err) => {
                 last_err = err;
                 if attempt < max_turns {
@@ -161,7 +174,7 @@ async fn collect_worker_result(
             }
         }
     }
-    fail_reply(&ctx.step_key, &last_err, &last_raw)
+    WorkerResult::Reply(fail_reply(&ctx.step_key, &last_err, &last_raw))
 }
 
 async fn wait_turn_settled(
@@ -173,7 +186,10 @@ async fn wait_turn_settled(
             return None;
         }
         tokio::select! {
-            item = rx.recv() => return item,
+            item = rx.recv() => match item {
+                Some(event) if event.outcome == TurnOutcome::Failed && event.continuation_committed => {}
+                _ => return item,
+            },
             _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {}
         }
     }
@@ -212,8 +228,8 @@ async fn finish_agent_step(
     run: &WorkflowRunRecord,
     worker_id: &str,
     mut rec: WorkflowStepRecord,
-    reply: &ScriptReply,
-) {
+    result: WorkerResult,
+) -> ScriptReply {
     ctx.engine.unregister_worker_waiter(worker_id);
     let _ = store::delete_worker_binding(&*ctx.host, worker_id).await;
     let _ = integrations::close_session(&*ctx.host, &run.room_id, worker_id).await;
@@ -222,9 +238,23 @@ async fn finish_agent_step(
         rec.usage = latest.usage;
         rec.last_activity_ms = latest.last_activity_ms;
     }
-    apply_reply_to_step(&mut rec, reply, ctx.host.now_ms());
+    let reply = match result {
+        WorkerResult::Reply(reply) => {
+            apply_reply_to_step(&mut rec, &reply, ctx.host.now_ms());
+            reply
+        }
+        WorkerResult::Stopped => {
+            let now = ctx.host.now_ms();
+            rec.state = StepState::Stopped;
+            rec.reason = "worker turn stopped".to_owned();
+            rec.ended_at_ms = Some(now);
+            rec.last_activity_ms = Some(now);
+            fail_reply(&ctx.step_key, &rec.reason, "")
+        }
+    };
     let _ = store::put_step(&*ctx.host, &run.id, &rec).await;
     integrations::progress_workflow(&*ctx.host, &run.starter, &run.id).await;
+    reply
 }
 
 pub(crate) async fn execute_post_step(ctx: &StepExecCtx, call: &ScriptCall) -> ScriptReply {

@@ -337,10 +337,10 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     host: &H,
     req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
-    let outcome = if req.outcome == TurnOutcome::Failed
+    let (outcome, continuation_committed) = if req.outcome == TurnOutcome::Failed
         && let Some(commit) = crate::account_switch::settle_failed_switch(state, host, &req).await?
     {
-        commit
+        (commit, true)
     } else {
         let Some(commit) = commit_settle(state, host, &req).await? else {
             return Ok(SettleOutput {
@@ -349,17 +349,17 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
                 waiting_notice: None,
             });
         };
-        commit
+        (commit, false)
     };
+    if let Some(parent_id) = outcome.parent.as_deref() {
+        let _ = resp::progress_child(host, parent_id, &req.session_id).await;
+    }
+    emit_turn_settled(host, &req, continuation_committed).await;
     if !outcome.paused {
         for target in outcome.targets {
             host.spawn_wake(req.room_id.clone(), target);
         }
     }
-    if let Some(parent_id) = outcome.parent.as_deref() {
-        let _ = resp::progress_child(host, parent_id, &req.session_id).await;
-    }
-    emit_turn_settled(host, &req).await;
     Ok(outcome.out)
 }
 
@@ -451,25 +451,25 @@ async fn finish_reply_targets<H: Host + ?Sized>(
     Ok(targets)
 }
 
-async fn emit_turn_settled<H: Host + ?Sized>(host: &H, req: &SettleRequest) {
+async fn emit_turn_settled<H: Host + ?Sized>(
+    host: &H,
+    req: &SettleRequest,
+    continuation_committed: bool,
+) {
     crate::redraw::emit_ui_updated(host, "turn_settled").await;
-    if !matches!(req.outcome, TurnOutcome::Completed | TurnOutcome::Failed) {
-        return;
+    let mut event = json!({
+        "room_id": req.room_id,
+        "session_id": req.session_id,
+        "turn_id": req.turn_id,
+        "outcome": req.outcome,
+        "final_text": req.final_text,
+        "error": req.error,
+        "usage": json!({}),
+    });
+    if continuation_committed {
+        event["continuation_committed"] = json!(true);
     }
-    let _ = host
-        .emit(
-            TOPIC_SESSION_TURN_SETTLED,
-            json!({
-                "room_id": req.room_id,
-                "session_id": req.session_id,
-                "turn_id": req.turn_id,
-                "outcome": req.outcome,
-                "final_text": req.final_text,
-                "error": req.error,
-                "usage": json!({}),
-            }),
-        )
-        .await;
+    let _ = host.emit(TOPIC_SESSION_TURN_SETTLED, event).await;
 }
 
 fn settle_meta<'a>(room_tree: &RoomTree, req: &'a SettleRequest) -> SettleMeta<'a> {
@@ -718,6 +718,7 @@ async fn reconcile_active<H: Host + ?Sized>(
             final_text: String::new(),
             error: INTERRUPTED_OUTCOME.to_owned(),
         },
+        false,
     )
     .await;
     if should_wake {

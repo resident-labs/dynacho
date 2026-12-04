@@ -55,6 +55,10 @@ The optional synchronous `dyna.jobs.wait` hook carries `session_id`, `id`, `labe
 
 For a switch caused by a reported loop outcome, Accounts forwards the optional `loop_turn_id` from `report_outcome`. Rooms only uses the event if it matches the current admitted Rooms turn and its failed loop checkpoint, including the provider and account. Pre-admission switches use the `acquire_account` result directly; notifications without a loop turn ID do not authorize recovery in Rooms.
 
+### `session.turn_settled`
+
+Rooms emits a settlement with `outcome` (`completed`, `failed`, or `stopped`) after committing it. A `failed` settlement carries `continuation_committed: true` only when Rooms has already queued a continuation for the same session. Workflows waits for that continuation without consuming a schema attempt. A `stopped` settlement ends the worker step as stopped and rejects `agent()`; it sends no worker reply. These events are not replayed after a crash.
+
 ### Official catalog
 
 `service.dyna_marketplace.refresh {}` fetches the official index with Nacho's pinned key and returns the verified `plugins` and `bundles` as display metadata. No custom source, credential, or artifact URLs are accepted. The service does not fetch on mount, register agent tools, or provide plugin and repository controls.
