@@ -104,15 +104,7 @@ async fn apply<H: Host + ?Sized>(
                 editor.thinking = pick.thinking
             })
         }
-        ACTION_CODEMODE_ONLY => {
-            let toggle: SetCodemodeOnly = parse(payload)?;
-            edit_current(state, toggle.generation, |editor| {
-                editor.codemode_only = toggle.checked;
-                if editor.status == EditorStatus::Saved {
-                    editor.status = EditorStatus::Editing;
-                }
-            })
-        }
+        ACTION_CODEMODE_ONLY => set_codemode_only(state, payload),
         ACTION_SAVE => save(host, state, &payload).await,
         ACTION_DELETE_ASK => {
             let at: Generation = parse(payload)?;
@@ -183,6 +175,16 @@ fn pick_model(state: &mut UiState, payload: Value) -> Result<(), String> {
         editor.model = model;
         if matches!(editor.error, Some((Field::Model, _))) {
             editor.error = None;
+        }
+    })
+}
+
+fn set_codemode_only(state: &mut UiState, payload: Value) -> Result<(), String> {
+    let toggle: SetCodemodeOnly = parse(payload)?;
+    edit_current(state, toggle.generation, |editor| {
+        editor.codemode_only = toggle.checked;
+        if editor.status == EditorStatus::Saved {
+            editor.status = EditorStatus::Editing;
         }
     })
 }
