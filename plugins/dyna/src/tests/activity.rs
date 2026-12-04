@@ -176,3 +176,103 @@ fn waking_dm_takes_precedence_and_queued_instructions_count_as_other_inputs() {
         "Woke for a DM from the owner (+2 other inputs)"
     );
 }
+
+async fn settle_for_activity(state: &RoomsState, host: &FakeHost, room: &str, sid: &str) {
+    wake::settle_active_turn(
+        state,
+        host,
+        wake::SettleRequest {
+            room_id: room.to_owned(),
+            session_id: sid.to_owned(),
+            turn_id: "waiting".to_owned(),
+            outcome: dyna_room::types::TurnOutcome::Completed,
+            cause: dyna_room::types::TurnCause::None,
+            final_text: String::new(),
+            error: String::new(),
+        },
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn settlement_logs_one_wait_row_without_adding_a_feed_notice() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    set_active_turn(&state, &host, room, sid, "waiting").await;
+    host.add_resp_hold(sid, "shell_job", "j1", "build");
+    for _ in 0..2 {
+        settle_for_activity(&state, &host, room, sid).await;
+    }
+    assert_eq!(
+        activities(&host),
+        [
+            json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for 1 background job result"}})
+        ]
+    );
+    let feed = store::read_feed(&host, room, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|entry| entry.post.text.contains("waiting for"))
+            .count(),
+        1
+    );
+    assert!(
+        feed.iter()
+            .all(|entry| !entry.post.text.contains("Turn ended ·"))
+    );
+}
+
+#[tokio::test]
+async fn settlement_names_the_child_and_skips_turns_with_nothing_to_wait_for() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    set_active_turn(&state, &host, room, sid, "waiting").await;
+    settle_for_activity(&state, &host, room, sid).await;
+    assert!(activities(&host).is_empty());
+
+    let child = start_child(&state, &host, room, "reviewer", sid).await;
+    set_active_turn(&state, &host, room, &child.session.id, "reviewing").await;
+    set_active_turn(&state, &host, room, sid, "waiting").await;
+    settle_for_activity(&state, &host, room, sid).await;
+    assert_eq!(
+        activities(&host),
+        [
+            json!({"session_id":sid,"kind":"activity","payload":{"text":"Turn ended · waiting for child reviewer"}})
+        ]
+    );
+}
+
+#[tokio::test]
+async fn wait_activity_append_failure_does_not_undo_settlement() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost {
+        fail_activity: true,
+        ..FakeHost::default()
+    };
+    let created = setup_room(&state, &host).await;
+    let (room, sid) = (&created.room.id, &created.root_session.id);
+    set_active_turn(&state, &host, room, sid, "waiting").await;
+    host.add_resp_hold(sid, "shell_job", "j1", "build");
+    settle_for_activity(&state, &host, room, sid).await;
+    assert!(
+        load_session(&state, &host, room, sid)
+            .await
+            .unwrap()
+            .value
+            .active_turn
+            .is_none()
+    );
+    assert!(activities(&host).is_empty());
+    assert!(
+        host.events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED)
+    );
+}

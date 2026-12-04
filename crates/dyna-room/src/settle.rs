@@ -45,6 +45,7 @@ pub struct SettleInput {
 pub struct SettleOutput {
     pub replies: Vec<FinalReply>,
     pub waiting_notice: Option<String>,
+    pub wait: Option<SessionWaiting>,
     pub next_owed: Vec<ReplyChannel>,
 }
 
@@ -67,18 +68,30 @@ pub fn settle_turn(deliveries: &mut [Delivery], input: &SettleInput) -> SettleOu
         return SettleOutput {
             replies: Vec::new(),
             waiting_notice: None,
+            wait: None,
             next_owed,
         };
     }
 
     let waiting = input.outcome == TurnOutcome::Completed
         && (input.shell_jobs > 0 || input.child_at_work.is_some());
-    let waiting_notice = build_waiting_notice(waiting, input);
+    let wait = waiting.then(|| wait_reason(input)).flatten();
+    let waiting_notice = wait
+        .as_ref()
+        .filter(|_| input.ended_posts.is_empty())
+        .map(|wait| {
+            format!(
+                "{}'s turn ended; it is waiting for {}.",
+                input.session_name,
+                wait.label()
+            )
+        });
     let next_owed = settle_replies_owed(waiting, &mut replies, input);
 
     SettleOutput {
         replies,
         waiting_notice,
+        wait,
         next_owed,
     }
 }
@@ -112,11 +125,8 @@ fn update_discord_reply_to(replies: &mut [FinalReply], inputs: &[Delivery]) {
     }
 }
 
-fn build_waiting_notice(waiting: bool, input: &SettleInput) -> Option<String> {
-    if !waiting || !input.ended_posts.is_empty() {
-        return None;
-    }
-    let wait = input
+fn wait_reason(input: &SettleInput) -> Option<SessionWaiting> {
+    input
         .current_wait
         .clone()
         .or_else(|| {
@@ -132,12 +142,7 @@ fn build_waiting_notice(waiting: bool, input: &SettleInput) -> Option<String> {
                 count: c.count,
                 name: c.min_name.clone(),
             })
-        })?;
-    Some(format!(
-        "{}'s turn ended; it is waiting for {}.",
-        input.session_name,
-        wait.label()
-    ))
+        })
 }
 
 fn settle_replies_owed(
