@@ -52,20 +52,16 @@ pub(crate) async fn prepare<H: Host + ?Sized>(
             runtime: None,
         }
     };
-    let fresh =
-        handoff_transition::needs_fresh(previous.as_ref(), checkpoint.as_ref(), &native, &target);
-    let had_prefix = if fresh {
-        prepare_fresh(
-            host,
-            request,
-            (checkpoint.as_ref(), source, &native),
-            cutoff,
-            handoff_transition::reason(previous.as_ref(), &target, &native),
-        )
-        .await?
-    } else {
-        false
-    };
+    let had_prefix =
+        handoff_transition::needs_fresh(previous.as_ref(), checkpoint.as_ref(), &native, &target)
+            && prepare_fresh(
+                host,
+                request,
+                (checkpoint.as_ref(), source, &native),
+                cutoff,
+                handoff_transition::reason(previous.as_ref(), &target, &native),
+            )
+            .await?;
     let proposed = checkpoint
         .as_ref()
         .map_or(1, |cp| cp.turn_id.saturating_add(1));

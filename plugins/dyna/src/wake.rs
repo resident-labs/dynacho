@@ -417,17 +417,7 @@ async fn commit_settle<H: Host + ?Sized>(
     }
     rt.save(host).await?;
     drop(rt);
-    for target in deliver_end_posts(state, host, &batch).await? {
-        if !targets.iter().any(|s| s == &target) {
-            targets.push(target);
-        }
-    }
-    targets.retain(|id| {
-        !tree
-            .sessions
-            .get(id)
-            .is_some_and(SessionRecord::has_handler)
-    });
+    let targets = finish_reply_targets(state, host, &batch, targets).await?;
     let parent = tree
         .sessions
         .get(&req.session_id)
@@ -438,6 +428,27 @@ async fn commit_settle<H: Host + ?Sized>(
         targets,
         parent,
     }))
+}
+
+async fn finish_reply_targets<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    batch: &FinalReplyBatch<'_>,
+    mut targets: Vec<SessionId>,
+) -> Result<Vec<SessionId>, HostError> {
+    for target in deliver_end_posts(state, host, batch).await? {
+        if !targets.iter().any(|s| s == &target) {
+            targets.push(target);
+        }
+    }
+    targets.retain(|id| {
+        !batch
+            .tree
+            .sessions
+            .get(id)
+            .is_some_and(SessionRecord::has_handler)
+    });
+    Ok(targets)
 }
 
 async fn emit_turn_settled<H: Host + ?Sized>(host: &H, req: &SettleRequest) {

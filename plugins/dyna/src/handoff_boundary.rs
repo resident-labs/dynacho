@@ -70,6 +70,30 @@ async fn request_clear<H: Host + ?Sized>(
             "Wait for the active turn to settle before clearing context.",
         ));
     }
+    let (provider, native) = idle_reset_target(host, session_id).await?;
+    let key = key(session_id);
+    let previous: Option<Boundary> = get_kv(host, NS_SESS, &key).await?;
+    let after = previous.map_or(0, Boundary::seq);
+    let events = history::read_all_after(host, session_id, after).await?;
+    let seq = events.last().map_or(after, |event| event.seq);
+    put_kv(host, NS_SESS, &key, &Boundary::Pending(seq)).await?;
+    if let Err(error) = handoff_transition::clear_loop(host, session_id).await {
+        if error.code == "session_busy" {
+            match previous {
+                Some(boundary) => put_kv(host, NS_SESS, &key, &boundary).await?,
+                None => del_kv(host, NS_SESS, &key).await?,
+            }
+        }
+        return Err(error);
+    }
+    handoff_transition::reset_native(host, session_id, provider.as_ref(), &native).await?;
+    put_kv(host, NS_SESS, &key, &Boundary::Applied(seq)).await
+}
+
+async fn idle_reset_target<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+) -> Result<(Option<AccountProvider>, SessionBindingRes), HostError> {
     let request = TurnStatusReq {
         session_id: session_id.to_owned(),
     };
@@ -89,23 +113,7 @@ async fn request_clear<H: Host + ?Sized>(
     if native.in_flight {
         return Err(handoff_transition::busy_clear());
     }
-    let key = key(session_id);
-    let previous: Option<Boundary> = get_kv(host, NS_SESS, &key).await?;
-    let after = previous.map_or(0, Boundary::seq);
-    let events = history::read_all_after(host, session_id, after).await?;
-    let seq = events.last().map_or(after, |event| event.seq);
-    put_kv(host, NS_SESS, &key, &Boundary::Pending(seq)).await?;
-    if let Err(error) = handoff_transition::clear_loop(host, session_id).await {
-        if error.code == "session_busy" {
-            match previous {
-                Some(boundary) => put_kv(host, NS_SESS, &key, &boundary).await?,
-                None => del_kv(host, NS_SESS, &key).await?,
-            }
-        }
-        return Err(error);
-    }
-    handoff_transition::reset_native(host, session_id, provider.as_ref(), &native).await?;
-    put_kv(host, NS_SESS, &key, &Boundary::Applied(seq)).await
+    Ok((provider, native))
 }
 
 pub(crate) async fn ensure<H: Host + ?Sized>(host: &H, session_id: &str) -> Result<u64, HostError> {

@@ -162,24 +162,18 @@ async fn execute_external_prompt<H: Host + ?Sized>(
         }
         return Ok(ok_result("Stopped.".to_owned()));
     }
-    match res {
+    Ok(match res {
         Ok(_) => {
             ctx.managed
                 .running_step
                 .store(projection.steps, Ordering::Relaxed);
-            Ok(match completion_error {
+            match completion_error {
                 Some(message) => error_result("acp_turn_failed".to_owned(), message),
                 None => ok_result(projection.segment_text),
-            })
+            }
         }
-        Err(err) => Ok(prompt_failure(
-            state,
-            vendor.as_ref(),
-            ctx,
-            host.now_secs(),
-            err,
-        )),
-    }
+        Err(err) => prompt_failure(state, vendor.as_ref(), ctx, host.now_secs(), err),
+    })
 }
 
 fn prompt_failure(
