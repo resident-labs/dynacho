@@ -96,9 +96,14 @@ fn ask_through_the_tool_returns_who_the_question_waits_on() {
 #[test]
 fn question_get_uses_the_callers_room() {
     let host = FakeHost::default();
-    host.sessions.lock().unwrap().push(json!({
-        "scope_id": "r2", "session": {"id": "other-root", "state": "open"}
-    }));
+    let foreign_rooms = [
+        ("r2", "other-root"),
+        (" r1 ", "padded-root"),
+        (" ", "space-root"),
+    ];
+    host.sessions.lock().unwrap().extend(foreign_rooms.map(
+        |(scope_id, id)| json!({"scope_id": scope_id, "session": {"id": id, "state": "open"}}),
+    ));
     let asked: InvokeToolRes = decode(
         invoke(
             &host,
@@ -117,17 +122,18 @@ fn question_get_uses_the_callers_room() {
     .unwrap();
 
     let get = json!({"action": "get", "id": asked.question.id});
-    let denied: InvokeToolRes = decode(
-        invoke(
-            &host,
-            "other-root",
-            json!({"action": "get", "id": asked.question.id, "room_id": "r1", "actor_session": "worker"}),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    assert!(!denied.ok);
-    assert_eq!(denied.summary, "error [forbidden]");
+    let spoofed = json!({
+        "action": "get", "id": asked.question.id, "room_id": "r1", "actor_session": "worker"
+    });
+    for (scope_id, session) in foreign_rooms {
+        let denied: InvokeToolRes =
+            decode(invoke(&host, session, spoofed.clone()).unwrap()).unwrap();
+        assert!(
+            !denied.ok,
+            "foreign room {scope_id:?} could read the answer"
+        );
+        assert_eq!(denied.summary, "error [forbidden]");
+    }
 
     let same_room: InvokeToolRes = decode(invoke(&host, "worker", get.clone()).unwrap()).unwrap();
     assert!(same_room.ok);

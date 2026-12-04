@@ -141,12 +141,10 @@ pub(crate) fn can_view_room(
     if room_id.is_empty() {
         return matches!(actor, Principal::Owner);
     }
-    if let Some(req_room) = requested_room.map(str::trim).filter(|s| !s.is_empty())
-        && req_room != room_id
-    {
-        return false;
+    match requested_room {
+        None | Some("") => matches!(actor, Principal::Owner),
+        Some(requested_room) => requested_room == room_id,
     }
-    true
 }
 
 pub(crate) struct DedupKey<'a> {
