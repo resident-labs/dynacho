@@ -230,7 +230,7 @@ pub(crate) async fn finish_if(
     applies: impl FnOnce(&Job) -> bool,
 ) -> Result<Option<Job>, HostError> {
     let now = host.now_ms();
-    let finished = update(host, id, |job| {
+    update(host, id, |job| {
         if !job.state.active() || !applies(job) {
             return None;
         }
@@ -241,12 +241,7 @@ pub(crate) async fn finish_if(
         job.ended_ms = Some(end.ended_ms.unwrap_or(now).max(job.started_ms));
         Some(job.clone())
     })
-    .await?;
-    #[cfg(any(feature = "native", test))]
-    if let Some(job) = finished.as_ref().filter(|job| job.wake_on_completion) {
-        crate::activity::append(host, job, crate::activity::finished_text(job)).await;
-    }
-    Ok(finished)
+    .await
 }
 
 pub(crate) async fn list_jobs(host: &dyn Host) -> Result<Vec<Job>, HostError> {

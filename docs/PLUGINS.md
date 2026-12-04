@@ -53,7 +53,7 @@ The optional synchronous `dyna.jobs.wait` hook carries `session_id`, `id`, `labe
 
 ### `service.session` job activity
 
-Native Jobs requires `service.session` and uses `append_event` to record display-only `activity` events with payload `{ "text": "…" }` in the owning session. It appends after each committed transition: the first handoff to background and the end of a background job. The text includes the job ID and status, and on completion the elapsed time and exit code when known. It never includes the command, description, output, or paths. Activity is best effort and not replayed; it does not replace or trigger inbox delivery or wakes. The standalone WASM guest does not publish these events.
+Native Jobs requires `service.session` and uses `append_event` to record display-only `activity` events with payload `{ "text": "…" }` in the owning session. It records the job ID when the first handoff to the background commits. Completion is shown by the notice when one is sent, not by a separate activity row. It never includes the command, description, output, or paths. Activity is best effort and not replayed; it does not replace or trigger inbox delivery or wakes. The standalone WASM guest does not publish these events.
 
 ### `service.dyna_profiles` `stage_api_turn`
 
