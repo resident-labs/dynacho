@@ -10,11 +10,10 @@ pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
 #[cfg(any(feature = "native", test))]
-pub const REQUIRES: [&str; 10] = [
+pub const REQUIRES: [&str; 9] = [
     services::STORAGE,
     services::TIMER,
     services::TOOLS,
-    services::SHELL_LOCAL,
     services::PROJECTS,
     services::SESSION,
     services::RUNTIMES,

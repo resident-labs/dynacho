@@ -7,10 +7,12 @@ use crate::tools::{mounted, unmounted};
 
 #[test]
 fn only_native_jobs_require_the_session_log() {
-    use nacho_contracts::services::SESSION;
+    use nacho_contracts::services::{SESSION, SHELL_LOCAL};
 
     assert!(REQUIRES.contains(&SESSION));
     assert!(!GUEST_REQUIRES.contains(&SESSION));
+    assert!(!REQUIRES.contains(&SHELL_LOCAL));
+    assert!(GUEST_REQUIRES.contains(&SHELL_LOCAL));
 }
 
 #[tokio::test]

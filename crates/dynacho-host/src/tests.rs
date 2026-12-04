@@ -699,5 +699,6 @@ mod foreground_stop;
 mod launcher_routes;
 mod marketplace;
 mod office_preview;
+mod optional_local_services;
 mod profile_resolution;
 mod wasm_sources;
