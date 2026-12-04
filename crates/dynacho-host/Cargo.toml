@@ -14,7 +14,7 @@ name = "dynacho-host"
 path = "src/main.rs"
 
 [dependencies]
-axum = { workspace = true, features = ["ws"] }
+axum = { workspace = true, features = ["matched-path", "ws"] }
 base64 = { workspace = true }
 dyna-accounts = { path = "../../plugins/providers/accounts" }
 dyna-accounts-contracts = { workspace = true }
