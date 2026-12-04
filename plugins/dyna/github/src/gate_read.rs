@@ -35,8 +35,39 @@ pub(crate) async fn read(
     let Some(repo) = norm.repo() else {
         return read_other(host.as_ref(), ids, norm).await;
     };
+    if matches!(norm.segments().as_slice(), ["repos", _, _, "actions", "jobs", id, "logs"] if id.bytes().all(|b| b.is_ascii_digit()))
+    {
+        let mut request = norm.clone();
+        let window = LogWindow::take(&mut request)?;
+        let response = read_repo_raw(state, host, ids.1, &repo, &request).await?;
+        return crate::ops_api::shape_log(&response, window);
+    }
     let response = read_repo_raw(state, host, ids.1, &repo, norm).await?;
     shape(&response)
+}
+
+pub(crate) enum LogWindow {
+    Offset(usize),
+    Tail,
+}
+
+impl LogWindow {
+    fn take(request: &mut Normalised) -> Result<Self, HostError> {
+        let offset = request.query.remove("offset");
+        match request.query.remove("tail").as_deref() {
+            Some("true") if offset.is_none() => Ok(Self::Tail),
+            Some("true") => Err(HostError::new(
+                "invalid",
+                "use either offset or tail, not both",
+            )),
+            None | Some("false") => offset.map_or(Ok(Self::Offset(0)), |raw| {
+                raw.parse::<usize>().map(Self::Offset).map_err(|_| {
+                    HostError::new("invalid", "log offset must be a nonnegative byte offset")
+                })
+            }),
+            _ => Err(HostError::new("invalid", "log tail must be true or false")),
+        }
+    }
 }
 
 pub(crate) async fn read_raw(

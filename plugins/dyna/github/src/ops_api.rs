@@ -267,6 +267,45 @@ fn compact_pr_ref(side: &Value) -> Option<Value> {
     (!compact.is_empty()).then_some(Value::Object(compact))
 }
 
+pub(crate) fn shape_log(
+    response: &ApiResponse,
+    window: crate::gate_read::LogWindow,
+) -> Result<Value, HostError> {
+    use crate::gate_read::LogWindow;
+
+    if !(200..300).contains(&response.status) {
+        return shape(response);
+    }
+    let text = &response.body;
+    let (start, end) = match window {
+        LogWindow::Offset(start) => {
+            if !text.is_char_boundary(start) {
+                return Err(HostError::new(
+                    "invalid",
+                    "log offset is not a UTF-8 boundary within the log",
+                ));
+            }
+            (
+                start,
+                text.floor_char_boundary(start.saturating_add(BODY_CAP).min(text.len())),
+            )
+        }
+        LogWindow::Tail => (
+            text.ceil_char_boundary(text.len().saturating_sub(BODY_CAP)),
+            text.len(),
+        ),
+    };
+    let mut out = json!({
+        "status": response.status,
+        "body": wrap_outside(&OutsideOrigin::GitHub("github".to_owned()), &text[start..end]),
+        "offset": start,
+    });
+    if end < text.len() {
+        out["next_offset"] = json!(end);
+    }
+    Ok(out)
+}
+
 pub(crate) fn shape(response: &ApiResponse) -> Result<Value, HostError> {
     let mut text = response.body.clone();
     let truncated = text.len() > BODY_CAP;
