@@ -48,10 +48,15 @@ pub(crate) fn start_command(dir: &str, script: &str, expiry_ms: i64) -> String {
     let dir = quote(dir);
     let encoded = STANDARD.encode(script);
     let expiry_secs = expiry_ms.div_euclid(1000);
+    let record_cwd = if cfg!(all(not(target_arch = "wasm32"), any(feature = "native", test))) {
+        "&& { pwd -P 2>/dev/null >\"$d/cwd\" || :; } "
+    } else {
+        ""
+    };
     format!(
         "d={dir}; export d; mkdir -p \"$d\" \
          && printf %s {encoded} | base64 -d >\"$d/cmd.sh\" \
-         && {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
+         {record_cwd}&& {{ setsid sh -c 'echo $$ >\"$d/pid\" || exit 1; if [ \"$(date +%s)\" -lt \"$1\" ]; then \
          shell=$(command -v bash || command -v sh); \"$shell\" \"$d/cmd.sh\"; rc=$?; else rc=125; fi; \
          printf \"%s %s\\n\" \"$rc\" \"$(date +%s)\" >\"$d/exit.tmp\"; mv \"$d/exit.tmp\" \"$d/exit\"' sh {expiry_secs} \
          >\"$d/out\" 2>&1 </dev/null & }}; \
@@ -155,6 +160,35 @@ async fn run_in(
 
 async fn run(host: &dyn Host, place: Place<'_>, command: String) -> Result<ShellOut, HostError> {
     run_in(host, place, command, None).await
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
+pub(crate) fn free_space_command(dir: &str) -> String {
+    let cwd_file = quote(&format!("{dir}/cwd"));
+    format!(
+        "LC_ALL=C timeout -k 1s 1s sh -c 'record=$(head -c 4097 -- \"$1\" && printf .) || exit 1; \
+         newline=$(printf \"\\nx\"); newline=${{newline%x}}; \
+         case \"$record\" in /*\"$newline.\") ;; *) exit 1;; esac; [ \"${{#record}}\" -le 4097 ] || exit 1; \
+         exec df -k --output=avail -- \"${{record%\"$newline.\"}}\"' sh {cwd_file} 2>/dev/null"
+    )
+}
+
+#[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
+pub(crate) async fn free_space_kib(host: &dyn Host, place: Place<'_>, dir: &str) -> Option<u64> {
+    let probe = run(host, place, free_space_command(dir));
+    let out = tokio::time::timeout(std::time::Duration::from_secs(2), probe)
+        .await
+        .ok()?
+        .ok()?;
+    if out.exit_code != 0 || out.stdout.len() > 128 {
+        return None;
+    }
+    let mut lines = out.stdout.lines();
+    if lines.next()?.trim() != "Avail" {
+        return None;
+    }
+    let available = lines.next()?.trim().parse().ok()?;
+    lines.next().is_none().then_some(available)
 }
 
 pub(crate) enum Slice {

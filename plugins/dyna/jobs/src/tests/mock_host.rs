@@ -43,6 +43,9 @@ struct MockState {
     room_waits: bool,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
+    free_space_kib: Option<u64>,
+    sandbox_workspace: String,
+    space_probe_cwds: Vec<String>,
     next_pid: i64,
     finish_on_start: Option<(i32, String)>,
     sandbox_launch_stdout: Option<fn(String) -> String>,
@@ -104,6 +107,9 @@ impl MockHost {
                 room_waits: true,
                 interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
+                free_space_kib: None,
+                sandbox_workspace: "/workspace".into(),
+                space_probe_cwds: Vec::new(),
                 next_pid: 4000,
                 finish_on_start: None,
                 sandbox_launch_stdout: None,
@@ -142,6 +148,18 @@ impl MockHost {
 
     pub(crate) fn sandbox_calls(&self) -> Vec<(String, String)> {
         self.state.lock().unwrap().sandbox_calls.clone()
+    }
+
+    pub(crate) fn space_probe_cwds(&self) -> Vec<String> {
+        self.state.lock().unwrap().space_probe_cwds.clone()
+    }
+
+    pub(crate) fn set_sandbox_workspace(&self, value: &str) {
+        self.state.lock().unwrap().sandbox_workspace = value.to_owned();
+    }
+
+    pub(crate) fn set_free_space_kib(&self, value: Option<u64>) {
+        self.state.lock().unwrap().free_space_kib = value;
     }
 
     pub(crate) fn set_project(&self, root: Option<&str>) {
@@ -459,8 +477,25 @@ impl MockHost {
         if s.fail_exit_checks && (command.contains("kill -0") || command.starts_with("timeout ")) {
             return Err(HostError::new("unavailable", "shell is down"));
         }
+        if command.contains("df -k --output=avail --") {
+            let path = quoted(command.rsplit_once("' sh ").unwrap().1);
+            let cwd = s.files.get(&path).cloned().unwrap_or_default();
+            s.space_probe_cwds.push(cwd.clone());
+            return Ok(match s.free_space_kib.filter(|_| !cwd.is_empty()) {
+                Some(kib) => json!({ "stdout": format!("Avail\n{kib}\n"), "exit_code": 0 }),
+                None => json!({ "stdout": "", "exit_code": 1 }),
+            });
+        }
         if command.starts_with("timeout ") {
             return Ok(Self::slice(&mut s, &command));
+        }
+        if command.contains("pwd -P") && command.contains("setsid") {
+            let cwd = input["cwd"]
+                .as_str()
+                .filter(|cwd| !cwd.is_empty())
+                .unwrap_or(&s.sandbox_workspace)
+                .to_owned();
+            s.files.insert(format!("{}/cwd", quoted(&command)), cwd);
         }
         let (mut stdout, code) = Self::exec(&mut s, &command);
         if stdout.len() > 65_536 {

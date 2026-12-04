@@ -95,7 +95,15 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
     };
     let raw = shell::tail(host, job.place(), dir, WAKE_TAIL + 1).await;
     let (tail, _) = tail_lossy(&raw, WAKE_TAIL);
-    format!("{head}\n{tail}\nfull output: {dir}/out")
+    let text = format!("{head}\n{tail}\nfull output: {dir}/out");
+    #[cfg(all(not(target_arch = "wasm32"), any(feature = "native", test)))]
+    if matches!(job.state, JobState::Failed | JobState::Lost)
+        && job.cause.as_deref() != Some("cancelled")
+        && let Some(kib) = shell::free_space_kib(host, job.place(), dir).await
+    {
+        return format!("{text}\nWorkspace free space: {kib} KiB");
+    }
+    text
 }
 
 pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> {
