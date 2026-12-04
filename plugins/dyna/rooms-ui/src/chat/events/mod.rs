@@ -54,7 +54,7 @@ pub(super) struct ToolResult {
 }
 
 enum UserPart {
-    Work(Box<WorkEvent>),
+    Work(WorkEvent),
     Boundary(UiNode),
 }
 
@@ -180,7 +180,7 @@ impl<'a> TranscriptBuilder<'a> {
             match part {
                 UserPart::Work(item) => {
                     flush_user_boundaries(&mut boundary_group, &mut self.nodes);
-                    self.pending_work.push(WorkEntry::Event(item));
+                    self.pending_work.push(WorkEntry::Event(Box::new(item)));
                 }
                 UserPart::Boundary(node) => {
                     self.flush_work(false);
@@ -512,12 +512,12 @@ fn user_message_parts(
     for (idx, part) in parts.iter().enumerate() {
         if is_engine_part(part) {
             let id = format!("session-notice-{session_id}-{}-{idx}", event.seq);
-            out.push(UserPart::Work(Box::new(WorkEvent {
+            out.push(UserPart::Work(WorkEvent {
                 seq: event.seq,
                 part: Some(idx),
                 title: notice::title(part.body),
                 node: notice::engine_notice(id, None, part.body),
-            })));
+            }));
         } else {
             out.push(UserPart::Boundary(user_bubble(
                 &format!("{}-{idx}", event.seq),

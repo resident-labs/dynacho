@@ -468,7 +468,8 @@ async fn activity_events_render_producer_text_verbatim_as_plain_info_rows() {
     assert_eq!(raw.matches("\"name\":\"info\"").count(), 3);
     assert!(!raw.contains("\"type\":\"markdown\""));
     assert!(!raw.contains("SECRET_ACTIVITY_EXTRA"));
-    let pos = [short_label, literal_markdown, long_label].map(|s| raw.find(s).unwrap());
+    let pos = [short_label, literal_markdown, long_label]
+        .map(|s| texts.iter().position(|&t| t == s).unwrap());
     assert!(pos[0] < pos[1] && pos[1] < pos[2]);
 }
 
