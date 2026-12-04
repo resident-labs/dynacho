@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use dyna_session_contracts::{JobWait, TOPIC_JOB_WAIT};
 use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::Value;
@@ -72,6 +73,22 @@ impl Host for ContextHost {
                 .await
                 .map_err(host_error)?;
             response_json(&response)
+        })
+    }
+
+    fn job_wait(&self, event: JobWait) -> HostFuture<'_, Result<bool, HostError>> {
+        Box::pin(async move {
+            let payload = Payload::json(&event).map_err(host_error)?;
+            let response = self
+                .ctx
+                .emit(TOPIC_JOB_WAIT, payload)
+                .await
+                .map_err(host_error)?;
+            if response.body.is_empty() {
+                return Ok(false);
+            }
+            let wait: JobWait = response.parse_json().map_err(host_error)?;
+            Ok(wait.waiting)
         })
     }
 

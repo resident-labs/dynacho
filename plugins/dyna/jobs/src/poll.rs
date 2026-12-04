@@ -1,6 +1,9 @@
 use dyna_session_contracts::{DeliverReq, METHOD_DELIVER, SESSION_INBOX};
 #[cfg(any(feature = "native", test))]
-use dyna_session_contracts::{GetNodeReq, METHOD_GET_NODE, SESSION_TREE, SessionTreeNode};
+use dyna_session_contracts::{
+    GetNodeReq, JobCompletion, JobCompletionStatus, JobWaitTransition, METHOD_GET_NODE,
+    SESSION_TREE, SessionTreeNode,
+};
 use nacho_contracts::services;
 use serde_json::json;
 
@@ -10,7 +13,9 @@ use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
 use crate::shell::{self, ExitInfo, Process};
-use crate::store::{End, Job, JobState, finish, finish_if, get_job, list_jobs, update};
+use crate::store::{
+    End, Job, JobState, begin_background, finish, finish_if, get_job, list_jobs, update,
+};
 use crate::text::{format_duration, tail_lossy};
 #[cfg(any(feature = "native", test))]
 use crate::{host::call_json, store::delete_job};
@@ -69,6 +74,7 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
                 job.id
             )
         }
+        (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
         }
@@ -99,21 +105,40 @@ pub(crate) async fn wake(host: &dyn Host, job: &Job) -> Result<bool, HostError> 
     if fresh.woken || !fresh.wake_on_completion {
         return Ok(true);
     }
-    let text = notice_text(host, &fresh).await;
-    let req = DeliverReq {
-        session_id: fresh.session_id,
-        text,
-        kind: "job".to_owned(),
-        wake: true,
-        immediate: true,
-        dedupe_key: Some(fresh.id),
-        ..DeliverReq::default()
-    };
-    if call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
-        .await
-        .is_err()
-    {
-        return Ok(false);
+    #[cfg(any(feature = "native", test))]
+    let job_completion = Some(JobCompletion {
+        id: fresh.id.clone(),
+        status: if fresh.cause.as_deref() == Some("cancelled") {
+            JobCompletionStatus::Cancelled
+        } else {
+            JobCompletionStatus::Finished
+        },
+    });
+    #[cfg(any(feature = "native", test))]
+    let should_deliver = fresh.cause.as_deref() != Some("cancelled")
+        || host
+            .job_wait(fresh.wait_event(JobWaitTransition::Cancelled))
+            .await?;
+    #[cfg(not(any(feature = "native", test)))]
+    let should_deliver = fresh.state != JobState::Cancelled;
+    if should_deliver {
+        let req = DeliverReq {
+            text: notice_text(host, &fresh).await,
+            session_id: fresh.session_id,
+            kind: "job".to_owned(),
+            wake: true,
+            immediate: true,
+            dedupe_key: Some(fresh.id),
+            #[cfg(any(feature = "native", test))]
+            job_completion,
+            ..DeliverReq::default()
+        };
+        if call_void(host, SESSION_INBOX, METHOD_DELIVER, &req)
+            .await
+            .is_err()
+        {
+            return Ok(false);
+        }
     }
     update(host, &job.id, |row| (!row.woken).then(|| row.woken = true)).await?;
     Ok(true)
@@ -147,7 +172,7 @@ async fn settle_terminal(host: &dyn Host, job: &Job) -> Result<(), HostError> {
             return delete_job(host, job).await;
         }
     }
-    if job.wake_on_completion && !job.woken && job.state != JobState::Cancelled {
+    if job.wake_on_completion && !job.woken {
         wake_or_retry(host, job).await?;
     }
     Ok(())
@@ -263,7 +288,7 @@ async fn poll_stopping(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         ended_ms: None,
     };
     match finish_if(host, &job.id, outcome, |row| {
-        row.state == JobState::Stopping
+        row.state == JobState::Stopping && row.cause == job.cause
     })
     .await?
     {
@@ -285,11 +310,8 @@ pub(crate) async fn poll(host: &dyn Host, id: &str) -> Result<(), HostError> {
 
 pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
-        if job.state.in_flight() && !job.wake_on_completion {
-            let _ = update(host, &job.id, |row| {
-                row.state.in_flight().then(|| row.wake_on_completion = true)
-            })
-            .await;
+        if job.state.in_flight() {
+            let _ = begin_background(host, &job.id).await;
         }
         schedule(host, &job.id, 0).await;
     }

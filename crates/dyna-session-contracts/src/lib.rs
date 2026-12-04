@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 pub const SESSION_INBOX: &str = "service.session_inbox";
 pub const SESSION_TREE: &str = "service.session_tree";
+pub const TOPIC_JOB_WAIT: &str = "dyna.jobs.wait";
 
 pub const METHOD_DELIVER: &str = "deliver";
 pub const METHOD_INTERRUPT_PENDING: &str = "interrupt_pending";
@@ -14,6 +15,39 @@ pub const METHOD_LIST_NODES: &str = "list_nodes";
 pub const UNBOUNDED_TURN_MAX_STEPS: u32 = u32::MAX;
 
 pub use nacho_contracts::file_store::AttachmentRef;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobCompletionStatus {
+    #[default]
+    Finished,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobCompletion {
+    pub id: String,
+    #[serde(default)]
+    pub status: JobCompletionStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JobWaitTransition {
+    Background,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobWait {
+    pub session_id: String,
+    pub id: String,
+    pub label: String,
+    pub transition: JobWaitTransition,
+    // A Cancelled hook response sets this if the room still awaits the result.
+    #[serde(default)]
+    pub waiting: bool,
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliverReq {
@@ -28,6 +62,8 @@ pub struct DeliverReq {
     pub immediate: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dedupe_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job_completion: Option<JobCompletion>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AttachmentRef>,
 }

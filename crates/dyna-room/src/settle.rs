@@ -13,6 +13,7 @@ use crate::types::{
 pub enum NoticeKind {
     EngineRestarted,
     HostDiskLow { host: String },
+    JobCompletion(dyna_session_contracts::JobCompletion),
     Other,
 }
 

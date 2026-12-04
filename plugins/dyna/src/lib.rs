@@ -9,6 +9,7 @@ mod fold;
 mod forward;
 mod host;
 mod interrupt;
+mod job_wait;
 mod link;
 mod live_context;
 mod manifest;

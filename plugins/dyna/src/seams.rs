@@ -1,3 +1,5 @@
+use std::future::Future;
+
 use dyna_room::api::RoomTree;
 use dyna_room::types::SessionState;
 use dyna_session_contracts::{
@@ -81,12 +83,6 @@ async fn resolve_deliver_target<H: Host + ?Sized>(
     host: &H,
     req: &DeliverReq,
 ) -> Result<(String, Option<String>, String), HostError> {
-    if req.text.trim().is_empty() && req.attachments.is_empty() {
-        return Err(HostError::new(
-            "invalid_input",
-            "session_id or scope_id and text or attachments are required",
-        ));
-    }
     let session_id = req.session_id.trim();
     if !session_id.is_empty() {
         let Some(room_id) = store::get_session_room(host, session_id).await? else {
@@ -116,52 +112,79 @@ async fn deliver<H: Host + ?Sized>(
     host: &H,
     req: DeliverReq,
 ) -> Result<DeliverRes, HostError> {
+    if req.text.trim().is_empty() && req.attachments.is_empty() {
+        return Err(HostError::new(
+            "invalid_input",
+            "session_id or scope_id and text or attachments are required",
+        ));
+    }
+    if let Some(job) = req.job_completion.as_ref() {
+        if req.session_id.is_empty() || !req.wake || job.id.is_empty() {
+            return Err(HostError::new(
+                "invalid_input",
+                "job completion requires a session ID, job ID and wake",
+            ));
+        }
+        let dedupe_key = format!("inbox_dedupe:{}:{}", req.session_id, job.id);
+        return deliver_once(state, host, &req.session_id, Some(&dedupe_key), async {
+            crate::job_wait::post_completion(state, host, &req, job).await
+        })
+        .await;
+    }
     let (room_id, target_session_id, dedupe_scope) = resolve_deliver_target(host, &req).await?;
     let dedupe_key = req
         .dedupe_key
         .as_deref()
         .map(str::trim)
         .filter(|k| !k.is_empty())
-        .map(|k| format!("inbox_dedupe:{dedupe_scope}:{k}"));
-    let _guard = match &dedupe_key {
-        Some(_) => Some(
-            state
-                .gate(&format!("inbox_dedupe:{dedupe_scope}"))
-                .hold_owned()
-                .await,
-        ),
-        None => None,
-    };
-    if let Some(key) = &dedupe_key
-        && has_dedupe(host, key).await?
-    {
+        .map(|id| format!("inbox_dedupe:{dedupe_scope}:{id}"));
+    deliver_once(state, host, &dedupe_scope, dedupe_key.as_deref(), async {
+        let has_target = target_session_id.is_some();
+        ops::post_notice(
+            state,
+            host,
+            PostNoticeReq {
+                room_id,
+                target_session_id,
+                text: req.text,
+                notice_kind: None,
+                client_id: None,
+                immediate: req.immediate,
+                attachments: req.attachments,
+            },
+        )
+        .await?;
+        Ok(DeliverRes {
+            delivered: true,
+            woke: has_target && req.wake,
+        })
+    })
+    .await
+}
+
+async fn deliver_once<H: Host + ?Sized>(
+    state: &RoomsState,
+    host: &H,
+    scope: &str,
+    key: Option<&str>,
+    deliver: impl Future<Output = Result<DeliverRes, HostError>>,
+) -> Result<DeliverRes, HostError> {
+    let Some(key) = key else { return deliver.await };
+    let _guard = state
+        .gate(&format!("inbox_dedupe:{scope}"))
+        .hold_owned()
+        .await;
+    if has_dedupe(host, key).await? {
         return Ok(DeliverRes {
             delivered: false,
             woke: false,
         });
     }
-    let has_target = target_session_id.is_some();
-    ops::post_notice(
-        state,
-        host,
-        PostNoticeReq {
-            room_id,
-            target_session_id,
-            text: req.text,
-            notice_kind: None,
-            client_id: None,
-            immediate: req.immediate,
-            attachments: req.attachments,
-        },
-    )
-    .await?;
-    if let Some(key) = &dedupe_key {
+    let res = deliver.await?;
+    if res.delivered {
         store::put_kv(host, NS_INDEX, key, &true).await?;
     }
-    Ok(DeliverRes {
-        delivered: true,
-        woke: has_target && req.wake,
-    })
+    Ok(res)
 }
 
 async fn has_dedupe<H: Host + ?Sized>(host: &H, key: &str) -> Result<bool, HostError> {
@@ -186,6 +209,7 @@ async fn link_deliver<H: Host + ?Sized>(
             wake: payload.wake,
             immediate: payload.immediate,
             dedupe_key: payload.dedupe_key,
+            job_completion: None,
             attachments: payload.attachments,
         },
     )
@@ -250,7 +274,10 @@ async fn get_node<H: Host + ?Sized>(
     build_node(&room_id, scope_name.as_deref(), &room, &req.session_id).ok_or_else(|| {
         HostError::new(
             "session_not_found",
-            format!("session '{}' is not open in room '{room_id}'", req.session_id),
+            format!(
+                "session '{}' is not open in room '{room_id}'",
+                req.session_id
+            ),
         )
     })
 }
@@ -313,10 +340,7 @@ fn build_node(
             break;
         }
         ancestors.push(parent.to_owned());
-        cur = room
-            .sessions
-            .get(parent)
-            .and_then(|s| s.parent.as_deref());
+        cur = room.sessions.get(parent).and_then(|s| s.parent.as_deref());
     }
     let mut children: Vec<String> = room
         .sessions

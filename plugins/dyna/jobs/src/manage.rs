@@ -1,3 +1,5 @@
+#[cfg(any(feature = "native", test))]
+use dyna_session_contracts::JobWaitTransition;
 use nacho_contracts::tools::InvokeToolRes;
 use serde::Deserialize;
 use serde_json::Value;
@@ -131,11 +133,22 @@ pub(crate) async fn request_stop(
         if row.state.in_flight() {
             row.state = JobState::Stopping;
             row.cause = Some(cause.to_owned());
-            row.wake_on_completion &= cause == "timeout";
+            #[cfg(not(any(feature = "native", test)))]
+            {
+                row.wake_on_completion &= cause == "timeout";
+            }
             return Some(());
         }
-        if row.state == JobState::Stopping && row.wake_on_completion && cause == "cancelled" {
-            row.wake_on_completion = false;
+        if row.state == JobState::Stopping
+            && row.wake_on_completion
+            && row.cause.as_deref() != Some("cancelled")
+            && cause == "cancelled"
+        {
+            #[cfg(not(any(feature = "native", test)))]
+            {
+                row.wake_on_completion = false;
+            }
+            row.cause = Some(cause.to_owned());
             return Some(());
         }
         None
@@ -149,11 +162,22 @@ pub(crate) async fn request_stop(
 }
 
 async fn cancel_one(host: &dyn Host, job: Job) -> Result<String, HostError> {
+    #[cfg(any(feature = "native", test))]
+    let waiting = job.state.active()
+        && job.wake_on_completion
+        && host
+            .job_wait(job.wait_event(JobWaitTransition::Cancelled))
+            .await
+            .unwrap_or(false);
+    #[cfg(not(any(feature = "native", test)))]
+    let waiting = false;
     if request_stop(host, &job.id, false, "cancelled").await? {
-        return Ok(format!(
-            "job {} is stopping; you will not be woken for it",
-            job.id
-        ));
+        let note = if waiting {
+            ""
+        } else {
+            "; you will not be woken for it"
+        };
+        return Ok(format!("job {} is stopping{note}", job.id));
     }
     Err(HostError::new(
         "not_running",
@@ -181,10 +205,11 @@ pub(crate) async fn session_closed(host: &dyn Host, payload: Value) -> Result<()
         if !event.closed.contains(&job.session_id) {
             continue;
         }
-        if job.state.active() && request_stop(host, &job.id, false, "cancelled").await? {
-            continue;
+        let stopping =
+            job.state.active() && request_stop(host, &job.id, false, "cancelled").await?;
+        if !stopping {
+            delete_job(host, &job).await?;
         }
-        delete_job(host, &job).await?;
     }
     Ok(())
 }

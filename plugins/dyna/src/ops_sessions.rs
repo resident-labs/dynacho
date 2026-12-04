@@ -380,11 +380,21 @@ async fn commit_close<H: Host + ?Sized>(
             notices.push(notice);
         }
         rt.value.active_turn = None;
+        rt.value.replies_owed.clear();
     }
     let seed = generate_id("evt")?;
     for (idx, notice) in notices.iter().enumerate() {
         let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
         store::append_post(host, &req.room_id, &entry).await?;
+    }
+    // All closing session gates are held. Registration sees either this
+    // cleanup or the committed Closed record, never an open session after it.
+    for (id, _) in &runtimes {
+        for hold in resp::list_holds(host, id).await? {
+            if resp::is_job_kind(&hold.kind) {
+                resp::release(host, id, &hold.kind, &hold.id).await?;
+            }
+        }
     }
     put_tree(host, &req.room_id, &tree).await?;
     for (_, rt) in &runtimes {
@@ -414,7 +424,7 @@ async fn hand_up_close_holds<H: Host + ?Sized>(
         let Some(parent_id) = sess.parent.as_deref() else {
             continue;
         };
-        if let Err(err) = resp::transfer_all(host, id, parent_id).await {
+        if let Err(err) = resp::transfer_non_jobs(host, id, parent_id).await {
             for (p, c, name) in released {
                 let _ = resp::hold_child(host, &p, &c, &name).await;
             }

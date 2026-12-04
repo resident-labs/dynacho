@@ -14,7 +14,8 @@ use crate::poll::{capped, poll_interval, schedule};
 use crate::shell::{self, Completion, Place, Slice, Start};
 use crate::state::JobsState;
 use crate::store::{
-    End, Job, JobState, finish, get_job, insert_job, prune_finished, session_jobs, update,
+    End, Job, JobState, begin_background, finish, get_job, insert_job, prune_finished,
+    session_jobs, update,
 };
 use crate::text::{format_duration, tail_lossy};
 
@@ -451,22 +452,19 @@ async fn background(
     job: &Job,
     sender: Option<&str>,
 ) -> Result<InvokeToolRes, HostError> {
-    let moved = update(host, &job.id, |row| {
-        (row.state.in_flight()).then(|| {
-            row.wake_on_completion = true;
-            row.state
-        })
-    })
-    .await?;
-    let Some(state) = moved else {
+    let moved = begin_background(host, &job.id).await;
+    // Even if hold registration fails, the job has to be polled and reaped.
+    if !matches!(moved, Ok(None)) {
+        schedule(
+            host,
+            &job.id,
+            capped(job, poll_interval(job), host.now_ms()),
+        )
+        .await;
+    }
+    let Some(state) = moved? else {
         return Ok(cancelled_result());
     };
-    schedule(
-        host,
-        &job.id,
-        capped(job, poll_interval(job), host.now_ms()),
-    )
-    .await;
     let (summary, status) = if state == JobState::Launching {
         let prefix = sender.map_or_else(String::new, |who| format!("{who} sent you a message; "));
         (

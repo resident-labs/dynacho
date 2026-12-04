@@ -970,7 +970,8 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     if sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(());
     }
-    let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    let session = load_session(state, host, room_id, &sess.id).await?;
+    let rt = &session.value;
     if rt.paused {
         return Ok(());
     }
@@ -981,8 +982,8 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     if rt.active_turn.is_some() {
         return Ok(());
     }
-    if has_pending_wake(&rt) {
-        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+    if has_pending_wake(rt) {
+        if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());

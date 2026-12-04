@@ -1,4 +1,5 @@
 use dyna_room::render::{input_frame_for_delivery, render_input};
+use dyna_room::settle::NoticeKind;
 use dyna_room::types::{
     AttachmentRef, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel, SessionId,
     SessionState, Surface,
@@ -45,8 +46,10 @@ pub(crate) async fn steer_or_wake<H: Host + ?Sized>(
     post: &ActivePost<'_>,
     mut to_wake: Vec<SessionId>,
 ) -> Result<(), HostError> {
-    let steered = steer_active_deliveries(state, host, post).await?;
-    to_wake.retain(|id| !steered.contains(id));
+    if !matches!(post.entry.notice_kind, Some(NoticeKind::JobCompletion(_))) {
+        let steered = steer_active_deliveries(state, host, post).await?;
+        to_wake.retain(|id| !steered.contains(id));
+    }
     for target in to_wake {
         host.spawn_wake(post.room_id.to_owned(), target);
     }

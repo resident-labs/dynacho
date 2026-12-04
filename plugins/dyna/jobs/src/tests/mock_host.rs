@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use dyna_session_contracts::{
-    DeliverRes, InterruptPendingRes, METHOD_DELIVER, METHOD_GET_NODE, METHOD_INTERRUPT_PENDING,
-    SESSION_INBOX, SESSION_TREE, SessionTreeNode,
+    DeliverRes, InterruptPendingRes, JobWait, JobWaitTransition, METHOD_DELIVER, METHOD_GET_NODE,
+    METHOD_INTERRUPT_PENDING, SESSION_INBOX, SESSION_TREE, SessionTreeNode,
 };
 use nacho_contracts::runtime::{METHOD_SANDBOX_ENSURE, METHOD_SANDBOX_INVOKE_TOOL};
 use nacho_contracts::services;
@@ -39,6 +39,8 @@ struct MockState {
     interrupt: Option<String>,
     interrupt_after_launch: Option<String>,
     closed_sessions: BTreeSet<String>,
+    job_holders: BTreeMap<String, String>,
+    room_waits: bool,
     interrupt_calls: Vec<Value>,
     fail_exit_checks: bool,
     next_pid: i64,
@@ -98,6 +100,8 @@ impl MockHost {
                 interrupt: None,
                 interrupt_after_launch: None,
                 closed_sessions: BTreeSet::new(),
+                job_holders: BTreeMap::new(),
+                room_waits: true,
                 interrupt_calls: Vec::new(),
                 fail_exit_checks: false,
                 next_pid: 4000,
@@ -245,6 +249,14 @@ impl MockHost {
             .unwrap()
             .closed_sessions
             .insert(session.to_owned());
+    }
+
+    pub(crate) fn job_holder(&self, id: &str) -> Option<String> {
+        self.state.lock().unwrap().job_holders.get(id).cloned()
+    }
+
+    pub(crate) fn without_room_waits(&self) {
+        self.state.lock().unwrap().room_waits = false;
     }
 
     pub(crate) fn interrupt_calls(&self) -> Vec<Value> {
@@ -607,6 +619,24 @@ impl Host for MockHost {
                 _ => self.other(service, method, input),
             }
         })
+    }
+
+    fn job_wait(&self, event: JobWait) -> HostFuture<'_, Result<bool, HostError>> {
+        let mut s = self.state.lock().unwrap();
+        let waiting = if !s.room_waits || s.closed_sessions.contains(&event.session_id) {
+            false
+        } else {
+            match event.transition {
+                JobWaitTransition::Background => {
+                    s.job_holders.insert(event.id, event.session_id);
+                    false
+                }
+                JobWaitTransition::Cancelled => {
+                    s.job_holders.get(&event.id) == Some(&event.session_id)
+                }
+            }
+        };
+        Box::pin(async move { Ok(waiting) })
     }
 
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()> {

@@ -63,6 +63,20 @@ pub(crate) struct Job {
 }
 
 impl Job {
+    #[cfg(any(feature = "native", test))]
+    pub(crate) fn wait_event(
+        &self,
+        transition: dyna_session_contracts::JobWaitTransition,
+    ) -> dyna_session_contracts::JobWait {
+        dyna_session_contracts::JobWait {
+            session_id: self.session_id.clone(),
+            id: self.id.clone(),
+            label: self.label().to_owned(),
+            transition,
+            waiting: false,
+        }
+    }
+
     pub(crate) fn place(&self) -> Place<'_> {
         match self.sandbox_service.as_deref() {
             Some(service) => Place::Sandbox {
@@ -145,6 +159,29 @@ pub(crate) async fn update<R>(
     };
     put_job(host, &job).await?;
     Ok(Some(out))
+}
+
+pub(crate) async fn begin_background(
+    host: &dyn Host,
+    id: &str,
+) -> Result<Option<JobState>, HostError> {
+    let _hold = host.gate().hold().await;
+    let Some(mut job) = get_job(host, id).await? else {
+        return Ok(None);
+    };
+    if !job.state.in_flight() {
+        return Ok(None);
+    }
+    // Register the wait before the job can finish or be cancelled. Reuse the
+    // row's existing gate, which also orders completion and cancellation.
+    if !job.wake_on_completion {
+        job.wake_on_completion = true;
+        put_job(host, &job).await?;
+    }
+    #[cfg(any(feature = "native", test))]
+    host.job_wait(job.wait_event(dyna_session_contracts::JobWaitTransition::Background))
+        .await?;
+    Ok(Some(job.state))
 }
 
 pub(crate) struct End<'a> {
@@ -231,11 +268,18 @@ pub(crate) async fn prune_finished(host: &dyn Host, session_id: &str) -> Result<
         .into_iter()
         .filter(|job| !job.state.active())
         .collect();
-    let excess = finished
+    let mut excess = finished
         .len()
         .saturating_sub(crate::manifest::KEEP_FINISHED - 1);
-    for job in finished.iter().take(excess) {
-        delete_job(host, job).await?;
+    for job in finished {
+        if excess == 0 {
+            break;
+        }
+        if job.wake_on_completion && !job.woken {
+            continue;
+        }
+        delete_job(host, &job).await?;
+        excess -= 1;
     }
     Ok(())
 }
