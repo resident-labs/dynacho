@@ -17,6 +17,8 @@ mod new_room;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod paused;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
+mod plugins;
+#[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod rail;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod repos;

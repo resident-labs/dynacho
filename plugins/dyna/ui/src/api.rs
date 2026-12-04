@@ -7,12 +7,13 @@ use crate::manifest::{ID, SERVICE};
 use crate::models::UiSelection;
 use crate::new_room;
 use crate::paused;
+use crate::plugins;
 use crate::rail;
 use crate::rooms;
 use crate::settings;
 use crate::shell::{
-    self, SLOT_HOME_NOTICES, SLOT_LEFT_RAIL, SLOT_SETTINGS, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
-    VIEW_SETTINGS,
+    self, SLOT_HOME_NOTICES, SLOT_LEFT_RAIL, SLOT_PLUGINS, SLOT_SETTINGS, VIEW_HOME, VIEW_ROOMS,
+    VIEW_SESSION, VIEW_SETTINGS,
 };
 use crate::store;
 
@@ -60,9 +61,12 @@ async fn handle_ui_action<H: Host + ?Sized>(
         "ui.set_depth_filter" => handle_set_depth_filter(host, &req.payload).await,
         paused::ACTION_DISMISS_NOTICE => handle_dismiss_notice(host).await,
         settings::ACTION_SET_TAB => handle_set_settings_tab(host, &req.payload).await,
-        action_id => match settings::handle(host, action_id, &req.payload).await {
+        action_id => match plugins::handle(host, action_id, &req.payload).await {
             Some(result) => result,
-            None => new_room::handle(host, action_id, &req.payload).await,
+            None => match settings::handle(host, action_id, &req.payload).await {
+                Some(result) => result,
+                None => new_room::handle(host, action_id, &req.payload).await,
+            },
         },
     }
 }
@@ -184,6 +188,7 @@ async fn handle_dismiss_notice<H: Host + ?Sized>(host: &H) -> Result<UiActionRes
 async fn render_ui<H: Host + ?Sized>(host: &H, req: RenderSlotReq) -> Result<Value, HostError> {
     match req.slot.as_str() {
         SLOT_LEFT_RAIL => encode(&rail::render(host).await?),
+        SLOT_PLUGINS => encode(&plugins::render(host).await?),
         SLOT_SETTINGS => encode(&settings::render(host).await?),
         SLOT_HOME_NOTICES => encode(&paused::render_notice(host).await?),
         _ => Err(HostError::new(

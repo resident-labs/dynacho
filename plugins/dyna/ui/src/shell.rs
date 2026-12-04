@@ -11,11 +11,14 @@ pub(crate) const SLOT_LEFT_RAIL: &str = "left_rail";
 pub(crate) const SLOT_HOME_NOTICES: &str = "home_notices";
 pub(crate) const SLOT_SESSIONS: &str = "dyna.sessions";
 pub(crate) const VIEW_HOME: &str = "home";
+pub(crate) const VIEW_PLUGINS: &str = "plugins";
 pub(crate) const VIEW_ROOMS: &str = "dyna.room";
 pub(crate) const VIEW_SESSION: &str = "dyna.session";
 pub(crate) const VIEW_SETTINGS: &str = "dyna.settings";
+pub(crate) const SLOT_PLUGINS: &str = "dyna_plugins_main";
 pub(crate) const SLOT_SETTINGS: &str = "dyna_settings_main";
 pub(crate) const RAIL_PROVIDER_ID: &str = "dyna.ui.rail";
+pub(crate) const PLUGINS_PROVIDER_ID: &str = "dyna.ui.plugins-view";
 pub(crate) const SETTINGS_PROVIDER_ID: &str = "dyna.ui.settings-view";
 pub(crate) const NOTICE_PROVIDER_ID: &str = "dyna.ui.home-notice";
 
@@ -29,9 +32,19 @@ pub(crate) async fn mount<H: Host + ?Sized>(host: &H) {
         "order": 1,
     });
     let _ = host.call(UI_SHELL, "register_view", settings).await;
+    let plugins = json!({
+        "id": VIEW_PLUGINS,
+        "plugin_id": ID,
+        "title": "Plugins",
+        "icon": "puzzle",
+        "slot": SLOT_PLUGINS,
+        "order": 2,
+    });
+    let _ = host.call(UI_SHELL, "register_view", plugins).await;
     for (id, slot) in [
         (RAIL_PROVIDER_ID, SLOT_LEFT_RAIL),
         (SETTINGS_PROVIDER_ID, SLOT_SETTINGS),
+        (PLUGINS_PROVIDER_ID, SLOT_PLUGINS),
         (NOTICE_PROVIDER_ID, SLOT_HOME_NOTICES),
     ] {
         let provider = json!({

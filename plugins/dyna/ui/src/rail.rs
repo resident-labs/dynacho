@@ -12,8 +12,8 @@ use crate::models::UiSelection;
 use crate::new_room;
 use crate::rooms::{self, RoomView};
 use crate::shell::{
-    self, RAIL_PROVIDER_ID, SHELL_ID, SLOT_SESSIONS, UI_SHELL, VIEW_HOME, VIEW_ROOMS, VIEW_SESSION,
-    VIEW_SETTINGS,
+    self, RAIL_PROVIDER_ID, SHELL_ID, SLOT_SESSIONS, UI_SHELL, VIEW_HOME, VIEW_PLUGINS, VIEW_ROOMS,
+    VIEW_SESSION, VIEW_SETTINGS,
 };
 use crate::store::{self, StudioView};
 
@@ -93,30 +93,53 @@ fn rail(rooms: &[RoomView], selection: &UiSelection, studio: &StudioView) -> UiN
         ButtonVariant::Icon,
         own_target(new_room::ACTION_OPEN, Value::Null),
     ));
-    let settings_variant = if studio.active_view == VIEW_SETTINGS {
-        ButtonVariant::Primary
-    } else {
-        ButtonVariant::Icon
-    };
-    let settings = button(
-        "dyna.ui.rail.settings".to_owned(),
+    let plugins = shell_view_button(
+        "dyna.ui.rail.plugins",
+        "Plugins",
+        "puzzle",
+        VIEW_PLUGINS,
+        &studio.active_view,
+    );
+    let settings = shell_view_button(
+        "dyna.ui.rail.settings",
         "Settings",
         "settings",
-        settings_variant,
-        UiActionTarget {
-            service: UI_SHELL.to_owned(),
-            plugin_id: SHELL_ID.to_owned(),
-            action_id: "set_view".to_owned(),
-            payload: json!({ "view": VIEW_SETTINGS }),
-        },
+        VIEW_SETTINGS,
+        &studio.active_view,
     );
     let children = vec![
         window_bar(studio.sidebar_open),
         rail_section(10, 6, None, body),
         UiNode::Spacer,
-        rail_section(8, 0, Some(BorderSide::Top), vec![settings]),
+        rail_section(8, 6, Some(BorderSide::Top), vec![plugins, settings]),
     ];
     panel(children)
+}
+
+fn shell_view_button(
+    id: &str,
+    tooltip: &str,
+    icon: &str,
+    view: &str,
+    active_view: &str,
+) -> UiNode {
+    let variant = if active_view == view {
+        ButtonVariant::Primary
+    } else {
+        ButtonVariant::Icon
+    };
+    button(
+        id.to_owned(),
+        tooltip,
+        icon,
+        variant,
+        UiActionTarget {
+            service: UI_SHELL.to_owned(),
+            plugin_id: SHELL_ID.to_owned(),
+            action_id: "set_view".to_owned(),
+            payload: json!({ "view": view }),
+        },
+    )
 }
 
 fn window_bar(sidebar_open: bool) -> UiNode {
