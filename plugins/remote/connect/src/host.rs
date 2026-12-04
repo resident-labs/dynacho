@@ -41,6 +41,8 @@ pub trait Host: Send + Sync {
 
     fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<Value, HostError>>;
 
+    fn session_state_changed(&self) {}
+
     fn now_secs(&self) -> i64 {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

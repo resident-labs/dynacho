@@ -8,9 +8,10 @@ use serde_json::Value;
 
 use crate::crypto::{constant_time_eq_str, sha256_hex};
 use crate::host::{Host, HostError, call_json, encode};
+use crate::manifest::SWEEP_INTERVAL_MS;
 use crate::models::{
     ConnectError, ConnectSession, ConnectSettings, LinkAttempt, LinkRecord, NonceEntry,
-    PendingApproval, TrustedDevice,
+    PendingApproval, SESSION_ABSOLUTE_SECS, TrustedDevice,
 };
 
 pub const NS_CONNECT: &str = "dyna_connect";
@@ -21,6 +22,8 @@ pub const PREFIX_SESSIONS: &str = "connect/sessions/";
 pub const PREFIX_DEVICES: &str = "connect/devices/";
 pub const PREFIX_PENDING_APPROVALS: &str = "connect/pending_approvals/";
 pub const PREFIX_NONCES: &str = "connect/nonces/";
+const PREFIX_REVOKED: &str = "connect/revoked/";
+const REVOKED_RETENTION_SECS: i64 = SESSION_ABSOLUTE_SECS + (SWEEP_INTERVAL_MS / 1_000) as i64;
 
 pub fn session_key(id: &str) -> String {
     format!("{PREFIX_SESSIONS}{id}")
@@ -101,11 +104,15 @@ pub async fn get_link<H: Host + ?Sized>(host: &H) -> Result<Option<LinkRecord>, 
 }
 
 pub async fn put_link<H: Host + ?Sized>(host: &H, link: &LinkRecord) -> Result<(), ConnectError> {
-    put_kv(host, KEY_LINK, link).await
+    put_kv(host, KEY_LINK, link).await?;
+    host.session_state_changed();
+    Ok(())
 }
 
 pub async fn delete_link<H: Host + ?Sized>(host: &H) -> Result<(), ConnectError> {
-    delete_kv(host, KEY_LINK).await
+    delete_kv(host, KEY_LINK).await?;
+    host.session_state_changed();
+    Ok(())
 }
 
 pub async fn get_attempt<H: Host + ?Sized>(host: &H) -> Result<LinkAttempt, ConnectError> {
@@ -144,8 +151,29 @@ pub async fn put_session<H: Host + ?Sized>(
     put_kv(host, &session_key(&session.id), session).await
 }
 
-pub async fn delete_session<H: Host + ?Sized>(host: &H, id: &str) -> Result<(), ConnectError> {
+async fn delete_session<H: Host + ?Sized>(host: &H, id: &str) -> Result<(), ConnectError> {
     delete_kv(host, &session_key(id)).await
+}
+
+fn revoked_key(id: &str) -> String {
+    format!("{PREFIX_REVOKED}{id}")
+}
+
+pub(crate) async fn is_session_revoked<H: Host + ?Sized>(
+    host: &H,
+    id: &str,
+) -> Result<bool, ConnectError> {
+    Ok(get_kv::<H, i64>(host, &revoked_key(id)).await?.is_some())
+}
+
+pub(crate) async fn revoke_session<H: Host + ?Sized>(
+    host: &H,
+    id: &str,
+) -> Result<(), ConnectError> {
+    put_kv(host, &revoked_key(id), &host.now_secs()).await?;
+    host.session_state_changed();
+    let _ = delete_session(host, id).await;
+    Ok(())
 }
 
 pub async fn list_sessions<H: Host + ?Sized>(
@@ -296,7 +324,21 @@ pub async fn prune_expired<H: Host + ?Sized>(host: &H, now_secs: i64) -> Result<
     }
     for entry in list_kv(host, PREFIX_SESSIONS).await? {
         if let Ok(session) = serde_json::from_value::<ConnectSession>(entry.value)
-            && session.end <= now_secs
+            && (session.end <= now_secs
+                || is_session_revoked(host, &session.id).await.unwrap_or(false))
+        {
+            let _ = delete_kv(host, &entry.key).await;
+        }
+    }
+    prune_tombstones(host, now_secs).await
+}
+
+async fn prune_tombstones<H: Host + ?Sized>(host: &H, now_secs: i64) -> Result<(), ConnectError> {
+    for entry in list_kv(host, PREFIX_REVOKED).await? {
+        if let Some(id) = entry.key.strip_prefix(PREFIX_REVOKED)
+            && let Some(revoked_at) = entry.value.as_i64()
+            && now_secs >= revoked_at.saturating_add(REVOKED_RETENTION_SECS)
+            && delete_session(host, id).await.is_ok()
         {
             let _ = delete_kv(host, &entry.key).await;
         }
@@ -328,7 +370,7 @@ pub async fn revoke_sessions_for_relay_device<H: Host + ?Sized>(
 ) -> Result<(), ConnectError> {
     for session in list_sessions(host).await? {
         if session.relay_device == relay_device {
-            delete_session(host, &session.id).await?;
+            revoke_session(host, &session.id).await?;
         }
     }
     for entry in list_kv(host, PREFIX_PENDING_APPROVALS).await? {
@@ -347,7 +389,7 @@ pub async fn revoke_sessions_for_jkt<H: Host + ?Sized>(
 ) -> Result<(), ConnectError> {
     for session in list_sessions(host).await? {
         if session.jkt == jkt {
-            delete_session(host, &session.id).await?;
+            revoke_session(host, &session.id).await?;
         }
     }
     delete_pending_approval(host, jkt).await?;
@@ -356,7 +398,12 @@ pub async fn revoke_sessions_for_jkt<H: Host + ?Sized>(
 
 pub async fn clear_link_data<H: Host + ?Sized>(host: &H) -> Result<(), ConnectError> {
     delete_link(host).await?;
-    for prefix in [PREFIX_SESSIONS, PREFIX_PENDING_APPROVALS, PREFIX_NONCES] {
+    for entry in list_kv(host, PREFIX_SESSIONS).await? {
+        if let Some(id) = entry.key.strip_prefix(PREFIX_SESSIONS) {
+            revoke_session(host, id).await?;
+        }
+    }
+    for prefix in [PREFIX_PENDING_APPROVALS, PREFIX_NONCES] {
         for entry in list_kv(host, prefix).await? {
             delete_kv(host, &entry.key).await?;
         }

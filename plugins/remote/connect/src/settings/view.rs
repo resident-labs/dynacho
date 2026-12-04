@@ -607,7 +607,7 @@ fn devices_group(ui: &UiState, data: &Data) -> UiNode {
 }
 
 fn session_row(ui: &UiState, data: &Data, session: &SessionSummary) -> UiNode {
-    let asking = ui.confirm == Some(Confirm::Session(session.id.clone()));
+    let asking = !session.revoked && ui.confirm == Some(Confirm::Session(session.id.clone()));
     let device = data
         .devices
         .trusted
@@ -633,21 +633,29 @@ fn session_row(ui: &UiState, data: &Data, session: &SessionSummary) -> UiNode {
     }
     settings_row(Row {
         icon: "key-round",
-        muted_icon: false,
+        muted_icon: session.revoked,
         title: name,
-        badge: ending.then(|| {
-            (
-                format!("Ends in {}", left(data.now, session.end)),
-                UiTone::Warning,
-            )
-        }),
+        badge: if session.revoked {
+            Some(("Revoked".to_owned(), UiTone::Danger))
+        } else {
+            ending.then(|| {
+                (
+                    format!("Ends in {}", left(data.now, session.end)),
+                    UiTone::Warning,
+                )
+            })
+        },
         lines,
-        trailing: revoke_controls(
-            asking,
-            "session",
-            &session.id,
-            json!({ "session_id": &session.id }),
-        ),
+        trailing: if session.revoked {
+            Vec::new()
+        } else {
+            revoke_controls(
+                asking,
+                "session",
+                &session.id,
+                json!({ "session_id": &session.id }),
+            )
+        },
     })
 }
 
@@ -664,8 +672,10 @@ fn sessions_group(ui: &UiState, data: &Data) -> UiNode {
             .map(|session| session_row(ui, data, session))
             .collect()
     };
-    group(
-        group_heading(&format!("SIGNED IN · {}", data.sessions.len())),
-        rows,
-    )
+    let active = data
+        .sessions
+        .iter()
+        .filter(|session| !session.revoked)
+        .count();
+    group(group_heading(&format!("SIGNED IN · {active}")), rows)
 }

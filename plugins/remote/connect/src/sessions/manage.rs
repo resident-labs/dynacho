@@ -60,12 +60,16 @@ impl SessionManager {
 
     pub async fn list_sessions(&self, host: &dyn Host) -> Result<ListSessionsRes, ConnectError> {
         let now = host.now_secs();
-        let sessions = store::list_sessions(host)
+        let mut sessions = Vec::new();
+        for session in store::list_sessions(host)
             .await?
             .iter()
             .filter(|s| s.end > now)
-            .map(SessionSummary::from)
-            .collect();
+        {
+            let mut summary = SessionSummary::from(session);
+            summary.revoked = store::is_session_revoked(host, &session.id).await?;
+            sessions.push(summary);
+        }
         Ok(ListSessionsRes { sessions })
     }
 
@@ -74,7 +78,7 @@ impl SessionManager {
         host: &dyn Host,
         session_id: &str,
     ) -> Result<(), ConnectError> {
-        store::delete_session(host, session_id).await
+        store::revoke_session(host, session_id).await
     }
 
     pub async fn set_settings(

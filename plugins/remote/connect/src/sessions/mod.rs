@@ -22,6 +22,7 @@ use crate::relay::{GrantRes, RelayClient};
 use crate::store;
 
 pub use auth::cookie_name_for_origin;
+pub(crate) use auth::is_session_valid;
 
 #[derive(Debug, Clone)]
 pub(super) struct MintCode {
@@ -219,7 +220,7 @@ impl SessionManager {
     }
 
     pub async fn logout(&self, host: &dyn Host, session_id: &str) -> Result<(), ConnectError> {
-        store::delete_session(host, session_id).await
+        store::revoke_session(host, session_id).await
     }
 
     async fn issue_mint_code(
