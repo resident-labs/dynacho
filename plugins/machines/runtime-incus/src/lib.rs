@@ -1,4 +1,6 @@
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod activity;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod api;
 #[cfg(any(target_arch = "wasm32", feature = "native"))]
 mod client;

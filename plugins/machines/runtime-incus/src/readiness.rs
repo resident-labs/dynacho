@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 
+use crate::activity::{self, Activity};
 use crate::api::{IncusRuntimeConfig, InstanceRecord, instance_key, load_config, load_instance};
 use crate::client::{self, IncusInstance, instance_name_for_session};
 use crate::compute::map_incus_status;
@@ -55,22 +56,51 @@ async fn ensure_workspace<H: Host>(
 ) -> Result<InstanceRecord, HostError> {
     let key = ready_key(session_id);
     let saved: Option<ReadyInstance> = store::get(host, NAMESPACE, &key).await?;
-    let activity = load_instance(host, session_id).await?;
+    let previous = load_instance(host, session_id).await?;
     let name = instance_name_for_session(session_id);
     let remote = client::get_instance(host, config, &name).await?;
     if let (Some(proof), Some(instance)) = (&saved, &remote)
         && proof.matches(&name, &instance.created_at)
     {
-        start_if_sleeping(host, config, &name, instance).await?;
-        return record_activity(host, config, session_id, proof, activity).await;
+        return reuse_prepared(host, config, session_id, (proof, instance), previous).await;
     }
 
     if saved.is_some() {
         store::delete(host, NAMESPACE, &key).await?;
     }
+    let started = remote.as_ref().is_none_or(needs_start);
+    if started || config.workspace_dir != "/" {
+        activity::append(host, session_id, Activity::Preparing).await;
+    }
     let proof = prepare_workspace(host, config, name, remote).await?;
-    let record = record_activity(host, config, session_id, &proof, activity).await?;
+    let record = record_activity(host, config, session_id, &proof, previous).await?;
     store::put(host, NAMESPACE, &key, &proof).await?;
+    if started {
+        activity::append(host, session_id, Activity::Started).await;
+    }
+    if saved.is_some_and(|old| !old.matches(&proof.name, &proof.created_at)) {
+        activity::append(host, session_id, Activity::Replaced).await;
+    }
+    Ok(record)
+}
+
+async fn reuse_prepared<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    session_id: &str,
+    prepared: (&ReadyInstance, &IncusInstance),
+    previous: Option<InstanceRecord>,
+) -> Result<InstanceRecord, HostError> {
+    let (proof, instance) = prepared;
+    let started = needs_start(instance);
+    if started {
+        activity::append(host, session_id, Activity::Preparing).await;
+        client::start_instance(host, config, &proof.name).await?;
+    }
+    let record = record_activity(host, config, session_id, proof, previous).await?;
+    if started {
+        activity::append(host, session_id, Activity::Started).await;
+    }
     Ok(record)
 }
 
@@ -123,10 +153,14 @@ async fn start_if_sleeping<H: Host>(
     name: &str,
     instance: &IncusInstance,
 ) -> Result<(), HostError> {
-    if map_incus_status(&instance.status) == ComputeState::Sleeping {
+    if needs_start(instance) {
         client::start_instance(host, config, name).await?;
     }
     Ok(())
+}
+
+fn needs_start(instance: &IncusInstance) -> bool {
+    map_incus_status(&instance.status) == ComputeState::Sleeping
 }
 
 async fn record_activity<H: Host>(

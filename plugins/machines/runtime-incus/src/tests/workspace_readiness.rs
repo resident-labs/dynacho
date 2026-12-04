@@ -73,12 +73,10 @@ async fn assert_retry_then_tracked_ensure(
 
 fn mock_create_with_failed_workspace(host: &FakeHost, instance_path: &str, name: &str) {
     let exec_path = format!("{instance_path}/exec");
-    host.push_http_once("GET", instance_path, 404, "{}");
+    host.push_http_reply("GET", instance_url(name), 404, "{}");
     host.set_http_json("POST", "/1.0/instances", 200, json!({ "type": "sync" }));
-    host.set_http_json(
-        "GET",
-        instance_path,
-        200,
+    host.set_instance_json(
+        name,
         json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container", "created_at": "2026-12-03T00:00:00Z" } }),
     );
     host.push_http_once(
@@ -272,10 +270,8 @@ async fn missing_physical_identity_can_never_publish_ready() {
     let sid = "ses-without-physical-identity";
     let name = setup_running_instance(&host, &gate, sid).await;
     let instance_path = format!("/1.0/instances/{name}");
-    host.set_http_json(
-        "GET",
-        &instance_path,
-        200,
+    host.set_instance_json(
+        &name,
         json!({ "type": "sync", "metadata": { "name": name, "status": "Running" } }),
     );
     mock_workspace_setup(&host, &instance_path);

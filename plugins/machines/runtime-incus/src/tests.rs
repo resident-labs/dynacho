@@ -31,21 +31,53 @@ fn capture_body(code: i32, stdout: &[u8], stderr: &[u8]) -> String {
     format!("{code} {} {}\n{encoded}", stdout.len(), stderr.len())
 }
 
+#[derive(PartialEq, Eq)]
+enum FixtureUrl {
+    Contains(String),
+    ExactPath(String),
+}
+
+impl FixtureUrl {
+    fn matches(&self, url: &str) -> bool {
+        match self {
+            Self::Contains(part) => url.contains(part),
+            Self::ExactPath(path) => url
+                .split_once("://")
+                .and_then(|(_, rest)| rest.split_once('/'))
+                .is_some_and(|(_, rest)| rest.split('?').next() == path.strip_prefix('/')),
+        }
+    }
+}
+
+type HttpFixture = (String, FixtureUrl, HttpResponse);
+
 #[derive(Default)]
 struct FakeHost {
     store: Mutex<BTreeMap<(String, String), Value>>,
     http_calls: Mutex<Vec<HttpRequest>>,
-    http_once: Mutex<Vec<(String, String, HttpResponse)>>,
-    http_replies: Mutex<Vec<(String, String, HttpResponse)>>,
+    http_once: Mutex<Vec<HttpFixture>>,
+    http_replies: Mutex<Vec<HttpFixture>>,
     registered: Mutex<Vec<RegisterRuntimeReq>>,
+    session_log: activity::SessionLog,
+    emitted: Mutex<Vec<String>>,
+    reject_put: Mutex<Option<String>>,
     now_ms: Mutex<u64>,
 }
 
 impl FakeHost {
     fn push_http_once(&self, method: &str, url_contains: &str, status: u16, body: &str) {
+        self.push_http_reply(
+            method,
+            FixtureUrl::Contains(url_contains.to_owned()),
+            status,
+            body,
+        );
+    }
+
+    fn push_http_reply(&self, method: &str, url: FixtureUrl, status: u16, body: &str) {
         self.http_once.lock().unwrap().push((
             method.to_owned(),
-            url_contains.to_owned(),
+            url,
             HttpResponse {
                 status,
                 headers: BTreeMap::new(),
@@ -75,23 +107,34 @@ impl FakeHost {
     }
 
     fn mock_incus_instance(&self, name: &str, status: &str) {
-        self.set_http_json(
+        self.set_instance_json(name, instance_envelope(name, status, CREATED_AT));
+    }
+
+    fn set_instance_json(&self, name: &str, body: Value) {
+        self.set_http_reply(
             "GET",
-            &format!("/1.0/instances/{name}"),
-            200,
-            json!({ "type": "sync", "metadata": { "name": name, "status": status, "created_at": CREATED_AT } }),
+            instance_url(name),
+            HttpResponse {
+                status: 200,
+                headers: BTreeMap::new(),
+                body: body.to_string(),
+            },
         );
     }
 
     fn mock_new_instance(&self, name: &str) {
-        self.push_http_once("GET", &format!("/1.0/instances/{name}"), 404, "{}");
+        self.push_http_reply("GET", instance_url(name), 404, "{}");
         self.mock_incus_instance(name, "Running");
     }
 
     fn set_http_resp(&self, method: &str, url_contains: &str, resp: HttpResponse) {
+        self.set_http_reply(method, FixtureUrl::Contains(url_contains.to_owned()), resp);
+    }
+
+    fn set_http_reply(&self, method: &str, url: FixtureUrl, resp: HttpResponse) {
         let mut replies = self.http_replies.lock().unwrap();
-        replies.retain(|(m, pat, _)| !(m == method && pat == url_contains));
-        replies.push((method.to_owned(), url_contains.to_owned(), resp));
+        replies.retain(|(m, pat, _)| !(m == method && pat == &url));
+        replies.push((method.to_owned(), url, resp));
     }
 
     fn handle_http(&self, input: Value) -> Result<Value, HostError> {
@@ -101,7 +144,7 @@ impl FakeHost {
             let mut once = self.http_once.lock().unwrap();
             if let Some(idx) = once
                 .iter()
-                .position(|(m, pat, _)| m == &req.method && req.url.contains(pat.as_str()))
+                .position(|(m, pat, _)| m == &req.method && pat.matches(&req.url))
             {
                 let (_, _, resp) = once.remove(idx);
                 return Ok(serde_json::to_value(resp).unwrap());
@@ -111,7 +154,7 @@ impl FakeHost {
         let resp = replies
             .iter()
             .rev()
-            .find(|(m, pat, _)| m == &req.method && req.url.contains(pat.as_str()))
+            .find(|(m, pat, _)| m == &req.method && pat.matches(&req.url))
             .map(|(_, _, resp)| resp.clone())
             .unwrap_or(HttpResponse {
                 status: 200,
@@ -136,6 +179,14 @@ impl FakeHost {
     }
 }
 
+fn instance_url(name: &str) -> FixtureUrl {
+    FixtureUrl::ExactPath(format!("/1.0/instances/{name}"))
+}
+
+fn instance_envelope(name: &str, status: &str, created_at: &str) -> Value {
+    json!({ "type": "sync", "metadata": { "name": name, "status": status, "created_at": created_at } })
+}
+
 impl Host for FakeHost {
     fn call<'a>(
         &'a self,
@@ -151,8 +202,12 @@ impl Host for FakeHost {
             }
             (services::STORAGE, "kv_put") => {
                 let req: KvPutReq = decode(input).unwrap();
-                self.store.lock().unwrap().insert((req.namespace, req.key), req.value);
-                Ok(Value::Null)
+                if self.reject_put.lock().unwrap().as_ref() == Some(&req.key) {
+                    Err(HostError::new("test_write_failed", req.key))
+                } else {
+                    self.store.lock().unwrap().insert((req.namespace, req.key), req.value);
+                    Ok(Value::Null)
+                }
             }
             (services::STORAGE, "kv_delete") => {
                 let req: KvDeleteReq = decode(input).unwrap();
@@ -168,12 +223,14 @@ impl Host for FakeHost {
                 Ok(Value::Null)
             }
             (services::HTTP, "request") => self.handle_http(input),
+            (services::SESSION, _) => self.session_log.call(method, input),
             _ => Err(HostError::new("unknown", format!("{service}.{method}"))),
         };
         Box::pin(async move { res })
     }
 
-    fn emit<'a>(&'a self, _topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+    fn emit<'a>(&'a self, topic: &'a str, _data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.emitted.lock().unwrap().push(topic.to_owned());
         Box::pin(async { Ok(()) })
     }
 
@@ -480,6 +537,7 @@ async fn sandbox_tools_list_and_exec_roundtrip() {
     assert!(!calls.iter().any(|c| c.method == "DELETE" || c.url.contains("/logs/")));
 }
 
+mod activity;
 mod exec_output;
 mod exec_wait;
 mod readiness_clear;
