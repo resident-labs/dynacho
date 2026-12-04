@@ -44,12 +44,20 @@ pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let mut tail = rooms::read_feed_tail(host, room_id, 2 * FEED_TAIL as usize, true).await?;
+    let mut tail = rooms::read_feed_tail(host, room_id, 2 * FEED_TAIL as usize, false).await?;
+    tail.entries.retain(FeedEntry::is_room_feed);
     let before_window = tail
         .entries
         .partition_point(|entry| entry.seq <= window_start(tail.head_seq));
     let excess = tail.entries.len().saturating_sub(FEED_TAIL as usize);
     tail.entries.drain(..before_window.min(excess));
+    if tail.entries.len() < FEED_TAIL as usize && tail.head_seq > 2 * FEED_TAIL {
+        return Ok(
+            rooms::read_feed_tail(host, room_id, FEED_TAIL as usize, true)
+                .await?
+                .entries,
+        );
+    }
     Ok(tail.entries)
 }
 
