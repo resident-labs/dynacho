@@ -1,15 +1,18 @@
+mod pinned;
+
 use std::sync::{Arc, Mutex};
 
 use dyna_accounts_contracts::{
     ACCOUNTS_SERVICE, ACQUIRE_ACCOUNT, AccountOutcome, AccountState, AccountSummary,
     AcquireAccountReq, AcquireAccountRes, CLEAR_SESSION_AFFINITY, ClearSessionAffinityReq,
-    LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq,
-    ReportOutcomeRes,
+    LIST_ACCOUNT_PROVIDERS, LIST_ACCOUNTS, ListAccountProvidersRes, ListAccountsReq,
+    ListAccountsRes, REPORT_OUTCOME, ROUTING_SNAPSHOT, ReportOutcomeReq, ReportOutcomeRes,
+    RoutingSnapshotRes,
 };
 use nacho_contracts::agent::{ClearReq, ClearRes, PreTurnPayload};
 use nacho_contracts::llm::ModelConfig;
 use nacho_contracts::providers::ProviderErrorKind;
-use nacho_contracts::session::{GetEventsRes, SessionEvent};
+use nacho_contracts::session::{CheckpointGetRes, GetEventsRes, SessionEvent};
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::json;
@@ -21,6 +24,9 @@ use crate::manifest::SERVICE;
 #[derive(Default)]
 struct FakeAccountsState {
     accounts: Vec<AccountSummary>,
+    providers: ListAccountProvidersRes,
+    checkpoint: Option<serde_json::Value>,
+    routing: RoutingSnapshotRes,
     acquire_response: Option<AcquireAccountRes>,
     report_response: Option<ReportOutcomeRes>,
     acquire_calls: Vec<AcquireAccountReq>,
@@ -79,6 +85,13 @@ fn dispatch_fake(
     input: Payload,
 ) -> Result<Payload, KernelError> {
     match (service, method) {
+        (ACCOUNTS_SERVICE, LIST_ACCOUNT_PROVIDERS) => {
+            Payload::json(&state.lock().unwrap().providers)
+        }
+        (ACCOUNTS_SERVICE, ROUTING_SNAPSHOT) => Payload::json(&state.lock().unwrap().routing),
+        (services::SESSION, "get_checkpoint") => Payload::json(&CheckpointGetRes {
+            checkpoint: state.lock().unwrap().checkpoint.clone(),
+        }),
         (ACCOUNTS_SERVICE, LIST_ACCOUNTS) => {
             let req: ListAccountsReq = input.parse_json()?;
             let guard = state.lock().unwrap();
@@ -244,7 +257,7 @@ async fn agent_done_reports_rate_limited_and_records_handoff() {
         &kernel,
         "s1",
         2,
-        "quota hit retry_after_secs=120",
+        "quota hit (retry_after_secs=120)",
         ProviderErrorKind::RateLimited.code(),
     )
     .await;

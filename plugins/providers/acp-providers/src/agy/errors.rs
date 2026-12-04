@@ -1,31 +1,18 @@
+use std::time::Duration;
+
+use crate::host::HostError;
 use crate::vendor::TurnErrorKind;
 
 const MAX_MESSAGE_CHARS: usize = 4096;
 
-const RESTRICTED_MARKERS: [&str; 5] = [
+const RESTRICTED_MARKERS: [&str; 4] = [
     "PERMISSION_DENIED",
     "VALIDATION_REQUIRED",
     "TOS_VIOLATION",
     "SUBSCRIPTION_REQUIRED",
-    "Error 403",
 ];
 
-const QUOTA_MARKERS: [&str; 4] = [
-    "RESOURCE_EXHAUSTED",
-    "QUOTA_EXHAUSTED",
-    "RATE_LIMIT_EXCEEDED",
-    "Error 429",
-];
-
-const TRANSIENT_MARKERS: [&str; 7] = [
-    "Error 500",
-    "Error 502",
-    "Error 503",
-    "Error 504",
-    "UNAVAILABLE",
-    "DEADLINE_EXCEEDED",
-    "INTERNAL",
-];
+const TRANSIENT_MARKERS: [&str; 3] = ["UNAVAILABLE", "DEADLINE_EXCEEDED", "INTERNAL"];
 
 const SECRET_KEYS: [&str; 7] = [
     "access_token",
@@ -55,33 +42,51 @@ pub(super) fn classify_completion(answer: &str) -> Option<String> {
     if !remaining.is_empty() || parse_go_duration_secs(countdown).is_none() {
         return None;
     }
-    Some(format!("Antigravity reports that your individual quota was reached and will reset in {countdown}."))
+    Some(format!(
+        "Antigravity reports that your individual quota was reached and will reset in {countdown}."
+    ))
 }
 
-pub fn classify_text(text: &str, now_secs: i64) -> TurnErrorKind {
-    let redacted = safe_message(text);
-    if is_restricted(text) {
-        return TurnErrorKind::Restricted { message: redacted };
+pub fn classify_error(error: &HostError, now_secs: i64) -> TurnErrorKind {
+    let text = &error.message;
+    let message = safe_message(&error.to_string());
+    if error.code == "acp_403" || is_restricted(text) {
+        return TurnErrorKind::Restricted { message };
     }
-    if is_broken_session(text) {
-        return TurnErrorKind::BrokenSession { message: redacted };
-    }
-    if is_quota_limit(text) {
+    if error.code == "acp_429" {
         return TurnErrorKind::UsageLimit {
             reset_at: parse_reset_at(text, now_secs),
-            message: redacted,
+            message,
         };
     }
-    if is_transient(text) {
-        return TurnErrorKind::Transient { message: redacted };
+    let lower = text.to_ascii_lowercase();
+    if has_http_code(text, "429")
+        || [
+            "resource_exhausted",
+            "quota_exhausted",
+            "rate_limit_exceeded",
+            "quota reached",
+            "quota exceeded",
+            "quota exhausted",
+            "rate limit",
+            "usage limit",
+        ]
+        .iter()
+        .any(|marker| lower.contains(marker))
+    {
+        return TurnErrorKind::Other { message };
     }
-    TurnErrorKind::Other { message: redacted }
+    if is_broken_session(text) {
+        return TurnErrorKind::BrokenSession { message };
+    }
+    if is_transient(text) {
+        return TurnErrorKind::Transient { message };
+    }
+    TurnErrorKind::Other { message }
 }
 
-fn is_restricted(text: &str) -> bool {
-    text.starts_with("acp_403:")
-        || RESTRICTED_MARKERS.iter().any(|m| text.contains(m))
-        || has_http_code(text, "403")
+pub(super) fn is_restricted(text: &str) -> bool {
+    RESTRICTED_MARKERS.iter().any(|m| text.contains(m)) || has_http_code(text, "403")
 }
 
 fn is_broken_session(text: &str) -> bool {
@@ -89,10 +94,6 @@ fn is_broken_session(text: &str) -> bool {
         || (text.contains("thinking")
             && text.contains("signature")
             && (text.contains("Invalid") || text.contains("Field required")))
-}
-
-fn is_quota_limit(text: &str) -> bool {
-    QUOTA_MARKERS.iter().any(|m| text.contains(m)) || has_http_code(text, "429")
 }
 
 fn is_transient(text: &str) -> bool {
@@ -103,25 +104,39 @@ fn is_transient(text: &str) -> bool {
         || has_http_code(text, "504")
 }
 
-fn has_http_code(text: &str, code: &str) -> bool {
-    text.contains(&format!("(code {code})"))
-        || text.contains(&format!("status {code}"))
-        || text.contains(&format!("HTTP {code}"))
-        || text.trim() == code
+pub(crate) fn has_http_code(text: &str, code: &str) -> bool {
+    if text.trim() == code {
+        return true;
+    }
+    let mut after_status = false;
+    for token in text
+        .split(|ch: char| !ch.is_ascii_alphanumeric() && !matches!(ch, '_' | '-'))
+        .filter(|token| !token.is_empty())
+    {
+        if after_status && token == code {
+            return true;
+        }
+        after_status = ["http", "status", "code", "error"]
+            .iter()
+            .any(|prefix| token.eq_ignore_ascii_case(prefix));
+    }
+    false
 }
 
 pub fn parse_reset_at(text: &str, now_secs: i64) -> Option<i64> {
-    if let Some(after) = find_after(text, "quotaResetTimeStamp:") {
-        let token = take_token(after);
-        if let Some(ts) = parse_rfc3339_utc(token) {
-            return Some(ts);
-        }
+    if let Some(after) = find_after(text, "quotaResetTimeStamp:")
+        && let Some(ts) = parse_rfc3339_utc(take_token(after.trim_start()))
+        && ts > now_secs
+    {
+        return Some(ts);
     }
     for prefix in ["quotaResetDelay:", "retryDelay:", "Resets in "] {
         if let Some(after) = find_after(text, prefix)
-            && let Some(secs) = parse_go_duration_secs(after)
+            && let Some(secs) =
+                parse_go_duration_secs(take_token(after.trim_start()).trim_end_matches('.'))
+            && let Some(ts) = now_secs.checked_add(secs)
         {
-            return Some(now_secs + secs);
+            return Some(ts);
         }
     }
     None
@@ -142,63 +157,81 @@ fn take_token(s: &str) -> &str {
 pub fn parse_go_duration_secs(raw: &str) -> Option<i64> {
     let bytes = raw.as_bytes();
     let mut i = 0;
-    let mut total_ms: f64 = 0.0;
-    let mut matched = false;
-    while i < bytes.len() && bytes[i].is_ascii_digit() {
+    let mut total = Duration::ZERO;
+    while i < bytes.len() {
         let num_start = i;
         while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
             i += 1;
         }
         let value: f64 = raw[num_start..i].parse().ok()?;
-        let (mult_ms, unit_len) = match_duration_unit(&raw[i..])?;
-        total_ms += value * mult_ms;
+        let (mult_secs, unit_len) = match_duration_unit(&raw[i..])?;
+        let part = Duration::try_from_secs_f64(value * mult_secs).ok()?;
+        total = total.checked_add(part)?;
         i += unit_len;
-        matched = true;
     }
-    if !matched || total_ms <= 0.0 {
-        return None;
-    }
-    Some((total_ms / 1000.0).ceil() as i64)
+    let rounded = total
+        .as_secs()
+        .checked_add(u64::from(total.subsec_nanos() > 0))?;
+    i64::try_from(rounded).ok().filter(|&secs| secs > 0)
 }
 
 fn match_duration_unit(rest: &str) -> Option<(f64, usize)> {
-    for (unit, mult) in [
-        ("ms", 1.0),
-        ("us", 0.001),
-        ("µs", 0.001),
-        ("μs", 0.001),
-        ("ns", 0.000_001),
-        ("h", 3_600_000.0),
-        ("m", 60_000.0),
-        ("s", 1000.0),
+    for (unit, seconds) in [
+        ("ms", 0.001),
+        ("us", 0.000_001),
+        ("µs", 0.000_001),
+        ("μs", 0.000_001),
+        ("ns", 0.000_000_001),
+        ("h", 3600.0),
+        ("m", 60.0),
+        ("s", 1.0),
     ] {
         if rest.starts_with(unit) {
-            return Some((mult, unit.len()));
+            return Some((seconds, unit.len()));
         }
     }
     None
 }
 
-pub fn parse_rfc3339_utc(raw: &str) -> Option<i64> {
-    let s = raw.trim().strip_suffix('Z')?;
-    let (date, time_part) = s.split_once('T')?;
-    let mut d = date.split('-');
-    let year: i64 = d.next()?.parse().ok()?;
-    let month: u32 = d.next()?.parse().ok()?;
-    let day: u32 = d.next()?.parse().ok()?;
-    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+fn parse_rfc3339_utc(raw: &str) -> Option<i64> {
+    let s = raw.strip_suffix('Z')?;
+    let (date, time) = s.split_once('T')?;
+    let (time, fraction) = time.split_once('.').unwrap_or((time, "0"));
+    if [date.len(), time.len()] != [10, 8]
+        || fraction.is_empty()
+        || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+    {
         return None;
     }
-    let time_base = time_part.split('.').next()?;
-    let mut t = time_base.split(':');
-    let hour: i64 = t.next()?.parse().ok()?;
-    let min: i64 = t.next()?.parse().ok()?;
-    let sec: i64 = t.next()?.parse().ok()?;
-    if t.next().is_some() || hour > 23 || min > 59 || sec > 59 {
+    let [year, month, day] = split_fixed_digits(date, '-', [4, 2, 2])?;
+    let [hour, min, sec] = split_fixed_digits(time, ':', [2, 2, 2])?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let days_in_month = match month {
+        2 if leap => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        _ => return None,
+    };
+    if !(1..=days_in_month).contains(&day) || hour > 23 || min > 59 || sec > 59 {
         return None;
     }
-    let days = days_from_civil(year, month, day);
-    Some(days * 86_400 + hour * 3600 + min * 60 + sec)
+    let days = days_from_civil(i64::from(year), month, day);
+    let partial = i64::from(fraction.bytes().any(|b| b != b'0'));
+    Some(days * 86_400 + i64::from(hour * 3600 + min * 60 + sec) + partial)
+}
+
+fn split_fixed_digits(s: &str, separator: char, widths: [usize; 3]) -> Option<[u32; 3]> {
+    let mut parts = s.split(separator);
+    let mut numbers = [0; 3];
+    for (slot, width) in numbers.iter_mut().zip(widths) {
+        let part = parts.next()?;
+        if part.len() != width || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        *slot = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
 }
 
 fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {

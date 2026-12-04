@@ -58,6 +58,7 @@ pub enum ProviderCapability {
     Usage,
     Preferred,
     Serves,
+    StayOnAccount,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

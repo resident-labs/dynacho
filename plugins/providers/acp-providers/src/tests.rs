@@ -33,6 +33,7 @@ use crate::vendor::{AcpVendor, LaunchContext, TurnErrorKind, VendorLaunchSpec};
 const FAKE_SANDBOX_SERVICE: &str = "service.runtime.fake_sandbox";
 
 mod acp_and_turn;
+mod acp_quota;
 mod agy;
 mod agy_quota_warning;
 mod attachments;
@@ -461,26 +462,33 @@ impl AcpVendor for FakeVendor {
         })
     }
 
-    fn classify_error(&self, _acct: &Path, _acp_sid: &str, raw: &str) -> TurnErrorKind {
+    fn classify_error(
+        &self,
+        _account_dir: &Path,
+        _acp_session_id: &str,
+        error: &HostError,
+        _now_secs: i64,
+    ) -> TurnErrorKind {
+        let raw = error.to_string();
         if raw.contains("QUOTA_RESET:") {
             let ts = raw.split("QUOTA_RESET:").nth(1).and_then(|s| s.parse().ok());
             return TurnErrorKind::UsageLimit {
                 reset_at: ts,
-                message: raw.to_owned(),
+                message: raw,
             };
         }
         if raw.contains("RESTRICTED_403") {
             return TurnErrorKind::Restricted {
-                message: raw.to_owned(),
+                message: raw,
             };
         }
         if raw.contains("TRANSIENT_503") {
             return TurnErrorKind::Transient {
-                message: raw.to_owned(),
+                message: raw,
             };
         }
         TurnErrorKind::Other {
-            message: raw.to_owned(),
+            message: raw,
         }
     }
 
@@ -513,6 +521,7 @@ struct FakeAcpLog {
     requests: Mutex<Vec<(String, Value)>>,
     permission_replies: Mutex<Vec<Value>>,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
+    prompt_rpc_error: Option<Value>,
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
     prompt_gate: Option<Arc<tokio::sync::Notify>>,
@@ -606,6 +615,10 @@ async fn handle_fake_prompt(
             json!({"jsonrpc":"2.0","id":*perm_id,"method":"session/request_permission","params":perm}),
         )
         .await;
+    }
+    if let Some(error) = &log.prompt_rpc_error {
+        send_json(writer, json!({"jsonrpc":"2.0","id":id,"error":error})).await;
+        return;
     }
     let outcome = log
         .prompt_outcomes

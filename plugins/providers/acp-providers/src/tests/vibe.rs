@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 use crate::api;
-use crate::vendor::TurnErrorKind;
 use crate::vibe::VibeVendor;
 use crate::vibe::binary::{
     VIBE_VERSION, release_url, validate_release_url, verify_archive_file, verify_sha256,
@@ -20,7 +19,6 @@ use crate::vibe::config::{
     DISABLED_TOOLS, DYNA_AGENT_INSTRUCTIONS, build_clean_env, session_agent_name,
     write_account_config, write_session_agent,
 };
-use crate::vibe::errors::{classify_error, parse_account_budget};
 use crate::vibe::login::{
     read_whoami_email, validate_complete_response, validate_reconnect_id, validate_signin_url,
 };
@@ -90,45 +88,6 @@ fn vibe_config_writes_enabled_tools_allowlist_for_configured_mcp_servers() {
         fs::read_to_string(dir.join(format!("agents/{session_agent}.toml"))).unwrap();
     assert!(session_toml.contains("Room prompt"));
     assert!(session_toml.contains("enabled_tools = [\"mcp_*\", \"sandbox_*\", \"dyna_*\"]"));
-}
-
-#[test]
-fn vibe_errors_classify_rate_limit_budget_restricted_and_transient() {
-    let now = 1_700_000_000;
-    for limit_msg in [
-        "acp_-31001: Rate limit exceeded for mistral (model: devstral-2).",
-        "Rate limit exceeded for mistral (model: devstral-2).",
-        "acp_-32603: Monthly usage limit exceeded for this account.",
-        "Monthly budget exhausted, please upgrade.",
-    ] {
-        assert!(
-            matches!(classify_error(limit_msg, None, now), TurnErrorKind::UsageLimit { .. }),
-            "{limit_msg}"
-        );
-    }
-
-    let account_view = json!({
-        "budget": {
-            "usage_percentage": 100.0,
-            "reset_at": "2026-12-02T00:00:00Z"
-        }
-    });
-    let budget = parse_account_budget(&account_view).unwrap();
-    assert_eq!(budget.usage_percentage, 100.0);
-    assert!(budget.reset_at.is_some());
-    assert!(matches!(
-        classify_error("acp_-32603: internal error", Some(&account_view), now),
-        TurnErrorKind::UsageLimit { reset_at: Some(_), .. }
-    ));
-
-    assert!(matches!(
-        classify_error("HTTP 403 account suspended", None, now),
-        TurnErrorKind::Restricted { .. }
-    ));
-    assert!(matches!(
-        classify_error("HTTP 503 UNAVAILABLE", None, now),
-        TurnErrorKind::Transient { .. }
-    ));
 }
 
 #[test]

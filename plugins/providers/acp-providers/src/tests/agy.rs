@@ -8,42 +8,21 @@ use dyna_accounts_contracts::{
     AccountState, SIGNIN_FINISH, SIGNIN_PENDING, SIGNIN_START, SignInFinishRes, SignInPendingRes,
     SignInStep,
 };
-use rusqlite::Connection;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha512};
 
 use super::*;
 use crate::agy::binary::{AGY_VERSION, manifest_url, validate_download_url, verify_binary_file, verify_sha512};
 use crate::agy::config::{APP_DATA_DIR, build_clean_env, write_account_config};
-use crate::agy::errors::{classify_text, safe_message};
+use crate::agy::errors::safe_message;
 use crate::agy::hook::{
     ALLOWED_MCP_SERVERS_ENV, evaluate_hook_input, parse_allowed_servers_env,
 };
 use crate::agy::login::{
     LoginManager, TOKEN_FILE, read_token_email, validate_auth_url, validate_paste,
 };
-use crate::agy::session_db::read_last_error_step;
 use crate::agy::{AgyVendor, DISABLED_TOOLS_NOTE};
 use crate::api;
-use crate::vendor::TurnErrorKind;
-
-mod rpc_restriction;
-
-fn write_error_db(account_dir: &Path, acp_sid: &str, step_type: i64, payload: &str) {
-    let conv_dir = account_dir.join(APP_DATA_DIR).join("conversations");
-    fs::create_dir_all(&conv_dir).unwrap();
-    let db_path = conv_dir.join(format!("{acp_sid}.db"));
-    let conn = Connection::open(&db_path).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload TEXT);",
-    )
-    .unwrap();
-    conn.execute(
-        "INSERT INTO steps (idx, step_type, step_payload) VALUES (1, ?1, ?2)",
-        rusqlite::params![step_type, payload],
-    )
-    .unwrap();
-}
 
 #[test]
 fn hook_allows_only_configured_mcp_and_denies_builtins_and_bad_json() {
@@ -123,43 +102,6 @@ fn config_writes_hooks_and_settings_and_builds_clean_env() {
     assert!(env.iter().any(|(k, v)| k == "AGY_CLI_DISABLE_AUTO_UPDATE" && v == "true"));
     assert!(env.iter().any(|(k, _)| k == "SSH_CONNECTION"));
     assert!(env.iter().any(|(k, v)| k == "HOME" && v == &dir.to_string_lossy()));
-}
-
-#[test]
-fn errors_and_session_db_classify_quota_restriction_broken_and_transient() {
-    let now = 1_700_000_000;
-    let acct = temp_data_dir("agy-db");
-    write_error_db(
-        &acct,
-        "conv_quota",
-        17,
-        "Error 429, Message: reason:QUOTA_EXHAUSTED quotaResetTimeStamp:2026-12-01T10:00:00Z, Status: RESOURCE_EXHAUSTED",
-    );
-    let raw = read_last_error_step(&acct, "conv_quota").unwrap();
-    assert!(matches!(
-        classify_text(&raw, now),
-        TurnErrorKind::UsageLimit { reset_at: Some(_), .. }
-    ));
-    assert!(matches!(
-        classify_text("Error 429, Resets in 4m42s", now),
-        TurnErrorKind::UsageLimit { reset_at: Some(ts), .. } if ts == now + 282
-    ));
-    assert!(matches!(
-        classify_text("Error 403 VALIDATION_REQUIRED", now),
-        TurnErrorKind::Restricted { .. }
-    ));
-    assert!(matches!(
-        classify_text("SUBSCRIPTION_REQUIRED", now),
-        TurnErrorKind::Restricted { .. }
-    ));
-    assert!(matches!(
-        classify_text("INVALID_THINKING_SIGNATURE", now),
-        TurnErrorKind::BrokenSession { .. }
-    ));
-    assert!(matches!(
-        classify_text("Error 503 UNAVAILABLE", now),
-        TurnErrorKind::Transient { .. }
-    ));
 }
 
 #[test]

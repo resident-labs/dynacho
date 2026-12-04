@@ -599,8 +599,10 @@ where
 pub(crate) fn classify_terminal_error(now_secs: i64, kind: TurnErrorKind) -> (&'static str, String) {
     match kind {
         TurnErrorKind::UsageLimit { reset_at, message } => {
+            let message = message.replace("retry_after_secs=", "retry after (s): ");
             let retry_after_secs = reset_at
-                .and_then(|ts| u64::try_from(ts.saturating_sub(now_secs)).ok())
+                .and_then(|ts| ts.checked_sub(now_secs))
+                .and_then(|secs| u64::try_from(secs).ok())
                 .filter(|&s| s > 0);
             let detail = match retry_after_secs {
                 Some(secs) => format!("{message} (retry_after_secs={secs})"),

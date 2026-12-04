@@ -8,6 +8,7 @@ use nacho_kernel::{Context, KernelError, Payload};
 use serde::Deserialize;
 
 use crate::manifest::ACCOUNTS_SERVICE;
+use crate::pinned;
 use crate::state::{ActiveTurn, PendingHandoff, PoolState};
 
 #[derive(Debug, Deserialize)]
@@ -37,12 +38,26 @@ pub(crate) async fn on_pre_turn(
     if provider_id.is_empty() {
         return Payload::json(&payload);
     }
-    let continuing = payload.turn_id > 1 && state.get_handoff(&payload.session_id).is_none();
-    if let Some(explicit) = non_default_account_id(payload.model_config.account_id.as_deref()) {
-        apply_account(state, &mut payload, &provider_id, explicit, continuing);
+    let stays_on_account = pinned::stays_on_account(ctx, &provider_id).await?;
+    let continuing = !stays_on_account
+        && payload.turn_id > 1
+        && state.get_handoff(&payload.session_id).is_none();
+    let requested = if stays_on_account {
+        pinned::requested_account(ctx, &provider_id, &payload).await?
+    } else {
+        non_default_account_id(payload.model_config.account_id.as_deref())
+    };
+    if let Some(account_id) = requested {
+        if stays_on_account {
+            payload.abort_reason =
+                pinned::denial(ctx, &provider_id, &payload.model_config.model, &account_id).await?;
+        }
+        if payload.abort_reason.is_none() {
+            apply_account(state, &mut payload, &provider_id, account_id, continuing);
+        }
         return Payload::json(&payload);
     }
-    if !provider_has_accounts(ctx, &provider_id).await {
+    if !stays_on_account && !provider_has_accounts(ctx, &provider_id).await {
         return Payload::json(&payload);
     }
     let acq_req = AcquireAccountReq {
@@ -208,12 +223,11 @@ fn classify_done_error(error_code: Option<&str>, message: &str) -> Option<Accoun
 }
 
 fn parse_retry_after_secs(message: &str) -> Option<u64> {
-    let marker = "retry_after_secs=";
-    let start = message.find(marker)? + marker.len();
-    let digits: String = message[start..]
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
+    let (_, retry) = message.rsplit_once(" (retry_after_secs=")?;
+    let digits = retry.strip_suffix(')')?;
+    if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
     digits.parse::<u64>().ok().filter(|&secs| secs > 0)
 }
 

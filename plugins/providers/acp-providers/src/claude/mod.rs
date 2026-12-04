@@ -6,7 +6,6 @@ pub mod usage;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
     AccountProvider, ModelOption, PendingSignIn, ProviderCapability, SignInCancelReq,
@@ -125,13 +124,10 @@ impl AcpVendor for ClaudeVendor {
         &self,
         _account_dir: &Path,
         _acp_session_id: &str,
-        raw_error: &str,
+        error: &HostError,
+        now_secs: i64,
     ) -> TurnErrorKind {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        errors::classify_text(raw_error, now)
+        errors::classify_text(&error.to_string(), now_secs)
     }
 
     fn list_models(&self, _account_dir: Option<&Path>) -> Vec<ModelOption> {

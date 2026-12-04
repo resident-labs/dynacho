@@ -1,6 +1,7 @@
 pub mod handoff;
 mod hooks;
 pub mod manifest;
+mod pinned;
 mod state;
 
 #[cfg(test)]
