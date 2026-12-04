@@ -7,7 +7,6 @@ pub mod session_db;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
     AccountProvider, ModelOption, PendingSignIn, ProviderCapability, SignInCancelReq,
@@ -109,18 +108,26 @@ impl AcpVendor for AgyVendor {
         &self,
         account_dir: &Path,
         acp_session_id: &str,
-        raw_error: &str,
+        error: &HostError,
+        now_secs: i64,
     ) -> TurnErrorKind {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        let current = errors::classify_text(raw_error, now);
-        if matches!(current, TurnErrorKind::Restricted { .. }) {
+        let current = errors::classify_error(error, now_secs);
+        if matches!(
+            current,
+            TurnErrorKind::Restricted { .. } | TurnErrorKind::UsageLimit { .. }
+        ) {
             return current;
         }
-        session_db::read_last_error_step(account_dir, acp_session_id)
-            .map_or(current, |db_error| errors::classify_text(&db_error, now))
+        // Preserve the restriction safety stop on otherwise generic failures.
+        // A last DB step is not prompt-local evidence for any quota outcome.
+        if let Some(saved) = session_db::read_last_error_step(account_dir, acp_session_id)
+            && errors::is_restricted(&saved)
+        {
+            return TurnErrorKind::Restricted {
+                message: errors::safe_message(&saved),
+            };
+        }
+        current
     }
 
     fn classify_completion(&self, answer: &str) -> Option<String> {

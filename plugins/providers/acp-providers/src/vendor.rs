@@ -91,7 +91,8 @@ pub trait AcpVendor: Send + Sync {
         &self,
         account_dir: &Path,
         acp_session_id: &str,
-        raw_error: &str,
+        error: &HostError,
+        now_secs: i64,
     ) -> TurnErrorKind;
 
     fn classify_completion(&self, _answer: &str) -> Option<String> {

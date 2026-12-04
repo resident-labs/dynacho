@@ -4,9 +4,9 @@ use super::*;
 use crate::agy::AgyVendor;
 use crate::api;
 
-const WARNING: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 107h19m32s.";
+const WARNING: &str = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 100h54m.";
 const REASON: &str =
-    "Antigravity reports that your individual quota was reached and will reset in 107h19m32s.";
+    "Antigravity reports that your individual quota was reached and will reset in 100h54m.";
 
 #[tokio::test]
 async fn standalone_warning_fails_even_when_the_acp_response_has_no_rpc_error() {
@@ -14,8 +14,8 @@ async fn standalone_warning_fails_even_when_the_acp_response_has_no_rpc_error() 
         let host = FakeHost::new();
         let updates = vec![
             chunk("⚠\u{fe0f} Individual quota reached. Please upgrade your subscription"),
-            chunk(" to increase your limits. Resets in 107h19m"),
-            chunk("32s."),
+            chunk(" to increase your limits. Resets in 100h"),
+            chunk("54m."),
         ];
         assert_quota_failure(run_prompt(&host, stop_reason, updates).await);
         assert!(host.session_events.lock().unwrap().is_empty());
@@ -71,7 +71,7 @@ async fn quota_warning_after_a_tool_keeps_the_tool_events_but_is_not_an_answer()
 #[tokio::test]
 async fn an_invalid_countdown_does_not_match_the_warning() {
     let host = FakeHost::new();
-    let answer = WARNING.replace("107h19m32s", "107h19m32s plus a day");
+    let answer = WARNING.replace("100h54m", "100h54m plus a day");
     let turn = run_prompt(&host, "end_turn", vec![chunk(&answer)]).await;
     assert_eq!(turn.answer, answer);
     assert_eq!(turn.error, None);

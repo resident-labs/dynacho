@@ -108,8 +108,8 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 });
             }
             Err(err) => {
-                let raw = format!("{}: {}", err.code, err.message);
-                let kind = vendor.classify_error(&acct_dir, &ctx.managed.acp_session_id, &raw);
+                let now = host.now_secs();
+                let kind = vendor.classify_error(&acct_dir, &ctx.managed.acp_session_id, &err, now);
                 if matches!(kind, TurnErrorKind::Transient { .. })
                     && attempt < state.retry_delays.len()
                 {
@@ -117,7 +117,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                     continue;
                 }
                 drop(guard);
-                let (code, message) = classify_terminal_error(host.now_secs(), kind);
+                let (code, message) = classify_terminal_error(now, kind);
                 return Ok(error_result(code.to_owned(), message));
             }
         }

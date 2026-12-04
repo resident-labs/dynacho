@@ -74,7 +74,7 @@ pub fn parse_claude_reset_at(raw: &str, now_secs: i64) -> Option<i64> {
             .filter(|c| !c.is_whitespace())
             .collect();
         if let Some(secs) = parse_go_duration_secs(&compact) {
-            return Some(now_secs + secs);
+            return now_secs.checked_add(secs);
         }
     }
     parse_reset_at(raw, now_secs)

@@ -6,7 +6,6 @@ pub mod login;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use dyna_accounts_contracts::{
     AccountProvider, ModelOption, PendingSignIn, ProviderCapability, SignInCancelReq,
@@ -107,13 +106,10 @@ impl AcpVendor for VibeVendor {
         &self,
         _account_dir: &Path,
         _acp_session_id: &str,
-        raw_error: &str,
+        error: &HostError,
+        _now_secs: i64,
     ) -> TurnErrorKind {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() as i64)
-            .unwrap_or(0);
-        errors::classify_error(raw_error, None, now)
+        errors::classify_error(error)
     }
 
     fn list_models(&self, account_dir: Option<&Path>) -> Vec<ModelOption> {
