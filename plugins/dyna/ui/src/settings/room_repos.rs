@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use dyna_ui_nodes::{self as nodes, Action, field_group};
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
-    UiNode, UiTone,
+    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiActionRes, UiNode,
+    UiTone,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -143,8 +143,13 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
         action_id: ACTION_SET_PR_EVENTS.to_owned(),
         payload: json!({ "room_id": room_id, "repo": repo.repo }),
     };
-    let pr_events = nodes::row(
-        6,
+    let pr_events = nodes::boxed(
+        NodeStyle {
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            gap: Some(6),
+            ..NodeStyle::default()
+        },
         vec![
             nodes::text("PR events", TextSize::Xs, UiTone::Muted),
             toggle,
@@ -165,9 +170,7 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
         NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
-            justify: Some(Justify::End),
             gap: Some(10),
-            flex_grow: Some(1),
             ..NodeStyle::default()
         },
         vec![pr_events, remove],
@@ -179,7 +182,7 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
             padding_y: Some(10),
             ..NodeStyle::default()
         },
-        vec![nodes::row(12, vec![label, controls])],
+        vec![nodes::row(12, vec![label, UiNode::Spacer, controls])],
     )
 }
 
