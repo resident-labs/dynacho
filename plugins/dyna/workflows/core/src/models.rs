@@ -78,6 +78,7 @@ pub enum StepState {
     Running,
     Done,
     Failed,
+    Stopped,
 }
 
 impl StepState {
@@ -86,6 +87,7 @@ impl StepState {
             Self::Running => "running",
             Self::Done => "done",
             Self::Failed => "failed",
+            Self::Stopped => "stopped",
         }
     }
 }
