@@ -269,3 +269,37 @@ async fn ten_thousand_line_turn_through_runtime_process_stream() {
     client.kill().await.unwrap();
     assert!(host.events.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn dropping_client_without_kill_closes_runtime_process() {
+    for (transport, args) in [
+        (VendorTransport::Acp, vec!["acp".to_owned()]),
+        (
+            VendorTransport::ClaudeStream,
+            vec!["--session-id".to_owned(), "cl_drop".to_owned()],
+        ),
+    ] {
+        let host = Arc::new(MockRuntimeHost::new(transport));
+        let client = SessionClient::spawn_via_runtime(
+            Arc::clone(&host) as Arc<dyn Host>,
+            transport,
+            &dummy_spec(args),
+            Path::new("/tmp"),
+            vec!["sandbox".to_owned()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(host.processes.lock().unwrap().len(), 1);
+        drop(client);
+        for _ in 0..40 {
+            if host.processes.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(
+            host.processes.lock().unwrap().is_empty(),
+            "dropping client without kill() must close its runtime process"
+        );
+    }
+}

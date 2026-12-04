@@ -29,6 +29,7 @@ const EXPECTED_DYNA_AND_COMPUTE_PLUGINS: &[&str] = &[
     "nacho.file-store-local",
     "nacho.media-viewer",
     "dyna.office-preview",
+    "dyna.agent-cli-host",
     "dyna.acp-agent",
     "dyna.marketplace",
     "dyna.connect",

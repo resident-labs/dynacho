@@ -10,7 +10,7 @@ use tokio::task::JoinHandle;
 
 use crate::acp::PromptInput;
 use crate::host::{HostError, HostFuture};
-use crate::process_stream::ProcessCloser;
+use crate::process_stream::ProcessHandle;
 
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, HostError>>>>>;
@@ -32,8 +32,21 @@ pub struct ClaudeStreamClient {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
-    closer: Arc<tokio::sync::Mutex<Option<ProcessCloser>>>,
+    process: Arc<tokio::sync::Mutex<Option<ProcessHandle>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for ClaudeStreamClient {
+    fn drop(&mut self) {
+        if let Some(task) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+    }
 }
 
 impl ClaudeStreamClient {
@@ -55,7 +68,7 @@ impl ClaudeStreamClient {
         reader: R,
         writer: W,
         session_id: String,
-        closer: Option<ProcessCloser>,
+        process: Option<ProcessHandle>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -78,7 +91,7 @@ impl ClaudeStreamClient {
             writer,
             pending_controls,
             active_turn,
-            closer: Arc::new(tokio::sync::Mutex::new(closer)),
+            process: Arc::new(tokio::sync::Mutex::new(process)),
             reader_task: Mutex::new(Some(reader_task)),
         }
     }
@@ -156,8 +169,8 @@ impl ClaudeStreamClient {
     }
 
     pub async fn kill(&self) -> std::io::Result<()> {
-        if let Some(closer) = self.closer.lock().await.take() {
-            let _ = closer().await;
+        if let Some(process) = self.process.lock().await.take() {
+            process.close().await;
         }
         if let Some(task) = self
             .reader_task

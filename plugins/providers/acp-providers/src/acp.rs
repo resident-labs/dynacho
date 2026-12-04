@@ -10,7 +10,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::host::{HostError, HostFuture};
-use crate::process_stream::ProcessCloser;
+use crate::process_stream::ProcessHandle;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
@@ -34,8 +34,21 @@ pub struct AcpClient {
     pending: PendingMap,
     updates_tx: UpdateSink,
     allowed_mcp_servers: AllowedServers,
-    closer: Arc<tokio::sync::Mutex<Option<ProcessCloser>>>,
+    process: Arc<tokio::sync::Mutex<Option<ProcessHandle>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl Drop for AcpClient {
+    fn drop(&mut self) {
+        if let Some(task) = self
+            .reader_task
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            task.abort();
+        }
+    }
 }
 
 impl AcpClient {
@@ -50,7 +63,7 @@ impl AcpClient {
     pub(crate) fn from_stream<R, W>(
         reader: R,
         writer: W,
-        closer: Option<ProcessCloser>,
+        process: Option<ProcessHandle>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -74,7 +87,7 @@ impl AcpClient {
             pending,
             updates_tx,
             allowed_mcp_servers,
-            closer: Arc::new(tokio::sync::Mutex::new(closer)),
+            process: Arc::new(tokio::sync::Mutex::new(process)),
             reader_task: Mutex::new(Some(reader_task)),
         }
     }
@@ -203,8 +216,8 @@ impl AcpClient {
     }
 
     pub async fn kill(&self) -> std::io::Result<()> {
-        if let Some(closer) = self.closer.lock().await.take() {
-            let _ = closer().await;
+        if let Some(process) = self.process.lock().await.take() {
+            process.close().await;
         }
         if let Some(task) = self
             .reader_task
