@@ -1,6 +1,6 @@
 use dyna_accounts_contracts::{
-    NativeSessionOwner, PromptDelivery, PromptOutcome, RESET_ACCOUNT_CONVERSATION, SESSION_BINDING,
-    SessionBindingRes,
+    NativeSessionOwner, PromptDelivery, PromptOutcome, PromptRefusalReason,
+    RESET_ACCOUNT_CONVERSATION, SESSION_BINDING, SessionBindingRes,
 };
 use nacho_contracts::agent::ExternalTurnRes;
 
@@ -66,7 +66,7 @@ fn owner(account_id: &str, native_session_id: &str) -> NativeSessionOwner {
 }
 
 fn delivery(turn_id: u64, outcome: PromptOutcome) -> Option<PromptDelivery> {
-    Some(PromptDelivery { turn_id, outcome })
+    Some(PromptDelivery::new(turn_id, outcome))
 }
 
 #[tokio::test]
@@ -177,7 +177,11 @@ async fn scoped_reset_preserves_abandonment_across_failed_replacements_and_check
     let same_id = facts(&state, &host).await.unwrap();
     assert_eq!(
         same_id.last_prompt,
-        delivery(1, PromptOutcome::RefusedBeforePrompt)
+        Some(PromptDelivery {
+            turn_id: 1,
+            outcome: PromptOutcome::RefusedBeforePrompt,
+            refusal_reason: Some(PromptRefusalReason::SameNativeIdReturned),
+        })
     );
     assert_eq!(same_id.abandoned_native, expected);
     assert_eq!(log.params_for("session/prompt").len(), 1);
@@ -208,7 +212,11 @@ async fn unsupported_warm_model_switch_marks_the_handle_before_returning_without
     assert_eq!(binding.abandoned_native, binding.owner);
     assert_eq!(
         binding.last_prompt,
-        delivery(2, PromptOutcome::RefusedBeforePrompt)
+        Some(PromptDelivery {
+            turn_id: 2,
+            outcome: PromptOutcome::RefusedBeforePrompt,
+            refusal_reason: Some(PromptRefusalReason::ModelSwitchUnsupported),
+        })
     );
     assert!(binding.unusable);
     assert_eq!(log.params_for("session/prompt").len(), 1);
@@ -355,5 +363,24 @@ async fn a_written_prompt_without_vendor_evidence_is_still_uncertain() {
     assert_eq!(
         facts(&state, &host).await.unwrap().last_prompt,
         delivery(2, PromptOutcome::Accepted)
+    );
+}
+
+#[test]
+fn old_delivery_records_have_no_refusal_reason() {
+    let record = json!({"turn_id":9,"outcome":"refused_before_prompt"});
+    let old: PromptDelivery = decode(record.clone()).unwrap();
+    assert_eq!(
+        old,
+        PromptDelivery::new(9, PromptOutcome::RefusedBeforePrompt)
+    );
+    assert_eq!(encode(&old).unwrap(), record);
+    let known = PromptDelivery {
+        refusal_reason: Some(PromptRefusalReason::NativeSessionLost),
+        ..old
+    };
+    assert_eq!(
+        encode(&known).unwrap()["refusal_reason"],
+        "native_session_lost"
     );
 }

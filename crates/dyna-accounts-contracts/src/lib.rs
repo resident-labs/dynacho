@@ -265,6 +265,26 @@ pub struct NativeSessionOwner {
 pub struct PromptDelivery {
     pub turn_id: u64,
     pub outcome: PromptOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal_reason: Option<PromptRefusalReason>,
+}
+
+impl PromptDelivery {
+    pub fn new(turn_id: u64, outcome: PromptOutcome) -> Self {
+        Self {
+            turn_id,
+            outcome,
+            refusal_reason: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PromptRefusalReason {
+    NativeSessionLost,
+    ModelSwitchUnsupported,
+    SameNativeIdReturned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

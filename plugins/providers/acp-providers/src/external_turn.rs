@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use dyna_accounts_contracts::PromptOutcome;
+use dyna_accounts_contracts::{PromptDelivery, PromptOutcome, PromptRefusalReason};
 use nacho_contracts::agent::{ExternalTurnReq, ExternalTurnRes, PreTurnPayload};
 use nacho_contracts::llm::ImageAttachment;
 use nacho_contracts::tools::CancelTurnReq;
@@ -46,16 +46,29 @@ pub(crate) async fn run_external_turn<H: Host + ?Sized>(
         account_id: req.model_config.account_id.as_deref(),
         system_prompt: req.system_prompt.as_deref().unwrap_or_default(),
     };
-    session_binding::record_prompt(host, &req.session_id, req.turn_id, PromptOutcome::Uncertain)
-        .await?;
+    session_binding::record_prompt(
+        host,
+        &req.session_id,
+        PromptDelivery::new(req.turn_id, PromptOutcome::Uncertain),
+    )
+    .await?;
     let ctx = match prepare_turn(state, host, input).await {
         Ok(ctx) => ctx,
         Err(err) => {
+            let refusal_reason = match err.code.as_str() {
+                "native_session_lost" => Some(PromptRefusalReason::NativeSessionLost),
+                "model_switch_unsupported" => Some(PromptRefusalReason::ModelSwitchUnsupported),
+                "same_native_id_returned" => Some(PromptRefusalReason::SameNativeIdReturned),
+                _ => None,
+            };
             session_binding::record_prompt(
                 host,
                 &req.session_id,
-                req.turn_id,
-                PromptOutcome::RefusedBeforePrompt,
+                PromptDelivery {
+                    turn_id: req.turn_id,
+                    outcome: PromptOutcome::RefusedBeforePrompt,
+                    refusal_reason,
+                },
             )
             .await?;
             return Err(err);
@@ -116,8 +129,7 @@ async fn execute_external_prompt<H: Host + ?Sized>(
                 session_binding::record_prompt(
                     host,
                     session_id,
-                    turn.turn_id,
-                    PromptOutcome::PromptDropped,
+                    PromptDelivery::new(turn.turn_id, PromptOutcome::PromptDropped),
                 )
                 .await?;
             }
@@ -178,7 +190,12 @@ where
     if let Some(saved) = accepted {
         saved?;
     } else if result.is_ok() {
-        session_binding::record_prompt(host, turn.0, turn.1, PromptOutcome::Accepted).await?;
+        session_binding::record_prompt(
+            host,
+            turn.0,
+            PromptDelivery::new(turn.1, PromptOutcome::Accepted),
+        )
+        .await?;
     }
     result
 }
@@ -193,7 +210,12 @@ async fn project_prompt_update<H: Host + ?Sized>(
     let _ = events::project_update(host, turn.0, update, projection).await;
     if projection.prompt_accepted && accepted.is_none() {
         *accepted = Some(
-            session_binding::record_prompt(host, turn.0, turn.1, PromptOutcome::Accepted).await,
+            session_binding::record_prompt(
+                host,
+                turn.0,
+                PromptDelivery::new(turn.1, PromptOutcome::Accepted),
+            )
+            .await,
         );
     }
 }

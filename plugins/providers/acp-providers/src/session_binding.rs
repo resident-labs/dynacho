@@ -1,5 +1,5 @@
 use dyna_accounts_contracts::{
-    NativeSessionOwner, PromptDelivery, PromptOutcome, SessionBindingReq, SessionBindingRes,
+    NativeSessionOwner, PromptDelivery, SessionBindingReq, SessionBindingRes,
 };
 
 use crate::host::{Host, HostError, kv_delete, kv_get, kv_put};
@@ -55,16 +55,9 @@ pub(crate) async fn clear_abandonment<H: Host + ?Sized>(
 pub(crate) async fn record_prompt<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
-    turn_id: u64,
-    outcome: PromptOutcome,
+    delivery: PromptDelivery,
 ) -> Result<(), HostError> {
-    kv_put(
-        host,
-        NS,
-        &prompt_key(session_id),
-        &PromptDelivery { turn_id, outcome },
-    )
-    .await
+    kv_put(host, NS, &prompt_key(session_id), &delivery).await
 }
 
 pub(crate) async fn clear_prompt<H: Host + ?Sized>(
