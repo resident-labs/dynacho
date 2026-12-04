@@ -1,7 +1,7 @@
 use nacho_contracts::agent::SystemPromptPayload;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, create, edit, profile, seed};
+use super::{FakeHost, call, create, profile, seed};
 use crate::host::{block_on, decode};
 use crate::manifest::{EDIT_KIND, ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::prompt;
@@ -46,7 +46,13 @@ fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
     assert_eq!(submitted["class"], "delegated");
     assert_eq!(submitted["execute_service"], SERVICE);
     assert_eq!(submitted["args"]["action"], "create");
-    assert!(host.kv.lock().unwrap().is_empty());
+    assert_eq!(
+        call(&host, "list", json!({})).unwrap()["profiles"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
@@ -54,11 +60,13 @@ fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
     let res = invoke(host, json!({ "action": "update", "profile": profile }));
     assert_eq!(res["ok"], true, "{res}");
 
-    let submitted = host.emits_to(TOPIC_APPROVAL_CHECK).pop().unwrap();
-    edit(host, submitted["args"].clone()).unwrap();
-
     let writes = host.calls_to(nacho_contracts::services::STORAGE, "kv_put");
-    writes.last().unwrap()["value"].clone()
+    let stored = writes.last().unwrap()["value"].clone();
+    let receipt: Value = serde_json::from_str(res["output"].as_str().unwrap()).unwrap();
+    assert_eq!(receipt["profile"], stored);
+    let saved = call(host, "get", json!({ "name": "sol" })).unwrap();
+    assert_eq!(receipt, saved);
+    stored
 }
 
 #[test]
@@ -80,7 +88,9 @@ fn tool_update_preserves_positive_limits() {
     create(&host, sol.clone());
     sol["max_concurrent"] = json!(4);
     sol["context_budget"] = json!(256_000);
-    let stored = update_through_tool(&host, sol.clone());
+    let mut request = sol.clone();
+    request["description"] = json!("  for tests  ");
+    let stored = update_through_tool(&host, request);
     assert_eq!(stored, sol);
 }
 
