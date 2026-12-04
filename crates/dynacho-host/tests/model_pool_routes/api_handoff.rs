@@ -396,14 +396,7 @@ async fn continuing_account_switch_sends_mixed_dm_and_steer_once() {
 async fn assert_steer_switch(dm: Option<&str>) {
     let mut fixture = SwitchingRoom::with_affinity(true).await;
     let before = fixture.replies().await;
-    assert_eq!(before.len(), 1);
-    fixture.pause_room(true).await;
-    fixture.steer(STEER).await;
-    if let Some(text) = dm {
-        fixture.post_dm(text).await;
-    }
-    assert!(fixture.upstream.requests.try_recv().is_err());
-    assert!(fixture.settled.try_recv().is_err());
+    queue_steer_and_dm(&mut fixture, dm).await;
     fixture.pause_room(false).await;
 
     let settlements = [
@@ -413,18 +406,37 @@ async fn assert_steer_switch(dm: Option<&str>) {
     assert_steer_settlements(&settlements);
     assert_steer_wire(&mut fixture, dm);
 
-    let replies = fixture.replies().await;
-    assert_eq!(replies.len(), 1 + usize::from(dm.is_some()), "{replies:?}");
+    assert_steer_replies(
+        &before,
+        &fixture.replies().await,
+        dm.is_some(),
+        &fixture.sid,
+    );
+    assert!(fixture.settled.try_recv().is_err());
+    fixture.upstream.shutdown().await;
+}
+
+async fn queue_steer_and_dm(fixture: &mut SwitchingRoom, dm: Option<&str>) {
+    fixture.pause_room(true).await;
+    fixture.steer(STEER).await;
+    if let Some(text) = dm {
+        fixture.post_dm(text).await;
+    }
+    assert!(fixture.upstream.requests.try_recv().is_err());
+    assert!(fixture.settled.try_recv().is_err());
+}
+
+fn assert_steer_replies(before: &[Value], replies: &[Value], has_dm: bool, sid: &str) {
+    assert_eq!(before.len(), 1);
+    assert_eq!(replies.len(), 1 + usize::from(has_dm), "{replies:?}");
     assert_eq!(replies[0], before[0]);
-    if dm.is_some() {
+    if has_dm {
         assert_eq!(
             replies[1]["post"]["home"],
-            json!({"kind":"dm", "session":fixture.sid})
+            json!({"kind":"dm", "session":sid})
         );
         assert_eq!(replies[1]["post"]["text"], ANSWER);
     }
-    assert!(fixture.settled.try_recv().is_err());
-    fixture.upstream.shutdown().await;
 }
 
 fn assert_steer_settlements(settlements: &[Value; 2]) {
