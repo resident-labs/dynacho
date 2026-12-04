@@ -6,6 +6,7 @@ use nacho_contracts::runtime::{
 use nacho_contracts::ui::{DiffLine, DiffLineKind};
 use serde_json::Value;
 
+use crate::activity::{self, Activity};
 use crate::api::{
     IncusRuntimeConfig, InstanceRecord, emit_updated, instance_key, load_config, load_instance,
     save_instance,
@@ -57,9 +58,15 @@ pub(crate) async fn sleep<H: Host>(
 ) -> Result<Value, HostError> {
     let config = load_config(host).await?;
     if let Some(mut record) = load_instance(host, &req.session_id).await? {
-        let _ = client::stop_instance(host, &config, &record.instance_name).await;
+        let stopped = client::stop_instance(host, &config, &record.instance_name)
+            .await
+            .is_ok();
+        let was_awake = record.awake;
         record.awake = false;
         save_instance(host, gate, &record).await?;
+        if stopped && was_awake {
+            activity::append(host, &req.session_id, Activity::Stopped).await;
+        }
     }
     emit_updated(host).await?;
     encode(&ComputeStatus {
@@ -88,7 +95,9 @@ pub(crate) async fn sleep_all<H: Host>(host: &H, gate: &Gate) -> Result<u32, Hos
             .is_ok()
         {
             record.awake = false;
-            let _ = save_instance(host, gate, &record).await;
+            if save_instance(host, gate, &record).await.is_ok() {
+                activity::append(host, &record.session_id, Activity::Stopped).await;
+            }
             stopped = stopped.saturating_add(1);
         }
     }
