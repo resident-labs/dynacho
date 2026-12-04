@@ -26,6 +26,25 @@ fn unwrap_collapsible(row: &UiNode) -> &UiNode {
     }
 }
 
+fn unwrap_event_group(row: &UiNode) -> (&str, &str, &[UiNode]) {
+    let UiNode::Collapsible {
+        id,
+        title,
+        icon,
+        tone,
+        default_open,
+        children,
+        ..
+    } = unwrap_collapsible(row)
+    else {
+        unreachable!();
+    };
+    assert_eq!(icon.as_deref(), Some("info"));
+    assert_eq!(*tone, UiTone::Muted);
+    assert!(!default_open);
+    (id.as_str(), title.as_str(), children.as_slice())
+}
+
 fn assert_code_notice(
     row: &UiNode,
     expected_title: &str,
@@ -50,7 +69,7 @@ fn assert_code_notice(
     assert_eq!(subtitle, &None);
     assert_eq!(trailing.as_deref(), expected_trailing);
     assert_eq!(icon.as_deref(), Some("info"));
-    assert_eq!(*tone, UiTone::Default);
+    assert_eq!(*tone, UiTone::Muted);
     assert!(!default_open);
     assert_eq!(
         children.as_slice(),
@@ -126,24 +145,28 @@ async fn one_line_engine_notices_render_plain_rows_and_multiline_expand() {
         let _ = link_call(&host, "post_notice", body).await.unwrap();
     }
     let rows = feed_rows(&host).await;
+    let (group_row, _) = row_with(&rows, "room notice");
+    let (group_id, _, group_children) = unwrap_event_group(&group_row);
+    assert!(group_id.starts_with("feed-events-"));
 
-    let (_, plain_json) = row_with(&rows, "room notice");
+    let (_, plain_json) = row_with(group_children, "room notice");
     assert!(!plain_json.contains("\"type\":\"collapsible\""));
     assert!(plain_json.contains("\"width\":14"));
     assert!(plain_json.contains("\"name\":\"info\""));
     assert!(plain_json.contains("\"value\":\"room notice\""));
+    assert!(!plain_json.contains("\"tone\":\"default\""));
     assert!(!plain_json.contains('→'));
     assert!(!plain_json.contains("\"tooltip\":\"Copy\""));
 
-    let (_, targeted_json) = row_with(&rows, "wake up");
+    let (_, targeted_json) = row_with(group_children, "wake up");
     assert!(!targeted_json.contains("\"type\":\"collapsible\""));
-    assert!(targeted_json.contains("\"width\":14"));
     assert!(targeted_json.contains("\"name\":\"info\""));
     assert!(targeted_json.contains("\"value\":\"wake up\""));
+    assert!(!targeted_json.contains("\"tone\":\"default\""));
     assert!(targeted_json.contains(&format!("\"value\":\"→ {}\"", root.name)));
     assert!(!targeted_json.contains("\"tooltip\":\"Copy\""));
 
-    let (expanded_row, _) = row_with(&rows, "Job j1 finished");
+    let (expanded_row, _) = row_with(group_children, "Job j1 finished");
     let expected_to = format!("→ {}", root.name);
     let expanded_id = assert_code_notice(
         &expanded_row,
@@ -171,17 +194,28 @@ fn a_service_entry_is_named_with_its_own_icon() {
         event_entry(checkins, "check-in due"),
     ];
     let rows = ui_feed::build(&entries, &[], clock);
-    assert_eq!(rows.len(), 2);
-    let pr = serde_json::to_string(&rows[0]).unwrap();
+    assert_eq!(rows.len(), 1);
+    let UiNode::Box {
+        style,
+        children: run_rows,
+    } = &rows[0]
+    else {
+        panic!("expected tight event-run wrapper");
+    };
+    assert_eq!(style.gap, Some(2));
+    assert_eq!(run_rows.len(), 2);
+    let pr = serde_json::to_string(&run_rows[0]).unwrap();
     assert!(pr.contains("\"name\":\"github\""));
     assert!(pr.contains("\"value\":\"github\""));
     assert!(pr.contains("\"value\":\"· PR opened: https://github.com/o/r/pull/1\""));
+    assert!(!pr.contains("\"tone\":\"default\""));
     assert!(!pr.contains("\"type\":\"collapsible\""));
     assert!(!pr.contains("\"tooltip\":\"Copy\""));
     assert!(!pr.contains(&clock.stamp(NOW_MS)));
-    let other = serde_json::to_string(&rows[1]).unwrap();
+    let other = serde_json::to_string(&run_rows[1]).unwrap();
     assert!(other.contains("\"name\":\"info\""));
     assert!(other.contains("\"value\":\"checkins\""));
+    assert!(!other.contains("\"tone\":\"default\""));
     assert!(!other.contains("\"type\":\"collapsible\""));
 }
 
@@ -227,16 +261,20 @@ fn multiline_engine_notice_uses_first_raw_line_and_expands_full_text() {
     empty.id = "evt-9".to_owned();
 
     let rows = ui_feed::build(&[entry, blank_lead, empty], &[], clock);
-    assert_eq!(rows.len(), 3);
+    assert_eq!(rows.len(), 1);
+    let (group_id, group_title, children) = unwrap_event_group(&rows[0]);
+    assert_eq!(group_id, "feed-events-evt-7");
+    assert_eq!(group_title, "3 events · Engine notice");
+    assert_eq!(children.len(), 3);
     assert_eq!(
-        assert_code_notice(&rows[0], &long_first, None, &body),
+        assert_code_notice(&children[0], &long_first, None, &body),
         "feed-notice-evt-7"
     );
     assert_eq!(
-        assert_code_notice(&rows[1], "First non-empty line", None, leading_blank),
+        assert_code_notice(&children[1], "First non-empty line", None, leading_blank),
         "feed-notice-evt-8"
     );
-    let empty_json = serde_json::to_string(&rows[2]).unwrap();
+    let empty_json = serde_json::to_string(&children[2]).unwrap();
     assert!(!empty_json.contains("\"type\":\"collapsible\""));
     assert!(empty_json.contains("\"value\":\"Engine notice\""));
 }
@@ -310,23 +348,28 @@ fn mixed_feed_keeps_distinct_engine_ids_and_non_engine_rows() {
     service.seq = 4;
 
     let rows = ui_feed::build(&[owner, first_notice, second_notice, service], &[], clock);
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 2);
 
     let owner_json = serde_json::to_string(&rows[0]).unwrap();
     assert!(owner_json.contains("\"type\":\"markdown\""));
     assert!(owner_json.contains("\"tooltip\":\"Copy\""));
     assert!(owner_json.contains("\"tooltip\":\"Forward\""));
 
-    let UiNode::Collapsible { id: id1, .. } = unwrap_collapsible(&rows[1]) else {
+    let (group_id, group_title, children) = unwrap_event_group(&rows[1]);
+    assert_eq!(group_id, "feed-events-evt-2");
+    assert_eq!(group_title, "3 events · github · merged PR");
+    assert_eq!(children.len(), 3);
+
+    let UiNode::Collapsible { id: id1, .. } = unwrap_collapsible(&children[0]) else {
         unreachable!();
     };
-    let UiNode::Collapsible { id: id2, .. } = unwrap_collapsible(&rows[2]) else {
+    let UiNode::Collapsible { id: id2, .. } = unwrap_collapsible(&children[1]) else {
         unreachable!();
     };
     assert_eq!(id1, "feed-notice-evt-2");
     assert_eq!(id2, "feed-notice-evt-3");
 
-    let service_json = serde_json::to_string(&rows[3]).unwrap();
+    let service_json = serde_json::to_string(&children[2]).unwrap();
     assert!(service_json.contains("\"name\":\"github\""));
     assert!(service_json.contains("\"value\":\"· merged PR\""));
     assert!(!service_json.contains("\"type\":\"collapsible\""));
