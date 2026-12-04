@@ -29,6 +29,18 @@ fn dispatch_action(host: &FakeHost, action_id: &str, payload: Value) -> UiAction
     decode(block_on(api::dispatch(host, meta, action_req(action_id, payload))).unwrap()).unwrap()
 }
 
+fn assert_present(rendered: &str, expected: &[&str]) {
+    for needle in expected {
+        assert!(rendered.contains(needle), "missing {needle}");
+    }
+}
+
+fn assert_absent(rendered: &str, forbidden: &[&str]) {
+    for needle in forbidden {
+        assert!(!rendered.contains(needle), "unexpected {needle}");
+    }
+}
+
 fn sample_kernel_status() -> Value {
     json!({
         "plugins": [
@@ -114,42 +126,52 @@ fn sample_catalog() -> Value {
 }
 
 #[test]
-fn installed_tab_renders_kernel_status_readonly_and_filters() {
+fn installed_tab_renders_kernel_status_readonly() {
     let host = FakeHost::default();
     *host.kernel_status.lock().unwrap() = Some(sample_kernel_status());
 
     let rendered = render_plugins(&host);
-    assert!(rendered.contains("2 / 5 active"));
-    assert!(rendered.contains("Installed (5)"));
-    assert!(rendered.contains("dyna.ui"));
-    assert!(rendered.contains("dyna.runtime-incus"));
-    assert!(rendered.contains("Waiting for: service.missing"));
-    assert!(rendered.contains("Error: init failed"));
-    for forbidden in [
-        "ui.plugins.refresh",
-        "toggle_plugin",
-        "unload_plugin",
-        "load_plugin_file",
-        "install_repo_plugin",
-        "revert_plugin",
-        "Repositories",
-        "Sign in",
-    ] {
-        assert!(!rendered.contains(forbidden), "{forbidden}");
-    }
+    assert_present(
+        &rendered,
+        &[
+            "2 / 5 active",
+            "Installed (5)",
+            "service.dyna_ui",
+            "dyna.runtime-incus",
+            "Waiting for: service.missing",
+            "Error: init failed",
+        ],
+    );
+    assert_absent(
+        &rendered,
+        &[
+            "ui.plugins.refresh",
+            "toggle_plugin",
+            "unload_plugin",
+            "load_plugin_file",
+            "install_repo_plugin",
+            "revert_plugin",
+            "Repositories",
+            "Sign in",
+        ],
+    );
     assert_eq!(*host.marketplace_calls.lock().unwrap(), 0);
+}
 
-    let res = dispatch_action(&host, "ui.plugins.set_filter", json!({ "filter": "active" }));
-    assert!(res.ok);
+#[test]
+fn installed_tab_filters_by_state_and_search() {
+    let host = FakeHost::default();
+    *host.kernel_status.lock().unwrap() = Some(sample_kernel_status());
+
+    assert!(dispatch_action(&host, "ui.plugins.set_filter", json!({ "filter": "active" })).ok);
     let active_only = render_plugins(&host);
-    assert!(active_only.contains("dyna.ui"));
-    assert!(!active_only.contains("example.broken"));
+    assert_present(&active_only, &["service.dyna_ui", "dyna.runtime-incus"]);
+    assert_absent(&active_only, &["example.broken", "nacho.theme.solarized"]);
 
-    let res = dispatch_action(&host, "ui.plugins.set_search", json!({ "value": "incus" }));
-    assert!(res.ok);
+    assert!(dispatch_action(&host, "ui.plugins.set_search", json!({ "value": "incus" })).ok);
     let searched = render_plugins(&host);
-    assert!(searched.contains("dyna.runtime-incus"));
-    assert!(!searched.contains("dyna.ui"));
+    assert_present(&searched, &["dyna.runtime-incus"]);
+    assert_absent(&searched, &["service.dyna_ui"]);
 }
 
 #[test]
@@ -163,9 +185,14 @@ fn installed_tab_shows_honest_empty_and_error_states() {
         .unwrap()
         .insert("kernel_status".to_owned(), "kernel unavailable".to_owned());
     let errored = render_plugins(&host);
-    assert!(errored.contains("Status unavailable"));
-    assert!(errored.contains("Unable to read installed plugins"));
-    assert!(errored.contains("kernel unavailable"));
+    assert_present(
+        &errored,
+        &[
+            "Status unavailable",
+            "Unable to read installed plugins",
+            "kernel unavailable",
+        ],
+    );
 }
 
 #[test]
@@ -176,40 +203,51 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
 
     assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
     let before = render_plugins(&host);
-    assert!(before.contains("Official catalog not loaded yet"));
-    assert!(before.contains("Refresh catalog"));
+    assert_present(&before, &["Official catalog not loaded yet", "Refresh catalog"]);
     assert_eq!(before.matches("ui.plugins.refresh").count(), 1);
     assert_eq!(*host.marketplace_calls.lock().unwrap(), 0);
 
-    let res = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
-    assert!(res.ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
     assert_eq!(*host.marketplace_calls.lock().unwrap(), 1);
 
     let after = render_plugins(&host);
-    assert!(after.contains("Browse (3)"));
     assert_eq!(after.matches("ui.plugins.refresh").count(), 1);
-    assert!(after.contains("Starter Pack"));
-    assert!(after.contains("1/2 installed"));
-    assert!(after.contains("Dyna UI"));
-    assert!(after.contains("Installed v0.2.0"));
-    assert!(after.contains("Nord Theme"));
-    for forbidden in [
-        "install_repo_plugin",
-        "install_repo_bundle",
-        "remove_repo_bundle",
-        "update_all_plugins",
-        "add_plugin_repo",
-        "start_plugin_repo_auth",
-        "Repositories",
-    ] {
-        assert!(!after.contains(forbidden), "{forbidden}");
-    }
+    assert_present(
+        &after,
+        &[
+            "Browse (3)",
+            "Starter Pack",
+            "1/2 installed",
+            "Dyna UI",
+            "Installed v0.2.0",
+            "Nord Theme",
+        ],
+    );
+    assert_absent(
+        &after,
+        &[
+            "install_repo_plugin",
+            "install_repo_bundle",
+            "remove_repo_bundle",
+            "update_all_plugins",
+            "add_plugin_repo",
+            "start_plugin_repo_auth",
+            "Repositories",
+        ],
+    );
+}
+
+#[test]
+fn browse_tab_filters_by_category() {
+    let host = FakeHost::default();
+    *host.marketplace.lock().unwrap() = Some(sample_catalog());
+    assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
 
     assert!(dispatch_action(&host, "ui.plugins.set_category", json!({ "category": "themes" })).ok);
     let themes = render_plugins(&host);
-    assert!(themes.contains("Nord Theme"));
-    assert!(!themes.contains("Incus Runtime"));
-    assert!(!themes.contains("Starter Pack"));
+    assert_present(&themes, &["Nord Theme"]);
+    assert_absent(&themes, &["Incus Runtime", "Starter Pack"]);
 }
 
 #[test]
@@ -217,8 +255,7 @@ fn browse_tab_renders_empty_and_error_states_honestly() {
     let host = FakeHost::default();
     assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
 
-    let empty_res = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
-    assert!(empty_res.ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
     let empty = render_plugins(&host);
     assert!(empty.contains("No plugins in the official catalog"));
     assert_eq!(empty.matches("ui.plugins.refresh").count(), 1);
@@ -227,19 +264,21 @@ fn browse_tab_renders_empty_and_error_states_honestly() {
         "marketplace_refresh".to_owned(),
         "signature verification failed".to_owned(),
     );
-    let fail_after_empty = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
-    assert!(!fail_after_empty.ok);
+    assert!(!dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
     let with_cached = render_plugins(&host);
-    assert!(with_cached.contains("Refresh failed (showing last verified catalog)"));
-    assert!(with_cached.contains("signature verification failed"));
+    assert_present(
+        &with_cached,
+        &[
+            "Refresh failed (showing last verified catalog)",
+            "signature verification failed",
+        ],
+    );
     assert_eq!(with_cached.matches("ui.plugins.refresh").count(), 1);
 
     block_on(store::put(&host, "plugins_catalog", &CatalogState::NotLoaded)).unwrap();
-    let fail_fresh = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
-    assert!(!fail_fresh.ok);
+    assert!(!dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
     let errored = render_plugins(&host);
-    assert!(errored.contains("Failed to load official catalog"));
-    assert!(errored.contains("Retry refresh"));
+    assert_present(&errored, &["Failed to load official catalog", "Retry refresh"]);
     assert_eq!(errored.matches("ui.plugins.refresh").count(), 1);
 }
 
@@ -257,8 +296,7 @@ fn refresh_recovers_from_malformed_cached_catalog_value() {
     assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
 
     let rendered = render_plugins(&host);
-    assert!(rendered.contains("Browse (3)"));
-    assert!(rendered.contains("Nord Theme"));
+    assert_present(&rendered, &["Browse (3)", "Nord Theme"]);
 }
 
 #[test]
@@ -287,11 +325,11 @@ fn last_verified_snapshot_survives_failed_terminal_write_with_refresh_available(
     host.failing.lock().unwrap().remove("kv_put");
 
     let rendered = render_plugins(&host);
-    assert!(rendered.contains("Browse (3)"));
-    assert!(rendered.contains("Starter Pack"));
-    assert!(rendered.contains("Nord Theme"));
-    assert!(rendered.contains("marketplace-refresh"));
-    assert!(!rendered.contains("\"disabled\":true"));
+    assert_present(
+        &rendered,
+        &["Browse (3)", "Starter Pack", "Nord Theme", "marketplace-refresh"],
+    );
+    assert_absent(&rendered, &["\"disabled\":true"]);
 }
 
 #[test]
@@ -320,8 +358,7 @@ fn refresh_propagates_storage_read_failure_without_overwriting_snapshot() {
     host.failing.lock().unwrap().remove("kv_get");
 
     let rendered = render_plugins(&host);
-    assert!(rendered.contains("Browse (3)"));
-    assert!(rendered.contains("Nord Theme"));
+    assert_present(&rendered, &["Browse (3)", "Nord Theme"]);
 }
 
 #[test]
