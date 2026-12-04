@@ -78,14 +78,11 @@ fn read_command(dir: &str, from: usize) -> String {
 
 pub(crate) fn probe_command(dir: &str, stopping: bool) -> String {
     let dir = quote(dir);
-    // Do not signal on the strength of a stale PGID when an exit file exists.
     let signal = if stopping {
         "if [ \"$has_exit\" = no ]; then kill -KILL \"-$pid\" 2>/dev/null || :; fi; "
     } else {
         ""
     };
-    // A failed write (for example, on a full disk) can leave an empty exit file.
-    // Only a usable exit code takes precedence over probing the process group.
     format!(
         "d={dir}; has_exit=no; code=; ended=; \
          if [ -f \"$d/exit\" ]; then has_exit=yes; read -r code ended rest 2>/dev/null <\"$d/exit\" || :; fi; \
