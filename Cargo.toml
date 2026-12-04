@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/dyna-accounts-contracts",
+    "crates/dyna-handoff",
     "crates/dyna-room",
     "crates/dyna-session-contracts",
     "crates/dyna-ui-nodes",
