@@ -325,6 +325,7 @@ async fn room_glm_works_with_no_stock_provider_services() {
     fixture.shutdown().await;
 }
 
+#[path = "opencode_room/quota.rs"]
 mod quota;
 
 async fn wait_for_draft(kernel: &Kernel, sid: &str) {
