@@ -24,5 +24,9 @@ wreq = { workspace = true }
 name = "dyna-agy-hook"
 path = "src/bin/dyna_agy_hook.rs"
 
+[dev-dependencies]
+agent-cli-host = { workspace = true }
+tempfile = "3"
+
 [lints]
 workspace = true

@@ -3,10 +3,10 @@ name = "runtime-process"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared pull-based process stream contract for hosting external agent CLIs behind a runtime seam."
+description = "Host-injected process stream trait for running external agent CLIs behind a runtime seam."
 
 [dependencies]
-serde = { workspace = true }
+tokio = { workspace = true }
 
 [lints]
 workspace = true

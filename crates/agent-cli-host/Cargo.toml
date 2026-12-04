@@ -6,7 +6,6 @@ license.workspace = true
 description = "Native OS process runtime implementation of runtime-process::ProcessRuntime for hosting agent CLIs."
 
 [dependencies]
-getrandom = { workspace = true }
 runtime-process = { workspace = true }
 tokio = { workspace = true }
 

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use nacho_contracts::llm::ImageAttachment;
-use runtime_process::ProcessRuntime;
+use runtime_process::{ProcessRuntime, ProcessSpawnSpec};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
@@ -10,7 +10,6 @@ use crate::acp::{AcpClient, PromptInput};
 use crate::claude::config::extract_session_id_from_args;
 use crate::claude::stream::ClaudeStreamClient;
 use crate::host::{HostError, HostFuture};
-use crate::process_stream::spawn_via_runtime;
 use crate::vendor::{VendorLaunchSpec, VendorTransport};
 
 pub enum SessionClient {
@@ -26,22 +25,31 @@ impl SessionClient {
         cwd: &Path,
         allowed_mcp_servers: Vec<String>,
     ) -> Result<Self, HostError> {
-        let (reader, writer, closer) = spawn_via_runtime(runtime, spec, cwd).await?;
+        let proc = runtime
+            .spawn(ProcessSpawnSpec {
+                program: spec.program.clone(),
+                args: spec.args.clone(),
+                env: spec.env.clone(),
+                clear_env: spec.clear_env,
+                cwd: cwd.to_path_buf(),
+            })
+            .await
+            .map_err(|err| HostError::new(err.code, err.message))?;
         match transport {
             VendorTransport::Acp => Ok(Self::Acp(AcpClient::from_stream(
-                reader,
-                writer,
-                Some(closer),
+                proc.stdout,
+                proc.stdin,
+                Some(proc.guard),
                 allowed_mcp_servers,
             ))),
             VendorTransport::ClaudeStream => {
                 let session_id = extract_session_id_from_args(&spec.args)
                     .unwrap_or_else(|| "claude_session".to_owned());
                 Ok(Self::Claude(ClaudeStreamClient::from_stream(
-                    reader,
-                    writer,
+                    proc.stdout,
+                    proc.stdin,
                     session_id,
-                    Some(closer),
+                    Some(proc.guard),
                     allowed_mcp_servers,
                 )))
             }

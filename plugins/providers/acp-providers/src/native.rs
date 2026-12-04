@@ -188,7 +188,6 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 let host = ContextHost { ctx: mounted.ctx };
                 api::unregister_services(&mounted.state, &host).await;
             }
-            self.process_runtime.close_all().await;
             Ok(())
         })
     }

@@ -17,7 +17,6 @@ pub mod installer;
 pub mod manifest;
 mod mcp;
 mod native;
-mod process_stream;
 mod sandbox;
 mod session_binding;
 mod supervisor;

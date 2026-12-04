@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ImageAttachment;
+use runtime_process::ProcessGuard;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::host::{HostError, HostFuture};
-use crate::process_stream::ProcessHandle;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
@@ -34,7 +34,7 @@ pub struct AcpClient {
     pending: PendingMap,
     updates_tx: UpdateSink,
     allowed_mcp_servers: AllowedServers,
-    process: Arc<tokio::sync::Mutex<Option<ProcessHandle>>>,
+    process: Arc<tokio::sync::Mutex<Option<Arc<dyn ProcessGuard>>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -63,7 +63,7 @@ impl AcpClient {
     pub(crate) fn from_stream<R, W>(
         reader: R,
         writer: W,
-        process: Option<ProcessHandle>,
+        process: Option<Arc<dyn ProcessGuard>>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -76,10 +76,13 @@ impl AcpClient {
         let allowed_mcp_servers: AllowedServers = Arc::new(Mutex::new(allowed_mcp_servers));
         let reader_task = spawn_reader(
             reader,
-            Arc::clone(&writer),
-            Arc::clone(&pending),
-            Arc::clone(&updates_tx),
-            Arc::clone(&allowed_mcp_servers),
+            ReaderHandles {
+                writer: Arc::clone(&writer),
+                pending: Arc::clone(&pending),
+                updates_tx: Arc::clone(&updates_tx),
+                allowed_mcp_servers: Arc::clone(&allowed_mcp_servers),
+                process: process.clone(),
+            },
         );
         Self {
             next_id: AtomicU64::new(1),
@@ -217,7 +220,7 @@ impl AcpClient {
 
     pub async fn kill(&self) -> std::io::Result<()> {
         if let Some(process) = self.process.lock().await.take() {
-            process.close().await;
+            process.kill().await?;
         }
         if let Some(task) = self
             .reader_task
@@ -323,12 +326,17 @@ async fn write_message(writer: &WriterHandle, value: &Value) -> Result<(), HostE
         .map_err(|err| HostError::new("acp_write", err.to_string()))
 }
 
-fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
-    reader: R,
+struct ReaderHandles {
     writer: WriterHandle,
     pending: PendingMap,
     updates_tx: UpdateSink,
     allowed_mcp_servers: AllowedServers,
+    process: Option<Arc<dyn ProcessGuard>>,
+}
+
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    handles: ReaderHandles,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -340,13 +348,24 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
             let Ok(msg) = serde_json::from_str::<Value>(trimmed) else {
                 continue;
             };
-            handle_incoming(&writer, &pending, &updates_tx, &allowed_mcp_servers, msg).await;
+            handle_incoming(
+                &handles.writer,
+                &handles.pending,
+                &handles.updates_tx,
+                &handles.allowed_mcp_servers,
+                msg,
+            )
+            .await;
         }
-        updates_tx
+        if let Some(process) = handles.process {
+            let _ = process.kill().await;
+        }
+        handles
+            .updates_tx
             .lock()
             .unwrap_or_else(|err| err.into_inner())
             .take();
-        fail_pending(&pending);
+        fail_pending(&handles.pending);
     })
 }
 

@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use nacho_contracts::llm::ImageAttachment;
+use runtime_process::ProcessGuard;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot};
@@ -10,7 +11,6 @@ use tokio::task::JoinHandle;
 
 use crate::acp::PromptInput;
 use crate::host::{HostError, HostFuture};
-use crate::process_stream::ProcessHandle;
 
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
 type PendingControls = Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, HostError>>>>>;
@@ -32,7 +32,7 @@ pub struct ClaudeStreamClient {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
-    process: Arc<tokio::sync::Mutex<Option<ProcessHandle>>>,
+    process: Arc<tokio::sync::Mutex<Option<Arc<dyn ProcessGuard>>>>,
     reader_task: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -68,7 +68,7 @@ impl ClaudeStreamClient {
         reader: R,
         writer: W,
         session_id: String,
-        process: Option<ProcessHandle>,
+        process: Option<Arc<dyn ProcessGuard>>,
         allowed_mcp_servers: Vec<String>,
     ) -> Self
     where
@@ -80,10 +80,13 @@ impl ClaudeStreamClient {
         let active_turn: ActiveTurnSlot = Arc::new(Mutex::new(None));
         let reader_task = spawn_reader(
             reader,
-            Arc::clone(&writer),
-            Arc::clone(&pending_controls),
-            Arc::clone(&active_turn),
-            Arc::new(allowed_mcp_servers),
+            ClaudeReaderHandles {
+                writer: Arc::clone(&writer),
+                pending_controls: Arc::clone(&pending_controls),
+                active_turn: Arc::clone(&active_turn),
+                allowed_mcp_servers: Arc::new(allowed_mcp_servers),
+                process: process.clone(),
+            },
         );
         Self {
             next_id: AtomicU64::new(1),
@@ -170,7 +173,7 @@ impl ClaudeStreamClient {
 
     pub async fn kill(&self) -> std::io::Result<()> {
         if let Some(process) = self.process.lock().await.take() {
-            process.close().await;
+            process.kill().await?;
         }
         if let Some(task) = self
             .reader_task
@@ -252,12 +255,17 @@ async fn write_frame(writer: &WriterHandle, value: &Value) -> Result<(), HostErr
         .map_err(|err| HostError::new("claude_write", err.to_string()))
 }
 
-fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
-    reader: R,
+struct ClaudeReaderHandles {
     writer: WriterHandle,
     pending_controls: PendingControls,
     active_turn: ActiveTurnSlot,
     allowed_mcp_servers: Arc<Vec<String>>,
+    process: Option<Arc<dyn ProcessGuard>>,
+}
+
+fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
+    reader: R,
+    handles: ClaudeReaderHandles,
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut lines = BufReader::new(reader).lines();
@@ -270,15 +278,18 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
                 continue;
             };
             handle_frame(
-                &writer,
-                &pending_controls,
-                &active_turn,
-                &allowed_mcp_servers,
+                &handles.writer,
+                &handles.pending_controls,
+                &handles.active_turn,
+                &handles.allowed_mcp_servers,
                 msg,
             )
             .await;
         }
-        fail_all(&pending_controls, &active_turn);
+        if let Some(process) = handles.process {
+            let _ = process.kill().await;
+        }
+        fail_all(&handles.pending_controls, &handles.active_turn);
     })
 }
 
