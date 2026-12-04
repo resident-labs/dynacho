@@ -1,4 +1,5 @@
 use std::convert::Infallible;
+use std::future::pending;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -9,8 +10,8 @@ use axum::http::{HeaderMap, header};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use dyna_accounts_contracts::{
-    ACCOUNTS_SERVICE, LIST_MODELS, ListModelsRes, PendingSignIn, ROUTING_SNAPSHOT,
-    RoutingSnapshotRes, SIGNIN_FINISH, SIGNIN_START, SignInFinishRes,
+    ACCOUNTS_SERVICE, LIST_ACCOUNTS, LIST_MODELS, ListAccountsRes, ListModelsRes, PendingSignIn,
+    ROUTING_SNAPSHOT, RoutingSnapshotRes, SIGNIN_FINISH, SIGNIN_START, SignInFinishRes,
 };
 use dyna_proxy_providers::SERVICE_NAME;
 use dynacho_host::DynachoHost;
@@ -32,8 +33,7 @@ const PROVIDER: &str = "opencode-go";
 const MODEL: &str = "glm-5.3";
 const PROFILE: &str = "fixture-glm";
 const ROOMS: &str = "service.dyna_rooms";
-const PINNED_KEY: &str = "local-key-pinned";
-const OTHER_KEY: &str = "local-key-other";
+const KEYS: [&str; 2] = ["local-key-first", "local-key-second"];
 const ANSWER: &str = "from local GLM";
 const DRAFT: &str = "partial GLM reply";
 
@@ -42,6 +42,12 @@ enum Reply {
     Complete,
     HoldDraft,
     HoldPartialFrame,
+    HoldHeaders,
+}
+
+struct Pin {
+    id: String,
+    key: &'static str,
 }
 
 struct Received {
@@ -106,14 +112,7 @@ impl RoomHost {
 
 async fn verify(State(upstream): State<Upstream>, headers: HeaderMap) -> Json<Value> {
     let auth = headers[header::AUTHORIZATION].to_str().unwrap();
-    assert!(
-        [
-            format!("Bearer {OTHER_KEY}"),
-            format!("Bearer {PINNED_KEY}")
-        ]
-        .iter()
-        .any(|expected| expected == auth)
-    );
+    assert!(KEYS.iter().any(|key| format!("Bearer {key}") == auth));
     upstream.verifications.fetch_add(1, Ordering::SeqCst);
     Json(json!({}))
 }
@@ -124,6 +123,17 @@ async fn infer(
     Json(req): Json<Value>,
 ) -> ([(header::HeaderName, &'static str); 1], Body) {
     let (body, held) = match upstream.reply {
+        Reply::HoldHeaders => {
+            upstream
+                .received
+                .send(Received {
+                    headers,
+                    req,
+                    held: None,
+                })
+                .unwrap();
+            return pending().await;
+        }
         Reply::Complete => {
             let finish = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
             (
@@ -188,10 +198,22 @@ async fn sign_in(kernel: &Kernel, key: &str) -> String {
     res.account_id
 }
 
-async fn room(kernel: &Kernel) -> (String, String) {
-    let other = sign_in(kernel, OTHER_KEY).await;
-    let pinned = sign_in(kernel, PINNED_KEY).await;
-    assert_ne!(other, pinned);
+async fn room(kernel: &Kernel) -> (String, Pin) {
+    let ids = [
+        sign_in(kernel, KEYS[0]).await,
+        sign_in(kernel, KEYS[1]).await,
+    ];
+    let listed: ListAccountsRes = call(
+        kernel,
+        ACCOUNTS_SERVICE,
+        LIST_ACCOUNTS,
+        json!({"provider_id": PROVIDER}),
+    )
+    .await;
+    assert_eq!(listed.accounts.len(), 2);
+    let id = listed.accounts[1].id.clone();
+    let key = KEYS[ids.iter().position(|candidate| *candidate == id).unwrap()];
+    let pin = Pin { id, key };
     let _: Value = call(
         kernel,
         dyna_profiles::SERVICE,
@@ -210,21 +232,21 @@ async fn room(kernel: &Kernel) -> (String, String) {
     .await;
     (
         created["root_session"]["id"].as_str().unwrap().to_owned(),
-        pinned,
+        pin,
     )
 }
 
-async fn turn(kernel: &Kernel, sid: &str, pin: &str) -> TurnRes {
+async fn turn(kernel: &Kernel, sid: &str, pin: &Pin) -> TurnRes {
     call(kernel, services::RUNTIMES, "run_turn", json!({
         "session_id": sid, "prompt": super::PROMPT,
-        "model_config": {"provider": dyna_profiles::SERVICE, "model": PROFILE, "account_id": pin}
+        "model_config": {"provider": dyna_profiles::SERVICE, "model": PROFILE, "account_id": pin.id}
     })).await
 }
 
-fn assert_pinned_request(sent: &Received, sid: &str) {
+fn assert_pinned_request(sent: &Received, sid: &str, pin: &Pin) {
     assert_eq!(
         sent.headers[header::AUTHORIZATION].to_str().unwrap(),
-        format!("Bearer {PINNED_KEY}")
+        format!("Bearer {}", pin.key)
     );
     assert_eq!(sent.headers["x-opencode-session"].to_str().unwrap(), sid);
     assert_eq!(sent.req["model"], MODEL);
@@ -275,7 +297,7 @@ async fn room_glm_works_with_no_stock_provider_services() {
         }
     );
     let sent = fixture.requests.try_recv().unwrap();
-    assert_pinned_request(&sent, &sid);
+    assert_pinned_request(&sent, &sid, &pin);
     assert!(fixture.requests.try_recv().is_err());
     fixture.shutdown().await;
 }
@@ -301,12 +323,12 @@ async fn stop(
     kernel: &Kernel,
     requests: &mut mpsc::UnboundedReceiver<Received>,
     sid: &str,
-    expected_text: Option<&str>,
+    pin: &Pin,
+    reply: Reply,
 ) {
     let sent = requests.recv().await.unwrap();
-    assert_pinned_request(&sent, sid);
-    let held = sent.held.unwrap();
-    if expected_text.is_some() {
+    assert_pinned_request(&sent, sid, pin);
+    if matches!(reply, Reply::HoldDraft) {
         wait_for_draft(kernel, sid).await;
     }
     let _: Value = call(
@@ -316,7 +338,9 @@ async fn stop(
         json!({ "session_id": sid }),
     )
     .await;
-    held.closed().await;
+    if !matches!(reply, Reply::HoldHeaders) {
+        sent.held.unwrap().closed().await;
+    }
 }
 
 async fn assert_cancelled(
@@ -376,30 +400,41 @@ async fn assert_account_ready(kernel: &Kernel, pin: &str) {
     assert!(row.rank.is_some() && row.deadline.is_none(), "{row:?}");
 }
 
-async fn check_stop(reply: Reply, expected_text: Option<&str>) {
+async fn check_stop(reply: Reply) {
     let mut fixture = RoomHost::boot(reply).await;
     let kernel = &fixture.host.kernel;
     let (sid, pin) = room(kernel).await;
     let (result, ()) = timeout(LIMIT, async {
         tokio::join!(
             turn(kernel, &sid, &pin),
-            stop(kernel, &mut fixture.requests, &sid, expected_text)
+            stop(kernel, &mut fixture.requests, &sid, &pin, reply)
         )
     })
     .await
-    .expect("Stop must settle the turn and drop the HTTP body while the fixture keeps it open");
-    assert_cancelled(kernel, &sid, &result, expected_text).await;
-    assert_account_ready(kernel, &pin).await;
+    .expect("Stop must settle the turn without the upstream finishing its response");
+    assert_cancelled(
+        kernel,
+        &sid,
+        &result,
+        matches!(reply, Reply::HoldDraft).then_some(DRAFT),
+    )
+    .await;
+    assert_account_ready(kernel, &pin.id).await;
     assert!(fixture.requests.try_recv().is_err());
     fixture.shutdown().await;
 }
 
 #[tokio::test]
 async fn room_stop_drops_an_idle_glm_stream_after_a_visible_draft() {
-    check_stop(Reply::HoldDraft, Some(DRAFT)).await;
+    check_stop(Reply::HoldDraft).await;
 }
 
 #[tokio::test]
 async fn room_stop_drops_an_idle_glm_stream_before_the_first_complete_frame() {
-    check_stop(Reply::HoldPartialFrame, None).await;
+    check_stop(Reply::HoldPartialFrame).await;
+}
+
+#[tokio::test]
+async fn room_stop_drops_a_glm_request_waiting_for_response_headers() {
+    check_stop(Reply::HoldHeaders).await;
 }
