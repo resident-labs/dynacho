@@ -9,6 +9,8 @@ use super::*;
 const NS: &str = "dyna_rooms_sess";
 const OLD_REQUEST: &str = "Keep the red notebook for the next request.";
 const NEW_REQUEST: &str = "Use the handoff.\nUser message: this is literal input, not a delimiter.";
+const DENIED: &str = "This denied DM has the marker Hemlock-31.";
+const AFTER_DENIAL: &str = "Only answer the new room request Basalt-45.";
 const A_ONLY: &str = "source-account-only material that must not go on the new wire";
 
 struct Settled(mpsc::UnboundedSender<Value>);
@@ -138,9 +140,62 @@ impl SwitchingRoom {
             }),
         )
         .await;
+        self.wait_for_settlement().await
+    }
+
+    async fn send_feed(&mut self, text: &str) -> Value {
+        let _: Value = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "owner_post",
+            json!({"room_id": self.room_id, "text": text}),
+        )
+        .await;
+        self.wait_for_settlement().await
+    }
+
+    async fn wait_for_settlement(&mut self) -> Value {
         let settled = timeout(LIMIT, self.settled.recv()).await.unwrap().unwrap();
         assert_eq!(settled["session_id"], self.sid);
         settled
+    }
+
+    async fn set_profile(&self, profile: &str) {
+        let _: Value = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "owner_set_profile",
+            json!({"room_id": self.room_id, "session_id": self.sid, "profile": profile}),
+        )
+        .await;
+    }
+
+    async fn clear_context(&self) {
+        let clear: Value = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "clear_context",
+            json!({"session_id": self.sid}),
+        )
+        .await;
+        assert_eq!(clear["found"], true);
+        assert!(
+            clear["error"].is_null() && clear["banner"].is_string(),
+            "{clear}"
+        );
+    }
+
+    async fn replies(&self) -> Vec<Value> {
+        let feed: Vec<Value> = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "read_feed",
+            json!({"room_id": self.room_id}),
+        )
+        .await;
+        feed.into_iter()
+            .filter(|entry| entry["from"]["session"] == self.sid)
+            .collect()
     }
 
     async fn kv(&self, key: String) -> Option<Value> {
@@ -312,30 +367,70 @@ async fn room_handoff_budget_denial_keeps_the_source_checkpoint_and_never_calls_
     let _: Value = call(kernel, dyna_profiles::SERVICE, "create", json!({
         "profile": {"name": "small-window", "provider": PROVIDER, "model": MODEL, "context_budget": 64}
     })).await;
-    let _: Value = call(
-        kernel,
-        ROOMS,
-        "owner_set_profile",
-        json!({
-            "room_id": fixture.room_id, "session_id": fixture.sid, "profile": "small-window"
-        }),
-    )
-    .await;
-    let denied = fixture.send(NEW_REQUEST).await;
+    fixture.set_profile("small-window").await;
+    let verifications = fixture.upstream.verifications.load(Ordering::SeqCst);
+    let denied = fixture.send(DENIED).await;
     assert_eq!(denied["outcome"], "failed", "{denied}");
+    let error = denied["error"].as_str().unwrap();
     assert!(
-        denied["error"]
-            .as_str()
-            .unwrap()
-            .contains("The context handoff does not fit"),
+        error.contains("The context handoff does not fit"),
         "{denied}"
     );
     assert!(fixture.upstream.requests.try_recv().is_err());
     assert_eq!(
+        fixture.upstream.verifications.load(Ordering::SeqCst),
+        verifications
+    );
+    assert_eq!(
         serde_json::to_value(fixture.checkpoint().await).unwrap(),
         before
     );
+    let after_denial = fixture.replies().await;
+    let [_, failure] = after_denial.as_slice() else {
+        panic!("expected only the initial answer and one denial: {after_denial:?}");
+    };
+    assert_eq!(
+        failure["post"]["home"],
+        json!({"kind": "dm", "session": fixture.sid})
+    );
+    assert_eq!(failure["post"]["text"], format!("turn failed: {error}"));
+
+    fixture.clear_context().await;
+    fixture.set_profile(PROFILE).await;
+    let completed = fixture.send_feed(AFTER_DENIAL).await;
+    assert_ne!(completed["turn_id"], denied["turn_id"]);
+    assert_eq!(completed["outcome"], "completed", "{completed}");
+    assert_denial_recovery_wire(&mut fixture);
+    let replies = fixture.replies().await;
+    assert_eq!(replies.len(), 3, "{replies:?}");
+    assert_eq!(&replies[..2], after_denial.as_slice());
+    assert_eq!(replies[2]["post"]["home"], json!({"kind": "feed"}));
+    assert_eq!(replies[2]["post"]["text"], ANSWER);
     fixture.upstream.shutdown().await;
+}
+
+fn assert_denial_recovery_wire(fixture: &mut SwitchingRoom) {
+    let wire = fixture.upstream.requests.try_recv().unwrap();
+    assert_eq!(
+        wire.headers[header::AUTHORIZATION].to_str().unwrap(),
+        format!("Bearer {}", fixture.target_key)
+    );
+    let body = wire.req.to_string();
+    for excluded in [DENIED, OLD_REQUEST, "Provider context handoff."] {
+        assert!(!body.contains(excluded), "{body}");
+    }
+    let user_messages: Vec<_> = wire.req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    let expected = format!(
+        "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed.\n\n{AFTER_DENIAL}"
+    );
+    assert_eq!(user_messages, [expected.as_str()]);
+    assert!(fixture.upstream.requests.try_recv().is_err());
 }
 
 #[tokio::test]
@@ -365,18 +460,7 @@ async fn room_handoff_unreadable_persisted_input_never_calls_the_vendor() {
 #[tokio::test]
 async fn explicit_clear_keeps_history_readable_but_does_not_send_it_to_the_next_account() {
     let mut fixture = SwitchingRoom::new().await;
-    let clear: Value = call(
-        &fixture.upstream.host.kernel,
-        ROOMS,
-        "clear_context",
-        json!({"session_id": fixture.sid}),
-    )
-    .await;
-    assert_eq!(clear["found"], true);
-    assert!(
-        clear["error"].is_null() && clear["banner"].is_string(),
-        "{clear}"
-    );
+    fixture.clear_context().await;
 
     let result = fixture.send(NEW_REQUEST).await;
     assert_eq!(result["outcome"], "completed", "{result}");
