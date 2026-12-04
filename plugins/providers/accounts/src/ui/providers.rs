@@ -349,7 +349,24 @@ fn provider_row_right(row: &mut Row) -> UiNode {
         right.push(nodes::icon(chevron, 14, UiTone::Muted));
     }
     right.append(&mut row.trailing);
-    nodes::row(8, right)
+    if row.connected {
+        nodes::row(8, right)
+    } else {
+        // `flex_grow: Some(2)` (not `Some(1)`, which GPUI maps to zero-basis `flex_1`)
+        // preserves intrinsic width for wrapping while absorbing free space to keep
+        // the cue flush-right on both single-line desktop and wrapped narrow rows.
+        nodes::boxed(
+            NodeStyle {
+                axis: Axis::Horizontal,
+                align: Some(Align::Center),
+                justify: Some(Justify::End),
+                gap: Some(8),
+                flex_grow: Some(2),
+                ..NodeStyle::default()
+            },
+            right,
+        )
+    }
 }
 
 fn row_info(
@@ -386,35 +403,27 @@ fn provider_row_header(mut row: Row) -> UiNode {
         std::mem::take(&mut row.tags),
         &row.subtitle,
     );
-    let (style, children) = if row.connected {
-        let left = nodes::boxed(
-            NodeStyle {
-                axis: Axis::Horizontal,
-                align: Some(Align::Center),
-                gap: Some(12),
-                ..NodeStyle::default()
-            },
-            vec![tile, info],
-        );
-        let style = NodeStyle {
-            axis: Axis::Vertical,
-            padding_x: Some(16),
-            padding_y: Some(13),
-            ..NodeStyle::default()
-        };
-        (style, vec![nodes::row(12, vec![left, UiNode::Spacer, right])])
-    } else {
-        let style = NodeStyle {
+    let left = nodes::boxed(
+        NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
-            justify: Some(Justify::Between),
             gap: Some(12),
-            padding_x: Some(16),
-            padding_y: Some(13),
             ..NodeStyle::default()
-        };
-        (style, vec![nodes::row(12, vec![tile, info]), right])
+        },
+        vec![tile, info],
+    );
+    let style = NodeStyle {
+        axis: Axis::Vertical,
+        padding_x: Some(16),
+        padding_y: Some(13),
+        ..NodeStyle::default()
     };
+    let row_items = if row.connected {
+        vec![left, UiNode::Spacer, right]
+    } else {
+        vec![left, right]
+    };
+    let children = vec![nodes::row(12, row_items)];
     let Some((action_id, payload)) = row.action else {
         return nodes::boxed(style, children);
     };

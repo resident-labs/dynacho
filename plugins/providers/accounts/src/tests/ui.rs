@@ -3,7 +3,7 @@ use std::sync::Arc;
 use dyna_accounts_contracts::{
     self as contracts, AccountState, AuthKind, PendingSignIn, SignInStep,
 };
-use nacho_contracts::ui::{UiActionReq, UiActionRes, UiSurface};
+use nacho_contracts::ui::{Axis, Justify, UiActionReq, UiActionRes, UiNode, UiSurface};
 use nacho_kernel::{Payload, PluginInstance};
 use serde_json::{Value, json};
 
@@ -169,4 +169,122 @@ async fn settings_clear_limit_action_clears_active_limit() {
         .unwrap();
     assert!(clear_res.ok);
     assert!(plugin.store().get_limit("c1").unwrap().is_none());
+}
+
+fn find_clickable<'a>(node: &'a UiNode, target_id: &str) -> Option<&'a UiNode> {
+    match node {
+        UiNode::Clickable { id, .. } if id == target_id => Some(node),
+        UiNode::Clickable { children, .. }
+        | UiNode::Box { children, .. }
+        | UiNode::Row { children, .. }
+        | UiNode::Column { children, .. } => children
+            .iter()
+            .find_map(|child| find_clickable(child, target_id)),
+        _ => None,
+    }
+}
+
+fn assert_available_row_header(
+    node: &UiNode,
+    action: &str,
+    expected_payload: Value,
+    cue: &str,
+    chevron: &str,
+) {
+    let UiNode::Clickable {
+        style,
+        action_id,
+        payload,
+        children,
+        ..
+    } = node
+    else {
+        panic!("expected clickable provider row");
+    };
+    assert_eq!(
+        (style.axis, style.gap, style.justify),
+        (Axis::Vertical, None, None)
+    );
+    assert_eq!((action_id.as_str(), payload), (action, &expected_payload));
+    let [
+        UiNode::Row {
+            gap: 12,
+            children: row,
+        },
+    ] = children.as_slice()
+    else {
+        panic!("expected wrapping header row");
+    };
+    let [
+        UiNode::Box { .. },
+        UiNode::Box {
+            style: right,
+            children: right_items,
+        },
+    ] = row.as_slice()
+    else {
+        panic!("expected provider info and end-aligned cue without spacer");
+    };
+    assert_eq!(
+        (right.axis, right.gap, right.justify, right.flex_grow),
+        (Axis::Horizontal, Some(8), Some(Justify::End), Some(2))
+    );
+    assert!(matches!(
+        right_items.as_slice(),
+        [UiNode::RichText { value, .. }, UiNode::Icon { name, .. }]
+            if value == cue && name == chevron
+    ));
+}
+
+#[tokio::test]
+async fn available_provider_rows_wrap_cleanly_collapsed_and_expanded() {
+    let host = TestHost::new().await;
+    let _plugin = host.mount_accounts().await;
+    let vendor_svc = setup_vendor(&host).await;
+
+    let collapsed: UiSurface = host
+        .call("render_ui", json!({ "slot": SETTINGS_SLOT }))
+        .await
+        .parse_json()
+        .unwrap();
+    let claude = find_clickable(&collapsed.root, "connect-anthropic").unwrap();
+    let opencode = find_clickable(&collapsed.root, "connect-opencode-go").unwrap();
+    assert_available_row_header(
+        claude,
+        ACTION_SIGNIN_START,
+        json!({ "service": "service.dyna_model_pool", "provider_id": "anthropic" }),
+        "Connect",
+        "chevron-right",
+    );
+    assert_available_row_header(
+        opencode,
+        ACTION_SIGNIN_START,
+        json!({ "service": "service.dyna_model_pool", "provider_id": "opencode-go" }),
+        "Add key",
+        "chevron-right",
+    );
+
+    *vendor_svc.pending.lock().unwrap() = Some(PendingSignIn {
+        attempt_id: "att-2".to_owned(),
+        provider_id: "opencode-go".to_owned(),
+        reconnect_account_id: None,
+        step: SignInStep::ApiKey {
+            instructions: "Paste key".to_owned(),
+            placeholder: "sk-...".to_owned(),
+            label_placeholder: "Personal".to_owned(),
+        },
+    });
+    let expanded: UiSurface = host
+        .call("render_ui", json!({ "slot": SETTINGS_SLOT }))
+        .await
+        .parse_json()
+        .unwrap();
+    let opencode_open = find_clickable(&expanded.root, "connect-opencode-go").unwrap();
+    assert_available_row_header(
+        opencode_open,
+        ACTION_SIGNIN_CANCEL,
+        json!({}),
+        "Cancel",
+        "chevron-down",
+    );
 }
