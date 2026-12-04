@@ -253,15 +253,14 @@ async fn host_owned_sandbox_mcp_listener_serves_without_git_bind() {
     let dir = tempfile::tempdir().unwrap();
     let host = boot_with_fake_cli(dir.path(), SANDBOX_MCP_PING_CLI).await;
     assert!(host.git_bind.is_none());
-    let addr = host.sandbox_mcp_addr().expect("sandbox MCP addr must be bound");
-    assert!(addr.ip().is_loopback());
     upsert_account(&host, "agy-mcp-fixture", "antigravity").await;
 
     let turn_req = json!({
         "session_id": "ses_mcp_host",
         "turn_id": 1,
-        "input": "hello",
-        "system_prompt": "",
+        "prompt": "hello",
+        "images": [],
+        "system_prompt": null,
         "model_config": { "provider": "antigravity", "model": "gemini-3-pro", "account_id": "agy-mcp-fixture" },
     });
     host.kernel
@@ -281,22 +280,35 @@ async fn host_owned_sandbox_mcp_listener_serves_without_git_bind() {
     let server = &new_session["params"]["mcpServers"][0];
     let url = server["url"].as_str().unwrap();
     let auth = server["headers"][0]["value"].as_str().unwrap();
-    assert_eq!(url, format!("http://{addr}/mcp/ses_mcp_host/sandbox"));
+    let rest = url.strip_prefix("http://").expect("expected http URL");
+    let (host_port, path) = rest.split_once('/').expect("expected URL path");
+    let addr: std::net::SocketAddr = host_port.parse().expect("expected SocketAddr host:port");
+    assert!(addr.ip().is_loopback());
+    assert_eq!(path, "mcp/ses_mcp_host/sandbox");
 
     let client = wreq::Client::new();
-    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
-    let unauth = client.post(url).json(&ping).send().await.unwrap();
+    let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }).to_string();
+    let unauth = client
+        .post(url)
+        .header("content-type", "application/json")
+        .body(ping.clone())
+        .send()
+        .await
+        .unwrap();
     assert_eq!(unauth.status().as_u16(), 401);
     let authed = client
         .post(url)
+        .header("content-type", "application/json")
         .header("authorization", auth)
-        .json(&ping)
+        .body(ping)
         .send()
         .await
         .unwrap();
     assert_eq!(authed.status().as_u16(), 200);
-    let body: Value = authed.json().await.unwrap();
+    let body: Value = serde_json::from_str(&authed.text().await.unwrap()).unwrap();
     assert_eq!(body["id"], 1);
+    assert_eq!(body["result"], json!({}));
+    assert!(body.get("error").is_none());
     host.shutdown().await;
 }
 

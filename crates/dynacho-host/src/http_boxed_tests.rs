@@ -157,13 +157,21 @@ async fn sandbox_mcp_bind_failure_fails_only_acp_plugin_and_keeps_rooms_up() {
         let host = DynachoHost::boot_in_memory(&plugins, true)
             .await
             .unwrap_or_else(|err| panic!("host boot must survive ACP bind failure ({bind_addr}): {err}"));
-        assert_eq!(host.sandbox_mcp_addr(), None);
+        let acp_res = host
+            .kernel
+            .call_service(
+                dyna_acp_providers::SERVICE,
+                "boxed_tools_available",
+                Payload::empty(),
+            )
+            .await;
         assert!(
-            host.kernel
-                .call_service(dyna_acp_providers::SERVICE, "list_providers", Payload::empty())
-                .await
-                .is_err(),
-            "dyna.acp-agent must be inactive after bind failure ({bind_addr})"
+            matches!(
+                acp_res,
+                Err(nacho_kernel::KernelError::ServiceNotFound(ref svc))
+                    if svc == dyna_acp_providers::SERVICE
+            ),
+            "dyna.acp-agent must not provide its service after bind failure ({bind_addr}), got: {acp_res:?}"
         );
         host.kernel
             .call_service("service.dyna_rooms", "list_rooms", Payload::empty())

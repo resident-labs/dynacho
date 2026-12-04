@@ -42,7 +42,7 @@ pub struct DynaAgentCliNativePlugin {
     vendors: Vec<Arc<dyn AcpVendor>>,
     default_data_dir: PathBuf,
     process_runtime: Arc<dyn ProcessRuntime>,
-    sandbox_mcp_binding: Mutex<Option<Result<SocketAddr, String>>>,
+    sandbox_mcp_binding: Result<SocketAddr, String>,
     mounted: Mutex<Option<MountedState>>,
 }
 
@@ -51,21 +51,15 @@ impl DynaAgentCliNativePlugin {
         default_data_dir: PathBuf,
         vendors: Vec<Arc<dyn AcpVendor>>,
         process_runtime: Arc<dyn ProcessRuntime>,
+        sandbox_mcp_binding: Result<SocketAddr, String>,
     ) -> Self {
         Self {
             vendors,
             default_data_dir,
             process_runtime,
-            sandbox_mcp_binding: Mutex::new(None),
+            sandbox_mcp_binding,
             mounted: Mutex::new(None),
         }
-    }
-
-    pub fn set_sandbox_mcp_binding(&self, binding: Result<SocketAddr, String>) {
-        *self
-            .sandbox_mcp_binding
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(binding);
     }
 
     pub fn sandbox_mcp_router(self: Arc<Self>) -> Router {
@@ -156,15 +150,9 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 config.parse_json().unwrap_or_default()
             };
             let data_dir = cfg.data_dir.unwrap_or_else(|| self.default_data_dir.clone());
-            let sandbox_mcp_addr = match self
-                .sandbox_mcp_binding
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clone()
-            {
-                Some(Ok(addr)) => Some(addr),
-                Some(Err(err)) => return Err(KernelError::plugin("mcp_bind", err)),
-                None => None,
+            let sandbox_mcp_addr = match &self.sandbox_mcp_binding {
+                Ok(addr) => *addr,
+                Err(err) => return Err(KernelError::plugin("mcp_bind", err.clone())),
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(topics::AGENT_PRE_TURN, PRE_TURN_PRIORITY)?;
@@ -175,7 +163,7 @@ impl PluginInstance for DynaAgentCliNativePlugin {
                 self.vendors.clone(),
                 Arc::clone(&self.process_runtime),
             );
-            state.mcp_addr = sandbox_mcp_addr;
+            state.mcp_addr = Some(sandbox_mcp_addr);
             state.boxed_mcp_base_url = cfg
                 .boxed_mcp_base_url
                 .as_deref()
