@@ -510,7 +510,7 @@ async fn test_register_omitted_pr_events_preserves_existing_and_case_insensitive
 }
 
 #[tokio::test]
-async fn test_set_repo_pr_events_updates_existing_only_and_enforces_room_ownership() {
+async fn test_set_repo_pr_events_updates_watch_and_rejects_session_or_wrong_room() {
     let state = PluginState::new();
     let host = MockHost::new();
     let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
@@ -564,7 +564,20 @@ async fn test_set_repo_pr_events_updates_existing_only_and_enforces_room_ownersh
     .await
     .unwrap_err();
     assert_eq!(conflict.code, "conflict");
+}
 
+#[tokio::test]
+async fn test_set_repo_pr_events_returns_not_found_without_recreating_removed_repo() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "Owner/Repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
     call_owner(
         &state,
         &host,
