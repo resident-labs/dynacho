@@ -55,30 +55,21 @@ fn pre_turn_payload(provider: &str) -> PreTurnPayload {
     }
 }
 
-#[test]
-fn pre_turn_sets_external_loop_service_only_for_registered_vendors() {
+#[tokio::test]
+async fn pre_turn_sets_external_loop_service_only_for_local_vendors() {
     let log = Arc::new(FakeAcpLog::default());
     let state = test_state("pre_turn", vec![FakeVendor::arc("fake-agy", true)], log);
+    let host = FakeHost::new();
 
-    let matched: PreTurnPayload = decode(
-        external_turn::on_pre_turn(&state, encode(&pre_turn_payload("fake-agy")).unwrap()).unwrap(),
-    )
-    .unwrap();
+    let matched = route(&state, &host, pre_turn_payload("fake-agy")).await;
     assert_eq!(matched.external_loop_service.as_deref(), Some(SERVICE));
 
-    let unmatched: PreTurnPayload = decode(
-        external_turn::on_pre_turn(&state, encode(&pre_turn_payload("other-http")).unwrap())
-            .unwrap(),
-    )
-    .unwrap();
+    let unmatched = route(&state, &host, pre_turn_payload("other-http")).await;
     assert_eq!(unmatched.external_loop_service, None);
 
     let mut already_routed = pre_turn_payload("fake-agy");
     already_routed.external_loop_service = Some("service.custom_loop".to_owned());
-    let preserved: PreTurnPayload = decode(
-        external_turn::on_pre_turn(&state, encode(&already_routed).unwrap()).unwrap(),
-    )
-    .unwrap();
+    let preserved = route(&state, &host, already_routed).await;
     assert_eq!(
         preserved.external_loop_service.as_deref(),
         Some("service.custom_loop")
@@ -86,10 +77,16 @@ fn pre_turn_sets_external_loop_service_only_for_registered_vendors() {
 
     let mut aborted = pre_turn_payload("fake-agy");
     aborted.abort_reason = Some("pool_exhausted".to_owned());
-    let aborted_out: PreTurnPayload =
-        decode(external_turn::on_pre_turn(&state, encode(&aborted).unwrap()).unwrap()).unwrap();
+    let aborted_out = route(&state, &host, aborted).await;
     assert_eq!(aborted_out.external_loop_service, None);
     assert_eq!(aborted_out.abort_reason.as_deref(), Some("pool_exhausted"));
+}
+
+async fn route(state: &AgentCliState, host: &FakeHost, payload: PreTurnPayload) -> PreTurnPayload {
+    let result = external_turn::on_pre_turn(state, host, encode(&payload).unwrap())
+        .await
+        .unwrap();
+    decode(result).unwrap()
 }
 
 #[tokio::test]

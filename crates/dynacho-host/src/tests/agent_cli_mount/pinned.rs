@@ -1,4 +1,7 @@
-use dyna_accounts_contracts::{ROUTING_SNAPSHOT, RoutingSnapshotReq, RoutingSnapshotRes};
+use dyna_accounts_contracts::{
+    ROUTING_SNAPSHOT, RoutingSnapshotReq, RoutingSnapshotRes, UNREGISTER_PLUGIN,
+    UnregisterPluginReq,
+};
 use dyna_provider_pool::{SERVICE_NAME, handoff::PendingHandoffRes};
 use nacho_contracts::agent::{LoopCheckpoint, LoopPhase};
 use nacho_contracts::session::CheckpointSaveReq;
@@ -44,6 +47,38 @@ async fn managed_cli_timed_refusal_keeps_the_checkpoint_account() {
         assert!(reason.contains(&pinned) && reason.contains("is limited"));
         assert!(reason.contains("Settings > Accounts"));
         assert_eq!(denied.external_loop_service, None);
+    }
+    host.shutdown().await;
+}
+
+#[tokio::test]
+async fn managed_cli_without_its_registration_cannot_start_a_turn() {
+    let host = DynachoHost::boot_in_memory(&PluginsConfig::default(), false)
+        .await
+        .unwrap();
+    let provider = "antigravity";
+    upsert_account(&host, "original", provider).await;
+    upsert_account(&host, "alternate", provider).await;
+    let mut pre = emit_pre_turn(&host, provider, "fixture").await;
+    save_checkpoint_pin(&host, &mut pre, "original").await;
+    host.kernel
+        .call_service(
+            ACCOUNTS_SERVICE,
+            UNREGISTER_PLUGIN,
+            Payload::json(&UnregisterPluginReq {
+                plugin_id: dyna_acp_providers::ID.to_owned(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    for explicit in [None, Some("original".to_owned())] {
+        pre.model_config.account_id = explicit;
+        pre.external_loop_service = None;
+        let denied = emit(&host, &pre).await;
+        assert_eq!(denied.external_loop_service, None);
+        let reason = denied.abort_reason.unwrap();
+        assert!(reason.contains("Antigravity") && reason.contains("Settings > Accounts"));
     }
     host.shutdown().await;
 }

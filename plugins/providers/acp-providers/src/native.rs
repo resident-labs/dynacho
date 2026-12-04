@@ -216,11 +216,12 @@ impl PluginInstance for DynaAgentCliNativePlugin {
             if topic != topics::AGENT_PRE_TURN {
                 return Ok(InterceptOutcome::Pass(data));
             }
-            let Ok((_, state)) = self.mounted_pair() else {
+            let Ok((ctx, state)) = self.mounted_pair() else {
                 return Ok(InterceptOutcome::Pass(data));
             };
+            let host = ContextHost { ctx };
             let value = request_json(&data)?;
-            match external_turn::on_pre_turn(&state, value) {
+            match external_turn::on_pre_turn(&state, &host, value).await {
                 Ok(updated) => Ok(InterceptOutcome::Pass(Payload::json(&updated)?)),
                 Err(_) => Ok(InterceptOutcome::Pass(data)),
             }
