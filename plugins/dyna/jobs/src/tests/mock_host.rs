@@ -21,6 +21,7 @@ use crate::state::JobsState;
 enum SandboxLaunchFault {
     Refused,
     LostReply,
+    StartFails,
 }
 
 struct MockState {
@@ -53,6 +54,7 @@ struct MockState {
     project: Option<String>,
     notices: Vec<Value>,
     fail_notices: usize,
+    kv_put_error: Option<&'static str>,
     activity_calls: Vec<Value>,
     fail_activity: usize,
     tool_calls: Vec<(String, Value)>,
@@ -119,6 +121,7 @@ impl MockHost {
                 project: Some("/work".to_owned()),
                 notices: Vec::new(),
                 fail_notices: 0,
+                kv_put_error: None,
                 activity_calls: Vec::new(),
                 fail_activity: 0,
                 tool_calls: Vec::new(),
@@ -182,6 +185,10 @@ impl MockHost {
         self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::LostReply);
     }
 
+    pub(crate) fn fail_sandbox_launch_start(&self) {
+        self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::StartFails);
+    }
+
     pub(crate) fn refuse_sandbox_launch(&self) {
         self.state.lock().unwrap().sandbox_launch_fault = Some(SandboxLaunchFault::Refused);
     }
@@ -232,6 +239,10 @@ impl MockHost {
 
     pub(crate) fn advance(&self, ms: i64) {
         self.state.lock().unwrap().now_ms += ms;
+    }
+
+    pub(crate) fn fail_kv_put(&self, error: Option<&'static str>) {
+        self.state.lock().unwrap().kv_put_error = error;
     }
 
     pub(crate) fn fail_notices(&self, count: usize) {
@@ -588,6 +599,15 @@ impl MockHost {
                 "sandbox refused the launch",
             ));
         }
+        if matches!(fault, Some(SandboxLaunchFault::StartFails)) {
+            return Ok(json!({
+                "ok": false,
+                "summary": "sandbox shell result",
+                "output": "no setsid",
+                "backend_used": "fake",
+                "exit_code": 1,
+            }));
+        }
         let out = self.shell(arguments)?;
         if matches!(fault, Some(SandboxLaunchFault::LostReply)) {
             return Err(HostError::new("unavailable", "sandbox reply was lost"));
@@ -698,6 +718,12 @@ impl Host for MockHost {
                 pause.resume.notified().await;
             }
             match (service, method) {
+                (services::STORAGE, "kv_put")
+                    if self.state.lock().unwrap().kv_put_error.is_some() =>
+                {
+                    let message = self.state.lock().unwrap().kv_put_error.unwrap_or_default();
+                    Err(HostError::new("storage", message))
+                }
                 (services::STORAGE, _) => Ok(self.storage(method, &input)),
                 (services::SHELL_LOCAL, _) => self.shell(&input),
                 (SESSION_INBOX, METHOD_DELIVER) => self.notice(input),

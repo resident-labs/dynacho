@@ -57,6 +57,13 @@ impl JobState {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LaunchSpec {
+    pub require_sandbox: bool,
+    pub cwd: Option<String>,
+    pub script: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct Job {
     pub id: String,
     pub session_id: String,
@@ -78,6 +85,12 @@ pub(crate) struct Job {
     pub polls: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_service: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<LaunchSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_ms: Option<i64>,
 }
 
 impl Job {
@@ -115,7 +128,8 @@ impl Job {
     }
 
     pub(crate) fn launch_expiry_ms(&self) -> i64 {
-        self.started_ms
+        self.launch_ms
+            .unwrap_or(self.started_ms)
             .saturating_add(crate::manifest::LAUNCH_WINDOW_MS)
     }
 

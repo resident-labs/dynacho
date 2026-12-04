@@ -1,0 +1,320 @@
+use std::sync::Arc;
+
+use nacho_contracts::topics::AGENT_CANCEL_REQUESTED;
+use serde_json::{Value, json};
+
+use crate::api::on_event;
+use crate::manifest::{LAUNCH_CLOCK_SKEW_MS, LAUNCH_WINDOW_MS, TOPIC_POLL, TOPIC_SESSION_CLOSED};
+use crate::state::JobsState;
+use crate::store::session_jobs;
+use crate::tests::mock_host::{MockHost, rig, tool};
+use crate::tools::mounted;
+
+async fn poll(host: &MockHost, id: &str) {
+    on_event(host, TOPIC_POLL, json!({ "job_id": id })).await;
+}
+
+async fn only_job(host: &MockHost) -> String {
+    let jobs = session_jobs(host, "s1").await.unwrap();
+    assert_eq!(jobs.len(), 1);
+    jobs[0].id.clone()
+}
+
+async fn handed_off_at_the_deadline(
+    state: &JobsState,
+    host: &Arc<MockHost>,
+    arguments: Value,
+) -> String {
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("sandbox_ensure");
+    let run = tool((state, host), "s1", "run_command", arguments);
+    let before = tokio::time::Instant::now();
+    let (result, ()) = tokio::join!(run, pause.entered.notified());
+    assert_eq!(before.elapsed().as_secs(), 30);
+    assert!(result.ok);
+    assert!(result.output.contains("launching in the background"));
+    assert!(!result.output.contains("keeps running"));
+    let id = only_job(host).await;
+    assert_eq!(host.row(&id)["state"], "launching");
+    assert!(host.row(&id)["dir"].is_null());
+    assert!(host.started().is_empty());
+    id
+}
+
+async fn assert_runs_to_completion(host: &Arc<MockHost>, id: &str) {
+    poll(host, id).await;
+    assert_eq!(host.started(), [id.to_owned()]);
+    assert_eq!(host.row(id)["state"], "running");
+    assert_eq!(host.row(id)["dir"], format!("/tmp/dyna-jobs/{id}"));
+    assert!(host.row(id)["cause"].is_null());
+    assert!(host.notices().is_empty());
+    host.finish_job(id, 0, "built\n");
+    poll(host, id).await;
+    assert_eq!(host.row(id)["state"], "done");
+    assert_eq!(host.row(id)["exit_code"], 0);
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("ended, exit 0"));
+    assert!(text.contains("built"));
+    assert_eq!(host.started().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_that_outlasts_the_deadline_still_runs_the_command() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    assert_eq!(
+        host.activity_calls().last(),
+        Some(&crate::tests::activity::event(
+            "s1",
+            format!("Job {id} moved to the background"),
+        )),
+    );
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_that_finishes_after_the_handoff_runs_the_command_once() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("sandbox_ensure");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let (_, ()) = tokio::join!(run, pause.entered.notified());
+    let id = only_job(&host).await;
+    pause.resume.notify_one();
+    tokio::task::yield_now().await;
+    assert!(host.started().is_empty());
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_during_sandbox_readiness_still_runs_the_command() {
+    let (state, host) = rig();
+    host.set_sandbox("box-a");
+    let pause = host.pause_next("sandbox_ensure");
+    let run = tool(
+        (&state, &host),
+        "s1",
+        "run_command",
+        json!({ "command": "sleep 90" }),
+    );
+    let before = tokio::time::Instant::now();
+    let message = async {
+        pause.entered.notified().await;
+        host.set_interrupt("Your parent root");
+    };
+    let (result, ()) = tokio::join!(run, message);
+    assert!(before.elapsed().as_secs() < 30);
+    assert!(
+        result
+            .output
+            .contains("Your parent root sent you a message")
+    );
+    assert!(result.output.contains("launching in the background"));
+    assert!(host.started().is_empty());
+    let id = only_job(&host).await;
+    assert_eq!(host.row(&id)["state"], "launching");
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_command_that_exits_at_once_after_the_handoff_reports_its_result() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "true" })).await;
+    host.finish_on_start(3, "quick\n");
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["exit_code"], 3);
+    assert!(host.row(&id)["cause"].is_null());
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(notices[0]["text"].as_str().unwrap().contains("exit 3"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_launch_that_fails_after_the_handoff_reports_why() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "true" })).await;
+    host.refuse_sandbox_launch();
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    assert!(host.started().is_empty());
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("did not start"));
+    assert!(text.contains("sandbox refused the launch"));
+    assert!(!text.contains("not submitted"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_start_error_after_the_handoff_ends_the_job_and_wakes() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "true" })).await;
+    host.fail_sandbox_launch_start();
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "stopping");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    assert!(host.notices().is_empty());
+    host.advance(LAUNCH_WINDOW_MS + LAUNCH_CLOCK_SKEW_MS + 1);
+    poll(&host, &id).await;
+    assert_ne!(host.row(&id)["state"], "stopping");
+    assert_eq!(host.row(&id)["cause"], "launch");
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    let text = notices[0]["text"].as_str().unwrap();
+    assert!(text.contains("did not start"));
+    assert!(text.contains("could not start the detached shell runner"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancelling_while_launching_submits_nothing() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    let cancel = tool(
+        (&state, &host),
+        "s1",
+        "job",
+        json!({ "action": "cancel", "id": id }),
+    )
+    .await;
+    assert!(cancel.ok);
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "cancelled");
+    assert!(host.started().is_empty());
+    assert!(host.kills().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_turn_cancel_does_not_stop_a_handed_off_launch() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    on_event(
+        host.as_ref(),
+        AGENT_CANCEL_REQUESTED,
+        json!({ "session_id": "s1" }),
+    )
+    .await;
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn closing_the_session_while_launching_submits_nothing() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    host.mark_closed("s1");
+    on_event(
+        host.as_ref(),
+        TOPIC_SESSION_CLOSED,
+        json!({ "closed": ["s1"] }),
+    )
+    .await;
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert!(host.started().is_empty());
+    assert_eq!(host.row_count(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timeout_applies_while_launching() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(45_000);
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timeout_applies_while_resumed_readiness_is_pending() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(5_000);
+    let _pause = host.pause_next("sandbox_ensure");
+    let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
+    assert!(resumed.is_ok());
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_after_the_timeout_never_submits() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(45_000);
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_slower_than_the_launch_window_still_runs_the_command() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    host.advance(70_000);
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_launch_clear_on_restart_is_not_scheduled_for_resume() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    let timers = host.timers().len();
+    host.fail_kv_put(Some("write failed"));
+    mounted(host.as_ref()).await;
+    assert_eq!(host.timers().len(), timers);
+    host.fail_kv_put(None);
+    assert!(!host.row(&id)["launch"].is_null());
+    mounted(host.as_ref()).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["cause"], "not_submitted");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_restart_marks_an_unsubmitted_launch_not_submitted() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    mounted(host.as_ref()).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "not_submitted");
+    assert!(host.started().is_empty());
+    let notices = host.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not submitted")
+    );
+}

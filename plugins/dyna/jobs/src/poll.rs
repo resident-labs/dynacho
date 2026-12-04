@@ -12,6 +12,7 @@ use crate::manage::request_stop;
 use crate::manifest::{
     GONE_RECHECK_MS, ID, POLL_LOCAL_MS, TOPIC_POLL, WAKE_RETRY_MS, WAKE_TAIL, timer_id,
 };
+use crate::run::{Launch, launch, launch_failed};
 use crate::shell::{self, ExitInfo, Process};
 use crate::store::{
     End, Job, JobState, StopNote, begin_background, finish, finish_if, get_job, list_jobs, update,
@@ -81,6 +82,11 @@ async fn notice_text(host: &dyn Host, job: &Job) -> String {
                 job.id
             )
         }
+        (_, Some("launch"), _) => format!(
+            "job {} did not start: {}",
+            job.id,
+            job.error.as_deref().unwrap_or("the launch failed")
+        ),
         (_, Some("cancelled"), _) => format!("job {} cancelled: {}", job.id, job.label()),
         (JobState::Lost, _, _) => {
             format!("job {} lost: the process is gone; output so far:", job.id)
@@ -235,11 +241,44 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     .await
 }
 
+async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
+    let Some(spec) = &job.launch else {
+        return Ok(());
+    };
+    if job.timed_out(host.now_ms()) {
+        request_stop(host, &job.id, false, "timeout").await?;
+        return Ok(());
+    }
+    let mut job = job.clone();
+    match launch(host, &mut job, spec, true).await {
+        Ok(Launch::Completed(_, completion)) => ended(host, &job, completion.info).await,
+        Ok(Launch::Running(_) | Launch::Unconfirmed) => reschedule(host, &job).await,
+        Ok(Launch::Cancelled) => Ok(()),
+        Ok(Launch::TimedOut) => request_stop(host, &job.id, false, "timeout")
+            .await
+            .map(|_| ()),
+        Err(error) => {
+            let message = error.message.clone();
+            let _ = update(host, &job.id, |row| {
+                row.state.in_flight().then(|| row.error = Some(message))
+            })
+            .await?;
+            if launch_failed(host, &job.id, &error, false).await? {
+                schedule(host, &job.id, 0).await;
+            }
+            Ok(())
+        }
+    }
+}
+
 async fn poll_running(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     if !job.wake_on_completion {
         return Ok(());
     }
     let Some(dir) = &job.dir else {
+        if job.launch.is_some() {
+            return resume_launch(host, job).await;
+        }
         return end(
             host,
             job,
@@ -332,6 +371,12 @@ pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
         if job.state.in_flight() {
             let _ = begin_background(host, &job.id).await;
+            if update(host, &job.id, |row| row.launch.take().map(|_| ()))
+                .await
+                .is_err()
+            {
+                continue;
+            }
         }
         schedule(host, &job.id, 0).await;
     }
