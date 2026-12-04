@@ -85,21 +85,13 @@ pub(crate) async fn commit_switch<H: Host + ?Sized>(
     else {
         return Ok(None);
     };
-    let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
-    if !rt
-        .value
-        .active_turn
-        .as_ref()
-        .is_some_and(|turn| turn.turn_id == req.turn_id && fresh.at >= turn.started_at_ms)
-    {
-        return Ok(None);
-    }
     let meta = get_meta(host, &req.room_id)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room not found"))?;
     let tree = get_tree_for_room(host, &meta)
         .await?
         .ok_or_else(|| HostError::new("not_found", "room tree not found"))?;
+    let mut rt = load_session(state, host, &req.room_id, &req.session_id).await?;
     let active = rt.value.active_turn.take();
     let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
