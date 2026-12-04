@@ -19,9 +19,9 @@ async fn shell_output(shell: &str, command: &str) -> Result<String, Box<dyn Erro
     Ok(String::from_utf8(out.stdout)?)
 }
 
-fn waiting_group() -> std::io::Result<Child> {
+fn waiting_child(group: i32) -> std::io::Result<Child> {
     Command::new("cat")
-        .process_group(0)
+        .process_group(group)
         .stdin(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
@@ -38,11 +38,13 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
             shell_output(shell, &probe_command(dir, true)).await?,
             "pending\n"
         );
-        let mut child = waiting_group()?;
-        let mut bystander = waiting_group()?;
-        let _input = child.stdin.take().ok_or("missing target stdin pipe")?;
-        let pid = child.id().ok_or("missing target process ID")?;
+        let mut leader = waiting_child(0)?;
+        let pid = leader.id().ok_or("missing target process ID")?;
         assert!(pid > 1);
+        let mut member = waiting_child(i32::try_from(pid)?)?;
+        let mut bystander = waiting_child(0)?;
+        let _leader_input = leader.stdin.take().ok_or("missing leader stdin pipe")?;
+        let _member_input = member.stdin.take().ok_or("missing member stdin pipe")?;
         fs::write(format!("{dir}/pid"), pid.to_string())?;
         assert_eq!(
             shell_output(shell, &probe_command(dir, false)).await?,
@@ -52,7 +54,8 @@ async fn real_shell_probes_and_signals_a_group_and_refuses_expired_launch()
             shell_output(shell, &probe_command(dir, true)).await?,
             "alive\n"
         );
-        assert_eq!(timeout(WAIT, child.wait()).await??.signal(), Some(9));
+        assert_eq!(timeout(WAIT, leader.wait()).await??.signal(), Some(9));
+        assert_eq!(timeout(WAIT, member.wait()).await??.signal(), Some(9));
         assert!(bystander.try_wait()?.is_none());
         bystander.kill().await?;
         assert_eq!(
