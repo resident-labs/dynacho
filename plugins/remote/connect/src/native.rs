@@ -6,7 +6,7 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, watch};
 
 use crate::discovery::{DiscoveryDeps, RouteDiscovery, RouteDiscoveryConfig};
 use crate::files::ConnectFiles;
@@ -49,6 +49,7 @@ pub struct DynaConnectNativePlugin {
     runner: Arc<dyn TunnelRunner>,
     discovery_deps: DiscoveryDeps,
     route_updates: broadcast::Sender<()>,
+    session_updates: watch::Sender<()>,
     ui: Ui,
 }
 
@@ -63,6 +64,7 @@ impl DynaConnectNativePlugin {
             runner,
             discovery_deps: DiscoveryDeps::default(),
             route_updates: broadcast::channel(1).0,
+            session_updates: watch::channel(()).0,
             ui: Ui::default(),
         }
     }
@@ -74,6 +76,17 @@ impl DynaConnectNativePlugin {
 
     pub fn subscribe_route_updates(&self) -> broadcast::Receiver<()> {
         self.route_updates.subscribe()
+    }
+
+    pub fn subscribe_session_state(&self) -> watch::Receiver<()> {
+        self.session_updates.subscribe()
+    }
+
+    pub async fn is_session_valid(&self, id: &str) -> bool {
+        let Ok((host, _)) = self.session_handles() else {
+            return false;
+        };
+        crate::sessions::is_session_valid(host.as_ref(), id).await
     }
 
     pub fn set_discovered_routes(&self, routes: Vec<ReportedEndpoint>) {
@@ -295,6 +308,7 @@ impl Default for DynaConnectNativePlugin {
 #[derive(Clone)]
 struct ContextHost {
     ctx: Context,
+    session_updates: watch::Sender<()>,
 }
 
 impl Host for ContextHost {
@@ -323,6 +337,10 @@ impl Host for ContextHost {
             response_json(&response)
         })
     }
+
+    fn session_state_changed(&self) {
+        self.session_updates.send_replace(());
+    }
 }
 
 impl PluginInstance for DynaConnectNativePlugin {
@@ -349,7 +367,10 @@ impl PluginInstance for DynaConnectNativePlugin {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
             let _ = ctx.subscribe(TOPIC_ROUTES_UPDATED)?;
-            let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
+            let host: Arc<dyn Host> = Arc::new(ContextHost {
+                ctx,
+                session_updates: self.session_updates.clone(),
+            });
             let state = build_mounted_state(
                 Arc::clone(&host),
                 cfg,

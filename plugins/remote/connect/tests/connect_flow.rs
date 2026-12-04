@@ -1,6 +1,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 mod common;
+#[path = "connect_flow/admission_order.rs"]
+mod admission_order;
 
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};

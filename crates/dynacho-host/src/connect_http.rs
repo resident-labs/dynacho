@@ -70,36 +70,29 @@ impl ConnectAuthorizer {
             },
         }
     }
-    pub(crate) async fn authorize(
-        &self,
-        method: &Method,
-        headers: &HeaderMap,
-        uri: &Uri,
-    ) -> ConnectAuthDecision {
-        match self.authorize_detailed(method, headers, uri).await {
-            DetailedAuth::Session(_) | DetailedAuth::StaticToken => ConnectAuthDecision::Allow,
-            DetailedAuth::Deny { status, body } => ConnectAuthDecision::Deny { status, body },
-        }
-    }
 }
 
-pub(crate) enum ConnectAuthDecision {
-    Allow,
-    Deny { status: StatusCode, body: Value },
+#[derive(Clone)]
+pub(crate) enum ConnectPrincipal {
+    OwnerSession(String),
+    StaticToken,
 }
 
 pub(crate) async fn connect_auth_middleware(
     State(authorizer): State<Arc<ConnectAuthorizer>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    match authorizer
-        .authorize(request.method(), request.headers(), request.uri())
+    let principal = match authorizer
+        .authorize_detailed(request.method(), request.headers(), request.uri())
         .await
     {
-        ConnectAuthDecision::Allow => next.run(request).await,
-        ConnectAuthDecision::Deny { status, body } => (status, Json(body)).into_response(),
-    }
+        DetailedAuth::Session(session) => ConnectPrincipal::OwnerSession(session.id),
+        DetailedAuth::StaticToken => ConnectPrincipal::StaticToken,
+        DetailedAuth::Deny { status, body } => return (status, Json(body)).into_response(),
+    };
+    request.extensions_mut().insert(principal);
+    next.run(request).await
 }
 
 pub fn routes(authorizer: Arc<ConnectAuthorizer>) -> Router {

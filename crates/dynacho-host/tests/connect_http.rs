@@ -24,11 +24,16 @@ use p256::ecdsa::signature::Signer as _;
 use p256::ecdsa::{Signature as P256Sig, SigningKey as P256SigningKey, VerifyingKey as P256Vk};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
+use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
 #[path = "connect_http/allowlist.rs"]
 mod allowlist;
+#[path = "connect_http/renewal.rs"]
+mod renewal;
+#[path = "connect_http/revocation.rs"]
+mod revocation;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
 const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
@@ -79,11 +84,17 @@ impl TestBrowserKey {
     }
 }
 
+struct GrantPause {
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
+}
+
 struct FakeRelayState {
     base_url: String,
     signing_key: SigningKey,
     kid: String,
     machine_pubkey: Option<String>,
+    grant_pause: Option<GrantPause>,
 }
 
 struct FakeRelay {
@@ -102,6 +113,7 @@ impl FakeRelay {
             signing_key: SigningKey::from_bytes(&[7u8; 32]),
             kid: "relay-k1".to_owned(),
             machine_pubkey: None,
+            grant_pause: None,
         }));
         let app = Router::new()
             .route("/v1/link/start", post(relay_link_start))
@@ -120,6 +132,15 @@ impl FakeRelay {
             state,
             handle,
         }
+    }
+
+    fn pause_next_grant(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, arrival) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        let mut guard = self.state.lock().unwrap();
+        assert!(guard.grant_pause.is_none());
+        guard.grant_pause = Some(GrantPause { entered, release });
+        (arrival, resume)
     }
 
     fn sign_relay_jws(&self, claims: &RelayClaims) -> String {
@@ -185,7 +206,12 @@ async fn relay_tunnel_token() -> Json<Value> {
     Json(json!({ "token": "fake-cf-tunnel-token-xyz" }))
 }
 
-async fn relay_grant() -> Json<Value> {
+async fn relay_grant(State(state): State<Arc<Mutex<FakeRelayState>>>) -> Json<Value> {
+    let pause = state.lock().unwrap().grant_pause.take();
+    if let Some(pause) = pause {
+        let _ = pause.entered.send(());
+        let _ = pause.release.await;
+    }
     Json(json!({ "active": true, "epoch": 1 }))
 }
 
@@ -223,6 +249,25 @@ async fn send(router: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Va
     (status, headers, value)
 }
 
+async fn owner_connect_call(router: &Router, method: &str, input: Value) -> Value {
+    let (status, _, response) = send(
+        router,
+        Request::post(format!("/owner/service/service.connect/{method}"))
+            .header(header::HOST, "127.0.0.1:7420")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(input.to_string()))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{method}: {response}");
+    response
+}
+
+async fn owner_connect_sessions(router: &Router) -> Vec<Value> {
+    let mut listing = owner_connect_call(router, "list_sessions", json!({})).await;
+    serde_json::from_value(listing["sessions"].take()).unwrap()
+}
+
 async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> DynachoHost {
     let mut plugins = PluginsConfig::default();
     plugins.connect.data_dir = Some(tmp.path().to_string_lossy().into_owned());
@@ -258,18 +303,18 @@ async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> Dynacho
     panic!("host did not become linked against fake relay");
 }
 
-fn mint_claims(relay: &FakeRelay, jkt: &str, nonce: &str) -> RelayClaims {
+fn mint_claims(relay: &FakeRelay, jkt: &str) -> RelayClaims {
     let now = now_secs();
     RelayClaims {
         op: "mint".to_owned(),
         iss: relay.base_url.clone(),
         aud: TEST_MACHINE_ID.to_owned(),
         sub: TEST_OWNER_ID.to_owned(),
-        dev: "dev_1".to_owned(),
+        dev: format!("dev_{jkt}"),
         origin: TEST_ORIGIN.to_owned(),
         jkt: jkt.to_owned(),
         epoch: 1,
-        nonce: nonce.to_owned(),
+        nonce: format!("mint_{jkt}"),
         iat: now,
         exp: now + 30,
     }
@@ -285,7 +330,7 @@ async fn run_mint_and_exchange(
 }
 
 async fn run_mint(router: &Router, relay: &FakeRelay, browser: &TestBrowserKey) -> String {
-    let jws = relay.sign_relay_jws(&mint_claims(relay, &browser.jkt, "mint_nonce_12345678"));
+    let jws = relay.sign_relay_jws(&mint_claims(relay, &browser.jkt));
     let (wrong_status, _, _) = send(
         router,
         Request::builder()
@@ -316,7 +361,7 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     let proof = browser.proof(
         "POST",
         &format!("{TEST_ORIGIN}/api/connect/session"),
-        "jti_exchange_123456",
+        &format!("exchange_{}", browser.jkt),
         None,
     );
     let (ex_status, ex_headers, ex_body) = send(
@@ -396,18 +441,18 @@ async fn verify_dpop_ui_and_routes(router: &Router, browser: &TestBrowserKey, ac
     );
 }
 
-async fn verify_dpop_renew_and_handoff(
+async fn send_renewal(
     router: &Router,
     browser: &TestBrowserKey,
     access_token: &str,
-) -> String {
+) -> (StatusCode, HeaderMap, Value) {
     let renew_proof = browser.proof(
         "POST",
         &format!("{TEST_ORIGIN}/api/connect/renew"),
         "jti_renew_123456789",
         None,
     );
-    let (rn_status, rn_headers, rn_body) = send(
+    send(
         router,
         Request::builder()
             .method("POST")
@@ -418,7 +463,15 @@ async fn verify_dpop_renew_and_handoff(
             .body(Body::empty())
             .unwrap(),
     )
-    .await;
+    .await
+}
+
+async fn verify_dpop_renew_and_handoff(
+    router: &Router,
+    browser: &TestBrowserKey,
+    access_token: &str,
+) -> String {
+    let (rn_status, rn_headers, rn_body) = send_renewal(router, browser, access_token).await;
     assert_eq!(rn_status, StatusCode::OK, "renew failed: {rn_body}");
     assert!(rn_headers.contains_key(header::SET_COOKIE));
     let new_token = rn_body["access_token"].as_str().unwrap().to_owned();

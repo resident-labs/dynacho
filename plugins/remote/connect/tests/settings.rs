@@ -316,6 +316,7 @@ async fn approving_a_waiting_device_trusts_it_and_denying_drops_the_request() {
 #[tokio::test]
 async fn revoking_a_device_or_a_sign_in_asks_first() {
     let pane = Pane::new().await;
+    pane.link().await;
     let now = pane.host.now();
     let phone = TestBrowserKey::from_seed([7; 32]);
     let host = pane.host.as_ref();

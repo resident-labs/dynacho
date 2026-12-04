@@ -9,6 +9,11 @@ use crate::store;
 
 use super::SessionManager;
 
+pub(super) enum Admission {
+    Access,
+    Renew,
+}
+
 struct RotateInput<'a> {
     origin: &'a str,
     session: &'a ConnectSession,
@@ -56,16 +61,10 @@ impl SessionManager {
         if require_origin && !creds.origin.is_empty() && session.origin != creds.origin {
             return Ok(None);
         }
-        let Some(link) = store::get_link(host).await? else {
-            return Ok(None);
-        };
-        if !link.linked || link.generation != session.generation || session.epoch < link.epoch {
-            return Ok(None);
+        match admit(host, session, now, Admission::Renew).await? {
+            AuthOutcome::Session(session) => Ok(Some(*session)),
+            _ => Ok(None),
         }
-        if now >= session.end {
-            return Ok(None);
-        }
-        Ok(Some(session))
     }
 
     pub async fn renew(
@@ -255,7 +254,7 @@ impl SessionManager {
         if session.jkt != verified.jkt {
             return Ok(AuthOutcome::Unauthorized);
         }
-        check_session_validity(host, session, now).await
+        admit(host, session, now, Admission::Access).await
     }
 
     async fn authenticate_cookie(
@@ -272,7 +271,7 @@ impl SessionManager {
         if !origin.is_empty() && session.origin != origin {
             return Ok(AuthOutcome::Unauthorized);
         }
-        check_session_validity(host, session, now).await
+        admit(host, session, now, Admission::Access).await
     }
 }
 
@@ -288,10 +287,21 @@ async fn evaluate_grant(
     Ok(())
 }
 
-async fn check_session_validity(
+pub(crate) async fn is_session_valid(host: &dyn Host, id: &str) -> bool {
+    let Ok(Some(session)) = store::get_session(host, id).await else {
+        return false;
+    };
+    matches!(
+        admit(host, session, host.now_secs(), Admission::Access).await,
+        Ok(AuthOutcome::Session(_))
+    )
+}
+
+pub(super) async fn admit(
     host: &dyn Host,
     session: ConnectSession,
     now: i64,
+    admission: Admission,
 ) -> Result<AuthOutcome, ConnectError> {
     let Some(link) = store::get_link(host).await? else {
         return Ok(AuthOutcome::Ended);
@@ -302,7 +312,11 @@ async fn check_session_validity(
     if now >= session.end {
         return Ok(AuthOutcome::Ended);
     }
-    if now >= session.access_until {
+    let expired = matches!(admission, Admission::Access) && now >= session.access_until;
+    if store::is_session_revoked(host, &session.id).await? {
+        return Ok(AuthOutcome::Ended);
+    }
+    if expired {
         return Ok(AuthOutcome::Expired);
     }
     Ok(AuthOutcome::Session(Box::new(session)))
