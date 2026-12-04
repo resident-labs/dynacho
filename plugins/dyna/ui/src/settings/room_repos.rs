@@ -136,6 +136,7 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
     let label = nodes::boxed(
         NodeStyle {
             max_width: Some(360),
+            padding_y: Some(2),
             ..NodeStyle::default()
         },
         vec![nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default)],
@@ -156,27 +157,21 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
             gap: Some(6),
             ..NodeStyle::default()
         },
-        vec![
-            nodes::text("PR events", TextSize::Xs, UiTone::Muted),
-            toggle,
-        ],
+        vec![nodes::text("PR events", TextSize::Xs, UiTone::Muted), toggle],
     );
-    let remove = Action::new(
-        ID,
-        &format!("dyna.ui.settings.room-repo-remove.{room_id}.{}", repo.repo),
-        SERVICE,
-        ACTION_REMOVE,
-    )
-    .icon("trash")
-    .tooltip("Remove repository")
-    .variant(ButtonVariant::CompactIcon)
-    .payload(json!({ "room_id": room_id, "repo": repo.repo }))
-    .build();
+    let remove_id = format!("dyna.ui.settings.room-repo-remove.{room_id}.{}", repo.repo);
+    let remove = Action::new(ID, &remove_id, SERVICE, ACTION_REMOVE)
+        .icon("trash")
+        .tooltip("Remove repository")
+        .variant(ButtonVariant::CompactIcon)
+        .payload(json!({ "room_id": room_id, "repo": repo.repo }))
+        .build();
     let controls = nodes::boxed(
         NodeStyle {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
             gap: Some(10),
+            padding_y: Some(4),
             ..NodeStyle::default()
         },
         vec![pr_events, remove],
@@ -185,10 +180,10 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
         NodeStyle {
             axis: Axis::Vertical,
             padding_x: Some(12),
-            padding_y: Some(10),
+            padding_y: Some(6),
             ..NodeStyle::default()
         },
-        vec![nodes::row(12, vec![label, UiNode::Spacer, controls])],
+        vec![nodes::row(0, vec![label, UiNode::Spacer, controls])],
     )
 }
 
