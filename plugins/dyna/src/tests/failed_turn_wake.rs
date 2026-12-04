@@ -41,13 +41,9 @@ async fn failed_turn_with_local_steer_does_not_immediately_rewake_in_loop() {
     .unwrap();
 
     let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
-    let pending: Vec<(bool, bool)> = rt
-        .open_deliveries
-        .iter()
-        .filter(|d| d.state == DeliveryState::Pending && d.surface == Surface::Feed)
-        .map(|d| (d.wake, d.steered))
-        .collect();
-    assert_eq!(pending, vec![(false, false), (false, false)]);
+    let feed: Vec<_> = rt.open_deliveries.iter().filter(|d| d.surface == Surface::Feed).collect();
+    assert_eq!(feed.len(), 2);
+    assert!(feed.iter().all(|d| d.state == DeliveryState::Read));
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(!wakes.iter().any(|(_, sid)| sid == root_id));
 }
@@ -106,9 +102,7 @@ async fn failed_turn_with_sent_steer_does_not_immediately_rewake_in_loop() {
 
     let rt = load_session(&state, &host, room_id, &sid).await.unwrap().value;
     assert_eq!(rt.open_deliveries.len(), 1);
-    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
-    assert!(!rt.open_deliveries[0].wake);
-    assert!(!rt.open_deliveries[0].steered);
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Read);
     let wakes = host.wakes.lock().unwrap_or_else(|e| e.into_inner()).clone();
     assert!(!wakes.iter().any(|(_, id)| id == &sid));
 }

@@ -32,6 +32,7 @@ use crate::wake;
 
 mod handoff_boundary;
 mod handoff_log;
+mod terminal_recovery;
 mod job_replies;
 mod pre_model_tests;
 mod runtime_route;
@@ -84,6 +85,7 @@ struct FakeHost {
     timers: Mutex<Vec<ScheduleTimerReq>>,
     sessions: Mutex<BTreeMap<String, nacho_contracts::session::SessionMeta>>,
     sandbox_ensures: Mutex<Vec<(String, String)>>,
+    sandbox_not_ready: Mutex<bool>,
     sandbox_instance_id: Mutex<Option<String>>,
     workspace_prepares: Mutex<Vec<Value>>,
     workspace_prepare_error: Mutex<Option<String>>,
@@ -454,7 +456,7 @@ impl FakeHost {
         json!({
             "session_id": sid,
             "runtime_id": rid,
-            "ready": true,
+            "ready": !*self.sandbox_not_ready.lock().unwrap(),
             "instance_id": instance_id,
         })
     }
@@ -1509,7 +1511,7 @@ async fn claim_pending_as_orphan(state: &RoomsState, host: &FakeHost, room_id: &
 }
 
 #[tokio::test]
-async fn reconcile_startup_recovers_unposted_orphan_requeues_inputs_and_wakes() {
+async fn reconcile_startup_recovers_unposted_orphan_without_replaying_and_wakes() {
     let state = RoomsState::new(RoomsConfig::default());
     let host = FakeHost::default();
     let created = setup_room(&state, &host).await;
@@ -1528,8 +1530,10 @@ async fn reconcile_startup_recovers_unposted_orphan_requeues_inputs_and_wakes() 
     let rt = load_session(&state, &host, room_id, root_id).await.unwrap().value;
     assert!(rt.active_turn.is_none());
     assert_eq!(rt.open_deliveries.len(), 2);
-    assert!(rt.open_deliveries.iter().all(|d| d.state == DeliveryState::Pending && d.wake && d.turn.is_none()));
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Read);
     assert_eq!(rt.open_deliveries[1].surface, Surface::Engine);
+    assert_eq!(rt.open_deliveries[1].state, DeliveryState::Pending);
+    assert_eq!(rt.replies_owed.len(), 1);
 
     let feed = store::read_feed(&host, room_id, 0, None).await.unwrap();
     assert!(!feed.iter().any(|e| e.post.text.contains("turn failed")));

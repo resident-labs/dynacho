@@ -60,13 +60,13 @@ async fn clear_cuts_selection_at_the_tail_but_exact_history_still_reads_old_inpu
     })).unwrap();
     let seq = handoff_boundary::ensure(&host, &sid).await.unwrap();
     assert!(
-        handoff_context::select(&host, &request, seq)
+        handoff_context::select(&host, &request, seq, None)
             .await
             .unwrap()
             .is_none()
     );
     log(&host, &sid, 44, "after the boundary");
-    let inline = handoff_context::select(&host, &request, seq)
+    let inline = handoff_context::select(&host, &request, seq, None)
         .await
         .unwrap()
         .unwrap();

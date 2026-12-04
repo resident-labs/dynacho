@@ -26,7 +26,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     action: WakeAction,
-) -> (String, Option<u32>, Result<TurnRes, HostError>) {
+) -> (String, Option<u32>, Result<TurnRes, HostError>, bool) {
     match action {
         WakeAction::Start {
             turn_id,
@@ -35,7 +35,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
             attachments,
             step_budget,
         } => {
-            let res = start_turn(
+            let request = prepare_input(
                 host,
                 session_id,
                 &turn_id,
@@ -47,7 +47,17 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
                 },
             )
             .await;
-            (turn_id, step_budget, res)
+            match request {
+                Ok(request) => {
+                    let result = execute_run_turn(host, &request).await;
+                    let _ = handoff_log::reconcile(host, session_id).await;
+                    (turn_id, step_budget, result, false)
+                }
+                Err(error) => {
+                    let deferred = error.code == "account_switch";
+                    (turn_id, step_budget, Err(error), deferred)
+                }
+            }
         }
         WakeAction::Resume {
             turn_id,
@@ -58,7 +68,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
                 step_budget,
             };
             let res = execute_resume_turn(host, &req).await;
-            (turn_id, step_budget, res)
+            (turn_id, step_budget, res, false)
         }
     }
 }
@@ -70,12 +80,12 @@ struct TurnInput {
     step_budget: Option<u32>,
 }
 
-async fn start_turn<H: Host + ?Sized>(
+async fn prepare_input<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     turn_id: &str,
     input: TurnInput,
-) -> Result<TurnRes, HostError> {
+) -> Result<RunTurnReq, HostError> {
     handoff_log::reconcile(host, session_id).await?;
     let model = profile::turn_model(host, session_id).await?;
     let mut request = RunTurnReq {
@@ -100,9 +110,7 @@ async fn start_turn<H: Host + ?Sized>(
         let _ = call_void(host, services::SESSION, "append_event", &notice).await;
         return Err(error);
     }
-    let result = execute_run_turn(host, &request).await;
-    let _ = handoff_log::reconcile(host, session_id).await;
-    result
+    Ok(request)
 }
 
 async fn execute_run_turn<H: Host + ?Sized>(
