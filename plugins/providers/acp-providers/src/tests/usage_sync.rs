@@ -127,6 +127,7 @@ async fn vibe_usage_sync_falls_back_to_unsupported_when_binary_missing_and_remov
         vec![Arc::new(VibeVendor::new(PathBuf::from(
             "/nonexistent/vibe-bin/vibe-acp",
         )))],
+        crate::tests::test_process_runtime(),
     );
     let host = SyncMockHost {
         accounts: vec![sample_vibe_account()],
@@ -177,7 +178,7 @@ async fn vibe_app_server_pushes_live_budget_snapshot_and_handles_null_budget() {
             data_dir: &data_dir,
             binary: Some(acp_bin.as_path()),
             timeout: Duration::from_secs(5),
-            runtime: Some(&runtime),
+            runtime: &runtime,
         },
         &sample_vibe_account(),
     )
@@ -239,7 +240,7 @@ async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
             data_dir: &data_dir,
             binary: Some(claude_bin),
             timeout: Duration::from_secs(5),
-            runtime: Some(&runtime),
+            runtime: &runtime,
         },
         &sample_claude_account(),
     )
@@ -322,6 +323,7 @@ async fn claude_missing_binary_and_refresh_requested_topic_routing() {
                 "/nonexistent/vibe-bin/vibe-acp",
             ))),
         ],
+        crate::tests::test_process_runtime(),
     );
     handle_refresh_requested(&state, &host, Some(&claude_source_id("claude_acct_1"))).await;
     let targeted = host.usage_calls.lock().unwrap().clone();
@@ -353,6 +355,7 @@ async fn usage_sync_silently_noops_when_model_usage_unmounted() {
                 "/nonexistent/vibe-bin/vibe-acp",
             ))),
         ],
+        crate::tests::test_process_runtime(),
     );
     let host = SyncMockHost {
         accounts: vec![sample_vibe_account(), sample_claude_account()],
@@ -438,56 +441,6 @@ impl ProcessRuntime for SilentRuntime {
                 guard,
             })
         })
-    }
-}
-
-#[cfg(unix)]
-#[tokio::test]
-async fn usage_sync_reports_probe_failed_when_runtime_missing() {
-    let data_dir = temp_data_dir("usage-missing-runtime");
-    let host = SyncMockHost {
-        accounts: vec![sample_claude_account(), sample_vibe_account()],
-        usage_mounted: true,
-        usage_calls: Mutex::new(Vec::new()),
-    };
-    let acp_bin = Path::new(VIBE_APP_SERVER_FIXTURE).with_file_name("vibe-acp");
-    sync_claude_summary(
-        &host,
-        UsageProbeConfig {
-            data_dir: &data_dir,
-            binary: Some(Path::new(CLAUDE_USAGE_FIXTURE)),
-            timeout: Duration::from_secs(5),
-            runtime: None,
-        },
-        &sample_claude_account(),
-    )
-    .await;
-    sync_vibe_summary(
-        &host,
-        UsageProbeConfig {
-            data_dir: &data_dir,
-            binary: Some(acp_bin.as_path()),
-            timeout: Duration::from_secs(5),
-            runtime: None,
-        },
-        &sample_vibe_account(),
-    )
-    .await;
-    let calls = host.usage_calls.lock().unwrap().clone();
-    let snapshots: Vec<&Value> = calls
-        .iter()
-        .filter(|(m, _)| m == "report_snapshot")
-        .map(|(_, v)| v)
-        .collect();
-    assert_eq!(snapshots.len(), 2);
-    for snap in snapshots {
-        assert_eq!(snap["accounts"][0]["unavailable"]["reason"], "probe_failed");
-        assert!(
-            snap["accounts"][0]["unavailable"]["message"]
-                .as_str()
-                .unwrap_or_default()
-                .contains("runtime is not configured")
-        );
     }
 }
 

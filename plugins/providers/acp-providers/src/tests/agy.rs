@@ -174,7 +174,7 @@ async fn login_flow_copies_opaque_token_and_cleans_scratch_dir() {
     let dir = temp_data_dir("agy-login");
     let script = write_fake_login_script(&dir);
     let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
-    let state = AgentCliState::new(dir.clone(), vec![vendor]);
+    let state = AgentCliState::new(dir.clone(), vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: dyna_accounts_contracts::PendingSignIn = decode(
@@ -273,7 +273,7 @@ async fn login_flow_without_label_assigns_numbered_default_and_jwt_identity() {
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
     }
     let vendor: Arc<dyn AcpVendor> = Arc::new(AgyVendor::new(script, "dyna-agy-hook"));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = FakeHost::new();
 
     let started: dyna_accounts_contracts::PendingSignIn = decode(

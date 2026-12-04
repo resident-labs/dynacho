@@ -125,7 +125,7 @@ async fn missing_agy_runs_installer_and_transitions_into_oauth_signin() {
         AgyVendor::new(target.clone(), "dyna-agy-hook")
             .with_install_spec(fake_agy_install_spec(&target)),
     );
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = Arc::new(FakeHost::new());
     attach_notifier(&state, &host);
 
@@ -174,7 +174,7 @@ async fn outdated_agy_without_acp_is_replaced_and_transitions_into_signin() {
         AgyVendor::new(target.clone(), "dyna-agy-hook")
             .with_install_spec(fake_agy_install_spec(&target)),
     );
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = Arc::new(FakeHost::new());
     attach_notifier(&state, &host);
 
@@ -206,7 +206,7 @@ async fn missing_vibe_runs_installer_and_transitions_into_browser_poll() {
     let vendor: Arc<dyn AcpVendor> = Arc::new(
         VibeVendor::new(target.clone()).with_install_spec(fake_vibe_install_spec(&target)),
     );
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = Arc::new(FakeHost::new());
     attach_notifier(&state, &host);
 
@@ -255,7 +255,7 @@ async fn failed_installer_sets_clear_error_and_emits_ui_updated() {
     };
     let vendor: Arc<dyn AcpVendor> =
         Arc::new(AgyVendor::new(target, "dyna-agy-hook").with_install_spec(spec));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = Arc::new(FakeHost::new());
     attach_notifier(&state, &host);
 
@@ -300,7 +300,7 @@ async fn signin_cancel_aborts_in_progress_install_and_clears_pending() {
     };
     let vendor: Arc<dyn AcpVendor> =
         Arc::new(AgyVendor::new(target, "dyna-agy-hook").with_install_spec(spec));
-    let state = AgentCliState::new(dir, vec![vendor]);
+    let state = AgentCliState::new(dir, vec![vendor], crate::tests::test_process_runtime());
     let host = Arc::new(FakeHost::new());
     attach_notifier(&state, &host);
 

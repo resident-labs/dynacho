@@ -42,12 +42,16 @@ pub struct AgentCliState {
     pub(crate) boxed_mcp_base_url: Option<String>,
     pub cancel_timeout: Duration,
     pub client_factory: Option<ClientFactory>,
-    process_runtime: Mutex<Option<Arc<dyn ProcessRuntime>>>,
+    process_runtime: Arc<dyn ProcessRuntime>,
     ui_notifier: Mutex<Option<UiNotifier>>,
 }
 
 impl AgentCliState {
-    pub fn new(data_dir: PathBuf, vendors: Vec<Arc<dyn AcpVendor>>) -> Self {
+    pub fn new(
+        data_dir: PathBuf,
+        vendors: Vec<Arc<dyn AcpVendor>>,
+        process_runtime: Arc<dyn ProcessRuntime>,
+    ) -> Self {
         let vendors = vendors
             .into_iter()
             .map(|v| (v.provider().id, v))
@@ -61,7 +65,7 @@ impl AgentCliState {
             boxed_mcp_base_url: None,
             cancel_timeout: DEFAULT_CANCEL_TIMEOUT,
             client_factory: None,
-            process_runtime: Mutex::new(None),
+            process_runtime,
             ui_notifier: Mutex::new(None),
         }
     }
@@ -89,15 +93,8 @@ impl AgentCliState {
             .clone()
     }
 
-    pub fn set_process_runtime(&self, runtime: Arc<dyn ProcessRuntime>) {
-        *self.process_runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
-    }
-
-    pub(crate) fn process_runtime(&self) -> Option<Arc<dyn ProcessRuntime>> {
-        self.process_runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+    pub(crate) fn process_runtime(&self) -> Arc<dyn ProcessRuntime> {
+        Arc::clone(&self.process_runtime)
     }
 
     pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {
@@ -114,13 +111,14 @@ impl AgentCliState {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
         }
-        let runtime = self.process_runtime().ok_or_else(|| {
-            HostError::new(
-                "cli_runtime_unavailable",
-                "agent CLI process runtime is not configured",
-            )
-        })?;
-        SessionClient::spawn_via_runtime(runtime, transport, spec, cwd, allowed_mcp_servers).await
+        SessionClient::spawn_via_runtime(
+            self.process_runtime(),
+            transport,
+            spec,
+            cwd,
+            allowed_mcp_servers,
+        )
+        .await
     }
 
     pub(crate) fn account_dir(&self, provider_id: &str, account_id: &str) -> PathBuf {

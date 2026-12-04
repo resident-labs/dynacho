@@ -27,13 +27,12 @@ const VIBE_BINARY_MISSING_MSG: &str =
     "vibe-app-server was not found; install Mistral Vibe CLI or add a Mistral Vibe API key in Settings > Usage.";
 const CLAUDE_BINARY_MISSING_MSG: &str =
     "Claude Code CLI was not found; install Claude Code or add a standalone Claude token in Settings > Usage.";
-const RUNTIME_UNAVAILABLE_MSG: &str = "agent CLI process runtime is not configured";
 
 pub(crate) struct UsageProbeConfig<'a> {
     pub(crate) data_dir: &'a Path,
     pub(crate) binary: Option<&'a Path>,
     pub(crate) timeout: Duration,
-    pub(crate) runtime: Option<&'a dyn ProcessRuntime>,
+    pub(crate) runtime: &'a dyn ProcessRuntime,
 }
 
 pub(crate) fn vibe_source_id(account_id: &str) -> String {
@@ -101,7 +100,7 @@ pub(crate) async fn sync_all_vibe_accounts<H: Host + ?Sized>(state: &AgentCliSta
                 data_dir: &state.data_dir,
                 binary: state.vibe_binary_path(),
                 timeout: DEFAULT_BUDGET_TIMEOUT,
-                runtime: runtime.as_deref(),
+                runtime: &*runtime,
             },
             &acct,
         )
@@ -123,7 +122,7 @@ pub(crate) async fn sync_vibe_account<H: Host + ?Sized>(
                 data_dir: &state.data_dir,
                 binary: state.vibe_binary_path(),
                 timeout: DEFAULT_BUDGET_TIMEOUT,
-                runtime: runtime.as_deref(),
+                runtime: &*runtime,
             },
             &acct,
         )
@@ -140,7 +139,7 @@ pub(crate) async fn sync_all_claude_accounts<H: Host + ?Sized>(state: &AgentCliS
                 data_dir: &state.data_dir,
                 binary: state.claude_binary_path(),
                 timeout: DEFAULT_USAGE_TIMEOUT,
-                runtime: runtime.as_deref(),
+                runtime: &*runtime,
             },
             &acct,
         )
@@ -162,7 +161,7 @@ pub(crate) async fn sync_claude_account<H: Host + ?Sized>(
                 data_dir: &state.data_dir,
                 binary: state.claude_binary_path(),
                 timeout: DEFAULT_USAGE_TIMEOUT,
-                runtime: runtime.as_deref(),
+                runtime: &*runtime,
             },
             &acct,
         )
@@ -212,16 +211,11 @@ pub(crate) async fn sync_claude_summary<H: Host + ?Sized>(
         .join(CLAUDE_PROVIDER_ID)
         .join("accounts")
         .join(&acct.id);
-    let outcome = match (resolve_claude_binary(config.binary), config.runtime) {
-        (None, _) => Err(ClaudeUsageError::Unsupported(
+    let outcome = match resolve_claude_binary(config.binary) {
+        Some(bin) => fetch_claude_usage(config.runtime, &bin, &account_dir, config.timeout).await,
+        None => Err(ClaudeUsageError::Unsupported(
             CLAUDE_BINARY_MISSING_MSG.to_owned(),
         )),
-        (Some(_), None) => Err(ClaudeUsageError::ProbeFailed(
-            RUNTIME_UNAVAILABLE_MSG.to_owned(),
-        )),
-        (Some(bin), Some(runtime)) => {
-            fetch_claude_usage(runtime, &bin, &account_dir, config.timeout).await
-        }
     };
     let now_secs = now_unix_secs();
     let snapshot_body = build_claude_snapshot_body(&source_id, acct, now_secs, outcome);
@@ -259,16 +253,11 @@ pub(crate) async fn sync_vibe_summary<H: Host + ?Sized>(
         .join(VIBE_PROVIDER_ID)
         .join("accounts")
         .join(&acct.id);
-    let outcome = match (resolve_app_server_binary(config.binary), config.runtime) {
-        (None, _) => Err(VibeBudgetError::Unsupported(
+    let outcome = match resolve_app_server_binary(config.binary) {
+        Some(bin) => fetch_vibe_budget(config.runtime, &bin, &account_dir, config.timeout).await,
+        None => Err(VibeBudgetError::Unsupported(
             VIBE_BINARY_MISSING_MSG.to_owned(),
         )),
-        (Some(_), None) => Err(VibeBudgetError::ProbeFailed(
-            RUNTIME_UNAVAILABLE_MSG.to_owned(),
-        )),
-        (Some(bin), Some(runtime)) => {
-            fetch_vibe_budget(runtime, &bin, &account_dir, config.timeout).await
-        }
     };
     let now_secs = now_unix_secs();
     let snapshot_body = build_vibe_snapshot_body(&source_id, acct, now_secs, outcome);
