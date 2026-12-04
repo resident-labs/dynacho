@@ -252,7 +252,7 @@ async fn load_events<H: Host + ?Sized>(
     session_id: &str,
 ) -> Result<LoadedEvents, HostError> {
     let mut cursor = 0;
-    let mut total_bytes = 0;
+    let mut total_bytes: usize = 0;
     let mut hash = FNV_OFFSET_BASIS;
     let mut retained = VecDeque::new();
     loop {
