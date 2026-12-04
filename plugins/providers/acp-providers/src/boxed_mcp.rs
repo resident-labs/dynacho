@@ -3,9 +3,12 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use axum::http::Uri;
-use dyna_session_contracts::{BoxedToolCall, TOPIC_BOXED_TOOL_CALL};
+use dyna_session_contracts::{
+    BoxedRequestStatus, BoxedToolCall, TOPIC_BOXED_REQUEST_STATUS, TOPIC_BOXED_TOOL_CALL,
+};
 use nacho_contracts::tools::InvokeToolReq;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::time::Instant;
 
@@ -192,6 +195,41 @@ pub(crate) async fn authorize_call<H: Host + ?Sized>(
         Some(denial) => Err(HostError::new("tool_excluded", denial)),
         None => Ok(()),
     }
+}
+
+pub(crate) async fn request_status<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    params: Value,
+) -> Result<Value, HostError> {
+    #[derive(Deserialize)]
+    struct Params {
+        id: String,
+    }
+
+    let Params { id } = decode(params)?;
+    let query = BoxedRequestStatus {
+        session_id: session_id.to_owned(),
+        id,
+        outcome: None,
+    };
+    let reply = host
+        .emit(TOPIC_BOXED_REQUEST_STATUS, encode(&query)?)
+        .await?;
+    let status: BoxedRequestStatus = decode(reply)?;
+    if status.session_id != query.session_id || status.id != query.id {
+        return Err(HostError::new(
+            "request_status_mismatch",
+            "Request status did not match this query.",
+        ));
+    }
+    let outcome = status.outcome.ok_or_else(|| {
+        HostError::new(
+            "request_status_unavailable",
+            "Request status is unavailable.",
+        )
+    })?;
+    encode(&outcome)
 }
 
 fn valid_path_id(id: &str) -> bool {

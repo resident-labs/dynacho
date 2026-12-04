@@ -399,8 +399,13 @@ async fn dispatch_satellite<H: Host + ?Sized>(
             let req: SessionIdReq = decode(input)?;
             encode(&profile::get_session(host, &req.session_id).await?)
         }
-        "get_handoff_markers" => encode(&crate::handoff_log::get_marks(host, decode(input)?).await?),
-        _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
+        "get_handoff_markers" => {
+            encode(&crate::handoff_log::get_marks(host, decode(input)?).await?)
+        }
+        _ => Err(HostError::new(
+            "unknown_method",
+            format!("unknown method {method}"),
+        )),
     }
 }
 
@@ -451,14 +456,13 @@ pub(crate) async fn check_approval<H: Host + ?Sized>(
             .cloned()
             .unwrap_or(Value::Null)),
         Some("pending") => {
-            let op_id = op
-                .and_then(|o| o.get("id"))
-                .and_then(Value::as_str)
-                .unwrap_or("unknown");
-            Err(HostError::new(
+            let op_id = op.and_then(|o| o.get("id")).and_then(Value::as_str);
+            let mut error = HostError::new(
                 "approval_pending",
-                format!("approval pending: {op_id}"),
-            ))
+                format!("approval pending: {}", op_id.unwrap_or("unknown")),
+            );
+            error.request_id = op_id.map(str::to_owned);
+            Err(error)
         }
         Some("failed") => Err(HostError::new(
             "approval_failed",

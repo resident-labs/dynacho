@@ -1,6 +1,9 @@
 use std::sync::Mutex;
 
-use nacho_kernel::{BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance};
+use dyna_session_contracts::TOPIC_BOXED_REQUEST_STATUS;
+use nacho_kernel::{
+    BoxFuture, Context, InterceptOutcome, KernelError, Manifest, Payload, PluginInstance,
+};
 use serde_json::Value;
 
 use crate::api::{self, CallMeta};
@@ -99,6 +102,7 @@ impl PluginInstance for DynaOpsNativePlugin {
         Box::pin(async move {
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.intercept(TOPIC_APPROVAL_CHECK, 0)?;
+            let _ = ctx.intercept(TOPIC_BOXED_REQUEST_STATUS, 0)?;
             let _ = ctx.subscribe(TOPIC_TRANSFERRED)?;
             let _ = ctx.subscribe(TOPIC_SESSION_CLOSED)?;
             let _ = ctx.subscribe(TOPIC_TICK)?;
@@ -170,16 +174,25 @@ impl PluginInstance for DynaOpsNativePlugin {
         data: Payload,
     ) -> BoxFuture<'a, Result<InterceptOutcome, KernelError>> {
         Box::pin(async move {
-            if topic != TOPIC_APPROVAL_CHECK {
-                return Ok(InterceptOutcome::Pass(data));
-            }
-            let ctx = self.mounted_ctx()?;
-            let host = ContextHost { ctx };
-            let value = request_json(&data)?;
-            let output = api::on_approval_check(&host, &self.gate, value)
-                .await
-                .map_err(kernel_error)?;
-            Ok(InterceptOutcome::Halt(Payload::json(&output)?))
+            let host = ContextHost {
+                ctx: self.mounted_ctx()?,
+            };
+            let output = match topic {
+                TOPIC_APPROVAL_CHECK => {
+                    let output = api::on_approval_check(&host, &self.gate, request_json(&data)?)
+                        .await
+                        .map_err(kernel_error)?;
+                    Payload::json(&output)?
+                }
+                TOPIC_BOXED_REQUEST_STATUS => {
+                    let status = crate::boxed_request::status(&host, data.parse_json()?)
+                        .await
+                        .map_err(kernel_error)?;
+                    Payload::json(&status)?
+                }
+                _ => return Ok(InterceptOutcome::Pass(data)),
+            };
+            Ok(InterceptOutcome::Halt(output))
         })
     }
 }

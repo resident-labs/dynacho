@@ -372,7 +372,10 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        .and_then(|h| h.strip_prefix("Bearer ").or_else(|| h.strip_prefix("bearer ")))
+        .and_then(|h| {
+            h.strip_prefix("Bearer ")
+                .or_else(|| h.strip_prefix("bearer "))
+        })
         .map(str::trim)
 }
 
@@ -403,6 +406,9 @@ async fn dispatch_rpc<H: Host + ?Sized>(
         "notifications/initialized" | "ping" => Ok(json!({})),
         "tools/list" => sandbox_tools_list(host, sid, &caller).await,
         "tools/call" => sandbox_tools_call(host, sid, caller, params).await,
+        "requests/status" if matches!(caller, Caller::Boxed(_)) => {
+            boxed_mcp::request_status(host, sid, params).await
+        }
         _ => Err(HostError::new(
             "method_not_found",
             format!("unknown MCP method {method}"),

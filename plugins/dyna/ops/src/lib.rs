@@ -4,6 +4,8 @@
 mod api;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod authority;
+#[cfg(any(target_arch = "wasm32", feature = "native"))]
+mod boxed_request;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]
 mod decide;
 #[cfg(any(target_arch = "wasm32", feature = "native", test))]

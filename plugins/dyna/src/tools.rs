@@ -9,10 +9,8 @@ use crate::forward;
 use crate::host::{Host, HostError, call_void, decode, encode};
 use crate::manifest::{ID, SERVICE};
 use crate::models::SessionBehavior;
+use crate::ops::{self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq};
 use crate::profile::{self, SetProfileReq};
-use crate::ops::{
-    self, CloseSessionReq, MoveSessionReq, PostInput, PostReq, StartSessionReq,
-};
 use dyna_room::types::{Principal, Surface};
 
 pub(crate) struct ToolTarget<'a> {
@@ -87,9 +85,18 @@ pub(crate) async fn invoke_tool_for_session<H: Host + ?Sized>(
     let caller = Principal::session(target.session_id);
     match target.tool_name {
         "post" => {
-            run_post_tool(state, host, target.room_id, target.session_id, decode(arguments)?).await
+            run_post_tool(
+                state,
+                host,
+                target.room_id,
+                target.session_id,
+                decode(arguments)?,
+            )
+            .await
         }
-        "session" => run_session_tool(state, host, target.room_id, caller, decode(arguments)?).await,
+        "session" => {
+            run_session_tool(state, host, target.room_id, caller, decode(arguments)?).await
+        }
         dyna_room::tools::HISTORY_TOOL => {
             crate::history::read(host, target.session_id, arguments).await
         }
@@ -153,7 +160,15 @@ async fn run_session_tool<H: Host + ?Sized>(
     let outcome = dispatch_session_action(state, host, room_id, caller, args).await;
     match outcome {
         Ok(value) => Ok(ok_tool(&format!("session.{action} ok"), value.to_string())),
-        Err(err) => Ok(err_tool(&err.code, &err.message)),
+        Err(err) => {
+            let output = match err.request_id {
+                Some(id) => {
+                    json!({"id": id, "state": "pending", "message": err.message}).to_string()
+                }
+                None => err.message,
+            };
+            Ok(err_tool(&err.code, &output))
+        }
     }
 }
 
@@ -165,7 +180,9 @@ async fn dispatch_session_action<H: Host + ?Sized>(
     args: SessionToolArgs,
 ) -> Result<Value, HostError> {
     match args.action.as_str() {
-        "start" => encode(&ops::start_session(state, host, caller, start_req(room_id, args)?).await?),
+        "start" => {
+            encode(&ops::start_session(state, host, caller, start_req(room_id, args)?).await?)
+        }
         "set_profile" => {
             let session_id = args.session.ok_or_else(|| {
                 HostError::new("invalid_args", "session.set_profile requires session")
