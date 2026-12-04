@@ -7,8 +7,8 @@ use crate::route::Endpoint;
 use crate::settle::NoticeKind;
 use crate::tree::{Node, Tree};
 use crate::types::{
-    AttachmentRef, BoxState, BoxWant, Delivery, PendingReason, PostCreated, Principal,
-    ReplyChannel, RoomId, SessionId, SessionState, Surface, default_true,
+    AttachmentRef, BoxState, BoxWant, Conversation, Delivery, PendingReason, PostCreated,
+    Principal, ReplyChannel, RoomId, SessionId, SessionState, Surface, default_true,
 };
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -155,6 +155,12 @@ pub struct FeedEntry {
     pub attachments: Vec<AttachmentRef>,
 }
 
+impl FeedEntry {
+    pub fn is_room_feed(&self) -> bool {
+        self.surface != Surface::Dm && matches!(self.post.home, Conversation::Feed)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EntryDelivery {
     pub to: Principal,
@@ -279,6 +285,23 @@ pub struct ReadFeedReq {
     pub after_seq: u64,
     #[serde(default)]
     pub limit: Option<usize>,
+}
+
+pub const MAX_FEED_TAIL_LIMIT: usize = 2000;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadFeedTailReq {
+    pub room_id: String,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub feed_only: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReadFeedTailRes {
+    pub head_seq: u64,
+    pub entries: Vec<FeedEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

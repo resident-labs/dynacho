@@ -1,6 +1,6 @@
-use dyna_room::api::{FeedEntry, RoomSummary, SessionSummary};
+use dyna_room::api::{FeedEntry, SessionSummary};
 use dyna_room::time::Clock;
-use dyna_room::types::{Conversation, Principal, Surface};
+use dyna_room::types::Principal;
 use nacho_contracts::ui::{
     Align, Axis, BorderSide, ButtonVariant, FontWeightSpec, Justify, NodeStyle, OverflowMode,
     PositionSpec, ShadowSize, SurfaceBg, TextSize, UiNode, UiTone,
@@ -40,49 +40,25 @@ struct Feed<'a> {
     clock: Clock,
 }
 
-pub(crate) fn is_room_feed_entry(entry: &FeedEntry) -> bool {
-    entry.surface != Surface::Dm && matches!(entry.post.home, Conversation::Feed)
-}
-
 pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
-    room: &RoomSummary,
+    room_id: &str,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let mut cursor = window_start(room.feed_head.unwrap_or_default());
-    let mut after = cursor;
-    let mut kept = Vec::new();
-    loop {
-        let page = rooms::read_feed(host, &room.id, after, Some(2 * FEED_TAIL as usize)).await?;
-        let Some(last) = page.last() else {
-            break;
-        };
-        if last.seq <= after {
-            return Err(HostError::new(
-                "feed_cursor",
-                "Room feed cursor did not advance",
-            ));
-        }
-        after = last.seq;
-        kept.extend(page.into_iter().filter(is_room_feed_entry));
-        let excess = kept.len().saturating_sub(2 * FEED_TAIL as usize);
-        kept.drain(..excess);
-    }
-    let before_window = kept.partition_point(|entry| entry.seq <= window_start(after));
-    let excess = kept.len().saturating_sub(FEED_TAIL as usize);
-    kept.drain(..before_window.min(excess));
-    while kept.len() < FEED_TAIL as usize && cursor > 0 {
-        let next = cursor.saturating_sub(FEED_TAIL);
-        let mut earlier: Vec<FeedEntry> =
-            rooms::read_feed(host, &room.id, next, Some(FEED_TAIL as usize))
+    let mut tail = rooms::read_feed_tail(host, room_id, 2 * FEED_TAIL as usize, false).await?;
+    tail.entries.retain(FeedEntry::is_room_feed);
+    let before_window = tail
+        .entries
+        .partition_point(|entry| entry.seq <= window_start(tail.head_seq));
+    let excess = tail.entries.len().saturating_sub(FEED_TAIL as usize);
+    tail.entries.drain(..before_window.min(excess));
+    if tail.entries.len() < FEED_TAIL as usize && tail.head_seq > 2 * FEED_TAIL {
+        return Ok(
+            rooms::read_feed_tail(host, room_id, FEED_TAIL as usize, true)
                 .await?
-                .into_iter()
-                .filter(|entry| entry.seq <= cursor && is_room_feed_entry(entry))
-                .collect();
-        earlier.append(&mut kept);
-        kept = earlier;
-        cursor = next;
+                .entries,
+        );
     }
-    Ok(kept)
+    Ok(tail.entries)
 }
 
 fn window_start(head: u64) -> u64 {
@@ -97,7 +73,7 @@ pub(crate) fn build(
     let feed = Feed { sessions, clock };
     let visible: Vec<&FeedEntry> = entries
         .iter()
-        .filter(|entry| is_room_feed_entry(entry))
+        .filter(|entry| entry.is_room_feed())
         .collect();
     visible
         .chunk_by(|a, b| {

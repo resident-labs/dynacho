@@ -154,6 +154,7 @@ struct FakeHost {
     ui_state: UiState,
     services: Option<ServiceFn>,
     rooms_kernel: OnceCell<Kernel>,
+    feed_reads: Option<Arc<Mutex<Vec<u64>>>>,
     kv: Mutex<BTreeMap<(String, String), Value>>,
     events: Events,
     shell_calls: Mutex<Vec<(String, Value)>>,
@@ -169,7 +170,10 @@ impl FakeHost {
         self.rooms_kernel
             .get_or_init(|| async {
                 let kernel = Kernel::new();
-                let storage = SqliteStoragePlugin::in_memory().unwrap();
+                let storage = feed_tail::RecordingStorage {
+                    inner: SqliteStoragePlugin::in_memory().unwrap(),
+                    reads: self.feed_reads.clone(),
+                };
                 kernel
                     .register_plugin(Arc::new(storage), Payload::empty())
                     .await

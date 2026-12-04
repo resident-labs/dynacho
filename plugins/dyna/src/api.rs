@@ -16,7 +16,7 @@ use crate::manifest::{ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::models::RoomsConfig;
 use crate::ops::{
     self, CloseSessionReq, ExecuteApprovedReq, MoveSessionReq, PostInput, PostReq, ReadFeedReq,
-    StartSessionReq,
+    ReadFeedTailReq, StartSessionReq,
 };
 use crate::pending;
 use crate::profile;
@@ -102,7 +102,8 @@ pub(crate) async fn dispatch<H: Host + ?Sized>(
         | "owner_set_session_runtime"
         | "set_room_runtime"
         | "update_room"
-        | "read_feed" => dispatch_owner(state, host, meta.method, input).await,
+        | "read_feed"
+        | "read_feed_tail" => dispatch_owner(state, host, meta.method, input).await,
         "start_session" | "close_session" | "steer_session" | "set_session_paused" => {
             dispatch_session_lifecycle(state, host, meta.method, input).await
         }
@@ -225,6 +226,10 @@ async fn dispatch_owner<H: Host + ?Sized>(
         "read_feed" => {
             let req: ReadFeedReq = decode(input)?;
             encode(&store::read_feed(host, &req.room_id, req.after_seq, req.limit).await?)
+        }
+        "read_feed_tail" => {
+            let req: ReadFeedTailReq = decode(input)?;
+            encode(&store::read_feed_tail(host, &req.room_id, req.limit, req.feed_only).await?)
         }
         _ => Err(HostError::new("unknown_method", format!("unknown method {method}"))),
     }

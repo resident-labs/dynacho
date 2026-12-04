@@ -1,7 +1,7 @@
 use dyna_room::address::parse_address;
 pub(crate) use dyna_room::api::{
-    CloseSessionReq, ListRoomsRes, ListSessionsRes, PostRes, ReadFeedReq, RoomSummary,
-    SessionSummary, StartSessionReq,
+    CloseSessionReq, ListRoomsRes, ListSessionsRes, PostRes, ReadFeedReq, ReadFeedTailReq,
+    RoomSummary, SessionSummary, StartSessionReq,
 };
 #[cfg(test)]
 pub(crate) use dyna_room::api::{CloseSessionRes, StartSessionRes};

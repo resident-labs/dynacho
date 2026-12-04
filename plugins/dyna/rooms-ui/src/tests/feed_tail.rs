@@ -138,3 +138,91 @@ async fn a_long_feed_without_a_stored_head_shows_the_newest_post() {
     host.rooms_kv_put("dyna_rooms_index", &key, json!(50)).await;
     assert_eq!(feed_rows(&host).await, rows);
 }
+
+pub(super) struct RecordingStorage {
+    pub(super) inner: SqliteStoragePlugin,
+    pub(super) reads: Option<Arc<Mutex<Vec<u64>>>>,
+}
+
+impl PluginInstance for RecordingStorage {
+    fn describe(&self) -> Manifest {
+        self.inner.describe()
+    }
+
+    fn mount<'a>(
+        &'a self,
+        ctx: Context,
+        config: Payload,
+    ) -> BoxFuture<'a, Result<(), KernelError>> {
+        self.inner.mount(ctx, config)
+    }
+
+    fn invoke_service<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Payload,
+    ) -> BoxFuture<'a, Result<Payload, KernelError>> {
+        Box::pin(async move {
+            if method == "log_read"
+                && let Some(reads) = &self.reads
+            {
+                let req: nacho_contracts::storage::LogReadReq = input.parse_json()?;
+                if req.stream.ends_with(".feed") {
+                    reads.lock().unwrap().push(req.after_seq);
+                }
+            }
+            self.inner.invoke_service(service, method, input).await
+        })
+    }
+}
+
+#[tokio::test]
+async fn enough_recent_notices_do_not_scan_the_old_dm_prefix() {
+    let reads = Arc::new(Mutex::new(Vec::new()));
+    let host = FakeHost {
+        feed_reads: Some(Arc::clone(&reads)),
+        ..FakeHost::default()
+    };
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let session_id = &created.root_session.id;
+    host.set_selection(Some(room_id), None);
+    for n in 1..=10_000 {
+        host.kernel_call(
+            services::STORAGE,
+            "log_append",
+            json!({
+                "stream": format!("dyna.room.{room_id}.feed"),
+                "data": {
+                    "id": format!("evt_dm_{n}"), "seq": 0, "from": {"kind": "owner"},
+                    "surface": "dm", "created_at_ms": 0,
+                    "post": {"text": "old dm", "home": {"kind": "dm", "session": session_id}}
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    }
+    for n in 1..=60 {
+        notice(&host, room_id, &format!("public-notice-{n:02}")).await;
+    }
+    reads.lock().unwrap().clear();
+
+    let rows = feed_rows(&host).await;
+    assert_eq!(rows.len(), 60);
+    for (i, row) in rows.iter().enumerate() {
+        assert!(
+            serde_json::to_string(row)
+                .unwrap()
+                .contains(&format!("public-notice-{:02}", i + 1))
+        );
+    }
+    let reads = reads.lock().unwrap();
+    assert!(!reads.is_empty());
+    assert!(
+        reads.iter().all(|&after| after >= 9960),
+        "read into old DM prefix: {:?}",
+        reads.iter().min()
+    );
+}
