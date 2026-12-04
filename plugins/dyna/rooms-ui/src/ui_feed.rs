@@ -48,17 +48,28 @@ pub(crate) async fn window<H: Host + ?Sized>(
     host: &H,
     room: &RoomSummary,
 ) -> Result<Vec<FeedEntry>, HostError> {
-    let Some(head) = room.feed_head else {
-        let entries = rooms::read_feed(host, &room.id, 0, None).await?;
-        return Ok(entries.into_iter().filter(is_room_feed_entry).collect());
-    };
-    let mut cursor = head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL;
-    let mut kept: Vec<FeedEntry> =
-        rooms::read_feed(host, &room.id, cursor, Some(2 * FEED_TAIL as usize))
-            .await?
-            .into_iter()
-            .filter(is_room_feed_entry)
-            .collect();
+    let mut cursor = window_start(room.feed_head.unwrap_or_default());
+    let mut after = cursor;
+    let mut kept = Vec::new();
+    loop {
+        let page = rooms::read_feed(host, &room.id, after, Some(2 * FEED_TAIL as usize)).await?;
+        let Some(last) = page.last() else {
+            break;
+        };
+        if last.seq <= after {
+            return Err(HostError::new(
+                "feed_cursor",
+                "Room feed cursor did not advance",
+            ));
+        }
+        after = last.seq;
+        kept.extend(page.into_iter().filter(is_room_feed_entry));
+        let excess = kept.len().saturating_sub(2 * FEED_TAIL as usize);
+        kept.drain(..excess);
+    }
+    let before_window = kept.partition_point(|entry| entry.seq <= window_start(after));
+    let excess = kept.len().saturating_sub(FEED_TAIL as usize);
+    kept.drain(..before_window.min(excess));
     while kept.len() < FEED_TAIL as usize && cursor > 0 {
         let next = cursor.saturating_sub(FEED_TAIL);
         let mut earlier: Vec<FeedEntry> =
@@ -72,6 +83,10 @@ pub(crate) async fn window<H: Host + ?Sized>(
         cursor = next;
     }
     Ok(kept)
+}
+
+fn window_start(head: u64) -> u64 {
+    head.saturating_sub(FEED_TAIL) / FEED_TAIL * FEED_TAIL
 }
 
 pub(crate) fn build(
