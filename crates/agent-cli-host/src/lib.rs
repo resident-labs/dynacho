@@ -111,9 +111,14 @@ impl ProcessRuntime for AgentCliHost {
             for (key, value) in &spec.env {
                 cmd.env(key, value);
             }
-            let mut child = cmd
-                .spawn()
-                .map_err(|err| ProcessError::new("process_spawn", err.to_string()))?;
+            let mut child = cmd.spawn().map_err(|err| {
+                let code = if err.kind() == io::ErrorKind::ExecutableFileBusy {
+                    "process_busy"
+                } else {
+                    "process_spawn"
+                };
+                ProcessError::new(code, err.to_string())
+            })?;
             let stdin = child
                 .stdin
                 .take()

@@ -1,12 +1,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dyna_accounts_contracts::{PendingSignIn, SignInStep};
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, ChildStderr, ChildStdout, Command};
+use runtime_process::{AgentProcess, ProcessRuntime, ProcessSpawnSpec};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::task::JoinHandle;
 
@@ -46,6 +45,7 @@ pub struct InstallRequest {
     pub data_dir: PathBuf,
     pub reconnect_account_id: Option<String>,
     pub spec: InstallSpec,
+    pub runtime: Arc<dyn ProcessRuntime>,
     pub notifier: Option<UiNotifier>,
     pub on_installed: OnInstalled,
 }
@@ -157,36 +157,60 @@ pub(crate) fn version_check_env(
     env
 }
 
-pub async fn is_binary_supported(path: &Path, check_args: &[&str], data_dir: &Path) -> bool {
+pub async fn is_binary_supported(
+    runtime: &dyn ProcessRuntime,
+    path: &Path,
+    check_args: &[&str],
+    data_dir: &Path,
+) -> bool {
     if !is_binary_installed(path) {
         return false;
     }
-    let Some(mut child) = spawn_version_check(path, check_args, data_dir).await else {
+    let Some(proc) = spawn_version_check(runtime, path, check_args, data_dir).await else {
         return false;
     };
-    matches!(
-        tokio::time::timeout(VERSION_CHECK_TIMEOUT, child.wait()).await,
-        Ok(Ok(status)) if status.success()
-    )
+    drop(proc.stdin);
+    let mut stdout = proc.stdout;
+    let drain = async {
+        let _ = tokio::io::copy(&mut stdout, &mut tokio::io::sink()).await;
+    };
+    let waited = tokio::time::timeout(VERSION_CHECK_TIMEOUT, async {
+        let (res, ()) = tokio::join!(proc.guard.wait(), drain);
+        res
+    })
+    .await;
+    match waited {
+        Ok(Ok(true)) => true,
+        _ => {
+            let _ = proc.guard.kill().await;
+            false
+        }
+    }
 }
 
-async fn spawn_version_check(path: &Path, check_args: &[&str], data_dir: &Path) -> Option<Child> {
+async fn spawn_version_check(
+    runtime: &dyn ProcessRuntime,
+    path: &Path,
+    check_args: &[&str],
+    data_dir: &Path,
+) -> Option<AgentProcess> {
     let _ = create_private_dir(&data_dir.join("cli").join("home"));
     let _ = create_private_dir(&data_dir.join("cli").join("tmp"));
     let base_env: Vec<(String, String)> = std::env::vars().collect();
     let env = version_check_env(&base_env, data_dir);
+    let args: Vec<String> = check_args.iter().map(|s| (*s).to_owned()).collect();
     for attempt in 0..5 {
-        let mut cmd = Command::new(path);
-        cmd.args(check_args)
-            .env_clear()
-            .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        match cmd.spawn() {
-            Ok(child) => return Some(child),
-            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy && attempt < 4 => {
+        let spec = ProcessSpawnSpec {
+            program: path.to_path_buf(),
+            args: args.clone(),
+            env: env.clone(),
+            clear_env: true,
+            cwd: None,
+            capture_stderr: false,
+        };
+        match runtime.spawn(spec).await {
+            Ok(proc) => return Some(proc),
+            Err(err) if err.code == "process_busy" && attempt < 4 => {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             Err(_) => return None,
@@ -305,24 +329,37 @@ async fn run_install_task(shared: Arc<SharedState>, attempt_id: String, req: Ins
         fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
         return;
     }
-    let (mut child, stdout, stderr) = match spawn_installer(&req.spec) {
+    let proc = match spawn_installer(&*req.runtime, &req.spec).await {
         Ok(spawned) => spawned,
         Err(msg) => {
             fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
             return;
         }
     };
+    drop(proc.stdin);
+    let stderr = match proc.stderr {
+        Some(err) => err,
+        None => {
+            let _ = proc.guard.kill().await;
+            fail_install(
+                &shared,
+                &attempt_id,
+                &req.cli_name,
+                &req.notifier,
+                "Installer stderr unavailable.".to_owned(),
+            )
+            .await;
+            return;
+        }
+    };
     let (last_line, last_stderr) =
-        stream_install_output(&shared, &attempt_id, &req.notifier, stdout, stderr).await;
-    match child.wait().await {
-        Ok(status) if status.success() => finish_install(&shared, &attempt_id, req).await,
-        Ok(status) => {
-            let msg = last_stderr.or(last_line).unwrap_or_else(|| {
-                let code = status
-                    .code()
-                    .map_or_else(|| "unknown".to_owned(), |c| c.to_string());
-                format!("Installer exited with status {code}.")
-            });
+        stream_install_output(&shared, &attempt_id, &req.notifier, proc.stdout, stderr).await;
+    match proc.guard.wait().await {
+        Ok(true) => finish_install(&shared, &attempt_id, req).await,
+        Ok(false) => {
+            let msg = last_stderr
+                .or(last_line)
+                .unwrap_or_else(|| "Installer exited with a non-zero status.".to_owned());
             fail_install(&shared, &attempt_id, &req.cli_name, &req.notifier, msg).await;
         }
         Err(err) => {
@@ -339,7 +376,7 @@ async fn run_install_task(shared: Arc<SharedState>, attempt_id: String, req: Ins
 }
 
 async fn finish_install(shared: &SharedState, attempt_id: &str, req: InstallRequest) {
-    if !is_binary_supported(&req.binary_path, req.check_args, &req.data_dir).await {
+    if !is_binary_supported(&*req.runtime, &req.binary_path, req.check_args, &req.data_dir).await {
         let msg = format!(
             "Installer finished, but the CLI at {} is missing or unsupported.",
             req.binary_path.display()
@@ -368,12 +405,12 @@ async fn finish_install(shared: &SharedState, attempt_id: &str, req: InstallRequ
     }
 }
 
-async fn stream_install_output(
+async fn stream_install_output<R1: AsyncRead + Unpin, R2: AsyncRead + Unpin>(
     shared: &SharedState,
     attempt_id: &str,
     notifier: &Option<UiNotifier>,
-    stdout: ChildStdout,
-    stderr: ChildStderr,
+    stdout: R1,
+    stderr: R2,
 ) -> (Option<String>, Option<String>) {
     let mut out_lines = BufReader::new(stdout).lines();
     let mut err_lines = BufReader::new(stderr).lines();
@@ -430,29 +467,28 @@ fn prepare_install_dirs(
     Ok(())
 }
 
-fn spawn_installer(spec: &InstallSpec) -> Result<(Child, ChildStdout, ChildStderr), String> {
-    let mut cmd = Command::new(&spec.program);
-    cmd.args(&spec.args)
-        .env_remove("GEMINI_HOME")
-        .env_remove("VIBE_HOME")
-        .env_remove("CLAUDE_CONFIG_DIR")
-        .envs(spec.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    let mut child = cmd
-        .spawn()
-        .map_err(|err| format!("Could not start installer: {err}"))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Installer stdout unavailable.".to_owned())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Installer stderr unavailable.".to_owned())?;
-    Ok((child, stdout, stderr))
+async fn spawn_installer(
+    runtime: &dyn ProcessRuntime,
+    spec: &InstallSpec,
+) -> Result<AgentProcess, String> {
+    let mut env: Vec<(String, String)> = std::env::vars()
+        .filter(|(k, _)| {
+            !matches!(k.as_str(), "GEMINI_HOME" | "VIBE_HOME" | "CLAUDE_CONFIG_DIR")
+                && !spec.env.iter().any(|(sk, _)| sk == k)
+        })
+        .collect();
+    env.extend(spec.env.iter().cloned());
+    runtime
+        .spawn(ProcessSpawnSpec {
+            program: PathBuf::from(&spec.program),
+            args: spec.args.clone(),
+            env,
+            clear_env: true,
+            cwd: None,
+            capture_stderr: true,
+        })
+        .await
+        .map_err(|err| format!("Could not start installer: {err}"))
 }
 
 fn target_bin_dir(data_dir: &Path, binary_path: &Path) -> PathBuf {
