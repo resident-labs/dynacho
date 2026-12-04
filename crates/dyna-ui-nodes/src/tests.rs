@@ -1,9 +1,11 @@
 use nacho_contracts::ui::{
-    ButtonVariant, DropdownSearch, TextSize, UiActionTarget, UiNode, UiTone,
+    Axis, ButtonVariant, DropdownSearch, TextSize, UiActionTarget, UiNode, UiTone,
 };
 use serde_json::json;
 
-use crate::{Action, Dropdown, MenuItem, field_group, group, group_heading, menu_slide_down, text};
+use crate::{
+    Action, Dropdown, MenuItem, bold, field_group, group, group_heading, menu_slide_down, text,
+};
 
 #[test]
 fn an_action_carries_the_plugin_and_service_it_names() {
@@ -74,6 +76,42 @@ fn a_field_group_shows_its_error_last() {
     assert_eq!(children.len(), 3);
     assert!(
         matches!(&children[2], UiNode::RichText { value, tone: UiTone::Danger, .. } if value == "bad key")
+    );
+}
+
+#[test]
+fn a_field_group_stacks_label_above_hint() {
+    let control = text("input", TextSize::Sm, UiTone::Default);
+    let UiNode::Box { style, children } = field_group(
+        "Runtime",
+        Some("Default for new sessions"),
+        control.clone(),
+        Some("bad runtime"),
+    ) else {
+        panic!("not a box");
+    };
+    assert_eq!((style.axis, style.gap), (Axis::Vertical, Some(6)));
+    let UiNode::Box {
+        style: header_style,
+        children: header,
+    } = &children[0]
+    else {
+        panic!("header is not a box");
+    };
+    assert_eq!(
+        (header_style.axis, header_style.gap, header_style.justify),
+        (Axis::Vertical, Some(2), None)
+    );
+    assert_eq!(
+        header,
+        &vec![
+            bold("Runtime", TextSize::Xs, UiTone::Default),
+            text("Default for new sessions", TextSize::Xs, UiTone::Muted),
+        ]
+    );
+    assert_eq!(
+        &children[1..],
+        &[control, text("bad runtime", TextSize::Xs, UiTone::Danger)]
     );
 }
 
