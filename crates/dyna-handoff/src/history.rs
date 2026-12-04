@@ -76,8 +76,6 @@ pub fn handoff_coverage(coverage: Coverage) -> String {
     )
 }
 
-/// Pass only history after the last explicit context clear. `current_input_seq` is
-/// an exclusive upper bound; it does not establish a lower boundary.
 pub fn select_history<'a>(
     items: &[HistoryItem<'a>],
     current_input_seq: Option<u64>,
