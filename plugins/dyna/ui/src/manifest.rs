@@ -6,6 +6,7 @@ pub const SERVICE: &str = "service.dyna_ui";
 pub const UI_SHELL: &str = "service.ui.shell";
 pub const ROOMS_SERVICE: &str = "service.dyna_rooms";
 pub const ROOMS_UI_SERVICE: &str = "service.dyna_rooms_ui";
+pub const GITHUB_SERVICE: &str = "service.dyna_github";
 pub const TOPIC_ROOM_PAUSED: &str = "dyna.room.paused";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];

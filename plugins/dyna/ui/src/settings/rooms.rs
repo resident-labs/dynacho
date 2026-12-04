@@ -8,10 +8,11 @@ use nacho_contracts::ui::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{ToggleRowSpec, toggle_setting_row};
+use super::{ToggleRowSpec, room_repos, toggle_setting_row};
 use crate::api::{emit_selection_updated, invalid_action, required_str};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::{ID, ROOMS_SERVICE, ROOMS_UI_SERVICE, SERVICE};
+use crate::repos::{self, RoomRepo};
 use crate::rooms::RoomView;
 use crate::store;
 
@@ -38,7 +39,7 @@ pub(super) async fn section<H: Host + ?Sized>(
 ) -> UiNode {
     let mut children = vec![section_title(
         "Rooms",
-        "Rename a room, choose whether its sessions need approval, or pause it.",
+        "Rename a room, manage its repositories, choose whether its sessions need approval, or pause it.",
     )];
     match rooms {
         Ok([]) => children.push(nodes::text("No rooms yet.", TextSize::Xs, UiTone::Muted)),
@@ -69,7 +70,16 @@ async fn room_group<H: Host + ?Sized>(host: &H, rooms: &[RoomView]) -> UiNode {
     let mut rows = Vec::new();
     for room in rooms {
         let panel = if room.id == open {
-            Some(detail(room, room_detail(host, &room.id).await, runtimes.as_ref()))
+            let room_info = room_detail(host, &room.id).await;
+            let room_repos_res = repos::list(host, &room.id).await;
+            let repo_ui = room_repos::load_state(host).await;
+            Some(detail(
+                room,
+                room_info,
+                runtimes.as_ref(),
+                room_repos_res.as_deref(),
+                &repo_ui,
+            ))
         } else {
             None
         };
@@ -137,6 +147,8 @@ fn detail(
     room: &RoomView,
     detail: Result<RoomDetail, HostError>,
     runtimes: Option<&nacho_contracts::runtime::ListRuntimesRes>,
+    repos: Result<&[RoomRepo], &HostError>,
+    repo_ui: &room_repos::RepoUiState,
 ) -> UiNode {
     let mut children = vec![name_row(room)];
     match detail {
@@ -171,6 +183,7 @@ fn detail(
             UiTone::Danger,
         )),
     }
+    children.push(room_repos::section(&room.id, repos, repo_ui));
     children.push(pause_row(room));
     nodes::boxed(
         NodeStyle {
@@ -276,6 +289,7 @@ pub(crate) async fn open<H: Host + ?Sized>(
         room_id
     };
     store::set_settings_room(host, &open).await?;
+    room_repos::clear_error(host).await?;
     emit_selection_updated(host).await;
     Ok(UiActionRes {
         ok: true,

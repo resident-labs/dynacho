@@ -26,6 +26,7 @@ struct FakeHost {
     studio: Mutex<Value>,
     events: Mutex<Vec<(String, Value)>>,
     rooms: Mutex<Option<Value>>,
+    repos: Mutex<Vec<Value>>,
     profiles: Mutex<Option<Value>>,
     runtimes: Mutex<Option<Value>>,
     failing: Mutex<BTreeMap<String, String>>,
@@ -132,6 +133,51 @@ impl FakeHost {
         })
     }
 
+    fn github(&self, method: &str, input: Value) -> Result<Value, HostError> {
+        match method {
+            "list_repos" => {
+                if let Some(message) = self
+                    .failing
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .get(method)
+                    .cloned()
+                {
+                    return Err(HostError::new("failed", message));
+                }
+                let room_id = input["room_id"].as_str().unwrap_or_default();
+                let repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
+                let filtered: Vec<Value> = repos
+                    .iter()
+                    .filter(|r| room_id.is_empty() || r["room_id"] == room_id)
+                    .cloned()
+                    .collect();
+                Ok(json!({ "repos": filtered }))
+            }
+            "register_repo" => {
+                self.record(crate::manifest::GITHUB_SERVICE, method, input.clone())?;
+                let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
+                repos.retain(|r| r["repo"] != input["repo"]);
+                repos.push(json!({
+                    "repo": input["repo"],
+                    "room_id": input["room_id"],
+                    "pr_events": input["pr_events"].as_bool().unwrap_or(false),
+                }));
+                Ok(json!({ "ok": true }))
+            }
+            "unregister_repo" => {
+                self.record(crate::manifest::GITHUB_SERVICE, method, input.clone())?;
+                let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
+                repos.retain(|r| r["repo"] != input["repo"]);
+                Ok(json!({ "ok": true }))
+            }
+            _ => Err(HostError::new(
+                "unknown_method",
+                format!("{}.{method}", crate::manifest::GITHUB_SERVICE),
+            )),
+        }
+    }
+
     fn handle(&self, service: &str, method: &str, input: Value) -> Result<Value, HostError> {
         match (service, method) {
             ("service.dyna_profiles", "list") => Ok(json!({ "profiles": self.profile_list() })),
@@ -166,6 +212,7 @@ impl FakeHost {
                 { "session": { "state": "open" } },
                 { "session": { "state": "closed" } },
             ] })),
+            (crate::manifest::GITHUB_SERVICE, m) => self.github(m, input),
             (crate::shell::UI_SHELL, m) => self.shell(m, input),
             (ROOMS_SERVICE, m) => {
                 self.owner_calls
@@ -346,4 +393,5 @@ mod new_room;
 mod paused_rooms;
 mod rail;
 mod settings;
+mod settings_room_repos;
 mod settings_rooms;

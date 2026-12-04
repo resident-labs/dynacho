@@ -13,6 +13,7 @@ use crate::rooms::RoomView;
 use crate::shell::{self, SETTINGS_PROVIDER_ID};
 use crate::store::{self, StudioView};
 
+pub(crate) mod room_repos;
 pub(crate) mod rooms;
 pub(crate) mod runtimes;
 

@@ -67,6 +67,13 @@ async fn handle_ui_action<H: Host + ?Sized>(
         settings::rooms::ACTION_RENAME => settings::rooms::rename(host, &req.payload).await,
         settings::rooms::ACTION_APPROVAL => settings::rooms::set_approval(host, &req.payload).await,
         settings::rooms::ACTION_RUNTIME => settings::rooms::set_runtime(host, &req.payload).await,
+        settings::room_repos::ACTION_ADD => settings::room_repos::add(host, &req.payload).await,
+        settings::room_repos::ACTION_SET_PR_EVENTS => {
+            settings::room_repos::set_pr_events(host, &req.payload).await
+        }
+        settings::room_repos::ACTION_REMOVE => {
+            settings::room_repos::remove(host, &req.payload).await
+        }
         action_id => new_room::handle(host, action_id, &req.payload).await,
     }
 }
