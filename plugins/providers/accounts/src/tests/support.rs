@@ -9,7 +9,6 @@ use nacho_contracts::storage::{KvDeleteReq, KvEntry, KvGetReq, KvGetRes, KvListR
 use nacho_contracts::{services, topics};
 use nacho_kernel::{BoxFuture, Context, Kernel, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
 
 use crate::{DynaAccountsPlugin, SERVICE_NAME};
 
@@ -30,22 +29,10 @@ impl EventLog {
     }
 }
 
-pub(crate) struct PutBarrier {
-    pub(crate) entered: Arc<Notify>,
-    pub(crate) release: Arc<Notify>,
-}
-
-struct PutHold {
-    prefix: String,
-    entered: Arc<Notify>,
-    release: Arc<Notify>,
-}
-
 pub(crate) struct FakeStorage {
     entries: Mutex<HashMap<(String, String), Value>>,
     fail_put_prefix: Mutex<Option<String>>,
     fail_delete_prefix: Mutex<Option<String>>,
-    hold_put: Mutex<Option<PutHold>>,
 }
 
 impl FakeStorage {
@@ -54,7 +41,6 @@ impl FakeStorage {
             entries: Mutex::new(HashMap::new()),
             fail_put_prefix: Mutex::new(None),
             fail_delete_prefix: Mutex::new(None),
-            hold_put: Mutex::new(None),
         }
     }
 
@@ -64,27 +50,6 @@ impl FakeStorage {
 
     pub(crate) fn set_fail_delete_prefix(&self, prefix: Option<&str>) {
         *self.fail_delete_prefix.lock().unwrap() = prefix.map(str::to_owned);
-    }
-
-    pub(crate) fn hold_next_put(&self, prefix: &str) -> PutBarrier {
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        *self.hold_put.lock().unwrap() = Some(PutHold {
-            prefix: prefix.to_owned(),
-            entered: Arc::clone(&entered),
-            release: Arc::clone(&release),
-        });
-        PutBarrier { entered, release }
-    }
-
-    fn take_hold(&self, key: &str) -> Option<(Arc<Notify>, Arc<Notify>)> {
-        let mut guard = self.hold_put.lock().unwrap();
-        if guard.as_ref().is_some_and(|h| key.starts_with(&h.prefix)) {
-            let hold = guard.take()?;
-            Some((hold.entered, hold.release))
-        } else {
-            None
-        }
     }
 
     fn locked(&self) -> MutexGuard<'_, HashMap<(String, String), Value>> {
@@ -169,16 +134,7 @@ impl PluginInstance for FakeStorage {
         method: &'a str,
         input: Payload,
     ) -> BoxFuture<'a, Result<Payload, KernelError>> {
-        Box::pin(async move {
-            if method == "kv_put"
-                && let Ok(req) = input.parse_json::<KvPutReq>()
-                && let Some((entered, release)) = self.take_hold(&req.key)
-            {
-                entered.notify_one();
-                release.notified().await;
-            }
-            self.call(method, input)
-        })
+        Box::pin(async move { self.call(method, input) })
     }
 }
 

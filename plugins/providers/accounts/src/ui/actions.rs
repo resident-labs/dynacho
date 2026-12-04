@@ -14,7 +14,6 @@ use super::{
 };
 use crate::DynaAccountsPlugin;
 use crate::quota::now_unix_secs;
-use crate::store::PauseIdentity;
 
 const ACTIONS: [&str; 9] = [
     ACTION_SIGNIN_START,
@@ -50,14 +49,6 @@ struct Target {
 struct Preferred {
     account_id: String,
     preferred: bool,
-}
-
-#[derive(Deserialize)]
-struct ResumePaused {
-    account_id: String,
-    updated_at: i64,
-    #[serde(default)]
-    reason: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -241,13 +232,9 @@ impl DynaAccountsPlugin {
         }
     }
 
-    async fn ui_resume_paused(&self, resume: ResumePaused) -> Result<(), String> {
-        let expected = PauseIdentity {
-            updated_at: resume.updated_at,
-            reason: resume.reason,
-        };
+    async fn ui_resume_paused(&self, target: Target) -> Result<(), String> {
         self.quota
-            .resume_quarantined(&resume.account_id, &expected, now_unix_secs())
+            .resume_quarantined(&target.account_id, now_unix_secs())
             .await
             .map(|_| ())
             .map_err(|err| match err {

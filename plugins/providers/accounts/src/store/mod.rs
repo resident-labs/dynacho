@@ -10,7 +10,6 @@ use nacho_contracts::storage::{KvListReq, KvListRes};
 use nacho_kernel::{KernelError, Payload};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use tokio::sync::Mutex as AsyncMutex;
 
 use crate::context_cell::ContextCell;
 use keys::{StoredAffinity, parse_entries};
@@ -25,12 +24,6 @@ pub struct StoredLimit {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub observed_at: i64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PauseIdentity {
-    pub updated_at: i64,
-    pub reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +93,6 @@ struct StoreState {
 pub struct AccountStore {
     ctx: ContextCell,
     published: RwLock<StoreState>,
-    lifecycle_write: AsyncMutex<()>,
 }
 
 impl AccountStore {
@@ -108,7 +100,6 @@ impl AccountStore {
         Self {
             ctx,
             published: RwLock::new(StoreState::default()),
-            lifecycle_write: AsyncMutex::new(()),
         }
     }
 

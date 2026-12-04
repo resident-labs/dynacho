@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 
 use crate::quota::status::format_retry_time;
 use crate::quota::{QuotaError, RouteRequest, now_unix_ms, now_unix_secs};
-use crate::store::{PauseIdentity, StoreError};
 use crate::tests::support::{FakeService, FakeStorage, TestHost, sample_provider};
 use crate::ui::{ACTION_CLEAR_LIMIT, ACTION_RESUME_PAUSED, SLOT as SETTINGS_SLOT};
 use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
@@ -24,6 +23,13 @@ fn action_req(action_id: &str, payload: Value) -> Value {
         payload,
     })
     .unwrap()
+}
+
+fn target_payload(account_id: &str) -> Value {
+    json!({
+        "service": "service.dyna_model_pool",
+        "account_id": account_id,
+    })
 }
 
 async fn setup_vendor(host: &TestHost) -> Arc<FakeService> {
@@ -65,15 +71,6 @@ async fn invoke_action(host: &TestHost, action_id: &str, payload: Value) -> UiAc
         .await
         .parse_json()
         .unwrap()
-}
-
-fn resume_payload(account_id: &str, updated_at: i64, reason: Option<&str>) -> Value {
-    json!({
-        "service": "service.dyna_model_pool",
-        "account_id": account_id,
-        "updated_at": updated_at,
-        "reason": reason,
-    })
 }
 
 fn select_anthropic(plugin: &DynaAccountsPlugin) -> String {
@@ -141,23 +138,12 @@ async fn timed_limit_renders_eligible_copy_and_try_again_restores_routing() {
     assert!(!text.contains("limit reached, resumes"));
 
     let calls_before = vendor_svc.calls().len();
-    let res = invoke_action(
-        &host,
-        ACTION_CLEAR_LIMIT,
-        json!({ "service": "service.dyna_model_pool", "account_id": "c1" }),
-    )
-    .await;
+    let res = invoke_action(&host, ACTION_CLEAR_LIMIT, target_payload("c1")).await;
     assert!(res.ok);
     assert!(plugin.store().get_limit("c1").unwrap().is_none());
     assert_eq!(select_anthropic(&plugin), "c1");
-    assert_eq!(
-        plugin
-            .store()
-            .get_preference("anthropic")
-            .unwrap()
-            .as_deref(),
-        Some("c1")
-    );
+    let pref = plugin.store().get_preference("anthropic").unwrap();
+    assert_eq!(pref.as_deref(), Some("c1"));
     assert_eq!(vendor_svc.calls().len(), calls_before);
     assert!(host.events.events_on(TOPIC_ACCOUNT_SWITCH).is_empty());
 }
@@ -179,12 +165,7 @@ async fn saved_limited_action_rejects_after_new_quarantine_and_redraws() {
         .await;
 
     let ui_events_before = host.events.events_on(topics::UI_UPDATED).len();
-    let res = invoke_action(
-        &host,
-        ACTION_CLEAR_LIMIT,
-        json!({ "service": "service.dyna_model_pool", "account_id": "c1" }),
-    )
-    .await;
+    let res = invoke_action(&host, ACTION_CLEAR_LIMIT, target_payload("c1")).await;
     assert!(!res.ok);
     assert!(res.message.is_some());
     assert!(host.events.events_on(topics::UI_UPDATED).len() > ui_events_before);
@@ -226,10 +207,9 @@ async fn quarantined_resume_clears_pause_and_cooldown_and_restores_routing() {
     assert!(before_text.contains(ACTION_RESUME_PAUSED));
     assert!(before_text.contains("Reconnect"));
 
-    let paused = plugin.store().get_account("c1").unwrap().unwrap();
     let calls_before = vendor_svc.calls().len();
-    let payload = resume_payload("c1", paused.updated_at, paused.reason.as_deref());
-    assert!(invoke_action(&host, ACTION_RESUME_PAUSED, payload).await.ok);
+    let res = invoke_action(&host, ACTION_RESUME_PAUSED, target_payload("c1")).await;
+    assert!(res.ok);
 
     let record = plugin.store().get_account("c1").unwrap().unwrap();
     assert_eq!(record.state, AccountState::Active);
@@ -240,40 +220,6 @@ async fn quarantined_resume_clears_pause_and_cooldown_and_restores_routing() {
     assert_eq!(pref.as_deref(), Some("c1"));
     assert_eq!(vendor_svc.calls().len(), calls_before);
     assert!(host.events.events_on(TOPIC_ACCOUNT_SWITCH).is_empty());
-}
-
-#[tokio::test]
-async fn stale_resume_paused_rejects_mismatched_pause_identity_and_redraws() {
-    let host = TestHost::new().await;
-    let plugin = host.mount_accounts().await;
-    let _vendor_svc = setup_vendor(&host).await;
-    host.upsert_account("c1", "anthropic", "Claude 1", AccountState::Active)
-        .await;
-    host.set_state("c1", AccountState::Quarantined, Some("First pause"))
-        .await;
-    let stale = plugin.store().get_account("c1").unwrap().unwrap();
-    host.set_state("c1", AccountState::Quarantined, Some("Second pause"))
-        .await;
-
-    let ui_events_before = host.events.events_on(topics::UI_UPDATED).len();
-    let res = invoke_action(
-        &host,
-        ACTION_RESUME_PAUSED,
-        json!({
-            "service": "service.dyna_model_pool",
-            "account_id": "c1",
-            "updated_at": stale.updated_at,
-            "reason": stale.reason,
-        }),
-    )
-    .await;
-    assert!(!res.ok);
-    assert!(res.message.is_some());
-    assert!(host.events.events_on(topics::UI_UPDATED).len() > ui_events_before);
-
-    let record = plugin.store().get_account("c1").unwrap().unwrap();
-    assert_eq!(record.state, AccountState::Quarantined);
-    assert_eq!(record.reason.as_deref(), Some("Second pause"));
 }
 
 #[tokio::test]
@@ -294,29 +240,20 @@ async fn stale_actions_cannot_revive_signed_out_or_staged_accounts() {
     assert!(!text.contains("account-staged-1-try-again"));
 
     let calls_before = vendor_svc.calls().len();
-    let clear_payload = json!({ "service": "service.dyna_model_pool", "account_id": "expired-1" });
     assert!(
-        !invoke_action(&host, ACTION_CLEAR_LIMIT, clear_payload)
+        !invoke_action(&host, ACTION_CLEAR_LIMIT, target_payload("expired-1"))
             .await
             .ok
     );
     assert!(
-        !invoke_action(
-            &host,
-            ACTION_RESUME_PAUSED,
-            resume_payload("expired-1", 1, None)
-        )
-        .await
-        .ok
+        !invoke_action(&host, ACTION_RESUME_PAUSED, target_payload("expired-1"))
+            .await
+            .ok
     );
     assert!(
-        !invoke_action(
-            &host,
-            ACTION_RESUME_PAUSED,
-            resume_payload("staged-1", 1, None)
-        )
-        .await
-        .ok
+        !invoke_action(&host, ACTION_RESUME_PAUSED, target_payload("staged-1"))
+            .await
+            .ok
     );
 
     let expired = plugin.store().get_account("expired-1").unwrap().unwrap();
@@ -337,20 +274,9 @@ async fn quarantined_resume_failure_reports_error_and_keeps_reason() {
         .await;
     host.set_state("c1", AccountState::Quarantined, Some(reason))
         .await;
-    let paused = plugin.store().get_account("c1").unwrap().unwrap();
 
     storage.set_fail_put_prefix(Some("state:"));
-    let res = invoke_action(
-        &host,
-        ACTION_RESUME_PAUSED,
-        json!({
-            "service": "service.dyna_model_pool",
-            "account_id": "c1",
-            "updated_at": paused.updated_at,
-            "reason": paused.reason,
-        }),
-    )
-    .await;
+    let res = invoke_action(&host, ACTION_RESUME_PAUSED, target_payload("c1")).await;
     assert!(!res.ok);
     assert!(res.message.unwrap().contains("simulated write failure"));
 
@@ -380,11 +306,9 @@ async fn quarantined_resume_delete_failure_keeps_paused_reason_and_ineligible() 
         .record_refusal("c1", None, Some(now + 1800), now)
         .await
         .unwrap();
-    let paused = plugin.store().get_account("c1").unwrap().unwrap();
 
     storage.set_fail_delete_prefix(Some("limit:"));
-    let payload = resume_payload("c1", paused.updated_at, paused.reason.as_deref());
-    let res = invoke_action(&host, ACTION_RESUME_PAUSED, payload).await;
+    let res = invoke_action(&host, ACTION_RESUME_PAUSED, target_payload("c1")).await;
     assert!(!res.ok);
     assert!(res.message.unwrap().contains("simulated delete failure"));
 
@@ -405,99 +329,6 @@ async fn quarantined_resume_delete_failure_keeps_paused_reason_and_ineligible() 
         .quota()
         .select_account_ms(&req, &HashSet::new(), now_unix_ms());
     assert!(matches!(routed, Err(QuotaError::NoAccounts(_))));
-}
-
-#[tokio::test]
-async fn store_resume_quarantined_serializes_when_expiry_wins_first() {
-    let storage = Arc::new(FakeStorage::new());
-    let host = TestHost::with_storage(Arc::clone(&storage)).await;
-    let plugin = host.mount_accounts().await;
-    host.upsert_account("c1", "anthropic", "Claude 1", AccountState::Active)
-        .await;
-    host.set_state("c1", AccountState::Quarantined, Some("Paused"))
-        .await;
-    let paused = plugin.store().get_account("c1").unwrap().unwrap();
-    let expected = PauseIdentity {
-        updated_at: paused.updated_at,
-        reason: paused.reason,
-    };
-
-    let barrier = storage.hold_next_put("state:");
-    let store_a = Arc::clone(plugin.store());
-    let expire_task = tokio::spawn(async move {
-        store_a
-            .set_account_state(
-                "c1",
-                AccountState::SignInExpired,
-                Some("Expired".to_owned()),
-                now_unix_secs() + 1,
-            )
-            .await
-    });
-    barrier.entered.notified().await;
-
-    let quota_b = Arc::clone(plugin.quota());
-    let resume_task = tokio::spawn(async move {
-        quota_b
-            .resume_quarantined("c1", &expected, now_unix_secs() + 2)
-            .await
-    });
-    tokio::task::yield_now().await;
-    barrier.release.notify_one();
-
-    assert!(expire_task.await.unwrap().is_ok());
-    assert!(matches!(
-        resume_task.await.unwrap(),
-        Err(QuotaError::Store(StoreError::StateConflict(_)))
-    ));
-    let final_rec = plugin.store().get_account("c1").unwrap().unwrap();
-    assert_eq!(final_rec.state, AccountState::SignInExpired);
-    assert_eq!(final_rec.reason.as_deref(), Some("Expired"));
-}
-
-#[tokio::test]
-async fn store_resume_quarantined_serializes_when_resume_wins_first() {
-    let storage = Arc::new(FakeStorage::new());
-    let host = TestHost::with_storage(Arc::clone(&storage)).await;
-    let plugin = host.mount_accounts().await;
-    host.upsert_account("c1", "anthropic", "Claude 1", AccountState::Active)
-        .await;
-    host.set_state("c1", AccountState::Quarantined, Some("Paused"))
-        .await;
-    let paused = plugin.store().get_account("c1").unwrap().unwrap();
-    let expected = PauseIdentity {
-        updated_at: paused.updated_at,
-        reason: paused.reason,
-    };
-
-    let barrier = storage.hold_next_put("state:");
-    let quota_a = Arc::clone(plugin.quota());
-    let resume_task = tokio::spawn(async move {
-        quota_a
-            .resume_quarantined("c1", &expected, now_unix_secs() + 1)
-            .await
-    });
-    barrier.entered.notified().await;
-
-    let store_b = Arc::clone(plugin.store());
-    let expire_task = tokio::spawn(async move {
-        store_b
-            .set_account_state(
-                "c1",
-                AccountState::SignInExpired,
-                Some("Expired".to_owned()),
-                now_unix_secs() + 2,
-            )
-            .await
-    });
-    tokio::task::yield_now().await;
-    barrier.release.notify_one();
-
-    assert!(resume_task.await.unwrap().is_ok());
-    assert!(expire_task.await.unwrap().is_ok());
-    let final_rec = plugin.store().get_account("c1").unwrap().unwrap();
-    assert_eq!(final_rec.state, AccountState::SignInExpired);
-    assert_eq!(final_rec.reason.as_deref(), Some("Expired"));
 }
 
 #[tokio::test]

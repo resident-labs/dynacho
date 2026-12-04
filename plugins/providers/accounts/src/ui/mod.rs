@@ -4,8 +4,6 @@ pub(crate) mod providers;
 
 pub(crate) use actions::handles;
 
-use std::collections::HashMap;
-
 use dyna_accounts_contracts::{
     self as contracts, AccountAction, AccountItem, AccountProvider, AccountState, PendingSignIn,
     ProviderCapability, SignInPendingRes, WindowStatus,
@@ -17,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::quota::now_unix_secs;
 use crate::quota::status::{format_retry_time, reading_windows};
-use crate::store::{AccountRecord, PauseIdentity, StoredLimit};
+use crate::store::{AccountRecord, StoredLimit};
 use crate::{DynaAccountsPlugin, PLUGIN_ID, SERVICE_NAME};
 
 pub(crate) const SHELL: &str = "service.ui.shell";
@@ -57,7 +55,6 @@ pub(crate) struct AccountsUi {
 pub(crate) struct AccountsView {
     pub providers: Vec<AccountProvider>,
     pub accounts: Vec<AccountItem>,
-    pub paused: HashMap<String, PauseIdentity>,
     pub pending: Option<SourcePending>,
     pub ui: AccountsUi,
 }
@@ -117,20 +114,10 @@ impl DynaAccountsPlugin {
         let providers = self.registry.list().unwrap_or_default();
         let now = now_unix_secs();
         let records = self.store.list_accounts(None).unwrap_or_default();
-        let mut paused = HashMap::new();
         let accounts = records
             .iter()
             .filter_map(|record| {
                 let provider = providers.iter().find(|p| p.id == record.provider_id)?;
-                if record.state == AccountState::Quarantined {
-                    paused.insert(
-                        record.id.clone(),
-                        PauseIdentity {
-                            updated_at: record.updated_at,
-                            reason: record.reason.clone(),
-                        },
-                    );
-                }
                 Some(self.build_account_item(provider, record, now))
             })
             .collect();
@@ -138,7 +125,6 @@ impl DynaAccountsPlugin {
         AccountsView {
             providers,
             accounts,
-            paused,
             pending,
             ui: self.accounts_ui(),
         }

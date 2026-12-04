@@ -201,9 +201,7 @@ fn account_controls(
         ];
         return (Vec::new(), confirm);
     }
-    let controls: Vec<UiNode> = try_again_control(view, provider, item, &target)
-        .into_iter()
-        .collect();
+    let controls: Vec<UiNode> = try_again_control(item, &target).into_iter().collect();
     let mut trailing: Vec<UiNode> = preferred_control(provider, item, &target)
         .into_iter()
         .collect();
@@ -219,21 +217,10 @@ fn account_controls(
     (controls, trailing)
 }
 
-fn try_again_control(
-    view: &AccountsView,
-    provider: &AccountProvider,
-    item: &AccountItem,
-    target: &Value,
-) -> Option<UiNode> {
-    if let Some(pause) = view.paused.get(&item.id) {
-        let resume_payload = json!({
-            "service": &provider.service,
-            "account_id": &item.id,
-            "updated_at": pause.updated_at,
-            "reason": &pause.reason,
-        });
+fn try_again_control(item: &AccountItem, target: &Value) -> Option<UiNode> {
+    if item.state == AccountState::Quarantined {
         return Some(
-            account_button(item, "try-again", ACTION_RESUME_PAUSED, resume_payload)
+            account_button(item, "try-again", ACTION_RESUME_PAUSED, target.clone())
                 .icon("rotate-ccw")
                 .label("Try again")
                 .tooltip("Resume this account and make it eligible again")
