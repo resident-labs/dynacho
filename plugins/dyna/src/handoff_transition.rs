@@ -99,7 +99,7 @@ pub(crate) async fn reset<H: Host + ?Sized>(
 pub(crate) fn busy_clear() -> HostError {
     HostError::new(
         "session_busy",
-        "The previous turn has not settled, so its conversation cannot be cleared safely. Let an active turn finish before trying again. If it was interrupted by a restart and cannot finish, open the interrupted session to recover the needed context and start a new session (OlaHulleberg/nacho#91).",
+        "Wait for the active turn to settle before clearing context.",
     )
 }
 

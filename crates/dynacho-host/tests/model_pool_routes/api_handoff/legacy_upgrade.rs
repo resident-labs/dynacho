@@ -1,5 +1,4 @@
 use nacho_contracts::agent::ClearRes;
-use nacho_contracts::tools::InvokeToolRes;
 
 use super::*;
 
@@ -158,18 +157,7 @@ fn assert_excludes(wire: &Received, needles: &[&str]) {
 }
 
 async fn assert_manual_history(fixture: &SwitchingRoom, seq: u64) {
-    let result: InvokeToolRes = call(
-        &fixture.upstream.host.kernel,
-        ROOMS,
-        "invoke_tool",
-        json!({
-            "session_id": fixture.sid, "tool_name": "history",
-            "arguments": {"action": "read", "seq": seq}
-        }),
-    )
-    .await;
-    assert!(result.ok, "{result:?}");
-    let item: Value = serde_json::from_str(&result.output).unwrap();
+    let item = fixture.read_history(seq).await;
     assert_eq!(item["kind"], "user_message");
     assert_eq!(item["text"], BEFORE_CLEAR);
 }

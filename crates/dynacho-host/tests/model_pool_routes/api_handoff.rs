@@ -5,9 +5,13 @@ use dyna_accounts_contracts::{
 use nacho_contracts::agent::LoopCheckpoint;
 use nacho_contracts::llm::ChatMessage;
 use nacho_contracts::session::{CheckpointGetRes, SessionEvent};
+use nacho_contracts::tools::InvokeToolRes;
 use nacho_kernel::{BoxFuture, Context, Manifest, PluginInstance};
 
 use super::*;
+
+#[path = "api_handoff/interrupted_clear.rs"]
+mod interrupted_clear;
 
 #[path = "api_handoff/legacy_upgrade.rs"]
 mod legacy_upgrade;
@@ -303,6 +307,21 @@ impl SwitchingRoom {
         )
         .await;
         log.events
+    }
+
+    async fn read_history(&self, seq: u64) -> Value {
+        let result: InvokeToolRes = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "invoke_tool",
+            json!({
+                "session_id": self.sid, "tool_name": "history",
+                "arguments": {"action": "read", "seq": seq}
+            }),
+        )
+        .await;
+        assert!(result.ok, "{result:?}");
+        serde_json::from_str(&result.output).unwrap()
     }
 }
 
