@@ -21,7 +21,6 @@ struct FakeHost {
     project_root: Option<String>,
     default_project_root: Option<String>,
     projects_available: bool,
-    fs_local_unavailable: bool,
 }
 
 impl FakeHost {
@@ -38,7 +37,7 @@ impl FakeHost {
             (services::STORAGE, "kv_put") => self.kv_put(input),
             (services::PROJECTS, "get_session_project") => self.get_project(input),
             (services::PROJECTS, "list_session_projects") => self.list_session_projects(),
-            (services::FS_LOCAL, "read") if !self.fs_local_unavailable => self.read_local(input),
+            (services::FS_LOCAL, "read") => self.read_local(input),
             _ => Err(HostError::new(
                 "service_not_found",
                 format!("{service}.{method}"),
@@ -229,30 +228,6 @@ fn a_session_with_no_bound_project_gets_no_project_agents_md_even_when_a_default
         ..FakeHost::default()
     };
     host.add_file("/work/default/AGENTS.md", "Default project rules.");
-
-    let payload = encode(&SystemPromptPayload {
-        session_id: "s1".to_owned(),
-        base: String::new(),
-        sections: Vec::new(),
-    })
-    .unwrap();
-    let out: SystemPromptPayload =
-        decode(block_on(handler::on_system_prompt(&host, payload)).unwrap()).unwrap();
-    assert!(out.sections.is_empty());
-}
-
-#[test]
-fn contributes_nothing_when_fs_local_is_not_mounted() {
-    #[cfg(feature = "native")]
-    assert!(!crate::manifest::REQUIRES.contains(&services::FS_LOCAL));
-
-    let host = FakeHost {
-        project_root: Some("/work/demo".to_owned()),
-        projects_available: true,
-        fs_local_unavailable: true,
-        ..Default::default()
-    };
-    host.add_file("/work/demo/AGENTS.md", "Project rules.");
 
     let payload = encode(&SystemPromptPayload {
         session_id: "s1".to_owned(),

@@ -12,76 +12,7 @@ fn only_native_jobs_require_the_session_log() {
     assert!(REQUIRES.contains(&SESSION));
     assert!(!GUEST_REQUIRES.contains(&SESSION));
     assert!(!REQUIRES.contains(&SHELL_LOCAL));
-    assert!(!GUEST_REQUIRES.contains(&SHELL_LOCAL));
-}
-
-struct NoShellLocalHost {
-    inner: std::sync::Arc<crate::tests::mock_host::MockHost>,
-}
-
-impl crate::host::Host for NoShellLocalHost {
-    fn gate(&self) -> &crate::host::Gate {
-        self.inner.gate()
-    }
-
-    fn call<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Value,
-    ) -> crate::host::HostFuture<'a, Result<Value, crate::host::HostError>> {
-        if service == nacho_contracts::services::SHELL_LOCAL {
-            return Box::pin(async {
-                Err(crate::host::HostError::new(
-                    "service_not_found",
-                    "service 'service.shell_local' not found",
-                ))
-            });
-        }
-        self.inner.call(service, method, input)
-    }
-
-    fn job_wait(
-        &self,
-        event: dyna_session_contracts::JobWait,
-    ) -> crate::host::HostFuture<'_, Result<bool, crate::host::HostError>> {
-        self.inner.job_wait(event)
-    }
-
-    fn sleep(&self, ms: u64) -> crate::host::HostFuture<'_, ()> {
-        self.inner.sleep(ms)
-    }
-
-    fn now_ms(&self) -> i64 {
-        self.inner.now_ms()
-    }
-}
-
-#[tokio::test]
-async fn local_run_without_shell_local_returns_clear_error() {
-    let (state, mock) = rig();
-    mock.set_project(Some("/work/demo"));
-    let host = NoShellLocalHost { inner: mock };
-    let res = dispatch(
-        &state,
-        &host,
-        (SERVICE, "invoke_tool"),
-        json!({
-            "session_id": "s_no_shell",
-            "tool_name": "run_command",
-            "arguments": { "command": "echo hi", "description": "test local" }
-        }),
-    )
-    .await
-    .unwrap();
-    assert_eq!(res["ok"], false);
-    assert!(
-        res["output"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("service.shell_local is not mounted"),
-        "unexpected output: {res}"
-    );
+    assert!(GUEST_REQUIRES.contains(&SHELL_LOCAL));
 }
 
 #[tokio::test]

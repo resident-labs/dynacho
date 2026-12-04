@@ -21,10 +21,11 @@ pub const REQUIRES: [&str; 9] = [
     SESSION_INBOX,
     SESSION_TREE,
 ];
-pub const GUEST_REQUIRES: [&str; 4] = [
+pub const GUEST_REQUIRES: [&str; 5] = [
     services::STORAGE,
     services::TIMER,
     services::TOOLS,
+    services::SHELL_LOCAL,
     services::PROJECTS,
 ];
 
