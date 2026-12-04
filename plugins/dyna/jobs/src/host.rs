@@ -62,6 +62,12 @@ pub(crate) trait Host: Sync {
         input: Value,
     ) -> HostFuture<'a, Result<Value, HostError>>;
 
+    #[cfg(any(feature = "native", test))]
+    fn job_wait(
+        &self,
+        event: dyna_session_contracts::JobWait,
+    ) -> HostFuture<'_, Result<bool, HostError>>;
+
     fn sleep(&self, ms: u64) -> HostFuture<'_, ()>;
 
     fn now_ms(&self) -> i64 {

@@ -679,12 +679,14 @@ async fn clear_closed_runtime<H: Host + ?Sized>(
     let held = state.gate(&sess_key(session_id)).hold_owned().await;
     let found = get_kv::<H, SessionRuntime>(host, NS_SESS, &sess_key(session_id)).await?;
     if let Some(mut rt) = found
-        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty())
+        && (rt.active_turn.is_some() || !rt.open_deliveries.is_empty() || !rt.replies_owed.is_empty())
     {
         rt.active_turn = None;
         rt.open_deliveries.clear();
+        rt.replies_owed.clear();
         put_kv(host, NS_SESS, &sess_key(session_id), &rt).await?;
     }
+    resp::discard_job_holds(host, session_id).await?;
     drop(held);
     state.drop_gate(&sess_key(session_id));
     let _ = crate::account_switch::clear_fresh(host, session_id).await;
@@ -970,7 +972,8 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     if sess.state == SessionState::Closed || sess.has_handler() {
         return Ok(());
     }
-    let rt = load_session(state, host, room_id, &sess.id).await?.value;
+    let session = load_session(state, host, room_id, &sess.id).await?;
+    let rt = &session.value;
     if rt.paused {
         return Ok(());
     }
@@ -981,8 +984,8 @@ async fn reconcile_session_wake<H: Host + ?Sized>(
     if rt.active_turn.is_some() {
         return Ok(());
     }
-    if has_pending_wake(&rt) {
-        if let Some(deadline) = pending_batch_deadline(&rt, host.now_ms()) {
+    if has_pending_wake(rt) {
+        if let Some(deadline) = pending_batch_deadline(rt, host.now_ms()) {
             schedule_batch_wake(host, room_id, &sess.id, deadline).await;
         } else {
             host.spawn_wake(room_id.to_owned(), sess.id.clone());

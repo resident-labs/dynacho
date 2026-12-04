@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::api::{RoomsState, run_approved};
-use crate::fold::{load_session, standing};
+use crate::fold::{Session, load_session, standing};
 use crate::host::{Host, HostError};
 use crate::manifest::TOPIC_SESSION_CLOSED;
 use crate::models::{
@@ -380,16 +380,14 @@ async fn commit_close<H: Host + ?Sized>(
             notices.push(notice);
         }
         rt.value.active_turn = None;
+        rt.value.replies_owed.clear();
     }
     let seed = generate_id("evt")?;
     for (idx, notice) in notices.iter().enumerate() {
         let entry = dropped_notice_entry(&format!("{seed}_{idx}"), notice, host.now_ms());
         store::append_post(host, &req.room_id, &entry).await?;
     }
-    put_tree(host, &req.room_id, &tree).await?;
-    for (_, rt) in &runtimes {
-        rt.save(host).await?;
-    }
+    persist_closed_sessions(host, &req.room_id, &tree, &runtimes).await?;
     Ok(CloseCommit {
         res: CloseSessionRes {
             closed: order.to_vec(),
@@ -399,6 +397,20 @@ async fn commit_close<H: Host + ?Sized>(
         notices,
         tree,
     })
+}
+
+async fn persist_closed_sessions<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    tree: &RoomTree,
+    runtimes: &[(SessionId, Session)],
+) -> Result<(), HostError> {
+    put_tree(host, room_id, tree).await?;
+    for (id, rt) in runtimes {
+        rt.save(host).await?;
+        let _ = resp::discard_job_holds(host, id).await;
+    }
+    Ok(())
 }
 
 async fn hand_up_close_holds<H: Host + ?Sized>(
@@ -414,7 +426,7 @@ async fn hand_up_close_holds<H: Host + ?Sized>(
         let Some(parent_id) = sess.parent.as_deref() else {
             continue;
         };
-        if let Err(err) = resp::transfer_all(host, id, parent_id).await {
+        if let Err(err) = resp::transfer_non_jobs(host, id, parent_id).await {
             for (p, c, name) in released {
                 let _ = resp::hold_child(host, &p, &c, &name).await;
             }

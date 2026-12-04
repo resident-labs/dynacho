@@ -1,3 +1,4 @@
+#[cfg(any(feature = "native", test))]
 use dyna_session_contracts::{SESSION_INBOX, SESSION_TREE};
 use nacho_contracts::services;
 
@@ -8,6 +9,7 @@ pub const NAMESPACE: &str = "dyna.jobs";
 pub const LINK_CLIENT_SERVICE: &str = "service.dyna_link_client";
 
 pub const PROVIDES: [&str; 1] = [SERVICE];
+#[cfg(any(feature = "native", test))]
 pub const REQUIRES: [&str; 9] = [
     services::STORAGE,
     services::TIMER,

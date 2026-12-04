@@ -1,9 +1,10 @@
 use std::future::pending;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use dyna_jobs::manifest::{NAMESPACE, TOPIC_POLL, job_key};
+use dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 use nacho_contracts::agent::{LoopPhase, TurnRes};
 use nacho_contracts::llm::{CompleteReq, CompleteRes, ToolCall};
 use nacho_contracts::runtime::{
@@ -22,6 +23,8 @@ use tokio::time::timeout;
 
 use super::{DynachoHost, PluginsConfig};
 
+mod background_reply;
+
 const MOCK_ID: &str = "test.foreground-stop";
 const MODEL: &str = "service.test_foreground_stop_model";
 const SANDBOX: &str = "service.test_foreground_stop_sandbox";
@@ -37,12 +40,16 @@ struct StopFixture {
     polled: Notify,
     stop_probes: AtomicUsize,
     model_calls: AtomicUsize,
+    background: bool,
+    finished: AtomicBool,
+    settled: Notify,
 }
 
 impl StopFixture {
     async fn shell(&self, req: InvokeToolReq) -> Result<Payload, KernelError> {
         assert_eq!(req.tool_name, "run_command");
         let command = req.arguments["command"].as_str().unwrap();
+        let mut exit_code = 0;
         let output = if command.contains("setsid sh -c") {
             let dir = command
                 .strip_prefix("d='")
@@ -54,13 +61,29 @@ impl StopFixture {
             ""
         } else {
             assert!(command.contains(self.dir.get().unwrap()), "{command}");
-            if command.starts_with("timeout ") {
-                self.waiting.notify_one();
-                return pending().await;
+            if self.background {
+                if command.starts_with("timeout ") {
+                    exit_code = 124;
+                    ""
+                } else if command.starts_with("tail -c ") {
+                    "c2hlbGwgcmVzdWx0Cg=="
+                } else if command.contains("kill -KILL \"-$pid\"") {
+                    self.stop_probes.fetch_add(1, Ordering::SeqCst);
+                    "gone"
+                } else if self.finished.load(Ordering::SeqCst) {
+                    "exit 0"
+                } else {
+                    "alive"
+                }
+            } else {
+                if command.starts_with("timeout ") {
+                    self.waiting.notify_one();
+                    return pending().await;
+                }
+                assert!(command.contains("kill -KILL \"-$pid\""), "{command}");
+                self.stop_probes.fetch_add(1, Ordering::SeqCst);
+                "gone"
             }
-            assert!(command.contains("kill -KILL \"-$pid\""), "{command}");
-            self.stop_probes.fetch_add(1, Ordering::SeqCst);
-            "gone"
         };
         Payload::json(&InvokeToolRes {
             ok: true,
@@ -70,7 +93,7 @@ impl StopFixture {
             additions: 0,
             deletions: 0,
             backend_used: None,
-            exit_code: Some(0),
+            exit_code: Some(exit_code),
         })
     }
 }
@@ -90,6 +113,9 @@ impl PluginInstance for StopFixture {
             ctx.provide_service(MODEL)?;
             ctx.provide_service(SANDBOX)?;
             ctx.subscribe(TOPIC_POLL)?;
+            if self.background {
+                ctx.subscribe(TOPIC_SESSION_TURN_SETTLED)?;
+            }
             Ok(())
         })
     }
@@ -105,7 +131,12 @@ impl PluginInstance for StopFixture {
                 (MODEL, "complete") => {
                     let req: CompleteReq = input.parse_json()?;
                     assert!(req.tools.iter().any(|tool| tool.name == "run_command"));
-                    assert_eq!(self.model_calls.fetch_add(1, Ordering::SeqCst), 0);
+                    let call = self.model_calls.fetch_add(1, Ordering::SeqCst);
+                    if self.background && call > 0 {
+                        let cancelled = self.stop_probes.load(Ordering::SeqCst) > 0;
+                        return background_reply::model_answer(call, &req, cancelled);
+                    }
+                    assert_eq!(call, 0);
                     Payload::json(&CompleteRes {
                         content: String::new(),
                         tool_calls: vec![ToolCall {
@@ -143,6 +174,10 @@ impl PluginInstance for StopFixture {
         data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            if topic == TOPIC_SESSION_TURN_SETTLED {
+                self.settled.notify_one();
+                return Ok(());
+            }
             assert_eq!(topic, TOPIC_POLL);
             let data: Value = data.parse_json()?;
             let id = data["job_id"].as_str().unwrap();

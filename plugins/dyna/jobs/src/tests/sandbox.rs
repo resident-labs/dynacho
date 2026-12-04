@@ -405,41 +405,56 @@ async fn remount_schedules_other_jobs_even_when_one_sandbox_is_unavailable() {
 
 #[tokio::test]
 async fn transient_stop_failure_is_retried_after_remount() {
-    let (state, host) = rig();
-    host.set_sandbox("box-a");
-    tool(
-        (&state, &host),
-        "s1",
-        "run_command",
-        json!({ "command": "sleep 90" }),
-    )
-    .await;
-    let id = &host.started()[0];
-    tool(
-        (&state, &host),
-        "s1",
-        "job",
-        json!({ "action": "cancel", "id": id }),
-    )
-    .await;
-    host.stop_sandbox("service.fake.box-a");
-    poll(host.as_ref(), id).await;
-    assert_eq!(host.row(id)["state"], "stopping");
-    assert!(host.kills().is_empty());
-    let before = host.sandbox_calls().len();
-    mounted(host.as_ref()).await;
-    assert_eq!(host.sandbox_calls().len(), before);
-    assert_eq!(
-        host.timers().last().unwrap()["input"]["payload"]["job_id"],
-        *id
-    );
-    host.restore_sandbox();
-    poll(host.as_ref(), id).await;
-    assert_eq!(host.kills(), [host.pgid(id)]);
-    assert_eq!(host.row(id)["state"], "stopping");
-    poll(host.as_ref(), id).await;
-    assert_eq!(host.row(id)["state"], "cancelled");
-    assert!(host.notices().is_empty());
+    for room_wait in [true, false] {
+        let (state, host) = rig();
+        if !room_wait {
+            host.without_room_waits();
+        }
+        host.set_sandbox("box-a");
+        tool(
+            (&state, &host),
+            "s1",
+            "run_command",
+            json!({ "command": "sleep 90" }),
+        )
+        .await;
+        let id = &host.started()[0];
+        tool(
+            (&state, &host),
+            "s1",
+            "job",
+            json!({ "action": "cancel", "id": id }),
+        )
+        .await;
+        host.stop_sandbox("service.fake.box-a");
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.row(id)["state"], "stopping");
+        assert!(host.kills().is_empty());
+        let before = host.sandbox_calls().len();
+        mounted(host.as_ref()).await;
+        assert_eq!(host.sandbox_calls().len(), before);
+        assert_eq!(
+            host.timers().last().unwrap()["input"]["payload"]["job_id"],
+            *id
+        );
+        host.restore_sandbox();
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.kills(), [host.pgid(id)]);
+        assert_eq!(host.row(id)["state"], "stopping");
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.row(id)["state"], "cancelled");
+        let notices = host.notices();
+        assert_eq!(notices.len(), usize::from(room_wait));
+        if room_wait {
+            assert_eq!(
+                notices[0]["job_completion"],
+                json!({"id": id, "status": "cancelled"}),
+            );
+        }
+        poll(host.as_ref(), id).await;
+        assert_eq!(host.kills(), [host.pgid(id)]);
+        assert_eq!(host.notices(), notices);
+    }
 }
 
 #[tokio::test]

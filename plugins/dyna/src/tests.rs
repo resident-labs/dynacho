@@ -29,10 +29,11 @@ use crate::pre_model;
 use crate::store;
 use crate::wake;
 
+mod job_replies;
 mod pre_model_tests;
 mod runtime_route;
-mod seams;
 mod profiles;
+mod seams;
 
 type OpsSubmitFn = Box<dyn Fn(Value) -> Result<Value, HostError> + Send + Sync>;
 
@@ -267,6 +268,26 @@ impl FakeHost {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push((method.to_owned(), input));
+        Ok(Value::Null)
+    }
+
+    fn transfer_holds(&self, input: &Value) -> Result<Value, HostError> {
+        let from = input["from_session_id"].as_str().unwrap();
+        let to = input["to_session_id"].as_str().unwrap();
+        let kinds = input["kinds"].as_array();
+        let mut holds = self.resp_holds.lock().unwrap();
+        let moved = holds
+            .entry(from.to_owned())
+            .or_default()
+            .extract_if(.., |hold| {
+                kinds.is_none_or(|allowed| allowed.contains(&hold["kind"]))
+            })
+            .map(|mut hold| {
+                hold["session_id"] = json!(to);
+                hold
+            })
+            .collect::<Vec<_>>();
+        holds.entry(to.to_owned()).or_default().extend(moved);
         Ok(Value::Null)
     }
 
@@ -599,6 +620,16 @@ impl Host for FakeHost {
             let method = data.get("method").and_then(Value::as_str).unwrap_or("");
             let params = data.get("params").cloned().unwrap_or(Value::Null);
             match method {
+                "hold" if params["kind"] == crate::resp::KIND_JOB => {
+                    self.add_resp_hold(
+                        params["session_id"].as_str().unwrap(),
+                        params["kind"].as_str().unwrap(),
+                        params["id"].as_str().unwrap(),
+                        params["label"].as_str().unwrap(),
+                    );
+                    Ok(Value::Null)
+                }
+                "transfer" => self.transfer_holds(&params),
                 "release" => self.release_hold(&params),
                 "list" => self.list_resp_holds(&params),
                 _ => Ok(data),

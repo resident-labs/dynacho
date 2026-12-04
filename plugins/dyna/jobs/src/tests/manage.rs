@@ -52,8 +52,9 @@ async fn output_returns_only_what_is_new() {
 }
 
 #[tokio::test]
-async fn cancel_kills_the_process_group_and_sends_no_wake() {
+async fn stock_cancel_kills_the_process_group_without_a_wake() {
     let (state, host) = rig();
+    host.without_room_waits();
     let id = slow(&state, &host, "s1").await;
     let res = tool(
         (&state, &host),
@@ -63,8 +64,10 @@ async fn cancel_kills_the_process_group_and_sends_no_wake() {
     )
     .await;
     assert!(res.ok);
+    assert_eq!(res.output, format!("job {id} is stopping"));
     assert!(host.kills().is_empty());
     assert_eq!(host.row(&id)["state"], "stopping");
+    assert_eq!(host.job_holder(&id), None);
     for _ in 0..2 {
         on_event(host.as_ref(), TOPIC_POLL, json!({ "job_id": id })).await;
     }

@@ -44,6 +44,7 @@ fn delays(host: &Arc<MockHost>) -> Vec<Value> {
 async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     let (state, host) = rig();
     let id = slow(&state, &host, "s1").await;
+    assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
     host.advance(2_000);
     host.finish_job(&id, 0, "built\n");
     host.advance(60_000);
@@ -55,6 +56,10 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert_eq!(notices[0]["wake"], true);
     assert_eq!(notices[0]["immediate"], true);
     assert_eq!(notices[0]["dedupe_key"], id);
+    assert_eq!(
+        notices[0]["job_completion"],
+        json!({"id": id, "status": "finished"})
+    );
     assert!(notices[0].get("room_id").is_none());
     assert_eq!(notices[0]["woken_at_post"], false);
     let text = notices[0]["text"].as_str().unwrap();
@@ -66,6 +71,7 @@ async fn a_poll_that_finds_the_exit_file_wakes_the_session_once() {
     assert!(text.ends_with(&format!("full output: /tmp/dyna-jobs/{id}/out")));
     assert_eq!(host.row(&id)["state"], "done");
     assert_eq!(host.row(&id)["woken"], true);
+    assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
     poll(&host, &id).await;
     assert_eq!(host.notices().len(), 1);
 }
@@ -239,6 +245,7 @@ async fn closing_a_session_deletes_terminal_rows_without_deleting_stopping_rows(
     on_event(host.as_ref(), TOPIC_SESSION_CLOSED, closed).await;
     assert_eq!(host.row_count(), 2);
     assert_eq!(host.row(&other)["state"], "running");
+    assert_eq!(host.job_holder(&other).as_deref(), Some("s2"));
     assert_eq!(host.removed(), [format!("/tmp/dyna-jobs/{finished}")]);
     poll_closed_job_to_completion(&host, &running, 1).await;
     assert_eq!(host.kills().len(), 1);
@@ -261,7 +268,63 @@ async fn close_suppresses_the_wake_for_a_background_timeout_already_stopping() {
         json!({ "closed": ["s1"] }),
     )
     .await;
-    assert_eq!(host.row(id)["background"], false);
     poll_closed_job_to_completion(&host, id, 0).await;
     assert!(host.notices().is_empty());
+}
+
+#[tokio::test]
+async fn natural_completion_wakes_without_a_room_wait_or_responsibilities() {
+    let (state, host) = rig();
+    host.without_room_waits();
+    let id = slow(&state, &host, "s1").await;
+    assert_eq!(host.job_holder(&id), None);
+    host.finish_job(&id, 0, "built");
+    poll(&host, &id).await;
+    assert_eq!(host.notices().len(), 1);
+    assert_eq!(host.notices()[0]["job_completion"]["status"], "finished");
+}
+
+#[tokio::test]
+async fn cancel_and_natural_exit_each_deliver_only_when_they_win() {
+    let (state, host) = rig();
+    for cancel_wins in [true, false] {
+        let id = slow(&state, &host, "s1").await;
+        host.finish_job(&id, 0, "built");
+        let pause = host.pause_next("printf 'exit '");
+        let racing = async {
+            pause.entered.notified().await;
+            if !cancel_wins {
+                poll(&host, &id).await;
+                assert_eq!(host.row(&id)["state"], "done");
+            }
+            let result = tool(
+                (&state, &host),
+                "s1",
+                "job",
+                json!({"action": "cancel", "id": id}),
+            )
+            .await;
+            assert_eq!(result.ok, cancel_wins);
+            if cancel_wins {
+                assert_eq!(host.row(&id)["state"], "stopping");
+                assert_eq!(result.output, format!("job {id} is stopping"));
+            }
+            pause.resume.notify_one();
+        };
+        tokio::join!(poll(&host, &id), racing);
+        poll(&host, &id).await;
+        poll(&host, &id).await;
+        let notices = host.notices();
+        let notices: Vec<_> = notices
+            .iter()
+            .filter(|notice| notice["dedupe_key"] == id)
+            .collect();
+        let status = if cancel_wins { "cancelled" } else { "finished" };
+        assert_eq!(notices.len(), 1);
+        assert_eq!(
+            notices[0]["job_completion"],
+            json!({"id": id, "status": status})
+        );
+        assert_eq!(host.job_holder(&id).as_deref(), Some("s1"));
+    }
 }

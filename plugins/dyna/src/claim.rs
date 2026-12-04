@@ -6,7 +6,7 @@ use dyna_room::types::{Delivery, DeliveryState, ReplyKind};
 
 use crate::host::{Host, HostError};
 use crate::models::{FeedEntry, RoomTree, SessionRuntime, SteerItem};
-use crate::store;
+use crate::{resp, store};
 
 pub(crate) struct Claim<'a> {
     pub room_id: &'a str,
@@ -49,6 +49,9 @@ pub(crate) async fn claim_pending_steers<H: Host + ?Sized>(
         delivery.turn = Some(claim.turn_id.to_owned());
         delivery.steered = claim.steered;
         if let Some(entry) = by_seq.get(&delivery.seq) {
+            if let Some(NoticeKind::JobCompletion(job)) = &entry.notice_kind {
+                resp::release(host, claim.viewer, resp::KIND_JOB, &job.id).await?;
+            }
             let mut frame = input_frame_for_delivery(claim.tree, claim.viewer, entry, delivery);
             if delivery.reply.kind == ReplyKind::None
                 && let Some(owed) = rt.replies_owed.iter().find(|r| r.kind == ReplyKind::Final)
