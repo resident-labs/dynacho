@@ -31,6 +31,7 @@ pub(crate) const ACTION_CLOSE: &str = "profiles.close";
 pub(crate) const ACTION_PROVIDER: &str = "profiles.pick_provider";
 pub(crate) const ACTION_MODEL: &str = "profiles.pick_model";
 pub(crate) const ACTION_THINKING: &str = "profiles.pick_thinking";
+pub(crate) const ACTION_CODEMODE_ONLY: &str = "profiles.set_codemode_only";
 pub(crate) const ACTION_SAVE: &str = "profiles.save";
 pub(crate) const ACTION_DELETE_ASK: &str = "profiles.delete_ask";
 pub(crate) const ACTION_DELETE_KEEP: &str = "profiles.delete_keep";
@@ -51,6 +52,7 @@ pub(crate) struct Editor {
     pub provider: Option<String>,
     pub model: String,
     pub thinking: Option<ReasoningEffort>,
+    pub codemode_only: bool,
     pub generation: u64,
     pub error: Option<(Field, String)>,
     pub saved: bool,
@@ -79,12 +81,31 @@ impl UiState {
             provider: profile.map(|p| p.provider.clone()).or(default_provider),
             model: profile.map_or_else(String::new, |p| p.model.clone()),
             thinking: profile.and_then(|p| p.thinking),
+            codemode_only: profile.is_some_and(|p| p.codemode_only),
             generation,
             error: None,
             saved: false,
             confirming: false,
         });
     }
+}
+
+pub(super) fn is_native_completion_provider(
+    provider_id: Option<&str>,
+    providers: &[AccountProvider],
+) -> bool {
+    let Some(provider_id) = provider_id else {
+        return false;
+    };
+    providers.iter().any(|provider| {
+        provider.id == provider_id
+            && provider
+                .runtime_id
+                .as_deref()
+                .map(str::trim)
+                .is_none_or(str::is_empty)
+            && !provider.service.trim().is_empty()
+    })
 }
 
 #[derive(Default)]
