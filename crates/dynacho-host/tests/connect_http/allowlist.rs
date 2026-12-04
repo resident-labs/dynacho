@@ -11,6 +11,7 @@ use nacho_contracts::{services, topics};
 use nacho_kernel::Payload;
 use serde_json::{Value, json};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::{Error, Message, client::IntoClientRequest};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
@@ -23,9 +24,9 @@ use super::{
 
 pub(super) const STATUS_RPC: &str =
     r#"{"jsonrpc":"2.0","id":"status-probe","method":"nacho/status","params":{}}"#;
-const WAIT: Duration = Duration::from_secs(5);
+pub(super) const WAIT: Duration = Duration::from_secs(5);
 
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn request(method: &str, path: &str, auth: (&HeaderName, &str)) -> Builder {
     Request::builder()
@@ -212,9 +213,21 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     let router = build_connect_router(&host);
     let browser = TestBrowserKey::from_seed([25; 32]);
     let (_, cookie) = run_mint_and_exchange(&router, &relay, &browser).await;
+    let ticket = issue_ticket(&router, (&header::COOKIE, &cookie)).await;
+    let (ws, server) = serve_socket(router).await;
+    let mut socket = verify_socket_admission(&ws, &ticket, &cookie).await;
+    verify_socket_ignores_rpc(&mut socket).await;
+    verify_socket_invalidations(&host.kernel, &mut socket).await;
+
+    socket.close(None).await.unwrap();
+    server.abort();
+    host.shutdown().await;
+}
+
+pub(super) async fn issue_ticket(router: &Router, auth: (&HeaderName, &str)) -> String {
     let (status, headers, ticket) = send(
-        &router,
-        request("POST", "/auth/ws-ticket", (&header::COOKIE, &cookie))
+        router,
+        request("POST", "/auth/ws-ticket", auth)
             .body(Body::empty())
             .unwrap(),
     )
@@ -222,18 +235,14 @@ async fn connect_socket_requires_an_admitted_ticket_and_only_sends_invalidations
     assert_eq!(status, StatusCode::OK, "{ticket}");
     assert_eq!(headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(ticket["expires_in"], 30);
-    let ticket = ticket["ticket"].as_str().unwrap();
+    ticket["ticket"].as_str().unwrap().to_owned()
+}
 
+pub(super) async fn serve_socket(router: Router) -> (String, JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let ws = format!("ws://{}/ws", listener.local_addr().unwrap());
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let mut socket = verify_socket_admission(&ws, ticket, &cookie).await;
-    verify_socket_ignores_rpc(&mut socket).await;
-    verify_socket_invalidations(&host.kernel, &mut socket).await;
-
-    socket.close(None).await.unwrap();
-    server.abort();
-    host.shutdown().await;
+    (ws, server)
 }
 
 async fn verify_socket_admission(ws: &str, ticket: &str, cookie: &str) -> Socket {
@@ -255,19 +264,27 @@ async fn verify_socket_admission(ws: &str, ticket: &str, cookie: &str) -> Socket
         assert_rejected(&format!("{ws}{query}"), auth).await;
     }
 
+    let socket = open_socket(ws, ticket).await;
+    assert_rejected(&format!("{ws}?ticket={ticket}"), None).await;
+    socket
+}
+
+pub(super) async fn open_socket(ws: &str, ticket: &str) -> Socket {
     let ticket_url = format!("{ws}?ticket={ticket}");
     let (socket, upgrade) = timeout(WAIT, connect_async(ws_request(&ticket_url, None)))
         .await
         .unwrap()
         .unwrap();
     assert_eq!(upgrade.status(), StatusCode::SWITCHING_PROTOCOLS);
-    assert_rejected(&ticket_url, None).await;
     socket
 }
 
 async fn verify_socket_ignores_rpc(socket: &mut Socket) {
     socket.send(Message::Text(STATUS_RPC.into())).await.unwrap();
-    let marker = b"after status request".as_slice();
+    verify_socket_responds(socket, b"after status request").await;
+}
+
+pub(super) async fn verify_socket_responds(socket: &mut Socket, marker: &'static [u8]) {
     socket.send(Message::Ping(marker.into())).await.unwrap();
     timeout(WAIT, async {
         loop {
@@ -281,7 +298,7 @@ async fn verify_socket_ignores_rpc(socket: &mut Socket) {
         }
     })
     .await
-    .expect("socket did not process the Ping after the request");
+    .expect("socket did not respond to Ping");
 }
 
 async fn verify_socket_invalidations(kernel: &nacho_kernel::Kernel, socket: &mut Socket) {
@@ -332,7 +349,7 @@ fn ws_request(
     req
 }
 
-async fn assert_rejected(url: &str, auth: Option<(&HeaderName, &str)>) {
+pub(super) async fn assert_rejected(url: &str, auth: Option<(&HeaderName, &str)>) {
     let result = timeout(WAIT, connect_async(ws_request(url, auth)))
         .await
         .unwrap();

@@ -32,6 +32,7 @@ use tower::ServiceExt;
 mod allowlist;
 #[path = "connect_http/renewal.rs"]
 mod renewal;
+mod revocation;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
 const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
@@ -282,18 +283,18 @@ async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> Dynacho
     panic!("host did not become linked against fake relay");
 }
 
-fn mint_claims(relay: &FakeRelay, jkt: &str, nonce: &str) -> RelayClaims {
+fn mint_claims(relay: &FakeRelay, jkt: &str) -> RelayClaims {
     let now = now_secs();
     RelayClaims {
         op: "mint".to_owned(),
         iss: relay.base_url.clone(),
         aud: TEST_MACHINE_ID.to_owned(),
         sub: TEST_OWNER_ID.to_owned(),
-        dev: "dev_1".to_owned(),
+        dev: format!("dev_{jkt}"),
         origin: TEST_ORIGIN.to_owned(),
         jkt: jkt.to_owned(),
         epoch: 1,
-        nonce: nonce.to_owned(),
+        nonce: format!("mint_{jkt}"),
         iat: now,
         exp: now + 30,
     }
@@ -309,7 +310,7 @@ async fn run_mint_and_exchange(
 }
 
 async fn run_mint(router: &Router, relay: &FakeRelay, browser: &TestBrowserKey) -> String {
-    let jws = relay.sign_relay_jws(&mint_claims(relay, &browser.jkt, "mint_nonce_12345678"));
+    let jws = relay.sign_relay_jws(&mint_claims(relay, &browser.jkt));
     let (wrong_status, _, _) = send(
         router,
         Request::builder()
@@ -340,7 +341,7 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     let proof = browser.proof(
         "POST",
         &format!("{TEST_ORIGIN}/api/connect/session"),
-        "jti_exchange_123456",
+        &format!("exchange_{}", browser.jkt),
         None,
     );
     let (ex_status, ex_headers, ex_body) = send(
