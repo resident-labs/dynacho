@@ -1,6 +1,6 @@
 use dyna_accounts_contracts::{
     ACQUIRE_ACCOUNT, AccountOutcome, AcquireAccountReq, AcquireAccountRes, LIST_ACCOUNTS,
-    ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq, ReportOutcomeRes,
+    ListAccountsReq, ListAccountsRes, REPORT_OUTCOME, ReportOutcomeReq,
 };
 use nacho_contracts::agent::PreTurnPayload;
 use nacho_contracts::providers::{ProviderErrorKind, non_default_account_id};
@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::manifest::ACCOUNTS_SERVICE;
 use crate::pinned;
-use crate::state::{ActiveTurn, PendingHandoff, PoolState};
+use crate::state::{ActiveTurn, PoolState};
 
 #[derive(Debug, Deserialize)]
 struct AgentDoneEvent {
@@ -39,9 +39,7 @@ pub(crate) async fn on_pre_turn(
         return Payload::json(&payload);
     }
     let stays_on_account = pinned::stays_on_account(ctx, &provider_id).await?;
-    let continuing = !stays_on_account
-        && payload.turn_id > 1
-        && state.get_handoff(&payload.session_id).is_none();
+    let continuing = !stays_on_account && payload.turn_id > 1;
     let requested = if stays_on_account {
         pinned::requested_account(ctx, &provider_id, &payload).await?
     } else {
@@ -93,10 +91,7 @@ pub(crate) async fn on_agent_done(
         .map(str::to_owned)
         .unwrap_or(turn.account_id);
     let outcome = match event.error.as_deref().and_then(|e| non_empty(Some(e))) {
-        None => {
-            state.take_handoff(&event.session_id);
-            AccountOutcome::Success
-        }
+        None => AccountOutcome::Success,
         Some(message) => {
             let Some(outcome) = classify_done_error(event.error_code.as_deref(), message) else {
                 return Ok(());
@@ -105,27 +100,17 @@ pub(crate) async fn on_agent_done(
         }
     };
     let req = ReportOutcomeReq {
-        provider_id: turn.provider_id.clone(),
+        provider_id: turn.provider_id,
         account_id,
         model: turn.model,
-        session_id: Some(event.session_id.clone()),
+        session_id: Some(event.session_id),
         continuing: turn.continuing,
         outcome,
     };
-    let Ok(out) = ctx
+    // Accounts emits any switch event as part of reporting the outcome.
+    let _ = ctx
         .call_service(ACCOUNTS_SERVICE, REPORT_OUTCOME, Payload::json(&req)?)
-        .await
-    else {
-        return Ok(());
-    };
-    if let Ok(ReportOutcomeRes::Switch { from_account_id }) = out.parse_json::<ReportOutcomeRes>() {
-        state.record_handoff(PendingHandoff {
-            session_id: event.session_id,
-            provider_id: turn.provider_id,
-            from_account_id,
-            reason: event.error,
-        });
-    }
+        .await;
     Ok(())
 }
 
@@ -141,12 +126,6 @@ fn apply_acquire_result(
             apply_account(state, payload, provider_id, account_id, continuing);
         }
         AcquireAccountRes::Switch { from_account_id } => {
-            state.record_handoff(PendingHandoff {
-                session_id: payload.session_id.clone(),
-                provider_id: provider_id.to_owned(),
-                from_account_id: from_account_id.clone(),
-                reason: Some("account_switch".to_owned()),
-            });
             payload.abort_reason = Some(format!(
                 "account_switch: session '{}' must start a fresh conversation after leaving account '{from_account_id}'",
                 payload.session_id

@@ -1,5 +1,4 @@
 use dyna_accounts_contracts::{ROUTING_SNAPSHOT, RoutingSnapshotReq, RoutingSnapshotRes};
-use dyna_provider_pool::{SERVICE_NAME, handoff::PendingHandoffRes};
 use nacho_contracts::agent::{LoopCheckpoint, LoopPhase};
 use nacho_contracts::session::CheckpointSaveReq;
 
@@ -131,19 +130,4 @@ async fn assert_limited(host: &DynachoHost, pre: &PreTurnPayload, pinned: &str, 
         .find(|a| a.account_id == alternative)
         .unwrap();
     assert!(eligible.rank.is_some());
-    let pending: PendingHandoffRes = host
-        .kernel
-        .call_service(
-            SERVICE_NAME,
-            "pending_handoff",
-            Payload::json(&json!({
-                "session_id": &pre.session_id,
-            }))
-            .unwrap(),
-        )
-        .await
-        .unwrap()
-        .parse_json()
-        .unwrap();
-    assert!(pending.pending.is_none());
 }
