@@ -111,7 +111,9 @@ async fn quota_evidence_is_opt_in_and_never_overrides_a_session_pin() {
         assert_eq!(events, expected);
         if pinned {
             assert!(matches!(acquire(&host, None, true).await,
-                AcquireAccountRes::Unavailable { code, .. } if code == "account_pin_unavailable"));
+                AcquireAccountRes::Unavailable { code, message, .. }
+                if code == "account_pin_unavailable"
+                    && message.starts_with("The pinned account is not available:")));
             pin(&host, "b").await;
             assert_eq!(
                 acquire(&host, None, true).await,
@@ -161,6 +163,8 @@ async fn first_restriction_survives_remount_and_a_known_owner_blocks_without_aff
 fn assert_paused(res: AcquireAccountRes) {
     assert!(
         matches!(res, AcquireAccountRes::Unavailable { code, message, .. }
-        if code == "account_paused" && message.contains("Fixture verification required"))
+        if code == "account_paused"
+            && message.starts_with("The session's account is paused:")
+            && message.contains("Fixture verification required"))
     );
 }

@@ -141,7 +141,7 @@ async fn blocked_or_removed_pin_denies_even_with_eligible_alternative() {
         let kernel = setup(Arc::clone(&state)).await;
         let result = admit(&kernel, None).await;
         let reason = result.abort_reason.expect("pin should block this turn");
-        assert!(reason.contains("acct-1") && reason.contains("Settings > Accounts"));
+        assert!(!reason.contains("acct-1") && reason.contains("Settings > Accounts"));
         assert!(reason.contains(detail), "{reason}");
         assert!(state.lock().unwrap().acquire_calls.is_empty());
     }

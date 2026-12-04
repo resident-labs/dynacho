@@ -45,9 +45,8 @@ async fn completion_refuses_unavailable_pins_without_falling_back() {
         let result = plugin
             .invoke_service(SERVICE_NAME, "complete", Payload::json(&req).unwrap())
             .await;
-        assert!(
-            matches!(result, Err(KernelError::Plugin { code, .. }) if code == "account_pin_unavailable")
-        );
+        assert!(matches!(result, Err(KernelError::Plugin { code, message })
+                if code == "account_pin_unavailable" && !message.contains(pin)));
     }
     for pin in [Some("current"), None, Some(DEFAULT_ACCOUNT_ID)] {
         let mut req = complete_req("opencode-go", "glm-5.3", "session");

@@ -477,11 +477,8 @@ fn assert_steer_settlements(settlements: &[Value; 2]) {
         .find(|event| event["outcome"] == "completed")
         .unwrap();
     assert_ne!(failed["turn_id"], completed["turn_id"]);
-    assert!(
-        failed["error"]
-            .as_str()
-            .unwrap()
-            .contains("Starting a fresh conversation after leaving account"),
+    assert_eq!(
+        failed["error"], "Starting a fresh conversation on another account.",
         "{failed}"
     );
     assert_eq!(completed["final_text"], ANSWER);

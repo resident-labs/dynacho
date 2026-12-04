@@ -40,7 +40,7 @@ async fn managed_cli_timed_refusal_keeps_the_checkpoint_account() {
         pre.model_config.account_id = None;
         let denied = emit(&host, &pre).await;
         let reason = denied.abort_reason.unwrap();
-        assert!(reason.contains(&pinned) && reason.contains("is limited"));
+        assert!(!reason.contains(&pinned) && reason.contains("is limited"));
         assert!(reason.contains("Settings > Accounts"));
         assert_eq!(denied.external_loop_service, None);
     }

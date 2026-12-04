@@ -382,7 +382,7 @@ async fn pre_turn_aborts_on_switch_and_cooldown() {
         switched
             .abort_reason
             .as_deref()
-            .is_some_and(|r| r.contains("account_switch"))
+            .is_some_and(|r| r.starts_with("account_switch:") && !r.contains("acct-1"))
     );
 
     state.lock().unwrap().acquire_response = Some(AcquireAccountRes::Cooldown {
