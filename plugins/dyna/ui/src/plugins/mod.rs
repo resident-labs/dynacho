@@ -184,13 +184,18 @@ fn tabs_bar(
             tab_button("browse", &browse_label, "package", tab),
         ],
     );
-    let refresh = Action::new(ID, "marketplace-refresh", SERVICE, ACTION_REFRESH)
-        .icon("refresh-cw")
-        .label("Refresh")
-        .tooltip("Fetch official signed catalog")
-        .variant(ButtonVariant::Secondary)
-        .build();
-    nodes::justify_row(10, Justify::Between, vec![left, refresh])
+    let mut row_items = vec![left];
+    if tab == "browse" && catalog.cached_catalog().is_some() {
+        row_items.push(
+            Action::new(ID, "marketplace-refresh", SERVICE, ACTION_REFRESH)
+                .icon("refresh-cw")
+                .label("Refresh")
+                .tooltip("Fetch official signed catalog")
+                .variant(ButtonVariant::Secondary)
+                .build(),
+        );
+    }
+    nodes::justify_row(10, Justify::Between, row_items)
 }
 
 fn tab_button(id: &str, label: &str, icon: &str, current: &str) -> UiNode {
@@ -288,11 +293,10 @@ async fn set_category<H: Host + ?Sized>(
 }
 
 async fn refresh_catalog<H: Host + ?Sized>(host: &H) -> Result<UiActionRes, HostError> {
-    let previous = store::get::<_, CatalogState>(host, CATALOG_STATE_KEY)
+    let previous = store::get::<_, Value>(host, CATALOG_STATE_KEY)
         .await?
-        .unwrap_or_default()
-        .cached_catalog()
-        .cloned();
+        .and_then(|raw| decode::<CatalogState>(raw).ok())
+        .and_then(|state| state.cached_catalog().cloned());
     let fetched = host
         .call(dyna_marketplace::SERVICE, "refresh", json!({}))
         .await

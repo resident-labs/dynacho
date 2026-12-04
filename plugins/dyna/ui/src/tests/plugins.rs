@@ -126,6 +126,7 @@ fn installed_tab_renders_kernel_status_readonly_and_filters() {
     assert!(rendered.contains("Waiting for: service.missing"));
     assert!(rendered.contains("Error: init failed"));
     for forbidden in [
+        "ui.plugins.refresh",
         "toggle_plugin",
         "unload_plugin",
         "load_plugin_file",
@@ -177,6 +178,7 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
     let before = render_plugins(&host);
     assert!(before.contains("Official catalog not loaded yet"));
     assert!(before.contains("Refresh catalog"));
+    assert_eq!(before.matches("ui.plugins.refresh").count(), 1);
     assert_eq!(*host.marketplace_calls.lock().unwrap(), 0);
 
     let res = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
@@ -185,6 +187,7 @@ fn browse_tab_never_fetches_on_render_and_refreshes_on_request() {
 
     let after = render_plugins(&host);
     assert!(after.contains("Browse (3)"));
+    assert_eq!(after.matches("ui.plugins.refresh").count(), 1);
     assert!(after.contains("Starter Pack"));
     assert!(after.contains("1/2 installed"));
     assert!(after.contains("Dyna UI"));
@@ -218,6 +221,7 @@ fn browse_tab_renders_empty_and_error_states_honestly() {
     assert!(empty_res.ok);
     let empty = render_plugins(&host);
     assert!(empty.contains("No plugins in the official catalog"));
+    assert_eq!(empty.matches("ui.plugins.refresh").count(), 1);
 
     host.failing.lock().unwrap().insert(
         "marketplace_refresh".to_owned(),
@@ -228,6 +232,7 @@ fn browse_tab_renders_empty_and_error_states_honestly() {
     let with_cached = render_plugins(&host);
     assert!(with_cached.contains("Refresh failed (showing last verified catalog)"));
     assert!(with_cached.contains("signature verification failed"));
+    assert_eq!(with_cached.matches("ui.plugins.refresh").count(), 1);
 
     block_on(store::put(&host, "plugins_catalog", &CatalogState::NotLoaded)).unwrap();
     let fail_fresh = dispatch_action(&host, "ui.plugins.refresh", Value::Null);
@@ -235,6 +240,25 @@ fn browse_tab_renders_empty_and_error_states_honestly() {
     let errored = render_plugins(&host);
     assert!(errored.contains("Failed to load official catalog"));
     assert!(errored.contains("Retry refresh"));
+    assert_eq!(errored.matches("ui.plugins.refresh").count(), 1);
+}
+
+#[test]
+fn refresh_recovers_from_malformed_cached_catalog_value() {
+    let host = FakeHost::default();
+    *host.marketplace.lock().unwrap() = Some(sample_catalog());
+    block_on(store::put(
+        &host,
+        "plugins_catalog",
+        &json!({ "state": "obsolete", "unexpected": 42 }),
+    ))
+    .unwrap();
+    assert!(dispatch_action(&host, "ui.plugins.set_tab", json!({ "tab": "browse" })).ok);
+    assert!(dispatch_action(&host, "ui.plugins.refresh", Value::Null).ok);
+
+    let rendered = render_plugins(&host);
+    assert!(rendered.contains("Browse (3)"));
+    assert!(rendered.contains("Nord Theme"));
 }
 
 #[test]

@@ -189,16 +189,11 @@ fn not_loaded_card() -> UiNode {
 }
 
 fn empty_catalog_card() -> UiNode {
-    let refresh = Action::new(ID, "marketplace-refresh-again", SERVICE, ACTION_REFRESH)
-        .icon("refresh-cw")
-        .label("Refresh")
-        .variant(ButtonVariant::Secondary)
-        .build();
     state_action_card(
         "No plugins in the official catalog",
         "The signed official catalog returned no plugins or bundles.",
         UiTone::Default,
-        Some(refresh),
+        None,
     )
 }
 
@@ -217,16 +212,11 @@ fn error_card(message: &str) -> UiNode {
 }
 
 fn error_banner(message: &str) -> UiNode {
-    let retry = Action::new(ID, "marketplace-retry-banner", SERVICE, ACTION_REFRESH)
-        .icon("refresh-cw")
-        .label("Retry")
-        .variant(ButtonVariant::Secondary)
-        .build();
     state_action_card(
         "Refresh failed (showing last verified catalog)",
         message,
         UiTone::Danger,
-        Some(retry),
+        None,
     )
 }
 
