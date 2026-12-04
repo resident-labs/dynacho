@@ -1,7 +1,7 @@
 use nacho_contracts::agent::SystemPromptPayload;
 use serde_json::{Value, json};
 
-use super::{FakeHost, call, profile, seed};
+use super::{FakeHost, call, create, edit, profile, seed};
 use crate::host::{block_on, decode};
 use crate::manifest::{EDIT_KIND, ID, SERVICE, TOPIC_APPROVAL_CHECK};
 use crate::prompt;
@@ -47,6 +47,53 @@ fn a_tool_edit_is_a_profiles_edit_request_for_ops() {
     assert_eq!(submitted["execute_service"], SERVICE);
     assert_eq!(submitted["args"]["action"], "create");
     assert!(host.kv.lock().unwrap().is_empty());
+}
+
+fn update_through_tool(host: &FakeHost, profile: Value) -> Value {
+    host.add_session("ses_root", "room_1", "sol");
+    let res = invoke(host, json!({ "action": "update", "profile": profile }));
+    assert_eq!(res["ok"], true, "{res}");
+
+    let submitted = host.emits_to(TOPIC_APPROVAL_CHECK).pop().unwrap();
+    edit(host, submitted["args"].clone()).unwrap();
+
+    let writes = host.calls_to(nacho_contracts::services::STORAGE, "kv_put");
+    writes.last().unwrap()["value"].clone()
+}
+
+#[test]
+fn tool_update_with_zero_limits_stores_neither_field() {
+    let host = FakeHost::new();
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    create(&host, sol.clone());
+    sol["max_concurrent"] = json!(0);
+    sol["context_budget"] = json!(0);
+    let stored = update_through_tool(&host, sol);
+    assert!(stored.get("max_concurrent").is_none());
+    assert!(stored.get("context_budget").is_none());
+}
+
+#[test]
+fn tool_update_preserves_positive_limits() {
+    let host = FakeHost::new();
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    create(&host, sol.clone());
+    sol["max_concurrent"] = json!(4);
+    sol["context_budget"] = json!(256_000);
+    let stored = update_through_tool(&host, sol.clone());
+    assert_eq!(stored, sol);
+}
+
+#[test]
+fn tool_update_with_zero_budget_clears_the_existing_budget() {
+    let host = FakeHost::new();
+    let mut sol = profile("sol", "openai", "gpt-5-codex");
+    sol["context_budget"] = json!(256_000);
+    create(&host, sol.clone());
+    sol["context_budget"] = json!(0);
+    let stored = update_through_tool(&host, sol);
+    assert!(stored.get("context_budget").is_none());
+    assert_eq!(stored["max_concurrent"], 2);
 }
 
 #[test]
