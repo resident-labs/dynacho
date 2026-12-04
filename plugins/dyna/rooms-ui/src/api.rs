@@ -2,6 +2,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+use crate::chat::history::SessionEventsCache;
 use crate::host::{Host, HostError, decode, encode};
 use crate::manifest::SERVICE;
 use crate::ui;
@@ -9,12 +10,22 @@ use crate::ui;
 #[derive(Default)]
 pub(crate) struct UiState {
     escape: Mutex<Option<bool>>,
+    session_events: SessionEventsCache,
 }
 
 impl UiState {
     pub(crate) fn escape_bound(&self, wanted: bool) -> bool {
         let mut bound = self.escape.lock().unwrap_or_else(|err| err.into_inner());
         bound.replace(wanted) != Some(wanted)
+    }
+
+    pub(crate) fn session_events(&self) -> &SessionEventsCache {
+        &self.session_events
+    }
+
+    pub(crate) fn clear(&self) {
+        *self.escape.lock().unwrap_or_else(|err| err.into_inner()) = None;
+        self.session_events.clear();
     }
 }
 

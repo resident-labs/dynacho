@@ -1,9 +1,6 @@
-use std::sync::{Mutex, OnceLock};
-
 use dyna_room::api::SessionSummary;
 use dyna_room::types::SessionState;
 use nacho_contracts::services;
-use nacho_contracts::session::{GetEventsReq, GetEventsRes, SessionEvent};
 use nacho_contracts::storage::{KvGetReq, KvGetRes};
 use nacho_contracts::tools::{TurnStatusReq, TurnStatusRes};
 use nacho_contracts::ui::{Axis, NodeStyle, TextSize, UiNode, UiTone};
@@ -14,111 +11,46 @@ use super::composer::{
     ComposerData, ProfileOption, composer_surface, profile_picker, runtime_picker,
 };
 use super::events;
-use super::host::{CallBytes, join2, unavailable};
+use super::history::{self, SessionEventsCache};
+use super::host::{join2, unavailable};
 use super::nodes;
 use super::pending;
-use crate::host::{Host, HostError, call_json};
+use crate::host::{Host, call_json};
 use crate::manifest::PROFILES_SERVICE;
 
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.session-composer.";
 
-struct CachedEventUi {
-    session_id: String,
-    fingerprint: (usize, u64),
-    nodes: Vec<UiNode>,
-    last_error: Option<String>,
-}
-
-enum LoadedEvents {
-    Empty,
-    Cached {
-        nodes: Vec<UiNode>,
-        last_error: Option<String>,
-    },
-    Fresh {
-        session_id: String,
-        fingerprint: (usize, u64),
-        events: Vec<SessionEvent>,
-    },
-}
-
-impl LoadedEvents {
-    fn into_nodes(self, place: &events::PostPlace<'_>) -> (Vec<UiNode>, Option<String>) {
-        match self {
-            Self::Empty => (Vec::new(), None),
-            Self::Cached { nodes, last_error } => (nodes, last_error),
-            Self::Fresh {
-                session_id,
-                fingerprint,
-                events,
-            } => {
-                let built = events::build(&events, place);
-                let last_error = events::last_error_message(&events);
-                store_events_cache(CachedEventUi {
-                    session_id,
-                    fingerprint,
-                    nodes: built.clone(),
-                    last_error: last_error.clone(),
-                });
-                (built, last_error)
-            }
-        }
-    }
-}
-
-fn events_cache() -> &'static Mutex<Option<CachedEventUi>> {
-    static CACHE: OnceLock<Mutex<Option<CachedEventUi>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(None))
-}
-
-fn store_events_cache(entry: CachedEventUi) {
-    *events_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
-}
-
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for &b in bytes {
-        hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    hash
-}
-
-fn parse_events_bytes(bytes: &[u8]) -> Vec<SessionEvent> {
-    if bytes.is_empty() {
-        return Vec::new();
-    }
-    serde_json::from_slice::<GetEventsRes>(bytes)
-        .map(|res| res.events)
-        .unwrap_or_default()
+pub(crate) struct StageInput<'a> {
+    pub(crate) place: &'a events::PostPlace<'a>,
+    pub(crate) selected: &'a SessionSummary,
+    pub(crate) room_runtime: Option<&'a str>,
+    pub(crate) panel: Option<UiNode>,
 }
 
 pub(crate) async fn stage<H: Host + ?Sized>(
+    cache: &SessionEventsCache,
     host: &H,
-    place: &events::PostPlace<'_>,
-    selected: &SessionSummary,
-    room_runtime: Option<&str>,
-    panel: Option<UiNode>,
-) -> Result<UiNode, HostError> {
-    let session_id = place.session_id;
+    input: StageInput<'_>,
+) -> UiNode {
+    let session_id = input.place.session_id;
     let (loaded_events, running) = join2(
-        load_events(host, session_id),
+        history::load(cache, host, session_id),
         turn_running(host, Some(session_id)),
     )
     .await;
-    let loaded_events = loaded_events?;
     let (stream_draft, exec_draft) = load_live_drafts(host, session_id, running).await;
-    let (mut transcript, last_error) = loaded_events.into_nodes(place);
-    let session = &selected.session;
+    let history = loaded_events.into_view(cache, input.place);
+    let session = &input.selected.session;
     let queued = pending::owner_pending(
         host,
         &session.room_id,
         session_id,
-        selected.busy,
-        last_error.as_deref(),
+        input.selected.busy,
+        history.last_error.as_deref(),
     )
     .await;
+    let mut transcript = history.nodes;
     transcript.extend(queued);
     let bottom_left = if session.state == SessionState::Closed {
         Vec::new()
@@ -126,7 +58,7 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         let (profiles, runtimes) = join2(load_profiles(host), load_runtimes(host)).await;
         vec![
             profile_picker(session, &profiles),
-            runtime_picker(session, room_runtime, &runtimes),
+            runtime_picker(session, input.room_runtime, &runtimes),
         ]
     };
     let composer = ComposerData {
@@ -138,17 +70,18 @@ pub(crate) async fn stage<H: Host + ?Sized>(
         bottom_left,
         suggest: Vec::new(),
     };
+    let extras = StreamExtras {
+        running,
+        draft: stream_draft.as_deref(),
+        exec_draft: exec_draft.as_ref(),
+        empty_placeholder: history.empty_log.then_some("No messages yet"),
+        notice: history.refresh_notice,
+    };
     let main = vec![
-        stream(
-            format!("{SCROLL_ID_PREFIX}{session_id}"),
-            transcript,
-            running,
-            stream_draft.as_deref(),
-            exec_draft.as_ref(),
-        ),
+        stream(format!("{SCROLL_ID_PREFIX}{session_id}"), transcript, extras),
         dock(composer, None),
     ];
-    Ok(stage_body(main, panel))
+    stage_body(main, input.panel)
 }
 
 fn stage_body(main: Vec<UiNode>, panel: Option<UiNode>) -> UiNode {
@@ -171,8 +104,12 @@ pub(crate) fn feed_stage(
     composer: ComposerData,
     quote: Option<UiNode>,
 ) -> UiNode {
+    let extras = StreamExtras {
+        empty_placeholder: Some("No messages yet"),
+        ..StreamExtras::default()
+    };
     nodes::stage(vec![
-        stream(scroll_id, children, false, None, None),
+        stream(scroll_id, children, extras),
         dock(composer, quote),
     ])
 }
@@ -187,45 +124,6 @@ async fn load_live_drafts<H: Host + ?Sized>(
     }
     let sid = Some(session_id);
     join2(load_stream_draft(host, sid), load_exec_stream(host, sid)).await
-}
-
-async fn load_events<H: Host + ?Sized>(
-    host: &H,
-    session_id: &str,
-) -> Result<LoadedEvents, HostError> {
-    let request = GetEventsReq {
-        session_id: session_id.to_owned(),
-        after_seq: 0,
-        limit: None,
-    };
-    let Ok(input) = serde_json::to_vec(&request) else {
-        return Ok(LoadedEvents::Empty);
-    };
-    let Ok(raw) = host
-        .call_bytes(services::SESSION, "get_events", input)
-        .await
-    else {
-        return Ok(LoadedEvents::Empty);
-    };
-    let fingerprint = (raw.len(), fnv1a_64(&raw));
-    {
-        let guard = events_cache().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref()
-            && cached.session_id == session_id
-            && cached.fingerprint == fingerprint
-        {
-            return Ok(LoadedEvents::Cached {
-                nodes: cached.nodes.clone(),
-                last_error: cached.last_error.clone(),
-            });
-        }
-    }
-    let events = parse_events_bytes(&raw);
-    Ok(LoadedEvents::Fresh {
-        session_id: session_id.to_owned(),
-        fingerprint,
-        events,
-    })
 }
 
 async fn load_stream_draft<H: Host + ?Sized>(host: &H, session_id: Option<&str>) -> Option<String> {
@@ -317,28 +215,41 @@ pub(crate) async fn turn_running<H: Host + ?Sized>(host: &H, session_id: Option<
     }
 }
 
-fn stream(
-    scroll_id: String,
-    mut children: Vec<UiNode>,
+#[derive(Default)]
+struct StreamExtras<'a> {
     running: bool,
-    draft: Option<&str>,
-    exec_draft: Option<&ExecStreamDraft>,
-) -> UiNode {
+    draft: Option<&'a str>,
+    exec_draft: Option<&'a ExecStreamDraft>,
+    empty_placeholder: Option<&'static str>,
+    notice: Option<UiNode>,
+}
+
+fn stream(scroll_id: String, mut children: Vec<UiNode>, extras: StreamExtras<'_>) -> UiNode {
     let mut live_items = Vec::new();
-    if let Some(exec) = exec_draft {
+    if let Some(exec) = extras.exec_draft {
         live_items.push(live_exec_output(exec));
     }
-    if let Some(text) = draft {
+    if let Some(text) = extras.draft {
         live_items.push(live_draft(text));
     }
-    if running {
-        live_items.push(running_row(draft.is_some(), exec_draft.is_some()));
+    if extras.running {
+        live_items.push(running_row(
+            extras.draft.is_some(),
+            extras.exec_draft.is_some(),
+        ));
     }
-    if children.is_empty() && live_items.is_empty() {
-        children.push(nodes::text("No messages yet", TextSize::Sm, UiTone::Muted));
+    if children.is_empty()
+        && live_items.is_empty()
+        && extras.notice.is_none()
+        && let Some(empty) = extras.empty_placeholder
+    {
+        children.push(nodes::text(empty, TextSize::Sm, UiTone::Muted));
     }
     if !live_items.is_empty() {
         append_live_items(&mut children, live_items);
+    }
+    if let Some(notice) = extras.notice {
+        children.push(notice);
     }
     let inner = nodes::centered(736, 18, children);
     UiNode::Scroll {

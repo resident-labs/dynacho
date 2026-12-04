@@ -1,9 +1,7 @@
 use std::future::Future;
 use std::pin::Pin;
 
-use serde_json::Value;
-
-use crate::host::{Host, HostError, HostFuture};
+use crate::host::HostError;
 
 struct Join2<A: Future, B: Future> {
     a: Option<Pin<Box<A>>>,
@@ -60,32 +58,6 @@ pub(crate) async fn join3<A: Future, B: Future, C: Future>(
 ) -> (A::Output, B::Output, C::Output) {
     let ((a, b), c) = join2(join2(a, b), c).await;
     (a, b, c)
-}
-
-pub(crate) trait CallBytes {
-    fn call_bytes<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Vec<u8>,
-    ) -> HostFuture<'a, Result<Vec<u8>, HostError>>;
-}
-
-impl<H: Host + ?Sized> CallBytes for H {
-    fn call_bytes<'a>(
-        &'a self,
-        service: &'a str,
-        method: &'a str,
-        input: Vec<u8>,
-    ) -> HostFuture<'a, Result<Vec<u8>, HostError>> {
-        Box::pin(async move {
-            let input: Value = serde_json::from_slice(&input)
-                .map_err(|error| HostError::new("deserialize", error.to_string()))?;
-            let output = self.call(service, method, input).await?;
-            serde_json::to_vec(&output)
-                .map_err(|error| HostError::new("serialize", error.to_string()))
-        })
-    }
 }
 
 pub(crate) fn unavailable(error: &HostError) -> bool {

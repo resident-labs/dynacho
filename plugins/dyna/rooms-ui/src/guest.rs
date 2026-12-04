@@ -60,6 +60,7 @@ impl NachoPlugin for DynaRoomsUiPlugin {
     }
 
     fn unmount(&self, ctx: PluginCtx) -> Result<(), PluginError> {
+        self.state.clear();
         block_on(ui::unregister_providers(&WasmHost { ctx }));
         Ok(())
     }
