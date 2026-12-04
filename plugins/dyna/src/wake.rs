@@ -351,10 +351,14 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
                 replies: Vec::new(),
                 next_owed: Vec::new(),
                 waiting_notice: None,
+                wait: None,
             });
         };
         (commit, false)
     };
+    if let Some(text) = outcome.out.wait.as_ref().and_then(crate::activity::wait_text) {
+        crate::activity::append(host, &req.session_id, text).await;
+    }
     if let Some(parent_id) = outcome.parent.as_deref() {
         let _ = resp::progress_child(host, parent_id, &req.session_id).await;
     }

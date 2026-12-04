@@ -1,5 +1,5 @@
 use dyna_room::render::frame_field;
-use dyna_room::types::Surface;
+use dyna_room::types::{SessionWaiting, Surface, WaitKind};
 use nacho_contracts::services;
 use nacho_contracts::session::AppendEventReq;
 use serde_json::json;
@@ -62,4 +62,14 @@ pub(crate) async fn append<H: Host + ?Sized>(host: &H, session_id: &str, text: S
         payload: json!({ "text": text }),
     };
     let _ = call_void(host, services::SESSION, "append_event", &req).await;
+}
+
+pub(crate) fn wait_text(wait: &SessionWaiting) -> Option<String> {
+    let label = match wait.kind {
+        WaitKind::Jobs if wait.count == 1 => "1 background job".to_owned(),
+        WaitKind::Jobs => format!("{} background jobs", wait.count),
+        WaitKind::Children => frame_field(&wait.label()),
+        WaitKind::Owner | WaitKind::Handler => return None,
+    };
+    Some(format!("Turn ended · waiting for {label}"))
 }
