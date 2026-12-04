@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use dyna_ui_nodes::{self as nodes, Action, field_group};
 use nacho_contracts::ui::{
-    Align, Axis, BorderSide, ButtonVariant, NodeStyle, SurfaceBg, TextSize, UiActionRes, UiNode,
-    UiTone,
+    Align, Axis, BorderSide, ButtonVariant, Justify, NodeStyle, SurfaceBg, TextSize, UiActionRes,
+    UiNode, UiTone,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -136,7 +136,6 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
     let label = nodes::boxed(
         NodeStyle {
             max_width: Some(360),
-            padding_y: Some(2),
             ..NodeStyle::default()
         },
         vec![nodes::bold(repo.repo.as_str(), TextSize::Sm, UiTone::Default)],
@@ -171,19 +170,21 @@ fn repo_row(room_id: &str, repo: &RoomRepo) -> UiNode {
             axis: Axis::Horizontal,
             align: Some(Align::Center),
             gap: Some(10),
-            padding_y: Some(4),
             ..NodeStyle::default()
         },
         vec![pr_events, remove],
     );
     nodes::boxed(
         NodeStyle {
-            axis: Axis::Vertical,
+            axis: Axis::Horizontal,
+            align: Some(Align::Center),
+            justify: Some(Justify::Between),
+            gap: Some(12),
             padding_x: Some(12),
-            padding_y: Some(6),
+            padding_y: Some(10),
             ..NodeStyle::default()
         },
-        vec![nodes::row(0, vec![label, UiNode::Spacer, controls])],
+        vec![label, controls],
     )
 }
 
