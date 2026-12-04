@@ -43,11 +43,11 @@ dyna-subscriptions = { path = "../../plugins/dyna/subscriptions", features = ["n
 dyna-workflows = { path = "../../plugins/dyna/workflows" }
 futures-util = { workspace = true }
 nacho-contracts = { workspace = true }
-nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "1246501c" }
-nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "1246501c" }
+nacho-file-store-local = { git = "https://github.com/resident-labs/nacho.git", rev = "b50d985f" }
+nacho-host-local = { git = "https://github.com/resident-labs/nacho.git", rev = "b50d985f" }
 nacho-kernel = { workspace = true }
-nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "1246501c" }
-rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "1246501c" }
+nacho-media-viewer = { git = "https://github.com/resident-labs/nacho.git", rev = "b50d985f" }
+rpc-acp = { git = "https://github.com/resident-labs/nacho.git", rev = "b50d985f" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
