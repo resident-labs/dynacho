@@ -362,7 +362,7 @@ async fn sandbox_ensure_creates_oci_container_and_waits_for_async_op() {
         "GET",
         "/1.0/operations/op-create/wait",
         200,
-        json!({ "type": "sync", "metadata": { "id": "op-create", "err": "" } }),
+        json!({ "type": "sync", "metadata": { "id": "op-create", "err": "", "status_code": 200 } }),
     );
 
     let ensured: SandboxEnsureRes =
@@ -435,7 +435,7 @@ async fn sandbox_ensure_supports_vm_flag_and_cow_snapshot_clone() {
         "GET",
         "/1.0/operations/op-clone/wait",
         200,
-        json!({ "type": "sync", "metadata": { "id": "op-clone", "err": "" } }),
+        json!({ "type": "sync", "metadata": { "id": "op-clone", "err": "", "status_code": 200 } }),
     );
 
     let _ = api::dispatch(

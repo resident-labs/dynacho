@@ -1,8 +1,10 @@
 use super::*;
 use crate::manifest::{CONFIG_KEY, DEFAULT_WORKSPACE_DIR, NAMESPACE};
 
+mod rollback;
+
 #[tokio::test]
-async fn cold_adoption_retries_workspace_setup_after_failed_create() {
+async fn cold_adoption_retries_workspace_setup_after_failed_initial_prep() {
     assert_workspace_setup_retries(false).await;
 }
 
@@ -23,7 +25,7 @@ async fn assert_workspace_setup_retries(previously_tracked: bool) {
     };
     let instance_path = format!("/1.0/instances/{name}");
     let previous_activity = api::load_instance(&host, sid).await.unwrap();
-    mock_create_with_failed_workspace(&host, &instance_path, &name);
+    mock_existing_with_failed_workspace(&host, &instance_path, &name);
     let req = json!({ "session_id": sid });
 
     let error = api::dispatch(&host, &gate, SERVICE, METHOD_SANDBOX_ENSURE, req.clone())
@@ -31,8 +33,18 @@ async fn assert_workspace_setup_retries(previously_tracked: bool) {
         .unwrap_err();
     assert_eq!(error.code, "incus_workspace");
     assert!(ready(&host, sid).is_none());
-    let failed_setup = api::load_instance(&host, sid).await.unwrap().unwrap();
-    assert_eq!(failed_setup.created_at, "2026-12-03T00:00:00Z");
+    assert_eq!(
+        api::load_instance(&host, sid).await.unwrap(),
+        previous_activity
+    );
+    assert!(
+        !host
+            .http_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|call| call.method == "PUT" || call.method == "DELETE")
+    );
     if let Some(mut late_activity) = previous_activity {
         late_activity.last_active_ms = 30;
         api::save_instance(&host, &gate, &late_activity)
@@ -69,10 +81,8 @@ async fn assert_retry_then_tracked_ensure(
     assert!(calls[0].url.ends_with(instance_path));
 }
 
-fn mock_create_with_failed_workspace(host: &FakeHost, instance_path: &str, name: &str) {
+fn mock_existing_with_failed_workspace(host: &FakeHost, instance_path: &str, name: &str) {
     let exec_path = format!("{instance_path}/exec");
-    host.push_http_reply("GET", instance_url(name), 404, "{}");
-    host.set_http_json("POST", "/1.0/instances", 200, json!({ "type": "sync" }));
     host.set_instance_json(
         name,
         json!({ "type": "sync", "metadata": { "name": name, "status": "Running", "type": "container", "created_at": "2026-12-03T00:00:00Z" } }),

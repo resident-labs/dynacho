@@ -106,8 +106,8 @@ pub(crate) async fn create_instance<H: Host>(
         "source": source,
     });
     let path = with_project("/1.0/instances", &config.project);
-    let _ = send_incus_json(host, config, "POST", &path, Some(&body)).await?;
-    Ok(())
+    let env = send_incus_envelope(host, config, "POST", &path, Some(&body)).await?;
+    confirm_instance_operation(host, config, env, "creation").await
 }
 
 pub(crate) async fn ensure_workspace_dir<H: Host>(
@@ -210,17 +210,7 @@ pub(crate) async fn delete_instance<H: Host>(
     }
     ensure_ok(&path, &resp)?;
     let env = parse_envelope(&resp.body)?;
-    let sync = env.kind == "sync";
-    let asynchronous = env.kind == "async";
-    let meta = finish_envelope(host, config, env).await?;
-    if sync || (asynchronous && meta.get("status_code").and_then(Value::as_u64) == Some(200)) {
-        Ok(())
-    } else {
-        Err(HostError::new(
-            "incus_operation_unconfirmed",
-            "Incus did not confirm instance deletion",
-        ))
-    }
+    confirm_instance_operation(host, config, env, "deletion").await
 }
 
 pub(crate) async fn has_snapshots<H: Host>(
@@ -523,6 +513,17 @@ async fn send_incus_json<H: Host>(
     path: &str,
     body: Option<&Value>,
 ) -> Result<Value, HostError> {
+    let env = send_incus_envelope(host, config, method, path, body).await?;
+    finish_envelope(host, config, env).await
+}
+
+async fn send_incus_envelope<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    method: &str,
+    path: &str,
+    body: Option<&Value>,
+) -> Result<IncusEnvelope, HostError> {
     let mut headers = BTreeMap::new();
     let serialized = body
         .map(serde_json::to_string)
@@ -543,8 +544,26 @@ async fn send_incus_json<H: Host>(
     )
     .await?;
     ensure_ok(path, &resp)?;
-    let env = parse_envelope(&resp.body)?;
-    finish_envelope(host, config, env).await
+    parse_envelope(&resp.body)
+}
+
+async fn confirm_instance_operation<H: Host>(
+    host: &H,
+    config: &IncusRuntimeConfig,
+    env: IncusEnvelope,
+    action: &str,
+) -> Result<(), HostError> {
+    let sync = env.kind == "sync";
+    let asynchronous = env.kind == "async";
+    let meta = finish_envelope(host, config, env).await?;
+    if sync || (asynchronous && meta.get("status_code").and_then(Value::as_u64) == Some(200)) {
+        Ok(())
+    } else {
+        Err(HostError::new(
+            "incus_operation_unconfirmed",
+            format!("Incus did not confirm instance {action}"),
+        ))
+    }
 }
 
 async fn finish_envelope<H: Host>(

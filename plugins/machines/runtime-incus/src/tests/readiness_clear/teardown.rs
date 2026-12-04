@@ -1,5 +1,4 @@
 use super::*;
-use crate::readiness;
 
 async fn assert_clear_refused(host: &ClearHost, gate: &Gate, code: &str, methods: &[&str]) {
     let activity = host.instance().unwrap();
@@ -30,43 +29,6 @@ async fn dispatch_ok_clear(host: &ClearHost, gate: &Gate) {
     )
     .unwrap();
     assert!(cleared.cleared);
-}
-
-#[tokio::test]
-async fn failed_first_prep_leaves_a_clearable_record_but_no_warm_path() {
-    let host = ClearHost::default();
-    let gate = Gate::default();
-    let name = instance_name_for_session(SESSION);
-    dispatch_ok(&host.inner, &gate, "configure", configure_payload()).await;
-    host.inner.mock_new_instance(&name);
-    host.inner.set_http_json(
-        "POST",
-        &format!("/1.0/instances/{name}/exec"),
-        200,
-        json!({"type":"sync", "metadata":{"return":0}}),
-    );
-    host.inner.mock_capture(1, "mkdir failed");
-    let error = api::dispatch(
-        &host,
-        &gate,
-        SERVICE,
-        METHOD_SANDBOX_ENSURE,
-        json!({"session_id":SESSION}),
-    )
-    .await
-    .unwrap_err();
-    assert_eq!(error.code, "incus_workspace");
-    assert!(readiness::awake(&host, SESSION).await.unwrap().is_none());
-    let record = host.instance().unwrap();
-    assert_eq!(record["instance_name"], name);
-    assert_eq!(record["created_at"], CREATED_AT);
-    host.inner.mock_stopped_without_snapshots(&name, CREATED_AT);
-    dispatch_ok_clear(&host, &gate).await;
-    assert_eq!(host.instance(), None);
-    assert_eq!(
-        *host.delete_state.lock().unwrap(),
-        vec![(None, Some(record))]
-    );
 }
 
 #[tokio::test]
