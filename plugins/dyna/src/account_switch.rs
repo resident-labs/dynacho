@@ -1,13 +1,13 @@
 use dyna_accounts_contracts::AccountSwitchEvent;
 use dyna_room::settle::settle_turn;
-use dyna_room::types::{Delivery, DeliveryState, TurnCause};
+use dyna_room::types::{DeliveryState, TurnCause};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::api::RoomsState;
 use crate::fold::load_session;
 use crate::host::{Host, HostError};
-use crate::models::{SessionRecord, SteerItem};
+use crate::models::{SessionRecord, SessionRuntime, SteerItem};
 use crate::store::{NS_SESS, del_kv, get_kv, get_meta, get_tree_for_room, put_kv};
 use crate::wake::{SettleCommit, SettleRequest, build_switch_settle_input};
 
@@ -175,7 +175,13 @@ async fn commit_switch<H: Host + ?Sized>(
     let settle_in = build_switch_settle_input(host, &tree, &rt.value, active.as_ref(), req).await?;
     let retry_input = req.cause == TurnCause::InputUnsent
         && matches!(reason, Continuation::AccountChange { .. })
-        && requeue_unsent(&mut rt.value.open_deliveries, req);
+        && requeue_unsent(
+            &mut rt.value,
+            req,
+            active
+                .and_then(|turn| turn.settlement)
+                .map_or_else(Vec::new, |pending| pending.retry_steers),
+        );
     let out = settle_turn(&mut rt.value.open_deliveries, &settle_in);
     rt.value.replies_owed = out.next_owed.clone();
     rt.value.last_activity_ms = host.now_ms();
@@ -214,9 +220,10 @@ async fn commit_switch<H: Host + ?Sized>(
     }))
 }
 
-fn requeue_unsent(deliveries: &mut [Delivery], req: &SettleRequest) -> bool {
-    let mut requeued = false;
-    for d in deliveries.iter_mut().filter(|d| {
+fn requeue_unsent(rt: &mut SessionRuntime, req: &SettleRequest, steers: Vec<SteerItem>) -> bool {
+    let mut requeued = !steers.is_empty();
+    rt.queued_steers.splice(..0, steers);
+    for d in rt.open_deliveries.iter_mut().filter(|d| {
         d.to.session_id() == Some(req.session_id.as_str())
             && d.turn.as_deref() == Some(req.turn_id.as_str())
             && d.state == DeliveryState::Taken

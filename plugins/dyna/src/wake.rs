@@ -82,7 +82,7 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     state: &RoomsState,
     host: &H,
     (room_id, session_id): (&str, &str),
-    action: WakeAction,
+    mut action: WakeAction,
 ) -> Result<(), HostError> {
     crate::runtime_route::rebind_session_in_room(state, host, room_id, session_id).await;
     let (WakeAction::Start { turn_id, .. } | WakeAction::Resume { turn_id, .. }) = &action;
@@ -90,21 +90,14 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     if let Err(error) =
         crate::workspace::ensure_workspace_ready(state, host, room_id, session_id).await
     {
-        return turn_settlement::settle(
-            state,
-            host,
-            (room_id, session_id, turn_id),
-            PendingSettlement {
-                outcome: TurnOutcome::Failed,
-                final_text: String::new(),
-                error: error.message,
-                input_recorded: resumed,
-                deferred_pre_dispatch: false,
-                log_cursor: None,
-            },
-        )
-        .await;
+        let mut pending = PendingSettlement::failed(error.message);
+        pending.input_recorded = resumed;
+        return turn_settlement::settle(state, host, (room_id, session_id, turn_id), pending).await;
     }
+    let direct_steers = match &mut action {
+        WakeAction::Start { direct_steers, .. } => std::mem::take(direct_steers),
+        WakeAction::Resume { .. } => Vec::new(),
+    };
     let (turn_id, step_budget, initial, deferred_pre_dispatch) =
         run_initial_slice(host, session_id, action).await;
     let input_recorded = resumed || initial.is_ok();
@@ -116,6 +109,9 @@ async fn run_claimed_turn<H: Host + ?Sized>(
     };
     pending.input_recorded = input_recorded;
     pending.deferred_pre_dispatch = deferred_pre_dispatch;
+    if deferred_pre_dispatch {
+        pending.retry_steers = direct_steers;
+    }
     turn_settlement::settle(state, host, (room_id, session_id, &turn_id), pending).await
 }
 
@@ -307,6 +303,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
         turn_id,
         steered: false,
     };
+    let direct_steers = rt.value.queued_steers.clone();
     let items = claim_pending_steers(host, &mut rt.value, &claim).await?;
     rt.value.active_turn = Some(ActiveTurn {
         turn_id: turn_id.to_owned(),
@@ -328,6 +325,7 @@ async fn claim_fresh_turn<H: Host + ?Sized>(
     Ok(Some(WakeAction::Start {
         turn_id: turn_id.to_owned(),
         prompt: prompts.join("\n\n"),
+        direct_steers,
         images,
         attachments,
         step_budget,
@@ -556,6 +554,7 @@ async fn build_settle_input<H: Host + ?Sized>(
     })
 }
 
+const INTERRUPTED_OUTCOME: &str = "Turn interrupted. Its outcome could not be confirmed. The original input was not submitted again.";
 const RESTART_NOTICE_TEXT: &str = "Your previous turn was interrupted. Its outcome could not be confirmed. The original input was not submitted again. Continue your open work until done or blocked.";
 
 pub(crate) async fn reconcile_startup<H: Host + ?Sized>(
@@ -699,6 +698,19 @@ async fn reconcile_active<H: Host + ?Sized>(
     let posts = load_turn_posts(host, room_id, session_id, Some(&active)).await?;
     let (recovered, should_wake) = recover_posted_orphan(host, &mut rt, &orphan, posts).await?;
     drop(rt);
+    emit_turn_settled(
+        host,
+        &SettleRequest {
+            room_id: room_id.to_owned(),
+            session_id: session_id.to_owned(),
+            turn_id: active.turn_id,
+            outcome: TurnOutcome::Failed,
+            cause: TurnCause::None,
+            final_text: String::new(),
+            error: INTERRUPTED_OUTCOME.to_owned(),
+        },
+    )
+    .await;
     if should_wake {
         host.spawn_wake(room_id.to_owned(), session_id.to_owned());
     }

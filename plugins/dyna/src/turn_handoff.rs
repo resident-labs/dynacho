@@ -6,6 +6,7 @@ use nacho_contracts::session::AppendEventReq;
 use serde_json::json;
 
 use crate::host::{Host, HostError, call_json, call_void};
+use crate::models::SteerItem;
 use crate::profile;
 use crate::{handoff_log, handoff_prepare};
 
@@ -13,6 +14,7 @@ pub(crate) enum WakeAction {
     Start {
         turn_id: String,
         prompt: String,
+        direct_steers: Vec<SteerItem>,
         images: Vec<ImageAttachment>,
         attachments: Vec<AttachmentRef>,
         step_budget: Option<u32>,
@@ -34,6 +36,7 @@ pub(crate) async fn run_initial_slice<H: Host + ?Sized>(
             images,
             attachments,
             step_budget,
+            ..
         } => {
             let request = prepare_input(
                 host,

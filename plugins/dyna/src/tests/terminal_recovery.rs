@@ -3,7 +3,7 @@ use std::time::Duration;
 use dyna_room::types::{Conversation, TurnOutcome};
 
 use super::*;
-use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
+use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery as HandoffDelivery};
 use crate::turn_settlement::{self, PendingSettlement};
 
 #[tokio::test]
@@ -30,6 +30,7 @@ async fn next_tick_restores_terminal_checkpoint_after_first_rooms_save_fails() {
         error: String::new(),
         input_recorded: true,
         deferred_pre_dispatch: false,
+        retry_steers: Vec::new(),
         log_cursor: None,
     };
     assert_eq!(
@@ -94,7 +95,7 @@ async fn terminal_checkpoint(host: &FakeHost, sid: &str) {
             loop_turn_id: 42,
             route_provider: "api".into(),
             route_model: "m".into(),
-            delivery: Delivery::Pending,
+            delivery: HandoffDelivery::Pending,
             had_prefix: false,
         },
     )
@@ -224,4 +225,79 @@ async fn assert_parked_failure_settled(host: &FakeHost, room: &str, sid: &str) {
     assert!(replies[0].post.text.contains("sandbox is not ready"));
     assert_eq!(replies[1].post.home, Conversation::Feed);
     assert_eq!(replies[1].post.text, "Answer to B.");
+}
+
+#[tokio::test]
+async fn unknown_orphan_emits_one_failure_for_its_original_turn_and_keeps_the_dm_owed() {
+    for wrong_checkpoint in [false, true] {
+        let state = RoomsState::new(RoomsConfig::default());
+        let host = FakeHost::default();
+        let created = setup_room(&state, &host).await;
+        let (room, sid) = (&created.room.id, &created.root_session.id);
+        owner_call(
+            &state,
+            &host,
+            "owner_dm",
+            json!({"room_id":room,"session_id":sid,"text":"never replay A"}),
+        )
+        .await
+        .unwrap();
+        claim_pending_as_orphan(&state, &host, room, sid, "t1").await;
+        if wrong_checkpoint {
+            terminal_checkpoint(&host, sid).await;
+            host.handoff_checkpoint
+                .lock()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .turn_id = 41;
+        }
+        owner_call(
+            &state,
+            &host,
+            "owner_set_paused",
+            json!({"room_id":room,"paused":true}),
+        )
+        .await
+        .unwrap();
+        wake::wake_session(&state, &host, room, sid).await.unwrap();
+        wake::wake_session(&state, &host, room, sid).await.unwrap();
+        assert_unknown_settlement(&state, &host, room, sid).await;
+    }
+}
+
+async fn assert_unknown_settlement(state: &RoomsState, host: &FakeHost, room: &str, sid: &str) {
+    let runtime = load_session(state, host, room, sid).await.unwrap().value;
+    assert!(runtime.active_turn.is_none());
+    assert_eq!(runtime.replies_owed.len(), 1);
+    assert_eq!(runtime.open_deliveries[0].state, DeliveryState::Read);
+    let feed = store::read_feed(host, room, 0, None).await.unwrap();
+    assert_eq!(
+        feed.iter()
+            .filter(|entry| entry.post.text.contains("was not submitted again"))
+            .count(),
+        1
+    );
+    assert!(
+        feed.iter()
+            .all(|entry| entry.from.session_id() != Some(sid))
+    );
+    assert!(host.resume_reqs.lock().unwrap().is_empty());
+    assert!(host.turn_reqs.lock().unwrap().is_empty());
+    let events = host.events.lock().unwrap();
+    let settled: Vec<_> = events
+        .iter()
+        .filter(|(topic, _)| topic == TOPIC_SESSION_TURN_SETTLED)
+        .collect();
+    assert_eq!(settled.len(), 1);
+    let (_, event) = settled[0];
+    assert_eq!(event["session_id"], sid);
+    assert_eq!(event["turn_id"], "t1");
+    assert_eq!(event["outcome"], "failed");
+    assert!(
+        event["error"]
+            .as_str()
+            .unwrap()
+            .contains("was not submitted again")
+    );
 }

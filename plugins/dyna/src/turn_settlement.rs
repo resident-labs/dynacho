@@ -7,6 +7,7 @@ use crate::fold::load_session;
 use crate::handoff_admission::checkpoint;
 use crate::handoff_state::{self, Delivery};
 use crate::host::{Host, HostError};
+use crate::models::SteerItem;
 use crate::wake::{SettleRequest, settle_active_turn};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub(crate) struct PendingSettlement {
     pub input_recorded: bool,
     #[serde(default)]
     pub deferred_pre_dispatch: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_steers: Vec<SteerItem>,
     #[serde(default)]
     pub log_cursor: Option<u64>,
 }
@@ -29,6 +32,7 @@ impl PendingSettlement {
             error,
             input_recorded: false,
             deferred_pre_dispatch: false,
+            retry_steers: Vec::new(),
             log_cursor: None,
         }
     }

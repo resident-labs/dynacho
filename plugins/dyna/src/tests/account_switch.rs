@@ -344,6 +344,7 @@ async fn wake_after_facts_read_failure_finishes_the_pending_settlement_without_r
         error: "model switch unsupported".into(),
         input_recorded: true,
         deferred_pre_dispatch: false,
+        retry_steers: Vec::new(),
         log_cursor: None,
     };
     let ids = (room.as_str(), sid.as_str(), "t1");
