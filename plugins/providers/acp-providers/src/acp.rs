@@ -450,7 +450,7 @@ fn deliver_response(pending: &PendingMap, updates_tx: &UpdateSink, msg: Value) {
             .and_then(Value::as_str)
             .unwrap_or("ACP error")
             .to_owned();
-        Err(HostError::new(format!("acp_{code}"), message))
+        Err(HostError::vendor_reply(format!("acp_{code}"), message))
     } else {
         msg.get("result")
             .cloned()

@@ -367,7 +367,7 @@ fn handle_control_response(pending_controls: &PendingControls, msg: &Value) {
             .get("error")
             .and_then(Value::as_str)
             .unwrap_or("Claude control request failed");
-        Err(HostError::new("claude_control", err))
+        Err(HostError::vendor_reply("claude_control", err))
     };
     let _ = tx.send(result);
 }
@@ -656,7 +656,7 @@ fn handle_result(active_turn: &ActiveTurnSlot, msg: Value) {
         let err_msg = format_result_error(&msg, turn.last_rate_limit_reset);
         let _ = turn
             .done_tx
-            .send(Err(HostError::new("claude_result_error", err_msg)));
+            .send(Err(HostError::vendor_reply("claude_result_error", err_msg)));
     } else {
         let _ = turn.done_tx.send(Ok(msg));
     }

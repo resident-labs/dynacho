@@ -387,15 +387,7 @@ async fn ensure_live_session<H: Host + ?Sized>(
     }
     let (managed, is_new) = launch_session(state, host, vendor, launch, (bearer, resume))
         .await
-        .map_err(|err| {
-            PrepareTurnError::Refused(pre_prompt_error(
-                &**vendor,
-                &account_dir,
-                "",
-                err,
-                host.now_secs(),
-            ))
-        })?;
+        .map_err(|err| pre_prompt_failure(&**vendor, &account_dir, "", err, host.now_secs()))?;
     let ready = configure_launched_session(
         host,
         vendor,
@@ -559,21 +551,22 @@ async fn sync_live_model<H: Host + ?Sized>(
         .session_set_model(&managed.acp_session_id, launch.model)
         .await
     {
-        let err = pre_prompt_error(
+        let failure = pre_prompt_failure(
             &**vendor,
             account_dir,
             &managed.acp_session_id,
             err,
             host.now_secs(),
         );
-        if err.code == "acp_-32601" && !is_new {
+        if !is_new && matches!(&failure, PrepareTurnError::Refused(err) if err.code == "acp_-32601")
+        {
             session_binding::abandon(host, launch.session_id, &managed.owner()).await?;
             return Err(PrepareTurnError::Refused(HostError::new(
                 "model_switch_unsupported",
                 "This CLI cannot switch models in the existing conversation.",
             )));
         }
-        return Err(PrepareTurnError::Refused(err));
+        return Err(failure);
     }
     *managed
         .applied_model
@@ -582,20 +575,21 @@ async fn sync_live_model<H: Host + ?Sized>(
     Ok(())
 }
 
-fn pre_prompt_error(
+fn pre_prompt_failure(
     vendor: &dyn AcpVendor,
     account_dir: &Path,
     native_id: &str,
     err: HostError,
     now: i64,
-) -> HostError {
-    if err.code != "account_restricted"
-        && let TurnErrorKind::Restricted { message } =
-            vendor.classify_error(account_dir, native_id, &err, now)
-    {
-        return HostError::new("account_restricted", message);
+) -> PrepareTurnError {
+    if !err.is_vendor_reply() {
+        return PrepareTurnError::Local(err);
     }
-    err
+    let err = match vendor.classify_error(account_dir, native_id, &err, now) {
+        TurnErrorKind::Restricted { message } => HostError::new("account_restricted", message),
+        _ => err,
+    };
+    PrepareTurnError::Refused(err)
 }
 
 async fn configure_launched_session<H: Host + ?Sized>(

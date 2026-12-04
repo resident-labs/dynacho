@@ -29,6 +29,12 @@ while IFS= read -r line; do
             printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":1}}\n' "$id" ;;
         *'"method":"session/resume"'*)
             printf '{"jsonrpc":"2.0","id":%s,"error":{"code":403,"message":"Fixture HTTP 403 restricted"}}\n' "$id" ;;
+        *'"method":"session/new"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"sessionId":"fresh-native-conversation"}}\n' "$id" ;;
+        *'"method":"session/set_config_option"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{}}\n' "$id" ;;
+        *'"method":"session/prompt"'*)
+            printf '{"jsonrpc":"2.0","id":%s,"result":{"stopReason":"end_turn"}}\n' "$id" ;;
         *)
             printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32601,"message":"Unexpected fixture method"}}\n' "$id" ;;
     esac
@@ -77,22 +83,7 @@ async fn resume_restriction_quarantines_without_prompting_or_switching() {
     }
     seed_conversation(&host).await;
 
-    let turn = host.kernel.call_service(
-        services::LOOP,
-        "run_turn",
-        Payload::json(&json!({
-            "session_id": SESSION,
-            "prompt": "Continue the existing conversation",
-            "model_config": {"provider": PROVIDER, "account_id": ACCOUNT, "model": MODEL},
-        }))
-        .unwrap(),
-    );
-    let result: TurnRes = tokio::time::timeout(Duration::from_secs(15), turn)
-        .await
-        .unwrap()
-        .unwrap()
-        .parse_json()
-        .unwrap();
+    let result = run_fixture_turn(&host, PROVIDER, MODEL).await;
     assert_eq!(result.turn_id, 2);
     assert!(
         matches!(result.phase, LoopPhase::Failed { error } if error.contains("Fixture HTTP 403 restricted"))
@@ -103,13 +94,76 @@ async fn resume_restriction_quarantines_without_prompting_or_switching() {
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn local_spawn_permission_error_leaves_the_account_eligible() {
+    const VIBE: &str = "mistral-vibe";
+    const VIBE_MODEL: &str = "devstral-2";
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = boot_fixture(dir.path()).await;
+    let binary = dir.path().join("fake-acp");
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o600)).unwrap();
+    upsert_account(&host, ACCOUNT, VIBE).await;
+    host.kernel
+        .call_service(
+            services::SESSION,
+            "create_session",
+            Payload::json(&json!({"id": SESSION})).unwrap(),
+        )
+        .await
+        .unwrap();
+
+    let refused = run_fixture_turn(&host, VIBE, VIBE_MODEL).await;
+    assert!(
+        matches!(refused.phase, LoopPhase::Failed { error } if error.contains("Permission denied"))
+    );
+    assert!(!dir.path().join("acp-wire.jsonl").exists());
+    let accounts = list_accounts(&host, VIBE).await;
+    assert_eq!(accounts.accounts[0].id, ACCOUNT);
+    assert_eq!(accounts.accounts[0].state, AccountState::Active);
+
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+    let next = run_fixture_turn(&host, VIBE, VIBE_MODEL).await;
+    assert_eq!(next.turn_id, 2);
+    assert!(matches!(next.phase, LoopPhase::Completed { .. }));
+    let requests = wire_requests(dir.path());
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|r| r["method"] == "session/prompt")
+            .count(),
+        1
+    );
+    host.shutdown().await;
+}
+
+async fn run_fixture_turn(host: &DynachoHost, provider: &str, model: &str) -> TurnRes {
+    let turn = host.kernel.call_service(
+        services::LOOP,
+        "run_turn",
+        Payload::json(&json!({
+            "session_id": SESSION,
+            "prompt": "Continue the conversation",
+            "model_config": {"provider": provider, "account_id": ACCOUNT, "model": model},
+        }))
+        .unwrap(),
+    );
+    tokio::time::timeout(Duration::from_secs(15), turn)
+        .await
+        .unwrap()
+        .unwrap()
+        .parse_json()
+        .unwrap()
+}
+
 async fn boot_fixture(dir: &Path) -> DynachoHost {
-    let binary = dir.join("fake-agy");
+    let binary = dir.join("fake-acp");
     fs::write(&binary, CLI).unwrap();
     fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
     let mut file = HostFileConfig::default();
     file.plugins.connect.no_tunnel = true;
-    file.plugins.agent_cli.agy_binary = Some(binary);
+    file.plugins.agent_cli.agy_binary = Some(binary.clone());
+    file.plugins.agent_cli.vibe_binary = Some(binary);
     file.plugins.agent_cli.bind_addr = Some("127.0.0.1:0".to_owned());
     let args = ServeArgs {
         data_dir: Some(dir.to_path_buf()),
@@ -148,29 +202,36 @@ async fn seed_conversation(host: &DynachoHost) {
 }
 
 fn assert_wire_stopped_at_resume(dir: &Path) {
-    let wire = fs::read_to_string(dir.join("acp-wire.jsonl")).unwrap();
-    let requests: Vec<Value> = wire
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
+    let requests = wire_requests(dir);
     assert_eq!(requests.len(), 2, "{requests:?}");
     assert_eq!(requests[0]["method"], "initialize");
     assert_eq!(requests[1]["method"], "session/resume");
     assert_eq!(requests[1]["params"]["sessionId"], NATIVE);
 }
 
-async fn assert_quarantined(host: &DynachoHost) {
-    let accounts: ListAccountsRes = host
-        .kernel
+fn wire_requests(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("acp-wire.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+async fn list_accounts(host: &DynachoHost, provider: &str) -> ListAccountsRes {
+    host.kernel
         .call_service(
             ACCOUNTS_SERVICE,
             LIST_ACCOUNTS,
-            Payload::json(&json!({"provider_id": PROVIDER})).unwrap(),
+            Payload::json(&json!({"provider_id": provider})).unwrap(),
         )
         .await
         .unwrap()
         .parse_json()
-        .unwrap();
+        .unwrap()
+}
+
+async fn assert_quarantined(host: &DynachoHost) {
+    let accounts = list_accounts(host, PROVIDER).await;
     let restricted = accounts.accounts.iter().find(|a| a.id == ACCOUNT).unwrap();
     assert_eq!(restricted.state, AccountState::Quarantined);
     assert!(
