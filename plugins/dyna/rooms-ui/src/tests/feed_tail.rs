@@ -63,12 +63,11 @@ async fn the_feed_scroll_holds_one_row_per_notice_and_no_sessions_tree() {
     }
     let rows = feed_rows(&host).await;
     assert_eq!(rows.len(), before + 3);
-    let info = "\"name\":\"info\"";
-    assert!(
-        rows[before..]
-            .iter()
-            .all(|row| serde_json::to_string(row).unwrap().contains(info))
-    );
+    let info = "\"icon\":\"info\"";
+    assert!(rows[before..].iter().all(|row| {
+        let json = serde_json::to_string(row).unwrap();
+        json.contains("\"type\":\"collapsible\"") && json.contains(info)
+    }));
     assert!(
         !serde_json::to_string(&rows)
             .unwrap()

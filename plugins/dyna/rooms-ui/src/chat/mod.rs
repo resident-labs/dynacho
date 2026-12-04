@@ -5,6 +5,7 @@ pub(crate) mod header;
 pub(crate) mod history;
 pub(crate) mod host;
 pub(crate) mod nodes;
+pub(crate) mod notice;
 pub(crate) mod pending;
 pub(crate) mod stage;
 pub(crate) mod suggest;
