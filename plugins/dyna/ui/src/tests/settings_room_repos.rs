@@ -41,13 +41,14 @@ fn open_room_shows_empty_repositories_state_and_add_control() {
     open_room(&host, "r1");
     let tree = settings(&host);
     assert!(find(&tree, "value", "Repositories").is_some());
+    assert!(find(&tree, "value", "owner/name").is_none());
     assert_eq!(
         find(&tree, "value", "No repositories linked to this room yet.").unwrap()["tone"],
         "muted"
     );
     let input = find(&tree, "field_id", "dyna.ui.settings.room-repo.r1.0").unwrap();
     assert_eq!(input["placeholder"], "owner/name");
-    assert_eq!(input["submit_action"], "ui.add_room_repo");
+    assert_eq!(input["submit_action"], Value::Null);
     let add = find(&tree, "id", "dyna.ui.settings.room-repo-add.r1").unwrap();
     assert_eq!(add["action_id"], "ui.add_room_repo");
     assert_eq!(add["payload"], json!({ "room_id": "r1" }));
@@ -73,7 +74,6 @@ fn adding_toggling_and_removing_repositories_calls_github_service() {
         vec![json!({
             "room_id": "r1",
             "repo": "resident-labs/dynacho",
-            "pr_events": false,
         })]
     );
     assert!(host.events.lock().unwrap().is_empty());
@@ -104,12 +104,12 @@ fn adding_toggling_and_removing_repositories_calls_github_service() {
         }),
     );
     assert_eq!(
-        github_calls(&host, "register_repo").last().unwrap(),
-        &json!({
+        github_calls(&host, "set_repo_pr_events"),
+        vec![json!({
             "room_id": "r1",
             "repo": "resident-labs/dynacho",
             "pr_events": true,
-        })
+        })]
     );
     let tree = settings(&host);
     let toggle = find(
@@ -132,25 +132,31 @@ fn adding_toggling_and_removing_repositories_calls_github_service() {
     let tree = settings(&host);
     assert!(find(&tree, "value", "resident-labs/dynacho").is_none());
     assert!(find(&tree, "value", "No repositories linked to this room yet.").is_some());
+
+    let stale_toggle = dispatch_action(
+        &host,
+        "ui.set_room_repo_pr_events",
+        json!({
+            "room_id": "r1",
+            "repo": "resident-labs/dynacho",
+            "checked": true,
+        }),
+    );
+    assert!(!stale_toggle.ok);
+    assert!(host.repos.lock().unwrap().is_empty());
 }
 
 #[test]
-fn submitting_repo_input_via_enter_uses_open_room() {
+fn add_requires_explicit_room_id_without_text_or_selection_fallback() {
     let host = FakeHost::default();
     open_room(&host, "r2");
-    act(
+    let res = dispatch_action(
         &host,
         "ui.add_room_repo",
         json!({ "text": "resident-labs/nacho", "value": "resident-labs/nacho" }),
     );
-    assert_eq!(
-        github_calls(&host, "register_repo"),
-        vec![json!({
-            "room_id": "r2",
-            "repo": "resident-labs/nacho",
-            "pr_events": false,
-        })]
-    );
+    assert!(!res.ok);
+    assert!(github_calls(&host, "register_repo").is_empty());
 }
 
 #[test]

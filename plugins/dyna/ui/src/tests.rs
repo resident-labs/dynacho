@@ -157,18 +157,56 @@ impl FakeHost {
             "register_repo" => {
                 self.record(crate::manifest::GITHUB_SERVICE, method, input.clone())?;
                 let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
-                repos.retain(|r| r["repo"] != input["repo"]);
-                repos.push(json!({
-                    "repo": input["repo"],
-                    "room_id": input["room_id"],
-                    "pr_events": input["pr_events"].as_bool().unwrap_or(false),
-                }));
+                let req_repo = input["repo"].as_str().unwrap_or_default();
+                let req_room = input["room_id"].as_str().unwrap_or_default();
+                if let Some(existing) = repos
+                    .iter_mut()
+                    .find(|r| r["repo"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(req_repo)))
+                {
+                    if existing["room_id"] != req_room {
+                        return Err(HostError::new("conflict", "already registered to another room"));
+                    }
+                    if let Some(pr_events) = input["pr_events"].as_bool() {
+                        existing["pr_events"] = json!(pr_events);
+                    }
+                } else {
+                    repos.push(json!({
+                        "repo": req_repo,
+                        "room_id": req_room,
+                        "pr_events": input["pr_events"].as_bool().unwrap_or(false),
+                    }));
+                }
+                Ok(json!({ "ok": true }))
+            }
+            "set_repo_pr_events" => {
+                self.record(crate::manifest::GITHUB_SERVICE, method, input.clone())?;
+                let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
+                let req_repo = input["repo"].as_str().unwrap_or_default();
+                let req_room = input["room_id"].as_str().unwrap_or_default();
+                let Some(existing) = repos
+                    .iter_mut()
+                    .find(|r| r["repo"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(req_repo)))
+                else {
+                    return Err(HostError::new("not_found", "repository is not registered"));
+                };
+                if !req_room.is_empty() && existing["room_id"] != req_room {
+                    return Err(HostError::new("conflict", "already registered to another room"));
+                }
+                existing["pr_events"] = json!(input["pr_events"].as_bool().unwrap_or(false));
                 Ok(json!({ "ok": true }))
             }
             "unregister_repo" => {
                 self.record(crate::manifest::GITHUB_SERVICE, method, input.clone())?;
                 let mut repos = self.repos.lock().unwrap_or_else(|e| e.into_inner());
-                repos.retain(|r| r["repo"] != input["repo"]);
+                let req_repo = input["repo"].as_str().unwrap_or_default();
+                let req_room = input["room_id"].as_str().unwrap_or_default();
+                repos.retain(|r| {
+                    let same_repo = r["repo"]
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(req_repo));
+                    let same_room = req_room.is_empty() || r["room_id"] == req_room;
+                    !(same_repo && same_room)
+                });
                 Ok(json!({ "ok": true }))
             }
             _ => Err(HostError::new(

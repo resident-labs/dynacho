@@ -260,6 +260,14 @@ pub(crate) struct RegisterRepoReq {
     pub repo: String,
     pub room_id: String,
     #[serde(default)]
+    pub pr_events: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(crate) struct SetRepoPrEventsReq {
+    pub repo: String,
+    #[serde(default)]
+    pub room_id: String,
     pub pr_events: bool,
 }
 
@@ -776,10 +784,86 @@ pub(crate) async fn register_repo(
     {
         let _hold = host.gate().hold().await;
         let mut repos = load_repos(host).await?;
-        if let Some(existing) = repos
-            .values()
-            .find(|r| r.repo.eq_ignore_ascii_case(&req.repo) && r.room_id != req.room_id)
-        {
+        let existing_key = repos
+            .iter()
+            .find(|(_, r)| r.repo.eq_ignore_ascii_case(&req.repo))
+            .map(|(k, _)| k.clone());
+        let target_key = if let Some(key) = existing_key {
+            let Some(existing) = repos.get(&key).cloned() else {
+                return Ok(());
+            };
+            if existing.room_id != req.room_id {
+                return Err(HostError::new(
+                    "conflict",
+                    format!(
+                        "repository {} is already registered to room {}",
+                        existing.repo, existing.room_id
+                    ),
+                ));
+            }
+            let Some(pr_events) = req.pr_events else {
+                return Ok(());
+            };
+            if existing.pr_events == pr_events {
+                return Ok(());
+            }
+            repos.insert(
+                key.clone(),
+                RegisteredRepo {
+                    pr_events,
+                    ..existing
+                },
+            );
+            key
+        } else {
+            let pr_events = req.pr_events.unwrap_or(false);
+            repos.insert(
+                req.repo.clone(),
+                RegisteredRepo {
+                    repo: req.repo.clone(),
+                    room_id: req.room_id.clone(),
+                    registration: reg_id,
+                    pr_events,
+                },
+            );
+            req.repo.clone()
+        };
+        put_kv(host, KEY_REPOS, &repos).await?;
+        let mut watches = load_room_watches(host).await?;
+        if sync_repo_watches(&mut watches, &target_key, repos.get(&target_key)) {
+            put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
+        }
+    }
+    let _ = host
+        .emit(
+            topics::UI_UPDATED,
+            json!({ "kind": "github_repos", "room_id": req.room_id }),
+        )
+        .await;
+    Ok(())
+}
+
+pub(crate) async fn set_repo_pr_events(
+    host: &dyn Host,
+    req: SetRepoPrEventsReq,
+) -> Result<(), HostError> {
+    if !valid_repo(&req.repo) {
+        return Err(HostError::new("invalid", "repo must be owner/name"));
+    }
+    let room_id = {
+        let _hold = host.gate().hold().await;
+        let mut repos = load_repos(host).await?;
+        let existing_key = repos
+            .iter()
+            .find(|(_, r)| r.repo.eq_ignore_ascii_case(&req.repo))
+            .map(|(k, _)| k.clone());
+        let Some(key) = existing_key else {
+            return Err(HostError::new("not_found", "repository is not registered"));
+        };
+        let Some(existing) = repos.get(&key).cloned() else {
+            return Err(HostError::new("not_found", "repository is not registered"));
+        };
+        if !req.room_id.is_empty() && existing.room_id != req.room_id {
             return Err(HostError::new(
                 "conflict",
                 format!(
@@ -788,25 +872,28 @@ pub(crate) async fn register_repo(
                 ),
             ));
         }
+        if existing.pr_events == req.pr_events {
+            return Ok(());
+        }
+        let room_id = existing.room_id.clone();
         repos.insert(
-            req.repo.clone(),
+            key.clone(),
             RegisteredRepo {
-                repo: req.repo.clone(),
-                room_id: req.room_id.clone(),
-                registration: reg_id,
                 pr_events: req.pr_events,
+                ..existing
             },
         );
         put_kv(host, KEY_REPOS, &repos).await?;
         let mut watches = load_room_watches(host).await?;
-        if sync_repo_watches(&mut watches, &req.repo, repos.get(&req.repo)) {
+        if sync_repo_watches(&mut watches, &key, repos.get(&key)) {
             put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
         }
-    }
+        room_id
+    };
     let _ = host
         .emit(
             topics::UI_UPDATED,
-            json!({ "kind": "github_repos", "room_id": req.room_id }),
+            json!({ "kind": "github_repos", "room_id": room_id }),
         )
         .await;
     Ok(())
@@ -862,16 +949,20 @@ pub(crate) async fn unregister_repo(
     let removed_room = {
         let _hold = host.gate().hold().await;
         let mut repos = load_repos(host).await?;
-        let removed_room = repos.remove(&req.repo).map(|r| r.room_id);
+        let key = repos
+            .iter()
+            .find(|(_, r)| r.repo.eq_ignore_ascii_case(&req.repo))
+            .filter(|(_, r)| req.room_id.is_empty() || r.room_id == req.room_id)
+            .map(|(k, _)| k.clone());
+        let Some(key) = key else {
+            return Ok(());
+        };
+        let removed_room = repos.remove(&key).map(|r| r.room_id);
         put_kv(host, KEY_REPOS, &repos).await?;
         let mut watches = load_room_watches(host).await?;
-        if let Some(list) = watches.get_mut(&req.repo) {
-            list.retain(|w| !req.room_id.is_empty() && w.room != req.room_id);
-            if list.is_empty() {
-                watches.remove(&req.repo);
-            }
+        if sync_repo_watches(&mut watches, &key, None) {
+            put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
         }
-        put_kv(host, KEY_ROOM_WATCHES, &watches).await?;
         removed_room
     };
     let room_id = if !req.room_id.is_empty() {

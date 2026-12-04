@@ -81,9 +81,12 @@ pub(crate) async fn dispatch_method(
         "github_api" => gate::github_api(state, host, principal, decode(input)?).await,
         "pr_open" => encode(&open_gate::pr_open(host, principal, decode(input)?).await?),
         "pr_track" => encode(&ops::pr_track(state, host, principal, decode(input)?).await?),
-        "pr_untrack" | "issue_untrack" | "register_repo" | "unregister_repo" | "poll" => {
-            api_unit::unit_method(state, host, principal, (method, input)).await
-        }
+        "pr_untrack"
+        | "issue_untrack"
+        | "register_repo"
+        | "unregister_repo"
+        | "set_repo_pr_events"
+        | "poll" => api_unit::unit_method(state, host, principal, (method, input)).await,
         "pr_status" => encode(&ops::pr_status(state, host.as_ref(), principal, decode(input)?).await?),
         "pr_list" => encode(&ops::pr_list(state, host.as_ref(), principal, decode(input)?).await?),
         "issue_track" => encode(&ops::issue_track(state, host, principal, decode(input)?).await?),

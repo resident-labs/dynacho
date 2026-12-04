@@ -30,14 +30,11 @@ pub(crate) struct RepoUiState {
     error: String,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 struct AddRepoPayload {
-    #[serde(default)]
     room_id: String,
     #[serde(default)]
     fields: BTreeMap<String, String>,
-    #[serde(default)]
-    text: String,
 }
 
 #[derive(Deserialize)]
@@ -108,7 +105,7 @@ pub(crate) fn section(
     children.push(add_row(room_id, form_for(ui, room_id)));
     field_group(
         "Repositories",
-        Some("owner/name"),
+        None,
         nodes::column(8, children),
         error_for(ui, room_id),
     )
@@ -192,7 +189,7 @@ fn add_row(room_id: &str, form: u32) -> UiNode {
         masked: false,
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
-        submit_action: Some(ACTION_ADD.to_owned()),
+        submit_action: None,
     });
     let add = Action::new(
         ID,
@@ -212,49 +209,40 @@ pub(crate) async fn add<H: Host + ?Sized>(
     host: &H,
     payload: &Value,
 ) -> Result<UiActionRes, HostError> {
-    let req = if payload.is_null() {
-        AddRepoPayload::default()
-    } else {
-        match serde_json::from_value::<AddRepoPayload>(payload.clone()) {
-            Ok(req) => req,
-            Err(_) => return Ok(invalid_action("invalid repository payload")),
-        }
+    let Ok(req) = serde_json::from_value::<AddRepoPayload>(payload.clone()) else {
+        return Ok(invalid_action("room_id is required"));
     };
-    let room_id = if !req.room_id.trim().is_empty() {
-        req.room_id.trim().to_owned()
-    } else {
-        store::settings_room(host).await?
-    };
+    let room_id = req.room_id.trim();
     if room_id.is_empty() {
-        return Ok(invalid_action("no room is open"));
+        return Ok(invalid_action("room_id is required"));
     }
     let mut state = load_state(host).await;
-    let form = form_for(&state, &room_id);
+    let form = form_for(&state, room_id);
     let raw = req
         .fields
-        .get(&repo_field(&room_id, form))
-        .map_or(req.text.as_str(), String::as_str);
+        .get(&repo_field(room_id, form))
+        .map_or("", String::as_str);
     let repo = match repos::parse_repo(raw) {
         Ok(repo) => repo,
         Err(msg) => {
-            save_error(host, &mut state, &room_id, msg).await?;
+            save_error(host, &mut state, room_id, msg).await?;
             return Ok(invalid_action(msg));
         }
     };
-    match repos::register(host, &room_id, &repo, false).await {
+    match repos::register(host, room_id, &repo, None).await {
         Ok(()) => {
-            state.room_id = room_id.clone();
+            state.room_id = room_id.to_owned();
             state.form = form + 1;
             state.error.clear();
             store::put(host, STATE_KEY, &state).await?;
             Ok(UiActionRes {
                 ok: true,
                 message: None,
-                data: json!({ "room_id": room_id, "repo": repo, "pr_events": false }),
+                data: json!({ "room_id": room_id, "repo": repo }),
             })
         }
         Err(err) => {
-            save_error(host, &mut state, &room_id, &err.message).await?;
+            save_error(host, &mut state, room_id, &err.message).await?;
             Ok(invalid_action(&err.message))
         }
     }
@@ -268,14 +256,11 @@ pub(crate) async fn set_pr_events<H: Host + ?Sized>(
         return Ok(invalid_action("room_id, repo and checked are required"));
     };
     let room_id = req.room_id.trim();
-    if room_id.is_empty() {
-        return Ok(invalid_action("room_id is required"));
+    let repo = req.repo.trim();
+    if room_id.is_empty() || repo.is_empty() {
+        return Ok(invalid_action("room_id and repo are required"));
     }
-    let repo = match repos::parse_repo(&req.repo) {
-        Ok(repo) => repo,
-        Err(msg) => return Ok(invalid_action(msg)),
-    };
-    match repos::register(host, room_id, &repo, req.checked).await {
+    match repos::set_pr_events(host, room_id, repo, req.checked).await {
         Ok(()) => {
             clear_error(host).await?;
             Ok(UiActionRes {
@@ -300,14 +285,11 @@ pub(crate) async fn remove<H: Host + ?Sized>(
         return Ok(invalid_action("room_id and repo are required"));
     };
     let room_id = req.room_id.trim();
-    if room_id.is_empty() {
-        return Ok(invalid_action("room_id is required"));
+    let repo = req.repo.trim();
+    if room_id.is_empty() || repo.is_empty() {
+        return Ok(invalid_action("room_id and repo are required"));
     }
-    let repo = match repos::parse_repo(&req.repo) {
-        Ok(repo) => repo,
-        Err(msg) => return Ok(invalid_action(msg)),
-    };
-    match repos::unregister(host, room_id, &repo).await {
+    match repos::unregister(host, room_id, repo).await {
         Ok(()) => {
             clear_error(host).await?;
             Ok(UiActionRes {

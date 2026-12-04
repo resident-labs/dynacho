@@ -17,6 +17,12 @@ pub(crate) async fn unit_method(
         "issue_untrack" => ops::issue_untrack(host.as_ref(), principal, decode(input)?).await?,
         "register_repo" => ops::register_repo(host.as_ref(), decode(input)?).await?,
         "unregister_repo" => ops::unregister_repo(host.as_ref(), decode(input)?).await?,
+        "set_repo_pr_events" => {
+            if principal.is_session() {
+                return Err(HostError::new("forbidden", "owner-only method"));
+            }
+            ops::set_repo_pr_events(host.as_ref(), decode(input)?).await?;
+        }
         "poll" => ops::poll(state, host).await?,
         other => {
             return Err(HostError::new(

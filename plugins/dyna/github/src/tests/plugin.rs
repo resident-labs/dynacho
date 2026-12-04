@@ -405,3 +405,171 @@ async fn test_watches_follow_the_registered_room() {
     let rooms: Vec<&str> = watches["owner/repo"].iter().map(|w| w.room.as_str()).collect();
     assert_eq!(rooms, ["room2"]);
 }
+
+#[tokio::test]
+async fn test_unregister_old_room_does_not_remove_reassigned_repo_or_watch() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "unregister_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room2", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+
+    call_owner(
+        &state,
+        &host,
+        "unregister_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+
+    let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room2" }))
+        .await
+        .unwrap();
+    let repos = list["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["repo"], "owner/repo");
+    assert_eq!(repos[0]["pr_events"], true);
+    let watches = load_room_watches(&*h).await.unwrap();
+    assert_eq!(watches["owner/repo"].len(), 1);
+    assert_eq!(watches["owner/repo"][0].room, "room2");
+}
+
+#[tokio::test]
+async fn test_register_omitted_pr_events_preserves_existing_and_case_insensitive_key() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "Owner/Repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+
+    let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
+        .await
+        .unwrap();
+    let repos = list["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["repo"], "Owner/Repo");
+    assert_eq!(repos[0]["pr_events"], true);
+    let watches = load_room_watches(&*h).await.unwrap();
+    assert_eq!(watches["Owner/Repo"].len(), 1);
+
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": false }),
+    )
+    .await
+    .unwrap();
+    let list = call_owner(&state, &host, "list_repos", json!({ "room_id": "room1" }))
+        .await
+        .unwrap();
+    let repos = list["repos"].as_array().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0]["repo"], "Owner/Repo");
+    assert_eq!(repos[0]["pr_events"], false);
+    assert!(load_room_watches(&*h).await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_set_repo_pr_events_updates_existing_only_and_enforces_room_ownership() {
+    let state = PluginState::new();
+    let host = MockHost::new();
+    let h: Arc<dyn Host> = Arc::clone(&host) as Arc<dyn Host>;
+    call_owner(
+        &state,
+        &host,
+        "register_repo",
+        json!({ "repo": "Owner/Repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+
+    let forbidden = call_session(
+        &state,
+        &host,
+        ("s1", "room1"),
+        "set_repo_pr_events",
+        json!({ "repo": "Owner/Repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(forbidden.code, "forbidden");
+
+    call_owner(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({ "repo": "owner/repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap();
+    let watches = load_room_watches(&*h).await.unwrap();
+    assert_eq!(watches["Owner/Repo"][0].room, "room1");
+
+    let conflict = call_owner(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({ "repo": "Owner/Repo", "room_id": "room2", "pr_events": false }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(conflict.code, "conflict");
+
+    call_owner(
+        &state,
+        &host,
+        "unregister_repo",
+        json!({ "repo": "Owner/Repo", "room_id": "room1" }),
+    )
+    .await
+    .unwrap();
+    let missing = call_owner(
+        &state,
+        &host,
+        "set_repo_pr_events",
+        json!({ "repo": "Owner/Repo", "room_id": "room1", "pr_events": true }),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(missing.code, "not_found");
+    let list = call_owner(&state, &host, "list_repos", json!({})).await.unwrap();
+    assert!(list["repos"].as_array().unwrap().is_empty());
+}

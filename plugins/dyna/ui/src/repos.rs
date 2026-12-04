@@ -29,6 +29,14 @@ struct ListReposRes {
 struct RegisterRepoReq<'a> {
     repo: &'a str,
     room_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pr_events: Option<bool>,
+}
+
+#[derive(Serialize)]
+struct SetRepoPrEventsReq<'a> {
+    repo: &'a str,
+    room_id: &'a str,
     pr_events: bool,
 }
 
@@ -40,21 +48,10 @@ struct UnregisterRepoReq<'a> {
 
 pub(crate) fn parse_repo(raw: &str) -> Result<String, &'static str> {
     let repo = raw.trim();
-    let Some((owner, name)) = repo.split_once('/') else {
-        return Err(REPO_PATTERN_PROBLEM);
-    };
-    if !valid_part(owner) || !valid_part(name) {
+    if !dyna_github_core::valid_repo(repo) {
         return Err(REPO_PATTERN_PROBLEM);
     }
     Ok(repo.to_owned())
-}
-
-fn valid_part(part: &str) -> bool {
-    if part.is_empty() || part == "." || part == ".." {
-        return false;
-    }
-    part.bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
 pub(crate) async fn list<H: Host + ?Sized>(
@@ -70,7 +67,7 @@ pub(crate) async fn register<H: Host + ?Sized>(
     host: &H,
     room_id: &str,
     repo: &str,
-    pr_events: bool,
+    pr_events: Option<bool>,
 ) -> Result<(), HostError> {
     let req = RegisterRepoReq {
         repo,
@@ -78,6 +75,21 @@ pub(crate) async fn register<H: Host + ?Sized>(
         pr_events,
     };
     call_json::<_, _, Value>(host, GITHUB_SERVICE, "register_repo", &req).await?;
+    Ok(())
+}
+
+pub(crate) async fn set_pr_events<H: Host + ?Sized>(
+    host: &H,
+    room_id: &str,
+    repo: &str,
+    pr_events: bool,
+) -> Result<(), HostError> {
+    let req = SetRepoPrEventsReq {
+        repo,
+        room_id,
+        pr_events,
+    };
+    call_json::<_, _, Value>(host, GITHUB_SERVICE, "set_repo_pr_events", &req).await?;
     Ok(())
 }
 
