@@ -16,7 +16,13 @@ use crate::vendor::VendorLaunchSpec;
 
 type PendingMap = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, HostError>>>>>;
 type WriterHandle = Arc<tokio::sync::Mutex<Box<dyn AsyncWrite + Unpin + Send>>>;
-type UpdateSink = Arc<Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+type UpdateSink = Arc<Mutex<Option<ActivePrompt>>>;
+
+struct ActivePrompt {
+    request_id: u64,
+    session_id: String,
+    updates: mpsc::UnboundedSender<Value>,
+}
 type AllowedServers = Arc<Mutex<Vec<String>>>;
 
 pub struct PromptInput<'a> {
@@ -200,22 +206,14 @@ impl AcpClient {
         input: PromptInput<'_>,
         updates: mpsc::UnboundedSender<Value>,
     ) -> Result<HostFuture<'_, Result<Value, HostError>>, HostError> {
-        *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(updates);
         let params = json!({
             "sessionId": session_id,
             "prompt": prompt_blocks(input.text, input.images),
         });
-        match self.send_request("session/prompt", params).await {
-            Ok(response) => Ok(Box::pin(async move {
-                let result = read_response("session/prompt", response).await;
-                *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                result
-            })),
-            Err(err) => {
-                *self.updates_tx.lock().unwrap_or_else(|e| e.into_inner()) = None;
-                Err(err)
-            }
-        }
+        let response = self
+            .send_request("session/prompt", params, Some((session_id, updates)))
+            .await?;
+        Ok(Box::pin(read_response("session/prompt", response)))
     }
 
     pub async fn session_steer(
@@ -257,19 +255,42 @@ impl AcpClient {
         {
             task.abort();
         }
+        self.updates_tx
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
+        fail_pending(&self.pending);
         Ok(())
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value, HostError> {
-        read_response(method, self.send_request(method, params).await?).await
+        read_response(method, self.send_request(method, params, None).await?).await
     }
 
     async fn send_request(
         &self,
         method: &str,
         params: Value,
+        prompt: Option<(&str, mpsc::UnboundedSender<Value>)>,
     ) -> Result<oneshot::Receiver<Result<Value, HostError>>, HostError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        if let Some((session_id, updates)) = prompt {
+            let mut active = self
+                .updates_tx
+                .lock()
+                .unwrap_or_else(|err| err.into_inner());
+            if active.is_some() {
+                return Err(HostError::new(
+                    "prompt_dropped",
+                    "A previous ACP prompt is still active; no new prompt was sent.",
+                ));
+            }
+            *active = Some(ActivePrompt {
+                request_id: id,
+                session_id: session_id.to_owned(),
+                updates,
+            });
+        }
         let (tx, rx) = oneshot::channel();
         self.pending
             .lock()
@@ -282,6 +303,7 @@ impl AcpClient {
             "params": params,
         });
         if let Err(err) = write_message(&self.writer, &msg).await {
+            finish_prompt(&self.updates_tx, id);
             self.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -348,6 +370,10 @@ fn spawn_reader<R: AsyncRead + Unpin + Send + 'static>(
             };
             handle_incoming(&writer, &pending, &updates_tx, &allowed_mcp_servers, msg).await;
         }
+        updates_tx
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
+            .take();
         fail_pending(&pending);
     })
 }
@@ -383,25 +409,40 @@ async fn handle_incoming(
             });
             let _ = write_message(writer, &reply).await;
         }
-        (true, None) => deliver_response(pending, msg),
+        (true, None) => deliver_response(pending, updates_tx, msg),
         (false, Some("session/update")) => {
-            if let Some(params) = msg.get("params").cloned()
-                && let Some(tx) = updates_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref()
+            if let Some(params) = msg.get("params")
+                && let Some(active) = updates_tx
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                && params["sessionId"].as_str() == Some(active.session_id.as_str())
             {
-                let _ = tx.send(params);
+                let _ = active.updates.send(params.clone());
             }
         }
         _ => {}
     }
 }
 
-fn deliver_response(pending: &PendingMap, msg: Value) {
+fn finish_prompt(updates_tx: &UpdateSink, request_id: u64) {
+    let mut active = updates_tx.lock().unwrap_or_else(|err| err.into_inner());
+    if active
+        .as_ref()
+        .is_some_and(|prompt| prompt.request_id == request_id)
+    {
+        *active = None;
+    }
+}
+
+fn deliver_response(pending: &PendingMap, updates_tx: &UpdateSink, msg: Value) {
     let Some(id) = msg.get("id").and_then(Value::as_u64) else {
         return;
     };
     let Some(tx) = pending.lock().unwrap_or_else(|e| e.into_inner()).remove(&id) else {
         return;
     };
+    finish_prompt(updates_tx, id);
     let result = if let Some(err) = msg.get("error") {
         let code = err.get("code").and_then(Value::as_i64).unwrap_or(-32000);
         let message = err
@@ -411,7 +452,9 @@ fn deliver_response(pending: &PendingMap, msg: Value) {
             .to_owned();
         Err(HostError::new(format!("acp_{code}"), message))
     } else {
-        Ok(msg.get("result").cloned().unwrap_or(Value::Null))
+        msg.get("result")
+            .cloned()
+            .ok_or_else(|| HostError::new("acp_protocol", "ACP response omitted result and error"))
     };
     let _ = tx.send(result);
 }

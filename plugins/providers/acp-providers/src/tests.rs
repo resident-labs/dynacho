@@ -43,6 +43,7 @@ mod external_turn;
 mod installer;
 mod login_isolation;
 mod mcp_and_accounts;
+mod session_binding;
 mod usage_sync;
 mod vibe;
 
@@ -53,6 +54,7 @@ struct FakeHost {
     fail_affinity_clear: Mutex<bool>,
     fail_accounts_list: Mutex<bool>,
     fail_kv_get: Mutex<Option<String>>,
+    fail_kv_put: Mutex<Option<String>>,
     calls: Mutex<Vec<(String, String, Value)>>,
     events: Mutex<Vec<(String, Value)>>,
     session_events: Mutex<Vec<Value>>,
@@ -75,6 +77,7 @@ impl FakeHost {
             fail_affinity_clear: Mutex::new(false),
             fail_accounts_list: Mutex::new(false),
             fail_kv_get: Mutex::new(None),
+            fail_kv_put: Mutex::new(None),
             calls: Mutex::new(Vec::new()),
             events: Mutex::new(Vec::new()),
             session_events: Mutex::new(Vec::new()),
@@ -333,6 +336,12 @@ impl FakeHost {
             }
             "kv_put" => {
                 let req: KvPutReq = decode(input)?;
+                if self.fail_kv_put.lock().unwrap().as_deref() == Some(req.key.as_str()) {
+                    return Err(HostError::new(
+                        "storage_error",
+                        "could not save provider state",
+                    ));
+                }
                 kv.insert((req.namespace, req.key), req.value);
                 Ok(Value::Null)
             }
@@ -540,6 +549,9 @@ struct FakeAcpLog {
     permission_replies: Mutex<Vec<Value>>,
     permission_reply: tokio::sync::Notify,
     prompt_outcomes: Mutex<VecDeque<Result<Vec<Value>, String>>>,
+    new_rpc_error: Option<Value>,
+    resume_rpc_error: Option<Value>,
+    model_rpc_error: Mutex<Option<Value>>,
     prompt_rpc_error: Option<Value>,
     prompt_stop_reason: Option<&'static str>,
     prompt_delay_ms: Mutex<u64>,
@@ -598,25 +610,67 @@ async fn run_fake_acp(
         let method = msg["method"].as_str().unwrap_or_default().to_owned();
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         log.methods.lock().unwrap().push(method.clone());
-        log.requests.lock().unwrap().push((method.clone(), params));
+        log.requests
+            .lock()
+            .unwrap()
+            .push((method.clone(), params.clone()));
         let id = msg.get("id").cloned();
         match method.as_str() {
-            "initialize" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
-            "session/new" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"sessionId":"acp_1"}})).await,
-            "session/resume" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
-            "session/set_config_option" => send_json(&mut writer, json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}})).await,
+            "initialize" => {
+                send_json(
+                    &mut writer,
+                    json!({"jsonrpc":"2.0","id":id,"result":{"ok":true}}),
+                )
+                .await
+            }
+            "session/new" => {
+                fake_response(
+                    &mut writer,
+                    id,
+                    json!({"sessionId":"acp_1"}),
+                    log.new_rpc_error.as_ref(),
+                )
+                .await
+            }
+            "session/resume" => {
+                fake_response(
+                    &mut writer,
+                    id,
+                    json!({"ok":true}),
+                    log.resume_rpc_error.as_ref(),
+                )
+                .await
+            }
+            "session/set_config_option" => {
+                let error = log.model_rpc_error.lock().unwrap().clone();
+                fake_response(&mut writer, id, json!({"ok":true}), error.as_ref()).await;
+            }
             "session/cancel" => {}
             "session/prompt" => {
-                handle_fake_prompt(&mut writer, id, &log, &mut perm_id).await;
+                handle_fake_prompt(&mut writer, (id, &params["sessionId"]), &log, &mut perm_id)
+                    .await;
             }
             _ => {}
         }
     }
 }
 
-async fn handle_fake_prompt(
+async fn fake_response(
     writer: &mut tokio::io::DuplexStream,
     id: Option<Value>,
+    result: Value,
+    error: Option<&Value>,
+) {
+    let frame = match error {
+        Some(error) => json!({"jsonrpc":"2.0","id":id,"error":error}),
+        None => json!({"jsonrpc":"2.0","id":id,"result":result}),
+    };
+    send_json(writer, frame).await;
+}
+
+async fn handle_fake_prompt(
+    writer: &mut tokio::io::DuplexStream,
+    (id, session_id): (Option<Value>, &Value),
     log: &Arc<FakeAcpLog>,
     perm_id: &mut u64,
 ) {
@@ -636,10 +690,6 @@ async fn handle_fake_prompt(
         )
         .await;
     }
-    if let Some(error) = &log.prompt_rpc_error {
-        send_json(writer, json!({"jsonrpc":"2.0","id":id,"error":error})).await;
-        return;
-    }
     let outcome = log
         .prompt_outcomes
         .lock()
@@ -648,7 +698,10 @@ async fn handle_fake_prompt(
         .unwrap_or_else(|| Ok(Vec::new()));
     match outcome {
         Ok(updates) => {
-            for update in updates {
+            for mut update in updates {
+                if update.get("sessionId").is_none() {
+                    update["sessionId"] = session_id.clone();
+                }
                 send_json(
                     writer,
                     json!({"jsonrpc":"2.0","method":"session/update","params":update}),
@@ -656,7 +709,13 @@ async fn handle_fake_prompt(
                 .await;
             }
             let stop_reason = log.prompt_stop_reason.unwrap_or("end_turn");
-            send_json(writer, json!({"jsonrpc":"2.0","id":id,"result":{"stopReason":stop_reason}})).await;
+            fake_response(
+                writer,
+                id,
+                json!({"stopReason":stop_reason}),
+                log.prompt_rpc_error.as_ref(),
+            )
+            .await;
         }
         Err(message) => {
             send_json(
@@ -686,7 +745,6 @@ fn temp_data_dir(tag: &str) -> PathBuf {
 
 fn test_state(tag: &str, vendors: Vec<Arc<dyn AcpVendor>>, log: Arc<FakeAcpLog>) -> AgentCliState {
     let mut state = AgentCliState::new(temp_data_dir(tag), vendors);
-    state.retry_delays = [Duration::from_millis(1), Duration::from_millis(1)];
     state.cancel_timeout = Duration::from_millis(80);
     state.client_factory = Some(fake_acp_factory(log));
     state
