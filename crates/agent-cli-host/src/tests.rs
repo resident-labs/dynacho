@@ -95,15 +95,15 @@ async fn capture_stderr_streams_stderr() {
 #[cfg(unix)]
 #[tokio::test]
 async fn spawn_preserves_trailing_space_in_program_path() {
-    use std::os::unix::fs::PermissionsExt;
-
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("echo-ok ");
-    std::fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let link = dir.path().join("sh-ok ");
+    std::os::unix::fs::symlink("/bin/sh", &link).unwrap();
 
     let host = AgentCliHost::new();
-    let mut proc = host.spawn(spec(&script, &[], dir.path())).await.unwrap();
+    let mut proc = host
+        .spawn(spec(&link, &["-c", "echo ok"], dir.path()))
+        .await
+        .unwrap();
     let mut out = String::new();
     proc.stdout.read_to_string(&mut out).await.unwrap();
     assert_eq!(out, "ok\n");
