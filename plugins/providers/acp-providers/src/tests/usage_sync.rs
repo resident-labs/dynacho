@@ -1,9 +1,16 @@
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+#[cfg(unix)]
+use agent_cli_host::AgentCliHost;
 use dyna_accounts_contracts::{
     AccountState, AccountSummary, LIST_ACCOUNTS, ListAccountsReq, ListAccountsRes,
+};
+use runtime_process::{
+    AgentProcess, ProcessError, ProcessFuture, ProcessGuard, ProcessRuntime, ProcessSpawnSpec,
 };
 use serde_json::{Value, json};
 
@@ -16,9 +23,9 @@ use crate::manifest::ACCOUNTS_SERVICE;
 use crate::tests::temp_data_dir;
 use crate::turn::AgentCliState;
 use crate::usage_sync::{
-    MODEL_USAGE_SERVICE, claude_source_id, handle_refresh_requested, remove_account,
-    sync_all_accounts, sync_all_vibe_accounts, sync_claude_summary, sync_vibe_summary,
-    vibe_source_id,
+    MODEL_USAGE_SERVICE, UsageProbeConfig, claude_source_id, handle_refresh_requested,
+    remove_account, sync_all_accounts, sync_all_vibe_accounts, sync_claude_summary,
+    sync_vibe_summary, vibe_source_id,
 };
 use crate::vibe::VibeVendor;
 use crate::vibe::budget::{
@@ -163,11 +170,15 @@ async fn vibe_app_server_pushes_live_budget_snapshot_and_handles_null_budget() {
         usage_mounted: true,
         usage_calls: Mutex::new(Vec::new()),
     };
+    let runtime = AgentCliHost::new();
     sync_vibe_summary(
         &host,
-        &data_dir,
-        Some(acp_bin.as_path()),
-        Duration::from_secs(5),
+        UsageProbeConfig {
+            data_dir: &data_dir,
+            binary: Some(acp_bin.as_path()),
+            timeout: Duration::from_secs(5),
+            runtime: Some(&runtime),
+        },
         &sample_vibe_account(),
     )
     .await;
@@ -197,7 +208,9 @@ async fn vibe_app_server_pushes_live_budget_snapshot_and_handles_null_budget() {
 #[tokio::test]
 async fn vibe_app_server_times_out_cleanly() {
     let data_dir = temp_data_dir("vibe-timeout");
+    let runtime = AgentCliHost::new();
     let err = fetch_vibe_budget(
+        &runtime,
         Path::new(SILENT_USAGE_PROBE),
         &data_dir,
         Duration::from_millis(120),
@@ -219,11 +232,15 @@ async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
         usage_mounted: true,
         usage_calls: Mutex::new(Vec::new()),
     };
+    let runtime = AgentCliHost::new();
     sync_claude_summary(
         &host,
-        &data_dir,
-        Some(claude_bin),
-        Duration::from_secs(5),
+        UsageProbeConfig {
+            data_dir: &data_dir,
+            binary: Some(claude_bin),
+            timeout: Duration::from_secs(5),
+            runtime: Some(&runtime),
+        },
         &sample_claude_account(),
     )
     .await;
@@ -255,7 +272,9 @@ async fn claude_stdio_get_usage_pushes_live_snapshot_in_push_mode() {
 #[tokio::test]
 async fn claude_stdio_probe_times_out_and_handles_unavailable_rate_limits() {
     let data_dir = temp_data_dir("claude-timeout");
+    let runtime = AgentCliHost::new();
     let err = fetch_claude_usage(
+        &runtime,
         Path::new(SILENT_USAGE_PROBE),
         &data_dir,
         Duration::from_millis(120),
@@ -377,4 +396,168 @@ fn claude_usage_probe_env_strips_nonessential_traffic_flag() {
         env.iter()
             .any(|(k, v)| k == "DISABLE_TELEMETRY" && v == "1")
     );
+}
+
+struct SilentGuard {
+    killed: Arc<AtomicBool>,
+    peers: Mutex<Option<(tokio::io::DuplexStream, tokio::io::DuplexStream)>>,
+}
+
+impl ProcessGuard for SilentGuard {
+    fn kill(&self) -> ProcessFuture<'_, io::Result<()>> {
+        self.killed.store(true, Ordering::SeqCst);
+        *self.peers.lock().unwrap() = None;
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct SilentRuntime {
+    killed: Arc<AtomicBool>,
+}
+
+impl ProcessRuntime for SilentRuntime {
+    fn spawn(
+        &self,
+        _spec: ProcessSpawnSpec,
+    ) -> ProcessFuture<'_, Result<AgentProcess, ProcessError>> {
+        let (stdin_w, stdin_r) = tokio::io::duplex(1024);
+        let (stdout_w, stdout_r) = tokio::io::duplex(1024);
+        let guard = Arc::new(SilentGuard {
+            killed: self.killed.clone(),
+            peers: Mutex::new(Some((stdin_r, stdout_w))),
+        });
+        Box::pin(async move {
+            Ok(AgentProcess {
+                stdin: Box::new(stdin_w),
+                stdout: Box::new(stdout_r),
+                guard,
+            })
+        })
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_sync_reports_probe_failed_when_runtime_missing() {
+    let data_dir = temp_data_dir("usage-missing-runtime");
+    let host = SyncMockHost {
+        accounts: vec![sample_claude_account(), sample_vibe_account()],
+        usage_mounted: true,
+        usage_calls: Mutex::new(Vec::new()),
+    };
+    let acp_bin = Path::new(VIBE_APP_SERVER_FIXTURE).with_file_name("vibe-acp");
+    sync_claude_summary(
+        &host,
+        UsageProbeConfig {
+            data_dir: &data_dir,
+            binary: Some(Path::new(CLAUDE_USAGE_FIXTURE)),
+            timeout: Duration::from_secs(5),
+            runtime: None,
+        },
+        &sample_claude_account(),
+    )
+    .await;
+    sync_vibe_summary(
+        &host,
+        UsageProbeConfig {
+            data_dir: &data_dir,
+            binary: Some(acp_bin.as_path()),
+            timeout: Duration::from_secs(5),
+            runtime: None,
+        },
+        &sample_vibe_account(),
+    )
+    .await;
+    let calls = host.usage_calls.lock().unwrap().clone();
+    let snapshots: Vec<&Value> = calls
+        .iter()
+        .filter(|(m, _)| m == "report_snapshot")
+        .map(|(_, v)| v)
+        .collect();
+    assert_eq!(snapshots.len(), 2);
+    for snap in snapshots {
+        assert_eq!(snap["accounts"][0]["unavailable"]["reason"], "probe_failed");
+        assert!(
+            snap["accounts"][0]["unavailable"]["message"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("runtime is not configured")
+        );
+    }
+}
+
+#[tokio::test]
+async fn usage_probe_timeout_calls_process_guard_kill() {
+    let data_dir = temp_data_dir("usage-guard-kill");
+    let claude_killed = Arc::new(AtomicBool::new(false));
+    let claude_runtime = SilentRuntime {
+        killed: claude_killed.clone(),
+    };
+    let claude_err = fetch_claude_usage(
+        &claude_runtime,
+        Path::new("claude"),
+        &data_dir,
+        Duration::from_millis(50),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(claude_err, ClaudeUsageError::TimedOut);
+    assert!(claude_killed.load(Ordering::SeqCst));
+
+    let vibe_killed = Arc::new(AtomicBool::new(false));
+    let vibe_runtime = SilentRuntime {
+        killed: vibe_killed.clone(),
+    };
+    let vibe_err = fetch_vibe_budget(
+        &vibe_runtime,
+        Path::new("vibe-app-server"),
+        &data_dir,
+        Duration::from_millis(50),
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(vibe_err, VibeBudgetError::TimedOut);
+    assert!(vibe_killed.load(Ordering::SeqCst));
+}
+
+#[cfg(unix)]
+fn relative_to_cwd(target: &Path) -> PathBuf {
+    let cwd = std::env::current_dir().unwrap();
+    let cwd_parts: Vec<_> = cwd.components().collect();
+    let target_parts: Vec<_> = target.components().collect();
+    let common = cwd_parts
+        .iter()
+        .zip(target_parts.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let mut rel = PathBuf::new();
+    for _ in common..cwd_parts.len() {
+        rel.push("..");
+    }
+    for part in &target_parts[common..] {
+        rel.push(part.as_os_str());
+    }
+    if rel.as_os_str().is_empty() {
+        rel.push(".");
+    }
+    assert!(rel.is_relative());
+    rel
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn usage_probes_preserve_inherited_cwd_for_relative_binaries() {
+    let data_dir = temp_data_dir("usage-relative-binaries");
+    let runtime = AgentCliHost::new();
+    let rel_claude = relative_to_cwd(Path::new(CLAUDE_USAGE_FIXTURE));
+    let claude = fetch_claude_usage(&runtime, &rel_claude, &data_dir, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(claude.plan.as_deref(), Some("Claude Max"));
+
+    let rel_vibe = relative_to_cwd(Path::new(VIBE_APP_SERVER_FIXTURE));
+    let vibe = fetch_vibe_budget(&runtime, &rel_vibe, &data_dir, Duration::from_secs(5))
+        .await
+        .unwrap();
+    assert_eq!(vibe.plan.as_deref(), Some("Pro"));
 }

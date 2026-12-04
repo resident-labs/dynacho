@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
+use runtime_process::{ProcessRuntime, ProcessSpawnSpec};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::claude::config::{build_clean_env, ensure_private_dir};
 use crate::vibe::budget::parse_rfc3339_secs;
@@ -89,6 +88,7 @@ pub(crate) fn usage_probe_env(
 }
 
 pub(crate) async fn fetch_claude_usage(
+    runtime: &dyn ProcessRuntime,
     binary: &Path,
     account_dir: &Path,
     timeout: Duration,
@@ -108,23 +108,29 @@ pub(crate) async fn fetch_claude_usage(
         "",
         "--setting-sources",
         "",
-    ];
-    let mut child = Command::new(binary)
-        .args(args)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
+    ]
+    .into_iter()
+    .map(str::to_owned)
+    .collect();
+    let mut proc = runtime
+        .spawn(ProcessSpawnSpec {
+            program: binary.to_string_lossy().into_owned(),
+            args,
+            env,
+            clear_env: true,
+            cwd: None,
+        })
+        .await
         .map_err(|err| {
             ClaudeUsageError::ProbeFailed(format!("failed to start claude CLI: {err}"))
         })?;
 
-    let outcome = tokio::time::timeout(timeout, run_control_probe(&mut child)).await;
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    let outcome = tokio::time::timeout(
+        timeout,
+        run_control_probe(&mut proc.stdin, proc.stdout),
+    )
+    .await;
+    let _ = proc.guard.kill().await;
 
     match outcome {
         Ok(res) => res,
@@ -132,28 +138,21 @@ pub(crate) async fn fetch_claude_usage(
     }
 }
 
-async fn run_control_probe(
-    child: &mut tokio::process::Child,
+async fn run_control_probe<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    stdout: R,
 ) -> Result<ClaudeAccountUsage, ClaudeUsageError> {
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| ClaudeUsageError::ProbeFailed("claude stdin unavailable".to_owned()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| ClaudeUsageError::ProbeFailed("claude stdout unavailable".to_owned()))?;
     let mut reader = BufReader::new(stdout);
 
     let _ = control_call(
-        &mut stdin,
+        stdin,
         &mut reader,
         "req_init",
         json!({ "subtype": "initialize" }),
     )
     .await?;
     let usage = control_call(
-        &mut stdin,
+        stdin,
         &mut reader,
         "req_usage",
         json!({ "subtype": "get_usage", "skipBehaviors": true }),
@@ -162,9 +161,9 @@ async fn run_control_probe(
     parse_claude_get_usage(&usage)
 }
 
-async fn control_call(
-    stdin: &mut ChildStdin,
-    reader: &mut BufReader<ChildStdout>,
+async fn control_call<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    reader: &mut BufReader<R>,
     request_id: &str,
     request: Value,
 ) -> Result<Value, ClaudeUsageError> {
@@ -180,7 +179,10 @@ async fn control_call(
     read_control_response(reader, request_id).await
 }
 
-async fn send_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), ClaudeUsageError> {
+async fn send_line<W: AsyncWrite + Unpin>(
+    stdin: &mut W,
+    payload: &Value,
+) -> Result<(), ClaudeUsageError> {
     let mut line = serde_json::to_string(payload)
         .map_err(|err| ClaudeUsageError::ProbeFailed(err.to_string()))?;
     line.push('\n');
@@ -194,8 +196,8 @@ async fn send_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), Claude
         .map_err(|err| ClaudeUsageError::ProbeFailed(err.to_string()))
 }
 
-async fn read_control_response(
-    reader: &mut BufReader<ChildStdout>,
+async fn read_control_response<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
     expected_id: &str,
 ) -> Result<Value, ClaudeUsageError> {
     let mut line = String::new();

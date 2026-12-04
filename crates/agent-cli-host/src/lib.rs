@@ -48,11 +48,13 @@ impl ProcessRuntime for AgentCliHost {
             }
             let mut cmd = Command::new(program);
             cmd.args(&spec.args)
-                .current_dir(&spec.cwd)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
                 .kill_on_drop(true);
+            if let Some(cwd) = &spec.cwd {
+                cmd.current_dir(cwd);
+            }
             if spec.clear_env {
                 cmd.env_clear();
             }

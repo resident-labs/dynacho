@@ -43,7 +43,7 @@ pub struct ProcessSpawnSpec {
     pub args: Vec<String>,
     pub env: Vec<(String, String)>,
     pub clear_env: bool,
-    pub cwd: PathBuf,
+    pub cwd: Option<PathBuf>,
 }
 
 pub trait ProcessGuard: Send + Sync {

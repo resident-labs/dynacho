@@ -91,6 +91,13 @@ impl AgentCliState {
         *self.process_runtime.lock().unwrap_or_else(|e| e.into_inner()) = Some(runtime);
     }
 
+    pub(crate) fn process_runtime(&self) -> Option<Arc<dyn ProcessRuntime>> {
+        self.process_runtime
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
     pub(crate) fn set_mcp_addr(&self, addr: SocketAddr) {
         *self.mcp_addr.lock().unwrap_or_else(|e| e.into_inner()) = Some(addr);
     }
@@ -105,17 +112,12 @@ impl AgentCliState {
         if let Some(factory) = &self.client_factory {
             return factory(transport, spec, cwd);
         }
-        let runtime = self
-            .process_runtime
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-            .ok_or_else(|| {
-                HostError::new(
-                    "cli_runtime_unavailable",
-                    "agent CLI process runtime is not configured",
-                )
-            })?;
+        let runtime = self.process_runtime().ok_or_else(|| {
+            HostError::new(
+                "cli_runtime_unavailable",
+                "agent CLI process runtime is not configured",
+            )
+        })?;
         SessionClient::spawn_via_runtime(runtime, transport, spec, cwd, allowed_mcp_servers).await
     }
 

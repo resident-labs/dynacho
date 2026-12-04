@@ -1,10 +1,9 @@
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::time::Duration;
 
+use runtime_process::{ProcessRuntime, ProcessSpawnSpec};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::process::{ChildStdin, ChildStdout, Command};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 
 pub const APP_SERVER_BINARY: &str = "vibe-app-server";
 pub const DEFAULT_BUDGET_TIMEOUT: Duration = Duration::from_secs(10);
@@ -60,6 +59,7 @@ pub(crate) fn resolve_app_server_binary(vibe_acp_path: Option<&Path>) -> Option<
 }
 
 pub(crate) async fn fetch_vibe_budget(
+    runtime: &dyn ProcessRuntime,
     binary: &Path,
     account_dir: &Path,
     timeout: Duration,
@@ -68,19 +68,25 @@ pub(crate) async fn fetch_vibe_budget(
     let _ = crate::vibe::config::ensure_private_dir(&tmp_dir);
     let base_env: Vec<(String, String)> = std::env::vars().collect();
     let env = crate::vibe::config::build_clean_env(&base_env, account_dir, &tmp_dir);
-    let mut child = Command::new(binary)
-        .env_clear()
-        .envs(env)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|err| VibeBudgetError::ProbeFailed(format!("failed to start vibe-app-server: {err}")))?;
+    let mut proc = runtime
+        .spawn(ProcessSpawnSpec {
+            program: binary.to_string_lossy().into_owned(),
+            args: Vec::new(),
+            env,
+            clear_env: true,
+            cwd: None,
+        })
+        .await
+        .map_err(|err| {
+            VibeBudgetError::ProbeFailed(format!("failed to start vibe-app-server: {err}"))
+        })?;
 
-    let outcome = tokio::time::timeout(timeout, run_rpc_session(&mut child)).await;
-    let _ = child.start_kill();
-    let _ = child.wait().await;
+    let outcome = tokio::time::timeout(
+        timeout,
+        run_rpc_session(&mut proc.stdin, proc.stdout),
+    )
+    .await;
+    let _ = proc.guard.kill().await;
 
     match outcome {
         Ok(res) => res,
@@ -88,27 +94,20 @@ pub(crate) async fn fetch_vibe_budget(
     }
 }
 
-async fn run_rpc_session(
-    child: &mut tokio::process::Child,
+async fn run_rpc_session<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    stdout: R,
 ) -> Result<VibeAccountBudget, VibeBudgetError> {
-    let mut stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| VibeBudgetError::ProbeFailed("vibe-app-server stdin unavailable".to_owned()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| VibeBudgetError::ProbeFailed("vibe-app-server stdout unavailable".to_owned()))?;
     let mut reader = BufReader::new(stdout);
 
     let init_params = json!({ "clientInfo": { "name": "dynacho", "version": "0.1" } });
-    let _ = rpc_call(&mut stdin, &mut reader, 1, "initialize", init_params).await?;
+    let _ = rpc_call(stdin, &mut reader, 1, "initialize", init_params).await?;
     send_line(
-        &mut stdin,
+        stdin,
         &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
     )
     .await?;
-    let started = rpc_call(&mut stdin, &mut reader, 2, "session/start", json!({})).await?;
+    let started = rpc_call(stdin, &mut reader, 2, "session/start", json!({})).await?;
     let session_id = started
         .pointer("/state/session/id")
         .and_then(Value::as_str)
@@ -119,7 +118,7 @@ async fn run_rpc_session(
         })?
         .to_owned();
     let account_res = rpc_call(
-        &mut stdin,
+        stdin,
         &mut reader,
         3,
         "account/read",
@@ -132,9 +131,9 @@ async fn run_rpc_session(
     parse_vibe_account(account)
 }
 
-async fn rpc_call(
-    stdin: &mut ChildStdin,
-    reader: &mut BufReader<ChildStdout>,
+async fn rpc_call<W: AsyncWrite + Unpin, R: AsyncRead + Unpin>(
+    stdin: &mut W,
+    reader: &mut BufReader<R>,
     id: u64,
     method: &str,
     params: Value,
@@ -147,7 +146,10 @@ async fn rpc_call(
     read_response(reader, id).await
 }
 
-async fn send_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), VibeBudgetError> {
+async fn send_line<W: AsyncWrite + Unpin>(
+    stdin: &mut W,
+    payload: &Value,
+) -> Result<(), VibeBudgetError> {
     let mut line = serde_json::to_string(payload)
         .map_err(|err| VibeBudgetError::ProbeFailed(err.to_string()))?;
     line.push('\n');
@@ -161,8 +163,8 @@ async fn send_line(stdin: &mut ChildStdin, payload: &Value) -> Result<(), VibeBu
         .map_err(|err| VibeBudgetError::ProbeFailed(err.to_string()))
 }
 
-async fn read_response(
-    reader: &mut BufReader<ChildStdout>,
+async fn read_response<R: AsyncRead + Unpin>(
+    reader: &mut BufReader<R>,
     expected_id: u64,
 ) -> Result<Value, VibeBudgetError> {
     let mut line = String::new();
