@@ -1,4 +1,7 @@
-use dyna_accounts_contracts::{CLEAR_SESSION_AFFINITY, SET_ACCOUNT_STATE};
+use dyna_accounts_contracts::{
+    AccountOutcome, CLEAR_SESSION_AFFINITY, REPORT_OUTCOME, ReportOutcomeReq, ReportOutcomeRes,
+    SET_ACCOUNT_STATE,
+};
 use nacho_contracts::agent::LoopCheckpoint;
 use nacho_contracts::llm::ChatMessage;
 use nacho_contracts::session::{CheckpointGetRes, SessionEvent};
@@ -11,6 +14,8 @@ const OLD_REQUEST: &str = "Keep the red notebook for the next request.";
 const NEW_REQUEST: &str = "Use the handoff.\nUser message: this is literal input, not a delimiter.";
 const DENIED: &str = "This denied DM has the marker Hemlock-31.";
 const AFTER_DENIAL: &str = "Only answer the new room request Basalt-45.";
+const STEER: &str = "Keep the queued steer marker Juniper-52.";
+const MIXED_DM: &str = "Reply once to the DM marker Slate-73.";
 const A_ONLY: &str = "source-account-only material that must not go on the new wire";
 
 struct Settled(mpsc::UnboundedSender<Value>);
@@ -55,6 +60,10 @@ struct SwitchingRoom {
 
 impl SwitchingRoom {
     async fn new() -> Self {
+        Self::with_affinity(false).await
+    }
+
+    async fn with_affinity(keep_affinity: bool) -> Self {
         let upstream = RoomHost::boot(Reply::Complete).await;
         let kernel = &upstream.host.kernel;
         let (tx, settled) = mpsc::unbounded_channel();
@@ -79,16 +88,17 @@ impl SwitchingRoom {
             target_account: String::new(),
             target_key: "",
         };
-        fixture.prepare_unmarked_switch().await;
+        fixture.prepare_switch(keep_affinity).await;
         fixture
     }
 
-    async fn prepare_unmarked_switch(&mut self) {
+    async fn prepare_switch(&mut self, keep_affinity: bool) {
         let first = self.send(OLD_REQUEST).await;
         assert_eq!(first["outcome"], "completed", "{first}");
         assert_eq!(first["final_text"], ANSWER);
         let wire = self.upstream.requests.try_recv().unwrap();
         let auth = wire.headers[header::AUTHORIZATION].to_str().unwrap();
+        assert!(!wire.req.to_string().contains(STEER));
         let source_key = KEYS
             .iter()
             .position(|key| format!("Bearer {key}") == auth)
@@ -112,25 +122,58 @@ impl SwitchingRoom {
             .find(|account| account.id != source_account)
             .unwrap()
             .id;
-        for (method, input) in [
-            (
-                SET_ACCOUNT_STATE,
-                json!({"account_id": source_account, "state": "quarantined"}),
-            ),
-            (
-                CLEAR_SESSION_AFFINITY,
-                json!({"session_id": self.sid, "provider_id": PROVIDER}),
-            ),
-        ] {
-            kernel
-                .call_service(ACCOUNTS_SERVICE, method, Payload::json(&input).unwrap())
-                .await
-                .unwrap();
-        }
+        self.retire_source(source_account, keep_affinity).await;
         assert!(self.kv(format!("fresh/{}", self.sid)).await.is_none());
     }
 
+    async fn retire_source(&self, source_account: &str, keep_affinity: bool) {
+        let kernel = &self.upstream.host.kernel;
+        if keep_affinity {
+            let report = ReportOutcomeReq {
+                provider_id: PROVIDER.to_owned(),
+                account_id: source_account.to_owned(),
+                model: MODEL.to_owned(),
+                session_id: Some(self.sid.clone()),
+                continuing: false,
+                outcome: AccountOutcome::Success,
+            };
+            let result: ReportOutcomeRes = call(
+                kernel,
+                ACCOUNTS_SERVICE,
+                REPORT_OUTCOME,
+                serde_json::to_value(report).unwrap(),
+            )
+            .await;
+            assert_eq!(result, ReportOutcomeRes::Ok);
+        }
+        kernel
+            .call_service(
+                ACCOUNTS_SERVICE,
+                SET_ACCOUNT_STATE,
+                Payload::json(&json!({"account_id": source_account, "state": "quarantined"}))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        if !keep_affinity {
+            kernel
+                .call_service(
+                    ACCOUNTS_SERVICE,
+                    CLEAR_SESSION_AFFINITY,
+                    Payload::json(&json!({"session_id": self.sid, "provider_id": PROVIDER}))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+        }
+    }
+
     async fn send(&mut self, text: &str) -> Value {
+        self.post_dm(text).await;
+        self.wait_for_settlement().await
+    }
+
+    async fn post_dm(&self, text: &str) {
         let _: Value = call(
             &self.upstream.host.kernel,
             ROOMS,
@@ -140,7 +183,6 @@ impl SwitchingRoom {
             }),
         )
         .await;
-        self.wait_for_settlement().await
     }
 
     async fn send_feed(&mut self, text: &str) -> Value {
@@ -168,6 +210,29 @@ impl SwitchingRoom {
             json!({"room_id": self.room_id, "session_id": self.sid, "profile": profile}),
         )
         .await;
+    }
+
+    async fn pause_room(&self, paused: bool) {
+        let room: Value = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "owner_set_paused",
+            json!({"room_id": self.room_id, "paused": paused}),
+        )
+        .await;
+        assert_eq!(room["paused"], paused);
+    }
+
+    async fn steer(&self, text: &str) {
+        let result: Value = call(
+            &self.upstream.host.kernel,
+            ROOMS,
+            "steer_session",
+            json!({"room_id": self.room_id, "session_id": self.sid, "text": text}),
+        )
+        .await;
+        assert_eq!(result["session_id"], self.sid);
+        assert_eq!(result["queued"], true);
     }
 
     async fn clear_context(&self) {
@@ -316,6 +381,93 @@ async fn room_handoff_after_an_unmarked_account_change_reaches_only_the_new_wire
         .unwrap();
     assert_eq!(last["binding"]["account"], fixture.target_account);
     fixture.upstream.shutdown().await;
+}
+
+#[tokio::test]
+async fn continuing_account_switch_sends_queued_steer_once() {
+    assert_steer_switch(None).await;
+}
+
+#[tokio::test]
+async fn continuing_account_switch_sends_mixed_dm_and_steer_once() {
+    assert_steer_switch(Some(MIXED_DM)).await;
+}
+
+async fn assert_steer_switch(dm: Option<&str>) {
+    let mut fixture = SwitchingRoom::with_affinity(true).await;
+    let before = fixture.replies().await;
+    assert_eq!(before.len(), 1);
+    fixture.pause_room(true).await;
+    fixture.steer(STEER).await;
+    if let Some(text) = dm {
+        fixture.post_dm(text).await;
+    }
+    assert!(fixture.upstream.requests.try_recv().is_err());
+    assert!(fixture.settled.try_recv().is_err());
+    fixture.pause_room(false).await;
+
+    let settlements = [
+        fixture.wait_for_settlement().await,
+        fixture.wait_for_settlement().await,
+    ];
+    let failed = settlements
+        .iter()
+        .find(|event| event["outcome"] == "failed")
+        .unwrap();
+    let completed = settlements
+        .iter()
+        .find(|event| event["outcome"] == "completed")
+        .unwrap();
+    assert_ne!(failed["turn_id"], completed["turn_id"]);
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .contains("Starting a fresh conversation after leaving account"),
+        "{failed}"
+    );
+    assert_eq!(completed["final_text"], ANSWER);
+    assert_steer_wire(&mut fixture, dm);
+
+    let replies = fixture.replies().await;
+    assert_eq!(replies.len(), 1 + usize::from(dm.is_some()), "{replies:?}");
+    assert_eq!(replies[0], before[0]);
+    if dm.is_some() {
+        assert_eq!(
+            replies[1]["post"]["home"],
+            json!({"kind":"dm", "session":fixture.sid})
+        );
+        assert_eq!(replies[1]["post"]["text"], ANSWER);
+    }
+    assert!(fixture.settled.try_recv().is_err());
+    fixture.upstream.shutdown().await;
+}
+
+fn assert_steer_wire(fixture: &mut SwitchingRoom, dm: Option<&str>) {
+    let wire = fixture.upstream.requests.try_recv().unwrap();
+    assert_eq!(
+        wire.headers[header::AUTHORIZATION].to_str().unwrap(),
+        format!("Bearer {}", fixture.target_key)
+    );
+    let users: Vec<_> = wire.req["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|message| message["role"] == "user")
+        .map(|message| message["content"].as_str().unwrap())
+        .collect();
+    let [inline] = users.as_slice() else {
+        panic!("expected one user prompt, got {users:?}");
+    };
+    let (history, current) = inline.rsplit_once("\n\nUser message:\n").unwrap();
+    assert!(history.contains(OLD_REQUEST));
+    assert!(!history.contains(STEER));
+    assert_eq!(current.matches(STEER).count(), 1, "{current}");
+    if let Some(text) = dm {
+        assert!(!history.contains(text));
+        assert_eq!(current.matches(text).count(), 1, "{current}");
+    }
+    assert!(fixture.upstream.requests.try_recv().is_err());
 }
 
 fn assert_handoff_wire(fixture: &mut SwitchingRoom) -> (String, usize) {
