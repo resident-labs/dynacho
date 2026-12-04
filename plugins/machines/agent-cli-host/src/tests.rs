@@ -216,71 +216,85 @@ async fn throughput_ten_thousand_lines_over_pull_stream() {
 }
 
 #[tokio::test]
+async fn bounded_buffer_backpressures_fast_writer_without_data_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let mgr = ProcessManager::new();
+    let script = r#"i=0; while [ $i -lt 512 ]; do printf '%01024d\n' "$i"; i=$((i+1)); done"#;
+    let spawned = mgr
+        .spawn(spawn_req("dyna.acp-agent", "sh", &["-c", script], dir.path()))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let mut total = 0usize;
+    loop {
+        let res = mgr
+            .read(ProcessReadReq {
+                process_id: spawned.process_id.clone(),
+                owner: "dyna.acp-agent".to_owned(),
+                max_bytes: 16 * 1024,
+                wait_ms: 5_000,
+            })
+            .await
+            .unwrap();
+        if !res.data_base64.is_empty() {
+            total += STANDARD.decode(&res.data_base64).unwrap().len();
+        }
+        if res.eof {
+            assert_eq!(res.exit_code, Some(0));
+            break;
+        }
+    }
+    assert_eq!(total, 512 * 1025);
+}
+
+#[tokio::test]
 async fn kernel_service_dispatch_round_trip() {
     let dir = tempfile::tempdir().unwrap();
     let kernel = Kernel::new();
-    let plugin = Arc::new(AgentCliHostNativePlugin::new());
     kernel
-        .register_plugin(plugin, Payload::empty())
+        .register_plugin(Arc::new(AgentCliHostNativePlugin::new()), Payload::empty())
         .await
         .unwrap();
 
-    let req = spawn_req("dyna.acp-agent", "cat", &[], dir.path());
+    let spawn = spawn_req("dyna.acp-agent", "cat", &[], dir.path());
     let spawned: ProcessSpawnRes = kernel
-        .call_service(
-            AGENT_CLI_RUNTIME_SERVICE,
-            METHOD_PROCESS_SPAWN,
-            Payload::json(&req).unwrap(),
-        )
+        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_SPAWN, Payload::json(&spawn).unwrap())
         .await
         .unwrap()
         .parse_json()
         .unwrap();
 
+    let write = ProcessWriteReq {
+        process_id: spawned.process_id.clone(),
+        owner: "dyna.acp-agent".to_owned(),
+        data_base64: STANDARD.encode(b"ping\n"),
+        eof: false,
+    };
     kernel
-        .call_service(
-            AGENT_CLI_RUNTIME_SERVICE,
-            METHOD_PROCESS_WRITE,
-            Payload::json(&ProcessWriteReq {
-                process_id: spawned.process_id.clone(),
-                owner: "dyna.acp-agent".to_owned(),
-                data_base64: STANDARD.encode(b"ping\n"),
-                eof: false,
-            })
-            .unwrap(),
-        )
+        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_WRITE, Payload::json(&write).unwrap())
         .await
         .unwrap();
 
+    let read = ProcessReadReq {
+        process_id: spawned.process_id.clone(),
+        owner: "dyna.acp-agent".to_owned(),
+        max_bytes: 1024,
+        wait_ms: 5_000,
+    };
     let read_res: ProcessReadRes = kernel
-        .call_service(
-            AGENT_CLI_RUNTIME_SERVICE,
-            METHOD_PROCESS_READ,
-            Payload::json(&ProcessReadReq {
-                process_id: spawned.process_id.clone(),
-                owner: "dyna.acp-agent".to_owned(),
-                max_bytes: 1024,
-                wait_ms: 5_000,
-            })
-            .unwrap(),
-        )
+        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_READ, Payload::json(&read).unwrap())
         .await
         .unwrap()
         .parse_json()
         .unwrap();
     assert_eq!(STANDARD.decode(&read_res.data_base64).unwrap(), b"ping\n");
 
+    let close = ProcessCloseReq {
+        process_id: spawned.process_id,
+        owner: "dyna.acp-agent".to_owned(),
+        force: true,
+    };
     kernel
-        .call_service(
-            AGENT_CLI_RUNTIME_SERVICE,
-            METHOD_PROCESS_CLOSE,
-            Payload::json(&ProcessCloseReq {
-                process_id: spawned.process_id,
-                owner: "dyna.acp-agent".to_owned(),
-                force: true,
-            })
-            .unwrap(),
-        )
+        .call_service(AGENT_CLI_RUNTIME_SERVICE, METHOD_PROCESS_CLOSE, Payload::json(&close).unwrap())
         .await
         .unwrap();
 }

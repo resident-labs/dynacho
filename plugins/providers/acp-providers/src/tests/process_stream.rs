@@ -153,7 +153,22 @@ async fn run_mock_peer(transport: VendorTransport, peer_in: DuplexStream, mut pe
                 match msg["method"].as_str() {
                     Some("initialize") => json!({ "jsonrpc": "2.0", "id": id, "result": { "protocolVersion": 1 } }),
                     Some("session/new") => json!({ "jsonrpc": "2.0", "id": id, "result": { "sessionId": "acp_1" } }),
-                    Some("session/prompt") => json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } }),
+                    Some("session/prompt") => {
+                        let count = msg["params"]["prompt"][0]["text"]
+                            .as_str()
+                            .and_then(|t| t.strip_prefix("burst:"))
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .unwrap_or(0);
+                        for seq in 0..count {
+                            let update = format!(
+                                "{{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{{\"sessionId\":\"acp_1\",\"seq\":{seq},\"text\":\"chunk-payload\"}}}}\n"
+                            );
+                            if peer_out.write_all(update.as_bytes()).await.is_err() {
+                                return;
+                            }
+                        }
+                        json!({ "jsonrpc": "2.0", "id": id, "result": { "stopReason": "end_turn" } })
+                    }
                     _ => continue,
                 }
             }
@@ -220,4 +235,37 @@ async fn acp_and_claude_spawn_via_runtime_emit_no_kernel_events() {
             "process I/O must never emit kernel events"
         );
     }
+}
+
+#[tokio::test]
+async fn ten_thousand_line_turn_through_runtime_process_stream() {
+    let host = Arc::new(MockRuntimeHost::new(VendorTransport::Acp));
+    let client = SessionClient::spawn_via_runtime(
+        Arc::clone(&host) as Arc<dyn Host>,
+        VendorTransport::Acp,
+        &dummy_spec(vec!["acp".to_owned()]),
+        Path::new("/tmp"),
+        vec!["sandbox".to_owned()],
+    )
+    .await
+    .unwrap();
+    client.initialize().await.unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let started = std::time::Instant::now();
+    let fut = client
+        .submit_prompt("acp_1", PromptInput { text: "burst:10000", images: &[] }, tx)
+        .await
+        .unwrap();
+    let res = fut.await.unwrap();
+    assert_eq!(res["stopReason"], "end_turn");
+    let mut received = 0usize;
+    while rx.try_recv().is_ok() {
+        received += 1;
+    }
+    let elapsed = started.elapsed();
+    assert_eq!(received, 10_000);
+    assert!(elapsed < std::time::Duration::from_secs(10));
+    eprintln!("acp-providers 10k-line full RuntimeProcessStream turn: {received} updates in {elapsed:?}");
+    client.kill().await.unwrap();
+    assert!(host.events.lock().unwrap().is_empty());
 }
