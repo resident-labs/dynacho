@@ -59,8 +59,12 @@ fn assert_room_sender(
     principal: Principal,
     post: PostCreated,
     surface: Surface,
-    expected_surface: Surface,
 ) {
+    let expected_surface = if surface == Surface::Service {
+        Surface::Feed
+    } else {
+        surface
+    };
     let entry = entry_for(principal, surface, post);
     let delivery = delivery_for(viewer, surface);
     let frame = input_frame_for_delivery(tree, viewer, &entry, &delivery);
@@ -90,7 +94,6 @@ fn reads_quoted_parent_child_and_other_session_senders() {
             viewer,
             Principal::session(session),
             plain_post(session),
-            surface,
             surface,
         );
     }
@@ -129,7 +132,7 @@ fn reads_service_subscription_and_cross_room_senders_as_other() {
             Surface::Feed,
         ),
     ] {
-        assert_room_sender(&tree, "s_root", principal, post, surface, Surface::Feed);
+        assert_room_sender(&tree, "s_root", principal, post, surface);
     }
 }
 
