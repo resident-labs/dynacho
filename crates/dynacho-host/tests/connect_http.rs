@@ -27,11 +27,14 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 use tower::ServiceExt;
 
+mod allowlist;
+
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
 const TEST_ORIGIN: &str = "https://m-mach_1.residentlabs.dev";
 const TEST_TS_ORIGIN: &str = "https://box.tail.ts.net";
 const TEST_OWNER_ID: &str = "usr_1";
 const TEST_MACHINE_ID: &str = "mach_1";
+const TEST_STATIC_TOKEN: &str = "connect-test-static-token";
 
 struct TestBrowserKey {
     signing: P256SigningKey,
@@ -224,6 +227,7 @@ async fn boot_linked_host(relay: &FakeRelay, tmp: &tempfile::TempDir) -> Dynacho
     plugins.connect.data_dir = Some(tmp.path().to_string_lossy().into_owned());
     plugins.connect.app_port = 7420;
     plugins.connect.no_tunnel = true;
+    plugins.connect.static_token = Some(TEST_STATIC_TOKEN.to_owned());
     plugins.connect.poll_interval_ms = Some(20);
     plugins.connect.routes = vec![ReportedEndpoint {
         kind: "tailscale".to_owned(),
@@ -342,83 +346,30 @@ async fn run_exchange(router: &Router, browser: &TestBrowserKey, code: &str) -> 
     (access_token, cookie_pair)
 }
 
-async fn verify_cookie_and_ws_ticket(router: &Router, cookie_pair: &str) {
-    let (st_status, _, _) = send(
-        router,
-        Request::builder()
-            .method("GET")
-            .uri("/status")
-            .header(header::HOST, TEST_HOST)
-            .header(header::COOKIE, cookie_pair)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(st_status, StatusCode::OK);
-
-    let (tk_status, _, tk_body) = send(
-        router,
-        Request::builder()
-            .method("POST")
-            .uri("/auth/ws-ticket")
-            .header(header::HOST, TEST_HOST)
-            .header(header::COOKIE, cookie_pair)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(tk_status, StatusCode::OK);
-    let ticket = tk_body["ticket"].as_str().unwrap();
-
-    let (ws_status, _, _) = send(
-        router,
-        Request::builder()
-            .method("GET")
-            .uri(format!("/ws?ticket={ticket}"))
-            .header(header::HOST, TEST_HOST)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_ne!(ws_status, StatusCode::UNAUTHORIZED);
-
-    let (reuse_status, _, _) = send(
-        router,
-        Request::builder()
-            .method("GET")
-            .uri(format!("/ws?ticket={ticket}"))
-            .header(header::HOST, TEST_HOST)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(reuse_status, StatusCode::UNAUTHORIZED);
-}
-
-async fn verify_dpop_status_and_routes(
+async fn verify_dpop_ui_and_routes(
     router: &Router,
     browser: &TestBrowserKey,
     access_token: &str,
 ) {
-    let st_proof = browser.proof(
+    let ui_proof = browser.proof(
         "GET",
-        &format!("{TEST_ORIGIN}/status"),
-        "jti_status_12345678",
+        &format!("{TEST_ORIGIN}/ui"),
+        "jti_ui_snapshot_12",
         Some(access_token),
     );
-    let (st_status, _, _) = send(
+    let (ui_status, _, _) = send(
         router,
         Request::builder()
             .method("GET")
-            .uri("/status")
+            .uri("/ui")
             .header(header::HOST, TEST_HOST)
             .header(header::AUTHORIZATION, format!("DPoP {access_token}"))
-            .header("dpop", st_proof)
+            .header("dpop", ui_proof)
             .body(Body::empty())
             .unwrap(),
     )
     .await;
-    assert_eq!(st_status, StatusCode::OK);
+    assert_eq!(ui_status, StatusCode::OK);
 
     let rt_proof = browser.proof(
         "GET",
@@ -531,7 +482,7 @@ async fn verify_dpop_logout(router: &Router, browser: &TestBrowserKey, token: &s
 
     let after_proof = browser.proof(
         "GET",
-        &format!("{TEST_ORIGIN}/status"),
+        &format!("{TEST_ORIGIN}/ui"),
         "jti_after_logout_12",
         Some(token),
     );
@@ -539,7 +490,7 @@ async fn verify_dpop_logout(router: &Router, browser: &TestBrowserKey, token: &s
         router,
         Request::builder()
             .method("GET")
-            .uri("/status")
+            .uri("/ui")
             .header(header::HOST, TEST_HOST)
             .header(header::AUTHORIZATION, format!("DPoP {token}"))
             .header("dpop", after_proof)
@@ -610,10 +561,7 @@ async fn verify_owner_routes_absent_on_connect(router: &Router) {
 
 async fn verify_unauthenticated_connect_routes(router: &Router) {
     for (method, path) in [
-        ("GET", "/status"),
         ("GET", "/ui"),
-        ("POST", "/rpc"),
-        ("GET", "/ws"),
         ("POST", "/auth/ws-ticket"),
     ] {
         let (status, _, _) = send(
@@ -633,7 +581,7 @@ async fn verify_unauthenticated_connect_routes(router: &Router) {
         router,
         Request::builder()
             .method("GET")
-            .uri("/status")
+            .uri("/ui")
             .header(header::HOST, TEST_HOST)
             .header("tailscale-funnel-request", "1")
             .body(Body::empty())
@@ -680,6 +628,20 @@ async fn verify_main_loopback_unauthenticated_works(main_router: &Router, expect
         .await;
         assert_eq!(status, StatusCode::OK, "GET {path}");
     }
+    let (rpc_status, _, rpc_body) = send(
+        main_router,
+        Request::builder()
+            .method("POST")
+            .uri("/rpc")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(allowlist::STATUS_RPC))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(rpc_status, StatusCode::OK);
+    assert_eq!(rpc_body["id"], "status-probe");
+    assert!(rpc_body["result"]["plugins"].is_array(), "{rpc_body}");
+
     let (owner_status, _, owner_body) = send(
         main_router,
         Request::builder()
@@ -743,8 +705,18 @@ async fn linked_connect_router_runs_full_flow_while_main_router_stays_local() {
     let (access_token, cookie_pair) =
         run_mint_and_exchange(&connect_router, &relay, &browser).await;
 
-    verify_cookie_and_ws_ticket(&connect_router, &cookie_pair).await;
-    verify_dpop_status_and_routes(&connect_router, &browser, &access_token).await;
+    let (status, _, _) = send(
+        &connect_router,
+        Request::builder()
+            .uri("/ui")
+            .header(header::HOST, TEST_HOST)
+            .header(header::COOKIE, cookie_pair)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    verify_dpop_ui_and_routes(&connect_router, &browser, &access_token).await;
     let new_token = verify_dpop_renew_and_handoff(&connect_router, &browser, &access_token).await;
     verify_dpop_logout(&connect_router, &browser, &new_token).await;
     verify_cors_preflight(&connect_router).await;
@@ -838,45 +810,6 @@ async fn session_exchange_names_device_from_user_agent() {
         .parse_json()
         .unwrap();
     assert_eq!(sessions["sessions"][0]["device"], "Safari on iPhone");
-
-    host.shutdown().await;
-}
-
-#[tokio::test]
-async fn connect_router_ws_ticket_rejects_bogus_forged_and_replayed_and_allows_valid() {
-    let relay = FakeRelay::start().await;
-    let tmp = tempfile::tempdir().unwrap();
-    let host = boot_linked_host(&relay, &tmp).await;
-    let router = build_connect_router(&host);
-
-    let (bogus_status, _, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/ws?ticket=bogus")
-            .header(header::HOST, TEST_HOST)
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(bogus_status, StatusCode::UNAUTHORIZED);
-
-    let (forged_status, _, _) = send(
-        &router,
-        Request::builder()
-            .method("GET")
-            .uri("/ws?ticket=bogus")
-            .header(header::HOST, TEST_HOST)
-            .header(header::AUTHORIZATION, "Bearer fake")
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await;
-    assert_eq!(forged_status, StatusCode::UNAUTHORIZED);
-
-    let browser = TestBrowserKey::from_seed([21u8; 32]);
-    let (_access_token, cookie_pair) = run_mint_and_exchange(&router, &relay, &browser).await;
-    verify_cookie_and_ws_ticket(&router, &cookie_pair).await;
 
     host.shutdown().await;
 }
