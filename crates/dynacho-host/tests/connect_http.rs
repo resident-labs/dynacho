@@ -32,6 +32,7 @@ use tower::ServiceExt;
 mod allowlist;
 #[path = "connect_http/renewal.rs"]
 mod renewal;
+#[path = "connect_http/revocation.rs"]
 mod revocation;
 
 const TEST_HOST: &str = "m-mach_1.residentlabs.dev";
