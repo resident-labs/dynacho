@@ -56,8 +56,6 @@ impl JobState {
     }
 }
 
-/// What a launch still needs to run; kept on the row until the command is submitted so a
-/// handed-off launch can be finished from the poll timer.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct LaunchSpec {
     pub require_sandbox: bool,
@@ -91,6 +89,8 @@ pub(crate) struct Job {
     pub launch: Option<LaunchSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch_ms: Option<i64>,
 }
 
 impl Job {
@@ -128,7 +128,8 @@ impl Job {
     }
 
     pub(crate) fn launch_expiry_ms(&self) -> i64 {
-        self.started_ms
+        self.launch_ms
+            .unwrap_or(self.started_ms)
             .saturating_add(crate::manifest::LAUNCH_WINDOW_MS)
     }
 

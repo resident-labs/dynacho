@@ -32,6 +32,7 @@ fn recovered_foreground_job() -> crate::store::Job {
         sandbox_service: None,
         launch: None,
         error: None,
+        launch_ms: None,
     }
 }
 

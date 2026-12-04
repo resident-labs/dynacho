@@ -162,6 +162,7 @@ pub(crate) async fn run_job(
         sandbox_service: None,
         launch: Some(spec.clone()),
         error: None,
+        launch_ms: None,
     };
     insert_job(host, &job).await?;
     let id = job.id.clone();
@@ -172,6 +173,7 @@ pub(crate) async fn run_job(
         Ok(Ok(Launch::Completed(dir, completion))) => exited(host, &job, &dir, completion).await?,
         Ok(Ok(Launch::Unconfirmed)) => background(host, &job, None).await?,
         Ok(Ok(Launch::Cancelled)) => return Ok(cancelled_result()),
+        Ok(Ok(Launch::TimedOut)) => return timed_out(host, &job).await,
         Ok(Err(error)) => return fail_launch(host, &id, error).await,
         Err(reason) => return step_aside(host, &job, reason).await,
     };
@@ -186,10 +188,9 @@ pub(crate) enum Launch {
     Completed(String, Completion),
     Unconfirmed,
     Cancelled,
+    TimedOut,
 }
 
-/// Submits the command. `resumed` is true when the poll timer finishes a launch the foreground
-/// call handed off, and false while the foreground call still owns it.
 pub(crate) async fn launch(
     host: &dyn Host,
     job: &mut Job,
@@ -201,7 +202,19 @@ pub(crate) async fn launch(
     prune_finished(host, &job.session_id).await?;
     #[cfg(any(feature = "native", test))]
     if spec.require_sandbox || crate::sandbox::is_bound(host, &job.session_id).await? {
-        job.sandbox_service = Some(crate::sandbox::ensure(host, &job.session_id).await?);
+        let ready = crate::sandbox::ensure(host, &job.session_id);
+        let service = match (resumed, job.timeout_ms) {
+            (true, Some(limit)) => {
+                let left = limit - (host.now_ms() - job.started_ms);
+                let wait = std::time::Duration::from_millis(u64::try_from(left).unwrap_or(0));
+                match tokio::time::timeout(wait, ready).await {
+                    Ok(service) => service?,
+                    Err(_) => return Ok(Launch::TimedOut),
+                }
+            }
+            _ => ready.await?,
+        };
+        job.sandbox_service = Some(service);
     }
     #[cfg(not(any(feature = "native", test)))]
     let _ = spec.require_sandbox;
@@ -217,20 +230,28 @@ pub(crate) async fn launch(
         Place::Local(&root)
     };
     let dir = format!("/tmp/dyna-jobs/{}", job.id);
-    if update(host, &job.id, |row| {
-        (row.state == JobState::Launching
-            && row.wake_on_completion == resumed
-            && (!resumed || row.launch.is_some()))
-        .then(|| {
-            row.dir = Some(dir.clone());
-            row.launch = None;
-            row.sandbox_service.clone_from(&job.sandbox_service);
-        })
+    let claimed_ms = host.now_ms();
+    let claim = update(host, &job.id, |row| {
+        if row.state != JobState::Launching
+            || row.wake_on_completion != resumed
+            || (resumed && row.launch.is_none())
+        {
+            return None;
+        }
+        if resumed && row.timed_out(claimed_ms) {
+            return Some(false);
+        }
+        row.dir = Some(dir.clone());
+        row.launch = None;
+        row.launch_ms = Some(claimed_ms);
+        row.sandbox_service.clone_from(&job.sandbox_service);
+        Some(true)
     })
-    .await?
-    .is_none()
-    {
-        return Ok(Launch::Cancelled);
+    .await?;
+    match claim {
+        None => return Ok(Launch::Cancelled),
+        Some(false) => return Ok(Launch::TimedOut),
+        Some(true) => job.launch_ms = Some(claimed_ms),
     }
     match shell::start(
         host,
@@ -265,7 +286,6 @@ async fn fail_launch(
     }
 }
 
-/// Ends a launch that failed; false when the job was already stopped or removed.
 pub(crate) async fn launch_failed(
     host: &dyn Host,
     id: &str,

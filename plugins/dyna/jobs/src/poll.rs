@@ -241,7 +241,6 @@ async fn lost(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     .await
 }
 
-/// Finishes a launch the foreground call stepped aside from before submitting the command.
 async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
     let Some(spec) = &job.launch else {
         return Ok(());
@@ -255,6 +254,9 @@ async fn resume_launch(host: &dyn Host, job: &Job) -> Result<(), HostError> {
         Ok(Launch::Completed(_, completion)) => ended(host, &job, completion.info).await,
         Ok(Launch::Running(_) | Launch::Unconfirmed) => reschedule(host, &job).await,
         Ok(Launch::Cancelled) => Ok(()),
+        Ok(Launch::TimedOut) => request_stop(host, &job.id, false, "timeout")
+            .await
+            .map(|_| ()),
         Err(error) => {
             let message = error.message.clone();
             let _ = update(host, &job.id, |row| {
@@ -369,8 +371,12 @@ pub(crate) async fn reconcile(host: &dyn Host) -> Result<(), HostError> {
     for job in list_jobs(host).await? {
         if job.state.in_flight() {
             let _ = begin_background(host, &job.id).await;
-            // A restart lost the launch that was still waiting to submit; it is not resumed.
-            let _ = update(host, &job.id, |row| row.launch.take().map(|_| ())).await;
+            if update(host, &job.id, |row| row.launch.take().map(|_| ()))
+                .await
+                .is_err()
+            {
+                continue;
+            }
         }
         schedule(host, &job.id, 0).await;
     }

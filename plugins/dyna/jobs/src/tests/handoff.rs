@@ -20,8 +20,6 @@ async fn only_job(host: &MockHost) -> String {
     jobs[0].id.clone()
 }
 
-/// Starts a sandbox command whose readiness never answers and returns once the 30 s foreground
-/// deadline has handed it off, leaving the job launching with nothing submitted.
 async fn handed_off_at_the_deadline(
     state: &JobsState,
     host: &Arc<MockHost>,
@@ -240,6 +238,65 @@ async fn the_timeout_applies_while_launching() {
     poll(&host, &id).await;
     assert_eq!(host.row(&id)["state"], "failed");
     assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_timeout_applies_while_resumed_readiness_is_pending() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(30_000);
+    let _pause = host.pause_next("sandbox_ensure");
+    let resumed = tokio::time::timeout(std::time::Duration::from_secs(120), poll(&host, &id)).await;
+    assert!(resumed.is_ok());
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["state"], "failed");
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_after_the_timeout_never_submits() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(
+        &state,
+        &host,
+        json!({ "command": "sleep 90", "timeout_ms": 40_000 }),
+    )
+    .await;
+    host.advance(45_000);
+    poll(&host, &id).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["cause"], "timeout");
+    assert!(host.started().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn readiness_slower_than_the_launch_window_still_runs_the_command() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    host.advance(70_000);
+    assert_runs_to_completion(&host, &id).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_failed_launch_clear_on_restart_is_not_scheduled_for_resume() {
+    let (state, host) = rig();
+    let id = handed_off_at_the_deadline(&state, &host, json!({ "command": "sleep 90" })).await;
+    let timers = host.timers().len();
+    host.fail_kv_put(true);
+    mounted(host.as_ref()).await;
+    assert_eq!(host.timers().len(), timers);
+    host.fail_kv_put(false);
+    assert!(!host.row(&id)["launch"].is_null());
+    mounted(host.as_ref()).await;
+    poll(&host, &id).await;
+    assert_eq!(host.row(&id)["cause"], "not_submitted");
     assert!(host.started().is_empty());
 }
 
