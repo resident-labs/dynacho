@@ -87,6 +87,7 @@ struct TranscriptBuilder<'a> {
     nodes: Vec<UiNode>,
     turn_items: Vec<UiNode>,
     pending_work: Vec<WorkEntry<'a>>,
+    pending_has_tools: bool,
 }
 
 impl<'a> TranscriptBuilder<'a> {
@@ -98,10 +99,12 @@ impl<'a> TranscriptBuilder<'a> {
             nodes: Vec::new(),
             turn_items: Vec::new(),
             pending_work: Vec::new(),
+            pending_has_tools: false,
         }
     }
 
     fn flush_work(&mut self, keep_open: bool) {
+        self.pending_has_tools = false;
         work::flush_run(
             &mut self.pending_work,
             &self.results,
@@ -126,7 +129,9 @@ impl<'a> TranscriptBuilder<'a> {
             "tool_call" => self.push_tool_call(event),
             "tool_result" => {}
             "user_message" => {
-                self.flush_work(false);
+                if self.pending_has_tools {
+                    self.flush_work(false);
+                }
                 self.emit_user_message(event, prefix_bytes);
             }
             "assistant_message" => {
@@ -169,6 +174,7 @@ impl<'a> TranscriptBuilder<'a> {
             let sent = post::sent(event, self.results.get(call_id), self.place);
             self.push_boundary(sent);
         } else {
+            self.pending_has_tools = true;
             self.pending_work.push(WorkEntry::Tool(event));
         }
     }
