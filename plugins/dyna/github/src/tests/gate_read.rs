@@ -134,3 +134,65 @@ async fn search_and_user_reads_are_for_root_and_recorded() {
         "https://api.github.com/search/issues"
     );
 }
+
+const JOB_LOG: &str = "/repos/owner/repo/actions/jobs/42/logs";
+
+fn serve_log(host: &crate::tests::mock_host::MockHost) {
+    let log = format!(
+        "start{}é{}finish",
+        "a".repeat(100 * 1024 - 6),
+        "b".repeat(110 * 1024)
+    );
+    host.set_http_hook(std::sync::Arc::new(move |req| {
+        Some(HttpResponse {
+            status: if req.url == format!("https://api.github.com{JOB_LOG}") {
+                200
+            } else {
+                400
+            },
+            headers: BTreeMap::new(),
+            body: log.clone(),
+        })
+    }));
+}
+
+#[tokio::test]
+async fn job_log_offsets_advance_at_utf8_boundaries() {
+    let (state, host) = rig().await;
+    serve_log(&host);
+    let first = api_call((&state, &host), ("worker", "room1"), get(JOB_LOG))
+        .await
+        .unwrap();
+    assert_eq!(first["next_offset"], 100 * 1024 - 1);
+    let second = api_call(
+        (&state, &host),
+        ("worker", "room1"),
+        json!({
+            "method": "GET", "path": JOB_LOG, "query": { "offset": first["next_offset"] }
+        }),
+    )
+    .await
+    .unwrap();
+    assert!(second["body"].as_str().unwrap().contains(">\nébbb"));
+    assert_eq!(second["next_offset"], 200 * 1024 - 1);
+}
+
+#[tokio::test]
+async fn job_log_tail_can_be_read_directly() {
+    let (state, host) = rig().await;
+    serve_log(&host);
+    let tail = api_call(
+        (&state, &host),
+        ("worker", "room1"),
+        json!({
+            "method": "GET", "path": JOB_LOG, "query": { "tail": true }
+        }),
+    )
+    .await
+    .unwrap();
+    let body = tail["body"].as_str().unwrap();
+    assert!(body.ends_with("finish\n</outside>"));
+    assert!(!body.contains("start"));
+    assert!(body.len() < 101 * 1024);
+    assert!(tail["next_offset"].is_null());
+}
