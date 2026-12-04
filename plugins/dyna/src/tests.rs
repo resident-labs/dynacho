@@ -155,7 +155,7 @@ impl FakeHost {
             (svc @ ("service.runtime.incus_a" | "service.runtime.incus_b"), "sandbox_ensure") => {
                 Ok(self.record_sandbox_ensure(svc, &input))
             }
-            (services::RUNTIMES, "steer") => self.record_runtime_steer(input),
+            (services::RUNTIMES | "service.mock.cli", "steer") => self.record_runtime_steer(input),
             (services::LOOP, "steer") => self.record_steer(input),
             (services::FS_LOCAL, "write") => self.record_local_write(input),
             (svc, "deliver_post") => self.deliver_post(svc, input),

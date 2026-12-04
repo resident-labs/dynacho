@@ -1,9 +1,6 @@
 use dyna_room::render::{input_frame_for_delivery, render_input};
 use dyna_room::settle::NoticeKind;
-use dyna_room::types::{
-    AttachmentRef, Conversation, DeliveryState, PostCreated, Principal, ReplyChannel, SessionId,
-    SessionState, Surface,
-};
+use dyna_room::types::{AttachmentRef, DeliveryState, SessionId, SessionState};
 use nacho_contracts::agent::{SteerReq, SteerRes};
 use serde_json::json;
 
@@ -11,11 +8,9 @@ use crate::api::RoomsState;
 use crate::fold::{load_session, standing};
 use crate::host::{Host, HostError, call_json};
 use crate::manifest::RUNTIMES_SERVICE;
-use crate::models::{
-    EntryDelivery, FeedEntry, RoomTree, SessionRecord, SteerItem, box_runtime,
-};
+use crate::models::{FeedEntry, RoomTree, SessionRecord, SessionRuntime, SteerItem, box_runtime};
 use crate::ops::SteerSessionRes;
-use crate::store;
+use crate::{handoff_admission, handoff_state, store};
 
 pub(crate) struct ActivePost<'a> {
     pub room_id: &'a str,
@@ -54,23 +49,6 @@ pub(crate) async fn steer_or_wake<H: Host + ?Sized>(
         host.spawn_wake(post.room_id.to_owned(), target);
     }
     Ok(())
-}
-
-pub(crate) async fn profile_runtime_id<H: Host + ?Sized>(
-    host: &H,
-    profile: &str,
-) -> Option<String> {
-    let name = profile.trim();
-    if name.is_empty() {
-        return None;
-    }
-    let Ok(model) = crate::profile::resolve_profile(host, name).await else {
-        return None;
-    };
-    model
-        .runtime_id
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty())
 }
 
 pub(crate) fn normalize_runtime(value: Option<&str>) -> Option<String> {
@@ -190,8 +168,33 @@ pub(crate) async fn set_thread_runtime<H: Host + ?Sized>(
         .await;
 }
 
-async fn send_runtime_steer<H: Host + ?Sized>(
+async fn admitted_cli<H: Host + ?Sized>(
     host: &H,
+    session_id: &str,
+    rt: &SessionRuntime,
+) -> Option<(String, String)> {
+    let active = rt.active_turn.as_ref()?;
+    if rt.paused || active.parked || active.settlement.is_some() {
+        return None;
+    }
+    let admitted = handoff_state::read(host, session_id).await.ok()??;
+    if admitted.room_turn_id != active.turn_id {
+        return None;
+    }
+    let runtime = admitted.binding.runtime.as_deref()?;
+    let providers = handoff_admission::providers(host).await.ok()?;
+    providers
+        .into_iter()
+        .find(|provider| {
+            provider.id == admitted.binding.provider
+                && provider.runtime_id.as_deref() == Some(runtime)
+        })
+        .map(|provider| (active.turn_id.clone(), provider.service))
+}
+
+async fn send_cli_steer<H: Host + ?Sized>(
+    host: &H,
+    service: &str,
     session_id: &str,
     content: String,
     attachments: Vec<AttachmentRef>,
@@ -203,7 +206,7 @@ async fn send_runtime_steer<H: Host + ?Sized>(
         attachments,
         visible: true,
     };
-    call_json::<_, _, SteerRes>(host, RUNTIMES_SERVICE, "steer", &req)
+    call_json::<_, _, SteerRes>(host, service, "steer", &req)
         .await
         .is_ok_and(|res| res.queued > 0)
 }
@@ -216,64 +219,23 @@ pub(crate) async fn steer_session<H: Host + ?Sized>(
     text: &str,
 ) -> Result<SteerSessionRes, HostError> {
     let mut rt = load_session(state, host, room_id, &sess.id).await?;
-    if rt.value.active_turn.is_some() && profile_runtime_id(host, &sess.profile).await.is_some() {
-        drop(rt);
-        if !send_runtime_steer(host, &sess.id, text.to_owned(), Vec::new()).await {
-            append_pending_steer(state, host, room_id, &sess.id, text).await?;
-        }
-        return Ok(SteerSessionRes {
-            session_id: sess.id.clone(),
-            queued: true,
+    let delivered = if let Some((_, service)) = admitted_cli(host, &sess.id, &rt.value).await {
+        send_cli_steer(host, &service, &sess.id, text.to_owned(), Vec::new()).await
+    } else {
+        false
+    };
+    if !delivered {
+        rt.value.queued_steers.push(SteerItem {
+            prompt: text.to_owned(),
+            images: Vec::new(),
+            attachments: Vec::new(),
         });
+        rt.save(host).await?;
     }
-    rt.value.queued_steers.push(SteerItem {
-        prompt: text.to_owned(),
-        images: Vec::new(),
-        attachments: Vec::new(),
-    });
-    rt.save(host).await?;
     Ok(SteerSessionRes {
         session_id: sess.id.clone(),
         queued: true,
     })
-}
-
-async fn append_pending_steer<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    text: &str,
-) -> Result<(), HostError> {
-    let entry = FeedEntry {
-        id: store::generate_id("evt")?,
-        seq: 0,
-        from: Principal::Engine,
-        surface: Surface::Engine,
-        post: PostCreated {
-            text: text.to_owned(),
-            home: Conversation::Feed,
-            mentions: vec![Principal::session(session_id)],
-            context: String::new(),
-            spoken: false,
-            source: None,
-            hook: String::new(),
-            attachments: Vec::new(),
-        },
-        created_at_ms: host.now_ms(),
-        deliveries: vec![EntryDelivery::wake(
-            session_id,
-            Surface::Engine,
-            ReplyChannel::none(),
-        )],
-        end_turn: false,
-        notice_kind: None,
-        attachments: Vec::new(),
-    };
-    store::append_post(host, room_id, &entry).await?;
-    let _ = load_session(state, host, room_id, session_id).await?;
-    host.spawn_wake(room_id.to_owned(), session_id.to_owned());
-    Ok(())
 }
 
 pub(crate) async fn steer_active_deliveries<H: Host + ?Sized>(
@@ -312,51 +274,27 @@ async fn steer_one_delivery<H: Host + ?Sized>(
     if !status.busy || status.paused {
         return Ok(false);
     }
-    if profile_runtime_id(host, &sess.profile).await.is_none() {
+    let mut rt = load_session(state, host, post.room_id, &sess.id).await?;
+    let Some((turn_id, service)) = admitted_cli(host, &sess.id, &rt.value).await else {
         return Ok(false);
-    }
-    let content = {
-        let rt = load_session(state, host, post.room_id, &sess.id).await?;
-        let Some(pending) = rt
-            .value
-            .open_deliveries
-            .iter()
-            .find(|d| d.seq == post.seq && d.state == DeliveryState::Pending)
-        else {
-            return Ok(false);
-        };
-        let frame = input_frame_for_delivery(post.tree, &sess.id, post.entry, pending);
-        render_input(&frame, &post.entry.post)
     };
+    let Some(pending) = rt
+        .value
+        .open_deliveries
+        .iter_mut()
+        .find(|d| d.seq == post.seq && d.state == DeliveryState::Pending)
+    else {
+        return Ok(false);
+    };
+    let frame = input_frame_for_delivery(post.tree, &sess.id, post.entry, pending);
+    let content = render_input(&frame, &post.entry.post);
     let attachments = crate::attachments::entry_attachments(post.entry).to_vec();
-    if !send_runtime_steer(host, &sess.id, content, attachments).await {
+    if !send_cli_steer(host, &service, &sess.id, content, attachments).await {
         return Ok(false);
     }
-    mark_delivery_taken(state, host, post.room_id, &sess.id, post.seq).await
-}
-
-async fn mark_delivery_taken<H: Host + ?Sized>(
-    state: &RoomsState,
-    host: &H,
-    room_id: &str,
-    session_id: &str,
-    seq: u64,
-) -> Result<bool, HostError> {
-    let mut rt = load_session(state, host, room_id, session_id).await?;
-    let Some(turn_id) = rt.value.active_turn.as_ref().map(|t| t.turn_id.clone()) else {
-        return Ok(false);
-    };
-    let mut changed = false;
-    for delivery in &mut rt.value.open_deliveries {
-        if delivery.seq == seq && delivery.state == DeliveryState::Pending {
-            delivery.state = DeliveryState::Taken;
-            delivery.turn = Some(turn_id.clone());
-            delivery.steered = true;
-            changed = true;
-        }
-    }
-    if changed {
-        rt.save(host).await?;
-    }
-    Ok(changed)
+    pending.state = DeliveryState::Taken;
+    pending.turn = Some(turn_id);
+    pending.steered = true;
+    rt.save(host).await?;
+    Ok(true)
 }

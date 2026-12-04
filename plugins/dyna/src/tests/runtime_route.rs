@@ -15,6 +15,31 @@ fn with_agent_cli_profile(host: &FakeHost, name: &str) {
     host.account_providers.lock().unwrap().push(provider);
 }
 
+async fn admit_cli(host: &FakeHost, session_id: &str, turn_id: &str) {
+    use crate::handoff_state::{self, AdmittedTurn, BoundModel, Delivery};
+    handoff_state::save(
+        host,
+        session_id,
+        &AdmittedTurn {
+            binding: BoundModel {
+                provider: "mock".into(),
+                model: "default".into(),
+                account: "mock-account".into(),
+                reasoning: None,
+                runtime: Some("agent-cli".into()),
+            },
+            room_turn_id: turn_id.into(),
+            loop_turn_id: 1,
+            route_provider: "mock".into(),
+            route_model: "default".into(),
+            delivery: Delivery::Pending,
+            had_prefix: false,
+        },
+    )
+    .await
+    .unwrap();
+}
+
 fn set_steer_reply(host: &FakeHost, reply: Result<Value, HostError>) {
     *host.runtime_steer_reply.lock().unwrap() = Some(reply);
 }
@@ -199,6 +224,7 @@ async fn mid_turn_steer_session_routes_only_runtime_profiles_and_handles_queued_
     )
     .await;
     set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+    admit_cli(&host, &cli.session.id, "turn_cli").await;
     set_active_turn(&state, &host, room_id, &loop_sess.session.id, "turn_loop").await;
 
     assert!(steer_call(&state, &host, room_id, &loop_sess.session.id, "stay on pre_model").await.queued);
@@ -230,16 +256,13 @@ async fn mid_turn_steer_session_with_queued_zero_stays_pending_and_wakes_on_sett
     )
     .await;
     set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+    admit_cli(&host, &cli.session.id, "turn_cli").await;
     host.wakes.lock().unwrap().clear();
 
     assert!(steer_call(&state, &host, room_id, &cli.session.id, "next turn").await.queued);
-    assert!(host.wakes.lock().unwrap().iter().any(|(_, sid)| sid == &cli.session.id));
-    host.wakes.lock().unwrap().clear();
     let rt = load_session(&state, &host, room_id, &cli.session.id).await.unwrap().value;
-    assert!(rt.queued_steers.is_empty());
-    assert_eq!(rt.open_deliveries.len(), 1);
-    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
-    assert!(rt.open_deliveries[0].wake);
+    assert_eq!(rt.queued_steers[0].prompt, "next turn");
+    assert!(rt.open_deliveries.is_empty());
 
     let req = SettleRequest {
         room_id: room_id.clone(),
@@ -252,6 +275,31 @@ async fn mid_turn_steer_session_with_queued_zero_stays_pending_and_wakes_on_sett
     };
     wake::settle_active_turn(&state, &host, req).await.unwrap();
     assert!(host.wakes.lock().unwrap().iter().any(|(_, sid)| sid == &cli.session.id));
+}
+
+#[tokio::test]
+async fn late_input_stays_in_rooms_while_only_the_previous_cli_turn_is_admitted() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    with_agent_cli_profile(&host, "neon");
+    let created: CreateRoomRes = decode(owner_call(
+        &state, &host, "create_room", json!({"name":"cli", "root_profile":"neon"}),
+    ).await.unwrap()).unwrap();
+    let (room_id, sid) = (&created.room.id, &created.root_session.id);
+    admit_cli(&host, sid, "previous").await;
+    set_active_turn(&state, &host, room_id, sid, "claimed").await;
+    set_steer_reply(&host, Ok(json!({"queued":1})));
+
+    owner_call(&state, &host, "owner_dm", json!({
+        "room_id":room_id, "session_id":sid, "text":"late DM",
+    })).await.unwrap();
+    steer_call(&state, &host, room_id, sid, "private instructions").await;
+
+    assert!(host.runtime_steers.lock().unwrap().is_empty());
+    let rt = load_session(&state, &host, room_id, sid).await.unwrap().value;
+    assert_eq!(rt.open_deliveries[0].state, DeliveryState::Pending);
+    assert!(rt.open_deliveries[0].turn.is_none());
+    assert_eq!(rt.queued_steers[0].prompt, "private instructions");
 }
 
 #[tokio::test]
@@ -270,6 +318,7 @@ async fn mid_turn_dm_marks_delivery_taken_on_queued_one_and_pending_on_queued_ze
     };
     let cli = start_with_profile(&state, &host, spec).await;
     set_active_turn(&state, &host, room_id, &cli.session.id, "turn_cli").await;
+    admit_cli(&host, &cli.session.id, "turn_cli").await;
 
     set_steer_reply(&host, Ok(json!({ "queued": 1 })));
     let dm1 = json!({ "room_id": room_id, "session_id": &cli.session.id, "text": "accepted" });
