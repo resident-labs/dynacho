@@ -249,7 +249,6 @@ async fn commit_switch<H: Host + ?Sized>(
         paused: meta.paused,
         targets,
         parent,
-        continuation_committed: true,
     }))
 }
 

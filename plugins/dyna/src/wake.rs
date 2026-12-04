@@ -337,10 +337,10 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
     host: &H,
     req: SettleRequest,
 ) -> Result<SettleOutput, HostError> {
-    let outcome = if req.outcome == TurnOutcome::Failed
+    let (outcome, continuation_committed) = if req.outcome == TurnOutcome::Failed
         && let Some(commit) = crate::account_switch::settle_failed_switch(state, host, &req).await?
     {
-        commit
+        (commit, true)
     } else {
         let Some(commit) = commit_settle(state, host, &req).await? else {
             return Ok(SettleOutput {
@@ -349,12 +349,12 @@ pub(crate) async fn settle_active_turn<H: Host + ?Sized>(
                 waiting_notice: None,
             });
         };
-        commit
+        (commit, false)
     };
     if let Some(parent_id) = outcome.parent.as_deref() {
         let _ = resp::progress_child(host, parent_id, &req.session_id).await;
     }
-    emit_turn_settled(host, &req, outcome.continuation_committed).await;
+    emit_turn_settled(host, &req, continuation_committed).await;
     if !outcome.paused {
         for target in outcome.targets {
             host.spawn_wake(req.room_id.clone(), target);
@@ -368,7 +368,6 @@ pub(crate) struct SettleCommit {
     pub paused: bool,
     pub targets: Vec<SessionId>,
     pub parent: Option<SessionId>,
-    pub continuation_committed: bool,
 }
 
 async fn commit_settle<H: Host + ?Sized>(
@@ -428,7 +427,6 @@ async fn commit_settle<H: Host + ?Sized>(
         paused: meta.paused,
         targets,
         parent,
-        continuation_committed: false,
     }))
 }
 
