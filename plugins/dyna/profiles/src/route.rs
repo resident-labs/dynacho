@@ -46,23 +46,20 @@ pub(crate) async fn list_models<H: Host + ?Sized>(host: &H, provider_id: &str) -
         .unwrap_or_default()
 }
 
-async fn find_account_provider<H: Host + ?Sized>(
+async fn require_account_provider<H: Host + ?Sized>(
     host: &H,
     provider_id: &str,
-) -> Result<Option<AccountProvider>, HostError> {
-    let providers = list_account_providers(host).await?;
-    Ok(providers.into_iter().find(|p| p.id == provider_id))
-}
-
-async fn account_runtime_id<H: Host + ?Sized>(
-    host: &H,
-    provider_id: &str,
-) -> Result<Option<String>, HostError> {
-    Ok(find_account_provider(host, provider_id)
+) -> Result<AccountProvider, HostError> {
+    list_account_providers(host)
         .await?
-        .and_then(|p| p.runtime_id)
-        .map(|id| id.trim().to_owned())
-        .filter(|id| !id.is_empty()))
+        .into_iter()
+        .find(|provider| provider.id == provider_id)
+        .ok_or_else(|| {
+            HostError::new(
+                "provider_not_found",
+                format!("Provider '{provider_id}' is not registered. Check Settings > Accounts."),
+            )
+        })
 }
 
 pub(crate) async fn resolve<H: Host + ?Sized>(
@@ -70,7 +67,11 @@ pub(crate) async fn resolve<H: Host + ?Sized>(
     name: &str,
 ) -> Result<ResolveRes, HostError> {
     let profile = require(host, name.trim()).await?;
-    let runtime_id = account_runtime_id(host, &profile.provider).await?;
+    let runtime_id = require_account_provider(host, &profile.provider)
+        .await?
+        .runtime_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty());
     let (supports_vision, context_window) = catalog_caps(host, &profile).await;
     let (provider, model) = if runtime_id.is_some() {
         (profile.provider, profile.model)
@@ -212,10 +213,10 @@ async fn dispatch<H: Host + ?Sized>(
     req: CompleteReq,
 ) -> Result<CompleteRes, HostError> {
     let max_tokens = req.config.max_tokens;
-    let provider = find_account_provider(host, &profile.provider).await?;
+    let provider = require_account_provider(host, &profile.provider).await?;
     if let Some(runtime_id) = provider
-        .as_ref()
-        .and_then(|p| p.runtime_id.as_deref())
+        .runtime_id
+        .as_deref()
         .map(str::trim)
         .filter(|id| !id.is_empty())
     {
@@ -227,18 +228,16 @@ async fn dispatch<H: Host + ?Sized>(
             ),
         ));
     }
-    let target_service = provider
-        .map(|p| p.service.trim().to_owned())
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            HostError::new(
-                "provider_not_found",
-                format!(
-                    "provider '{}' is not registered with {ACCOUNTS_SERVICE}",
-                    profile.provider
-                ),
-            )
-        })?;
+    let target_service = provider.service.trim();
+    if target_service.is_empty() {
+        return Err(HostError::new(
+            "provider_not_found",
+            format!(
+                "Provider '{}' has no completion service. Check Settings > Accounts.",
+                profile.provider
+            ),
+        ));
+    }
     let config = ModelConfig {
         provider: profile.provider.clone(),
         model: profile.model.clone(),
@@ -249,7 +248,7 @@ async fn dispatch<H: Host + ?Sized>(
         reasoning_effort: profile.thinking,
     };
     let forwarded = CompleteReq { config, ..req };
-    call_json(host, &target_service, "complete", &forwarded).await
+    call_json(host, target_service, "complete", &forwarded).await
 }
 
 pub(crate) async fn on_pre_turn<H: Host + ?Sized>(
