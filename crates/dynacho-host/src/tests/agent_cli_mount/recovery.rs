@@ -178,6 +178,47 @@ async fn rooms_does_not_replay_an_uncertain_prompt_when_the_owner_posts_again() 
     host.shutdown().await;
 }
 
+#[tokio::test]
+async fn clearing_rooms_context_starts_a_fresh_native_conversation_without_history() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = boot_with_fake_cli(dir.path(), CLI).await;
+    let mut rx = subscribe_settlements(&host).await;
+    let room = create_room(&host).await;
+    let room_id = room["room"]["id"].as_str().unwrap();
+    let session_id = room["root_session"]["id"].as_str().unwrap();
+    post(&host.kernel, room_id, HISTORY_INPUT).await;
+    let first = next_settle(&mut rx).await;
+    assert_eq!(first["session_id"], session_id);
+    assert_eq!(first["outcome"], "completed", "{first}");
+    assert_eq!(first["final_text"], HISTORY_ANSWER);
+
+    call(
+        &host.kernel,
+        ROOMS,
+        "clear_context",
+        json!({"room_id": room_id, "session_id": session_id}),
+    )
+    .await;
+    post(&host.kernel, room_id, NEXT_INPUT).await;
+    let next = next_settle(&mut rx).await;
+    assert_eq!(next["session_id"], session_id);
+    assert_ne!(next["turn_id"], first["turn_id"]);
+    assert_eq!(next["outcome"], "completed", "{next}");
+    assert_eq!(next["final_text"], RECOVERED_ANSWER);
+    let frames = wire_requests(dir.path());
+    let [old, fresh] = two_wire_prompts(&frames);
+    assert_eq!(old["params"]["sessionId"], "original");
+    assert_eq!(fresh["params"]["sessionId"], "fresh");
+    assert_eq!(prompt_text(old).matches(HISTORY_INPUT).count(), 1);
+    let fresh_text = prompt_text(fresh);
+    assert_eq!(fresh_text.matches(NEXT_INPUT).count(), 1);
+    for cleared in [HISTORY_INPUT, HISTORY_ANSWER, "Provider context handoff."] {
+        assert!(!fresh_text.contains(cleared), "{fresh_text}");
+    }
+    assert!(rx.try_recv().is_err());
+    host.shutdown().await;
+}
+
 async fn assert_owner_replies(kernel: &Kernel, room_id: &str, session_id: &str, failure: &str) {
     let feed = call(kernel, ROOMS, "read_feed", json!({"room_id": room_id})).await;
     let replies: Vec<_> = feed
@@ -328,13 +369,7 @@ fn assert_wire(dir: &Path) {
 
 fn assert_uncertain_wire(dir: &Path) {
     let frames = wire_requests(dir);
-    let prompts: Vec<_> = frames
-        .iter()
-        .filter(|frame| frame["method"] == "session/prompt")
-        .collect();
-    let [original, fresh] = prompts.as_slice() else {
-        panic!("expected exactly two wire prompts: {frames:?}");
-    };
+    let [original, fresh] = two_wire_prompts(&frames);
     assert_eq!(original["params"]["sessionId"], "original");
     assert_eq!(prompt_text(original).matches(UNCERTAIN_INPUT).count(), 1);
     let dm_frame =
@@ -350,6 +385,17 @@ fn assert_uncertain_wire(dir: &Path) {
         "[Dyna] From the owner, in the room feed. Your final response goes to the owner in the feed."
     );
     assert_eq!(input, NEXT_INPUT);
+}
+
+fn two_wire_prompts(frames: &[Value]) -> [&Value; 2] {
+    let prompts: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame["method"] == "session/prompt")
+        .collect();
+    let [original, fresh] = prompts.as_slice() else {
+        panic!("expected exactly two wire prompts: {frames:?}");
+    };
+    [original, fresh]
 }
 
 fn prompt_text(frame: &Value) -> &str {
