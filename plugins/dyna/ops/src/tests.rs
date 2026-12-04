@@ -83,7 +83,7 @@ impl FakeHost {
         let s = &entry["session"];
         SessionTreeNode {
             session_id: s["id"].as_str().unwrap_or_default().to_owned(),
-            scope_id: "r1".to_owned(),
+            scope_id: entry["scope_id"].as_str().unwrap_or("r1").to_owned(),
             name: s["name"]
                 .as_str()
                 .filter(|n| !n.is_empty())
@@ -102,7 +102,10 @@ impl FakeHost {
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(Self::entry_to_node)
-            .filter(|n| include_inactive || n.active)
+            .filter(|n| {
+                input["scope_id"].as_str().is_none_or(|id| n.scope_id == id)
+                    && (include_inactive || n.active)
+            })
             .collect();
         encode(&ListNodesRes { nodes })
     }

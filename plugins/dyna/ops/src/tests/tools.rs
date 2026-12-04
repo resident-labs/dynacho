@@ -1,3 +1,5 @@
+use nacho_contracts::tools::InvokeToolRes;
+
 use super::*;
 use crate::tools;
 
@@ -89,4 +91,57 @@ fn ask_through_the_tool_returns_who_the_question_waits_on() {
     let out: Value = serde_json::from_str(&res.output).unwrap();
     assert_eq!(out["waiting_on"], "lead");
     assert_eq!(out["question"]["session_id"], "worker");
+}
+
+#[test]
+fn question_get_uses_the_callers_room() {
+    let host = FakeHost::default();
+    host.sessions.lock().unwrap().push(json!({
+        "scope_id": "r2", "session": {"id": "other-root", "state": "open"}
+    }));
+    let asked: InvokeToolRes = decode(
+        invoke(
+            &host,
+            "worker",
+            json!({"action": "ask", "text": "deploy now?", "meanwhile": "testing"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let asked: QuestionAskRes = serde_json::from_str(&asked.output).unwrap();
+    call(
+        &host,
+        "question_answer",
+        json!({"id": asked.question.id, "actor_session": "lead", "text": "approved"}),
+    )
+    .unwrap();
+
+    let get = json!({"action": "get", "id": asked.question.id});
+    let denied: InvokeToolRes = decode(
+        invoke(
+            &host,
+            "other-root",
+            json!({"action": "get", "id": asked.question.id, "room_id": "r1", "actor_session": "worker"}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert!(!denied.ok);
+    assert_eq!(denied.summary, "error [forbidden]");
+
+    let same_room: InvokeToolRes = decode(invoke(&host, "worker", get.clone()).unwrap()).unwrap();
+    assert!(same_room.ok);
+    let question: QuestionAskRes = serde_json::from_str(&same_room.output).unwrap();
+    assert_eq!(question.question.answer, "approved");
+
+    let owner: QuestionAskRes = decode(
+        call(
+            &host,
+            "link_op",
+            json!({"session_id": "", "room_id": "", "payload": get}),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(owner.question.answer, "approved");
 }

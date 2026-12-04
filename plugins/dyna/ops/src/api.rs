@@ -8,7 +8,7 @@ use crate::decide::{
     handle_op_decide, notify_decider_changes, notify_new_request, notify_op_outcome,
 };
 use crate::domain::{
-    DedupKey, can_view_op, can_withdraw, canonical_json_sha256, compute_expires_at,
+    DedupKey, can_view_room, can_withdraw, canonical_json_sha256, compute_expires_at,
     expire_pending_in_bucket, find_live_pending_dedup, is_expired, op_targets_closed_session,
     recover_interrupted_in_bucket, request_scope, resolve_action_actor, resolve_submit_actor,
     should_run_immediately, sort_questions_for_list, validate_client_id, validate_question_text,
@@ -560,8 +560,11 @@ pub(crate) async fn handle_op_get<H: Host + ?Sized>(
         .into_iter()
         .find(|o| o.id == req.id)
         .ok_or_else(|| HostError::new("not_found", format!("operation '{}' not found", req.id)))?;
-    if !can_view_op(&op, &actor, req.room_id.as_deref()) {
-        return Err(HostError::new("forbidden", "actor cannot view this operation"));
+    if !can_view_room(&op.room_id, &actor, req.room_id.as_deref()) {
+        return Err(HostError::new(
+            "forbidden",
+            "actor cannot view this operation",
+        ));
     }
     let view = load_room_view(host, &idx.room_id).await?;
     op.decider = Some(view.derive_decider(&op));

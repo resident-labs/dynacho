@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::api::{handle_op_get, handle_op_withdraw, withdraw_question_by_id};
 use crate::authority::{RoomView, load_room_view};
 use crate::decide::{check_forward, describe, handle_op_decide, name, notify_decider};
-use crate::domain::{resolve_action_actor, truncate_label, validate_question_text};
+use crate::domain::{can_view_room, resolve_action_actor, truncate_label, validate_question_text};
 use crate::host::{Gate, Host, HostError, encode};
 use crate::integrations::{
     emit_event, post_immediate_notice, post_notice, resp_hold_question, resp_release_question,
@@ -248,14 +248,21 @@ pub(crate) async fn handle_get<H: Host + ?Sized>(
     if !req.id.starts_with(QUESTION_PREFIX) {
         return encode(&handle_op_get(host, req).await?);
     }
+    let actor = resolve_action_actor(req.actor_session.as_deref());
     let room_id = room_of(host, &req.id).await?;
-    let view = load_room_view(host, &room_id).await?;
     let rooms = get_room_questions(host, &room_id).await?;
     let question = rooms
         .questions
         .into_iter()
         .find(|q| q.id == req.id)
         .ok_or_else(|| HostError::new("not_found", format!("question '{}' not found", req.id)))?;
+    if !can_view_room(&question.room_id, &actor, req.room_id.as_deref()) {
+        return Err(HostError::new(
+            "forbidden",
+            "actor cannot view this question",
+        ));
+    }
+    let view = load_room_view(host, &room_id).await?;
     let waiting_on = waiting_label(&view, &question);
     encode(&QuestionAskRes {
         question,
