@@ -111,27 +111,47 @@ fn the_action_bar_straddles_the_row_top_beside_the_text() {
 }
 
 #[tokio::test]
-async fn an_engine_notice_is_a_collapsed_disclosure_naming_its_target() {
+async fn one_line_engine_notices_render_plain_rows_and_multiline_expand() {
     let host = FakeHost::default();
     let created = setup_room(&host).await;
     let room_id = &created.room.id;
     let root = &created.root_session;
     host.set_selection(Some(room_id.as_str()), None);
-    for (text, target) in [("room notice", None), ("wake up", Some(&root.id))] {
+    for (text, target) in [
+        ("room notice", None),
+        ("wake up", Some(&root.id)),
+        ("Job j1 finished\noutput line", Some(&root.id)),
+    ] {
         let body = json!({"room_id": room_id, "text": text, "target_session_id": target});
         let _ = link_call(&host, "post_notice", body).await.unwrap();
     }
     let rows = feed_rows(&host).await;
-    let (plain_row, plain_json) = row_with(&rows, "room notice");
-    let plain_id = assert_code_notice(&plain_row, "room notice", None, "room notice");
-    assert!(plain_id.starts_with("feed-notice-"));
+
+    let (_, plain_json) = row_with(&rows, "room notice");
+    assert!(!plain_json.contains("\"type\":\"collapsible\""));
+    assert!(plain_json.contains("\"width\":14"));
+    assert!(plain_json.contains("\"name\":\"info\""));
+    assert!(plain_json.contains("\"value\":\"room notice\""));
+    assert!(!plain_json.contains('→'));
     assert!(!plain_json.contains("\"tooltip\":\"Copy\""));
 
-    let (targeted_row, _) = row_with(&rows, "wake up");
+    let (_, targeted_json) = row_with(&rows, "wake up");
+    assert!(!targeted_json.contains("\"type\":\"collapsible\""));
+    assert!(targeted_json.contains("\"width\":14"));
+    assert!(targeted_json.contains("\"name\":\"info\""));
+    assert!(targeted_json.contains("\"value\":\"wake up\""));
+    assert!(targeted_json.contains(&format!("\"value\":\"→ {}\"", root.name)));
+    assert!(!targeted_json.contains("\"tooltip\":\"Copy\""));
+
+    let (expanded_row, _) = row_with(&rows, "Job j1 finished");
     let expected_to = format!("→ {}", root.name);
-    let targeted_id = assert_code_notice(&targeted_row, "wake up", Some(&expected_to), "wake up");
-    assert!(targeted_id.starts_with("feed-notice-"));
-    assert_ne!(plain_id, targeted_id);
+    let expanded_id = assert_code_notice(
+        &expanded_row,
+        "Job j1 finished",
+        Some(&expected_to),
+        "Job j1 finished\noutput line",
+    );
+    assert!(expanded_id.starts_with("feed-notice-"));
 }
 
 #[test]
@@ -174,9 +194,12 @@ fn an_engine_notice_to_the_owner_alone_names_no_one() {
     let mut paused = event_entry(Principal::Engine, "dyna3 paused");
     paused.post.mentions = vec![Principal::Owner];
     let rows = ui_feed::build(&[paused], &[], clock);
-    let id = assert_code_notice(&rows[0], "dyna3 paused", None, "dyna3 paused");
-    assert_eq!(id, "feed-notice-entry-1");
-    assert!(!serde_json::to_string(&rows[0]).unwrap().contains('→'));
+    let json = serde_json::to_string(&rows[0]).unwrap();
+    assert!(!json.contains("\"type\":\"collapsible\""));
+    assert!(json.contains("\"width\":14"));
+    assert!(json.contains("\"name\":\"info\""));
+    assert!(json.contains("\"value\":\"dyna3 paused\""));
+    assert!(!json.contains('→'));
 }
 
 #[test]
@@ -213,10 +236,9 @@ fn multiline_engine_notice_uses_first_raw_line_and_expands_full_text() {
         assert_code_notice(&rows[1], "First non-empty line", None, leading_blank),
         "feed-notice-evt-8"
     );
-    assert_eq!(
-        assert_code_notice(&rows[2], "Engine notice", None, "   \n\t "),
-        "feed-notice-evt-9"
-    );
+    let empty_json = serde_json::to_string(&rows[2]).unwrap();
+    assert!(!empty_json.contains("\"type\":\"collapsible\""));
+    assert!(empty_json.contains("\"value\":\"Engine notice\""));
 }
 
 #[test]
@@ -316,19 +338,38 @@ fn separate_feeds_with_equal_seq_get_distinct_disclosure_ids() {
         now_ms: NOW_MS,
         offset_minutes: 0,
     };
-    let mut room_a = event_entry(Principal::Engine, "room a notice");
+    let mut room_a = event_entry(Principal::Engine, "room a notice\ndetail a");
     room_a.seq = 5;
     room_a.id = "evt_room_a_5".to_owned();
-    let mut room_b = event_entry(Principal::Engine, "room b notice");
+    let mut room_b = event_entry(Principal::Engine, "room b notice\ndetail b");
     room_b.seq = 5;
     room_b.id = "evt_room_b_5".to_owned();
 
     let rows_a = ui_feed::build(&[room_a], &[], clock);
     let rows_b = ui_feed::build(&[room_b], &[], clock);
 
-    let id_a = assert_code_notice(&rows_a[0], "room a notice", None, "room a notice");
-    let id_b = assert_code_notice(&rows_b[0], "room b notice", None, "room b notice");
+    let id_a = assert_code_notice(&rows_a[0], "room a notice", None, "room a notice\ndetail a");
+    let id_b = assert_code_notice(&rows_b[0], "room b notice", None, "room b notice\ndetail b");
     assert_eq!(id_a, "feed-notice-evt_room_a_5");
     assert_eq!(id_b, "feed-notice-evt_room_b_5");
     assert_ne!(id_a, id_b);
+}
+
+#[test]
+fn long_single_line_engine_notice_stays_plain_and_untruncated() {
+    let clock = Clock {
+        now_ms: NOW_MS,
+        offset_minutes: 0,
+    };
+    let long_line = format!(
+        "Box started with {}",
+        "a-very-long-unwrapped-detail-segment-".repeat(4)
+    );
+    let entry = event_entry(Principal::Engine, &long_line);
+    let rows = ui_feed::build(&[entry], &[], clock);
+    let json = serde_json::to_string(&rows[0]).unwrap();
+    assert!(!json.contains("\"type\":\"collapsible\""));
+    assert!(json.contains(&long_line));
+    assert!(!json.contains('…'));
+    assert!(!json.contains("\"overflow\":\"hidden\""));
 }
