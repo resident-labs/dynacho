@@ -6,12 +6,14 @@ use nacho_contracts::timer::{CancelOwnerTimersReq, ScheduleTimerReq};
 use nacho_contracts::ui::UiActionReq;
 use nacho_kernel::{BoxFuture, Context, KernelError, Manifest, Payload, PluginInstance};
 use serde_json::{Value, json};
+use tokio::sync::broadcast;
 
 use crate::discovery::{DiscoveryDeps, RouteDiscovery, RouteDiscoveryConfig};
 use crate::files::ConnectFiles;
 use crate::host::{Host, HostError, HostFuture, decode, encode};
 use crate::manifest::{
-    ID, PROVIDES, REQUIRES, SERVICE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_SWEEP, VERSION,
+    ID, PROVIDES, REQUIRES, SERVICE, SWEEP_INTERVAL_MS, SWEEP_TIMER_ID, TOPIC_ROUTES_UPDATED,
+    TOPIC_SWEEP, VERSION,
 };
 use crate::models::{
     ApproveDeviceReq, AuthCredentials, AuthOutcome, ConnectConfig, ConnectError, ConnectSession,
@@ -46,6 +48,7 @@ pub struct DynaConnectNativePlugin {
     mounted: Mutex<Option<MountedState>>,
     runner: Arc<dyn TunnelRunner>,
     discovery_deps: DiscoveryDeps,
+    route_updates: broadcast::Sender<()>,
     ui: Ui,
 }
 
@@ -59,6 +62,7 @@ impl DynaConnectNativePlugin {
             mounted: Mutex::new(None),
             runner,
             discovery_deps: DiscoveryDeps::default(),
+            route_updates: broadcast::channel(1).0,
             ui: Ui::default(),
         }
     }
@@ -66,6 +70,10 @@ impl DynaConnectNativePlugin {
     pub fn with_discovery_deps(mut self, deps: DiscoveryDeps) -> Self {
         self.discovery_deps = deps;
         self
+    }
+
+    pub fn subscribe_route_updates(&self) -> broadcast::Receiver<()> {
+        self.route_updates.subscribe()
     }
 
     pub fn set_discovered_routes(&self, routes: Vec<ReportedEndpoint>) {
@@ -340,6 +348,7 @@ impl PluginInstance for DynaConnectNativePlugin {
             };
             let _ = ctx.provide_service(SERVICE)?;
             let _ = ctx.subscribe(TOPIC_SWEEP)?;
+            let _ = ctx.subscribe(TOPIC_ROUTES_UPDATED)?;
             let host: Arc<dyn Host> = Arc::new(ContextHost { ctx });
             let state = build_mounted_state(
                 Arc::clone(&host),
@@ -405,6 +414,10 @@ impl PluginInstance for DynaConnectNativePlugin {
         _data: Payload,
     ) -> BoxFuture<'a, Result<(), KernelError>> {
         Box::pin(async move {
+            if topic == TOPIC_ROUTES_UPDATED {
+                let _ = self.route_updates.send(());
+                return Ok(());
+            }
             if topic != TOPIC_SWEEP {
                 return Ok(());
             }

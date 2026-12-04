@@ -2,8 +2,10 @@
 
 pub mod boot;
 pub mod config;
+mod connect_browser;
 pub mod connect_http;
 mod connect_page;
+mod connect_ws;
 pub mod git_http;
 pub mod http;
 pub mod owner_bridge;

@@ -1,6 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::body::Bytes;
 use axum::extract::{Request, State};
@@ -90,72 +88,18 @@ pub(crate) enum ConnectAuthDecision {
     Deny { status: StatusCode, body: Value },
 }
 
-#[derive(Clone)]
-pub(crate) struct ConnectAuthLayerState {
-    authorizer: Arc<ConnectAuthorizer>,
-    bearer_header: HeaderValue,
-}
-
-impl ConnectAuthLayerState {
-    pub(crate) fn new(authorizer: Arc<ConnectAuthorizer>, ephemeral_token: &str) -> Self {
-        let bearer_header = HeaderValue::from_str(&format!("Bearer {ephemeral_token}"))
-            .unwrap_or_else(|_| HeaderValue::from_static("Bearer invalid"));
-        Self {
-            authorizer,
-            bearer_header,
-        }
-    }
-}
-
-pub(crate) fn generate_ephemeral_token() -> String {
-    if let Ok(token) = dyna_connect::crypto::random_b64url(32) {
-        return token;
-    }
-    fallback_ephemeral_token()
-}
-
-fn fallback_ephemeral_token() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let seed = format!("{}:{nanos}:{seq}", std::process::id());
-    dyna_connect::crypto::sha256_b64url(seed.as_bytes())
-}
-
 pub(crate) async fn connect_auth_middleware(
-    State(state): State<ConnectAuthLayerState>,
-    mut request: Request,
+    State(authorizer): State<Arc<ConnectAuthorizer>>,
+    request: Request,
     next: Next,
 ) -> Response {
-    if matches!(*request.method(), Method::GET | Method::HEAD)
-        && (request.uri().path().starts_with("/web/")
-            || request.uri().path() == "/dyna/office.html")
-    {
-        return next.run(request).await;
-    }
-    if request.uri().path() == "/ws" && has_non_empty_ticket(request.uri()) {
-        request.headers_mut().remove(header::AUTHORIZATION);
-        return next.run(request).await;
-    }
-    match state
-        .authorizer
+    match authorizer
         .authorize(request.method(), request.headers(), request.uri())
         .await
     {
-        ConnectAuthDecision::Allow => {
-            request
-                .headers_mut()
-                .insert(header::AUTHORIZATION, state.bearer_header.clone());
-            next.run(request).await
-        }
+        ConnectAuthDecision::Allow => next.run(request).await,
         ConnectAuthDecision::Deny { status, body } => (status, Json(body)).into_response(),
     }
-}
-
-fn has_non_empty_ticket(uri: &Uri) -> bool {
-    extract_query_param(uri, "ticket").is_some()
 }
 
 pub fn routes(authorizer: Arc<ConnectAuthorizer>) -> Router {
@@ -633,7 +577,7 @@ fn extract_renew_proof(body: &Bytes, dpop_header: Option<&str>) -> Option<String
         .map(ToOwned::to_owned)
 }
 
-fn extract_query_param<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
+pub(crate) fn extract_query_param<'a>(uri: &'a Uri, name: &str) -> Option<&'a str> {
     uri.query()?
         .split('&')
         .filter_map(|pair| pair.split_once('='))

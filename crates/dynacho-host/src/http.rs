@@ -18,10 +18,7 @@ use tokio::io::AsyncReadExt;
 
 use crate::boot::DynachoHost;
 use crate::config::{ConfigError, validate_bind_security};
-use crate::connect_http::{
-    ConnectAuthLayerState, ConnectAuthorizer, connect_auth_middleware, cors_middleware,
-    generate_ephemeral_token, routes as connect_routes,
-};
+use crate::connect_http::{ConnectAuthorizer, cors_middleware, routes as connect_routes};
 use crate::connect_page;
 use crate::owner_bridge::OwnerBridgePlugin;
 
@@ -72,26 +69,16 @@ pub fn build_router(host: &DynachoHost, token: Option<String>) -> Router {
 
 pub fn build_connect_router(host: &DynachoHost) -> Router {
     let authorizer = Arc::new(ConnectAuthorizer::new(Arc::clone(&host.connect)));
-    let ephemeral_token = generate_ephemeral_token();
-    let auth_layer_state = ConnectAuthLayerState::new(Arc::clone(&authorizer), &ephemeral_token);
-    let connect_router = connect_routes(authorizer);
-    nacho_host_local::build_router_with_token(
-        host.kernel.clone(),
-        Arc::clone(&host.rpc),
-        Some(ephemeral_token),
-    )
-    .route_layer(axum::middleware::from_fn_with_state(
-        auth_layer_state,
-        connect_auth_middleware,
-    ))
-    .merge(connect_router)
-    .merge(connect_page::router())
-    .merge(office_router())
-    .layer(axum::middleware::from_fn(connect_page::index_middleware))
-    .layer(axum::middleware::from_fn_with_state(
-        Arc::clone(&host.connect),
-        cors_middleware,
-    ))
+    crate::connect_browser::routes(host, Arc::clone(&authorizer))
+        .merge(crate::connect_ws::routes(host, Arc::clone(&authorizer)))
+        .merge(connect_routes(authorizer))
+        .merge(connect_page::router())
+        .merge(office_router())
+        .layer(axum::middleware::from_fn(connect_page::index_middleware))
+        .layer(axum::middleware::from_fn_with_state(
+            Arc::clone(&host.connect),
+            cors_middleware,
+        ))
 }
 
 fn office_router() -> Router {
