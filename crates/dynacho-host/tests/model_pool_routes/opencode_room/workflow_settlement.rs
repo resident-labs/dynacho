@@ -6,6 +6,9 @@ const WORKFLOWS: &str = "service.dyna_workflows";
 const SETTLED: &str = dyna_rooms::TOPIC_SESSION_TURN_SETTLED;
 const BRIEF: &str = "Workflow worker request with marker Birch-62.";
 const B_RESULT: &str = r#"{"answer":"from account B"}"#;
+const SCHEMA_NUDGE: &str = "You ended without returning a valid JSON result matching the schema";
+const WAKE_FIRST: &str = "Please read the queued schema feedback (Cedar-15).";
+const WAKE_SECOND: &str = "Please read the queued schema feedback (Hazel-37).";
 
 #[tokio::test]
 async fn workflow_worker_waits_through_committed_quota_continuation() {
@@ -22,14 +25,8 @@ async fn workflow_worker_waits_through_committed_quota_continuation() {
     );
     let initial = worker.settlement("completed").await;
 
-    let refused = worker.request().await;
+    let (first_nudge, refused) = worker.wake_for_nudge(0, WAKE_FIRST).await;
     assert_eq!(authorization(&refused), account_a);
-    assert!(
-        refused
-            .req
-            .to_string()
-            .contains("matching the requested schema")
-    );
     answer(refused, ControlledReply::QuotaRefusal);
     let intermediate = worker.settlement("failed").await;
     assert_eq!(
@@ -55,14 +52,8 @@ async fn workflow_worker_waits_through_committed_quota_continuation() {
     let continued = worker.settlement("completed").await;
     assert_ne!(continued["turn_id"], intermediate["turn_id"]);
 
-    let final_request = worker.request().await;
+    let (_, final_request) = worker.wake_for_nudge(first_nudge, WAKE_SECOND).await;
     assert_eq!(authorization(&final_request), account_b);
-    assert!(
-        final_request
-            .req
-            .to_string()
-            .contains("matching the requested schema")
-    );
     worker.assert_running().await;
     answer(final_request, ControlledReply::Complete(B_RESULT));
     let terminal = worker.settlement("completed").await;
@@ -260,15 +251,74 @@ impl Worker {
         );
     }
 
-    async fn room_replies(&self) -> Vec<Value> {
-        let feed: Vec<Value> = call(
+    async fn wait_for_nudge(&self, after_seq: u64) -> Value {
+        timeout(LIMIT, async {
+            let mut tick = interval(Duration::from_millis(10));
+            loop {
+                tick.tick().await;
+                if let Some(nudge) = self.read_feed(after_seq).await.into_iter().find(|entry| {
+                    entry["from"]["kind"] == "engine"
+                        && entry["post"]["text"]
+                            .as_str()
+                            .is_some_and(|text| text.starts_with(SCHEMA_NUDGE))
+                        && entry["deliveries"].as_array().is_some_and(|deliveries| {
+                            deliveries.iter().any(|delivery| {
+                                delivery["to"]["session"] == self.id && delivery["wake"] == true
+                            })
+                        })
+                }) {
+                    return nudge;
+                }
+            }
+        })
+        .await
+        .expect("workflow did not post the next schema nudge to its worker")
+    }
+
+    async fn wake_for_nudge(&mut self, after_seq: u64, marker: &str) -> (u64, Received) {
+        let nudge = self.wait_for_nudge(after_seq).await;
+        let _: Value = call(
+            self.kernel(),
+            ROOMS,
+            "owner_dm",
+            json!({
+                "room_id": self.room_id, "session_id": self.id, "text": marker
+            }),
+        )
+        .await;
+        let wire = self.request().await;
+        let text = nudge["post"]["text"].as_str().unwrap();
+        assert!(
+            wire.req["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "user"
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|prompt| prompt.contains(text) && prompt.contains(marker))
+                }),
+            "schema nudge was not delivered with the owner's wake: {}",
+            wire.req
+        );
+        (nudge["seq"].as_u64().unwrap(), wire)
+    }
+
+    async fn read_feed(&self, after_seq: u64) -> Vec<Value> {
+        call(
             self.kernel(),
             ROOMS,
             "read_feed",
-            json!({"room_id": self.room_id}),
+            json!({"room_id": self.room_id, "after_seq": after_seq}),
         )
-        .await;
-        feed.into_iter()
+        .await
+    }
+
+    async fn room_replies(&self) -> Vec<Value> {
+        self.read_feed(0)
+            .await
+            .into_iter()
             .filter(|entry| entry["from"]["session"] == self.id)
             .collect()
     }
