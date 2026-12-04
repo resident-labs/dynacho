@@ -107,10 +107,11 @@ pub(crate) async fn mark_for_input<H: Host + ?Sized>(
     if !could_carry_inline(content) {
         return Ok(None);
     }
+    let pending = get_kv(host, NS_SESS, &pending_key(session_id)).await;
     if let Some(bytes) = get_kv(host, NS_SESS, &mark_key(session_id, seq)).await? {
         return Ok(Some(bytes));
     }
-    Ok(running_mark(host, session_id, seq)
+    Ok(running_mark(host, session_id, seq, pending?)
         .await?
         .filter(|mark| mark.seq == seq)
         .map(|mark| mark.prefix_bytes))
@@ -120,8 +121,9 @@ async fn running_mark<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
     newest_query_seq: u64,
+    pending: Option<PendingInput>,
 ) -> Result<Option<HandoffMark>, HostError> {
-    match get_kv::<_, PendingInput>(host, NS_SESS, &pending_key(session_id)).await? {
+    match pending {
         Some(pending) if newest_query_seq > pending.after_seq => {
             find_input(host, session_id, &pending).await
         }
@@ -144,6 +146,10 @@ pub(crate) async fn get_marks<H: Host + ?Sized>(
     }
     req.seqs.sort_unstable();
     req.seqs.dedup();
+    if req.seqs.is_empty() {
+        return Ok(HandoffMarkersRes { marks: Vec::new() });
+    }
+    let pending = get_kv(host, NS_SESS, &pending_key(&req.session_id)).await;
     let mut marks = Vec::new();
     let mut newest_unmarked = None;
     for &seq in &req.seqs {
@@ -153,7 +159,7 @@ pub(crate) async fn get_marks<H: Host + ?Sized>(
         }
     }
     if let Some(seq) = newest_unmarked
-        && let Some(mark) = running_mark(host, &req.session_id, seq).await?
+        && let Some(mark) = running_mark(host, &req.session_id, seq, pending?).await?
         && req.seqs.binary_search(&mark.seq).is_ok()
         && !marks.iter().any(|known| known.seq == mark.seq)
     {

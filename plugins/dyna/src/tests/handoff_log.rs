@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use dyna_room::handoff::{HandoffMark, HandoffMarkersReq, compose_inline};
 use nacho_contracts::session::SessionEvent;
 
@@ -76,6 +78,81 @@ async fn running_and_reconciled_reads_use_the_exact_input_and_keep_its_attachmen
         handoff_log::get_marks(&host, req()).await.unwrap().marks,
         want
     );
+}
+
+struct ReconcileAfterFirstMarkerRead<'a> {
+    host: &'a FakeHost,
+    session: &'a str,
+    reconciled: AtomicBool,
+}
+
+impl Host for ReconcileAfterFirstMarkerRead<'_> {
+    fn call<'a>(
+        &'a self,
+        service: &'a str,
+        method: &'a str,
+        input: Value,
+    ) -> HostFuture<'a, Result<Value, HostError>> {
+        Box::pin(async move {
+            let marker_read = (service, method) == (services::STORAGE, "kv_get")
+                && input["namespace"] == store::NS_SESS
+                && input["key"]
+                    .as_str()
+                    .is_some_and(|key| key.starts_with("handoff_"));
+            let result = self.host.call(service, method, input).await?;
+            if marker_read && !self.reconciled.swap(true, Ordering::Relaxed) {
+                handoff_log::reconcile(self.host, self.session).await?;
+            }
+            Ok(result)
+        })
+    }
+
+    fn emit<'a>(&'a self, topic: &'a str, data: Value) -> HostFuture<'a, Result<(), HostError>> {
+        self.host.emit(topic, data)
+    }
+}
+
+#[tokio::test]
+async fn reconciliation_between_marker_reads_never_hides_a_verified_handoff() {
+    let state = RoomsState::new(RoomsConfig::default());
+    let host = FakeHost::default();
+    let session = setup_room(&state, &host).await.root_session.id;
+    let (prompt, bytes) = compose_inline("Provider context handoff. Old history.", "request");
+    log(&host, &session, 8, "user_message", &prompt);
+    for batch in [true, false] {
+        handoff_log::prepare(&host, &session, 5, bytes, &prompt)
+            .await
+            .unwrap();
+        host.kv.lock().unwrap().remove(&(
+            store::NS_SESS.to_owned(),
+            format!("handoff_mark/{session}/8"),
+        ));
+        let racing = ReconcileAfterFirstMarkerRead {
+            host: &host,
+            session: &session,
+            reconciled: AtomicBool::new(false),
+        };
+        if batch {
+            let req = HandoffMarkersReq {
+                session_id: session.clone(),
+                seqs: vec![8],
+            };
+            let result = handoff_log::get_marks(&racing, req).await.unwrap();
+            assert_eq!(
+                result.marks,
+                [HandoffMark {
+                    seq: 8,
+                    prefix_bytes: bytes
+                }]
+            );
+        } else {
+            let mark = handoff_log::mark_for_input(&racing, &session, 8, &prompt)
+                .await
+                .unwrap();
+            assert_eq!(mark, Some(bytes));
+        }
+        assert!(racing.reconciled.load(Ordering::Relaxed));
+    }
 }
 
 #[tokio::test]
