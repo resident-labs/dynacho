@@ -25,7 +25,11 @@ pub(crate) fn render(group_id: String, latest_title: &str, rows: Vec<UiNode>) ->
     } else {
         rows
     };
-    Some(nodes::boxed(
+    Some(wrap(children))
+}
+
+pub(crate) fn wrap(children: Vec<UiNode>) -> UiNode {
+    nodes::boxed(
         NodeStyle {
             axis: Axis::Vertical,
             gap: Some(RUN_GAP),
@@ -33,7 +37,7 @@ pub(crate) fn render(group_id: String, latest_title: &str, rows: Vec<UiNode>) ->
             ..NodeStyle::default()
         },
         children,
-    ))
+    )
 }
 
 fn group_title(count: usize, latest_title: &str) -> String {

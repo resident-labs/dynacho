@@ -2,6 +2,7 @@ mod activity;
 mod context;
 mod post;
 mod tools;
+mod work;
 
 use std::collections::BTreeMap;
 
@@ -20,6 +21,7 @@ use crate::chat::notice;
 
 pub(crate) use self::post::PostPlace;
 use self::tools::{arg_str, is_ok, tool_call, tool_name};
+use self::work::{WorkEntry, WorkEvent};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub(super) struct ToolResult {
@@ -45,6 +47,15 @@ pub(super) struct ToolResult {
     backend_used: String,
     #[serde(default)]
     files_modified: Vec<String>,
+    #[serde(skip)]
+    pub(super) mcp_started_at_ms: Option<u64>,
+    #[serde(skip)]
+    pub(super) mcp_finished_at_ms: Option<u64>,
+}
+
+enum UserPart {
+    Work(Box<WorkEvent>),
+    Boundary(UiNode),
 }
 
 pub(crate) fn is_handoff_candidate(event: &SessionEvent) -> bool {
@@ -60,60 +71,132 @@ pub(crate) fn build(
     events: &[SessionEvent],
     marks: &BTreeMap<u64, usize>,
     place: &PostPlace<'_>,
+    keep_trailing_open: bool,
 ) -> Vec<UiNode> {
-    let results = collect_results(events);
-    let mut seen_calls = std::collections::HashSet::<String>::new();
-    let mut nodes: Vec<UiNode> = Vec::new();
-    let mut turn_items: Vec<UiNode> = Vec::new();
-    let mut pending_tools: Vec<&SessionEvent> = Vec::new();
+    let mut builder = TranscriptBuilder::new(events, place);
     for (idx, event) in events.iter().enumerate() {
-        if event.kind == "tool_call" {
-            let call_id = event
-                .payload
-                .get("call_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if call_id.is_empty() || seen_calls.insert(call_id.to_owned()) {
-                pending_tools.push(event);
-            }
-            continue;
+        builder.push(event, &events[idx + 1..], marks.get(&event.seq).copied());
+    }
+    builder.finish(keep_trailing_open)
+}
+
+struct TranscriptBuilder<'a> {
+    results: BTreeMap<String, ToolResult>,
+    place: &'a PostPlace<'a>,
+    seen_calls: std::collections::HashSet<String>,
+    nodes: Vec<UiNode>,
+    turn_items: Vec<UiNode>,
+    pending_work: Vec<WorkEntry<'a>>,
+}
+
+impl<'a> TranscriptBuilder<'a> {
+    fn new(events: &[SessionEvent], place: &'a PostPlace<'a>) -> Self {
+        Self {
+            results: collect_results(events),
+            place,
+            seen_calls: std::collections::HashSet::new(),
+            nodes: Vec::new(),
+            turn_items: Vec::new(),
+            pending_work: Vec::new(),
         }
-        if event.kind == "tool_result" {
-            continue;
-        }
-        flush_tool_run(&mut pending_tools, &results, place, &mut turn_items);
+    }
+
+    fn flush_work(&mut self, keep_open: bool) {
+        work::flush_run(
+            &mut self.pending_work,
+            &self.results,
+            self.place.session_id,
+            keep_open,
+            &mut self.turn_items,
+        );
+    }
+
+    fn push_boundary(&mut self, node: UiNode) {
+        self.flush_work(false);
+        self.turn_items.push(node);
+    }
+
+    fn push(
+        &mut self,
+        event: &'a SessionEvent,
+        rest: &[SessionEvent],
+        prefix_bytes: Option<usize>,
+    ) {
         match event.kind.as_str() {
+            "tool_call" => self.push_tool_call(event),
+            "tool_result" => {}
             "user_message" => {
-                flush_assistant_turn(&mut turn_items, &mut nodes);
-                if let Some(node) =
-                    user_message(place.session_id, event, marks.get(&event.seq).copied())
-                {
-                    nodes.push(node);
-                }
+                self.flush_work(false);
+                self.emit_user_message(event, prefix_bytes);
             }
             "assistant_message" => {
-                let show_actions = !next_in_same_turn(&events[idx + 1..]);
-                turn_items.push(assistant_message(event, show_actions));
+                self.push_boundary(assistant_message(event, !next_in_same_turn(rest)));
             }
             "activity" => {
-                if let Some(row) = activity::row(event) {
-                    turn_items.push(row);
+                if let Some((title, node)) = activity::row(event) {
+                    self.pending_work.push(WorkEntry::Event(Box::new(WorkEvent {
+                        seq: event.seq,
+                        part: None,
+                        title,
+                        node,
+                    })));
                 }
             }
             "context_message" => {
-                if let Some(row) = context::context_message(place.session_id, event) {
-                    turn_items.push(row);
+                if let Some((title, node)) = context::context_message(self.place.session_id, event)
+                {
+                    self.pending_work.push(WorkEntry::Event(Box::new(WorkEvent {
+                        seq: event.seq,
+                        part: None,
+                        title,
+                        node,
+                    })));
                 }
             }
-            "compacted" => turn_items.push(context::compacted()),
-            "cancelled" => turn_items.push(cancelled_note()),
-            "error" => turn_items.push(error_note(event)),
+            "compacted" => self.push_boundary(context::compacted()),
+            "cancelled" => self.push_boundary(cancelled_note()),
+            "error" => self.push_boundary(error_note(event)),
             _ => {}
         }
     }
-    flush_tool_run(&mut pending_tools, &results, place, &mut turn_items);
-    flush_assistant_turn(&mut turn_items, &mut nodes);
-    nodes
+
+    fn push_tool_call(&mut self, event: &'a SessionEvent) {
+        let call_id = event_call_id(event);
+        if !call_id.is_empty() && !self.seen_calls.insert(call_id.to_owned()) {
+            return;
+        }
+        if is_post_tool(&tool_name(event)) {
+            let sent = post::sent(event, self.results.get(call_id), self.place);
+            self.push_boundary(sent);
+        } else {
+            self.pending_work.push(WorkEntry::Tool(event));
+        }
+    }
+
+    fn emit_user_message(&mut self, event: &SessionEvent, prefix_bytes: Option<usize>) {
+        let parts = user_message_parts(self.place.session_id, event, prefix_bytes);
+        let mut boundary_group: Vec<UiNode> = Vec::new();
+        for part in parts {
+            match part {
+                UserPart::Work(item) => {
+                    flush_user_boundaries(&mut boundary_group, &mut self.nodes);
+                    self.pending_work.push(WorkEntry::Event(item));
+                }
+                UserPart::Boundary(node) => {
+                    self.flush_work(false);
+                    flush_assistant_turn(&mut self.turn_items, &mut self.nodes);
+                    boundary_group.push(node);
+                }
+            }
+        }
+        flush_user_boundaries(&mut boundary_group, &mut self.nodes);
+    }
+
+    fn finish(mut self, keep_trailing_open: bool) -> Vec<UiNode> {
+        self.flush_work(keep_trailing_open);
+        flush_assistant_turn(&mut self.turn_items, &mut self.nodes);
+        self.nodes
+    }
 }
 
 fn next_in_same_turn(rest: &[SessionEvent]) -> bool {
@@ -143,33 +226,11 @@ pub(crate) fn flush_assistant_turn(turn_items: &mut Vec<UiNode>, out: &mut Vec<U
     ));
 }
 
-fn flush_tool_run(
-    pending: &mut Vec<&SessionEvent>,
-    results: &BTreeMap<String, ToolResult>,
-    place: &PostPlace<'_>,
-    out: &mut Vec<UiNode>,
-) {
-    let mut calls = Vec::new();
-    for event in std::mem::take(pending) {
-        if tool_name(event) == "post" {
-            tool_rows(std::mem::take(&mut calls), results, out);
-            out.push(post::sent(event, results.get(event_call_id(event)), place));
-        } else {
-            calls.push(event);
-        }
-    }
-    tool_rows(calls, results, out);
-}
-
-fn tool_rows(
+pub(super) fn push_tool_rows(
     batch: Vec<&SessionEvent>,
     results: &BTreeMap<String, ToolResult>,
     out: &mut Vec<UiNode>,
 ) {
-    if batch.is_empty() {
-        return;
-    }
-    let mut rows = Vec::new();
     let mut idx = 0;
     while idx < batch.len() {
         if is_file_rw(batch[idx]) {
@@ -179,26 +240,23 @@ fn tool_rows(
             }
             let slice = &batch[start..idx];
             if slice.len() > 1 {
-                rows.push(file_rw_group(slice, results));
+                out.push(file_rw_group(slice, results));
             } else {
-                rows.push(tool_call(slice[0], results));
+                out.push(tool_call(slice[0], results));
             }
         } else {
-            rows.push(tool_call(batch[idx], results));
+            out.push(tool_call(batch[idx], results));
             idx += 1;
         }
     }
-    let first_seq = batch.first().map_or(0, |event| event.seq);
-    out.push(nodes::boxed(
-        NodeStyle {
-            axis: Axis::Vertical,
-            gap: Some(2),
-            hover_group: Some(format!("tool-run-{first_seq}")),
-            animation: Some(nodes::slide_up()),
-            ..NodeStyle::default()
-        },
-        rows,
-    ));
+}
+
+fn is_post_tool(name: &str) -> bool {
+    let name = name.strip_prefix("Run ").unwrap_or(name);
+    matches!(
+        name,
+        "post" | "mcp__sandbox__post" | "mcp_sandbox_post" | "sandbox/post"
+    )
 }
 
 fn is_file_rw(event: &SessionEvent) -> bool {
@@ -284,7 +342,7 @@ fn file_rw_group(group: &[&SessionEvent], results: &BTreeMap<String, ToolResult>
     }
 }
 
-fn event_call_id(event: &SessionEvent) -> &str {
+pub(super) fn event_call_id(event: &SessionEvent) -> &str {
     event
         .payload
         .get("call_id")
@@ -340,7 +398,15 @@ fn collect_results(events: &[SessionEvent]) -> BTreeMap<String, ToolResult> {
         .filter_map(|event| {
             let call_id = event.payload.get("call_id").and_then(Value::as_str)?;
             let result = event.payload.get("result")?;
-            let parsed = ToolResult::deserialize(result).ok()?;
+            let mut parsed = ToolResult::deserialize(result).ok()?;
+            parsed.mcp_started_at_ms = event
+                .payload
+                .get("mcp_started_at_ms")
+                .and_then(Value::as_u64);
+            parsed.mcp_finished_at_ms = event
+                .payload
+                .get("mcp_finished_at_ms")
+                .and_then(Value::as_u64);
             Some((call_id.to_owned(), parsed))
         })
         .collect()
@@ -396,69 +462,78 @@ fn mention_display_name(token: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
-pub(crate) fn user_message(
+fn flush_user_boundaries(items: &mut Vec<UiNode>, nodes: &mut Vec<UiNode>) {
+    match items.len() {
+        0 => {}
+        1 => {
+            if let Some(node) = items.pop() {
+                nodes.push(node);
+            }
+        }
+        _ => nodes.push(nodes::boxed(
+            NodeStyle {
+                axis: Axis::Vertical,
+                gap: Some(8),
+                ..NodeStyle::default()
+            },
+            std::mem::take(items),
+        )),
+    }
+}
+
+fn user_message_parts(
     session_id: &str,
     event: &SessionEvent,
     prefix_bytes: Option<usize>,
-) -> Option<UiNode> {
+) -> Vec<UserPart> {
     let images = user_images(&event.payload);
     let raw = content(&event.payload);
     let (handoff, input) = match prefix_bytes.and_then(|bytes| split_marked_input(&raw, bytes)) {
         Some((prefix, rest)) => (Some(prefix), rest),
         None => (None, raw.as_str()),
     };
-    let mut items = Vec::new();
+    let mut out = Vec::new();
     if let Some(prefix) = handoff {
-        items.push(handoff_disclosure(event.seq, prefix));
+        out.push(UserPart::Boundary(handoff_disclosure(event.seq, prefix)));
     }
-    items.extend(render_input_parts(session_id, event.seq, input, images));
-    match items.len() {
-        0 => None,
-        1 => items.into_iter().next(),
-        _ => Some(nodes::boxed(
-            NodeStyle {
-                axis: Axis::Vertical,
-                gap: Some(8),
-                ..NodeStyle::default()
-            },
-            items,
-        )),
-    }
-}
-
-fn render_input_parts(
-    session_id: &str,
-    seq: u64,
-    input: &str,
-    images: Vec<ImageAttachment>,
-) -> Vec<UiNode> {
     let parts = parse_input(input);
     if let [part] = parts.as_slice()
         && !is_engine_part(part)
     {
-        return vec![user_bubble(&seq.to_string(), part.body, images, None)];
+        out.push(UserPart::Boundary(user_bubble(
+            &event.seq.to_string(),
+            part.body,
+            images,
+            None,
+        )));
+        return out;
     }
-    let mut out = Vec::with_capacity(parts.len() + usize::from(!images.is_empty()));
+    let had_parts = !parts.is_empty();
     for (idx, part) in parts.iter().enumerate() {
         if is_engine_part(part) {
-            let id = format!("session-notice-{session_id}-{seq}-{idx}");
-            out.push(notice::engine_notice(id, None, part.body));
+            let id = format!("session-notice-{session_id}-{}-{idx}", event.seq);
+            out.push(UserPart::Work(Box::new(WorkEvent {
+                seq: event.seq,
+                part: Some(idx),
+                title: notice::title(part.body),
+                node: notice::engine_notice(id, None, part.body),
+            })));
         } else {
-            out.push(user_bubble(
-                &format!("{seq}-{idx}"),
+            out.push(UserPart::Boundary(user_bubble(
+                &format!("{}-{idx}", event.seq),
                 part.body,
                 Vec::new(),
                 None,
-            ));
+            )));
         }
     }
     if !images.is_empty() {
-        let key = if out.is_empty() {
-            seq.to_string()
+        let key = if !had_parts {
+            event.seq.to_string()
         } else {
-            format!("{seq}-images")
+            format!("{}-images", event.seq)
         };
-        out.push(user_bubble(&key, "", images, None));
+        out.push(UserPart::Boundary(user_bubble(&key, "", images, None)));
     }
     out
 }
