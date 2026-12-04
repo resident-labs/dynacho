@@ -55,7 +55,6 @@ async fn pool_client_rejects_bodies_over_the_caller_limit_in_both_modes() {
         for _ in 0..2 {
             let (mut connection, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
-            // Wait for the headers and the POST body to avoid closing with unread data.
             while !request.ends_with(b"\r\n\r\nfake-body") {
                 request.push(connection.read_u8().await.unwrap());
             }

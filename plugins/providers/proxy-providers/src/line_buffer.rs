@@ -1,5 +1,3 @@
-/// Frames LF-delimited bytes without decoding a possibly split UTF-8 character.
-/// Readers decide how to interpret each line and any buffered tail at EOF.
 #[derive(Default)]
 pub(crate) struct LineBuffer(Vec<u8>);
 

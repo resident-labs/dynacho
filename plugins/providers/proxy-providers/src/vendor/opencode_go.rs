@@ -79,7 +79,6 @@ impl OpenCodeGoAdapter {
             .as_deref()
             .map(str::trim)
             .filter(|id| !id.is_empty());
-        // Preserve the old wire fallback without manufacturing a draft session.
         let header = session.map_or_else(
             || {
                 let mut hash = DefaultHasher::new();

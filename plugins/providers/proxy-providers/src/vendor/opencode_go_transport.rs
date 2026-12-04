@@ -27,8 +27,6 @@ use crate::vendor::VendorError;
 const CANCEL_NS: &str = "loop_cancel";
 const CANCEL_CHECK_INTERVAL: Duration = Duration::from_millis(200);
 
-/// One bridge per codec invocation. An observed Stop bypasses the codec's final
-/// parser and preserves only the text already extracted from complete lines.
 pub(super) struct CodecTransport {
     http: Arc<dyn HttpTransport>,
     ctx: ContextCell,
@@ -79,7 +77,6 @@ impl CodecTransport {
             let Some(chunk) = next.transpose().map_err(transport_fault)? else {
                 break;
             };
-            // PoolHttpClient bounds the upstream bytes before yielding each chunk.
             body.extend_from_slice(&chunk);
             if let Some(extractor) = extractor {
                 lines.push(&chunk, |line| extract_text(extractor, line, draft))?;
@@ -116,7 +113,6 @@ impl Transport for CodecTransport {
         let session_id = request.session_id.trim();
         let session = (!session_id.is_empty()).then_some(session_id);
         let mut draft = StreamDraft::new(&self.ctx, session);
-        // read_stream drops the opening request or body before the final flush.
         let response = self.read_stream(request, session, &mut draft).await;
         draft.finish().await;
         let Some(response) = response? else {
@@ -150,8 +146,6 @@ impl<'a> StopWatch<'a> {
         Self { target, timer }
     }
 
-    /// Use one clock across the header wait and every body read. Only the I/O
-    /// future is dropped on Stop, never a draft flush already in progress.
     async fn wait<F: Future>(&mut self, io: F, draft: &mut StreamDraft) -> Option<F::Output> {
         tokio::pin!(io);
         loop {
@@ -163,7 +157,6 @@ impl<'a> StopWatch<'a> {
                     {
                         return None;
                     }
-                    // Flush throttled text even if the upstream body is idle.
                     draft.tick().await;
                 }
                 ready = &mut io => return Some(ready),
@@ -215,8 +208,6 @@ fn post(url: &str, headers: &BTreeMap<String, String>, body: Option<&str>) -> Ht
 }
 
 fn codec_response(resp: HttpResponse) -> Result<CodecResponse, Fault> {
-    // Only the status is used on failures. Do not hand upstream error text to
-    // the codec, and don't turn a binary error page into a transport failure.
     let body = if (200..300).contains(&resp.status) {
         String::from_utf8(resp.body).map_err(|_| invalid_utf8())?
     } else {

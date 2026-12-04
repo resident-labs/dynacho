@@ -146,7 +146,6 @@ fn fallback_header() -> String {
 #[tokio::test]
 async fn a_blank_session_keeps_streaming_but_uses_the_fallback_header_and_no_draft() {
     let host = TestHost::new().await;
-    // A successful streaming call may return JSON, not SSE.
     let fake = FakeHttp::streamed(HttpStreamResponse {
         status: 200,
         headers: Vec::new(),
