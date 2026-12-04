@@ -5,6 +5,8 @@ mod reply_delivery;
 #[path = "support/midturn_delivery.rs"]
 mod midturn_delivery;
 mod support;
+#[path = "support/history.rs"]
+mod history;
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};

@@ -266,6 +266,9 @@ async fn dispatch_tool<H: Host + ?Sized>(
                 format!("session '{}' is not registered in any room", req.session_id),
             )
         })?;
+    if req.tool_name == dyna_room::tools::HISTORY_TOOL {
+        verify_open_session(host, &room_id, &req.session_id).await?;
+    }
     let target = ToolTarget {
         room_id: &room_id,
         session_id: &req.session_id,
