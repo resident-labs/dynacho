@@ -243,7 +243,7 @@ fn codemode_only_field(editor: &Editor) -> UiNode {
         service: SERVICE.to_owned(),
         plugin_id: ID.to_owned(),
         action_id: ACTION_CODEMODE_ONLY.to_owned(),
-        payload: json!({ "generation": g }),
+        payload: json!({ "generation": g, "checked": !editor.codemode_only }),
     };
     nodes::boxed(
         NodeStyle {

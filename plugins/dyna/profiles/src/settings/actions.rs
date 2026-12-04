@@ -7,7 +7,7 @@ use super::editor::RATINGS;
 use super::{
     ACTION_CLOSE, ACTION_CODEMODE_ONLY, ACTION_DELETE, ACTION_DELETE_ASK, ACTION_DELETE_KEEP,
     ACTION_MODEL, ACTION_NEW, ACTION_OPEN, ACTION_PROVIDER, ACTION_SAVE, ACTION_SEARCH,
-    ACTION_THINKING, Editor, Field, Ui, UiState, field_id, is_native_completion_provider, outcome,
+    ACTION_THINKING, Editor, Field, Ui, UiState, field_id, outcome,
 };
 use crate::edit::apply_edit;
 use crate::host::{Host, HostError};
@@ -44,8 +44,7 @@ struct PickThinking {
 #[derive(Deserialize)]
 struct SetCodemodeOnly {
     generation: u64,
-    #[serde(default)]
-    checked: Option<bool>,
+    checked: bool,
 }
 
 #[derive(Deserialize)]
@@ -91,16 +90,9 @@ async fn apply<H: Host + ?Sized>(
         }
         ACTION_PROVIDER => {
             let pick: PickProvider = parse(payload)?;
-            let native = crate::route::list_account_providers(host)
-                .await
-                .ok()
-                .map(|providers| is_native_completion_provider(Some(&pick.provider), &providers));
             edit_current(state, pick.generation, |editor| {
                 if editor.provider.as_deref() != Some(pick.provider.as_str()) {
                     editor.model.clear();
-                    if native == Some(false) {
-                        editor.codemode_only = false;
-                    }
                 }
                 editor.provider = Some(pick.provider);
             })
@@ -115,7 +107,7 @@ async fn apply<H: Host + ?Sized>(
         ACTION_CODEMODE_ONLY => {
             let toggle: SetCodemodeOnly = parse(payload)?;
             edit_current(state, toggle.generation, |editor| {
-                editor.codemode_only = toggle.checked.unwrap_or(!editor.codemode_only);
+                editor.codemode_only = toggle.checked;
                 editor.saved = false;
             })
         }
