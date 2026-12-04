@@ -100,7 +100,6 @@ async fn pre_turn_service(host: &DynachoHost, provider: &str) -> Option<String> 
             max_tokens: None,
             reasoning_effort: None,
         },
-        account_id: None,
         external_loop_service: None,
         abort_reason: None,
     };
@@ -152,12 +151,10 @@ async fn pre_turn_chain_resolves_profiles_and_acp_accounts_via_provider_pool() {
     let prof = emit_pre_turn(&host, dyna_profiles::SERVICE, "sol").await;
     assert_eq!(prof.model_config.provider, dyna_profiles::SERVICE);
     assert_eq!(prof.model_config.model, "sol");
-    assert_eq!(prof.account_id.as_deref(), Some("o1"));
     assert_eq!(prof.model_config.account_id.as_deref(), Some("o1"));
     assert_eq!(prof.external_loop_service, None);
 
     let acp = emit_pre_turn(&host, "antigravity", "gemini-3-pro").await;
-    assert_eq!(acp.account_id.as_deref(), Some("a1"));
     assert_eq!(acp.model_config.account_id.as_deref(), Some("a1"));
     assert_eq!(
         acp.external_loop_service.as_deref(),
@@ -180,7 +177,6 @@ async fn emit_pre_turn(host: &DynachoHost, provider: &str, model: &str) -> PreTu
             max_tokens: None,
             reasoning_effort: None,
         },
-        account_id: None,
         external_loop_service: None,
         abort_reason: None,
     };
