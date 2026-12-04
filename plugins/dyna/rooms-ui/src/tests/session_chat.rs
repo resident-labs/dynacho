@@ -245,3 +245,137 @@ async fn failed_dm_turn_dedupes_error_already_in_session_transcript() {
     assert!(rendered.contains("Not delivered"));
     assert!(!rendered.contains("Queued"));
 }
+
+fn numbered_messages(sid: &str, count: u64) -> Vec<Value> {
+    (1..=count)
+        .map(|seq| {
+            let kind = if seq.is_multiple_of(2) {
+                "assistant_message"
+            } else {
+                "user_message"
+            };
+            event(seq, sid, kind, json!({ "content": format!("msg-{seq:04}") }))
+        })
+        .collect()
+}
+
+type EventCalls = Arc<Mutex<Vec<(u64, Option<u64>)>>>;
+
+fn recording_host() -> (FakeHost, EventCalls) {
+    let calls: EventCalls = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&calls);
+    let host = FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            if service == services::SESSION && method == "get_events" {
+                recorded.lock().unwrap().push((
+                    input["after_seq"].as_u64().unwrap_or(0),
+                    input["limit"].as_u64(),
+                ));
+            }
+            None
+        })),
+        ..FakeHost::default()
+    };
+    (host, calls)
+}
+
+#[tokio::test]
+async fn session_page_pages_past_1000_events_and_renders_latest_1000() {
+    let (host, calls) = recording_host();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    let sid = &lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+    *host.session_events.lock().unwrap() = numbered_messages(sid, 2500);
+
+    let rendered = page(&host).await;
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(0, None), (1000, Some(1000)), (2000, Some(1000))]
+    );
+    assert!(!rendered.contains("msg-0001"));
+    assert!(!rendered.contains("msg-1500"));
+    assert!(rendered.contains("msg-1501"));
+    assert!(rendered.contains("msg-2500"));
+    assert!(!rendered.contains("Streaming..."));
+    assert!(!rendered.contains("Thinking..."));
+    let first = rendered.find("msg-1501").unwrap();
+    let middle = rendered.find("msg-2000").unwrap();
+    let last = rendered.find("msg-2500").unwrap();
+    assert!(first < middle && middle < last);
+}
+
+#[tokio::test]
+async fn session_page_stops_cleanly_at_exact_page_boundary() {
+    let (host, calls) = recording_host();
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    let sid = &lead.session.id;
+    host.set_selection(Some(room_id.as_str()), Some(sid.as_str()));
+    *host.session_events.lock().unwrap() = numbered_messages(sid, 2000);
+
+    let rendered = page(&host).await;
+    assert_eq!(
+        *calls.lock().unwrap(),
+        vec![(0, None), (1000, Some(1000)), (2000, Some(1000))]
+    );
+    assert!(!rendered.contains("msg-0001"));
+    assert!(!rendered.contains("msg-1000"));
+    assert!(rendered.contains("msg-1001"));
+    assert!(rendered.contains("msg-2000"));
+    assert!(rendered.find("msg-1001").unwrap() < rendered.find("msg-2000").unwrap());
+}
+
+#[tokio::test]
+async fn nonadvancing_cursor_stops_paging_without_rendering_partial_pages() {
+    let calls = Arc::new(Mutex::new(0usize));
+    let calls_hook = Arc::clone(&calls);
+    let host = FakeHost {
+        services: Some(Box::new(move |service, method, input| {
+            if service != services::SESSION || method != "get_events" {
+                return None;
+            }
+            *calls_hook.lock().unwrap() += 1;
+            let sid = input["session_id"].as_str().unwrap_or_default();
+            Some(Ok(json!({ "events": numbered_messages(sid, 1000) })))
+        })),
+        ..FakeHost::default()
+    };
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
+
+    let rendered = page(&host).await;
+    assert_eq!(*calls.lock().unwrap(), 2);
+    assert!(!rendered.contains("msg-0001"));
+    assert!(rendered.contains("No messages yet"));
+}
+
+#[tokio::test]
+async fn later_page_failure_returns_empty_without_rendering_old_page() {
+    let host = FakeHost {
+        services: Some(Box::new(|service, method, input| {
+            if service == services::SESSION
+                && method == "get_events"
+                && input["after_seq"].as_u64().unwrap_or(0) > 0
+            {
+                return Some(Err(HostError::new("unavailable", "page 2 failed")));
+            }
+            None
+        })),
+        ..FakeHost::default()
+    };
+    let created = setup_room(&host).await;
+    let room_id = &created.room.id;
+    let lead = start_child(&host, room_id, "lead", &created.root_session.id).await;
+    host.set_selection(Some(room_id.as_str()), Some(lead.session.id.as_str()));
+    *host.session_events.lock().unwrap() = numbered_messages(&lead.session.id, 1500);
+
+    let rendered = page(&host).await;
+    assert!(!rendered.contains("msg-0001"));
+    assert!(!rendered.contains("msg-1000"));
+    assert!(rendered.contains("No messages yet"));
+}

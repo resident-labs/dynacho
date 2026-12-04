@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Mutex, OnceLock};
 
 use dyna_room::api::SessionSummary;
@@ -22,6 +23,9 @@ use crate::manifest::PROFILES_SERVICE;
 
 const SCROLL_ID_PREFIX: &str = "dyna.rooms.session-scroll.";
 const COMPOSER_FIELD_PREFIX: &str = "dyna.rooms.session-composer.";
+const EVENT_PAGE_LIMIT: usize = 1000;
+const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0100_0000_01b3;
 
 struct CachedEventUi {
     session_id: String,
@@ -76,22 +80,60 @@ fn store_events_cache(entry: CachedEventUi) {
     *events_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv1a_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for &b in bytes {
         hash ^= u64::from(b);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
+        hash = hash.wrapping_mul(FNV_PRIME);
     }
     hash
 }
 
-fn parse_events_bytes(bytes: &[u8]) -> Vec<SessionEvent> {
+fn parse_events_bytes(bytes: &[u8]) -> Option<Vec<SessionEvent>> {
     if bytes.is_empty() {
-        return Vec::new();
+        return Some(Vec::new());
     }
     serde_json::from_slice::<GetEventsRes>(bytes)
+        .ok()
         .map(|res| res.events)
-        .unwrap_or_default()
+}
+
+fn push_retained(retained: &mut VecDeque<SessionEvent>, page: Vec<SessionEvent>) {
+    let evict = retained
+        .len()
+        .saturating_add(page.len())
+        .saturating_sub(EVENT_PAGE_LIMIT);
+    retained.drain(..evict.min(retained.len()));
+    let skip = page.len().saturating_sub(EVENT_PAGE_LIMIT);
+    retained.extend(page.into_iter().skip(skip));
+}
+
+enum PageStep {
+    Done,
+    Continue(u64),
+    Failed,
+}
+
+fn apply_events_page(
+    retained: &mut VecDeque<SessionEvent>,
+    raw: &[u8],
+    cursor: u64,
+) -> PageStep {
+    let Some(page) = parse_events_bytes(raw) else {
+        return PageStep::Failed;
+    };
+    let Some(last_seq) = page.last().map(|event| event.seq) else {
+        return PageStep::Done;
+    };
+    if last_seq <= cursor {
+        return PageStep::Failed;
+    }
+    let page_len = page.len();
+    push_retained(retained, page);
+    if page_len < EVENT_PAGE_LIMIT {
+        PageStep::Done
+    } else {
+        PageStep::Continue(last_seq)
+    }
 }
 
 pub(crate) async fn stage<H: Host + ?Sized>(
@@ -189,25 +231,43 @@ async fn load_live_drafts<H: Host + ?Sized>(
     join2(load_stream_draft(host, sid), load_exec_stream(host, sid)).await
 }
 
+async fn fetch_events_page<H: Host + ?Sized>(
+    host: &H,
+    session_id: &str,
+    after_seq: u64,
+) -> Option<Vec<u8>> {
+    let request = GetEventsReq {
+        session_id: session_id.to_owned(),
+        after_seq,
+        limit: (after_seq > 0).then_some(EVENT_PAGE_LIMIT),
+    };
+    let input = serde_json::to_vec(&request).ok()?;
+    host.call_bytes(services::SESSION, "get_events", input)
+        .await
+        .ok()
+}
+
 async fn load_events<H: Host + ?Sized>(
     host: &H,
     session_id: &str,
 ) -> Result<LoadedEvents, HostError> {
-    let request = GetEventsReq {
-        session_id: session_id.to_owned(),
-        after_seq: 0,
-        limit: None,
-    };
-    let Ok(input) = serde_json::to_vec(&request) else {
-        return Ok(LoadedEvents::Empty);
-    };
-    let Ok(raw) = host
-        .call_bytes(services::SESSION, "get_events", input)
-        .await
-    else {
-        return Ok(LoadedEvents::Empty);
-    };
-    let fingerprint = (raw.len(), fnv1a_64(&raw));
+    let mut cursor = 0;
+    let mut total_bytes = 0;
+    let mut hash = FNV_OFFSET_BASIS;
+    let mut retained = VecDeque::new();
+    loop {
+        let Some(raw) = fetch_events_page(host, session_id, cursor).await else {
+            return Ok(LoadedEvents::Empty);
+        };
+        total_bytes = total_bytes.wrapping_add(raw.len());
+        hash = fnv1a_update(fnv1a_update(hash, &raw), &[0xff]);
+        match apply_events_page(&mut retained, &raw, cursor) {
+            PageStep::Continue(next) => cursor = next,
+            PageStep::Done => break,
+            PageStep::Failed => return Ok(LoadedEvents::Empty),
+        }
+    }
+    let fingerprint = (total_bytes, hash);
     {
         let guard = events_cache().lock().unwrap_or_else(|e| e.into_inner());
         if let Some(cached) = guard.as_ref()
@@ -220,11 +280,10 @@ async fn load_events<H: Host + ?Sized>(
             });
         }
     }
-    let events = parse_events_bytes(&raw);
     Ok(LoadedEvents::Fresh {
         session_id: session_id.to_owned(),
         fingerprint,
-        events,
+        events: Vec::from(retained),
     })
 }
 
